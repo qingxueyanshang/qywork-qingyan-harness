@@ -1,15 +1,6 @@
-/* 账号：侧栏入口、账号弹窗、登录表单、Token 活动方格。
+/* 账号：头像、账号弹窗、登录表单、Token 活动方格。
  *
  * 由 `../app.css` 引入；不要单独 import 本文件。 */
-
-/* ── 侧栏入口 ── */
-
-.account-entry-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 
 /* 头像：用户名的首字符，未设置用户名时为邮箱首字母。只用中性色，强调色只用于主操作与选中状态（tokens.css 开头的规则）。 */
 .account-avatar {

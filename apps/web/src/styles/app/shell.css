@@ -265,6 +265,11 @@
   background: var(--bg-hover);
   color: var(--text-primary);
 }
+/* 按下时即显示选中底色：底部入口打开的弹窗与菜单显示期间保持 `.active`，按下与松开之间底色不回落。 */
+.nav-item:active {
+  background: var(--bg-active);
+  color: var(--text-primary);
+}
 /* 选中态只使用底色与主文字色，**不加粗**：会话是项目的子项，
    加粗后其字重超过上方的项目名，层级关系颠倒。 */
 .nav-item.active {
@@ -600,6 +605,60 @@
 .sidebar-foot {
   flex: none;
   padding: var(--s-2) var(--s-2) calc(var(--s-2) + var(--safe-bottom));
+}
+
+/* 最底部一行（`SettingsEntry`）：做法与项目行（`.project-head`）相同，行是容器，账号按钮占满剩余宽度，设置图标在行内右侧。
+   **悬停与选中底色设在整行上**，不设在账号按钮上：账号按钮只延伸到设置图标之前，底色会在中途截断。
+   设置图标的悬停底色（`.icon-btn:hover`）与选中底色是半透明色，叠加在整行底色之上，指示当前将点击的是图标。
+   高度由账号按钮决定，内距与 `.nav-item` 相同，与上方各行等高；未配置云端服务、只剩设置图标时由 `min-height` 保持同一高度。
+   长名称只在账号按钮内省略，完整名称在悬停提示中。 */
+.foot-row {
+  display: flex;
+  align-items: center;
+  min-height: 34px;
+  border-radius: var(--r-xs);
+  color: var(--text-secondary);
+  transition:
+    background var(--t-fast) var(--ease),
+    color var(--t-fast) var(--ease);
+}
+.foot-row:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.foot-row.active {
+  background: var(--bg-active);
+  color: var(--text-primary);
+}
+/* 只负责内距与布局，**不设底色**：底色由 `.foot-row` 覆盖整行。 */
+.foot-account {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  flex: 1;
+  min-width: 0;
+  padding: 6px var(--s-2);
+  color: inherit;
+  font-size: var(--fs-md);
+  text-align: left;
+}
+.foot-account-name {
+  min-width: 0;
+}
+.foot-settings {
+  position: relative;
+  margin: 0 3px 0 auto;
+}
+.foot-settings.active {
+  background: var(--bg-active);
+  color: var(--text-primary);
+}
+/* 新版本圆点放在图标右上角，不占用图标的宽度。 */
+.foot-settings-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  margin: 0;
 }
 
 /* ── 主区 ──

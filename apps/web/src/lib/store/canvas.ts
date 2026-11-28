@@ -6,6 +6,7 @@
 
 import type {
   CanvasCancelOutcome,
+  CanvasListResponse,
   CanvasOp,
   CanvasView,
   MediaOutput,
@@ -36,9 +37,14 @@ export type CanvasQuote = MediaQuote
 const post = <T>(path: string, body: unknown): Promise<T> =>
   client.api<T>(path, { method: 'POST', body: JSON.stringify(body) })
 
-/** 在工作区根新建一张空画布，返回它的工作区相对路径。 */
-export async function createCanvas(): Promise<string> {
-  return (await post<{ path: string }>('/api/canvas/new', {})).path
+/** 新建一张空画布，返回它的工作区相对路径。省略 `path` 时在工作区根按时间命名；给出时必须以 `.canvas.json` 结尾，已存在则失败。 */
+export async function createCanvas(path?: string): Promise<string> {
+  return (await post<{ path: string }>('/api/canvas/new', path ? { path } : {})).path
+}
+
+/** 工作区中的全部画布与修改时间，最近修改的在前。 */
+export async function listCanvases(): Promise<CanvasListResponse['canvases']> {
+  return (await client.api<CanvasListResponse>('/api/canvas/list')).canvases
 }
 
 export function readCanvas(path: string): Promise<CanvasView> {

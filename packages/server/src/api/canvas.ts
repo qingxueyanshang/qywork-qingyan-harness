@@ -1,13 +1,16 @@
 /**
- * 画布接口：读取、修改、新建、运行、取回、截取帧、发送前的花费。
+ * 画布接口：列出、读取、修改、新建、运行、取回、截取帧、发送前的花费。
  *
  * 写入与生成全部交给 `canvas/service.ts` 的画布服务，此处只负责入参校验与返回结构。入参不合法时返回 422 且不写入磁盘，
  * 运行中的冲突返回 409；运行与取回在校验通过、卡片已标为运行中之后立即返回，不占用请求：
  * 关闭标签页不会中断已付费的调用，结果经 `canvas.run` 与 `file.changed` 事件送达。
  */
 
+import { stat } from 'node:fs/promises'
+import { join } from 'node:path'
 import { lookupMediaModel, MediaError, quoteMedia } from '@qywork/ai'
 import {
+  type CanvasListResponse,
   type CanvasOp,
   type CanvasView,
   MEDIA_OUTPUTS,
@@ -97,6 +100,20 @@ export const handleCanvasApi: ApiHandler = async (url, req, d) => {
       const path = url.searchParams.get('path')
       if (!path) return invalid('缺少画布路径')
       return json(await d.canvas.docs.read(d.workspaceRoot, path))
+    }
+
+    // 画布检索面板的列表：只对画布文件读取修改时间，数量小。列出与读取之间被删除的文件不列入。
+    if (p === '/api/canvas/list' && req.method === 'GET') {
+      const entries = await Promise.all(
+        (await d.canvas.docs.list(d.workspaceRoot)).map(async (path) => {
+          const info = await stat(join(d.workspaceRoot, path)).catch(() => null)
+          return info ? { path, modifiedAt: info.mtimeMs } : null
+        }),
+      )
+      const res: CanvasListResponse = {
+        canvases: entries.filter((e) => e !== null).sort((a, b) => b.modifiedAt - a.modifiedAt),
+      }
+      return json(res)
     }
 
     if (req.method !== 'POST') return null
@@ -208,7 +225,8 @@ export const handleCanvasApi: ApiHandler = async (url, req, d) => {
     }
 
     if (p === '/api/canvas/new') {
-      return json({ path: await d.canvas.docs.create(d.workspaceRoot) })
+      const path = text(b.path)
+      return json({ path: await d.canvas.docs.create(d.workspaceRoot, path ? { path } : {}) })
     }
 
     if (p === '/api/canvas/quote') {

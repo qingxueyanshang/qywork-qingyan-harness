@@ -39,7 +39,7 @@ export type PanelView = 'todos' | 'files' | 'changes' | 'runs'
  * 因此没有序号，标题即对应节点的名称。两者区分是因为来源不同：
  * 前者是子会话（有正文与工具卡），后者是本机另一个进程输出的文本流。
  *
- * `canvas` 是画布，每页对应一个 `*.canvas.json`（`path`），从看板新建或从文件树打开。
+ * `canvas` 是画布，每页对应一个 `*.canvas.json`（`path`），从画布检索面板打开或新建，或从文件树打开。
  *
  * `file` 是文件预览页，每页对应一个工作区文件（`path`），从看板的 Office 行选择文件后打开。
  *

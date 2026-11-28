@@ -15,6 +15,9 @@ export function canvasAvailable(): boolean {
   return typeof matchMedia === 'function' && matchMedia('(pointer: fine)').matches
 }
 
+/** 画布检索面板是否打开。左栏底部的「无限画布」与看板的「无限画布」行都打开它。 */
+export const [canvasPickerOpen, setCanvasPickerOpen] = createSignal(false)
+
 /** 页签名称：去掉 `.canvas.json` 后缀的文件名。 */
 export function canvasTitle(path: string): string {
   const name = path.split('/').pop() ?? path

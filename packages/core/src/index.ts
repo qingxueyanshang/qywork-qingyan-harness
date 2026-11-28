@@ -525,6 +525,7 @@ export type {
 export { SUBAGENT_NODE_ID, sharedPanelTabId } from './protocol/events.ts'
 export type {
   Announcement,
+  CanvasListResponse,
   ClientLogEntry,
   ClientLogRequest,
   CloudAccountOverview,

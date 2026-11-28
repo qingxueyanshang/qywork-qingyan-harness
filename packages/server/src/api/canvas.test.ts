@@ -1,17 +1,18 @@
 /**
- * 覆盖 `api/canvas.ts`：入参校验、界面发起的生成不阻塞请求、花费记为无轮次的账目并在用量页列出、
+ * 覆盖 `api/canvas.ts`：画布列表与按路径新建、入参校验、界面发起的生成不阻塞请求、花费记为无轮次的账目并在用量页列出、
  * 发送前的花费、模型行只下发带界面名称的参数（`api/conversations.ts` 的 `MediaModelRow.params`）。
  *
  * 生成使用真实的端口与百炼适配器，端点是本机模拟服务：该服务暂缓返回响应，测试据此确认请求在生成结束之前已经返回。
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   type AgentEvent,
   applyCanvasOps,
+  type CanvasListResponse,
   type CanvasView,
   emptyCanvas,
   serializeCanvas,
@@ -119,6 +120,31 @@ function call(d: ApiDeps & { workspaceId: string }, path: string, body?: unknown
 }
 
 describe('画布接口', () => {
+  test('列出工作区中的画布与修改时间，最近修改的在前；新建可指定路径，已存在时返回 409 且不覆盖', async () => {
+    const { d, root } = await setup()
+    await mkdir(join(root, '分镜'), { recursive: true })
+    await writeFile(join(root, '分镜', '第1集.canvas.json'), serializeCanvas(emptyCanvas()))
+    await writeFile(join(root, 'notes.json'), '{}')
+    await utimes(join(root, PATH), new Date('2026-11-01'), new Date('2026-11-01'))
+    await utimes(
+      join(root, '分镜', '第1集.canvas.json'),
+      new Date('2026-11-20'),
+      new Date('2026-11-20'),
+    )
+    const list = async () =>
+      ((await (await call(d, '/api/canvas/list')).json()) as CanvasListResponse).canvases
+    expect(await list()).toEqual([
+      { path: '分镜/第1集.canvas.json', modifiedAt: new Date('2026-11-20').getTime() },
+      { path: PATH, modifiedAt: new Date('2026-11-01').getTime() },
+    ])
+
+    const made = await call(d, '/api/canvas/new', { path: '海报.canvas.json' })
+    expect(await made.json()).toEqual({ path: '海报.canvas.json' })
+    expect((await list())[0]?.path).toBe('海报.canvas.json')
+    const before = await readFile(join(root, PATH), 'utf8')
+    expect((await call(d, '/api/canvas/new', { path: PATH })).status).toBe(409)
+    expect(await readFile(join(root, PATH), 'utf8')).toBe(before)
+  })
   test('操作不合法时返回 422，文件字节不变', async () => {
     const { d, root } = await setup()
     const before = await readFile(join(root, PATH), 'utf8')

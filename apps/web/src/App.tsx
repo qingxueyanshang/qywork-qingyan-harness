@@ -31,6 +31,9 @@ const SettingsDialog = lazy(() =>
 // 账号弹窗同样仅在打开时下载。
 const AccountDialog = lazy(() => import('./components/account/AccountDialog.tsx'))
 const SquareDialog = lazy(() => import('./components/square/SquareDialog.tsx'))
+const CanvasPicker = lazy(() =>
+  import('./components/canvas/CanvasPicker.tsx').then((m) => ({ default: m.CanvasPicker })),
+)
 const ReleaseNotesDialog = lazy(() => import('./components/ReleaseNotesDialog.tsx'))
 const AnnouncementsDialog = lazy(() => import('./components/AnnouncementsDialog.tsx'))
 
@@ -42,6 +45,7 @@ import { observeClientErrors, report } from './lib/store/client-log.ts'
 import { cloudState, refreshCloudState } from './lib/store/cloud.ts'
 import {
   accountOpen,
+  canvasPickerOpen,
   client,
   closePanel,
   closeSettings,
@@ -62,6 +66,7 @@ import {
   panelMaximized,
   panelWidth,
   setAccountOpen,
+  setCanvasPickerOpen,
   setOpenFile,
   setState,
   settingsPage,
@@ -434,6 +439,11 @@ export function App() {
       <Show when={squareOpen() && squareAvailable()}>
         <Suspense>
           <SquareDialog />
+        </Suspense>
+      </Show>
+      <Show when={canvasPickerOpen()}>
+        <Suspense>
+          <CanvasPicker onClose={() => setCanvasPickerOpen(false)} />
         </Suspense>
       </Show>
       <Show when={releaseNotesShown()}>

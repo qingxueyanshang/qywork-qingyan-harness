@@ -124,7 +124,6 @@ beforeEach(async () => {
     announcementSeen: null,
     support: false,
     supportUnread: 0,
-    square: true,
   }
   await cloudStore.refreshCloudState()
   squareStore.setSquareOpen(false)
@@ -162,17 +161,31 @@ async function mount(view: () => JSX.Element) {
   }
 }
 
-test('入口只在已登录且云端开通创作广场时出现', async () => {
+test('入口常驻，只在未配置云端服务时不出现；已登录时打开创作广场，未登录时打开登录窗口；弹窗显示期间入口保持选中', async () => {
   const { SquareEntry } = await import('./SquareEntry.tsx')
   const view = await mount(() => (
     <ul>
       <SquareEntry />
     </ul>
   ))
-  expect(view.button('创作广场')).toBeDefined()
-  cloud = { ...(cloud as Extract<CloudState, { state: 'signed_in' }>), square: false }
+  const entry = () => view.button('创作广场')
+  entry()!.click()
+  expect(squareStore.squareOpen()).toBe(true)
+  expect(entry()!.classList.contains('active')).toBe(true)
+  squareStore.setSquareOpen(false)
+  expect(entry()!.classList.contains('active')).toBe(false)
+
+  cloud = { state: 'signed_out' }
   await cloudStore.refreshCloudState()
-  expect(view.button('创作广场')).toBeUndefined()
+  store.setAccountOpen(false)
+  entry()!.click()
+  expect(store.accountOpen()).toBe(true)
+  expect(squareStore.squareOpen()).toBe(false)
+  store.setAccountOpen(false)
+
+  cloud = { state: 'unavailable' }
+  await cloudStore.refreshCloudState()
+  expect(entry()).toBeUndefined()
   view.close()
 })
 

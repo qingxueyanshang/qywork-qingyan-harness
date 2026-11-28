@@ -1,5 +1,5 @@
 /**
- * 账号界面：`AccountEntry.tsx`（侧栏入口）、`AccountDialog.tsx`（账号弹窗，其中的手机接入见 `PairPanel.test.tsx`）、`LoginForm.tsx`（登录表单）、`NameEdit.tsx`（用户名的修改）、
+ * 账号界面：`../SettingsEntry.tsx`（侧栏最底部一行：账号与系统设置图标）、`AccountDialog.tsx`（账号弹窗，其中的手机接入见 `PairPanel.test.tsx`）、`LoginForm.tsx`（登录表单）、`NameEdit.tsx`（用户名的修改）、
  * `RechargeDialog.tsx`（充值窗口）、`RedeemDialog.tsx`（兑换码窗口）、`SupportDialog.tsx`（联系客服窗口）与 `lib/store/support.ts`、
  * `ActivityGrid.tsx`（Token 活动方格）、`../LoginGate.tsx`（首次启动的登录页），以及 `lib/store/cloud.ts`。
  * 服务端接口以替身代替，状态以替身返回值为准。
@@ -67,7 +67,6 @@ const SIGNED_IN: CloudState = {
   announcementSeen: null,
   support: true,
   supportUnread: 0,
-  square: true,
 }
 
 const USAGE: CloudUsage = {
@@ -335,13 +334,21 @@ async function mount(view: () => JSX.Element) {
   }
 }
 
+/** 挂载侧栏最底部一行。`account` 是账号按钮（未配置云端服务时为 null），`settings` 是只有图标的系统设置按钮。 */
 async function entry() {
-  const { AccountEntry } = await import('./AccountEntry.tsx')
-  return mount(() => (
+  const { SettingsEntry } = await import('../SettingsEntry.tsx')
+  const view = await mount(() => (
     <ul>
-      <AccountEntry />
+      <SettingsEntry />
     </ul>
   ))
+  return {
+    ...view,
+    account: () => view.host.querySelector<HTMLButtonElement>('.foot-account'),
+    row: () => view.host.querySelector<HTMLElement>('.foot-row')!,
+    settings: () => view.host.querySelector<HTMLButtonElement>('.foot-settings')!,
+    accountName: () => view.host.querySelector('.foot-account-name')?.textContent,
+  }
 }
 
 async function dialog(retryMs?: number) {
@@ -349,25 +356,36 @@ async function dialog(retryMs?: number) {
   return mount(() => <AccountDialog {...(retryMs === undefined ? {} : { retryMs })} />)
 }
 
-test('侧栏入口：未配置云端服务时不出现；未登录显示「登录」，已登录显示邮箱；点击打开账号弹窗', async () => {
+test('侧栏最底部一行：账号与只有图标的系统设置并排；未配置云端服务时只有设置图标；账号未登录为「登录」、已登录为邮箱；各自打开对应弹窗，账号弹窗显示期间整行选中，设置弹窗显示期间只有设置图标选中', async () => {
   cloud = { state: 'unavailable' }
   await cloudStore.refreshCloudState()
-  const hidden = await entry()
-  expect(hidden.host.querySelector('.account-entry')).toBeNull()
-  hidden.close()
+  const plain = await entry()
+  expect(plain.account()).toBeNull()
+  expect(plain.settings().textContent).toBe('')
+  expect(plain.settings().getAttribute('aria-label')).toBe('系统设置')
+  plain.settings().click()
+  expect(store.settingsPage()).toBe('general')
+  expect(plain.settings().classList.contains('active')).toBe(true)
+  store.closeSettings()
+  expect(plain.settings().classList.contains('active')).toBe(false)
+  plain.close()
 
   cloud = { state: 'signed_out' }
   await cloudStore.refreshCloudState()
   const out = await entry()
-  expect(out.text()).toBe('登录')
+  expect(out.accountName()).toBe('登录')
   out.close()
 
   cloud = SIGNED_IN
   await cloudStore.refreshCloudState()
   const view = await entry()
-  expect(view.text()).toContain('me@example.com')
-  ;(view.host.querySelector('.account-entry') as HTMLButtonElement).click()
+  expect(view.accountName()).toBe('me@example.com')
+  view.account()!.click()
   expect(store.accountOpen()).toBe(true)
+  expect(view.row().classList.contains('active')).toBe(true)
+  expect(view.settings().classList.contains('active')).toBe(false)
+  store.setAccountOpen(false)
+  expect(view.row().classList.contains('active')).toBe(false)
   view.close()
 })
 
@@ -809,7 +827,7 @@ test('用户名：未设置时入口显示邮箱、弹窗显示「设置用户�
   const saves = () => calls.filter((c) => c === 'PUT /api/cloud/name').length
   await until(() => nameButton() !== null)
   expect(nameButton()?.textContent).toBe('设置用户名')
-  expect(side.host.querySelector('.account-entry-name')?.textContent).toBe('me@example.com')
+  expect(side.accountName()).toBe('me@example.com')
   expect(side.host.querySelector('.account-avatar')?.textContent).toBe('M')
 
   // Escape 放弃：不写入，账号弹窗保留。
@@ -828,7 +846,7 @@ test('用户名：未设置时入口显示邮箱、弹窗显示「设置用户�
   input()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
   await until(() => nameButton()?.textContent === '青学')
   expect(saves()).toBe(1)
-  expect(side.host.querySelector('.account-entry-name')?.textContent).toBe('青学')
+  expect(side.accountName()).toBe('青学')
   expect(side.host.querySelector('.account-avatar')?.textContent).toBe('青')
   expect(view.host.querySelector('.account-email')?.textContent).toBe('me@example.com')
 
@@ -853,7 +871,7 @@ test('用户名：未设置时入口显示邮箱、弹窗显示「设置用户�
   ;(input() as HTMLInputElement).value = ''
   input()?.dispatchEvent(new Event('blur'))
   await until(() => nameButton()?.textContent === '设置用户名')
-  expect(side.host.querySelector('.account-entry-name')?.textContent).toBe('me@example.com')
+  expect(side.accountName()).toBe('me@example.com')
   store.setAccountOpen(false)
   side.close()
   view.close()

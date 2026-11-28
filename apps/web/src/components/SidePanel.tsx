@@ -8,11 +8,9 @@ import {
   canvasAvailable,
   closePanel,
   closePanelTab,
-  createCanvas,
   explainApiError,
   isDesktopShell,
   openBrowserTab,
-  openFileInPanel,
   openFileTab,
   openPanelTab,
   openWorkbenchTab,
@@ -23,6 +21,7 @@ import {
   panelWidth,
   refreshWorkbenches,
   resizePanel,
+  setCanvasPickerOpen,
   setSidePanel,
   setState,
   sidePanel,
@@ -130,12 +129,6 @@ function tabView(tab: PanelTab): Component<{ tab: PanelTab; visible: boolean }> 
   return TAB_VIEWS[tab.kind] as Component<{ tab: PanelTab; visible: boolean }>
 }
 
-/** 看板上的「无限画布」：在工作区根新建一张空画布并打开它。 */
-async function openNewCanvas(): Promise<void> {
-  const path = await createCanvas()
-  openFileInPanel(path)
-}
-
 /**
  * 看板 Office 行打开的文件选择框的格式，`null` 为未打开。放在模块级：选择框在看板关闭之后才显示，
  * 不能属于看板组件；`SidePanel` 卸载时清除。
@@ -148,7 +141,7 @@ const [officePick, setOfficePick] = createSignal<OfficeFormat | null>(null)
  *
  * 各行的可用条件如下，不要按标签推测：终端依赖 Rust 侧的 PTY，只在桌面端可用；内置浏览器由
  * 桌面外壳的宿主承载（Windows 嵌入面板，macOS 与 Linux 显示在浏览器的独立窗口中），
- * 宿主连接后才可用，其他端经服务端远程查看；宿主未连接时其他端改用 HTTP 网页预览（iframe，只读）。无限画布只在鼠标端提供入口（`canvasAvailable`）；
+ * 宿主连接后才可用，其他端经服务端远程查看；宿主未连接时其他端改用 HTTP 网页预览（iframe，只读）。无限画布只在鼠标端提供入口（`canvasAvailable`），打开与左栏共用的画布检索面板；
  * Word、PPT 与 Excel 打开工作区文件选择框（只列出 `packages/server/src/files.ts` 的 `classify` 归入 docx、pptx
  * 或 xlsx 格式的文件），选中后新开文件预览页。
  */
@@ -200,13 +193,7 @@ const PREVIEW_SOURCES: {
     label: '无限画布',
     icon: IconCanvas,
     show: canvasAvailable,
-    open: () =>
-      void openNewCanvas().catch((e: unknown) =>
-        setState('notice', {
-          reason: 'canvas_create_failed',
-          message: `无法新建画布：${explainApiError(e, '请求失败')}`,
-        }),
-      ),
+    open: () => setCanvasPickerOpen(true),
   },
 ]
 

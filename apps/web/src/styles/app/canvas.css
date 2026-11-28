@@ -2190,3 +2190,114 @@ button.canvas-input:hover {
   width: 100%;
   height: 100%;
 }
+
+/* ── 画布检索面板（`CanvasPicker`）──
+   宽高固定：结果数量变化时框不缩放，结果在列表内滚动。窄屏下取视口减去遮罩内边距，仍是打开时确定的固定值。 */
+.canvas-entry-picker {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(520px, calc(100vw - 2 * var(--s-4)));
+  /* 高度用 svh 不用 vh：iOS Safari 的 100vh 含工具栏遮住的部分，svh 为工具栏显示时的可见高度，打开期间不变。 */
+  height: min(480px, calc(100svh - 2 * var(--s-4)));
+  overflow: hidden;
+  background: var(--bg-raised);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-lg);
+}
+/* 标题行只放标题。右内距留出关闭按钮的位置，高度与 28px 的关闭按钮对齐。 */
+.canvas-entry-picker-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  min-height: calc(28px + var(--dialog-close-inset));
+  padding: var(--dialog-close-inset) calc(28px + var(--dialog-close-inset) * 2) 0 var(--s-4);
+}
+/* 与设置、账号、创作广场等弹窗相同：固定在右上角，到上边与右边的距离均为 `--dialog-close-inset`。 */
+.canvas-entry-picker-close {
+  position: absolute;
+  top: var(--dialog-close-inset);
+  right: var(--dialog-close-inset);
+  z-index: 1;
+}
+.canvas-entry-picker-head > h2 {
+  margin: 0;
+  font-size: var(--fs-md);
+  font-weight: 600;
+}
+.canvas-entry-picker > input {
+  flex: none;
+  margin: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+  outline: none;
+}
+.canvas-entry-picker > input:focus {
+  border-color: var(--border-focus);
+}
+.canvas-entry-picker-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 4px 4px;
+}
+.canvas-entry-picker-list > button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: var(--r-md);
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+  text-align: left;
+}
+.canvas-entry-picker-list > button:hover {
+  background: var(--bg-hover);
+}
+/* 名称在前、目录为次级文字，两者按剩余宽度截断；「已打开」与修改时间靠右且不收缩。完整路径在悬停提示中。 */
+.canvas-entry-picker-name {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.canvas-entry-picker-dir {
+  flex: 0 1000 auto;
+  min-width: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+}
+.canvas-entry-picker-open {
+  flex: none;
+  margin-left: auto;
+  padding: 0 6px;
+  border-radius: var(--r-xs);
+  background: var(--bg-active);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+}
+.canvas-entry-picker-time {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+.canvas-entry-picker-open + .canvas-entry-picker-time {
+  margin-left: 0;
+}
+.canvas-entry-picker-group {
+  padding: 10px 8px 4px;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+}
+.canvas-entry-picker-error {
+  padding: 6px 8px;
+  color: var(--danger);
+  font-size: var(--fs-sm);
+}

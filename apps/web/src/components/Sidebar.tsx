@@ -2,26 +2,27 @@ import { createEffect, createMemo, createResource, createSignal, For, Show } fro
 import { embedded, postBack } from '../lib/embed.ts'
 import { createHeld, loaded } from '../lib/resource.ts'
 import { sessionSignal } from '../lib/session.ts'
-import { hasAppUpdate } from '../lib/store/app-update.ts'
 import {
   activateWorkspace,
+  canvasAvailable,
+  canvasPickerOpen,
   explainApiError,
   isDesktopShell,
   type KnownWorkspace,
   loadConversations,
   loadKnownWorkspaces,
   newConversation,
-  openSettings,
   selectConversation,
+  setCanvasPickerOpen,
   state,
   toggleSidebar,
   workspace,
 } from '../lib/store/index.ts'
-import { AccountEntry } from './account/AccountEntry.tsx'
 import { ConversationRow } from './ConversationRow.tsx'
-import { IconChevron, IconPanel, IconPlus, IconSettings } from './Icons.tsx'
+import { IconCanvas, IconChevron, IconPanel, IconPlus } from './Icons.tsx'
 import { NewProjectDialog } from './NewProjectDialog.tsx'
 import { ProjectRow } from './ProjectRow.tsx'
+import { SettingsEntry } from './SettingsEntry.tsx'
 import { SquareEntry } from './square/SquareEntry.tsx'
 
 /**
@@ -264,19 +265,25 @@ export function Sidebar(props: { onClose?: () => void }) {
             不要把定时任务 / 记忆与技能 / 插件 / Agent 团队 / 手机接入并列放在此处：
             它们是「设置」的子项，每增加一项能力就多一行，配置项最终会挤占会话
             列表的空间，而左栏的主要职责是会话。它们是设置弹窗中的五个类目。
-            账号与创作广场不是设置的子项：它们打开独立的弹窗，数据来自云端。 */}
+            无限画布与创作广场各占一行；最底部一行并排账号与只有图标的系统设置（`SettingsEntry`）。
+            都常驻，不按账号状态显示或隐藏。 */}
         <ul class="nav-list">
-          <AccountEntry />
+          {/* 新建画布的入口只在鼠标端提供，理由见 `canvasAvailable`。 */}
+          <Show when={canvasAvailable()}>
+            <li>
+              <button
+                class="nav-item"
+                classList={{ active: canvasPickerOpen() }}
+                type="button"
+                onClick={() => setCanvasPickerOpen(true)}
+              >
+                <IconCanvas size={15} />
+                无限画布
+              </button>
+            </li>
+          </Show>
           <SquareEntry />
-          <li>
-            <button class="nav-item" type="button" onClick={() => openSettings()}>
-              <IconSettings size={15} />
-              系统设置
-              <Show when={hasAppUpdate()}>
-                <span class="app-update-dot" role="img" aria-label="有新版本" />
-              </Show>
-            </button>
-          </li>
+          <SettingsEntry />
         </ul>
       </footer>
 

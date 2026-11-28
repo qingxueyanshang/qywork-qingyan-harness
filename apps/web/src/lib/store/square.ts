@@ -18,10 +18,9 @@ import { cloudState } from './cloud.ts'
 /** 创作广场弹窗是否打开。与账号弹窗相同，整页刷新后恢复。 */
 export const [squareOpen, setSquareOpen] = sessionSignal<boolean>('qywork.square.open', false)
 
-/** 已登录且云端已开通创作广场。入口与弹窗都按它判定。 */
+/** 创作广场可以打开：已登录。未登录时入口打开登录窗口，弹窗不显示。 */
 export function squareAvailable(): boolean {
-  const s = cloudState()
-  return s?.state === 'signed_in' && s.square
+  return cloudState()?.state === 'signed_in'
 }
 
 export interface SquarePage {

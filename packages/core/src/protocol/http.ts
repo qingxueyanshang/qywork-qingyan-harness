@@ -246,8 +246,6 @@ export type CloudState =
       support: boolean
       /** 客服回复中未读的条数。云端暂时无法访问时为 0。 */
       supportUnread: number
-      /** 云端已开通创作广场；false 时左栏不显示「创作广场」。云端暂时无法访问时为 false。 */
-      square: boolean
     }
 
 /** 客服对话中的一个附件。内容经 `GET /api/cloud/support/files/:id` 读取。 */
@@ -432,6 +430,14 @@ export interface ConversationUsageResponse {
 export interface ConversationBoardResponse {
   subagents: { id: ConversationId; title: string; kind: SubagentKind }[]
   canvases: string[]
+}
+
+/**
+ * `GET /api/canvas/list`：工作区中的全部画布文件（工作区相对路径）与各自的修改时间（毫秒），最近修改的在前。
+ * 供画布检索面板使用；按名称筛选在界面中进行。
+ */
+export interface CanvasListResponse {
+  canvases: { path: string; modifiedAt: number }[]
 }
 
 /**
