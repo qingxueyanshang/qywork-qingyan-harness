@@ -340,6 +340,18 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
         { id: 'r7', credits: 0, status: 0, errorCode: 'media_unknown_stuck' },
         { id: 'r8', credits: 0, status: 402, errorCode: 'insufficient_credits' },
         { id: 'r9', credits: 0.02, status: 200, errorCode: 'client_disconnected' },
+        // 云端未返回 `failure` 时按状态码与错误码得出说明。原始失败形状：流内报错显示为「200 请求被拒绝」。
+        { id: 'r10', credits: 0, status: 200, errorCode: 'upstream_stream_error' },
+        { id: 'r11', credits: 0.1, status: 504, errorCode: 'stream_interrupted' },
+        // 云端返回的说明原样显示，包括 null。
+        {
+          id: 'r12',
+          credits: 0,
+          status: 502,
+          errorCode: 'upstream_502',
+          failure: '上游服务暂时不可用',
+        },
+        { id: 'r13', credits: 0.5, status: 200, errorCode: null, failure: null },
       ])
     }
     if (path === '/v1/catalog' && authed) {
@@ -670,13 +682,17 @@ test('账号概览以设备密钥一次读取账号、用量、型号与第一�
   expect(await account.requests('2026-11-01T00:00:00.000Z', 50)).toEqual([
     { id: 'r1', credits: 0.5, failure: null },
     { id: 'r2', credits: 0, failure: '429 请求过多' },
-    { id: 'r3', credits: 0.1, failure: '连接中断' },
-    { id: 'r4', credits: 0, failure: '服务中断，积分已退回' },
-    { id: 'r5', credits: 0, failure: '生成失败，积分已退回' },
-    { id: 'r6', credits: 0, failure: '已撤销，积分已退回' },
-    { id: 'r7', credits: 0, failure: '结果不明，积分已退回' },
+    { id: 'r3', credits: 0.1, failure: '输出中断' },
+    { id: 'r4', credits: 0, failure: '云端服务中断' },
+    { id: 'r5', credits: 0, failure: '生成失败' },
+    { id: 'r6', credits: 0, failure: '已撤销' },
+    { id: 'r7', credits: 0, failure: '结果不明' },
     { id: 'r8', credits: 0, failure: '积分不足' },
-    { id: 'r9', credits: 0.02, failure: '已中断' },
+    { id: 'r9', credits: 0.02, failure: '客户端断开' },
+    { id: 'r10', credits: 0, failure: '上游中途报错' },
+    { id: 'r11', credits: 0.1, failure: '上游响应超时' },
+    { id: 'r12', credits: 0, failure: '上游服务暂时不可用' },
+    { id: 'r13', credits: 0.5, failure: null },
   ] as never)
   expect(Object.fromEntries(new URLSearchParams(cloud.requestsQuery))).toEqual({
     limit: '50',

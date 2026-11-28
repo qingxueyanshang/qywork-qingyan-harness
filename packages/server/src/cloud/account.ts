@@ -245,11 +245,18 @@ export interface CloudAccountOptions {
   resendDelaysMs?: readonly number[]
 }
 
-/** 网关返回的请求记录：失败以状态码与网关的错误码表示，转为界面文字后交给账号界面。 */
-type GatewayRequest = Omit<CloudRequest, 'failure'> & { status: number; errorCode: string | null }
+/**
+ * 网关返回的请求记录。`failure` 是云端给出的失败说明，与后台、运行页的类别一致；云端未返回该字段时
+ * 按状态码与错误码得出（`failure`）。
+ */
+type GatewayRequest = Omit<CloudRequest, 'failure'> & {
+  status: number
+  errorCode: string | null
+  failure?: string | null
+}
 
-function toRequest({ status, errorCode, ...r }: GatewayRequest): CloudRequest {
-  return { ...r, failure: failure(status, errorCode) }
+function toRequest({ status, errorCode, failure: label, ...r }: GatewayRequest): CloudRequest {
+  return { ...r, failure: label === undefined ? failure(status, errorCode) : label }
 }
 
 /** 云端 `/v1/me` 的应答；云端未返回的可选字段取缺省值（`meOf`）。 */
@@ -314,21 +321,26 @@ const STALE_MS = 60_000
  */
 const PUSH_TRUST_MS = 10 * 60_000
 
-/** 网关错误码对应的说明。`upstream_<状态码>` 写成「状态码 名称」，与运行页的报错写法相同。 */
+/**
+ * 云端未返回失败说明时的说明，话术与云端的 `failureLabel` 相同。此时没有上游原文，上游失败无法归类，
+ * `upstream_<状态码>` 写成「状态码 名称」。
+ */
 function failure(status: number, errorCode: string | null): string | null {
   if (!errorCode) return null
   if (errorCode === 'insufficient_credits') return '积分不足'
-  if (errorCode === 'stream_interrupted') return '连接中断'
-  // 本机停止本轮或连接断开，云端随即中止上游并按估算结算。
-  if (errorCode === 'client_disconnected') return '已中断'
-  // 云端服务在请求进行中崩溃，预扣已全额退回。
-  if (errorCode === 'service_interrupted') return '服务中断，积分已退回'
-  if (errorCode === 'upstream_unreachable') return '无法连接模型服务'
+  if (errorCode === 'stream_interrupted') {
+    if (status === 200) return '输出中断'
+    return status === 504 ? '上游响应超时' : '上游响应中断'
+  }
+  if (errorCode === 'client_disconnected') return '客户端断开'
+  if (errorCode === 'service_interrupted') return '云端服务中断'
+  if (errorCode === 'upstream_unreachable') return '无法连接上游'
+  // 流内报错的状态码为 200，须先于下一行判定。
+  if (errorCode === 'upstream_stream_error') return '上游中途报错'
   if (errorCode.startsWith('upstream_')) return `${status} ${httpStatusName(status)}`
-  // 生成任务的三种不计费终态：预扣全额退回。
-  if (errorCode === 'media_failed') return '生成失败，积分已退回'
-  if (errorCode === 'media_cancelled') return '已撤销，积分已退回'
-  if (errorCode.startsWith('media_unknown_')) return '结果不明，积分已退回'
+  if (errorCode === 'media_failed') return '生成失败'
+  if (errorCode === 'media_cancelled') return '已撤销'
+  if (errorCode.startsWith('media_unknown_')) return '结果不明'
   return errorCode
 }
 
