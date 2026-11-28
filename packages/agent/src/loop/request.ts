@@ -17,7 +17,6 @@ import type {
   VideoRange,
   VideoRule,
   WireMessage,
-  WireToolCall,
 } from '@qywork/ai'
 import {
   computeCost,
@@ -35,7 +34,7 @@ import type { ContextBreakdown, ProviderRequestConfiguration, RunUsage } from '@
 import { COMPACT_PERCENT_DEFAULT, COMPACT_TRIGGER_FLOOR, emptyBreakdown } from '@qywork/core'
 import { type EnvelopeItem, isStoredToolImage } from '@qywork/store'
 import { IMAGES_OMITTED } from '../compaction.ts'
-import type { SinkPort, ToolOutcome } from '../registry.ts'
+import type { SinkPort } from '../registry.ts'
 import { videoMetaOf } from '../video-meta.ts'
 import { THUMBNAIL_BYTES, thumbnailOf } from './thumbnail.ts'
 
@@ -418,17 +417,28 @@ export function breakdownOf(req: ChatRequest, density: TokenDensity): ContextBre
   return out
 }
 
-/** 在活跃 run 中将工具执行结果构造为模型可见的信封。 */
-export function toolOutcomeContent(
-  call: WireToolCall,
-  outcome: ToolOutcome,
+/**
+ * 工具执行结果的模型可见内容。实时 transcript（`tool-wave.ts`）与投影历史（`runtime/transcript.ts`）都由此生成，
+ * 两侧逐字一致由同一个函数保证；不要在任何一侧另行构造信封。
+ *
+ * 信封不含调用编号：编号由接口生成，接口可以在其中放入任意内容（实测某接口放入了数万字符的思考签名）。
+ * 取回地址只在收纳与媒体改写时写入（`step_id`）。
+ */
+export function toolMessageContent(
+  tool: string,
+  outcome: {
+    status: string
+    executed?: boolean
+    message: string
+    resources?: readonly { resourceId?: string }[]
+    data?: Record<string, unknown>
+  },
 ): string | ContentBlock[] {
-  const resources = (outcome.resources ?? []).map((r) => r.resourceId)
+  const resources = (outcome.resources ?? []).flatMap((r) => (r.resourceId ? [r.resourceId] : []))
   const result = envelopeResult(outcome.data)
   return toolResultContent(
     JSON.stringify({
-      call_id: call.id,
-      tool: call.name,
+      tool,
       status: outcome.status,
       executed: outcome.executed,
       summary: outcome.message,
@@ -619,7 +629,7 @@ export function videoRangeCause(meta: VideoMeta, range: VideoRange): string | nu
   const why = videoOutOfRange(meta, range)
   const seconds = meta.seconds === null ? '' : `${Number(meta.seconds.toFixed(1))} 秒`
   if (why === 'bytes') {
-    return `该视频 ${(meta.bytes / 1024 / 1024).toFixed(1)} MB，超出请求中常驻媒体的上限，且当前接口不支持上传`
+    return `该视频 ${(meta.bytes / 1024 / 1024).toFixed(1)} MB，超出请求中可保留的媒体上限，且当前接口不支持上传`
   }
   if (why === 'unknown')
     return '该视频的容器中无法读取时长或画面尺寸（录制时未写入时长，或文件不完整），接口无法解析'
@@ -761,7 +771,7 @@ export const ATTACHMENT_IMAGES_REDUCED = `（本条消息附带的图片此前�
  *
  * 写明这是缩略图与原图的取回方式：缺少说明时模型会把缩略图当作原图，把无法看清的细线、描边、小字判为不存在。
  */
-export const IMAGES_REDUCED = `此图像此前已按原尺寸随请求发送给你，现为长边 ${THUMBNAIL_EDGE} 像素的缩略图（请求中的图像与视频合计超过约 ${MEDIA_RETAIN_HIGH_BYTES / 1024 / 1024} MB 时，较早的图片从最早的一批起缩小）。需要原尺寸的细节时，用 read_file 的 region 截取局部，或通过 read_history 按 call_id 取回原图；取回的原图计入同一上限。`
+export const IMAGES_REDUCED = `此图像此前已按原尺寸随请求发送给你，现为长边 ${THUMBNAIL_EDGE} 像素的缩略图：请求中的图像与视频合计超过约 ${MEDIA_RETAIN_HIGH_BYTES / 1024 / 1024} MB 时，较早的图片从最早的一批起缩小。需要原尺寸的细节时，用 read_file 的 region 截取局部，或用 read_history 按 step_id 取回原图，取回的原图计入同一上限。`
 
 /**
  * 按 `evictedMedia` 的结果改写一条消息的媒体。
@@ -800,14 +810,15 @@ export function omitImages(m: WireMessage, level: MediaLevel): WireMessage {
   } catch {
     return m
   }
+  const address = m._record ? { step_id: m._record } : {}
   if (level === 'thumbnail') {
-    const marked = JSON.stringify({ ...env, images_reduced: IMAGES_REDUCED })
+    const marked = JSON.stringify({ ...address, ...env, images_reduced: IMAGES_REDUCED })
     return {
       ...m,
       content: m.content.map((b) => (b === text ? { type: 'text', text: marked } : reduce(b))),
     }
   }
-  const omitted = JSON.stringify({ ...env, images_omitted: IMAGES_OMITTED })
+  const omitted = JSON.stringify({ ...address, ...env, images_omitted: IMAGES_OMITTED })
   const texts = m.content.filter((b) => b.type === 'text' && b !== text)
   return { ...m, content: texts.length ? [{ type: 'text', text: omitted }, ...texts] : omitted }
 }

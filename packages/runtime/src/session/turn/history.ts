@@ -131,6 +131,11 @@ export async function buildRunHistory(session: SessionState, ask: AskState): Pro
         headTokens: envelopeHeadTokens(anchored.sentCategories),
         // 指纹不匹配时由 loop 替换头部（切换模型时才失效）：只有装配完成后才能确定本轮的信封。
         envelopeFingerprint: anchored.cacheRouteFingerprint,
+        prompt:
+          (anchored.providerInputTokens ?? 0) +
+          (anchored.providerCachedTokens ?? 0) +
+          (anchored.providerCacheWriteTokens ?? 0),
+        measured: anchored.measuredInputTokens,
       }
     : null
   return {

@@ -81,6 +81,14 @@ export function stepStamp(runId: string, seq: number): string {
 }
 
 /**
+ * 执行记录地址：摘要中的 `[action:…]`、收纳后信封中的 `step_id` 与 `read_history` 的 `step_id` 参数都使用这一写法。
+ * 不要只写 step id：它在跨 run 的会话中不唯一。
+ */
+export function recordAddress(runId: string, stepId: string): string {
+  return `${runId}:${stepId}`
+}
+
+/**
  * 一条消息在折叠顺序中的位置。`null` 表示不参与折叠（摘要投影等无戳消息）。
  *
  * 先比较消息 id，同一消息内再比较 step 戳：消息本体的戳为空串，排在其执行记录之前。
@@ -129,7 +137,7 @@ export function compactionRecordOf(m: CompactionManifest): {
 /**
  * 收纳一条消息：只保留信封，保留部分的字节不改写。
  *
- * 工具结果只保留 `call_id / tool / status / executed / summary` 与落盘定位符 `resources`，
+ * 工具结果只保留 `step_id / tool / status / executed / summary` 与落盘定位符 `resources`，
  * 移除正文：超过投递上限的正文已写入 sink，`read_resource` 可按这些 id 取回原文。
  * 调用参数中的长字符串（如 `write_file` 的完整正文）折叠为摘录与标记。
  *
@@ -141,7 +149,7 @@ export function compactionRecordOf(m: CompactionManifest): {
  */
 export function condenseMessage(m: WireMessage): WireMessage {
   if (m.role === 'tool') {
-    const content = condenseToolResult(m.content)
+    const content = condenseToolResult(m.content, m._record)
     return content === m.content ? m : { ...m, content }
   }
   if (!m.toolCalls?.length) return m
@@ -162,9 +170,12 @@ export function condenseMessage(m: WireMessage): WireMessage {
  * 修改上限时一并修改（有测试核对）。写明「取回的画面计入同一上限」：模型在读取本说明时决定是否取回。
  */
 export const IMAGES_OMITTED =
-  '此图像或视频此前已随请求发送给你，现已从请求中移出（请求中的图像与视频合计超过约 8 MB 时，较早的图片先缩小为缩略图，缩略图合计超过约 5 MB 时从最早的一批起移出，视频直接移出；或这段上下文已压缩）。需要画面时，通过 read_history 按 call_id 取回；取回的画面计入同一上限。'
+  '此图像或视频此前已随请求发送给你，现已从请求中移出。请求中的图像与视频合计超过约 8 MB 时，较早的图片先缩小为缩略图；缩略图合计超过约 5 MB 时，从最早的一批起移出；视频直接移出；上下文压缩时同样移出。需要画面时，用 read_history 按 step_id 取回，取回的画面计入同一上限。'
 
-function condenseToolResult(content: WireMessage['content']): WireMessage['content'] {
+function condenseToolResult(
+  content: WireMessage['content'],
+  record: string | undefined,
+): WireMessage['content'] {
   /*
    * 块数组：丢弃媒体块与信封之后的附带文本块（`loop/request.ts` 的 `textsOf`），只收纳文本信封，
    * 丢弃媒体时在信封中标记 `images_omitted`，丢弃附带文本块时标记 `result_omitted`。
@@ -172,7 +183,7 @@ function condenseToolResult(content: WireMessage['content']): WireMessage['conte
    * 装配时仍保留的媒体（`loop/request.ts` 的 `evictedMedia` 未换出的部分）位于收纳线之前时同样丢弃：
    * 触发压缩说明上下文空间已紧张，较早轮次的媒体最先移出。标记不可省略：收纳后的信封与新生成的
    * 成功信封形状相同，缺少该字段时模型会认为图像仍然可见。需要再次查看时按原路径重新 `read_file`，
-   * 或用 `call_id` 经 `read_history` 取回。附带文本块是结果正文，只有它时信封中没有 `result`，
+   * 或用 `step_id` 经 `read_history` 取回。附带文本块是结果正文，只有它时信封中没有 `result`，
    * 不另行标记时模型无法得知正文已移除。
    *
    * 不要改为 `return content` 原样返回，否则带图的工具结果永远无法收纳。
@@ -190,12 +201,14 @@ function condenseToolResult(content: WireMessage['content']): WireMessage['conte
         ...(dropped ? { images_omitted: IMAGES_OMITTED } : {}),
         ...(droppedText ? { result_omitted: true } : {}),
       }),
+      record,
     )
   }
   const env = parseEnvelope(content)
   if (!env) return content
+  // 地址只在收纳后写入：正文仍在请求中时不需要取回地址，接口生成的调用编号不进入模型可见的正文。
   return JSON.stringify({
-    call_id: env.call_id,
+    ...(record ? { step_id: record } : {}),
     tool: env.tool,
     status: env.status,
     executed: env.executed,

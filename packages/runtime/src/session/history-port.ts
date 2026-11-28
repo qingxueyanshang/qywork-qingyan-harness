@@ -108,13 +108,6 @@ export function historyPortFor(
         if (st?.kind !== 'tool_action') return null
         return stepRecord(loadToolImages(store, content, [st])[0]!)
       },
-      byCallId: (callId) => {
-        for (const run of listRuns(store, cid)) {
-          const st = listSteps(store, run.id).find((x) => x.toolCallId === callId)
-          if (st) return stepRecord(loadToolImages(store, content, [st])[0]!)
-        }
-        return null
-      },
       search: (query, limit) => {
         const hits: { id: string; kind: 'message' | 'step'; line: string }[] = []
         const needle = query.toLowerCase()

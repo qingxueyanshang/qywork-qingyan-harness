@@ -7,11 +7,11 @@ export const desktopWindowsTool: ToolSpec = {
   ...BASE,
   name: 'desktop_windows',
   description:
-    '列出用户桌面上当前打开的顶层窗口。操作本机应用应使用桌面工具，不得通过 run_command 截图或注入鼠标、键盘事件。' +
+    '列出用户桌面上当前打开的顶层窗口。操作本机应用使用桌面工具，截图与鼠标、键盘输入都经桌面工具完成，不经 run_command。' +
     'title 为系统窗口标题，可能与当前页面或会话不一致；操作目标应依据最新截图或控件确认。' +
     'windowId 是后续调用的入口，窗口重建后失效。' +
     'foregroundEnabled 是当前前台操作开关；为 false 时只能使用 background 动作，' +
-    '需要前台操作的任务用 write_todos 把该项标为 blocked（user_only），由用户开启，不要重试或更换目标绕过。',
+    '需要前台操作的任务用 write_todos 把该项标为 blocked（user_only），由用户开启，不重试，也不更换目标。',
   parameters: { type: 'object', properties: {}, additionalProperties: false },
   verb: '列出',
   object: () => '窗口',

@@ -227,7 +227,7 @@ function outcomeVideoMeta(entry: unknown): VideoMeta | null {
  * 图片按宽高、视频按时长与画面尺寸计（`estimateImage`、`estimateVideo`），附带文本块按声明的特征计数计
  * （`loop/request.ts` 的 `textsOf`，经 `estimateContent`），与请求侧的计算方法一致。
  *
- * 信封中 `call_id` / `tool` / `status` 等固定键约数十 token，不在此计算，由软阈值以上的预留空间覆盖。
+ * 信封中 `tool` / `status` 等固定键约数十 token，不在此计算，由软阈值以上的预留空间覆盖。
  */
 export function outcomeTokens(
   parts: { message: string; data?: Record<string, unknown> | undefined },
@@ -412,7 +412,7 @@ export function continuationNote(head: HeadDelivery): string {
   const rest = head.totalBytes - head.nextOffset
   if (head.resource) {
     return (
-      `\n\n[超出上下文剩余空间，已投递 ${head.nextOffset} / ${head.totalBytes} 字节。` +
+      `\n\n[超出上下文剩余空间，已返回 ${head.nextOffset} / ${head.totalBytes} 字节。` +
       `完整内容已保存为 ${head.resource.resourceId}，用 read_resource 从 offset=${head.nextOffset} 续读。]`
     )
   }

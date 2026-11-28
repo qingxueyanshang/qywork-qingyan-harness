@@ -24,6 +24,7 @@ import {
   condenseMessage,
   cutKey,
   projectManifest,
+  recordAddress,
   softLimit,
   summaryCutOf,
   summaryHeadroom,
@@ -777,7 +778,7 @@ function actionOf(runId: string, step: Step): CompactionAction {
     }
   } | null
   return {
-    stepId: `${runId}:${step.id}`,
+    stepId: recordAddress(runId, step.id),
     tool: step.toolName ?? 'unknown',
     status: step.status,
     actionKind: payload?.action?.kind ?? null,

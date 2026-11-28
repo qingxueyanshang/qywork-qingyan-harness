@@ -198,6 +198,13 @@ export interface WireMessage {
    * 纯文本消息、用户消息与投影摘要不带该字段。
    */
   _batch?: string
+  /**
+   * 产生这条工具结果的执行记录地址（`agent` 的 `recordAddress`），与摘要中 `[action:…]` 的写法相同。**仅用于内部记账，不发送给 provider。**
+   *
+   * 只有已执行的工具调用的 tool 结果带有该字段。工具结果收纳、媒体缩小或移出时，信封中以 `step_id` 写入该地址，
+   * 模型据此用 `read_history` 取回原文。
+   */
+  _record?: string
 }
 
 /**

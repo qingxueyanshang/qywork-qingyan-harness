@@ -5,7 +5,7 @@ metadata:
   type: project
 ---
 
-`ModelSpec.density`（十项词法系数、图片与视频规则）按实测拟合，2026-10-27 实测了 8 档（含 qwen3.8-omni-flash，它不在用户的模型库中，经同一百炼接口调用）；Gemini 3.x Flash、Claude Fable 5.1、MiMo 因第三方接口限速或余额不足未测，使用默认档。
+`ModelSpec.density`（十项词法系数、图片与视频规则）按实测拟合，2026-10-27 实测了 8 档（含 qwen3.8-omni-flash，它不在用户的模型库中，经同一百炼接口调用）；Gemini 3.x Flash、Claude Fable 5.1、MiMo 因第三方接口限速或余额不足未测，使用默认档。2026-11-28 经第三方接口实测 Gemini 4 Neon 与 Carbon：与 Argon 逐项相差不超过 0.4%，共用 Argon 档；该接口对内容相同的请求带上前一轮问答，测量时附带随机 `metadata.user_id`，脚本为 `.tmp/ctx-probe/relay-sweep.ts`。
 
 步骤：`bun run .tmp/ctx-probe/run-all.sh <接口名> <模型>`（真实会话样本与 8 种尺寸图片）→ `density-extra.ts`（生僻字、其他字符、每条消息开销）→ `features.ts` → `fit5.py`（文字）与 `fit_images.py`（图片）→ `build-fixture.ts` 更新 `packages/ai/src/fixtures/token-samples.json`。
 

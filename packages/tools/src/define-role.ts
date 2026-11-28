@@ -58,13 +58,13 @@ export const defineRoleTool: ToolSpec = {
         enum: [...EFFORT_ORDER],
         description:
           '用户为该角色指定思考强度时填写，同时必须填写 model 与 provider：档位按该模型可选的档位校验。' +
-          '派发该角色且使用该模型时生效；不填 = 取模型配置中该模型的档位',
+          '派发该角色且使用该模型时生效；不填时取模型配置中该模型的档位',
       },
       allowedTools: {
         type: 'array',
         items: { type: 'string' },
         description:
-          '仅向该角色提供这些工具。空数组 = 不提供任何工具（纯分析角色）；不填 = 提供全部工具',
+          '仅向该角色提供这些工具。空数组表示不提供任何工具，用于纯分析角色；不填时提供全部工具',
       },
     },
     required: ['id', 'name', 'description', 'systemPrompt'],

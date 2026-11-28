@@ -94,7 +94,7 @@ describe('运行环境', () => {
     const lines = text.split('\n')
     expect(lines[0]).toBe('## 运行环境（本轮开始时读取本机目录）')
     expect(lines[1]).toStartWith(
-      '- Python 3.12.10：auto 模式下包只能装入工作区环境 .tmp/python，命令中的 python 与 pip 即该环境',
+      '- Python 3.12.10：「自动审批」模式下包只能装入工作区环境 .tmp/python，命令中的 python 与 pip 即该环境',
     )
     expect(lines[1]).toEndWith('全局环境不可写入。')
     expect(text).toContain('- 已安装的包（主动安装的 1 个，不含依赖）：numpy\n')
@@ -107,7 +107,7 @@ describe('运行环境', () => {
     expect(text).toContain('Systran/faster-whisper-base（.tmp/asr-models）')
     expect(text).toContain('Systran/faster-whisper-small（.tmp/asr-cache、.tmp/models/whisper）')
     expect(text).toContain(`Systran/faster-whisper-medium（${f.hub}）`)
-    expect(text).toEndWith('auto 模式下新下载的模型放在 .tmp/models 下。')
+    expect(text).toEndWith('「自动审批」模式下新下载的模型放在 .tmp/models 下。')
     expect(text).not.toContain('six')
     expect(text).not.toContain('ctranslate2')
 
@@ -141,7 +141,7 @@ describe('运行环境', () => {
     const failed = await describeEnvironment(f.ws, f.python, 'Error: [WinError 5] 拒绝访问', 'auto')
     expect(failed).toContain(
       `- Python：${f.python}。工作区环境 .tmp/python 创建失败（Error: [WinError 5] 拒绝访问），` +
-        'auto 模式下无法安装 Python 包；命令中的 python 为该解释器。',
+        '「自动审批」模式下无法安装 Python 包；命令中的 python 为该解释器。',
     )
     expect(await describeEnvironment(f.ws, f.python, null, 'full')).toContain(
       '以 python -m venv --system-site-packages .tmp/python 创建）。',

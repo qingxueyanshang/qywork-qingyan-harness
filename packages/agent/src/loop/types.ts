@@ -434,6 +434,10 @@ export interface RunInput {
      * 因此 null 只存在于存量行，此后的每一次请求都能进行指纹校验。
      */
     envelopeFingerprint: string | null
+    /** 该请求回报的输入量（含命中与写入，不含输出）。判定接口是否处理了完整的会话历史时与本轮回报比较。 */
+    prompt: number
+    /** 该请求的本地估算（`measuredInputTokens`）。本轮估算小于它时内容不是只追加，不与 `prompt` 比较。 */
+    measured: number
   }
   /**
    * 本会话已有「接口拒绝了包含图片的请求」的执行事实，且接口与模型与本轮相同。

@@ -54,12 +54,9 @@ function memHistory(): HistoryPort {
       texts: [{ type: 'text', text: DECLARED_MARKER, features: textFeatures(DECLARED_BODY) }],
     },
   }
-  // 已收纳的工具结果只剩信封，信封中的 call_id 是它唯一的定位标识。
-  const byCall: Record<string, string> = { call_9: 'rn_1:7' }
   const child: HistoryPort = {
     message: (id) => (id === 'ms_c' ? { role: 'assistant', content: '子 agent 的产出' } : null),
     step: () => null,
-    byCallId: () => null,
     search: (query) =>
       '子 agent 的产出'.includes(query)
         ? [{ id: 'ms_c', kind: 'message' as const, line: '子 agent 的产出' }]
@@ -70,7 +67,6 @@ function memHistory(): HistoryPort {
     forSubagent: (id) => (id === 'cv_child' ? child : null),
     message: (id) => messages[id] ?? null,
     step: (id) => steps[id] ?? null,
-    byCallId: (callId) => steps[byCall[callId] ?? ''] ?? null,
     search: (query, limit) => {
       const out: { id: string; kind: 'message' | 'step'; line: string }[] = []
       for (const [id, m] of Object.entries(messages)) {
@@ -149,7 +145,7 @@ describe('读取子 agent 的历史', () => {
     })
     const bare = await readHistoryTool.fn({ subagent: '审读' }, withDelegate)
     expect(bare.message).toBe(
-      '需提供 message_id、step_id、call_id、query 之一；读取子 agent 的历史同样需要其中一项，id 未知时用 query 检索',
+      '需提供 message_id、step_id、query 之一；读取子 agent 的历史同样需要其中一项，id 未知时用 query 检索',
     )
   })
 })
@@ -184,14 +180,14 @@ describe('取回原文', () => {
     expect((r.data as { content: string }).content).toBe('把签名算法定为 RS256，不要用 HS256')
   })
 
-  test('收纳后只剩信封时，用 call_id 取回完整记录', async () => {
-    const r = await run({ call_id: 'call_9' })
+  test('收纳后的信封给出 step_id，用它取回完整记录', async () => {
+    const r = await run({ step_id: 'rn_1:7' })
     expect(r.status).toBe('success')
     expect((r.data as { args: string }).args).toBe('{"path":"a.ts"}')
   })
 
-  test('未知 call_id 报 not_found', async () => {
-    expect((await run({ call_id: 'call_nope' })).errorKind).toBe('not_found')
+  test('未知 step_id 报 not_found', async () => {
+    expect((await run({ step_id: 'rn_1:nope' })).errorKind).toBe('not_found')
   })
 
   /** 被 `images_omitted` 信封替换的图片，按记录 id 取回的是读取时保存的同一份字节。 */

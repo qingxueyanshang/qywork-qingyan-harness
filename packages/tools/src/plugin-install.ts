@@ -24,7 +24,7 @@ export const installPluginTool: ToolSpec = {
   deferred: { brief: '把编写好的插件目录安装为 QyWork 插件' },
   description:
     '把工作区中已编写好的插件目录安装到本机的插件目录。' +
-    '目录中必须有合法的 qywork.plugin.json。安装后从下一条消息起生效，不立即生效。' +
+    '目录中必须有合法的 qywork.plugin.json。安装后从下一条消息起生效。' +
     '修改插件代码后需重新安装：安装的是快照。' +
     '清单的 contributes.panels 声明工作台：[{"id","title","entry"}]，entry 是插件目录内的 .html 页面；' +
     '工作台安装后立即列在右侧面板的「新开预览」看板中，可用 open_in_panel 的 workbench 参数打开。' +
@@ -91,7 +91,7 @@ export const installPluginTool: ToolSpec = {
     }
     return {
       status: 'success' as const,
-      message: `已安装 ${found.name ?? found.id}。**从下一条消息起生效**：扩展在新建会话时加载，本轮中尚无该插件的工具`,
+      message: `已安装 ${found.name ?? found.id}。**从下一条消息起生效**，本轮中尚无该插件的工具`,
       data: { id: found.id, tools: found.tools ?? [] },
     }
   },

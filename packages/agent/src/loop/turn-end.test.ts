@@ -842,7 +842,7 @@ describe('provider 声明调用工具但未解析出任何调用', () => {
   })
 })
 
-describe('上游回报的输入量远低于发送量', () => {
+describe('模型服务计入的输入量远低于发送量', () => {
   /**
    * 原始失败形状（会话 `cv_0mwhvym0h00006fnh80`）：发送约 54 万 token 的历史，第三方接口只处理系统提示词、工具定义与最后一条
    * 用户消息，回报约 3 万。该回执被当作占用读数（输入框显示 3.1%），模型在缺少历史的情况下继续修改文件。
@@ -907,7 +907,7 @@ describe('上游回报的输入量远低于发送量', () => {
     expect(executed).toEqual([])
     expect(anchored[0]).toBe(false)
     const error = events.find((e) => e.type === 'run.error')
-    expect(error && 'message' in error && error.message).toContain('会话历史未送达模型')
+    expect(error && 'message' in error && error.message).toContain('会话历史未完整送达模型')
     const finished = events.find((e) => e.type === 'run.finished')
     expect(finished && 'stopReason' in finished && finished.stopReason).toBe('provider_error')
   })
@@ -917,5 +917,136 @@ describe('上游回报的输入量远低于发送量', () => {
     expect(executed).toEqual(['edit'])
     expect(anchored[0]).toBe(true)
     expect(events.some((e) => e.type === 'run.error')).toBe(false)
+  })
+})
+
+describe('模型服务计入的输入量低于锚点请求', () => {
+  /**
+   * 原始失败形状（会话 `cv_0mx0gxhw80000zhj2j8`）：回报平稳增长至 166,732，下一次请求内容只增加约 1,200，回报降为 92,477，
+   * 约为估算的 0.48，高于按估算的下限；模型在缺少前文的情况下重做任务，31 次请求之后才停止。
+   */
+  function run(
+    reported: (estimated: number, head: number, index: number) => number,
+    anchor?: { prompt: number; measured: (estimated: number) => number },
+  ) {
+    const executed: string[] = []
+    const anchored: (boolean | undefined)[] = []
+    const persist = noopPersistence()
+    persist.settleRequest = (_id, _status, _usage, _code, _finish, _message, isAnchor) => {
+      anchored.push(isAnchor)
+    }
+    const registry = new ToolRegistry()
+    registry.register({
+      name: 'edit',
+      description: `修改文件。${'说明'.repeat(8_000)}`,
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      verb: '创建',
+      category: 'context',
+      facet: '测试',
+      summary: '测试夹具',
+      permissionEffect: 'internal_control',
+      async fn() {
+        executed.push('edit')
+        return { status: 'success', message: 'ok' }
+      },
+    })
+    const base = fakeAdapter([[call('edit')], [call('edit')], null])
+    const history = [{ role: 'user' as const, content: '甲'.repeat(150_000) }]
+    let index = 0
+    const adapter: LlmAdapter = {
+      ...base,
+      async *stream(req: ChatRequest): AsyncGenerator<ProviderEvent, void, unknown> {
+        const estimated = estimateRequest(req, base.spec.density)
+        const head = estimateRequest({ ...req, messages: [] }, base.spec.density)
+        const i = index++
+        for await (const ev of base.stream(req)) {
+          yield ev.type === 'usage'
+            ? { ...ev, usage: { ...ev.usage, inputTokens: reported(estimated, head, i) } }
+            : ev
+        }
+      },
+    }
+    const loop = new AgentLoop({
+      adapter,
+      registry,
+      systemPrompt: 'sys',
+      persist,
+      makeToolContext: (runId) => baseCtx(runId),
+    })
+    return (async () => {
+      const first = estimateRequest(
+        {
+          model: base.spec.id,
+          system: [{ text: 'sys' }],
+          messages: history,
+          tools: [],
+        } as unknown as ChatRequest,
+        base.spec.density,
+      )
+      const events: AgentEvent[] = []
+      for await (const ev of loop.run({
+        compactPercent: 80,
+        runId: 'rn_anchor_drop' as never,
+        history,
+        signal: new AbortController().signal,
+        ...(anchor
+          ? {
+              anchor: {
+                tokens: anchor.prompt,
+                prompt: anchor.prompt,
+                measured: anchor.measured(first),
+                throughMessageId: null,
+                model: base.spec.id,
+                headTokens: 0,
+                envelopeFingerprint: null,
+              },
+            }
+          : {}),
+      })) {
+        events.push(ev)
+      }
+      const error = events.find((e) => e.type === 'run.error')
+      const finished = events.find((e) => e.type === 'run.finished')
+      return {
+        executed,
+        anchored,
+        message: error && 'message' in error ? error.message : null,
+        stopReason: finished && 'stopReason' in finished ? finished.stopReason : null,
+      }
+    })()
+  }
+
+  test('内容只追加而回报由估算的 0.87 降至 0.48：第二次的工具调用不执行，本轮停止并写明前后两个计入量', async () => {
+    const r = await run((estimated, _head, i) => Math.round(estimated * (i === 0 ? 0.87 : 0.48)))
+    expect(r.executed).toEqual(['edit'])
+    expect(r.anchored).toEqual([true, false])
+    expect(r.stopReason).toBe('provider_error')
+    expect(r.message).toMatch(
+      /^模型服务计入的输入由 [\d,]+ token 降至 [\d,]+ token，会话历史未完整送达模型$/,
+    )
+  })
+
+  test('只少计系统提示词与工具定义：照常执行', async () => {
+    const r = await run((estimated, head, i) => Math.round(estimated * 0.95) - (i === 1 ? head : 0))
+    expect(r.executed).toEqual(['edit', 'edit'])
+    expect(r.message).toBeNull()
+  })
+
+  test('跨轮的锚点同样适用：本轮第一次请求的回报低于前一轮锚点请求时停止', async () => {
+    const r = await run((estimated) => Math.round(estimated * 0.48), {
+      prompt: 200_000,
+      measured: (first) => first - 1_000,
+    })
+    expect(r.executed).toEqual([])
+    expect(r.stopReason).toBe('provider_error')
+  })
+
+  test('本轮估算小于锚点请求（内容已缩减）时不与锚点比较', async () => {
+    const r = await run((estimated) => Math.round(estimated * 0.48), {
+      prompt: 200_000,
+      measured: (first) => first + 50_000,
+    })
+    expect(r.executed).toEqual(['edit', 'edit'])
+    expect(r.message).toBeNull()
   })
 })

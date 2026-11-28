@@ -64,7 +64,7 @@ export const writeMcpServerTool: ToolSpec = {
     const configJson = JSON.stringify(config.value)
     if (!scope) return { status: 'failure', message: 'scope 只能是 project 或 global' }
     const port = ctx.port(McpConfigPort)
-    if (!port) return { status: 'failure', message: '本次执行没有 MCP 配置通道' }
+    if (!port) return { status: 'failure', message: '当前执行不支持修改 MCP 配置' }
 
     const result = await port.writeServer({ name, configJson, scope })
     if (!result.ok)
@@ -120,7 +120,7 @@ export const moveMcpServerTool: ToolSpec = {
     if (!from || !to) return { status: 'failure', message: '作用域只能是 project 或 global' }
     if (from === to) return { status: 'failure', message: '迁移的来源层和目标层不能相同' }
     const port = ctx.port(McpConfigPort)
-    if (!port) return { status: 'failure', message: '本次执行没有 MCP 配置通道' }
+    if (!port) return { status: 'failure', message: '当前执行不支持修改 MCP 配置' }
 
     const result = await port.moveServer({ name, fromScope: from, toScope: to })
     if (!result.ok)
@@ -167,7 +167,7 @@ export const enableMcpServerTool: ToolSpec = {
     const name = String(args.name ?? '').trim()
     if (!name) return { status: 'failure', message: '缺少 name' }
     const port = ctx.port(McpConfigPort)
-    if (!port) return { status: 'failure', message: '本次执行没有 MCP 配置通道' }
+    if (!port) return { status: 'failure', message: '当前执行不支持修改 MCP 配置' }
     const result = await port.enableServer({ name })
     if (!result.ok)
       return {

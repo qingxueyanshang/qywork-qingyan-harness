@@ -266,7 +266,9 @@ const GPT_6_DENSITY: TokenDensity = {
   video: null,
 }
 
-/** gemini-4-argon。 */
+/**
+ * gemini-4-argon、gemini-4-carbon 与 gemini-4-neon：三者 tokenizer 相同。2026-11-28 经同一接口实测 35 项，三个型号逐项读数相差不超过 0.4%。
+ */
 const GEMINI_4_ARGON_DENSITY: TokenDensity = {
   cjk: 0.715,
   rareCjk: 2.544,
@@ -1706,16 +1708,17 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
      * 3.6 Flash 另有 `minimal`；3.8 Flash 与 3.1 Pro 从 `low` 起。
      * 3.x 给出 1,048,576 输入与 65,536 输出上限。Carbon 与 Argon 的输入、思考和输出共用 1M 窗口；
      * 当前 Chat 接入单次输出上限为 65,536，1M 长输出需另行接入后台续接。
-     * Carbon 的型号页：思考档位 low / medium / high，只提供隐式缓存；分词器未标定，使用上界档。
+     * Carbon 的型号页：思考档位 low / medium / high，只提供隐式缓存。
      * Hydrogen（2026-11-12 核对型号页与兼容接口页）与 Neon（2026-11-26 核对型号页、迁移说明与价格页）：
-     * 思考档位 low 至 xhigh，默认 high，`xhigh` 只有这两个型号接受；只提供隐式缓存，最小前缀 4,096；
-     * 分词器未标定，使用上界档。
+     * 思考档位 low 至 xhigh，默认 high，`xhigh` 只有这两个型号接受；只提供隐式缓存，最小前缀 4,096。
+     * Neon 与 Carbon 的 tokenizer 与 Argon 相同（见 `GEMINI_4_ARGON_DENSITY`）；Hydrogen 未标定，使用上界档。
      */
     {
       ...base,
       ...effort(['low', 'medium', 'high', 'xhigh']),
       id: 'gemini-4-neon',
       displayName: 'Gemini 4 Neon',
+      density: GEMINI_4_ARGON_DENSITY,
       vendor: 'google',
       vision: true,
       contextWindow: 1_048_576,
@@ -1731,6 +1734,7 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
       ...effort(['low', 'medium', 'high']),
       id: 'gemini-4-carbon',
       displayName: 'Gemini 4 Carbon',
+      density: GEMINI_4_ARGON_DENSITY,
       vendor: 'google',
       vision: true,
       contextWindow: 1_048_576,

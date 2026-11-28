@@ -159,7 +159,7 @@ describe('执行入口 fail-closed', () => {
     expect(out).toEqual({
       status: 'failure',
       executed: false,
-      message: '未注册调用：missing_tool',
+      message: '工具 missing_tool 未注册',
       errorKind: 'unregistered_tool_call',
     })
   })

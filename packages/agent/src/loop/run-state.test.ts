@@ -25,7 +25,17 @@ function state(anchor?: { model: string; headTokens: number; envelopeFingerprint
       runId: 'rn_state' as never,
       history: [],
       signal: new AbortController().signal,
-      ...(anchor ? { anchor: { tokens: 10_000, throughMessageId: null, ...anchor } } : {}),
+      ...(anchor
+        ? {
+            anchor: {
+              tokens: 10_000,
+              prompt: 9_000,
+              measured: 9_000,
+              throughMessageId: null,
+              ...anchor,
+            },
+          }
+        : {}),
     },
   )
 }
@@ -51,6 +61,8 @@ describe('锚点的信封修正', () => {
     expect(run.anchor).toMatchObject({
       tokens: 10_000 - 400 + 500,
       headTokens: 500,
+      prompt: 9_000 - 400 + 500,
+      measured: 9_000,
       envelope: envelopeHashOf(req),
     })
   })
@@ -79,6 +91,8 @@ describe('压缩后的估算基准', () => {
       transcriptIndex: 0,
       model: run.adapter.spec.id,
       headTokens: 0,
+      prompt: 0,
+      measured: 0,
       envelope: null,
     }
     expect(run.meter(253_561)).toEqual({ tokens: 181_413, source: 'actual' })

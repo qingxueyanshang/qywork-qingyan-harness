@@ -984,13 +984,17 @@ function buildMessages(messages: WireMessage[], spec: ModelSpec): CompatOutMessa
     out.push({ role: 'user', content: [{ type: 'text', text: TOOL_MEDIA_NOTE }, ...media] })
     media = []
   }
+  // 本批 tool 消息的序号，标注媒体来源；遇到非 tool 消息即为下一批。
+  let ordinal = 0
   for (const m of mergeContextIntoUsers(messages)) {
     if (m.role === 'tool') {
-      const split = splitToolMedia(m.toolCallId ?? '', m.content)
+      ordinal += 1
+      const split = splitToolMedia(ordinal, m.content)
       out.push({ role: 'tool', tool_call_id: m.toolCallId, content: split.content })
       media.push(...split.media)
       continue
     }
+    ordinal = 0
     flushMedia()
     out.push(toCompatMessage(m, spec))
   }
@@ -1001,12 +1005,13 @@ function buildMessages(messages: WireMessage[], spec: ModelSpec): CompatOutMessa
 /**
  * 拆分出一条工具结果中的媒体块。
  *
- * tool 消息中媒体所在的位置替换为编号占位，观察消息中同一编号前标出 `call_id`，
+ * tool 消息中媒体所在的位置替换为占位，观察消息中同一媒体前写出相同的标注「工具结果 N · 图像 k」，
  * 模型据此确定图片来自哪次调用、位于正文哪一段之后。只有媒体的结果因此也有非空回执。
+ * 不要用调用编号标注：编号由接口生成，可能长达数万字符。
  * 没有媒体的结果原样输出，不改变其请求字节。
  */
 function splitToolMedia(
-  callId: string,
+  ordinal: number,
   content: WireMessage['content'],
 ): { content: string | CompatPart[]; media: CompatPart[] } {
   if (typeof content === 'string') return { content, media: [] }
@@ -1023,9 +1028,9 @@ function splitToolMedia(
     }
     if (block.type === 'image') images++
     else videos++
-    const label = block.type === 'image' ? `图像 ${images}` : `视频 ${videos}`
+    const label = `工具结果 ${ordinal} · ${block.type === 'image' ? `图像 ${images}` : `视频 ${videos}`}`
     text.push(`[${label}：见本批工具结果之后的观察消息]`)
-    media.push({ type: 'text', text: `call_id ${callId} · ${label}` }, toPart(block))
+    media.push({ type: 'text', text: label }, toPart(block))
   }
   return { content: text.join('\n'), media }
 }

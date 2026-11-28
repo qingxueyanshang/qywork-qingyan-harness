@@ -865,7 +865,7 @@ describe('canvas 工具', () => {
     )
     expect(pending.message).toContain('retrieve_canvas')
     const noMedia = await runCanvasTool.fn({ path: 'board.canvas.json', node: ['id2'] }, ctx(port))
-    expect(noMedia.message).toContain('没有生成通道')
+    expect(noMedia.message).toContain('当前执行不支持生成')
     expect(seen.runs).toHaveLength(1)
   })
 

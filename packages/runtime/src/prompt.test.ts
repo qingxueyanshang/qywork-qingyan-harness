@@ -282,7 +282,7 @@ describe('上下文末尾注记', () => {
     const state = (mode: 'auto' | 'full') =>
       note(buildTailNotes({ ...base, mode }), 'workspaceState')?.content ?? ''
 
-    expect(state('auto')).toContain('权限模式：auto')
+    expect(state('auto')).toContain('权限模式：自动审批')
     expect(state('auto')).toContain('凭证')
     expect(state('auto')).toContain('把 Python 包装入全局环境')
     expect(state('full')).toContain('完全访问')
@@ -610,7 +610,7 @@ describe('能力段', () => {
     const prompt = buildSystemPrompt(new Set(['run_command', 'desktop_windows']))
     expect(prompt).toContain('desktop_windows')
     expect(prompt).toContain('desktop_observe')
-    expect(prompt).toContain('不得通过 run_command 截图或注入鼠标、键盘事件')
+    expect(prompt).toContain('截图与鼠标、键盘输入都经这些工具完成，不经 run_command')
     // 自绘界面的处理路径须完整写明：observe 附带截图、按图动作的回执附带截图、连续动作使用 sequence。
     expect(prompt).toContain('缺少可操作控件')
     expect(prompt).toContain('使用观察结果附带的截图定位')
@@ -621,7 +621,7 @@ describe('能力段', () => {
     expect(prompt).toContain('desktop_act_sequence')
     expect(prompt).toContain('foregroundEnabled')
     expect(prompt).toContain('为 false 时只使用可用的后台动作')
-    expect(prompt).toContain('不得重试或自行更改设置')
+    expect(prompt).toContain('由用户开启该开关，不重试')
   })
 
   /**
@@ -633,8 +633,8 @@ describe('能力段', () => {
     expect(prompt.split('已有桌面窗口及其内容属于用户')).toHaveLength(2)
     expect(prompt).toContain('系统窗口标题仅用于识别窗口，不作为当前页面或会话的确认依据')
     expect(prompt).toContain('证据不足或状态尚未确定时，应重新观察')
-    expect(prompt).toContain('未经核验，不得报告任务完成')
-    expect(prompt).toContain('不得仅因结果未确认而重复执行可能产生副作用的动作')
+    expect(prompt).toContain('核验之后才报告完成')
+    expect(prompt).toContain('结果未确认时先重新观察，再决定是否重复可能产生副作用的动作')
     expect(prompt).not.toContain('不必再观察一次')
     expect(prompt).not.toContain('先新建标签页')
   })
@@ -734,8 +734,8 @@ describe('工具图像的生命周期', () => {
     expect(prompt).toContain(
       '图像和视频保留在后续请求中，需要时直接查看历史中的原图和视频，无需重新读取',
     )
-    expect(prompt).toContain('最早的一批替换为带 images_omitted 的说明')
-    expect(prompt).toContain('read_history 按 call_id 取回')
+    expect(prompt).toContain('最早的一批替换为标注 images_omitted 的说明')
+    expect(prompt).toContain('read_history 按工具结果中的 step_id 取回')
     expect(prompt).not.toContain('只随紧接着的一次请求发送给你')
     expect(prompt).not.toContain('表示你已看过')
   })

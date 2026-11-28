@@ -5,6 +5,7 @@
 
 import type { WireToolCall } from '@qywork/ai'
 import type { AgentEvent, RunId } from '@qywork/core'
+import { recordAddress } from '../compaction.ts'
 import { openBatchBudget, tailRetain } from '../delivery.ts'
 import type { EventQueue } from '../event-queue.ts'
 import { drainUntil } from '../event-queue.ts'
@@ -20,7 +21,7 @@ import {
   type ToolRegistry,
 } from '../registry.ts'
 import { compactBeforeTools } from './compact.ts'
-import { softLimit, toolOutcomeContent } from './request.ts'
+import { softLimit, toolMessageContent } from './request.ts'
 import { type LoopHost, type RunState, type TurnState, untilAborted } from './run-state.ts'
 
 /**
@@ -76,7 +77,7 @@ export async function* executeCalls(
 
   for (const [callIndex, c] of calls.entries()) {
     const rejection = !registry.has(c.name)
-      ? `未注册调用：${c.name}。只能调用工具表中已注册的工具。`
+      ? `工具 ${c.name} 未注册。只能调用工具表中已注册的工具。`
       : c.argumentsError !== undefined
         ? `参数不是 JSON 对象，未执行：${c.argumentsError}。请重新发送完整的 JSON 对象参数。`
         : null
@@ -89,7 +90,7 @@ export async function* executeCalls(
     transcript.push({
       role: 'tool',
       toolCallId: c.id,
-      content: toolOutcomeContent(c, outcome),
+      content: toolMessageContent(c.name, outcome),
       _group: 'executionRecords',
       _batch: requestId,
     })
@@ -226,9 +227,10 @@ export async function* executeCalls(
       transcript.push({
         role: 'tool',
         toolCallId: s.call.id,
-        content: toolOutcomeContent(s.call, recorded),
+        content: toolMessageContent(s.call.name, recorded),
         _group: 'executionRecords',
         _batch: requestId,
+        _record: recordAddress(input.runId, s.stepId),
       })
 
       batchEvidence.push({

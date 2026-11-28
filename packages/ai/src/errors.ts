@@ -868,7 +868,7 @@ const TRANSPORT_SHAPES: {
     kind: 'tls',
     code: /CERT|SSL|TLS|SELF_SIGNED|LEAF_SIGNATURE/,
     message: /certificate|ssl|tls handshake/i,
-    text: 'TLS 握手失败：可能是网络不稳定，也可能是代理或自签名证书未被信任',
+    text: 'TLS 握手失败，原因可能是网络不稳定，或代理、自签名证书未被信任',
     timedOut: false,
   },
   {

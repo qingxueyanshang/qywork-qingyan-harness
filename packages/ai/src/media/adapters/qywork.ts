@@ -32,7 +32,7 @@ import {
 
 /** 云端任务结果不明时向用户显示的原因。 */
 const UNKNOWN_REASON: Record<string, string> = {
-  stuck: '上游 24 小时内未生成完成',
+  stuck: '模型服务 24 小时内未完成生成',
   query_failed: '查询或下载结果持续失败',
   submit_lost: '提交时连接中断',
 }

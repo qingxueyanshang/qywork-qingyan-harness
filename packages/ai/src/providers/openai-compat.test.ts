@@ -151,7 +151,10 @@ describe('输出上限：未经测定则不发送该字段', () => {
 describe('工具结果带图片', () => {
   const png = (data: string) =>
     ({ type: 'image', mimeType: 'image/png', source: { kind: 'base64', data } }) as const
-  const label = (id: string, what: string) => ({ type: 'text', text: `call_id ${id} · ${what}` })
+  const label = (ordinal: number, what: string) => ({
+    type: 'text',
+    text: `工具结果 ${ordinal} · ${what}`,
+  })
   const imageUrl = (data: string) => ({
     type: 'image_url',
     image_url: { url: `data:image/png;base64,${data}` },
@@ -182,9 +185,10 @@ describe('工具结果带图片', () => {
     expect(messages[2]).toEqual({
       role: 'tool',
       tool_call_id: 'c_img',
-      content: '{"call_id":"c_img","status":"success"}\n[图像 1：见本批工具结果之后的观察消息]',
+      content:
+        '{"call_id":"c_img","status":"success"}\n[工具结果 1 · 图像 1：见本批工具结果之后的观察消息]',
     })
-    expect(messages[3]!.content).toEqual([note, label('c_img', '图像 1'), imageUrl('QUJD')])
+    expect(messages[3]!.content).toEqual([note, label(1, '图像 1'), imageUrl('QUJD')])
   })
 
   test('并行工具：回执连续，观察消息排在整批之后，按调用与序号标注', async () => {
@@ -223,17 +227,17 @@ describe('工具结果带图片', () => {
     ])
     expect(messages[1]!.reasoning_content).toBe('先读两张图')
     expect(messages[2]!.content).toBe(
-      'A\n[图像 1：见本批工具结果之后的观察消息]\n[图像 2：见本批工具结果之后的观察消息]',
+      'A\n[工具结果 1 · 图像 1：见本批工具结果之后的观察消息]\n[工具结果 1 · 图像 2：见本批工具结果之后的观察消息]',
     )
     // 只有图像的结果也有非空回执。
-    expect(messages[3]!.content).toBe('[图像 1：见本批工具结果之后的观察消息]')
+    expect(messages[3]!.content).toBe('[工具结果 2 · 图像 1：见本批工具结果之后的观察消息]')
     expect(messages[4]!.content).toEqual([
       note,
-      label('c1', '图像 1'),
+      label(1, '图像 1'),
       imageUrl('A1'),
-      label('c1', '图像 2'),
+      label(1, '图像 2'),
       imageUrl('A2'),
-      label('c2', '图像 1'),
+      label(2, '图像 1'),
       imageUrl('B1'),
     ])
     expect(JSON.stringify([messages[2], messages[3]])).not.toContain('image_url')
@@ -253,7 +257,7 @@ describe('工具结果带图片', () => {
     )
     const messages = body.messages as Record<string, unknown>[]
     expect(messages.map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'user', 'user'])
-    expect(messages[3]!.content).toEqual([note, label('c1', '图像 1'), imageUrl('QUJD')])
+    expect(messages[3]!.content).toEqual([note, label(1, '图像 1'), imageUrl('QUJD')])
     expect(messages[4]).toEqual({ role: 'user', content: '换一张' })
   })
 
@@ -285,10 +289,12 @@ describe('工具结果带图片', () => {
       ],
     )
     const messages = body.messages as Record<string, unknown>[]
-    expect(messages[2]!.content).toBe('{"call_id":"c_v"}\n[视频 1：见本批工具结果之后的观察消息]')
+    expect(messages[2]!.content).toBe(
+      '{"call_id":"c_v"}\n[工具结果 1 · 视频 1：见本批工具结果之后的观察消息]',
+    )
     expect(messages[3]!.content).toEqual([
       note,
-      label('c_v', '视频 1'),
+      label(1, '视频 1'),
       { type: 'video_url', video_url: { url: 'data:video/mp4;base64,QUJD' } },
     ])
   })

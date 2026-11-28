@@ -308,6 +308,8 @@ export async function* recoverFromOverflow(
       model: turn.req.model,
       headTokens: envelopeHeadTokens(turn.breakdown),
       envelope: envelopeHashOf(turn.req),
+      prompt: cap.reportedInputTokens,
+      measured: turn.measured,
     }
   } else {
     run.anchor = null

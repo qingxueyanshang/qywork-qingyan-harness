@@ -406,6 +406,80 @@ describe('运行页', () => {
     expect(cell.getAttribute('data-tip')).toBe(full)
   })
 
+  /**
+   * 原始失败形状：接口回报的 token 全为 0，同一行的四列显示 0，金额列显示 N/A；
+   * 被拒绝后重发的请求，被拒绝的那一行没有用量，金额列却显示重发取得的金额。
+   */
+  test('接口回报的用量全为 0 时金额显示 0，没有回报的行显示 N/A，重发的金额只在重发行', async () => {
+    const store = await import('../lib/store/index.ts')
+    const originalApi = store.client.api
+    const zero = {
+      ...run('rn_zero', 0.02, 'USD'),
+      usage: {
+        cost: 0.02,
+        currency: 'USD',
+        turns: [
+          { turnIndex: 0, input: 0, output: 0, cached: 0, cacheWrite: 0, costUsd: 0 },
+          { turnIndex: 1, input: 3000, output: 200, cached: 0, cacheWrite: 0, costUsd: 0.02 },
+        ],
+      },
+    }
+    const request = (turnIndex: number, tokens: number | null, retryIndex = 0) => ({
+      id: `pr_${turnIndex}_${retryIndex}`,
+      turnIndex,
+      retryIndex,
+      status: tokens === null ? 'uncertain' : 'received',
+      finishReason: tokens === null ? '' : 'tool_use',
+      errorCode: null,
+      errorMessage: null,
+      diagnostic: null,
+      providerInputTokens: tokens,
+      providerOutputTokens: tokens,
+      providerCachedTokens: tokens,
+      providerCacheWriteTokens: tokens,
+    })
+    ;(store.client as unknown as { api: (path: string) => Promise<unknown> }).api = async (
+      path: string,
+    ) => {
+      if (path.endsWith('/runs')) return { runs: [zero], childRuns: [] }
+      if (path.endsWith('/requests')) {
+        return {
+          requests: [request(0, 0), request(1, null), request(1, 3000, 1), request(2, null)],
+        }
+      }
+      if (path.endsWith('/usage')) return { totals: { entries: 0, cost: {} }, entries: [] }
+      if (path.startsWith('/api/usage')) return { totals: { cost: {} } }
+      return {}
+    }
+    restoreApi = () => {
+      ;(store.client as unknown as { api: unknown }).api = originalApi
+    }
+    store.setState({ activeConversation: 'cv_parent', connection: 'ready' })
+
+    const { render } = await import('solid-js/web')
+    const { default: RunDetails } = await import('./RunDetails.tsx')
+    const host = document.createElement('div')
+    document.body.append(host)
+    dispose = render(() => <RunDetails />, host as unknown as HTMLElement)
+
+    await waitFor(
+      () => host.querySelectorAll('.run-row').length === 1,
+      () => `清单中有 ${host.querySelectorAll('.run-row').length} 行`,
+    )
+    host.querySelector('.run-row')!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await waitFor(
+      () => host.querySelectorAll('.run-req tbody tr').length === 4,
+      () => host.textContent ?? '',
+    )
+    const rows = [...host.querySelectorAll('.run-req tbody tr')].map((tr) =>
+      [...tr.querySelectorAll('td')].map((td) => td.textContent),
+    )
+    expect(rows[0]).toEqual(['1', '0', '0', '0', '0', '$0.00', '调用工具'])
+    expect(rows[1]).toEqual(['2', 'N/A', 'N/A', 'N/A', 'N/A', 'N/A', '结果不明'])
+    expect(rows[2]).toEqual(['2.2', '6,000', '3,000', '3,000', '3,000', '$0.02', '调用工具'])
+    expect(rows[3]).toEqual(['3', 'N/A', 'N/A', 'N/A', 'N/A', 'N/A', '结果不明'])
+  })
+
   /** 原始失败形状：模型按约定停下等待用户确认，运行页却以红色标为「模型执行出错，多次重复」。 */
   test('等待用户回复的轮次不标红，连续无进展的轮次标红', async () => {
     const store = await import('../lib/store/index.ts')

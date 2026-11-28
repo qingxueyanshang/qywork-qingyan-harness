@@ -94,7 +94,7 @@ export const readResourceTool: ToolSpec = {
       // 写错，进而花费多轮推测正确的 id。
       return {
         status: 'failure',
-        message: '本次执行未启用正文库，无法读取已保存的资源',
+        message: '当前执行无法读取已保存的资源',
         errorKind: 'sink_unavailable',
       }
     }

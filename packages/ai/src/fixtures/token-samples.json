@@ -1316,6 +1316,26 @@
           "tokens": 35647
         }
       ]
+    },
+    "gemini-4-neon": {
+      "kind": "anthropic_messages",
+      "real": {
+        "英文源码": 4284,
+        "中文文档": 3555,
+        "生僻字": 3439,
+        "其他字符": 832
+      },
+      "images": []
+    },
+    "gemini-4-carbon": {
+      "kind": "anthropic_messages",
+      "real": {
+        "英文源码": 4300,
+        "中文文档": 3542,
+        "生僻字": 3450,
+        "其他字符": 823
+      },
+      "images": []
     }
   }
 }

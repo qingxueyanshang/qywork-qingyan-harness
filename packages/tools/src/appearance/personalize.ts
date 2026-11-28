@@ -125,7 +125,7 @@ export const personalizeTool: ToolSpec = {
   requires: [PersonalizationPort],
   async fn(args, ctx) {
     const port = ctx.port(PersonalizationPort)
-    if (!port) return failure('本次执行没有个性化通道')
+    if (!port) return failure('当前执行不支持个性化设置')
     const action = args.action
 
     if (action === 'reset') {

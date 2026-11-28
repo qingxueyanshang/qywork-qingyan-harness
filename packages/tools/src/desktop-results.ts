@@ -254,7 +254,7 @@ export function desktopResult(input: DesktopResultInput): DesktopResultParts {
       assemble(shaped, receipt, picked, {
         deliveredElements: delivered,
         totalElements: total,
-        unsaved: landed.landError ?? '本次执行没有正文库',
+        unsaved: landed.landError ?? '当前执行无法保存完整结果',
       }),
     )
   }

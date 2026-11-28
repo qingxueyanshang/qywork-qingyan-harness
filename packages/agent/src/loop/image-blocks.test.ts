@@ -432,11 +432,14 @@ describe('收纳', () => {
         { type: 'text', text: envelope },
         { type: 'image', mimeType: 'image/png', source: { kind: 'path', path: '/tmp/a.png' } },
       ],
+      _record: 'rn_1:st_1',
     }
     const out = condenseMessage(m)
     expect(typeof out.content).toBe('string')
     const env = JSON.parse(out.content as string) as Record<string, unknown>
-    expect(env.call_id).toBe('c1')
+    // 收纳后的信封给出执行记录地址，接口生成的调用编号不进入正文。
+    expect(env.step_id).toBe('rn_1:st_1')
+    expect(out.content as string).not.toContain('c1')
     // 正文替换为标记，模型仍能依据信封中的定位符重新读取。
     expect(env.result_omitted).toBe(true)
     expect(env.result).toBeUndefined()
@@ -495,7 +498,7 @@ describe('换出的媒体替换为说明', () => {
     expect(env.images_omitted).toContain('此前已随请求发送给你')
     expect(env.images_omitted).toContain('现已从请求中移出')
     expect(env.images_omitted).toContain('read_history')
-    expect(env.images_omitted).toContain('call_id')
+    expect(env.images_omitted).toContain('step_id')
     expect(env.images_omitted).not.toContain('看过')
   })
 

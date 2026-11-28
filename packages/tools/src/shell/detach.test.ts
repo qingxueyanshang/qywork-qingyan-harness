@@ -68,7 +68,7 @@ test('执行期间收到「调整方向」消息：登记到后台任务表并�
   const tool = slowTool()
   const out = await backgroundable(tool.spec, () => '运行生成卡「封面」').fn({}, ctx)
   expect(out.status).toBe('success')
-  expect(out.message).toContain('执行期间用户发来调整方向的消息')
+  expect(out.message).toContain('执行期间用户发来新消息')
   expect(out.message).toContain('任务编号 task_1')
   expect(adopted).toHaveLength(1)
   expect(adopted[0]!.command).toBe('运行生成卡「封面」')
@@ -139,9 +139,7 @@ test('纯等待收到消息时结束等待并返回下一步，不登记任务',
   const tool = slowTool()
   const out = await endsOnMessage(tool.spec, '先用 browser_observe 确认页面状态').fn({}, ctx)
   expect(out.status).toBe('success')
-  expect(out.message).toBe(
-    '等待期间用户发来调整方向的消息，已结束等待；先用 browser_observe 确认页面状态',
-  )
+  expect(out.message).toBe('等待期间用户发来新消息，已结束等待；先用 browser_observe 确认页面状态')
   expect(tool.signal().aborted).toBe(true)
   expect(adopted).toEqual([])
 })

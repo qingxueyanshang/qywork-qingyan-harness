@@ -18,7 +18,7 @@
  * 就会丢失全部工具卡。该结论同样适用于模型侧。
  */
 
-import { envelopeResult, stepStamp, toolResultContent } from '@qywork/agent'
+import { recordAddress, stepStamp, toolMessageContent } from '@qywork/agent'
 import type { ContentBlock, WireMessage, WireToolCall } from '@qywork/ai'
 import type {
   Attachment,
@@ -149,21 +149,16 @@ function dataOf(outcome: { data?: unknown }): Record<string, unknown> | undefine
 function toolContent(step: Step): string | ContentBlock[] {
   const payload = toolPayloadOf(step)
   const outcome = payload.outcome ?? {}
-  const resources = (outcome.resources ?? []).map((r) => r.resourceId).filter(Boolean)
-  const envelope = JSON.stringify({
-    call_id: step.toolCallId ?? '',
-    tool: step.toolName ?? 'unknown',
+  // 与实时 transcript 共用同一个构造函数：两处各自实现必然产生偏差，且偏差不会产生任何报错。
+  // `data` 是从磁盘读取的 JSON，类型只能是 unknown；不是对象时视为不存在。
+  const data = dataOf(outcome)
+  return toolMessageContent(step.toolName ?? 'unknown', {
     status: outcome.status ?? (step.status === 'success' ? 'success' : 'failure'),
     executed: outcome.executed ?? false,
-    summary: outcome.message ?? '',
-    ...(resources.length ? { resources } : {}),
-    // 图像字节不进入信封，只进入图像块：与实时 transcript 使用同一判据。
-    ...(envelopeResult(dataOf(outcome)) ? { result: envelopeResult(dataOf(outcome)) } : {}),
+    message: outcome.message ?? '',
+    ...(outcome.resources ? { resources: outcome.resources } : {}),
+    ...(data ? { data } : {}),
   })
-  // 与实时 transcript 共用同一个构造函数：两处各自实现必然产生偏差，且偏差不会产生任何报错。
-  // `data` 是从磁盘读取的 JSON，类型只能是 unknown；不是对象时视为不存在，
-  // `toolResultContent` 会自行回退为纯字符串。
-  return toolResultContent(envelope, dataOf(outcome))
 }
 
 /**
@@ -397,6 +392,7 @@ export function stepsToUnits(steps: Step[], opts: ProjectOptions = {}): StepUnit
             content: toolContent(s),
             _group: GROUP,
             _batch: batchId,
+            _record: recordAddress(s.runId, s.id),
           },
           stamp,
         ),

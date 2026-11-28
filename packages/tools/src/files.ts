@@ -486,7 +486,7 @@ export const readFileTool: ToolSpec = withSubject(
     verb: '读取',
     category: 'files',
     facet: '读写',
-    summary: '读取文件（默认读取全文，可分段读取）',
+    summary: '读取文件',
     targetExtractor: (a) => (typeof a.path === 'string' ? a.path : null),
     permissionEffect: 'read',
     // 读操作互不干扰，可以并行；资源键使同一文件的读写不会进入同一批。

@@ -1803,14 +1803,15 @@ describe('带图执行记录的读取', () => {
       toolContext(s, runId, target, conv)
     const ctx = make(run.id, () => {}, 'm', conv.id)
 
-    const byCall = ctx.port(HistoryPort)?.byCallId('call_shot')
-    expect(byCall?.images).toEqual([{ data: 'QUJD', mime: 'image/png' }])
-    expect(byCall?.outcome).not.toContain('QUJD')
-    expect(JSON.parse(byCall?.outcome ?? '{}')).toMatchObject({ message: '读取 shot.png（图片）' })
-    expect(ctx.port(HistoryPort)?.step(`${run.id}:${shot.id}`)).toEqual(byCall)
+    const shotRecord = ctx.port(HistoryPort)?.step(`${run.id}:${shot.id}`)
+    expect(shotRecord?.images).toEqual([{ data: 'QUJD', mime: 'image/png' }])
+    expect(shotRecord?.outcome).not.toContain('QUJD')
+    expect(JSON.parse(shotRecord?.outcome ?? '{}')).toMatchObject({
+      message: '读取 shot.png（图片）',
+    })
 
     // 没有图的记录不带 `images` 键，`data` 原样保留。
-    const text = ctx.port(HistoryPort)?.byCallId('call_plain')
+    const text = ctx.port(HistoryPort)?.step(`${run.id}:${plain.id}`)
     expect(text).not.toHaveProperty('images')
     expect(JSON.parse(text?.outcome ?? '{}')).toMatchObject({ data: { lines: 3 } })
     store.close()
@@ -1855,7 +1856,7 @@ describe('带图执行记录的读取', () => {
     } as never)
 
     const ctx = toolContext(s, run.id, 'm', conv.id)
-    const record = ctx.port(HistoryPort)?.byCallId('call_declared')
+    const record = ctx.port(HistoryPort)?.step(`${run.id}:${step.id}`)
     expect(record?.texts).toEqual([{ type: 'text', text: marker, features }])
     expect(record?.outcome).not.toContain(marker)
     expect(JSON.parse(record?.outcome ?? '{}')).toMatchObject({ data: { path: 'SKILL.md' } })

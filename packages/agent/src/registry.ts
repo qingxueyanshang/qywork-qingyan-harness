@@ -502,7 +502,7 @@ export class ToolRegistry {
       return {
         status: 'failure',
         executed: false,
-        message: `未注册调用：${name}`,
+        message: `工具 ${name} 未注册`,
         errorKind: 'unregistered_tool_call',
       }
     }

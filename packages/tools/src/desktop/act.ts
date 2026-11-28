@@ -262,7 +262,7 @@ export const desktopActTool: ToolSpec = {
     if (ACTION_DEFS[action]?.target === 'window') return '窗口'
     return typeof args.name === 'string' && args.name.trim() ? `「${args.name.trim()}」` : '控件'
   },
-  summary: '对桌面控件执行语义操作',
+  summary: '对桌面控件执行点击、输入等操作',
   targetExtractor: windowTarget,
 
   fn: (args, ctx) =>

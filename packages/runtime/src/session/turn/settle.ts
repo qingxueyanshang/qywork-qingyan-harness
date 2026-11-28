@@ -156,7 +156,7 @@ function interruptionFrom(
 function interruptionMessage(interruption: RunInterruption | null): string | null {
   if (!interruption || interruption.source === 'user') return null
   if (interruption.source === 'server_shutdown') return '服务已关闭，本轮中断'
-  if (interruption.source === 'consumer_closed') return '执行流被调用方提前关闭，本轮中断'
+  if (interruption.source === 'consumer_closed') return '接收执行结果的连接已关闭，本轮中断'
   if (interruption.source === 'parent_agent') return '派发该子 agent 的会话停止了本轮'
   return null
 }

@@ -671,7 +671,7 @@ describe('后台命令的工具形态', () => {
       { task_id: 'cmd_1', wait_seconds: 600 },
       ctxWith(steered.port),
     )
-    expect(onMessage.message).toContain('用户发来调整方向的消息')
+    expect(onMessage.message).toContain('用户发来新消息')
     expect(onMessage.data?.stdout).toBe('tick\n')
     expect(steered.stopped).toEqual([])
 

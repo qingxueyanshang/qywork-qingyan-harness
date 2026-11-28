@@ -440,7 +440,7 @@ describe('前台命令在等待期间转入后台', () => {
     await until(() => bodies.length === 2, '工具结束后的第二次请求')
     const second = bodies[1]!
     expect(second).toContain('先停下，改为查看文档')
-    expect(second).toContain('等待期间用户发来调整方向的消息，命令转入后台继续运行')
+    expect(second).toContain('等待期间用户发来新消息，命令转入后台继续运行')
     const [task] = commands.listOf(cv)
     expect(task?.command).toBe(hold('A'))
     expect(second).toContain(task!.id)
@@ -1055,7 +1055,7 @@ describe('生成工具在执行期间转入后台', () => {
     await submitMessage(cv, { id: 'steer_img', content: '先看文档', steer: true }, mediaDeps())
     await until(() => bodies.length === 2, '工具结束后的第二次请求')
     expect(bodies[1]).toContain(
-      '执行期间用户发来调整方向的消息，已转入后台继续运行（生成图片 generated/cat.jpg）',
+      '执行期间用户发来新消息，已转入后台继续运行（生成图片 generated/cat.jpg）',
     )
     expect(bodies[1]).toContain('先看文档')
     const [task] = commands.listOf(cv)

@@ -176,10 +176,10 @@ export async function describeEnvironment(
     if (mode === 'auto')
       lines.push(
         venv
-          ? `- Python ${version ?? ''}：auto 模式下包只能装入工作区环境 ${shown(venvDir)}，命令中的 python 与 pip 即该环境，` +
+          ? `- Python ${version ?? ''}：「自动审批」模式下包只能装入工作区环境 ${shown(venvDir)}，命令中的 python 与 pip 即该环境，` +
               `继承 ${prefix} 的全部包；装入后，后续的命令与会话可直接导入，装入的命令行工具位于 PATH 最前。全局环境不可写入。`
           : `- Python：${python}。工作区环境 ${shown(venvDir)} 创建失败（${venvError ?? '未知原因'}），` +
-              'auto 模式下无法安装 Python 包；命令中的 python 为该解释器。',
+              '「自动审批」模式下无法安装 Python 包；命令中的 python 为该解释器。',
       )
     else
       lines.push(
@@ -244,7 +244,7 @@ export async function describeEnvironment(
   lines.push(
     `- 已下载的模型：${listed.length ? capped(listed, MAX_MODELS) : '无'}。` +
       (mode === 'auto'
-        ? `auto 模式下新下载的模型放在 ${shown(join(tmp, 'models'))} 下。`
+        ? `「自动审批」模式下新下载的模型放在 ${shown(join(tmp, 'models'))} 下。`
         : `新下载的模型可以放在全局缓存 ${globalHub}，也可以放在 ${shown(join(tmp, 'models'))} 下。`),
   )
   return lines.join('\n')

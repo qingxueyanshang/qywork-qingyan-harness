@@ -44,7 +44,7 @@ export const waitSubagentsTool: ToolSpec = {
     const delegate = ctx.port(DelegatePort)
     if (!delegate) {
       // 正常情况下不会执行到此处：没有派发通道时本工具不注册。
-      return { status: 'failure' as const, message: '本次执行没有派发通道' }
+      return { status: 'failure' as const, message: '当前执行不支持子 agent' }
     }
     const raw = args.timeout_seconds ?? DEFAULT_TIMEOUT
     if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {

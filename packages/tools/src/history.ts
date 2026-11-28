@@ -43,8 +43,7 @@ export const readHistoryTool: ToolSpec = {
     '读取被压缩折叠的会话历史原文。上下文压缩后的摘要中带有 [message:xxx] 与 ' +
     '[action:xxx] 标记，传入标记中的 id 返回该条目的完整内容。' +
     'id 未知时传 query 检索（返回命中行与对应 id）。' +
-    '已收纳的工具结果只剩信封，传入信封中的 call_id 返回完整的参数与结果；' +
-    '信封中带有 images_omitted 时，同样用 call_id 取回该次读取的图片。' +
+    '已压缩的工具结果、图片已缩小或移出的工具结果带有 step_id，传入 step_id 返回完整的参数、结果与图片。' +
     '读取范围是本会话与本会话派发的子 agent 的历史，范围外的 id 返回不存在；' +
     '工具保存到磁盘的较长输出（rs_xxx）用 read_resource 读取。' +
     '传 subagent（本会话子 agent 的 id 或名称）时读取该子 agent 的历史，其余参数含义不变。',
@@ -54,11 +53,8 @@ export const readHistoryTool: ToolSpec = {
       message_id: { type: 'string', description: '消息 id，来自摘要中的 [message:xxx]' },
       step_id: {
         type: 'string',
-        description: '执行记录 id，来自摘要中的 [action:xxx]，形如 <runId>:<stepId>',
-      },
-      call_id: {
-        type: 'string',
-        description: '工具调用 id，来自已收纳的工具结果信封中的 call_id 字段',
+        description:
+          '执行记录 id，来自摘要中的 [action:xxx] 或工具结果中的 step_id，形如 <runId>:<stepId>',
       },
       query: {
         type: 'string',
@@ -76,7 +72,7 @@ export const readHistoryTool: ToolSpec = {
   object: () => '历史原文',
   category: 'context',
   facet: '中间内容',
-  summary: '按编号读取已折叠的历史原文',
+  summary: '按编号读取压缩前的会话原文',
   targetExtractor: (a) =>
     typeof a.message_id === 'string'
       ? a.message_id
@@ -120,13 +116,12 @@ export const readHistoryTool: ToolSpec = {
 
     const messageId = typeof args.message_id === 'string' ? args.message_id.trim() : ''
     const stepId = typeof args.step_id === 'string' ? args.step_id.trim() : ''
-    const callId = typeof args.call_id === 'string' ? args.call_id.trim() : ''
     const query = typeof args.query === 'string' ? args.query.trim() : ''
 
-    if (!messageId && !stepId && !callId && !query) {
+    if (!messageId && !stepId && !query) {
       return {
         status: 'failure',
-        message: `需提供 message_id、step_id、call_id、query 之一${subagent ? '；读取子 agent 的历史同样需要其中一项，id 未知时用 query 检索' : ''}`,
+        message: `需提供 message_id、step_id、query 之一${subagent ? '；读取子 agent 的历史同样需要其中一项，id 未知时用 query 检索' : ''}`,
       }
     }
 
@@ -152,20 +147,19 @@ export const readHistoryTool: ToolSpec = {
       })
     }
 
-    if (stepId || callId) {
-      const st = stepId ? history.step(stepId) : history.byCallId(callId)
-      const shown = stepId || callId
+    if (stepId) {
+      const st = history.step(stepId)
       if (!st) {
         return {
           status: 'failure',
-          message: `本会话中没有执行记录 ${shown}`,
+          message: `本会话中没有执行记录 ${stepId}`,
           errorKind: 'not_found',
         }
       }
       const images = st.images ?? []
       const videos = st.videos ?? []
       const kinds = [images.length ? '图片' : '', videos.length ? '视频' : ''].filter(Boolean)
-      const message = `读取执行记录 ${shown}（${st.tool} · ${st.status}${kinds.length ? `，含${kinds.join('与')}` : ''}）`
+      const message = `读取执行记录 ${stepId}（${st.tool} · ${st.status}${kinds.length ? `，含${kinds.join('与')}` : ''}）`
       // 图片按宽高、附带文本块按声明的特征计数计入额度，与原结果相同（在 `outcomeTokens` 中计算）。
       const media = {
         ...(images.length ? { images } : {}),

@@ -317,7 +317,7 @@ export const createCanvasTool: ToolSpec = {
   requires: [CanvasPort],
   async fn(args, ctx) {
     const canvas = ctx.port(CanvasPort)
-    if (!canvas) return failure('本次执行没有画布通道')
+    if (!canvas) return failure('当前执行不支持画布操作')
     const path = text(args.path)
     if (!path?.endsWith('.canvas.json'))
       return failure('path 必须是以 .canvas.json 结尾的画布路径', 'invalid_tool_arguments')
@@ -372,7 +372,7 @@ export const readCanvasTool: ToolSpec = {
   requires: [CanvasPort],
   async fn(args, ctx) {
     const canvas = ctx.port(CanvasPort)
-    if (!canvas) return failure('本次执行没有画布通道')
+    if (!canvas) return failure('当前执行不支持画布操作')
     const path = text(args.path)
     try {
       if (!path) {
@@ -653,7 +653,7 @@ export const editCanvasTool: ToolSpec = {
   requires: [CanvasPort],
   async fn(args, ctx) {
     const canvas = ctx.port(CanvasPort)
-    if (!canvas) return failure('本次执行没有画布通道')
+    if (!canvas) return failure('当前执行不支持画布操作')
     const path = text(args.path)
     if (!path) return failure('缺少 path', 'invalid_tool_arguments')
     const opsPath = text(args.ops_path)
@@ -860,7 +860,7 @@ export const runCanvasTool: ToolSpec = backgroundable(
     requires: [CanvasPort],
     async fn(args, ctx) {
       const canvas = ctx.port(CanvasPort)
-      if (!canvas) return failure('本次执行没有画布通道')
+      if (!canvas) return failure('当前执行不支持画布操作')
       const path = text(args.path)
       if (!path) return failure('缺少 path', 'invalid_tool_arguments')
       const refs = args.node
@@ -870,7 +870,7 @@ export const runCanvasTool: ToolSpec = backgroundable(
           'invalid_tool_arguments',
         )
       const media = ctx.port(MediaPort)
-      if (!media) return failure('本次执行没有生成通道')
+      if (!media) return failure('当前执行不支持生成')
       try {
         const ids = await idsOf(
           canvas,
@@ -917,13 +917,13 @@ export const retrieveCanvasTool: ToolSpec = backgroundable(
     requires: [CanvasPort],
     async fn(args, ctx) {
       const canvas = ctx.port(CanvasPort)
-      if (!canvas) return failure('本次执行没有画布通道')
+      if (!canvas) return failure('当前执行不支持画布操作')
       const path = text(args.path)
       if (!path) return failure('缺少 path', 'invalid_tool_arguments')
       const ref = text(args.node)
       if (!ref) return failure('缺少 node', 'invalid_tool_arguments')
       const media = ctx.port(MediaPort)
-      if (!media) return failure('本次执行没有生成通道')
+      if (!media) return failure('当前执行不支持生成')
       try {
         const ids = await idsOf(canvas, path, [ref])
         if (typeof ids === 'string') return failure(ids, 'invalid_tool_arguments')
@@ -987,7 +987,7 @@ export const cancelCanvasTool: ToolSpec = {
   requires: [CanvasPort],
   async fn(args, ctx) {
     const canvas = ctx.port(CanvasPort)
-    if (!canvas) return failure('本次执行没有画布通道')
+    if (!canvas) return failure('当前执行不支持画布操作')
     const path = text(args.path)
     if (!path) return failure('缺少 path', 'invalid_tool_arguments')
     const ref = text(args.node)
@@ -1066,7 +1066,7 @@ export const captureCanvasFrameTool: ToolSpec = {
   requires: [CanvasPort, OfficePort],
   async fn(args, ctx) {
     const canvas = ctx.port(CanvasPort)
-    if (!canvas) return failure('本次执行没有画布通道')
+    if (!canvas) return failure('当前执行不支持画布操作')
     const office = ctx.port(OfficePort)
     if (!office) return failure('本次执行没有 Office 执行程序，无法解码视频')
     if (!office.enabled()) return failure('Office 文档已关闭')
@@ -1139,7 +1139,7 @@ export const exportTimelineTool: ToolSpec = backgroundable(
     requires: [CanvasPort],
     async fn(args, ctx) {
       const canvas = ctx.port(CanvasPort)
-      if (!canvas) return failure('本次执行没有画布通道')
+      if (!canvas) return failure('当前执行不支持画布操作')
       const path = text(args.path)
       if (!path) return failure('缺少 path', 'invalid_tool_arguments')
       const ref = text(args.node)

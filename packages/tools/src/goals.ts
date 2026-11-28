@@ -39,7 +39,7 @@ const BOUNDARY =
 function noPort(): ToolOutcome {
   return {
     status: 'failure',
-    message: '本次执行没有目标账本（一次性执行不带会话状态），目标功能不可用',
+    message: '当前执行没有会话，目标功能不可用',
     errorKind: 'no_goal_store',
   }
 }
@@ -70,7 +70,7 @@ export const readGoalTool: ToolSpec = {
   object: () => '目标',
   category: 'goal',
   facet: '目标账本',
-  summary: '读取当前目标与轮次',
+  summary: '读取当前目标与状态',
   targetExtractor: () => null,
   permissionEffect: 'internal_control',
   parallelSafe: true,
@@ -99,7 +99,7 @@ export const updateGoalTool: ToolSpec = {
   name: 'update_goal',
   description:
     '结束当前目标循环。两个动作：' +
-    'complete=目标已达成，循环结束；' +
+    'complete 表示目标已达成，循环结束；' +
     'blocked=无法继续（**必须同时提供 blocked_reason**，写明受阻位置与解除条件）。' +
     'goal_id 与 revision 必填，先用 read_goal 读取最新的 goal_id 与 revision：' +
     'revision 不匹配会被拒绝，说明目标在读取之后已被修改。' +

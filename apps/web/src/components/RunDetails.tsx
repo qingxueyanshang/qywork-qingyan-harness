@@ -1,6 +1,7 @@
 import type {
   ConversationRunsResponse,
   ConversationUsageResponse,
+  Currency,
   GenerateOutput,
   ProviderRequest,
   Run,
@@ -350,7 +351,7 @@ function RequestLedger(props: { run: Run; revision: string }) {
                     <td>{num(q.providerOutputTokens)}</td>
                     <td>{num(q.providerCachedTokens)}</td>
                     <td>{num(q.providerCacheWriteTokens)}</td>
-                    <td>{cost > 0 ? formatMoney(cost, props.run.usage!.currency) : NA}</td>
+                    <td>{requestAmount(q, cost, props.run.usage?.currency ?? 'USD')}</td>
                     <td class="run-req-out" data-tip={outcome}>
                       {outcome}
                     </td>
@@ -462,6 +463,21 @@ function money(cost: Record<string, number>): string {
  * 接口未返回该字段（缓存相关字段为 `null`），以及该模型没有计价（金额为 0）。
  */
 const NA = 'N/A'
+
+/**
+ * 逐请求表的金额。
+ *
+ * 没有用量回报的行显示 N/A：金额按请求编号取自用量记录，被拒绝后重发的两行编号相同，不判定时重发取得的金额会同时显示在被拒绝的那一行。
+ * 接口回报的 token 全为 0 时金额为 0：任何单价乘以 0 都是 0。其余金额为 0 的情形是没有单价，金额不明，显示 N/A。
+ */
+function requestAmount(q: ProviderRequest, cost: number, currency: Currency): string {
+  if (q.providerInputTokens === null) return NA
+  if (cost > 0) return formatMoney(cost, currency)
+  const tokens = [q.providerOutputTokens, q.providerCachedTokens, q.providerCacheWriteTokens]
+  return q.providerInputTokens === 0 && tokens.every((n) => (n ?? 0) === 0)
+    ? formatMoney(0, currency)
+    : NA
+}
 
 /** 读数卡中的计数。 */
 function maybeCount(n: number | null): string {

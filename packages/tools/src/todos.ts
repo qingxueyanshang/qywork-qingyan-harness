@@ -110,7 +110,7 @@ export const writeTodosTool: ToolSpec = {
   object: () => '待办清单',
   category: 'planning',
   facet: '待办账本',
-  summary: '提交或更新当前任务的待办清单（整体替换）',
+  summary: '提交或更新当前任务的待办清单',
   targetExtractor: () => null,
   // 纯内部记账，不访问工作区也不访问网络，不应弹出权限请求打断用户。
   permissionEffect: 'internal_control',

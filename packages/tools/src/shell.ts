@@ -774,7 +774,7 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
             (ended === 'waited'
               ? `命令在 ${waitSeconds} 秒内没有结束，已转入后台继续运行`
               : ended === 'message'
-                ? '等待期间用户发来调整方向的消息，命令转入后台继续运行'
+                ? '等待期间用户发来新消息，命令转入后台继续运行'
                 : '命令已在后台启动') +
             `，任务编号 ${id}；结束时结果作为回执消息送达，已产生的输出见 stdout / stderr` +
             droppedNote(now.dropped) +
@@ -1083,7 +1083,7 @@ export const backgroundCommandTool: ToolSpec = {
     const port = ctx.port(CommandPort)
     if (!port) {
       // 正常情况下不会执行到此处：没有后台命令通道时本工具不注册。
-      return { status: 'failure', message: '本次执行没有后台命令通道' }
+      return { status: 'failure', message: '当前执行不支持后台命令' }
     }
     const id = idArg(args.task_id)
     const found = id ? port.output(id) : null
@@ -1209,7 +1209,7 @@ export const backgroundCommandTool: ToolSpec = {
       latest = port.output(id) ?? found
       state =
         result === 'message'
-          ? '仍在运行，用户发来调整方向的消息，内容见下一条消息；输出为至今的内容'
+          ? '仍在运行，用户发来新消息，内容见下一条消息；输出为至今的内容'
           : `在等待的 ${seconds} 秒内没有结束，仍在运行，输出为至今的内容`
     }
     if (stopping) port.stop(id)

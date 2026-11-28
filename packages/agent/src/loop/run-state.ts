@@ -61,6 +61,10 @@ export interface ContextAnchor {
   headTokens: number
   /** 产生该真值的请求的信封指纹。 */
   envelope: string | null
+  /** 产生该真值的请求回报的输入量（含命中与写入，不含输出）。 */
+  prompt: number
+  /** 产生该真值的请求的本地估算。 */
+  measured: number
 }
 
 export class RunState {
@@ -198,6 +202,8 @@ export class RunState {
           model: input.anchor.model,
           headTokens: input.anchor.headTokens,
           tokens: input.anchor.tokens,
+          prompt: input.anchor.prompt,
+          measured: input.anchor.measured,
           uncovered: estimateMessages(uncovered, this.density),
           transcriptIndex: 0,
         }
@@ -324,6 +330,7 @@ export class RunState {
         this.anchor = {
           ...anchor,
           tokens: Math.max(0, anchor.tokens - anchor.headTokens + head),
+          prompt: Math.max(0, anchor.prompt - anchor.headTokens + head),
           headTokens: head,
           envelope,
         }

@@ -563,7 +563,7 @@ export async function resumeMedia(req: {
       ok: false,
       executed: true,
       message: landed?.files.length
-        ? `已落盘的产物已被移走或删除（${landed.files.map((f) => f.path).join('、')}），该次生成没有任务号，无法重新取回`
+        ? `已保存的结果文件已被移动或删除（${landed.files.map((f) => f.path).join('、')}），该次生成没有任务号，无法重新取回`
         : '该次生成在应用退出或停止等待之前没有返回结果，也没有取得任务号；远端结果未知，没有可取回的结果',
     }
   }
@@ -958,7 +958,7 @@ export const generateImageTool: ToolSpec = backgroundable(
     permissionEffect: 'write',
     async fn(args, ctx) {
       const media = ctx.port(MediaPort)
-      if (!media) return failure('本次执行没有生成通道')
+      if (!media) return failure('当前执行不支持生成')
       const common = commonArgs(args)
       if ('status' in common) return common
       const outcome = await generateMedia({
@@ -1035,7 +1035,7 @@ export const generateVideoTool: ToolSpec = backgroundable(
     permissionEffect: 'write',
     async fn(args, ctx) {
       const media = ctx.port(MediaPort)
-      if (!media) return failure('本次执行没有生成通道')
+      if (!media) return failure('当前执行不支持生成')
       const common = commonArgs(args)
       if ('status' in common) return common
       const inputs = (
@@ -1102,7 +1102,7 @@ export const retrieveMediaTool: ToolSpec = backgroundable(
     permissionEffect: 'write',
     async fn(args, ctx) {
       const media = ctx.port(MediaPort)
-      if (!media) return failure('本次执行没有生成通道')
+      if (!media) return failure('当前执行不支持生成')
       const path = text(args.path)
       const taskId = text(args.task)
       if (!path === !taskId) return failure('path 与 task 须给出其中一项', 'invalid_tool_arguments')
@@ -1175,7 +1175,7 @@ export const generateAudioTool: ToolSpec = backgroundable(
     permissionEffect: 'write',
     async fn(args, ctx) {
       const media = ctx.port(MediaPort)
-      if (!media) return failure('本次执行没有生成通道')
+      if (!media) return failure('当前执行不支持生成')
       const common = commonArgs({ ...args, prompt: args.text })
       if ('status' in common) return common
       const outcome = await generateMedia({

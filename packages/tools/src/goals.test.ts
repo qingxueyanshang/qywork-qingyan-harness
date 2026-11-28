@@ -66,14 +66,14 @@ describe('降级：没有目标账本时两个工具都说明原因', () => {
     const r = await readGoalTool.fn({}, bare())
     expect(r.status).toBe('failure')
     expect(r.errorKind).toBe('no_goal_store')
-    expect(r.message).toContain('目标账本')
+    expect(r.message).toContain('目标功能不可用')
   })
 
   test('update_goal 明确返回失败，不伪装为已记录', async () => {
     const r = await updateGoalTool.fn({ goal_id: 'gl_1', revision: 1, action: 'complete' }, bare())
     expect(r.status).toBe('failure')
     expect(r.errorKind).toBe('no_goal_store')
-    expect(r.message).toContain('目标账本')
+    expect(r.message).toContain('目标功能不可用')
   })
 })
 

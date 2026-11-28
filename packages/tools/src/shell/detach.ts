@@ -90,7 +90,7 @@ function detachedOutcome(name: string, id: string): ToolOutcome {
   return {
     status: 'success',
     message:
-      `执行期间用户发来调整方向的消息，已转入后台继续运行（${name}），任务编号 ${id}；结束时结果作为回执消息送达，` +
+      `执行期间用户发来新消息，已转入后台继续运行（${name}），任务编号 ${id}；结束时结果作为回执消息送达，` +
       '可用 background_command 读取、等待或停止',
     data: { taskId: id },
   }
@@ -126,7 +126,7 @@ export function endsOnMessage(spec: ToolSpec, advice: string): ToolSpec {
         running.catch(() => {})
         return {
           status: 'success',
-          message: `等待期间用户发来调整方向的消息，已结束等待；${advice}`,
+          message: `等待期间用户发来新消息，已结束等待；${advice}`,
         }
       } finally {
         watch.abort()

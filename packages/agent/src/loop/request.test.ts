@@ -209,6 +209,8 @@ describe('上下文分组占用', () => {
         throughMessageId: 'ms_8',
         model: 'claude-opus-5',
         headTokens: 0,
+        prompt: 0,
+        measured: 0,
         envelopeFingerprint: null,
       },
       signal: new AbortController().signal,
@@ -474,6 +476,8 @@ describe('上下文读数：统一计量', () => {
         throughMessageId: 'ms_8',
         model: 'claude-opus-5',
         headTokens: 0,
+        prompt: 0,
+        measured: 0,
         envelopeFingerprint: null,
       },
       signal: new AbortController().signal,
@@ -549,6 +553,8 @@ describe('上下文读数：统一计量', () => {
         throughMessageId: null,
         model: 'claude-opus-5',
         headTokens: 0,
+        prompt: 0,
+        measured: 0,
         envelopeFingerprint: null,
       },
       signal: new AbortController().signal,
@@ -673,7 +679,7 @@ describe('工具图片贯穿 AgentLoop 与真实 serializer', () => {
       const tools = messages.filter((m) => m.role === 'tool')
       expect(tools).toHaveLength(2)
       for (const t of tools) {
-        expect(t.content).toContain('[图像 1：见本批工具结果之后的观察消息]')
+        expect(t.content).toContain('[工具结果 1 · 图像 1：见本批工具结果之后的观察消息]')
         expect(String(t.content)).not.toContain('images_omitted')
       }
       // 两张图片均在请求中，各自位于紧随本批回执的观察消息内，不在 tool 消息中。
@@ -681,12 +687,12 @@ describe('工具图片贯穿 AgentLoop 与真实 serializer', () => {
       expect(observations.map((m) => m.content)).toEqual([
         [
           { type: 'text', text: expect.any(String) },
-          { type: 'text', text: 'call_id call_1 · 图像 1' },
+          { type: 'text', text: '工具结果 1 · 图像 1' },
           { type: 'image_url', image_url: { url: 'data:image/png;base64,IMG1' } },
         ],
         [
           { type: 'text', text: expect.any(String) },
-          { type: 'text', text: 'call_id call_2 · 图像 1' },
+          { type: 'text', text: '工具结果 1 · 图像 1' },
           { type: 'image_url', image_url: { url: 'data:image/png;base64,IMG2' } },
         ],
       ])
@@ -695,7 +701,7 @@ describe('工具图片贯穿 AgentLoop 与真实 serializer', () => {
     }
   })
 
-  test('工具结果的信封、图片字节、MIME 与 call id 进入下一次请求体', async () => {
+  test('工具结果的信封、图片字节与 MIME 进入下一次请求体，调用编号只在协议字段中', async () => {
     const bodies: Record<string, unknown>[] = []
     let requestIndex = 0
     const endpoint = Bun.serve({
@@ -796,17 +802,18 @@ describe('工具图片贯穿 AgentLoop 与真实 serializer', () => {
       const tool = messages[toolIndex]
       expect(tool?.tool_call_id).toBe('call_image')
       const [envelope, placeholder] = String(tool?.content).split('\n')
-      expect(placeholder).toBe('[图像 1：见本批工具结果之后的观察消息]')
+      expect(placeholder).toBe('[工具结果 1 · 图像 1：见本批工具结果之后的观察消息]')
       expect(messages[toolIndex + 1]).toEqual({
         role: 'user',
         content: [
           { type: 'text', text: expect.any(String) },
-          { type: 'text', text: 'call_id call_image · 图像 1' },
+          { type: 'text', text: '工具结果 1 · 图像 1' },
           { type: 'image_url', image_url: { url: 'data:image/png;base64,QUJD' } },
         ],
       })
+      // 调用编号只在协议字段 tool_call_id 中，不进入模型可见的信封。
+      expect(JSON.parse(envelope ?? '')).not.toHaveProperty('call_id')
       expect(JSON.parse(envelope ?? '')).toMatchObject({
-        call_id: 'call_image',
         tool: 'read_image',
         status: 'success',
         executed: true,
@@ -855,6 +862,8 @@ describe('锚点的信封校验', () => {
           throughMessageId: null,
           model,
           headTokens: 5_000,
+          prompt: 0,
+          measured: 0,
           envelopeFingerprint: fingerprint,
         },
       })) {

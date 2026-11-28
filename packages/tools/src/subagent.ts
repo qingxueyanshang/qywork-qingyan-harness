@@ -107,14 +107,14 @@ export const subagentTool: ToolSpec = {
         description:
           '用户指定模型时填写：按名称在运行上下文「已配置模型」清单中确定对应的一行，逐字使用该行的 model 参数，并同时填写对应 provider。' +
           '写在 task 正文中不生效，子 agent 不会自行切换模型。' +
-          '不填 = 使用当前会话的模型（角色指定了模型时使用角色的模型）。只在新建时生效；外部 CLI 使用其自身的模型，填写会被拒绝。',
+          '不填时使用当前会话的模型（角色指定了模型时使用角色的模型）。只在新建时生效；外部 CLI 使用其自身的模型，填写会被拒绝。',
       },
       effort: {
         type: 'string',
         enum: [...EFFORT_ORDER],
         description:
           '用户指定思考强度时填写，写在 task 正文中不生效。只作用于本次派发，新建与续接均可填写。' +
-          '不填 = 子 agent 使用角色的模型时取角色设定的档位，否则取模型配置中该模型的档位。' +
+          '不填时，子 agent 使用角色的模型时取角色设定的档位，否则取模型配置中该模型的档位。' +
           '所用模型不支持该档位时派发被拒绝并列出可选档位；外部 CLI 按其命令行参数传入，没有该参数的 CLI 拒绝。',
       },
     },
@@ -145,7 +145,7 @@ export const subagentTool: ToolSpec = {
     const delegate = ctx.port(DelegatePort)
     if (!delegate) {
       // 正常情况下不会执行到此处：没有派发通道时本工具不注册。
-      return { status: 'failure' as const, message: '本次执行没有派发通道' }
+      return { status: 'failure' as const, message: '当前执行不支持子 agent' }
     }
 
     const target = parseSubagentTarget(args)

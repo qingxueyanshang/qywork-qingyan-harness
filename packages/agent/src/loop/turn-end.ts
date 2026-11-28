@@ -25,18 +25,8 @@ function inputLimit(turn: TurnState): number {
   return turn.measured * 1.5 + 20_000
 }
 
-/**
- * 回报的输入量的下限：低于时上游没有处理本次发送的全部内容，会话历史未送达模型。
- *
- * 该回执不作为锚点，本轮响应不可用（`unusableNote`）：模型在缺少历史的情况下给出的工具调用不执行，本轮以
- * provider_error 停止。作为锚点时读数远低于发送量，自动压缩不再触发，而模型在每一轮都缺少历史。
- *
- * 取系统提示词、工具定义与图片视频之外的部分减 2 万后的四分之一：账本中各型号正常回执与估算之比的最小值为 0.35
- * （2026-11-16 统计约 5 万次请求），第三方接口丢弃历史时为 0.03 至 0.28（只计入系统提示词、工具定义与最后一条用户消息之后的内容）。
- * 不计系统提示词与工具定义：部分兼容接口回报的输入不含工具定义，而历史很短时差额只是这一部分。
- * 不计图片与视频：它们按像素上限估算，只能偏高，截图多而文字少的请求按总量判定时会误判。
- */
-function inputFloor(run: RunState, turn: TurnState): number {
+/** 本次请求中图片与视频的估算。两种下限都不计这部分：它们按像素上限估算，只能偏高，且各接口的计数方式不同。 */
+function mediaTokens(run: RunState, turn: TurnState): number {
   let media = 0
   for (const m of turn.req.messages) {
     if (typeof m.content !== 'string' && m.content) {
@@ -46,11 +36,45 @@ function inputFloor(run: RunState, turn: TurnState): number {
       )
     }
   }
+  return media
+}
+
+/**
+ * 按本地估算的下限：回报的输入量低于它时，接口没有处理本次发送的全部内容，会话历史未送达模型。
+ *
+ * 该回执不作为锚点，本轮响应不可用（`unusableNote`）：模型在缺少历史的情况下给出的工具调用不执行，本轮以
+ * provider_error 停止。作为锚点时读数远低于发送量，自动压缩不再触发，而模型在每一轮都缺少历史。
+ *
+ * 取系统提示词、工具定义与图片视频之外的部分减 2 万后的四分之一：账本中各型号正常回执与估算之比的最小值为 0.35
+ * （2026-11-16 统计约 5 万次请求），第三方接口丢弃历史时为 0.03 至 0.28（只计入系统提示词、工具定义与最后一条用户消息之后的内容）。
+ * 不计系统提示词与工具定义：部分兼容接口回报的输入不含工具定义，而历史很短时差额只是这一部分。
+ */
+function estimateFloor(turn: TurnState, media: number): number {
   return (turn.measured - envelopeHeadTokens(turn.breakdown) - media - 20_000) / 4
 }
 
-function droppedInputNote(prompt: number, measured: number): string {
-  return `上游只处理了本次请求的一部分输入：发送约 ${measured} token，上游回报 ${prompt} token，会话历史未送达模型`
+/**
+ * 按锚点的下限：内容只追加时，如实计数的接口计入的输入量不会少于锚点请求。
+ *
+ * 只扣除两类已知的计数差异：部分线路不计系统提示词与工具定义（实测隔次少计约 3.5 万，等于工具定义的估算），
+ * 图片与视频的计数方式不同；另留 1 万计数误差。扣除之后仍然减少，即本次处理的会话历史少于锚点请求。
+ * 按估算的下限覆盖不到这一形状：接口只处理了一部分历史时，回报约为估算的 0.3 至 0.6。
+ * 2026-11-28 统计：直连与云端接口 26,163 对相邻请求无一低于该下限。
+ *
+ * 本次的估算小于锚点请求时，内容不是只追加（图片已缩小或移出），返回 null，不比较。
+ */
+function anchorFloor(run: RunState, turn: TurnState, media: number): number | null {
+  const anchor = run.anchor
+  if (!anchor || anchor.model !== turn.req.model || turn.measured < anchor.measured) return null
+  return anchor.prompt - envelopeHeadTokens(turn.breakdown) - media - 10_000
+}
+
+function droppedFromAnchor(previous: number, prompt: number): string {
+  return `模型服务计入的输入由 ${previous.toLocaleString('en-US')} token 降至 ${prompt.toLocaleString('en-US')} token，会话历史未完整送达模型`
+}
+
+function droppedFromEstimate(measured: number, prompt: number): string {
+  return `发送约 ${measured.toLocaleString('en-US')} token，模型服务计入 ${prompt.toLocaleString('en-US')} token，会话历史未完整送达模型`
 }
 
 const TRUNCATED_NOTICE =
@@ -84,7 +108,11 @@ export function settleResponse(run: RunState, turn: TurnState): boolean {
     : 0
   const total = prompt + (turnUsage?.outputTokens ?? 0)
   // 0 不是可用的用量回执（部分第三方接口对所有请求回报 0），不据此判定。
-  const dropped = prompt > 0 && prompt < inputFloor(run, turn)
+  const media = mediaTokens(run, turn)
+  const fromAnchor = anchorFloor(run, turn, media)
+  const previousPrompt = run.anchor?.prompt ?? 0
+  const belowAnchor = prompt > 0 && fromAnchor !== null && prompt < fromAnchor
+  const dropped = belowAnchor || (prompt > 0 && prompt < estimateFloor(turn, media))
   const plausible = prompt <= inputLimit(turn) && !dropped
 
   // 流结束后为该行写入终态。中途被用户中断时记为 `uncertain`：
@@ -152,12 +180,15 @@ export function settleResponse(run: RunState, turn: TurnState): boolean {
    */
   if (!turnUsage) return true
   if (dropped) {
-    log.warn('agent', 'provider 回报的输入量低于下限，会话历史未送达模型', {
+    log.warn('agent', '模型服务计入的输入量低于下限，会话历史未完整送达模型', {
       input: prompt,
-      floor: Math.round(inputFloor(run, turn)),
+      estimateFloor: Math.round(estimateFloor(turn, media)),
+      anchorFloor: fromAnchor === null ? null : Math.round(fromAnchor),
       measured: turn.measured,
     })
-    turn.unusableNote = droppedInputNote(prompt, turn.measured)
+    turn.unusableNote = belowAnchor
+      ? droppedFromAnchor(previousPrompt, prompt)
+      : droppedFromEstimate(turn.measured, prompt)
     return true
   }
   if (!plausible) {
@@ -179,6 +210,8 @@ export function settleResponse(run: RunState, turn: TurnState): boolean {
       model: turn.req.model,
       headTokens: envelopeHeadTokens(turn.breakdown),
       envelope: envelopeHashOf(turn.req),
+      prompt,
+      measured: turn.measured,
     }
     run.contextEstimate = undefined
   }
@@ -251,7 +284,7 @@ export async function* concludeWithoutTools(
     })
     if (run.stalled()) {
       run.stopReason = 'no_progress'
-      run.stopDetail = 'provider 连续三次在同一段内容处暂停'
+      run.stopDetail = '模型服务连续三次在同一段内容处暂停'
       return 'stop'
     }
     return 'continue'

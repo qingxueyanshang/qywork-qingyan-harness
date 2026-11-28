@@ -709,7 +709,7 @@ describe('无法保存时如实说明', () => {
     expect((r.data as { element: string }).element).toBe('button 提交')
     expect(r.resources).toBeUndefined()
     expect(deliveryOf(r)?.resourceId).toBeUndefined()
-    expect(deliveryOf(r)?.unsaved).toBe('本次执行没有正文库')
+    expect(deliveryOf(r)?.unsaved).toBe('当前执行无法保存完整结果')
     expect(r.message).toContain('未保存')
     expect(r.message).toContain('无法读取')
     expect(r.message).not.toContain('read_resource')

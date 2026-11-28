@@ -34,9 +34,9 @@ const PROTOCOLS: { provider: string; kind: ProviderKind; model: string }[] = [
 
 /** 期望值：各协议全部请求体按顺序以换行连接、替换占位后的 SHA-256。 */
 const EXPECTED: Record<string, string> = {
-  anthropic: '94e5dc59eb6c23fceca0111fad4bebcb90449feabc6451bc6ea19a8431a70f1d',
-  chat: 'cae5346ff208eb3c27a3f8240fb1b395a4944ca25a51f6a91d9a85ef85a275b7',
-  responses: '3fba897ff4e3a222bb7bb084854caf729423a9e45a52eb7cd3e36735b77640d5',
+  anthropic: '26cabb7338eb7ca6e543fb185513a3d3f8751da40c839bcebd9e3df5eefbb01d',
+  chat: 'b897e745763bac1a5338ab0340a8e004db31ba716b7404f9addce5d1d46c4033',
+  responses: '4fe5a04b7446469539e65e13d060d3a72cf212745b71c3af17cc24604f63ba72',
 }
 
 function sse(events: Record<string, unknown>[], named: boolean): string {
@@ -247,6 +247,9 @@ test('未提供云端技能端口时三种协议的请求体与期望值逐字�
     expect(errors).toEqual([])
     expect(bodies).toHaveLength(SCRIPT.length + 1)
     const joined = bodies.map((b) => normalize(b, workspace)).join('\n')
+    // 内部记账字段不发送；工具结果正文不含调用编号（协议字段之外）。
+    expect(joined).not.toContain('_record')
+    expect(joined).not.toContain('\\"call_id\\"')
     actual[p.provider] = new Bun.CryptoHasher('sha256').update(joined).digest('hex')
   }
   expect(actual).toEqual(EXPECTED)

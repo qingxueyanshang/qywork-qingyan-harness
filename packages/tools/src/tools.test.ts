@@ -177,14 +177,14 @@ describe('越界拒绝是判定，不是崩溃', () => {
 
   /**
    * 两种解决方式都必须给出：切换到「完全访问」可以解除限制（该模式下不设路径边界），
-   * 添加 `additionalDirectories` 则不放开全部权限、只开放该目录。
+   * 在设置中加入额外目录则不放开全部权限、只开放该目录。
    * 只给出一种，等于迫使用户选择它。
    */
-  test('结果给出两种解决方式，不承诺命令裁决会拒绝同一路径', async () => {
+  test('结果给出两种解决方式，不承诺命令判定会拒绝同一路径', async () => {
     const out = await denial()
     expect(out.message).toContain('完全访问')
-    expect(out.message).toContain('additionalDirectories')
-    expect(out.message).toContain('命令权限规则另行裁决')
+    expect(out.message).toContain('「设置 → 权限 → 工作区之外额外可读写的目录」')
+    expect(out.message).toContain('命令权限规则另行判定')
     expect(out.message).not.toContain('同一份根目录清单拦')
   })
 })

@@ -78,7 +78,7 @@ export const petTool: ToolSpec = {
   requires: [PetPort],
   async fn(args, ctx) {
     const port = ctx.port(PetPort)
-    if (!port) return failure('本次执行没有宠物库通道')
+    if (!port) return failure('当前执行不支持宠物库')
     const action = args.action
     const id = text(args.id)
 

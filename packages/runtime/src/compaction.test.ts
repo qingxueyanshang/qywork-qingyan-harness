@@ -1218,7 +1218,12 @@ describe('附带文本块按声明的大小选界与回收', () => {
     expect(JSON.stringify(after)).not.toContain(marker)
     const recovered =
       estimateMessages(before, DEFAULT_DENSITY) - estimateMessages(after, DEFAULT_DENSITY)
-    expect(recovered).toBeGreaterThan(declared)
+    // 收纳后的信封写入执行记录地址，回收量为移除的内容减去该地址。
+    const address = estimateText(
+      JSON.stringify({ step_id: `${run.id}:${step.id}` }),
+      DEFAULT_DENSITY,
+    )
+    expect(recovered).toBeGreaterThan(declared - address)
     expect(getConversation(store, conv.id)!.compactionManifest!.contextAfter!.measured).toBe(
       estimateMessages(after, DEFAULT_DENSITY),
     )

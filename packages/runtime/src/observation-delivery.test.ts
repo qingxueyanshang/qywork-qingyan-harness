@@ -808,7 +808,7 @@ function countRows(h: Harness): { refs: number; blobs: number } {
 async function runDesktopAct(
   h: Harness,
   table: DesktopElement[],
-): Promise<{ runId: RunId; callId: string; live: string }> {
+): Promise<{ runId: RunId; callId: string; live: string; message: WireMessage }> {
   const runId = h.runId
   const callId = 'c_desktop_1'
   const seen: ChatRequest[] = []
@@ -840,12 +840,33 @@ async function runDesktopAct(
     // 事件由各用例自行断言，此处只将 run 执行完毕。
   }
   expect(seen).toHaveLength(2)
-  const live = toolMessageOf((seen[1] as ChatRequest).messages, callId).content
-  expect(typeof live).toBe('string')
-  return { runId, callId, live: live as string }
+  const message = toolMessageOf((seen[1] as ChatRequest).messages, callId)
+  expect(typeof message.content).toBe('string')
+  return { runId, callId, live: message.content as string, message }
 }
 
 describe('同一份结果在各层形状一致', () => {
+  /**
+   * 原始失败形状：接口把数万字符的思考签名放在调用编号中，编号原样写入信封，每次请求都随正文发送。
+   * 信封不含调用编号；收纳后写入执行记录地址，实时一侧与回放一侧的地址与收纳产物逐字相同，前缀缓存不因此失配。
+   */
+  test('信封不含调用编号，实时与回放的收纳产物带同一个执行记录地址', async () => {
+    const h = harness()
+    const { runId, callId, live, message } = await runDesktopAct(h, 小表)
+    expect(live).not.toContain(callId)
+
+    const replayed = toolMessageOf(
+      stepsToUnits(listSteps(h.store, runId)).flatMap((u) => u.messages),
+      callId,
+    )
+    expect(message._record).toMatch(new RegExp(`^${runId}:st_`))
+    expect(replayed._record).toBe(message._record)
+    const condensed = condenseMessage(message).content as string
+    expect(condenseMessage(replayed).content).toBe(condensed)
+    expect(JSON.parse(condensed).step_id).toBe(message._record)
+    expect(condensed).not.toContain(callId)
+  })
+
   test('当轮请求信封与回放信封逐字相同，资源 id 是同一个已定稿 id', async () => {
     const h = harness()
     const { runId, callId, live } = await runDesktopAct(h, 大表)
@@ -1284,6 +1305,8 @@ describe('越过收纳阈值之后在同一轮内继续', () => {
         throughMessageId: null,
         model: 'claude-opus-5',
         headTokens: 0,
+        prompt: 0,
+        measured: 0,
         envelopeFingerprint: null,
       },
       signal: new AbortController().signal,

@@ -831,7 +831,7 @@ describe('无法保存时如实说明', () => {
     expect((r.data as { dispatch: string }).dispatch).toBe('submitted')
     expect(r.resources).toBeUndefined()
     expect(delivery?.resourceId).toBeUndefined()
-    expect(delivery?.unsaved).toBe('本次执行没有正文库')
+    expect(delivery?.unsaved).toBe('当前执行无法保存完整结果')
     expect(r.message).toContain('未保存')
     expect(r.message).toContain('未返回的部分无法读取')
     expect(r.message).not.toContain('read_resource')

@@ -43,7 +43,7 @@ export const stopSubagentTool: ToolSpec = {
     const delegate = ctx.port(DelegatePort)
     if (!delegate) {
       // 正常情况下不会执行到此处：没有派发通道时本工具不注册。
-      return { status: 'failure' as const, message: '本次执行没有派发通道' }
+      return { status: 'failure' as const, message: '当前执行不支持子 agent' }
     }
     const ref = idArg(args.subagent)
     if (!ref) return { status: 'failure' as const, message: '需填写要停止的子 agent 的 id 或名称' }
