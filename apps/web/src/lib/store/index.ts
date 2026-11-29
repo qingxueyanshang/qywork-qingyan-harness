@@ -113,7 +113,6 @@ export { applyEvent, applyRejected } from './connection.ts'
 export { discardPace } from './events/pace.ts'
 export {
   CANVAS_SUFFIX,
-  canvasAvailable,
   canvasPickerOpen,
   canvasTitle,
   fileRevealRequest,
@@ -277,7 +276,6 @@ export {
   resizePanel,
   restoredBrowserTab,
   restoreTerminalTabs,
-  runFocus,
   type SettingsPage,
   seedFoldOpen,
   setAccountOpen,
@@ -286,12 +284,10 @@ export {
   setOpenFile,
   setPanelMaximized,
   setPanelTabUrl,
-  setRunFocus,
   setSettingsPage,
   setSidePanel,
   settingsPage,
   setWorkspace,
-  showRunInPanel,
   sidebarCollapsed,
   sidePanel,
   syncBrowserTabs,

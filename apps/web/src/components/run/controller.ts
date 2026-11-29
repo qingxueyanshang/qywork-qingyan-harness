@@ -12,7 +12,7 @@ import type {
 } from '@qywork/core'
 import { type Accessor, createEffect, createMemo, createResource, createSignal, on } from 'solid-js'
 import { createHeld, loaded } from '../../lib/resource.ts'
-import { client, runFocus, setRunFocus } from '../../lib/store/index.ts'
+import { client } from '../../lib/store/index.ts'
 import { pickedIndex } from './model.ts'
 import { type RequestSeries, readSeries } from './series.ts'
 
@@ -70,16 +70,6 @@ export function createRunMonitor(
       { defer: true },
     ),
   )
-
-  // 读数条请求选中某一轮：取该轮最后一次主请求。序列读取完成之前保留请求，读取完成后无论是否找到都清除。
-  createEffect(() => {
-    const runId = runFocus()
-    const s = series()
-    if (runId === null || !s || s.conversationId !== key().scope) return
-    const last = s.requests.findLast((r) => r.runId === runId)
-    if (last) setPicked(last.id === s.requests.at(-1)?.id ? null : last.id)
-    setRunFocus(null)
-  })
 
   /** 点选或跟随所指向的请求。显示中的请求在它的条目取得后才换为它（`shownId`）。 */
   const target = () => requests()[pickedIndex(requests(), picked())] ?? null

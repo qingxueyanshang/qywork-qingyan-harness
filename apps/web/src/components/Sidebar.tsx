@@ -4,7 +4,6 @@ import { createHeld, loaded } from '../lib/resource.ts'
 import { sessionSignal } from '../lib/session.ts'
 import {
   activateWorkspace,
-  canvasAvailable,
   canvasPickerOpen,
   explainApiError,
   isDesktopShell,
@@ -268,20 +267,17 @@ export function Sidebar(props: { onClose?: () => void }) {
             无限画布与创作广场各占一行；最底部一行并排账号与只有图标的系统设置（`SettingsEntry`）。
             都常驻，不按账号状态显示或隐藏。 */}
         <ul class="nav-list">
-          {/* 新建画布的入口只在鼠标端提供，理由见 `canvasAvailable`。 */}
-          <Show when={canvasAvailable()}>
-            <li>
-              <button
-                class="nav-item"
-                classList={{ active: canvasPickerOpen() }}
-                type="button"
-                onClick={() => setCanvasPickerOpen(true)}
-              >
-                <IconCanvas size={15} />
-                无限画布
-              </button>
-            </li>
-          </Show>
+          <li>
+            <button
+              class="nav-item"
+              classList={{ active: canvasPickerOpen() }}
+              type="button"
+              onClick={() => setCanvasPickerOpen(true)}
+            >
+              <IconCanvas size={15} />
+              无限画布
+            </button>
+          </li>
           <SquareEntry />
           <SettingsEntry />
         </ul>

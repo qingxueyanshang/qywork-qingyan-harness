@@ -144,3 +144,45 @@ test('当前项目行可以收起并重新展开会话，不切换当前会话',
     store.setState(previous)
   }
 })
+
+/** 原始失败形状：手机上远程访问时，左栏没有「无限画布」入口，主指针不是鼠标的客户端不渲染该行。 */
+test('主指针不是鼠标时左栏仍有「无限画布」入口，点击后打开画布检索面板', async () => {
+  const store = await import('../lib/store/index.ts')
+  const { render } = await import('solid-js/web')
+  const { Sidebar } = await import('./Sidebar.tsx')
+  const originalApi = store.client.api
+  const originalMatchMedia = window.matchMedia
+  // 触屏客户端：没有精确指针，也没有悬停。
+  window.matchMedia = ((query: string) => ({
+    matches: query.includes('coarse') || query.includes('hover: none'),
+    media: query,
+    onchange: null,
+    addEventListener() {},
+    removeEventListener() {},
+    addListener() {},
+    removeListener() {},
+    dispatchEvent: () => false,
+  })) as unknown as typeof window.matchMedia
+  ;(store.client as unknown as { api: (path: string) => Promise<unknown> }).api = async (path) => {
+    if (path === '/api/workspaces') return { workspaces: [] }
+    throw new Error(`意外请求：${path}`)
+  }
+
+  const host = document.createElement('div')
+  document.body.append(host)
+  const dispose = render(() => <Sidebar />, host as unknown as HTMLElement)
+  try {
+    const entry = [...host.querySelectorAll<HTMLButtonElement>('.sidebar-foot .nav-item')].find(
+      (el) => el.textContent?.includes('无限画布'),
+    )
+    expect(entry).toBeDefined()
+    entry?.click()
+    expect(store.canvasPickerOpen()).toBe(true)
+  } finally {
+    store.setCanvasPickerOpen(false)
+    dispose()
+    host.remove()
+    window.matchMedia = originalMatchMedia
+    ;(store.client as unknown as { api: typeof originalApi }).api = originalApi
+  }
+})

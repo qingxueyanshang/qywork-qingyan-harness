@@ -5,7 +5,6 @@ import type { OfficeFormat } from '../lib/file-search.ts'
 import {
   activePanelTab,
   browserReady,
-  canvasAvailable,
   closePanel,
   closePanelTab,
   explainApiError,
@@ -141,7 +140,7 @@ const [officePick, setOfficePick] = createSignal<OfficeFormat | null>(null)
  *
  * 各行的可用条件如下，不要按标签推测：终端依赖 Rust 侧的 PTY，只在桌面端可用；内置浏览器由
  * 桌面外壳的宿主承载（Windows 嵌入面板，macOS 与 Linux 显示在浏览器的独立窗口中），
- * 宿主连接后才可用，其他端经服务端远程查看；宿主未连接时其他端改用 HTTP 网页预览（iframe，只读）。无限画布只在鼠标端提供入口（`canvasAvailable`），打开与左栏共用的画布检索面板；
+ * 宿主连接后才可用，其他端经服务端远程查看；宿主未连接时其他端改用 HTTP 网页预览（iframe，只读）。无限画布打开与左栏共用的画布检索面板；
  * Word、PPT 与 Excel 打开工作区文件选择框（只列出 `packages/server/src/files.ts` 的 `classify` 归入 docx、pptx
  * 或 xlsx 格式的文件），选中后新开文件预览页。
  */
@@ -192,7 +191,6 @@ const PREVIEW_SOURCES: {
     key: 'canvas',
     label: '无限画布',
     icon: IconCanvas,
-    show: canvasAvailable,
     open: () => setCanvasPickerOpen(true),
   },
 ]

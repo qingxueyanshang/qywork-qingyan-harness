@@ -19,7 +19,6 @@ export function RunCard(props: { item: TranscriptItem }) {
           elapsed={elapsed()}
           running={false}
           errorMessage={r().errorMessage}
-          runId={r().runId}
         />
       )}
     </Show>

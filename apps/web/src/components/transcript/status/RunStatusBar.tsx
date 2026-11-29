@@ -2,8 +2,6 @@ import type { RunUsage, StopReason } from '@qywork/core'
 import { formatCosts, runCosts } from '@qywork/core'
 import { Show } from 'solid-js'
 import { compact, hitRate, stopReasonLabel } from '../../../lib/step-view.ts'
-import { showRunInPanel } from '../../../lib/store/index.ts'
-import { IconChartBars } from '../../Icons.tsx'
 
 /**
  * Run 收尾条：停止原因、实际用量与耗时，每轮一条。
@@ -36,8 +34,6 @@ export function RunStatusBar(props: {
   liveNote?: string
   /** 错误正文或停止依据（`stopDetail`），没有时为 null。显示时它替代停止原因，而不是与停止原因并列显示。 */
   errorMessage?: string | null
-  /** 执行完毕的轮次传入：读数条末尾显示打开运行面板的按钮，选中该轮最后一次主请求。 */
-  runId?: string
 }) {
   const normal = () => !props.stopReason || props.stopReason === 'completed'
   /**
@@ -123,19 +119,6 @@ export function RunStatusBar(props: {
           </span>
         </Show>
       </span>
-      <Show when={props.runId}>
-        {(id) => (
-          <button
-            type="button"
-            class="run-open"
-            aria-label="在运行面板中查看"
-            data-tip="在运行面板中查看"
-            onClick={() => showRunInPanel(id())}
-          >
-            <IconChartBars size={12} />
-          </button>
-        )}
-      </Show>
     </div>
   )
 }

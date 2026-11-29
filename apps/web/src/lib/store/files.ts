@@ -7,14 +7,6 @@ import { closePanel, openPanel, setOpenFile, sidePanel, viewingFile, workspace }
 /** 画布文件的后缀。文件树据此用画布页签打开文件。 */
 export const CANVAS_SUFFIX = '.canvas.json'
 
-/**
- * 当前客户端是否提供新建画布的入口。画布的编辑操作按鼠标设计（Shift 框选、悬停显示连接点、从文件树拖入），
- * 主指针不是鼠标时不提供新建入口。已有的画布文件在任何客户端都以画布打开：触屏上单指拖动空白处平移、双指缩放。
- */
-export function canvasAvailable(): boolean {
-  return typeof matchMedia === 'function' && matchMedia('(pointer: fine)').matches
-}
-
 /** 画布检索面板是否打开。左栏底部的「无限画布」与看板的「无限画布」行都打开它。 */
 export const [canvasPickerOpen, setCanvasPickerOpen] = createSignal(false)
 

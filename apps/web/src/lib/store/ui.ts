@@ -894,18 +894,6 @@ export function openPanel(view: PanelView): void {
 }
 
 /**
- * 读数条请求运行面板选中的轮次。运行面板选中该轮最后一次主请求后清除；
- * 序列中没有该轮的主请求时同样清除，选中项不变。
- */
-export const [runFocus, setRunFocus] = createSignal<string | null>(null)
-
-/** 打开运行面板并选中该轮最后一次主请求。 */
-export function showRunInPanel(runId: string): void {
-  setRunFocus(runId)
-  openPanel('runs')
-}
-
-/**
  * 左栏收起。
  *
  * 只适用于宽屏。窄屏的左栏是浮动抽屉（见 utility.css 的断点），
