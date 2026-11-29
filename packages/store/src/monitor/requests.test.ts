@@ -56,7 +56,7 @@ function request(
   opts: {
     retryIndex?: number
     purpose?: 'turn' | 'summary'
-    status?: 'received' | 'uncertain' | 'in_flight'
+    status?: 'received' | 'uncertain' | 'rejected' | 'in_flight'
     usage?: {
       inputTokens: number
       outputTokens: number
@@ -448,6 +448,27 @@ describe('conversationRequests', () => {
         compactionMs: 0,
       })
       expect(conversationRequestDetails(store, c.id, null)).toEqual({ details: [] })
+    } finally {
+      store.close()
+    }
+  })
+
+  test('重试等待：同一轮上一次往返是未成功的主请求时取间隔，中间夹有摘要请求或上一次成功时为 null', () => {
+    const store = new Store({ path: ':memory:' })
+    try {
+      const ws = upsertWorkspace(store, '/tmp/ws', 'ws')
+      const c = createConversation(store, { workspaceId: ws.id, provider: 'p', model: 'm' })
+      const run = newRun(store, c.id, ws.id, 'retry')
+      // 发出为 at + 10，完成为 at + 500。
+      request(store, run, 1, T0, { status: 'rejected' })
+      request(store, run, 1, T0 + 4_000, { retryIndex: 1, status: 'uncertain' })
+      request(store, run, 1, T0 + 12_000, { retryIndex: 2 })
+      request(store, run, 2, T0 + 20_000, { status: 'rejected' })
+      request(store, run, 3, T0 + 21_000, { purpose: 'summary' })
+      request(store, run, 4, T0 + 30_000)
+      request(store, run, 5, T0 + 40_000)
+      const rows = conversationRequestDetails(store, c.id, null)!.details
+      expect(rows.map((r) => r.retryWaitMs)).toEqual([null, 3_510, 7_510, null, null, null])
     } finally {
       store.close()
     }

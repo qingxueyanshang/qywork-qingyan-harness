@@ -15,6 +15,7 @@ import type {
   MonitorRequestDetail,
   ProviderRequest,
   ProviderRequestId,
+  RunId,
   RunUsage,
   StepPayload,
 } from '@qywork/core'
@@ -194,6 +195,40 @@ function summaryDuration(store: Store, conversationId: ConversationId): number {
 }
 
 /**
+ * 各主请求发出之前的重试等待（毫秒），键为请求 id，含义见 `MonitorRequestDetail.retryWaitMs`。
+ * 按轮次逐条比较紧邻的两次往返，摘要请求也参与排列，使压缩期间的间隔不被计为退避。
+ */
+function retryWaits(store: Store, conversationId: ConversationId): Map<ProviderRequestId, number> {
+  const rows = store.db
+    .query<
+      Pick<ProviderRequestRow, 'id' | 'run_id' | 'purpose' | 'status' | 'sent_at' | 'completed_at'>,
+      [string]
+    >(
+      `SELECT pr.id, pr.run_id, pr.purpose, pr.status, pr.sent_at, pr.completed_at
+       FROM provider_requests pr JOIN runs r ON r.id = pr.run_id
+       WHERE r.conversation_id = ?
+       ORDER BY pr.id`,
+    )
+    .all(conversationId)
+  const waits = new Map<ProviderRequestId, number>()
+  const previous = new Map<RunId, (typeof rows)[number]>()
+  for (const row of rows) {
+    const prev = previous.get(row.run_id)
+    previous.set(row.run_id, row)
+    if (
+      prev?.purpose === 'turn' &&
+      (prev.status === 'rejected' || prev.status === 'uncertain') &&
+      prev.completed_at !== null &&
+      row.purpose === 'turn' &&
+      row.sent_at !== null
+    ) {
+      waits.set(row.id, Math.max(0, row.sent_at - prev.completed_at))
+    }
+  }
+  return waits
+}
+
+/**
  * 主请求的金额，取自该轮用量账本中同一请求编号、同一输入与输出量的最后一条记录。
  *
  * 计价发生在取得用量之后，请求行上没有金额。同一请求编号下，取得部分用量后失败的尝试与重发各有一条记录，
@@ -222,6 +257,7 @@ export function conversationRequestDetails(
   const found = mainRequests(store, conversationId, after)
   if (!found) return null
   const toolMs = requestToolDurations(store, conversationId)
+  const retryWaitMs = retryWaits(store, conversationId)
   const usageByRun = new Map(
     store.db
       .query<Pick<RunRow, 'id' | 'currency' | 'usage_turns'>, [string]>(
@@ -258,6 +294,7 @@ export function conversationRequestDetails(
               },
         omitted: r.omittedCategories,
         toolMs: toolMs.get(r.id) ?? null,
+        retryWaitMs: retryWaitMs.get(r.id) ?? null,
         cost: costOf(r, usageByRun.get(r.runId)),
       }),
     ),

@@ -54,6 +54,7 @@ function detail(id: ProviderRequestId, toolMs: number | null = null): MonitorReq
     usage: null,
     omitted: { historyOriginal: 0, intermediateOriginal: 0 },
     toolMs,
+    retryWaitMs: null,
     cost: null,
   }
 }
@@ -213,15 +214,37 @@ describe('趋势图与耗时', () => {
   })
 
   test('耗时：首段内容之前计为等待，之后计为输出；工具与压缩取服务端合计', () => {
+    const rows = [req(1), req(2), req(3)]
     const t = timingTotals(
-      [
-        detail('a' as ProviderRequestId, 700),
-        { ...detail('b' as ProviderRequestId), firstContentAt: null },
-        { ...detail('c' as ProviderRequestId), completedAt: null },
-      ],
+      rows,
+      new Map([
+        [rows[0]!.id, detail(rows[0]!.id, 700)],
+        [rows[1]!.id, { ...detail(rows[1]!.id), firstContentAt: null }],
+        [rows[2]!.id, { ...detail(rows[2]!.id), completedAt: null }],
+      ]),
       250,
     )
-    expect(t).toEqual({ wait: 400 + 1_000, output: 600, tools: 700, compaction: 250 })
+    expect(t).toEqual({ wait: 400 + 1_000, output: 600, retry: 0, tools: 700, compaction: 250 })
+  })
+
+  test('耗时：未取得结果的请求整段与重发前的退避计为失败与重试，不计入等待与输出', () => {
+    const rows = [req(1, 'rejected'), req(2, 'uncertain'), req(3)]
+    const t = timingTotals(
+      rows,
+      new Map([
+        [rows[0]!.id, detail(rows[0]!.id)],
+        [rows[1]!.id, { ...detail(rows[1]!.id), firstContentAt: null, retryWaitMs: 4_000 }],
+        [rows[2]!.id, { ...detail(rows[2]!.id), retryWaitMs: 8_000 }],
+      ]),
+      0,
+    )
+    expect(t).toEqual({
+      wait: 400,
+      output: 600,
+      retry: 1_000 + 4_000 + 1_000 + 8_000,
+      tools: 0,
+      compaction: 0,
+    })
   })
 
   test('增量为相对上一次请求的变化，没有上一次时为本次的值', () => {

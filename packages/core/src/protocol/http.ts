@@ -510,6 +510,11 @@ export interface MonitorRequestDetail {
   omitted: ContextOmitted
   /** 本次请求所产生批次的工具执行时长（毫秒），同一波次取最长一次；没有已记录时长的调用时为 null。 */
   toolMs: number | null
+  /**
+   * 本次请求发出之前的重试等待（毫秒）：同一轮中紧邻的上一次往返是未成功的主请求（`rejected` / `uncertain`）时，
+   * 为其完成至本次发出的间隔，即退避时长；其余情况为 null。两者之间夹有摘要请求时为 null，该段时间计入压缩。
+   */
+  retryWaitMs: number | null
   /** 金额。只在带用量且状态为 `received` 的行上有值；该轮的用量账中没有对应记录时为 null。 */
   cost: { amount: number; currency: Currency } | null
 }

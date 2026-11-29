@@ -186,24 +186,34 @@ export function hitRateOf(d: MonitorRequestDetail | undefined): number | null {
 
 /**
  * 耗时构成（毫秒）。等待响应：发出至首段内容；输出：首段内容至完成；没有首段内容的请求整段计为等待。
+ * 这两项只统计取得结果的请求；未取得结果的请求（`failedRequest`）整段与重发前的退避等待计为失败与重试。
  * 工具执行取各请求按波次合并后的时长，压缩取服务端合计的摘要请求时长。
- * 缺少发出或完成时刻的请求（进行中、未发出）不计入前两项。
+ * 缺少发出或完成时刻的请求（进行中、未发出）不计入前三项。
  */
 export interface TimingTotals {
   wait: number
   output: number
+  retry: number
   tools: number
   compaction: number
 }
 
 export function timingTotals(
-  details: Iterable<MonitorRequestDetail>,
+  requests: readonly MonitorRequest[],
+  details: ReadonlyMap<ProviderRequestId, MonitorRequestDetail>,
   compactionMs: number,
 ): TimingTotals {
-  const t: TimingTotals = { wait: 0, output: 0, tools: 0, compaction: compactionMs }
-  for (const d of details) {
+  const t: TimingTotals = { wait: 0, output: 0, retry: 0, tools: 0, compaction: compactionMs }
+  for (const r of requests) {
+    const d = details.get(r.id)
+    if (!d) continue
     t.tools += d.toolMs ?? 0
+    t.retry += d.retryWaitMs ?? 0
     if (d.sentAt === null || d.completedAt === null) continue
+    if (failedRequest(r)) {
+      t.retry += Math.max(0, d.completedAt - d.sentAt)
+      continue
+    }
     const first = d.firstContentAt ?? d.completedAt
     t.wait += Math.max(0, first - d.sentAt)
     t.output += Math.max(0, d.completedAt - first)
