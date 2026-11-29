@@ -1,6 +1,6 @@
 /**
- * 趋势图与缓存图共用的横向布局与选择操作。两张图用同一组常量与同一个分列函数，
- * 宽度相同时（同一列中上下排列）两图的列逐列对齐。
+ * 趋势图与缓存图共用的横向布局与选择操作。两张图的每列最小宽度不同（`TREND_STEP`、`MIN_STEP`），列数不同，不逐列对齐；
+ * 选中项相同，各自标出选中请求所在的列。
  */
 
 import { type Accessor, createMemo, createSignal, onCleanup, onMount } from 'solid-js'
@@ -11,6 +11,12 @@ import { type Column, columnOf, columnsFor } from './model.ts'
 export const AXIS = 32
 /** 每列至少占用的宽度。请求更多时相邻请求合为一列，渲染的列数不超过宽度除以该值。 */
 export const MIN_STEP = 3
+/**
+ * 趋势图每列至少占用的宽度，柱之间留 `TREND_GAP` 的间隔。不要改回 `MIN_STEP`：趋势图每列按十个分组堆叠，
+ * 列宽 3px 时请求多的会话成为数百根细柱，每根再切为十段，用户认为观感差；缓存图每列只有三段，保持 3px。
+ */
+export const TREND_STEP = 10
+export const TREND_GAP = 3
 /** 单根柱的最大宽度：请求很少时柱不随面板加宽无限变粗。 */
 export const MAX_BAR = 16
 /** 图形区上方留给压缩标记，下方留给序号与选中标记。 */
@@ -43,13 +49,18 @@ export function createBoxSize(): {
   }
 }
 
-/** 一张图的横向布局：列、列宽、柱宽与各列柱的左边。 */
-export function createColumns(monitor: RunMonitor, width: Accessor<number>) {
+/** 一张图的横向布局：列、列宽、柱宽与各列柱的左边。`minStep` 是每列至少占用的宽度，`gap` 是柱之间的间隔。 */
+export function createColumns(
+  monitor: RunMonitor,
+  width: Accessor<number>,
+  minStep = MIN_STEP,
+  gap = 1,
+) {
   const columns = createMemo((): Column[] =>
-    columnsFor(monitor.requests().length, Math.floor((width() - AXIS) / MIN_STEP)),
+    columnsFor(monitor.requests().length, Math.floor((width() - AXIS) / minStep)),
   )
   const step = () => (width() - AXIS) / Math.max(1, columns().length)
-  const bar = () => Math.min(MAX_BAR, step() >= 4 ? step() - 1 : step() * 0.75)
+  const bar = () => Math.min(MAX_BAR, step() > gap + 1 ? step() - gap : step() * 0.75)
   const xOf = (col: number) => AXIS + col * step() + (step() - bar()) / 2
   const selected = () => columnOf(columns(), monitor.index())
 

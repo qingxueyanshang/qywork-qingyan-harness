@@ -4,7 +4,7 @@ import { GROUP_COLOR } from '../../lib/context-groups.ts'
 import { compact } from '../../lib/step-view.ts'
 import { IconChartBars, IconPlus, IconSparkle, IconUser } from '../Icons.tsx'
 import { LoadState } from '../settings/LoadState.tsx'
-import { AXIS, BOTTOM, createBoxSize, createColumns, TOP } from './chart.ts'
+import { AXIS, BOTTOM, createBoxSize, createColumns, TOP, TREND_GAP, TREND_STEP } from './chart.ts'
 import type { RunMonitor } from './controller.ts'
 import { clockOf, NA } from './format.ts'
 import {
@@ -109,7 +109,7 @@ function Chart(props: { monitor: RunMonitor; width: number; height: number }) {
     selected: selCol,
     onClick,
     onKeyDown,
-  } = createColumns(m, () => props.width)
+  } = createColumns(m, () => props.width, TREND_STEP, TREND_GAP)
 
   /** 列中显示的分组值：全量为该列最后一次请求的占用，增量为它相对该列第一次请求之前一次的变化。 */
   const valuesOf = (c: Column): ContextBreakdown => {
@@ -143,7 +143,7 @@ function Chart(props: { monitor: RunMonitor; width: number; height: number }) {
       const h = (Math.abs(v) / (axis().up + axis().down)) * plot()
       if (h < 0.5) continue
       // 足够高的段之间留出一道底色间隔，相邻两段的边界在任何颜色组合下都可辨认。
-      const gap = h >= 3 ? 0.8 : 0
+      const gap = h >= 3 ? 1 : 0
       if (v > 0) {
         up -= h
         out.push({ y: up + gap, h: h - gap, color: GROUP_COLOR[g] })
@@ -228,11 +228,11 @@ function Chart(props: { monitor: RunMonitor; width: number; height: number }) {
       <Show when={selCol() !== -1}>
         <rect
           class="run-trend-pick"
-          x={xOf(selCol()) - 1}
+          x={xOf(selCol()) - 2}
           y={TOP - 4}
-          width={bar() + 2}
+          width={bar() + 4}
           height={plot() + 4}
-          rx="2"
+          rx="3"
         />
       </Show>
       <For each={columns()}>
