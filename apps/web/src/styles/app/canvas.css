@@ -2301,3 +2301,7 @@ button.canvas-input:hover {
   color: var(--danger);
   font-size: var(--fs-sm);
 }
+/* 读取中的占位条与条目文字左右对齐。 */
+.canvas-entry-picker-list > .skeleton {
+  padding: 10px 8px;
+}

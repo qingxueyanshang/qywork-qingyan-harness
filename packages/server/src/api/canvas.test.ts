@@ -120,10 +120,12 @@ function call(d: ApiDeps & { workspaceId: string }, path: string, body?: unknown
 }
 
 describe('画布接口', () => {
-  test('列出工作区中的画布与修改时间，最近修改的在前；新建可指定路径，已存在时返回 409 且不覆盖', async () => {
+  test('列出工作区中的画布与修改时间，最近修改的在前，不含临时目录中的画布；新建可指定路径，已存在时返回 409 且不覆盖', async () => {
     const { d, root } = await setup()
     await mkdir(join(root, '分镜'), { recursive: true })
     await writeFile(join(root, '分镜', '第1集.canvas.json'), serializeCanvas(emptyCanvas()))
+    await mkdir(join(root, '.tmp', 'cv_x'), { recursive: true })
+    await writeFile(join(root, '.tmp', 'cv_x', '草稿.canvas.json'), serializeCanvas(emptyCanvas()))
     await writeFile(join(root, 'notes.json'), '{}')
     await utimes(join(root, PATH), new Date('2026-11-01'), new Date('2026-11-01'))
     await utimes(

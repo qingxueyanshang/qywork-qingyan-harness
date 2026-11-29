@@ -433,7 +433,7 @@ export interface ConversationBoardResponse {
 }
 
 /**
- * `GET /api/canvas/list`：工作区中的全部画布文件（工作区相对路径）与各自的修改时间（毫秒），最近修改的在前。
+ * `GET /api/canvas/list`：工作区中的画布文件（工作区相对路径，不含临时目录 `.tmp` 中的画布）与各自的修改时间（毫秒），最近修改的在前。
  * 供画布检索面板使用；按名称筛选在界面中进行。
  */
 export interface CanvasListResponse {

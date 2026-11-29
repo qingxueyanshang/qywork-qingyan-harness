@@ -329,12 +329,18 @@ export class CanvasDocs {
     return texts
   }
 
-  /** 工作区中的画布文件（工作区相对路径），按名称搜索，跳过依赖与构建产物目录（与文件树的搜索一致）。 */
-  async list(workspaceRoot: string): Promise<string[]> {
-    const { matches } = await findByName(workspaceRoot, CANVAS_SUFFIX, {
-      hits: Number.POSITIVE_INFINITY,
-      entries: Number.POSITIVE_INFINITY,
-    })
+  /**
+   * 工作区中的画布文件（工作区相对路径），按名称搜索，跳过依赖与构建产物目录（与文件树的搜索一致）。
+   * `skip` 为另外不进入的目录，见 `findByName`。判定生成归属与启动时取回不得跳过任何目录：任意位置的画布都可能有已付费的生成。
+   */
+  async list(workspaceRoot: string, skip?: ReadonlySet<string>): Promise<string[]> {
+    const { matches } = await findByName(
+      workspaceRoot,
+      CANVAS_SUFFIX,
+      { hits: Number.POSITIVE_INFINITY, entries: Number.POSITIVE_INFINITY },
+      undefined,
+      skip,
+    )
     return matches
       .filter((m) => m.kind === 'file' && m.path.endsWith(CANVAS_SUFFIX))
       .map((m) => m.path)

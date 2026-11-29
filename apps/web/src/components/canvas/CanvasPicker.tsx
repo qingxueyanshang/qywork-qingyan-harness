@@ -1,10 +1,12 @@
 /**
  * 画布检索面板：打开已有画布或新建画布。左栏底部的「无限画布」与看板的「无限画布」行共用。
  *
- * - 列表来自 `/api/canvas/list`（工作区中的全部画布与修改时间，最近修改的在前），打开时读取一次；按名称筛选在本组件中进行。
+ * - 列表来自 `/api/canvas/list`（工作区中临时目录 `.tmp` 以外的画布与修改时间，最近修改的在前），打开时读取一次；按名称筛选在本组件中进行。
+ *   大工作区需要遍历一段时间，读取中在列表末尾显示占位条，与「没有画布」区分开。
  * - 分两组：「本会话」是本会话操作过的画布（与概要面板同源，`/api/conversations/:id/board`，最近使用的在前），
  *   「本工作区」是其余画布。每行显示名称、所在目录、修改时间，已在右侧打开的画布标「已打开」。
  * - 新建的画布位于工作区根目录：输入了文字时以它命名，否则按时间命名。画布只按所在工作区识别，不记录会话。
+ * - 打开时不聚焦输入框：多数情况是点选已有画布，输入框在用户点击它之后才显示光标与聚焦高亮。
  * - Enter 打开第一个匹配的画布，没有匹配时新建。
  * 尺寸固定，结果在框内滚动；样式为独立的 `.canvas-entry-picker` 规则，不与其他浮层共用选择器。
  */
@@ -12,7 +14,6 @@
 import type { ConversationBoardResponse } from '@qywork/core'
 import { createMemo, createResource, createSignal, For, onCleanup, onMount, Show } from 'solid-js'
 import { closeOnBack } from '../../lib/back-stack.ts'
-import { touchPrimary } from '../../lib/long-press.ts'
 import { loaded } from '../../lib/resource.ts'
 import {
   CANVAS_SUFFIX,
@@ -28,6 +29,7 @@ import {
 } from '../../lib/store/index.ts'
 import { fmtWhen } from '../../lib/when.ts'
 import { IconCanvas, IconPlus, IconX } from '../Icons.tsx'
+import { Skeleton } from '../settings/LoadState.tsx'
 
 interface Row {
   path: string
@@ -141,8 +143,6 @@ export function CanvasPicker(props: { onClose: () => void }) {
             type="search"
             placeholder="搜索或输入新画布名称"
             spellcheck={false}
-            // 触屏上不自动聚焦：键盘弹出后覆盖贴底显示的列表。
-            ref={(el) => queueMicrotask(() => touchPrimary() || el.focus())}
             onInput={(e) => {
               setText(e.currentTarget.value)
               setCreateError(null)
@@ -172,6 +172,9 @@ export function CanvasPicker(props: { onClose: () => void }) {
             <Show when={workspaceRows().length > 0}>
               <div class="canvas-entry-picker-group">本工作区</div>
               <For each={workspaceRows()}>{row}</For>
+            </Show>
+            <Show when={all.loading}>
+              <Skeleton />
             </Show>
           </div>
         </div>

@@ -41,6 +41,12 @@ const FRAME_LABEL = /^(首帧|尾帧|截图|\d{1,5}(\.\d)?s)$/
 /** 导出会话号：由服务端 `randomUUID` 生成。 */
 const EXPORT_ID = /^[0-9a-f-]{36}$/
 
+/**
+ * 画布检索面板不进入的目录：工作区临时目录。其中是会话临时文件与测试产物，工作区观察器同样固定排除它；
+ * 它可能占工作区条目的绝大部分（本仓库实测约 20 万条中占 19 万余条），进入后列表要数秒才能返回。
+ */
+const PICKER_SKIP: ReadonlySet<string> = new Set(['.tmp'])
+
 function failed(err: unknown): Response {
   if (!(err instanceof CanvasFailure)) throw err
   const error = err.status === 404 ? 'not_found' : err.status === 409 ? 'conflict' : 'invalid'
@@ -105,7 +111,7 @@ export const handleCanvasApi: ApiHandler = async (url, req, d) => {
     // 画布检索面板的列表：只对画布文件读取修改时间，数量小。列出与读取之间被删除的文件不列入。
     if (p === '/api/canvas/list' && req.method === 'GET') {
       const entries = await Promise.all(
-        (await d.canvas.docs.list(d.workspaceRoot)).map(async (path) => {
+        (await d.canvas.docs.list(d.workspaceRoot, PICKER_SKIP)).map(async (path) => {
           const info = await stat(join(d.workspaceRoot, path)).catch(() => null)
           return info ? { path, modifiedAt: info.mtimeMs } : null
         }),

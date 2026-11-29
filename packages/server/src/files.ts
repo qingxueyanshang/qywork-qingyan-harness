@@ -8,7 +8,7 @@
  */
 
 import { mkdir, open, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { basename, dirname, extname, join, relative, sep } from 'node:path'
+import { basename, dirname, extname, join, sep } from 'node:path'
 import type { CanvasPixels } from '@qywork/core'
 import { openZip } from '@qywork/ooxml/zip'
 import { IGNORED_DIRS } from '@qywork/tools'
@@ -378,6 +378,13 @@ const FIND_MAX_HITS = 300
 const FIND_MAX_ENTRIES = 20_000
 
 /**
+ * 搜索时同时进行的 `readdir` 数。逐个等待时耗时由目录数决定：含二十万个条目的工作区在 Windows 上遍历一次约 10 秒，
+ * 并发 32 时约 1.6 秒（2026-11-29 实测）。不设上限时同一层的数千个目录同时打开，可能超出进程的文件描述符上限，
+ * 而读取失败的目录按空目录处理，其中的命中会被静默遗漏。
+ */
+const FIND_CONCURRENCY = 32
+
+/**
  * 按名称查找文件。子串匹配，不区分大小写。
  *
  * 此处跳过 `IGNORED_DIRS`，与文件树不同，理由是搜索结果必须可用：文件树不过滤，
@@ -386,19 +393,23 @@ const FIND_MAX_ENTRIES = 20_000
  * （空结果所在行），否则空结果会被理解为文件不存在。
  *
  * 广度优先：浅层结果先返回。用户查找的文件通常位于前两至三层，而深层的同名文件
- * 排在前面会占满结果列表。
+ * 排在前面会占满结果列表。同一层的目录按 `FIND_CONCURRENCY` 分批并发读取，条目仍按目录顺序处理，
+ * 结果顺序与截断位置与逐个读取时相同。
  *
  * 只调用 `readdir` 不调用 `stat`：命中列表不显示大小与时间，为两万个条目各取一次元数据
  * 会额外耗费数百毫秒。
  *
  * 提供 `accept`（工作区相对路径 → 是否接受）时只返回其接受的文件、不返回目录；此时查询
  * 允许为空，返回其接受的全部文件，同样受两个上限约束。
+ *
+ * `skip` 是不进入的目录（工作区相对路径，斜杠分隔），目录本身仍可以是命中。
  */
 export async function findByName(
   workspaceRoot: string,
   query: string,
   limits: { hits: number; entries: number } = { hits: FIND_MAX_HITS, entries: FIND_MAX_ENTRIES },
   accept?: (path: string) => boolean,
+  skip: ReadonlySet<string> = new Set(),
 ): Promise<{ matches: FindHit[]; truncated: boolean }> {
   // 没有 `accept` 时空查询返回空结果，判定放在此处而不是调用方：空字符串表示「匹配全部」，
   // 若由 HTTP 层拦截，新接入的其他调用方会取得整棵树。
@@ -407,27 +418,36 @@ export async function findByName(
 
   const matches: FindHit[] = []
   let scanned = 0
-  let truncated = false
-  const queue: string[] = [workspaceRoot]
+  // 待读取的目录，记作工作区相对路径（斜杠分隔，工作区根为空串），条目路径由它拼接，不逐条调用 `relative`。
+  let level: string[] = ['']
 
-  while (queue.length > 0) {
-    const dir = queue.shift()!
-    const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
-    for (const e of entries) {
-      if (matches.length >= limits.hits || scanned >= limits.entries) {
-        truncated = true
-        return { matches, truncated }
+  while (level.length > 0) {
+    const next: string[] = []
+    for (let i = 0; i < level.length; i += FIND_CONCURRENCY) {
+      const dirs = level.slice(i, i + FIND_CONCURRENCY)
+      const listed = await Promise.all(
+        dirs.map((dir) =>
+          readdir(join(workspaceRoot, dir), { withFileTypes: true }).catch(() => []),
+        ),
+      )
+      for (const [j, entries] of listed.entries()) {
+        const dir = dirs[j]!
+        for (const e of entries) {
+          if (matches.length >= limits.hits || scanned >= limits.entries) {
+            return { matches, truncated: true }
+          }
+          scanned++
+          const path = dir ? `${dir}/${e.name}` : e.name
+          const named = e.name.toLowerCase().includes(needle)
+          const kept = !accept || (!e.isDirectory() && accept(path))
+          if (named && kept) matches.push({ path, kind: e.isDirectory() ? 'dir' : 'file' })
+          if (e.isDirectory() && !IGNORED_DIRS.has(e.name) && !skip.has(path)) next.push(path)
+        }
       }
-      scanned++
-      const abs = join(dir, e.name)
-      const path = toPosix(relative(workspaceRoot, abs))
-      const named = e.name.toLowerCase().includes(needle)
-      const kept = !accept || (!e.isDirectory() && accept(path))
-      if (named && kept) matches.push({ path, kind: e.isDirectory() ? 'dir' : 'file' })
-      if (e.isDirectory() && !IGNORED_DIRS.has(e.name)) queue.push(abs)
     }
+    level = next
   }
-  return { matches, truncated }
+  return { matches, truncated: false }
 }
 
 export async function preview(abs: string, relPath: string): Promise<PreviewResult> {

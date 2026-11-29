@@ -198,6 +198,25 @@ describe('按名称搜索', () => {
     expect(await findByName(await workspace(), '')).toEqual({ matches: [], truncated: false })
   })
 
+  test('同一层的目录多于并发数时：全部命中无遗漏，浅层在前；达到命中上限时返回浅层的那一部分', async () => {
+    const dir = await workspace()
+    const names = Array.from({ length: 70 }, (_, i) => `d${String(i).padStart(2, '0')}`)
+    for (const name of names) {
+      await mkdir(join(dir, 'many', name, 'deep'), { recursive: true })
+      await writeFile(join(dir, 'many', name, 'hit.board'), '')
+      await writeFile(join(dir, 'many', name, 'deep', 'hit.board'), '')
+    }
+    const all = (await findByName(dir, '.board', { hits: 1000, entries: 1000 })).matches
+    const shallow = names.map((n) => `many/${n}/hit.board`)
+    const deep = names.map((n) => `many/${n}/deep/hit.board`)
+    expect(all.map((m) => m.path).sort()).toEqual([...shallow, ...deep].sort())
+    expect(new Set(all.slice(0, 70).map((m) => m.path))).toEqual(new Set(shallow))
+
+    const capped = await findByName(dir, '.board', { hits: 70, entries: 1000 })
+    expect(capped.truncated).toBe(true)
+    expect(new Set(capped.matches.map((m) => m.path))).toEqual(new Set(shallow))
+  })
+
   test('提供筛选时只返回其接受的文件、不返回目录；空查询列出其接受的全部文件，有查询时两个条件都须满足', async () => {
     const dir = await workspace()
     await writeFile(join(dir, 'src', 'cover.png'), 'png')

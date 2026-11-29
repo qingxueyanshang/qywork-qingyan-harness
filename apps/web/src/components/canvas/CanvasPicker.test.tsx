@@ -11,6 +11,8 @@ let originalApi: typeof import('../../lib/store/index.ts')['client']['api']
 let created: unknown[] = []
 /** `/api/canvas/new` 拒绝时的错误；为 null 时成功。 */
 let createRefusal: Error | null = null
+/** 不为 null 时 `/api/canvas/list` 等它完成才应答，用于停留在读取中。 */
+let listGate: Promise<void> | null = null
 const SESSION = ['分镜/第1集.canvas.json']
 /** 2025 年的日期早于今年，按「年-月-日」显示。 */
 const LIST = [
@@ -30,7 +32,10 @@ beforeAll(async () => {
     if (path === '/api/conversations/cv_1/board') {
       return { subagents: [], canvases: SESSION } as T
     }
-    if (path === '/api/canvas/list') return { canvases: LIST } as T
+    if (path === '/api/canvas/list') {
+      await listGate
+      return { canvases: LIST } as T
+    }
     if (path === '/api/canvas/new') {
       created.push(JSON.parse(String(init?.body)))
       if (createRefusal) throw createRefusal
@@ -120,6 +125,29 @@ test('标题行带关闭按钮；本会话的画布在前，其余画布按修�
   view.closeButton()!.click()
   expect(view.closed()).toBe(1)
   store.closePanelTab('canvas-board.canvas.json')
+  view.dispose()
+})
+
+test('打开时不聚焦搜索框', async () => {
+  const view = await mount()
+  await until(() => view.row('海报') !== undefined)
+  expect(document.activeElement).not.toBe(view.host.querySelector('.canvas-entry-picker > input'))
+  view.dispose()
+})
+
+test('列表读取中显示占位条，读取完成后占位条消失、显示画布', async () => {
+  let release = () => {}
+  listGate = new Promise((resolve) => {
+    release = resolve
+  })
+  const view = await mount()
+  const skeleton = () => view.host.querySelector('.canvas-entry-picker-list > .skeleton')
+  await until(() => skeleton() !== null)
+  expect(view.row('海报')).toBeUndefined()
+  release()
+  listGate = null
+  await until(() => view.row('海报') !== undefined)
+  expect(skeleton()).toBeNull()
   view.dispose()
 })
 
