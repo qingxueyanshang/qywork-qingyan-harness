@@ -155,7 +155,7 @@ export function CanvasPicker(props: { onClose: () => void }) {
           />
           <div class="canvas-entry-picker-list">
             <button class="canvas-entry-picker-new" type="button" onClick={() => void create()}>
-              <IconPlus size={14} />
+              <IconPlus size={17.5} />
               <span class="truncate">
                 {text().trim() ? `新建「${text().trim()}」` : '新建画布'}
               </span>

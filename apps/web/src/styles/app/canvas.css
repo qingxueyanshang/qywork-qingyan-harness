@@ -2261,6 +2261,14 @@ button.canvas-input:hover {
 .canvas-entry-picker-list > button:hover {
   background: var(--bg-hover);
 }
+/*
+ * 「+」的线条只占 24 格中的 12.8 格，画布图标占 16 格：同为 14px 时「+」的左边缘偏右，与下方各行的图标不齐。
+ * 按 17.5px 绘制使两者的线条宽度相同，负边距把占位收回 14px，文字位置不变；线宽不随尺寸缩放。
+ */
+.canvas-entry-picker-new > svg {
+  flex: none;
+  margin: 0 -1.75px;
+}
 /* 名称在前、目录为次级文字，两者按剩余宽度截断；「已打开」与修改时间靠右且不收缩。完整路径在悬停提示中。 */
 .canvas-entry-picker-name {
   flex: 0 1 auto;
