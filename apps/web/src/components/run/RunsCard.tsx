@@ -1,6 +1,6 @@
 import type { Currency, GenerateOutput, ProviderRequest, Run, UsageLedgerRow } from '@qywork/core'
 import { formatMoney, MEDIA_OUTPUT_UNIT, runCosts } from '@qywork/core'
-import { createResource, For, Show } from 'solid-js'
+import { createMemo, createResource, For, Show } from 'solid-js'
 import { loaded } from '../../lib/resource.ts'
 import { requestOutcome, stopReasonLabel } from '../../lib/step-view.ts'
 import { client, modelName, openSettings } from '../../lib/store/index.ts'
@@ -25,6 +25,14 @@ export function RunsCard(props: {
   picked: string | null
   onPick: (id: string) => void
 }) {
+  // 按行键渲染，不按行对象渲染：每次重新读取 `rows` 都是新对象，按对象渲染时每行随之重建，
+  // 展开行的逐请求表回到空白、读取完成后再出现。
+  const byKey = createMemo(
+    () =>
+      new Map(
+        props.rows.map((row) => [row.run ? `run:${row.run.id}` : `extra:${row.extra!.id}`, row]),
+      ),
+  )
   return (
     <section class="run-card run-a-runs">
       <header class="run-card-head">
@@ -32,20 +40,23 @@ export function RunsCard(props: {
         <span class="run-card-title">轮次</span>
       </header>
       <ul class="run-list">
-        <For each={props.rows}>
-          {(row) => (
-            <Show when={row.run} fallback={<ExtraRow entry={row.extra!} />} keyed>
-              {(r) => (
-                <RunRow
-                  run={r}
-                  revision={props.revision}
-                  name={row.name}
-                  open={props.picked === r.id}
-                  onPick={() => props.onPick(r.id)}
-                />
-              )}
-            </Show>
-          )}
+        <For each={[...byKey().keys()]}>
+          {(k) => {
+            const row = () => byKey().get(k)!
+            return (
+              <Show when={row().run} fallback={<ExtraRow entry={row().extra!} />}>
+                {(r) => (
+                  <RunRow
+                    run={r()}
+                    revision={props.revision}
+                    name={row().name}
+                    open={props.picked === r().id}
+                    onPick={() => props.onPick(r().id)}
+                  />
+                )}
+              </Show>
+            )
+          }}
         </For>
       </ul>
     </section>

@@ -10,8 +10,8 @@ import type {
   ProviderRequestId,
   RequestItemsResponse,
 } from '@qywork/core'
-import { type Accessor, createEffect, createResource, createSignal, on } from 'solid-js'
-import { loaded } from '../../lib/resource.ts'
+import { type Accessor, createEffect, createMemo, createResource, createSignal, on } from 'solid-js'
+import { createHeld, loaded } from '../../lib/resource.ts'
 import { client, runFocus, setRunFocus } from '../../lib/store/index.ts'
 import { pickedIndex } from './model.ts'
 import { type RequestSeries, readSeries } from './series.ts'
@@ -57,9 +57,12 @@ export function createRunMonitor(
   const [expanded, setExpanded] = createSignal<ContextGroup | null>(null)
 
   // 切换会话时回到跟随最后一次请求：上一个会话的请求编号在新会话中不存在。
+  // 以派生值作为来源：`on(() => key().scope)` 在每次刷新（`key` 换为新对象）时都会执行，
+  // 选中项与展开的分组随之被清除。
+  const scope = createMemo(() => key().scope)
   createEffect(
     on(
-      () => key().scope,
+      scope,
       () => {
         setPicked(null)
         setExpanded(null)
@@ -78,14 +81,13 @@ export function createRunMonitor(
     setRunFocus(null)
   })
 
-  const index = () => pickedIndex(requests(), picked())
-  const selected = () => requests()[index()] ?? null
-  const previous = () => requests()[index() - 1] ?? null
+  /** 点选或跟随所指向的请求。显示中的请求在它的条目取得后才换为它（`shownId`）。 */
+  const target = () => requests()[pickedIndex(requests(), picked())] ?? null
 
   // 进行中的请求结束后条目随之变化，因此键中包含状态。
   const [itemData] = createResource(
     () => {
-      const r = selected()
+      const r = target()
       return r ? `${r.id}:${r.status}` : null
     },
     (k) => {
@@ -93,6 +95,26 @@ export function createRunMonitor(
       return client.api<RequestItemsResponse>(`/api/requests/${encodeURIComponent(id)}/items`)
     },
   )
+
+  /**
+   * 显示中的请求。新的请求到达或点选另一次请求时，保留上一次请求，直到新请求的条目取得或经过 `SLOW_MS`，
+   * 选中标记、摘要与浏览列表在同一次更新中换为新请求。直接跟随 `target` 时，条目读取期间摘要文字留空、
+   * 分组不可展开，运行中每次新增请求都会闪烁一次。
+   */
+  const shownId = createHeld(
+    () => target()?.id ?? null,
+    (shown) => {
+      const t = target()
+      return shown === null || t === null || loaded(itemData)?.requestId === t.id
+    },
+  )
+  const index = createMemo(() => {
+    const rs = requests()
+    const i = rs.findIndex((r) => r.id === shownId())
+    return i === -1 ? pickedIndex(rs, picked()) : i
+  })
+  const selected = () => requests()[index()] ?? null
+  const previous = () => requests()[index() - 1] ?? null
 
   return {
     series,

@@ -4,6 +4,7 @@
  * 锁定的失败形状：四个子 agent 运行数十分钟、产生数元费用，而运行页只查询当前会话，
  * 这些费用均未显示。子会话的轮次必须以与本会话轮次相同的行格式出现在清单中，
  * 并计入合计；行上须标明该轮派发给哪个角色。另覆盖逐请求表结果列的悬停全文，以及轮次行与生成行按模型目录显示的模型名称。
+ * 刷新期间保持原有内容覆盖 `run/controller.ts` 与 `run/RunsCard.tsx`。
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
@@ -673,5 +674,144 @@ describe('运行页', () => {
     )
     expect(store.runFocus()).toBeNull()
     expect(itemReads).toContain('pr_2')
+  })
+
+  /**
+   * 原始失败形状：运行中每次刷新，展开的轮次明细与分组条目先消失再出现，新请求到达后摘要文字留空至条目读取完成，
+   * 面板闪烁。读取期间必须保持原有内容，新请求的条目取得后在同一次更新中换为新内容。
+   */
+  test('刷新期间保持原有内容，展开的轮次与分组不收起', async () => {
+    const store = await import('../lib/store/index.ts')
+    const originalApi = store.client.api
+    const { emptyBreakdown } = await import('@qywork/core')
+    const request = (n: number, status: string) => ({
+      id: `pr_${n}`,
+      runId: 'rn_live',
+      turnIndex: n,
+      retryIndex: 0,
+      status,
+      createdAt: 1_700_000_000_000 + n,
+      breakdown: { ...emptyBreakdown(), historyMessages: 1_000 * (n + 1), systemTools: 500 },
+      estimated: false,
+      compactAt: 160_000,
+      cacheMiss: null,
+    })
+    let requests = [request(0, 'received'), request(1, 'received')]
+    /** 为真时请求停在未返回的状态，直到 `release` 放行路径匹配的部分。 */
+    let hold = false
+    const held: { path: string; go: () => void }[] = []
+    const release = async (match: (path: string) => boolean) => {
+      for (const h of held.filter((x) => match(x.path))) {
+        held.splice(held.indexOf(h), 1)
+        h.go()
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+    ;(store.client as unknown as { api: (path: string) => Promise<unknown> }).api = async (
+      path: string,
+    ) => {
+      if (hold) await new Promise<void>((go) => held.push({ path, go }))
+      if (path.endsWith('/cv_live/runs')) {
+        const live = { ...run('rn_live', 1, 'USD'), status: 'running', finishedAt: null }
+        return { runs: [live], childRuns: [] }
+      }
+      if (path.endsWith('/usage')) return { totals: { entries: 0, cost: {} }, entries: [] }
+      if (path.startsWith('/api/usage')) return { totals: { cost: {} } }
+      if (path.startsWith('/api/runs/')) {
+        const turn = (q: { turnIndex: number }) => ({
+          ...q,
+          finishReason: 'tool_use',
+          errorCode: null,
+          errorMessage: null,
+          diagnostic: null,
+          providerInputTokens: 10,
+          providerOutputTokens: 1,
+          providerCachedTokens: 0,
+          providerCacheWriteTokens: 0,
+        })
+        return { requests: requests.map(turn) }
+      }
+      if (path.includes('/cv_live/requests')) {
+        const after = /after=pr_(\d+)/.exec(path)
+        const list = after ? requests.slice(Number(after[1]) + 1) : requests
+        return { requests: list, compactions: [], tools: [], compactionMs: 0 }
+      }
+      if (path.includes('/cv_live/request-details')) return { details: [] }
+      const item = /\/api\/requests\/([^/]+)\/items$/.exec(path)
+      if (item) {
+        return {
+          requestId: item[1],
+          breakdown: emptyBreakdown(),
+          estimated: false,
+          boundaryKnown: true,
+          items: [{ id: 'it_grep', group: 'systemTools', label: 'grep', tokens: 500 }],
+          diff: null,
+          userMessage: `用户消息 ${item[1]}`,
+          entered: null,
+          reply: null,
+        }
+      }
+      return {}
+    }
+    restoreApi = () => {
+      ;(store.client as unknown as { api: unknown }).api = originalApi
+    }
+    store.setState({ activeConversation: 'cv_live', connection: 'ready', lastRunId: null })
+    store.openView('cv_live')
+
+    const { render } = await import('solid-js/web')
+    const { default: RunDetails } = await import('./RunDetails.tsx')
+    const host = document.createElement('div')
+    document.body.append(host)
+    dispose = render(() => <RunDetails />, host as unknown as HTMLElement)
+
+    const brief = () => host.querySelector('.run-brief-text')?.textContent ?? ''
+    const ledgerRows = () => host.querySelectorAll('.run-req tbody tr').length
+    const groupItems = () => host.querySelectorAll('.run-item').length
+    await waitFor(
+      () => brief() === '用户消息 pr_1',
+      () => `用户消息为 ${brief()}`,
+    )
+    host.querySelector<HTMLButtonElement>('.run-row')!.click()
+    await waitFor(
+      () => ledgerRows() === 2,
+      () => `逐请求表有 ${ledgerRows()} 行`,
+    )
+    host.querySelector<HTMLButtonElement>('.run-group:not([disabled])')!.click()
+    await waitFor(
+      () => groupItems() === 1,
+      () => `展开的条目有 ${groupItems()} 条`,
+    )
+
+    hold = true
+    requests = [...requests, request(2, 'in_flight')]
+    store.setState('views', 'cv_live', 'transcript', (items) => [
+      ...items,
+      { id: 'step-live', kind: 'thinking' as const, text: '' },
+    ])
+    await waitFor(
+      () => held.some((h) => h.path.includes('/cv_live/requests')),
+      () => held.map((h) => h.path).join(', '),
+    )
+    // 刷新已发出、尚未返回。
+    expect([brief(), ledgerRows(), groupItems()]).toEqual(['用户消息 pr_1', 2, 1])
+
+    // 序列已返回，新请求的条目尚未返回：仍显示上一次请求。
+    await release((path) => path.includes('/cv_live/'))
+    await waitFor(
+      () => held.some((h) => h.path.endsWith('/pr_2/items')),
+      () => held.map((h) => h.path).join(', '),
+    )
+    expect(host.querySelector('.run-brief-head b')?.textContent).toBe('第 2 次请求')
+    expect([brief(), ledgerRows(), groupItems()]).toEqual(['用户消息 pr_1', 2, 1])
+
+    hold = false
+    await release(() => true)
+    await waitFor(
+      () => brief() === '用户消息 pr_2' && ledgerRows() === 3,
+      () => `用户消息为 ${brief()}，逐请求表有 ${ledgerRows()} 行`,
+    )
+    expect(host.querySelector('.run-brief-head b')?.textContent).toBe('第 3 次请求')
+    expect(groupItems()).toBe(1)
   })
 })
