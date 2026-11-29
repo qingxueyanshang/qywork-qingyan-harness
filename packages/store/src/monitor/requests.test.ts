@@ -253,6 +253,16 @@ function seed() {
 }
 
 describe('conversationRequests', () => {
+  test('压缩耗时为本会话摘要请求从发出到完成的时长之和，不计主请求', () => {
+    const { store, a } = seed()
+    try {
+      // 唯一的摘要请求发出于 T0 + 1010、完成于 T0 + 1500。
+      expect(conversationRequests(store, a, null)!.compactionMs).toBe(490)
+    } finally {
+      store.close()
+    }
+  })
+
   test('行数等于各轮主请求行数之和，按创建顺序排列，不含摘要请求与其他会话', () => {
     const { store, a, r1, r2, r3, r4, r5 } = seed()
     try {
@@ -400,6 +410,7 @@ describe('conversationRequests', () => {
           requests: full.requests.slice(k + 1),
           compactions: full.compactions.filter((c) => c.createdAt > row.createdAt),
           tools: full.tools,
+          compactionMs: full.compactionMs,
         })
         expect(conversationRequestDetails(store, a, row.id)).toEqual({
           details: details.details.slice(k + 1),
@@ -434,6 +445,7 @@ describe('conversationRequests', () => {
         requests: [],
         compactions: [],
         tools: [],
+        compactionMs: 0,
       })
       expect(conversationRequestDetails(store, c.id, null)).toEqual({ details: [] })
     } finally {

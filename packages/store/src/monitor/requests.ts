@@ -175,7 +175,22 @@ export function conversationRequests(
         }),
       ),
     tools: conversationToolTotals(store, conversationId),
+    compactionMs: summaryDuration(store, conversationId),
   }
+}
+
+/** 本会话摘要请求从发出到完成的时长之和（毫秒）。 */
+function summaryDuration(store: Store, conversationId: ConversationId): number {
+  return (
+    store.db
+      .query<{ ms: number | null }, [string]>(
+        `SELECT SUM(pr.completed_at - pr.sent_at) AS ms
+         FROM provider_requests pr JOIN runs r ON r.id = pr.run_id
+         WHERE r.conversation_id = ? AND pr.purpose = 'summary'
+           AND pr.sent_at IS NOT NULL AND pr.completed_at IS NOT NULL`,
+      )
+      .get(conversationId)?.ms ?? 0
+  )
 }
 
 /**

@@ -652,3 +652,123 @@ export const IconSpinner = (p: IconProps) => (
     <path d="m8.8 15.2-2.3 2.3" opacity="0.3" />
   </Svg>
 )
+
+// ── 运行面板：卡片标题、读数项与上下文分组 ──
+
+/** 本会话的费用与用量：两枚叠放的硬币。 */
+export const IconCoins = (p: IconProps) => (
+  <Svg {...p}>
+    <ellipse cx="9.5" cy="7" rx="5.5" ry="2.5" />
+    <path d="M4 7v3.5c0 1.4 2.5 2.5 5.5 2.5S15 11.9 15 10.5V7" />
+    <path d="M4 10.5V14c0 1.4 2.5 2.5 5.5 2.5" />
+    <ellipse cx="14.5" cy="14.5" rx="5.5" ry="2.5" />
+    <path d="M9 14.5V18c0 1.4 2.5 2.5 5.5 2.5S20 19.4 20 18v-3.5" />
+  </Svg>
+)
+
+/** 逐请求趋势：底线上三根柱。 */
+export const IconChartBars = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4 20h16" />
+    <rect x="5.5" y="11" width="3" height="6" rx="1" />
+    <rect x="10.5" y="5" width="3" height="12" rx="1" />
+    <rect x="15.5" y="8.5" width="3" height="8.5" rx="1" />
+  </Svg>
+)
+
+/** 上下文构成：三层叠放。 */
+export const IconLayers = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M12 4 3.5 8.5 12 13l8.5-4.5z" />
+    <path d="m3.5 12.5 8.5 4.5 8.5-4.5" />
+    <path d="m3.5 16.5 8.5 4.5 8.5-4.5" />
+  </Svg>
+)
+
+/** 清单：三行前各有一个圆点。 */
+export const IconRows = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M9.5 7H20M9.5 12H20M9.5 17H20" />
+    <circle cx="5" cy="7" r="0.8" />
+    <circle cx="5" cy="12" r="0.8" />
+    <circle cx="5" cy="17" r="0.8" />
+  </Svg>
+)
+
+/** 轮次：首尾相接的两段箭头。 */
+export const IconLoop = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4.5 12a7.5 7.5 0 0 1 12.8-5.3L19.5 9" />
+    <path d="M19.5 4.5V9H15" />
+    <path d="M19.5 12a7.5 7.5 0 0 1-12.8 5.3L4.5 15" />
+    <path d="M4.5 19.5V15H9" />
+  </Svg>
+)
+
+/** 历史消息：对话气泡。 */
+export const IconChat = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M6 5h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-6.5L7 19.5V16H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z" />
+  </Svg>
+)
+
+/** 执行记录：两行已完成的勾选与一行待执行。 */
+export const IconSteps = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="m4 6.5 1.5 1.5L8 5.5" />
+    <path d="M11 7h9" />
+    <path d="m4 12.5 1.5 1.5L8 11.5" />
+    <path d="M11 13h9" />
+    <path d="M11 19h9" />
+    <circle cx="6" cy="19" r="0.8" />
+  </Svg>
+)
+
+/** 工具结果：窗口中的一段输出。不要改用 `IconTerminal`：后者表示执行命令。 */
+export const IconOutput = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="3.5" y="5" width="17" height="14" rx="2.4" />
+    <path d="M7.5 10h9M7.5 14h5" />
+  </Svg>
+)
+
+/** 工具定义：扳手。 */
+export const IconWrench = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M13.8 10.2 5 19" />
+    <path d="M19.6 7.6a4 4 0 1 1-3.2-3.2" />
+    <path d="M16.4 4.4v3.2h3.2" />
+  </Svg>
+)
+
+/** 带正文的文件：系统提示词。 */
+export const IconFileText = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M13.4 3.8H7.6A2.6 2.6 0 0 0 5 6.4v11.2a2.6 2.6 0 0 0 2.6 2.6h8.8a2.6 2.6 0 0 0 2.6-2.6V9.2z" />
+    <path d="M13.4 3.8v3.8a1.6 1.6 0 0 0 1.6 1.6H19" />
+    <path d="M8.5 13h7M8.5 16.5h5" />
+  </Svg>
+)
+
+/** 技能：闪电。 */
+export const IconBolt = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M13 3.5 5.5 13.5H11l-1 7 7.5-10H12z" />
+  </Svg>
+)
+
+/** 会话摘要：上下两侧向中线收拢。 */
+export const IconCompress = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M5 9.5h14M5 14.5h14" />
+    <path d="m9 3.5 3 3 3-3" />
+    <path d="m9 20.5 3-3 3 3" />
+  </Svg>
+)
+
+/** 模型回复：四角星。 */
+export const IconSparkle = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M12 4.5 13.7 9l4.8 1.7-4.8 1.7L12 17l-1.7-4.6-4.8-1.7L10.3 9z" />
+  </Svg>
+)

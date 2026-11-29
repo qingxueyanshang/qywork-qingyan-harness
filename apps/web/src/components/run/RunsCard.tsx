@@ -1,0 +1,306 @@
+import type { Currency, GenerateOutput, ProviderRequest, Run, UsageLedgerRow } from '@qywork/core'
+import { formatMoney, MEDIA_OUTPUT_UNIT, runCosts } from '@qywork/core'
+import { createResource, For, Show } from 'solid-js'
+import { loaded } from '../../lib/resource.ts'
+import { requestOutcome, stopReasonLabel } from '../../lib/step-view.ts'
+import { client, modelName, openSettings } from '../../lib/store/index.ts'
+import { IconChevron, IconRows } from '../Icons.tsx'
+import { clockOf, money, NA, num } from './format.ts'
+
+/** 清单中的一行：本会话或子会话的一轮，或不属于任何轮次的账本条目。 */
+export interface RunListRow {
+  at: number
+  run: Run | null
+  name: string
+  extra: UsageLedgerRow | null
+}
+
+/**
+ * 轮次：本会话轮次、子会话轮次与不属于任何轮次的条目按时间倒序合为一列，展开一行查看该轮逐次请求的明细。
+ * 同一时刻只展开一行：每次查看的是单轮明细，不并排比较多轮。
+ */
+export function RunsCard(props: {
+  rows: RunListRow[]
+  revision: string
+  picked: string | null
+  onPick: (id: string) => void
+}) {
+  return (
+    <section class="run-card run-a-runs">
+      <header class="run-card-head">
+        <IconRows size={14} />
+        <span class="run-card-title">轮次</span>
+      </header>
+      <ul class="run-list">
+        <For each={props.rows}>
+          {(row) => (
+            <Show when={row.run} fallback={<ExtraRow entry={row.extra!} />} keyed>
+              {(r) => (
+                <RunRow
+                  run={r}
+                  revision={props.revision}
+                  name={row.name}
+                  open={props.picked === r.id}
+                  onPick={() => props.onPick(r.id)}
+                />
+              )}
+            </Show>
+          )}
+        </For>
+      </ul>
+    </section>
+  )
+}
+
+/**
+ * 每轮一行。**该行即该轮的完整标题**：开始时间、模型、执行步数与耗时、
+ * 是否出错、金额。
+ *
+ * 模型名与步数耗时不放入展开区：放入后同一轮会有两个标题。
+ * 展开区只放需要展开才查看的内容：逐请求明细。
+ */
+function RunRow(props: {
+  run: Run
+  revision: string
+  name: string
+  open: boolean
+  onPick: () => void
+}) {
+  const r = () => props.run
+  const mark = () => runMark(r())
+  /** 执行完毕后才显示耗时。运行中的轮次由「进行中」标记表示，不重复显示耗时。 */
+  const elapsed = () => {
+    const end = r().finishedAt
+    return end === null ? null : `${((end - r().createdAt) / 1000).toFixed(1)}s`
+  }
+
+  return (
+    <li>
+      <button class="run-row" type="button" aria-expanded={props.open} onClick={props.onPick}>
+        <IconChevron size={10} dir={props.open ? 'down' : 'right'} />
+        <span class="run-when">{clockOf(r().createdAt)}</span>
+        {/* 派发对象。本会话自身的轮次不显示该字段：这些行属于用户当前查看的会话。 */}
+        <Show when={props.name}>{(name) => <span class="run-role truncate">{name()}</span>}</Show>
+        {/* 宽度不足时模型名最先截断，收缩顺序见 run.css 的 `.run-row`。 */}
+        <span class="run-model truncate">{modelName(r().provider, r().model)}</span>
+        <span class="run-meta">{r().stepCount} 步</span>
+        <Show when={elapsed()}>{(e) => <span class="run-meta">{e()}</span>}</Show>
+        <Show when={mark()}>
+          {(m) => (
+            <span class="run-mark" classList={{ bad: m().bad }} data-tip={m().text}>
+              {m().text}
+            </span>
+          )}
+        </Show>
+        <span class="run-money">{runCost(r())}</span>
+      </button>
+      <Show when={props.open}>
+        <RequestLedger run={props.run} revision={props.revision} />
+      </Show>
+    </li>
+  )
+}
+
+/**
+ * 不属于任何轮次的条目（手动压缩的摘要）。
+ *
+ * **列出该条目是为了使合计与清单一致**：这项费用已实际产生，但不在任何轮次的 usage 中。
+ * 它没有 run，因此没有展开区与折叠符号；占位元素使时间列保持对齐。
+ */
+function ExtraRow(props: { entry: UsageLedgerRow }) {
+  return (
+    <li>
+      <div class="run-row static">
+        <span class="run-gap" />
+        <span class="run-when">{clockOf(props.entry.occurredAt)}</span>
+        <span class="run-mark">{KIND_LABEL[props.entry.kind] ?? props.entry.kind}</span>
+        <span class="run-money">
+          {props.entry.cost > 0 ? formatMoney(props.entry.cost, props.entry.currency) : NA}
+        </span>
+      </div>
+    </li>
+  )
+}
+
+/**
+ * 展开后显示的明细：该轮逐次请求的用量与金额。
+ *
+ * **展开区只有这张表。** 轮次行已显示时间、模型、步数、耗时、是否出错与金额；会话流末尾的读数条
+ * 已显示停止原因与报错正文，此处不重复显示。
+ * 某一次请求出错时，错误记在该请求行的「结果」列，不在轮次上另行显示。
+ *
+ * **真源是 `provider_requests` 而不是 `usage.turns`。** 只有它能给出该轮的请求次数：它在**发出之前**
+ * 就写入一行，连接层失败后的重发是独立一行（`retry_index`）。`usage.turns` 只在取得 usage 回报
+ * 时才写入，已发出但无回执的请求不在其中。
+ *
+ * **金额仍从 `usage.turns` 取得。** 计价发生在取得 usage 之后，`provider_requests` 中没有金额。两者
+ * 按 `turnIndex` 对齐：成功的请求能对齐，重发失败的请求无法对齐，与该请求是否计费无法确定的事实
+ * 一致。
+ *
+ * **列序与第三方接口后台一致。** 请求编号之后是账单字段：
+ * 输入 → 输出 → 命中 → 写入 → 金额 → 结果，便于逐行对照。
+ */
+function RequestLedger(props: { run: Run; revision: string }) {
+  // 执行完毕的轮次不会再有新请求，判据中不包含账本修订号，否则每写入一步都会
+  // 重新获取一张不再变化的表。
+  const [data] = createResource(
+    () => `${props.run.id}:${props.run.finishedAt === null ? props.revision : ''}`,
+    () => client.api<{ requests: ProviderRequest[] }>(`/api/runs/${props.run.id}/requests`),
+  )
+  const requests = () => loaded(data)?.requests ?? []
+  const costOf = (turnIndex: number) =>
+    (props.run.usage?.turns ?? []).find((t) => t.turnIndex === turnIndex)?.costUsd ?? 0
+  /** 该轮中的生成（图像、视频、语音）。每次生成一行，排在模型请求之后。 */
+  const media = () => props.run.usage?.media ?? []
+
+  return (
+    <Show when={requests().length > 0 || media().length > 0}>
+      <div class="run-detail">
+        <table class="run-req">
+          <thead>
+            <tr>
+              {/* 列名写「请求」而不是 `#`：轮次行上的「N 步」是 steps 表的行数
+                  （每段思考、每段正文、每次工具调用各一条），此处计数的是模型往返次数，
+                  两个数值不相等。列名写明计数对象，避免两者被误认为同一计数。 */}
+              <th>请求</th>
+              <th>输入</th>
+              <th>输出</th>
+              <th>命中</th>
+              <th>写入</th>
+              <th>金额</th>
+              <th>结果</th>
+            </tr>
+          </thead>
+          <tbody>
+            <For each={requests()}>
+              {(q) => {
+                // 输入按**包含缓存命中**的口径显示，与第三方接口后台账单一致。
+                const input =
+                  q.providerInputTokens === null
+                    ? null
+                    : q.providerInputTokens + (q.providerCachedTokens ?? 0)
+                const cost = costOf(q.turnIndex)
+                const outcome = requestOutcome(q)
+                return (
+                  <tr>
+                    {/* 重发是同一请求编号下的第 N 次尝试，编号必须标出重发序号，否则两行无法区分。 */}
+                    <td>
+                      {q.turnIndex + 1}
+                      {q.retryIndex > 0 ? `.${q.retryIndex + 1}` : ''}
+                    </td>
+                    <td>{num(input)}</td>
+                    <td>{num(q.providerOutputTokens)}</td>
+                    <td>{num(q.providerCachedTokens)}</td>
+                    <td>{num(q.providerCacheWriteTokens)}</td>
+                    <td>{requestAmount(q, cost, props.run.usage?.currency ?? 'USD')}</td>
+                    <td class="run-req-out" data-tip={outcome}>
+                      {outcome}
+                    </td>
+                  </tr>
+                )
+              }}
+            </For>
+            {/* 生成行：请求列显示类别，模型名放在 title 中：面板较窄，表格宽度增加十余像素即会裁切最右一列；
+                按模型统计的费用在「用量」页。输出列显示接口返回的数量（张 / 秒 / 字符，Art 为输出 token），没有输入与缓存数据。
+                生成模型只有成功的生成才有对应行（各服务商对失败的生成均不计费）；Art 收到用量即有对应行（对话接口对不完整的回复
+                同样计费），页面是否取得由画布卡片与工具回执报告。结果列表示请求已完成并计费，显示「已完成」。 */}
+            <For each={media()}>
+              {(m) => (
+                <tr data-tip={modelName(m.provider, m.model)}>
+                  <td>{MEDIA_REQUEST[m.output]}</td>
+                  <td>{NA}</td>
+                  <td>
+                    {m.quantity === null
+                      ? NA
+                      : `${m.quantity.toLocaleString(undefined, { maximumFractionDigits: 1 })} ${MEDIA_OUTPUT_UNIT[m.output]}`}
+                  </td>
+                  <td>{NA}</td>
+                  <td>{NA}</td>
+                  <td>{m.cost > 0 ? formatMoney(m.cost, m.currency) : NA}</td>
+                  <td class="run-req-out">已完成</td>
+                </tr>
+              )}
+            </For>
+          </tbody>
+        </table>
+      </div>
+    </Show>
+  )
+}
+
+/**
+ * 逐请求表的金额。
+ *
+ * 没有用量回报的行显示 N/A：金额按请求编号取自用量记录，被拒绝后重发的两行编号相同，不判定时重发取得的金额会同时显示在被拒绝的那一行。
+ * 接口回报的 token 全为 0 时金额为 0：任何单价乘以 0 都是 0。其余金额为 0 的情形是没有单价，金额不明，显示 N/A。
+ */
+function requestAmount(q: ProviderRequest, cost: number, currency: Currency): string {
+  if (q.providerInputTokens === null) return NA
+  if (cost > 0) return formatMoney(cost, currency)
+  const tokens = [q.providerOutputTokens, q.providerCachedTokens, q.providerCacheWriteTokens]
+  return q.providerInputTokens === 0 && tokens.every((n) => (n ?? 0) === 0)
+    ? formatMoney(0, currency)
+    : NA
+}
+
+/**
+ * 账本入口行。**只显示一个数值**：本机近 30 天的费用合计。
+ *
+ * 它是近期费用的入口，明细在设置的「用量」页。该行不显示加载态与错误态：
+ * 取得数值之前显示 `N/A`，行高保持不变；完整的加载态与错误态在「用量」页中显示。
+ */
+export function LedgerLink(props: { revision: string }) {
+  const [data] = createResource(
+    () => props.revision,
+    () => client.api<{ totals: { cost: Record<string, number> } }>('/api/usage?days=30'),
+  )
+  const cost = () => {
+    const c = loaded(data)?.totals.cost
+    return c ? money(c) : NA
+  }
+
+  return (
+    <button class="run-ledger" type="button" onClick={() => openSettings('usage')}>
+      <span class="run-ledger-label">本机运行 · 近 30 天</span>
+      <span class="run-ledger-cost">{cost()}</span>
+      <IconChevron size={11} dir="right" />
+    </button>
+  )
+}
+
+/**
+ * 决定该行是否显示标记以及显示哪一个。**最多一个**：三个标记同时出现时，该行会超出金额列。
+ * 正常完成的轮次不显示标记，没有标记即表示正常。
+ */
+function runMark(r: Run): { text: string; bad?: boolean } | null {
+  // 中文名称与会话流的收尾条共用同一张映射表，不要在此处直接显示英文代码。
+  // 红色按 run 状态判定：等待用户回复的轮次执行正确（`done`），不是出错。
+  if (r.stopReason && r.stopReason !== 'completed') {
+    const text = stopReasonLabel(r.stopReason)
+    return text ? { text, bad: r.status !== 'done' } : null
+  }
+  if (r.finishedAt === null) return { text: '进行中' }
+  return null
+}
+
+/**
+ * 该轮的金额：模型调用与生成之和，与会话流读数条口径相同（`runCosts`）。
+ * 计价为 0 表示没有价目，显示 $0.00 会把「未知」表达为「免费」。
+ */
+function runCost(r: Run): string {
+  return r.usage ? money(runCosts(r.usage)) : NA
+}
+
+/** 逐请求表中生成行的请求列：显示类别，名称与模型库页签、画布的新建菜单一致。 */
+const MEDIA_REQUEST: Record<GenerateOutput, string> = {
+  image: '图像',
+  video: '视频',
+  audio: '音频',
+  art: 'Art',
+  text: '文本',
+}
+
+/** 账本中非轮次条目的中文名称。键取自 `UsageKind`。 */
+const KIND_LABEL: Record<string, string> = {
+  summary: '压缩摘要',
+}

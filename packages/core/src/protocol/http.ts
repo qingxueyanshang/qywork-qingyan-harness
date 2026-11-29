@@ -456,6 +456,11 @@ export interface ConversationRequestsResponse {
   /** 已改写 manifest 的压缩记录，按创建时刻排列。 */
   compactions: MonitorCompaction[]
   tools: ToolCallTotal[]
+  /**
+   * 本会话摘要请求的耗时合计（毫秒）：各摘要请求从发出到完成的时长之和，没有发出或完成时刻的不计入。
+   * 与 `tools` 相同，每次都是整个会话的合计。
+   */
+  compactionMs: number
 }
 
 /** 一次主请求。 */

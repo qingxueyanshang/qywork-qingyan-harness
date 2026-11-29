@@ -942,7 +942,7 @@
  */
 .run-strip {
   display: grid;
-  grid-template-columns: 56px minmax(0, max-content);
+  grid-template-columns: 56px minmax(0, max-content) auto;
   align-items: center;
   column-gap: 7px;
   min-height: 16px;
@@ -953,6 +953,35 @@
   line-height: 16px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+/* 打开运行面板的按钮。只在悬停读数条或获得键盘焦点时显示：每轮都有一个，常显时会话流中多出一列图标。
+   没有悬停的触屏设备上常显。 */
+.run-jump {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: var(--r-xs);
+  background: none;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--t-fast) var(--ease);
+}
+.run-strip:hover .run-jump,
+.run-jump:focus-visible {
+  opacity: 1;
+}
+.run-jump:hover {
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+}
+@media (hover: none) {
+  .run-jump {
+    opacity: 1;
+  }
 }
 /* 末尾的读数条不设下外边距：底部留白由 `.transcript-inner` 统一设置，
    按「间隙 + 整轮状态条 + 间隙」计算。叠加这 2px 后，状态条上方的间隙比下方宽 2px。 */

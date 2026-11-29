@@ -1,0 +1,238 @@
+/**
+ * 覆盖 `run/series.ts`（请求序列的整段与增量读取）与 `run/model.ts`（趋势图的列、压缩标记、未命中合计、耗时构成）。
+ *
+ * 锁定的失败形状：运行中每完成一次请求只读取新增部分，进行中的请求在结束后重新读取；
+ * 请求数远多于图宽时，渲染的列数不超过宽度能容纳的数量。
+ */
+import { describe, expect, test } from 'bun:test'
+import type {
+  ConversationId,
+  MonitorCompaction,
+  MonitorRequest,
+  MonitorRequestDetail,
+  ProviderRequestId,
+  ProviderRequestStatus,
+} from '@qywork/core'
+import { emptyBreakdown } from '@qywork/core'
+import { ApiError } from '../../lib/client.ts'
+import {
+  cacheColumn,
+  columnOf,
+  columnsFor,
+  compactionMarks,
+  deltaOf,
+  missTotals,
+  pickedIndex,
+  timingTotals,
+} from './model.ts'
+import { readSeries, settledTail } from './series.ts'
+
+const CV = 'cv_1' as ConversationId
+
+function req(n: number, status: ProviderRequestStatus = 'received'): MonitorRequest {
+  return {
+    id: `pr_${String(n).padStart(3, '0')}` as ProviderRequestId,
+    runId: 'rn_1' as MonitorRequest['runId'],
+    turnIndex: n,
+    retryIndex: 0,
+    status,
+    createdAt: 1_000 * n,
+    breakdown: { ...emptyBreakdown(), historyMessages: 100 * n },
+    estimated: false,
+    compactAt: 160_000,
+    cacheMiss: null,
+  }
+}
+
+function detail(id: ProviderRequestId, toolMs: number | null = null): MonitorRequestDetail {
+  return {
+    id,
+    sentAt: 0,
+    headersAt: null,
+    firstContentAt: 400,
+    completedAt: 1_000,
+    usage: null,
+    omitted: { historyOriginal: 0, intermediateOriginal: 0 },
+    toolMs,
+    cost: null,
+  }
+}
+
+function compaction(createdAt: number): MonitorCompaction {
+  return {
+    createdAt,
+    trigger: 'automatic',
+    summarized: true,
+    occupancy: 9_000,
+    occupancyAfter: 2_000,
+  }
+}
+
+/** 模拟服务端：按 `after` 截取，与 `/requests`、`/request-details` 的约定相同。 */
+function server(requests: MonitorRequest[], compactions: MonitorCompaction[]) {
+  const calls: string[] = []
+  const api = async <T>(path: string): Promise<T> => {
+    calls.push(path)
+    const after = /after=([^&]+)/.exec(path)?.[1] ?? null
+    const start = after === null ? 0 : requests.findIndex((r) => r.id === after) + 1
+    if (after !== null && start === 0) throw new ApiError(422, path, '')
+    const since = start > 0 ? requests[start - 1]!.createdAt : null
+    const rows = requests.slice(start)
+    if (path.includes('/request-details')) {
+      return { details: rows.map((r) => detail(r.id)) } as T
+    }
+    return {
+      requests: rows,
+      compactions: compactions.filter((c) => since === null || c.createdAt > since),
+      tools: [{ toolName: 'read_file', calls: requests.length, durationMs: 0 }],
+      compactionMs: 50,
+    } as T
+  }
+  return { api, calls }
+}
+
+describe('请求序列', () => {
+  test('同一会话内只读取最后一条已结束请求之后的部分，进行中的请求重新读取并替换', async () => {
+    const rows = [req(1), req(2), req(3, 'in_flight')]
+    const { api, calls } = server(rows, [compaction(1_500)])
+    const first = await readSeries(api, CV, null)
+    expect(first.requests.map((r) => r.status)).toEqual(['received', 'received', 'in_flight'])
+
+    // 第 3 次请求结束，第 4 次请求发出，其间压缩一次。
+    rows[2] = req(3)
+    rows.push(req(4, 'in_flight'))
+    const s = server(rows, [compaction(1_500), compaction(3_500)])
+    const next = await readSeries(s.api, CV, first)
+    expect(s.calls.every((p) => p.includes('after=pr_002'))).toBe(true)
+    expect(next.requests.map((r) => `${r.id}:${r.status}`)).toEqual([
+      'pr_001:received',
+      'pr_002:received',
+      'pr_003:received',
+      'pr_004:in_flight',
+    ])
+    expect(next.compactions.map((c) => c.createdAt)).toEqual([1_500, 3_500])
+    expect([...next.details.keys()]).toEqual(next.requests.map((r) => r.id))
+    expect(next.tools[0]!.calls).toBe(4)
+    expect(calls).toHaveLength(2)
+  })
+
+  test('切换会话时整段读取', async () => {
+    const { api } = server([req(1)], [])
+    const first = await readSeries(api, CV, null)
+    const s = server([req(7)], [])
+    const other = await readSeries(s.api, 'cv_2' as ConversationId, first)
+    expect(s.calls.some((p) => p.includes('after='))).toBe(false)
+    expect(other.requests.map((r) => String(r.id))).toEqual(['pr_007'])
+  })
+
+  test('服务端拒绝增量起点时整段读取，本地序列整体替换', async () => {
+    const { api } = server([req(1), req(2)], [])
+    const first = await readSeries(api, CV, null)
+    // 回退删除了第 2 次请求之后又产生了新的请求。
+    const s = server([req(1), req(5)], [])
+    const next = await readSeries(s.api, CV, first)
+    expect(next.requests.map((r) => String(r.id))).toEqual(['pr_001', 'pr_005'])
+  })
+
+  test('增量起点是第一条未结束请求之前的那一条', () => {
+    expect(settledTail([req(1), req(2, 'in_flight'), req(3)])?.id).toBe(
+      'pr_001' as ProviderRequestId,
+    )
+    expect(settledTail([req(1, 'pending')])).toBeNull()
+    expect(settledTail([req(1), req(2, 'rejected')])?.id).toBe('pr_002' as ProviderRequestId)
+  })
+})
+
+describe('趋势图与耗时', () => {
+  test('请求多于可容纳的列数时相邻请求合为一列，列数不超过上限且覆盖全部请求', () => {
+    const cols = columnsFor(1_000, 120)
+    expect(cols.length).toBeLessThanOrEqual(120)
+    expect(cols[0]!.first).toBe(0)
+    expect(cols.at(-1)!.index).toBe(999)
+    for (let i = 1; i < cols.length; i++) expect(cols[i]!.first).toBe(cols[i - 1]!.index + 1)
+    expect(columnOf(cols, 999)).toBe(cols.length - 1)
+    expect(columnsFor(5, 120).map((c) => c.index)).toEqual([0, 1, 2, 3, 4])
+  })
+
+  test('压缩标在其后第一次请求上，旧记录不给回收量，其后没有请求的记录不标', () => {
+    const marks = compactionMarks(
+      [req(1), req(2), req(3)],
+      [compaction(1_500), { ...compaction(2_000), occupancyAfter: null }, compaction(9_000)],
+    )
+    expect(marks).toEqual([
+      { index: 1, reclaimed: 7_000 },
+      { index: 1, reclaimed: null },
+    ])
+  })
+
+  test('未命中按原因合计，六类都在结果中，没有归因的请求不计入', () => {
+    const miss = (newContent: number, cacheExpiry: number) => ({
+      newContent,
+      compaction: 0,
+      modelSwitch: 0,
+      toolChange: 0,
+      cacheExpiry,
+      other: 0,
+    })
+    expect(
+      missTotals([
+        { ...req(1), cacheMiss: miss(300, 0) },
+        { ...req(2), cacheMiss: miss(100, 400) },
+        req(3),
+      ]),
+    ).toEqual({
+      newContent: 400,
+      compaction: 0,
+      modelSwitch: 0,
+      toolChange: 0,
+      cacheExpiry: 400,
+      other: 0,
+    })
+  })
+
+  test('合并的列按其中各次请求之和计算缓存构成，未回报命中量的请求不计入', () => {
+    const rows = [req(1), req(2), req(3)]
+    const usage = (input: number, cached: number | null, cacheWrite: number | null) => ({
+      input,
+      output: 1,
+      cached,
+      cacheWrite,
+      cacheWrite1h: null,
+    })
+    const details = new Map([
+      [rows[0]!.id, { ...detail(rows[0]!.id), usage: usage(100, 900, 0) }],
+      [rows[1]!.id, { ...detail(rows[1]!.id), usage: usage(800, 0, 200) }],
+      [rows[2]!.id, { ...detail(rows[2]!.id), usage: usage(50, null, null) }],
+    ])
+    expect(cacheColumn(rows, details, { first: 0, index: 2 })).toEqual({
+      read: 900,
+      uncached: 900,
+      write: 200,
+    })
+    expect(cacheColumn(rows, details, { first: 2, index: 2 })).toBeNull()
+  })
+
+  test('耗时：首段内容之前计为等待，之后计为输出；工具与压缩取服务端合计', () => {
+    const t = timingTotals(
+      [
+        detail('a' as ProviderRequestId, 700),
+        { ...detail('b' as ProviderRequestId), firstContentAt: null },
+        { ...detail('c' as ProviderRequestId), completedAt: null },
+      ],
+      250,
+    )
+    expect(t).toEqual({ wait: 400 + 1_000, output: 600, tools: 700, compaction: 250 })
+  })
+
+  test('增量为相对上一次请求的变化，没有上一次时为本次的值', () => {
+    expect(deltaOf(req(3).breakdown, req(2).breakdown).historyMessages).toBe(100)
+    expect(deltaOf(req(3).breakdown, null).historyMessages).toBe(300)
+  })
+
+  test('点选的请求不在序列中时选中最后一次请求', () => {
+    const rows = [req(1), req(2)]
+    expect(pickedIndex(rows, 'pr_001' as ProviderRequestId)).toBe(0)
+    expect(pickedIndex(rows, 'pr_009' as ProviderRequestId)).toBe(1)
+    expect(pickedIndex(rows, null)).toBe(1)
+  })
+})

@@ -147,6 +147,35 @@
   --diff-add-bg: rgba(26, 127, 71, 0.1);
   --diff-del-bg: rgba(194, 55, 31, 0.1);
 
+  /*
+   * 数据色：只用于图形（堆叠段、环形段、图例色块），不用于文字、图标、边框与按钮。
+   * 同一概念在全部界面中只用一个颜色：输入区的上下文浮层与运行面板读取同一组令牌。
+   *
+   * `--ctx-*` 依次对应 `CONTEXT_GROUPS` 的十个分组，堆叠时按此顺序相邻，取值按相邻两色校验：
+   * 红色盲与绿色盲模拟下色差（OKLab ×100）不低于 8，正常视觉下不低于 15，并与状态色保持距离。
+   * 同一类分组取同一色系（会话内容蓝、工具青、指令紫），修改其中一个须重新校验整组与暗色一组，
+   * 不要按色相环均匀取色：相邻的两个紫色正常视觉下色差只有 5 左右。
+   * `--ctx-free` 是剩余空间，不表示任何分组。
+   *
+   * `--data-output` 是模型输出（输出 token、输出耗时）。`--data-neutral-*` 是无色相的三档，1 最醒目：
+   * 用于按单价区分的输入（缓存写入、未命中、缓存命中）与等待时间，不表示分组。
+   */
+  --ctx-history: #046d97;
+  --ctx-records: #39adff;
+  --ctx-results: #5468d7;
+  --ctx-tools: #0ed1b5;
+  --ctx-mcp: #0595aa;
+  --ctx-prompt: #b7a8f2;
+  --ctx-memory: #7e5491;
+  --ctx-skills: #8e84fa;
+  --ctx-summary: #caa851;
+  --ctx-workspace: #b578b4;
+  --ctx-free: #d6d6db;
+  --data-output: #d15189;
+  --data-neutral-1: #3d3d40;
+  --data-neutral-2: #747478;
+  --data-neutral-3: #b0b1b5;
+
   /* ── 圆角阶梯 ──
    *
    * 使用圆角矩形，不用胶囊形。不要以 8px 为最小值，也不要给卡片设 18 或 24px：28px 高的
@@ -291,6 +320,22 @@
     --diff-add-bg: rgba(78, 201, 138, 0.14);
     --diff-del-bg: rgba(255, 123, 99, 0.14);
 
+    --ctx-history: #0279a6;
+    --ctx-records: #0da2ff;
+    --ctx-results: #3d65d9;
+    --ctx-tools: #02846a;
+    --ctx-mcp: #36adbf;
+    --ctx-prompt: #7a39ca;
+    --ctx-memory: #c65cdd;
+    --ctx-skills: #64579a;
+    --ctx-summary: #9b7d00;
+    --ctx-workspace: #a645a1;
+    --ctx-free: #34343a;
+    --data-output: #df5e96;
+    --data-neutral-1: #d0d0d5;
+    --data-neutral-2: #8c8c90;
+    --data-neutral-3: #525256;
+
     --hl-keyword: #d2a8ff;
     --hl-string: #7ee787;
     --hl-number: #79c0ff;
@@ -340,6 +385,22 @@
 
   --diff-add-bg: rgba(78, 201, 138, 0.14);
   --diff-del-bg: rgba(255, 123, 99, 0.14);
+
+  --ctx-history: #0279a6;
+  --ctx-records: #0da2ff;
+  --ctx-results: #3d65d9;
+  --ctx-tools: #02846a;
+  --ctx-mcp: #36adbf;
+  --ctx-prompt: #7a39ca;
+  --ctx-memory: #c65cdd;
+  --ctx-skills: #64579a;
+  --ctx-summary: #9b7d00;
+  --ctx-workspace: #a645a1;
+  --ctx-free: #34343a;
+  --data-output: #df5e96;
+  --data-neutral-1: #d0d0d5;
+  --data-neutral-2: #8c8c90;
+  --data-neutral-3: #525256;
 
   --hl-keyword: #d2a8ff;
   --hl-string: #7ee787;

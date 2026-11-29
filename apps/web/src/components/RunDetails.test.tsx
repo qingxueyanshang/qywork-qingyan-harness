@@ -171,7 +171,7 @@ describe('运行页', () => {
     expect(cost).toContain('3')
     expect(cost).toContain('4')
     // 边界声明仅保留「不含外部 CLI」一句。
-    expect(host.querySelector('.run-sum-note')?.textContent).toBe('不含外部 CLI')
+    expect(host.querySelector('.run-a-sum .run-card-note')?.textContent).toBe('不含外部 CLI')
   })
 
   /** 轮次内的压缩请求显示在该轮次的逐请求表中；带 runId 的账本行不单独成行。 */
@@ -600,5 +600,78 @@ describe('运行页', () => {
     )
     expect(host.querySelector('.run-req tbody tr')?.getAttribute('data-tip')).toBe('云端视频')
     expect(host.textContent).not.toContain('chat-x1')
+  })
+
+  /** 读数条上的入口打开运行面板，选中的是该轮最后一次主请求，不是会话的最后一次请求。 */
+  test('从读数条进入时选中该轮最后一次主请求，三行摘要取该请求的条目', async () => {
+    const store = await import('../lib/store/index.ts')
+    const originalApi = store.client.api
+    const { emptyBreakdown } = await import('@qywork/core')
+    const request = (id: string, runId: string, n: number) => ({
+      id,
+      runId,
+      turnIndex: n,
+      retryIndex: 0,
+      status: 'received',
+      createdAt: 1_700_000_000_000 + n,
+      breakdown: { ...emptyBreakdown(), historyMessages: 1_000 * (n + 1) },
+      estimated: false,
+      compactAt: 160_000,
+      cacheMiss: null,
+    })
+    const requests = [
+      request('pr_1', 'rn_a', 0),
+      request('pr_2', 'rn_a', 1),
+      request('pr_3', 'rn_b', 2),
+    ]
+    const itemReads: string[] = []
+    ;(store.client as unknown as { api: (path: string) => Promise<unknown> }).api = async (
+      path: string,
+    ) => {
+      if (path.endsWith('/runs')) return { runs: [run('rn_a', 1, 'USD')], childRuns: [] }
+      if (path.endsWith('/usage')) return { totals: { entries: 0, cost: {} }, entries: [] }
+      if (path.startsWith('/api/usage')) return { totals: { cost: {} } }
+      if (path.endsWith('/cv_parent/requests'))
+        return { requests, compactions: [], tools: [], compactionMs: 0 }
+      if (path.endsWith('/cv_parent/request-details')) return { details: [] }
+      const item = /\/api\/requests\/([^/]+)\/items$/.exec(path)
+      if (item) {
+        itemReads.push(item[1]!)
+        return {
+          requestId: item[1],
+          breakdown: emptyBreakdown(),
+          estimated: false,
+          boundaryKnown: true,
+          items: [],
+          diff: null,
+          userMessage: `用户消息 ${item[1]}`,
+          entered: null,
+          reply: null,
+        }
+      }
+      return {}
+    }
+    restoreApi = () => {
+      ;(store.client as unknown as { api: unknown }).api = originalApi
+    }
+    store.setState({ activeConversation: 'cv_parent', connection: 'ready' })
+    store.showRunInPanel('rn_a')
+
+    const { render } = await import('solid-js/web')
+    const { default: RunDetails } = await import('./RunDetails.tsx')
+    const host = document.createElement('div')
+    document.body.append(host)
+    dispose = render(() => <RunDetails />, host as unknown as HTMLElement)
+
+    await waitFor(
+      () => host.querySelector('.run-brief-head b')?.textContent === '第 2 次请求',
+      () => `摘要标题为 ${host.querySelector('.run-brief-head b')?.textContent}`,
+    )
+    await waitFor(
+      () => (host.querySelector('.run-brief-text')?.textContent ?? '').includes('pr_2'),
+      () => `用户消息为 ${host.querySelector('.run-brief-text')?.textContent}`,
+    )
+    expect(store.runFocus()).toBeNull()
+    expect(itemReads).toContain('pr_2')
   })
 })

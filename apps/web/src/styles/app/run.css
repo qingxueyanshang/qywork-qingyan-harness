@@ -1,0 +1,766 @@
+/*
+ * 运行面板：卡片按两列排布，列的规则见 `.run-grid` 上方。
+ *
+ * 卡片外观与其他读数区域相同：透明底、1px 细线、`--r-lg` 圆角，不加阴影与底色。
+ * 颜色只出现在图形上（`--ctx-*`、`--data-*`），文字、图标、边框与控件一律用中性色。
+ * 选中请求、切换显示方式、展开分组都不改变卡片尺寸：图与清单的尺寸只由面板尺寸决定。
+ */
+
+.run-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.run-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  container: run / inline-size;
+}
+.run-load {
+  padding: var(--s-3);
+}
+/*
+ * 两列：读数列（本会话、耗时构成、工具调用、轮次）与上下文列（趋势、缓存命中、浏览）。
+ *
+ * 640px 以下（面板默认宽度）为一列：两个列容器不生成盒子（`display: contents`），卡片按 `order` 交错排列，
+ * 上下文的三张卡片紧跟本会话。640px 起两列并排，各自伸展到面板底部：列中的图与清单按 `flex-grow` 分完剩余高度，
+ * 面板越高，图越高、清单可见的行越多；面板低于内容时整页滚动，图与清单不低于各自的基础高度。
+ * 1024px 起（放大面板）上下文列占三分之二。
+ */
+.run-grid {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  min-height: 100%;
+  padding: var(--s-2);
+}
+.run-col {
+  display: contents;
+}
+.run-a-sum {
+  order: 1;
+}
+.run-a-trend {
+  order: 2;
+}
+.run-a-cache {
+  order: 3;
+}
+.run-a-browse {
+  order: 4;
+}
+.run-a-time {
+  order: 5;
+}
+.run-a-tools {
+  order: 6;
+}
+.run-a-runs {
+  order: 7;
+}
+@container run (min-width: 640px) {
+  .run-grid {
+    flex-direction: row;
+    align-items: stretch;
+  }
+  .run-col {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-2);
+  }
+  .run-a-trend {
+    flex: 2 1 auto;
+  }
+  .run-a-cache,
+  .run-a-browse,
+  .run-a-tools,
+  .run-a-runs {
+    flex: 1 1 auto;
+  }
+}
+/* 必须位于两列规则之后：两条查询同时成立，后出现的规则生效。 */
+@container run (min-width: 1024px) {
+  .run-col-main {
+    flex-grow: 2;
+  }
+}
+
+.run-card {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px var(--s-3) var(--s-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-lg);
+}
+.run-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 22px;
+}
+.run-card-head > svg {
+  flex: none;
+  color: var(--text-secondary);
+}
+.run-card-title {
+  flex: none;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+/* 能力边界与选中对象的标注，宽度不足时最先截断。 */
+.run-card-note {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+}
+.run-card-right {
+  flex: none;
+  margin-left: auto;
+}
+/* 卡片标题中的分段比设置页中的低一档：按设置页的尺寸会高于标题行。 */
+.run-card-head .seg-item {
+  padding: 2px var(--s-2);
+  font-size: var(--fs-xs);
+}
+.run-sum-cost {
+  font-size: var(--fs-md);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.run-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+.run-card-meta b {
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+/* 中性图标块：读数项、分组行与摘要行共用。图标为灰色，不取图形的颜色。 */
+.run-tile {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--r-sm);
+  background: var(--content-inset);
+  color: var(--text-secondary);
+}
+/* 图例与分组行前的色块：分组或构成项的颜色只出现在这里与图形上。 */
+.run-swatch {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+.run-stats {
+  display: flex;
+  gap: var(--s-5);
+}
+.run-stat {
+  display: grid;
+  grid-template-columns: 22px auto;
+  column-gap: var(--s-2);
+  align-items: center;
+}
+.run-stat > .run-tile {
+  grid-row: span 2;
+}
+.run-stat-label {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+}
+.run-stat-value {
+  font-size: var(--fs-md);
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.run-donut {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.run-donut > svg {
+  flex: none;
+}
+.run-donut-track {
+  stroke: var(--content-inset);
+}
+.run-donut-big {
+  fill: var(--text-primary);
+  font-size: 15px;
+  font-weight: 600;
+}
+.run-donut-small {
+  fill: var(--text-tertiary);
+  font-size: 9.5px;
+}
+.run-legend {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.run-legend li {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) auto 44px;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-sm);
+  line-height: 18px;
+}
+.run-legend-value {
+  font-variant-numeric: tabular-nums;
+}
+.run-legend-share {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 图的容器。图形绝对定位、不参与尺寸计算（见 `chart.ts` 的 `createBoxSize`）；基础高度使读取完成之前卡片已是最终高度。 */
+.run-chart {
+  position: relative;
+}
+.run-chart > svg {
+  position: absolute;
+  inset: 0;
+}
+.run-chart-trend {
+  flex: 1 0 180px;
+  min-height: 180px;
+}
+.run-chart-cache {
+  flex: 1 0 100px;
+  min-height: 100px;
+}
+.run-trend {
+  display: block;
+}
+.run-trend:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+  border-radius: var(--r-xs);
+}
+.run-grid-line {
+  stroke: var(--border-subtle);
+}
+.run-axis {
+  fill: var(--text-tertiary);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+}
+.run-trend-pick {
+  fill: var(--bg-active);
+}
+.run-trend-caret {
+  fill: var(--text-secondary);
+}
+.run-trend-failed {
+  opacity: 0.35;
+}
+/* 进行中的请求：与会话流读数条的进度方块同一颜色。 */
+.run-trend-live {
+  fill: none;
+  stroke: var(--vivid-500);
+}
+.run-trend-x {
+  fill: var(--danger);
+  font-size: 10px;
+  font-weight: 600;
+}
+.run-trigger {
+  fill: none;
+  stroke: var(--text-tertiary);
+  stroke-dasharray: 3 3;
+}
+/* 剪刀标记按 0.42 缩放绘制，线宽 2.6 缩放后约为 1.1px，与图标集的细线一致。 */
+.run-trend-mark > g {
+  fill: none;
+  stroke: var(--text-secondary);
+  stroke-width: 2.6;
+  stroke-linecap: round;
+}
+.run-trend-hit {
+  fill: transparent;
+  cursor: pointer;
+}
+
+.run-brief {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+  padding-top: var(--s-2);
+  border-top: 1px solid var(--border-subtle);
+}
+.run-brief-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-2);
+  min-height: 18px;
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+.run-brief-head b {
+  font-weight: 600;
+}
+.run-brief-head span {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+}
+.run-brief-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-width: 0;
+  height: 22px;
+  font-size: var(--fs-sm);
+}
+.run-brief-row > .run-tile {
+  width: 20px;
+  height: 20px;
+}
+.run-brief-key {
+  flex: none;
+  width: 4.6em;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+.run-brief-text {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 图例：色块加名称，与图形同一行。 */
+.run-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.run-card-sub {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+}
+/* 未命中原因与工具调用共用的条形：轨道为凹下的底色，条形长度为占比。 */
+.run-cause-track {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--content-inset);
+}
+.run-cause-track > i {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+}
+.run-causes {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.run-causes li {
+  display: grid;
+  /* 数值列定宽：各行的条形起止位置相同，长度可以直接比较。 */
+  grid-template-columns: 5em minmax(0, 1fr) 52px 44px;
+  align-items: center;
+  gap: var(--s-2);
+  height: 20px;
+  font-size: var(--fs-xs);
+}
+.run-cause-name {
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.run-cause-value {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.run-cause-share {
+  color: var(--text-tertiary);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+/* 工具调用清单：在卡片内滚动，伸展规则与轮次清单相同。 */
+.run-tools {
+  flex: 1 0 auto;
+  height: 150px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.run-tools li {
+  display: grid;
+  /* 次数列定宽，理由同 `.run-causes li`。 */
+  grid-template-columns: minmax(0, 1.3fr) minmax(40px, 1fr) 52px 52px;
+  align-items: center;
+  gap: var(--s-2);
+  min-height: 22px;
+  font-size: var(--fs-xs);
+}
+.run-tool-name {
+  color: var(--text-primary);
+}
+.run-tool-calls {
+  color: var(--text-secondary);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.run-tool-time {
+  color: var(--text-tertiary);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 选中请求的占比条。全长是趋势图的纵轴上限，空白部分即距上限的余量；竖线是触发线。 */
+.run-bar-wrap {
+  position: relative;
+}
+.run-bar {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+  overflow: hidden;
+  border-radius: var(--r-xs);
+  background: var(--content-inset);
+}
+.run-bar > i {
+  flex: none;
+  height: 100%;
+  border-radius: 2px;
+}
+.run-bar-tick {
+  position: absolute;
+  top: -3px;
+  width: 0;
+  height: 14px;
+  border-left: 1.5px dashed var(--text-tertiary);
+}
+
+/* 分组列表在框内滚动：展开一个分组时卡片不变高。行向两侧各多出 4px 底色。 */
+.run-groups {
+  flex: 1 0 auto;
+  height: 240px;
+  overflow-y: auto;
+  margin: 0 calc(-1 * var(--s-1));
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.run-group {
+  display: grid;
+  grid-template-columns: 8px 22px minmax(0, 1fr) auto 52px 10px;
+  align-items: center;
+  gap: var(--s-2);
+  width: 100%;
+  height: 28px;
+  padding: 0 var(--s-1);
+  border: none;
+  border-radius: var(--r-sm);
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--fs-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.run-group:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+/* 没有条目的分组不可展开，但仍是一行完整的读数，不按禁用态降低不透明度。 */
+.run-group:disabled {
+  cursor: default;
+  opacity: 1;
+}
+.run-group-value {
+  font-variant-numeric: tabular-nums;
+}
+.run-group-delta {
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.run-group-delta.zero {
+  color: var(--text-tertiary);
+}
+.run-group-chev {
+  display: grid;
+  place-items: center;
+  color: var(--text-tertiary);
+}
+/* 条目与分组名称左对齐：4（行内距）+ 8（色块）+ 8 + 22（图标）+ 8 = 50px；
+   右侧 8 + 10（折叠符号列）+ 4（行内距）= 22px，条目的说明列与分组行的变化量列对齐。 */
+.run-items {
+  margin: 0 0 var(--s-1);
+  padding: 0 22px 0 50px;
+  list-style: none;
+}
+.run-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 52px;
+  align-items: center;
+  gap: var(--s-2);
+  height: 22px;
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+}
+.run-item-value {
+  font-variant-numeric: tabular-nums;
+}
+.run-item-note {
+  color: var(--text-tertiary);
+  text-align: right;
+}
+.run-item.unused {
+  color: var(--text-tertiary);
+}
+
+/* 轮次清单。行间不绘制分隔线：密度与同一面板中的文件树和变更清单一致，每行的悬停底色已足够区分。
+   在卡片内滚动；向两侧各多出 8px，行的底色超出卡片内容，文字仍与卡片内容对齐。 */
+.run-list {
+  flex: 1 0 auto;
+  height: 200px;
+  overflow-y: auto;
+  list-style: none;
+  margin: 0 calc(-1 * var(--s-2));
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* 各字段宽度之和不得超出行框：金额始终完整显示，宽度不足时依次收缩模型名、派发对象、停止标记。 */
+.run-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  width: 100%;
+  padding: 1px var(--s-2);
+  border: none;
+  border-radius: var(--r-xs);
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  /* 行内 12px 与 11px 两档字号并存，行高必须是同一个像素值：写成 1.5 时两档分别得到
+     18px 与 16.5px 的行框，半像素在各行落在不同一侧，金额列上下错位。 */
+  line-height: 18px;
+  text-align: left;
+  cursor: pointer;
+}
+.run-row:hover {
+  background: var(--bg-hover);
+}
+/* 不属于任何轮次的费用条目：没有展开区，因此不可点击，也不设 hover。 */
+.run-row.static {
+  cursor: default;
+}
+.run-row.static:hover {
+  background: none;
+}
+/* 折叠符号列的占位：缺少它时，非轮次行的时间会比上下行偏左。
+   宽 6px = 符号盒 10px 减去下方左移的 4px。 */
+.run-gap {
+  flex: none;
+  width: 6px;
+}
+/* 折叠符号的笔画在 10px 图标盒中从第 4px 起（路径 x = 9.5 / 24）。左移这 4px 后，
+   笔画与卡片内容的左边位于同一条竖线，而行的底色向外多出 8px（见 `.run-list`）。 */
+.run-row > svg {
+  flex: none;
+  margin-left: -4px;
+  color: var(--text-tertiary);
+}
+.run-when {
+  flex: none;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+/* 模型名与步数、耗时：与时间位于同一行，字号低一档：同一层级不等于同等重要。
+   基础宽度为 0、以 `max-width: max-content` 封顶：只分配其余字段放下之后的剩余宽度，
+   因此停止标记只在模型名与派发对象都让出全部宽度后才截断。
+   不要改为 `flex-shrink` 按比例收缩：按比例时标记也会分摊不足 1 像素的收缩量，随即显示省略号。 */
+.run-model {
+  flex: 1 1 0;
+  max-width: max-content;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+}
+/* 派发对象。与模型名同档，但优先收缩模型名：角色 id 是该行中区分执行者的字段，
+   增长系数较大，剩余宽度优先分给它。 */
+.run-role {
+  flex: 10 1 0;
+  max-width: max-content;
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+}
+.run-meta {
+  flex: none;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+/* 最后收缩：标记长度随停止原因变化（3 至 14 字），设为不收缩时，长标记会使金额超出行框。
+   模型名与派发对象让出全部宽度后仍无法容纳时才截断，全文在 `title` 中。 */
+.run-mark {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 5px;
+  border-radius: var(--r-xs);
+  background: var(--content-inset);
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+}
+/* 全页唯一的彩色用于出错的轮次。正常状态不使用绿色，缓存命中率低时也不使用橙色。 */
+.run-mark.bad {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.run-money {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 展开区。其中只有逐请求表。
+
+   形状与会话流中的折叠体（`.fold-body`）一致：用一条左竖线表示从属，不加外框。
+   同一应用中展开详情只应有一种样式；在此处使用圆角灰块会使它成为该列
+   中唯一的实心色块。竖线到正文的 10px 取自 `.fold-body`；外边距由下方的算式确定。
+
+   左缩进由计算得出，不是目测：时间列从清单左边起 8（行内距）+ 10（折叠符号）
+   − 4（左移）+ 8（间距）= 22px；此处 10（外边距）+ 2（竖线）+ 10（内距）= 22px，与之对齐。
+   表格缩进小于该值时会超出标题左侧，易被视为不属于该行。
+
+   上边不留空：竖线从轮次行下方开始，表头紧随该行。上下各留一档间距时，
+   行与表之间空出超过 10 像素，两者显示为无关的两块内容。
+
+   横向滚动作用于该容器：其中只有表格，滚动容器即滚动表格。 */
+.run-detail {
+  min-width: 0;
+  max-width: 100%;
+  /* 上边 −1px：表头紧贴轮次行，抵消行自身的 1px 下内距。
+     右内距 8px：表格右边位于 w − 20，与轮次行的金额对齐。 */
+  margin: -1px 0 var(--s-1) 10px;
+  padding: 0 8px 4px 10px;
+  border-left: 2px solid var(--border-subtle);
+  overflow-x: auto;
+}
+/* 数字列右对齐并等宽。这张表用于与第三方接口后台逐行核对，位数不对齐则无法快速比对。
+
+   整张表使用次级灰色，与会话流折叠体中的正文同档。不设置时它继承正文色（近黑），
+   而本面板从标题到读数均为灰色，这些数字会成为整列中唯一醒目的区域。
+   表头再低一档（`--text-tertiary`），列名与数据仍可区分。 */
+.run-req {
+  width: 100%;
+  border-collapse: collapse;
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  /* 11px × 1.5 + 上下 2px = 20px 一行，与轮次行同高。 */
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.run-req th,
+.run-req td {
+  padding: 2px 4px;
+  text-align: right;
+  white-space: nowrap;
+}
+/* 表头使用最淡一档颜色并加粗半档：它与数据同字号、同行高，不分层时与数据行无法区分。
+   内边距与数据行相同：表头单独加高时，它与第一行的间距会大于行距。
+   横线位于表头下方，两端与数据两端对齐：左端对齐「请求」，
+   右端对齐「结果」；行与行之间不绘制线条，否则表格显示为方格。 */
+.run-req th {
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-tertiary);
+  font-weight: 500;
+}
+/* 首末两列紧贴表格两侧，不向内缩进：缩进后横线两端会超出数据范围。 */
+.run-req th:first-child,
+.run-req td:first-child {
+  padding-left: 0;
+  text-align: left;
+  color: var(--text-tertiary);
+}
+.run-req th:last-child,
+.run-req td:last-child {
+  padding-right: 0;
+}
+/* 报错正文长度不可控，因此截断显示，全文在悬停提示（`data-tip`）中。 */
+.run-req-out {
+  max-width: 9ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-secondary);
+}
+/* 账本入口，固定在面板底部。高度与文件页、变更页的横带一致：同一面板中的横带应等高。 */
+.run-ledger {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  height: 31px;
+  /* 左右各 20px = 网格内距 8px + 卡片内距 12px：文字与金额对齐卡片内容的两边。 */
+  padding: 0 20px;
+  border: none;
+  border-top: 1px solid var(--border-subtle);
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+.run-ledger:hover {
+  background: var(--bg-hover);
+}
+.run-ledger-label {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+}
+.run-ledger-cost {
+  margin-left: auto;
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.run-ledger > svg {
+  flex: none;
+  color: var(--text-tertiary);
+}

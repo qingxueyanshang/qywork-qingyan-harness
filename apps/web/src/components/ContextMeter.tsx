@@ -1,41 +1,9 @@
 /** 输入区工具栏的上下文占用读数，以及点开后的占用构成浮层。 */
 
-import type { ContextGroup } from '@qywork/core'
 import { CONTEXT_GROUPS } from '@qywork/core'
 import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js'
+import { FREE_COLOR, GROUP_COLOR, GROUP_LABEL } from '../lib/context-groups.ts'
 import { explainApiError, state } from '../lib/store/index.ts'
-
-/** 分组行的中文名称。键与 `CONTEXT_GROUPS` 一一对应，顺序由后者决定。 */
-const GROUP_LABEL: Record<ContextGroup, string> = {
-  historyMessages: '历史消息',
-  executionRecords: '执行记录',
-  intermediateContent: '工具结果',
-  systemTools: '系统工具',
-  mcpTools: 'MCP工具',
-  systemPrompt: '系统提示词',
-  memory: '记忆内容',
-  skills: '技能清单',
-  summary: '会话摘要',
-  workspaceState: '工作区与状态',
-}
-
-/**
- * 分段颜色。按行序取色，不按值取色：颜色需要与标签绑定，
- * 用户再次打开时同一颜色仍对应同一类目。
- */
-const SEG_COLOR = [
-  '#6366f1',
-  '#8b5cf6',
-  '#a855f7',
-  '#ec4899',
-  '#f43f5e',
-  '#f97316',
-  '#eab308',
-  '#22c55e',
-  '#14b8a6',
-  '#0ea5e9',
-  '#cbd5e1',
-]
 
 /** 紧凑记法：823 / 19.7k / 916.3k / 1M。数字用于快速比较大小，无需精确到个位。 */
 function fmtTok(n: number): string {
@@ -116,17 +84,17 @@ export function ContextMeter() {
   const rows = () => {
     const c = state.context
     if (!c) return []
-    const list = CONTEXT_GROUPS.map((key, i) => ({
+    const list = CONTEXT_GROUPS.map((key) => ({
       key: key as string,
       label: GROUP_LABEL[key],
       tokens: c.breakdown[key],
-      color: SEG_COLOR[i] ?? '#cbd5e1',
+      color: GROUP_COLOR[key],
     }))
     list.push({
       key: 'freeSpace',
       label: '剩余空间',
       tokens: Math.max(0, c.limit - c.tokens),
-      color: SEG_COLOR[SEG_COLOR.length - 1]!,
+      color: FREE_COLOR,
     })
     return list
   }
