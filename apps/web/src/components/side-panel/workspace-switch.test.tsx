@@ -8,9 +8,11 @@
  * 「Cannot read properties of undefined (reading 'id')」失败，切换请求没有发出，侧栏显示该报错；
  * 各类页都显示过之后切换项目，界面抛出未捕获的「Stale read from <Show>」，此后打开弹窗时网页不再移出可视区。
  *
- * localStorage 中预先写入上次运行的面板记录，首次导入 store 即为桌面外壳中的应用启动：
+ * 本机的面板记录（`panel-record.ts`，测试中由 fake-indexeddb 提供 IndexedDB）中预先写入上次运行的记录，
+ * 首次导入 store 即为桌面外壳中的应用启动：
  * 记录中的浏览器页改为恢复的页，显示时由宿主新建页面。
  */
+import 'fake-indexeddb/auto'
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 
@@ -60,7 +62,8 @@ const SAVED = {
 
 beforeAll(async () => {
   GlobalRegistrator.register({ url: 'http://localhost/' })
-  localStorage.setItem('qywork.panel.tabs', JSON.stringify(SAVED))
+  const { writePanelRecord } = await import('../../lib/store/panel-record.ts')
+  await writePanelRecord(SAVED)
   g.__TAURI_INTERNALS__ = {
     metadata: { currentWebview: { label: 'main' } },
     invoke: async () => [],

@@ -15,6 +15,7 @@
  * `syncBrowserTabs` 切换到新窗口、应用启动时恢复的浏览器页与 `adoptBrowserTab`）。
  */
 
+import 'fake-indexeddb/auto'
 import { afterEach, describe, expect, test } from 'bun:test'
 
 const g = globalThis as Record<string, unknown>
@@ -35,7 +36,8 @@ g.localStorage ??= {
 }
 
 /**
- * 上次运行留下的面板记录：每个工作区一个画布页与两个浏览器页，当前页是第一个浏览器页。sessionStorage 中没有记录，
+ * 上次运行留下的面板记录（`panel-record.ts`，测试中由 fake-indexeddb 提供 IndexedDB）：每个工作区一个画布页与两个浏览器页，
+ * 当前页是第一个浏览器页。sessionStorage 中没有记录，
  * 模块加载即为应用启动，这些浏览器页恢复为未加载的页。每条用例使用其中一个工作区。
  */
 const RESTORED = [
@@ -45,42 +47,40 @@ const RESTORED = [
   'ws_restore_fail',
   'ws_restore_link',
 ]
-stored.set(
-  'qywork.panel.tabs',
-  JSON.stringify(
-    Object.fromEntries(
-      RESTORED.map((id) => [
-        id,
-        {
-          tabs: [
-            {
-              id: 'canvas-a.canvas.json',
-              kind: 'canvas',
-              title: 'a',
-              path: 'a.canvas.json',
-              createdSeq: 1,
-            },
-            {
-              id: 'bt_7',
-              kind: 'browser',
-              title: '甲',
-              url: 'http://a.test/',
-              live: true,
-              createdSeq: 7,
-            },
-            {
-              id: 'bt_8',
-              kind: 'browser',
-              title: '乙',
-              url: 'http://b.test/',
-              live: true,
-              createdSeq: 8,
-            },
-          ],
-          page: { tab: 'bt_7' },
-        },
-      ]),
-    ),
+const { writePanelRecord } = await import('./panel-record.ts')
+await writePanelRecord(
+  Object.fromEntries(
+    RESTORED.map((id) => [
+      id,
+      {
+        tabs: [
+          {
+            id: 'canvas-a.canvas.json',
+            kind: 'canvas',
+            title: 'a',
+            path: 'a.canvas.json',
+            createdSeq: 1,
+          },
+          {
+            id: 'bt_7',
+            kind: 'browser',
+            title: '甲',
+            url: 'http://a.test/',
+            live: true,
+            createdSeq: 7,
+          },
+          {
+            id: 'bt_8',
+            kind: 'browser',
+            title: '乙',
+            url: 'http://b.test/',
+            live: true,
+            createdSeq: 8,
+          },
+        ],
+        page: { tab: 'bt_7' },
+      },
+    ]),
   ),
 )
 

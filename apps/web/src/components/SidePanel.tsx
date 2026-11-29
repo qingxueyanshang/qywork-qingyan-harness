@@ -87,7 +87,7 @@ const RunDetails = lazy(() => import('./RunDetails.tsx'))
  */
 const VIEWS: { readonly [K in PanelView]: { label: string; pane: Component } } = {
   // 概要排在最前：它回答「本轮正在执行什么」，优先于「有哪些文件」。
-  // 键仍为 `todos`：面板记录（含当前页）保存在 localStorage，改键后已保存的记录无法恢复到该页。
+  // 键仍为 `todos`：面板记录（含当前页）保存在本机，改键后已保存的记录无法恢复到该页。
   todos: { label: '概要', pane: OverviewPanel },
   files: { label: '文件', pane: FileBrowser },
   changes: { label: '变更', pane: ChangeRecord },

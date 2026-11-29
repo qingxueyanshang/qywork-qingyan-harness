@@ -11,7 +11,8 @@
  * 而不是在产品代码中添加 `typeof location === 'undefined'` 判断：该判断只为测试存在，生产路径上
  * 永远不会执行，属于 CLAUDE.md B5 所述的空壳分支。
  *
- * `localStorage` 同理：面板宽度需要落盘，缺少它时整个写入路径进入 catch。
+ * `localStorage` 同理：面板宽度需要落盘，缺少它时整个写入路径进入 catch。面板的页签记录存在 IndexedDB 中（`store/panel-record.ts`），
+ * 由 fake-indexeddb 提供。
  *
  * 覆盖范围（B6：一个 test 覆盖多个源文件时须在此列明）：`store/ui.ts` 的面板宽度、
  * 页签与刷新及应用重启后的恢复、`store/browser.ts` 的内置浏览器归属、`store/connection.ts` 的 `applyEvent`
@@ -23,6 +24,7 @@
  * 补全全局对象之前已完成求值。断言该结果时，单独执行本文件通过，执行全量时失败。
  */
 
+import 'fake-indexeddb/auto'
 import { describe, expect, test } from 'bun:test'
 import { until } from '@qywork/core/until.test-helper'
 
@@ -46,7 +48,7 @@ g.sessionStorage = {
   },
 }
 g.matchMedia = () => ({ matches: false })
-// 面板宽度与右侧面板的页签记录在 localStorage 中。
+// 面板宽度记录在 localStorage 中。
 const stored = new Map<string, string>()
 g.localStorage = {
   getItem: (k: string) => stored.get(k) ?? null,
@@ -1002,7 +1004,7 @@ describe('整页刷新后恢复页面状态', () => {
 /**
  * 原始失败形状：应用重启后右侧面板的页签全部消失。
  *
- * 重启以「清空 sessionStorage + 以带查询串的路径重新导入 `store/ui.ts`」模拟：页签记录在 localStorage 中，
+ * 重启以「清空 sessionStorage + 以带查询串的路径重新导入 `store/ui.ts`」模拟：页签记录在 IndexedDB 中，
  * 随应用重启保留；sessionStorage 属于主窗口的 WebView，重启后为空。新模块实例中没有活动工作区，
  * 用例先设置工作区再读取页签。
  */

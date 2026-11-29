@@ -2,13 +2,15 @@
  * 应用重启后恢复的页签在首次显示时才加载。
  *
  * 覆盖范围：`SidePanel.tsx` 的 `TabPanes`（可多开的页在首次成为当前页时挂载）、`BrowserPanel.tsx` 的 `RestoredPage`，
- * 以及它们经由 `lib/store/ui.ts` 与 `lib/store/browser.ts` 恢复与加载浏览器页的部分。
+ * 以及它们经由 `lib/store/ui.ts` 与 `lib/store/browser.ts` 恢复与加载浏览器页的部分；面板记录在本机的写入与恢复（`lib/store/panel-record.ts`）。
  *
  * 原始失败形状：恢复 N 个画布页时启动即读取 N 个文件；恢复的浏览器页在显示之前已新建页面，或显示后正文为空白。
  *
- * localStorage 中预先写入上次运行的面板记录，sessionStorage 为空：首次导入 store 即为应用启动。
+ * 本机的面板记录（`panel-record.ts`，测试中由 fake-indexeddb 提供 IndexedDB）中预先写入上次运行的记录，
+ * sessionStorage 为空：首次导入 store 即为应用启动。
  * 每条用例使用记录中的一个工作区。
  */
+import 'fake-indexeddb/auto'
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 
@@ -43,7 +45,8 @@ const SAVED = {
 
 beforeAll(async () => {
   GlobalRegistrator.register({ url: 'http://localhost/' })
-  localStorage.setItem('qywork.panel.tabs', JSON.stringify(SAVED))
+  const { writePanelRecord } = await import('../../lib/store/panel-record.ts')
+  await writePanelRecord(SAVED)
   // 应用启动发生在桌面外壳中：浏览器页只在桌面外壳中恢复为未加载的页（`ui.ts` 的 `restoredPanels`）。
   g.__TAURI_INTERNALS__ = {
     metadata: { currentWebview: { label: 'main' } },
@@ -214,4 +217,27 @@ test('恢复的浏览器页新建失败时显示原因，页签保留', async ()
   )
   const store = await import('../../lib/store/index.ts')
   expect(store.panelTabs()).toMatchObject([{ kind: 'browser', title: '甲', live: false }])
+})
+
+/**
+ * 原始失败形状：收起右侧面板后重启应用，面板又展开。记录存于 localStorage 时，Chromium 延迟写入磁盘，
+ * 其间进程被强制结束即丢失「收起」。此处锁定展开与收起都写入 IndexedDB 中的记录，重新加载的 `ui.ts` 按该记录恢复。
+ * 强制结束本身只能在真实浏览器中复现，不在本用例范围内。
+ */
+test('收起面板写入本机记录，重新加载后仍为收起', async () => {
+  const ws = { id: 'ws_restore_collapse', root: 'C:/r', name: 'r' }
+  const store = await import('../../lib/store/index.ts')
+  const { readPanelRecord } = await import('../../lib/store/panel-record.ts')
+  store.setWorkspace(ws)
+  store.openPanel('files')
+  expect(await readPanelRecord()).toMatchObject({ [ws.id]: { page: 'files' } })
+  store.togglePanel()
+  expect(await readPanelRecord()).toMatchObject({ [ws.id]: { page: null } })
+
+  // 带查询串的路径使 Bun 建立新的模块实例，与重启后模块重新求值相同（同 `store.test.ts` 的 `restart`）。
+  const reloadPath = '../../lib/store/ui.ts?reload'
+  const reloaded: typeof import('../../lib/store/ui.ts') = await import(reloadPath)
+  reloaded.setWorkspace(ws)
+  expect(reloaded.sidePanel()).toBeNull()
+  reloaded.setWorkspace(null)
 })

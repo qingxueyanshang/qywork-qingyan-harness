@@ -3,7 +3,7 @@
  *
  * 这些状态与服务端无关，不放入 `state`：放入业务 store 会使每次事件推送都需要跳过大量与服务端无关的字段。
  * 表示页面位置与可见内容的状态经 `sessionSignal` 记录，整页刷新后恢复；右侧面板的页签与当前页
- * 记录在 localStorage 中，应用重启后同样恢复（`panels`）。浮层计数等一次操作过程中的状态不记录。
+ * 记录在本机的 IndexedDB 中（`panel-record.ts`），应用重启后同样恢复（`panels`）。浮层计数等一次操作过程中的状态不记录。
  */
 
 import { type FollowUpMode, type SharedPanelTab, sharedPanelTabId } from '@qywork/core'
@@ -11,6 +11,7 @@ import { createEffect, createSignal, onCleanup } from 'solid-js'
 import { createStore, unwrap } from 'solid-js/store'
 import { readSession, sessionSignal, writeSession } from '../session.ts'
 import type { TerminalSession } from '../terminal.ts'
+import { readPanelRecord, writePanelRecord } from './panel-record.ts'
 import { isDesktopShell, tauriInvoke } from './shell.ts'
 
 /**
@@ -155,12 +156,11 @@ const EMPTY_PANEL: WorkspacePanel = { tabs: [], page: null }
  * 键只能是 `WorkspaceInfo.id`。没有活动工作区时不创建条目：空字符串键的条目
  * 在任何工作区下都无法读取，其中登记的 PTY 与原生页此后没有任何界面可以访问。
  *
- * 记录保存在 localStorage 中，整页刷新与应用重启后都按记录恢复全部页签与当前页，两种情况的处理不同。
+ * 记录保存在本机（`panel-record.ts`），整页刷新与应用重启后都按记录恢复全部页签与当前页，两种情况的处理不同。
  * 整页刷新时外壳进程仍在，终端与内置浏览器页的权威在外壳，恢复的页签随后与宿主清单对账
  * （`restoreTerminalTabs` / `syncBrowserTabs`），外壳中已不存在的页在对账时移除。应用启动时外壳进程是新的，
  * 记录先经 `restoredPanels` 改写，再与宿主清单对账。
  */
-const PANELS_KEY = 'qywork.panel.tabs'
 
 /**
  * 本次页面加载是否为应用启动，而不是整页刷新。
@@ -182,38 +182,25 @@ function appStarting(): boolean {
   }
 }
 
-function readPanels(): Record<string, WorkspacePanel> {
-  try {
-    const raw = localStorage.getItem(PANELS_KEY)
-    return raw === null ? {} : (JSON.parse(raw) as Record<string, WorkspacePanel>)
-  } catch {
-    // 隐私模式下 localStorage 会直接抛出异常；记录无法读取或解析时没有可恢复的页。
-    return {}
-  }
-}
-
 /**
- * 写入记录。每次修改同步写入，不在 `pagehide` 时批量写入：应用被强制结束时页面不触发 `pagehide`。
+ * 写入记录。每次修改即写入，不在 `pagehide` 时批量写入：应用被强制结束时页面不触发 `pagehide`。
  * 修改来自新建、关闭与切换页以及网页标题与地址的变化，不随拖动或输入逐帧发生。
  */
 function savePanels(all: Readonly<Record<string, WorkspacePanel>>): void {
-  try {
-    localStorage.setItem(PANELS_KEY, JSON.stringify(all))
-  } catch {
-    // 同上：本次修改已生效，保存失败只影响下次启动。
-  }
+  void writePanelRecord(all)
 }
 
 /** 应用启动时须立即写入改写后的记录：此后整页刷新读取的是该记录，读取到改写前的记录时会按旧 id 对账。 */
-function initialPanels(): Record<string, WorkspacePanel> {
-  const saved = readPanels()
+function initialPanels(saved: Record<string, WorkspacePanel>): Record<string, WorkspacePanel> {
   if (!appStarting()) return saved
   const restored = restoredPanels(saved)
   savePanels(restored)
   return restored
 }
 
-const [panels, setPanels] = createSignal<Readonly<Record<string, WorkspacePanel>>>(initialPanels())
+const [panels, setPanels] = createSignal<Readonly<Record<string, WorkspacePanel>>>(
+  initialPanels(await readPanelRecord<WorkspacePanel>()),
+)
 
 function panelOf(wsId: string | undefined): WorkspacePanel {
   return (wsId ? panels()[wsId] : undefined) ?? EMPTY_PANEL
