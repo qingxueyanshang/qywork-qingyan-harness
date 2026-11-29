@@ -23,6 +23,14 @@ GitHub 令牌，直接调用仓库接口。该脚本在 `.tmp/` 下、不入库�
 
 整个过程约 40 分钟，macOS 常排队 15 分钟以上。
 
+**先发 Windows 与 Linux**（用户着急时，v0.3.34 实测）：三端同时触发，Windows（约 18 分钟）与 Linux 成功、核对草稿中 10 个附件与
+`latest.json`（版本、两平台、地址）后即公开；macOS 完成后由 tauri-action 按标签找到已公开的同一发布追加 8 个附件，并把 darwin 两个架构
+合并进 `latest.json`，不另建草稿。macOS 完成后核对附件共 18 个、`latest.json` 含 darwin 平台。
+应用内更新读取官网的 `latest.json`（`updater.rs` 的 `ENDPOINT`），官网由云端仓库的 `deploy/mirror-release.sh` 同步。v0.3.34 时同步脚本
+要求五个安装包齐全，官网在 macOS 完成后才同步，用户没有提前收到更新。2026-11-29 起同步脚本按发布中已有的安装包同步、补入新安装包后重新同步，
+尚未构建的平台在官网下载按钮上沿用最近一次同步的安装包；电脑端把清单中没有本平台视为暂无更新（`platform_absent`）。该处理从 0.3.35 起随安装包生效：
+0.3.34 及更早的 macOS 应用在先发的空档期内检查更新会报错（插件在比较版本之前查找本平台，已是最新版同样报错）。
+
 **易错点**：
 
 - 从 PowerShell 工具调用时在当前会话中点源（`. .\.tmp\scratch\release-api.ps1 -Mode Call ...`），先设置编码；

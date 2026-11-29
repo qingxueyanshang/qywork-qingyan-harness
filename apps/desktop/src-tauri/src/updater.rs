@@ -193,6 +193,16 @@ fn begin(app: &AppHandle, owner: &UpdateOwner, action: &'static str) {
     });
 }
 
+/// 更新清单中没有本平台。发布时先完成的平台先同步到官网（`latest.json` 只含已完成的平台），本平台的安装包随后补入；
+/// 期间按「已是最新」处理。不要改为报错：插件在比较版本之前就查找本平台，已是最新版的应用同样会进入错误状态。
+fn platform_absent(error: &tauri_plugin_updater::Error) -> bool {
+    matches!(
+        error,
+        tauri_plugin_updater::Error::TargetNotFound(_)
+            | tauri_plugin_updater::Error::TargetsNotFound(_)
+    )
+}
+
 async fn execute(app: &AppHandle, owner: &UpdateOwner, action: &str) -> Result<(), String> {
     if action == "check" {
         {
@@ -231,8 +241,12 @@ async fn execute(app: &AppHandle, owner: &UpdateOwner, action: &str) -> Result<(
             .build()
             .map_err(|e| e.to_string())?
             .check()
-            .await
-            .map_err(|e| e.to_string())?;
+            .await;
+        let update = match update {
+            Ok(update) => update,
+            Err(error) if platform_absent(&error) => None,
+            Err(error) => return Err(error.to_string()),
+        };
         let mut inner = owner.inner.lock();
         if let Some(update) = update {
             inner.snapshot.version = Some(update.version.clone());
@@ -380,6 +394,16 @@ pub fn start(app: &AppHandle, info: &crate::sidecar::SidecarInfo) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn missing_platform_in_manifest_is_not_an_error() {
+        use tauri_plugin_updater::Error;
+        assert!(super::platform_absent(&Error::TargetNotFound("darwin-aarch64".into())));
+        assert!(super::platform_absent(&Error::TargetsNotFound(vec![
+            "darwin-aarch64-app".into()
+        ])));
+        assert!(!super::platform_absent(&Error::ReleaseNotFound));
+    }
+
     use super::*;
     use std::io::{Read, Write};
 
