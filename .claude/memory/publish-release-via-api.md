@@ -64,7 +64,8 @@ GitHub 令牌，直接调用仓库接口。该脚本在 `.tmp/` 下、不入库�
   后者以 `POST /actions/runs/<id>/rerun-failed-jobs` 只重新运行失败的任务：macOS 工作流的两个架构是两个任务，已成功并上传的任务不重新运行，
   草稿中的附件保留。v0.3.30 实测两例：Windows 门禁中 Bun 的测试进程崩溃（`worker crashed: exit code 0xC0000409`，全部断言通过），
   macOS x86_64 门禁通过后创建草稿时连接 GitHub 超时（`Connect Timeout Error`）；两者重新运行后均成功。
-  等待运行结束用 `.tmp/scratch/wait-release-runs.ps1 -Ids <id,id>`（每 60 秒输出一次状态）。
+  等待运行结束用 `.tmp/scratch/wait-release-runs.ps1 -Ids '<id>,<id>'`（每 60 秒输出一次状态）。编号须写成带引号的一个字符串：
+  不加引号时 PowerShell 按数组传入、以空格连接，脚本按逗号拆分后得到一个无效编号，每次都输出 `?=unknown`，90 分钟后超时（v0.3.35 实测）。
 - 调用 `.tmp/scratch/` 下这些脚本时，同样须先在当前会话中设置上述三项编码：脚本内部设置的 `$OutputEncoding` 只作用于脚本作用域，
   `git credential fill` 仍报「missing protocol field」（v0.3.30 实测）。
 - 官网的下载清单地址是 `https://qywork.io/download/latest.json`（单数 `download`），由服务器每 10 分钟同步一次，
