@@ -5,10 +5,14 @@
  *
  * - 上一轮修改过文件，用户按下回车后 chip 带着上一轮的读数出现，随后缩小。
  * - chip 等到 `run.started` 才出现：服务端发出它之前有数秒准备步骤，chip 在发送数秒后弹出，推动下方布局。
+ * - 本轮只写入过先创建后删除的临时文件时，显示一个没有任何内容的空白 chip。
+ * - 会话流读数条上打开运行面板的图标与 chip 中的读数按钮共用类名，前者的 18px 宽与默认透明作用于后者，
+ *   chip 中只剩加载图标，待办与文件读数均不可见。
  *
  * DOM 在本文件内注册、用后注销，使用动态 import 的理由同 `settings/LoadState.test.tsx`。
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import type { DesktopTargetEvent, EventEnvelope } from '@qywork/core'
 
@@ -239,6 +243,90 @@ describe('整轮状态条随轮次显示，不随忙碌状态显示', () => {
     expect(host.textContent).toContain('1 个文件+442-49')
 
     dispose()
+  })
+
+  test('本轮只有先创建后删除的临时文件时不显示状态条', async () => {
+    const store = await afterPreviousRun()
+    store.setState('todos', [])
+    const { host, dispose } = await mount()
+    store.sendMessage('接着干')
+    store.applyEvent(startedFrame('run_now'))
+    const changed = (changes: unknown[]) =>
+      ({
+        seq: 3,
+        at: 0,
+        conversationId: CV,
+        event: { type: 'file.changed', changes, runId: 'run_now' },
+      }) as never
+    store.applyEvent(changed([{ path: 'tmp/x.lock', changeType: 'created' }]))
+    store.applyEvent(changed([{ path: 'tmp/x.lock', changeType: 'deleted' }]))
+
+    expect(store.hasRunStatus()).toBe(false)
+    expect(host.querySelector('.changes-chip')).toBeNull()
+
+    dispose()
+  })
+
+  /** 原始失败形状：本轮只生成了一份 Office 文档，状态条显示「1 个文件 +0 -0」，变更页对同一文件不显示行数。 */
+  test('本轮写入的文件都没有行数时，状态条只显示文件数', async () => {
+    const store = await afterPreviousRun()
+    store.setState('todos', [])
+    const { host, dispose } = await mount()
+    store.sendMessage('接着干')
+    store.applyEvent(startedFrame('run_now'))
+    store.applyEvent({
+      seq: 3,
+      at: 0,
+      conversationId: CV,
+      event: {
+        type: 'file.changed',
+        changes: [{ path: 'report.docx', changeType: 'created' }],
+        runId: 'run_now',
+      },
+    } as never)
+
+    const button = host.querySelector<HTMLElement>('.changes-chip button')
+    expect(button?.textContent).toBe('1 个文件')
+    expect(button?.querySelector('.add')).toBeNull()
+
+    dispose()
+  })
+
+  test('按应用的样式，待办与文件读数按钮可见且不被压缩为图标宽度', async () => {
+    const style = document.createElement('style')
+    style.textContent = ['composer.css', 'transcript.css']
+      .map((name) => readFileSync(new URL(`../styles/app/${name}`, import.meta.url), 'utf8'))
+      .join('\n')
+    document.head.append(style)
+    const store = await afterPreviousRun()
+    const { host, dispose } = await mount()
+    document.body.append(host)
+    try {
+      store.sendMessage('接着干')
+      store.applyEvent(startedFrame('run_now'))
+      store.applyEvent({
+        seq: 3,
+        at: 0,
+        conversationId: CV,
+        event: {
+          type: 'file.changed',
+          changes: [{ path: 'b.ts', changeType: 'modified', additions: 2, deletions: 1 }],
+          runId: 'run_now',
+        },
+      } as never)
+      const buttons = [...host.querySelectorAll<HTMLElement>('.changes-chip button')]
+      expect(buttons.map((b) => b.textContent)).toEqual(['已完成 1 / 2', '1 个文件+2-1'])
+      for (const b of buttons) {
+        const css = window.getComputedStyle(b)
+        expect(css.opacity).not.toBe('0')
+        expect(css.width).not.toBe('18px')
+      }
+    } finally {
+      dispose()
+      host.remove()
+      style.remove()
+      await resetStore()
+    }
   })
 
   test('run.finished 到达后立即隐藏，不等待 conversation.busy 帧', async () => {

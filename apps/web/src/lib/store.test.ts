@@ -2543,6 +2543,55 @@ describe('重新获取会话：账本中的内容必须出现在界面上', () =
     expect(transcript().find((item) => item.id === 'st_1')?.imagesUndelivered).toBe(true)
   })
 
+  /**
+   * 原始失败形状：本轮运行期间切换到另一条会话后再返回，状态条只统计返回之后的写入。
+   * 账本中本轮修改了两个文件，状态条显示「1 个文件 +39 -2」，切换期间修改的文件未计入。
+   */
+  test('重新打开运行中的会话：本轮文件读数包含切换期间写入账本的改动', async () => {
+    setState({ activeConversation: 'cv_1', busyConversations: ['cv_1'], fileChanges: [] })
+    freshView('cv_1')
+    const edit = (id: string, seq: number, path: string, additions: number, deletions: number) => ({
+      ...toolStep(),
+      id,
+      seq,
+      toolName: 'edit_file',
+      payload: {
+        kind: 'tool_result',
+        args: { path },
+        outcome: {
+          status: 'success',
+          executed: true,
+          message: '已修改',
+          fileChanges: [{ path, changeType: 'modified', additions, deletions }],
+        },
+      },
+    })
+    stub(
+      [
+        edit('st_a', 1, 'http.ts', 5, 0),
+        edit('st_b', 2, 'requests.ts', 36, 0),
+        {
+          ...toolStep(),
+          id: 'st_c',
+          seq: 3,
+          payload: {
+            ...toolStep().payload,
+            outcome: { status: 'success', executed: true, message: '' },
+          },
+        },
+      ],
+      [{ ...interruptedRun, finishedAt: null, stopReason: null, status: 'running' }],
+      [],
+      { runId: 'rn_1', seq: 100, request: null },
+    )
+    await reloadActiveConversation()
+
+    expect(state.fileChanges).toEqual([
+      { path: 'http.ts', changeType: 'modified', additions: 5, deletions: 0 },
+      { path: 'requests.ts', changeType: 'modified', additions: 36, deletions: 0 },
+    ])
+  })
+
   test('独立的思考 step 折叠回会话流，位于工具卡之前', async () => {
     setState({ activeConversation: 'cv_1', busyConversations: ['cv_1'] })
     freshView('cv_1')

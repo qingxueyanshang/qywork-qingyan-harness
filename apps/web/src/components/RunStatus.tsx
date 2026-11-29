@@ -1,6 +1,12 @@
-import { foldFileChanges, todoProgress } from '@qywork/core'
+import { todoProgress } from '@qywork/core'
 import { Show } from 'solid-js'
-import { activeDesktopTarget, hasRunStatus, openPanel, state } from '../lib/store/index.ts'
+import {
+  activeDesktopTarget,
+  hasRunStatus,
+  openPanel,
+  runFileChanges,
+  state,
+} from '../lib/store/index.ts'
 import { IconSpinner } from './Icons.tsx'
 
 /**
@@ -40,7 +46,7 @@ export function RunStatus() {
   const progress = () => todoProgress(todos())
   const inProgress = () => todos().some((t) => t.status !== 'completed')
   // 与变更页使用同一折叠函数：观察器判定的写入不带行数，累加时跳过缺失值，合计不因此变为未知。
-  const files = () => foldFileChanges(state.fileChanges)
+  const files = runFileChanges
   const additions = () => files().reduce((s, c) => s + c.additions, 0)
   const deletions = () => files().reduce((s, c) => s + c.deletions, 0)
 
@@ -87,8 +93,12 @@ export function RunStatus() {
               onClick={() => openPanel('changes')}
             >
               {files().length} 个文件
-              <span class="add">+{additions()}</span>
-              <span class="del">-{deletions()}</span>
+              {/* 与变更页相同：没有任何文件带行数时不显示增删数。Office、画布与命令写入的文件没有行数，
+                  显示为 +0 -0 会被理解为没有任何修改。 */}
+              <Show when={files().some((f) => f.counted)}>
+                <span class="add">+{additions()}</span>
+                <span class="del">-{deletions()}</span>
+              </Show>
             </button>
           </Show>
         </div>

@@ -231,6 +231,7 @@ export {
   openView,
   type RequestProjection,
   runClosed,
+  runFileChanges,
   setState,
   state,
   type TranscriptItem,

@@ -127,7 +127,7 @@ export function RunStatusBar(props: {
         {(id) => (
           <button
             type="button"
-            class="run-jump"
+            class="run-open"
             aria-label="在运行面板中查看"
             data-tip="在运行面板中查看"
             onClick={() => showRunInPanel(id())}

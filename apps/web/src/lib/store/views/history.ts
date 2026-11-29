@@ -9,6 +9,7 @@ import type {
   ContextOmitted,
   ConversationHistoryPageResponse,
   ConversationLiveSnapshot,
+  FileChange,
   FollowUp,
   Goal,
   Message,
@@ -122,6 +123,19 @@ function restoreLive(
   v.runStartedAt = same ? v.runStartedAt : row ? client.localTime(row.createdAt) : null
   v.runUserMessageId = same ? v.runUserMessageId : (row?.userMessageId ?? null)
   return true
+}
+
+/**
+ * 运行中一轮已写入账本的文件改动，按 step 顺序排列；没有运行中的轮次时为空。
+ *
+ * 切换会话时 `fileChanges` 被清空，重新加载该会话时必须从此处恢复：只依赖其后到达的 `file.changed` 时，
+ * 切换期间的写入不计入输入框上方的状态条。首页包含最新一轮的全部 step，运行中的轮次不被分页截断。
+ */
+function liveFileChanges(page: HistoryPage): FileChange[] {
+  if (!page.live.runId) return []
+  return (page.stepsByRun.get(page.live.runId) ?? []).flatMap((step) =>
+    step.payload?.kind === 'tool_result' ? (step.payload.outcome.fileChanges ?? []) : [],
+  )
 }
 
 /** 将一页折叠为会话流：首次派发先进入会话流，其自身的行由 workflow 折叠隐藏，只用于完整渲染 workflow 卡片。 */
@@ -460,7 +474,10 @@ export async function reloadActiveConversation(): Promise<void> {
           produce((s) => {
             const v = s.views[id]
             if (!v) return
-            if (restoreLive(v, folded.live, folded.runs)) s.lastRunId = folded.live.runId
+            if (restoreLive(v, folded.live, folded.runs)) {
+              s.lastRunId = folded.live.runId
+              s.fileChanges = liveFileChanges(folded)
+            }
             v.transcript = mergeHistoryItems(items, v.transcript)
             v.history = {
               loading: null,

@@ -955,8 +955,9 @@
   white-space: nowrap;
 }
 /* 打开运行面板的按钮。只在悬停读数条或获得键盘焦点时显示：每轮都有一个，常显时会话流中多出一列图标。
-   没有悬停的触屏设备上常显。 */
-.run-jump {
+   没有悬停的触屏设备上常显。类名不要与输入框上方状态条的 `.run-jump` 共用：本规则固定 18px 宽且默认透明，
+   共用时状态条中的待办与文件读数被压到 18px 宽并完全不可见。 */
+.run-open {
   display: inline-grid;
   place-items: center;
   width: 18px;
@@ -970,16 +971,16 @@
   opacity: 0;
   transition: opacity var(--t-fast) var(--ease);
 }
-.run-strip:hover .run-jump,
-.run-jump:focus-visible {
+.run-strip:hover .run-open,
+.run-open:focus-visible {
   opacity: 1;
 }
-.run-jump:hover {
+.run-open:hover {
   background: var(--bg-hover);
   color: var(--text-secondary);
 }
 @media (hover: none) {
-  .run-jump {
+  .run-open {
     opacity: 1;
   }
 }

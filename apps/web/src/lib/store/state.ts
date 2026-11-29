@@ -34,6 +34,7 @@ import type {
   ToolOutcomeWire,
   WorkflowProjection,
 } from '@qywork/core'
+import { type FoldedFileChange, foldFileChanges } from '@qywork/core'
 import { createStore, produce } from 'solid-js/store'
 import type { ConnectionState } from '../client.ts'
 
@@ -536,6 +537,15 @@ export function activeDesktopTarget(): DesktopTargetEvent['targets'][number] | n
 }
 
 /**
+ * 本轮修改过的文件，按路径折叠为净效果：本轮中先创建后删除的临时文件不计入。
+ * 状态条是否显示与其中的文件读数都取自这里：显示判据改用未折叠的 `fileChanges` 时，
+ * 只有临时文件的一轮会显示一个空白的状态条。
+ */
+export function runFileChanges(): FoldedFileChange[] {
+  return foldFileChanges(state.fileChanges)
+}
+
+/**
  * 本轮是否显示整轮状态条：存在未完成的待办、本轮修改过文件，或正在操作某个桌面应用。
  *
  * 只决定 `RunStatus` 是否挂载。会话流的底部留白不读取它：留白始终容纳状态条，
@@ -546,7 +556,7 @@ export function hasRunStatus(): boolean {
     isRunning() &&
     view().runStartedAt !== null &&
     (state.todos.some((t) => t.status !== 'completed') ||
-      state.fileChanges.length > 0 ||
+      runFileChanges().length > 0 ||
       activeDesktopTarget() !== null)
   )
 }

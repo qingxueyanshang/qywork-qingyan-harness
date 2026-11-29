@@ -399,12 +399,27 @@ describe('完成、停下等待用户与执行失败的判定', () => {
     expect(prompt).not.toContain('按完成处理')
   })
 
-  test('受阻四类各定义一次，取值与 write_todos 的 blocker 枚举一致，单步任务同样经由受阻停下', () => {
+  /**
+   * 原始失败形状：三档中只有「重度」写明使用 write_todos，模型将多数修改任务判定为「中度」，
+   * 步骤多于三个的任务同样未列清单。
+   */
+  test('待办清单按步骤数确定，任务档位的说明中不出现 write_todos', () => {
+    expect(prompt).toContain(
+      '完成任务所需的步骤多于三个时，执行前用 write_todos 列出清单，执行中对照清单检查完成情况；步骤不多于三个时不列清单。',
+    )
+    for (const tier of ['- 轻度：', '- 中度：', '- 重度：']) {
+      const line = prompt.split(tier)[1]?.split('\n')[0] ?? ''
+      expect(line).not.toBe('')
+      expect(line).not.toContain('write_todos')
+    }
+  })
+
+  test('受阻四类各定义一次，取值与 write_todos 的 blocker 枚举一致，步骤不多于三个的任务同样经由受阻停下', () => {
     expect(TODO_BLOCKERS).toEqual(['spend', 'user_only', 'review', 'irreversible'])
     for (const kind of TODO_BLOCKERS) expect(prompt.split(`- ${kind}：`)).toHaveLength(2)
     expect(prompt).not.toContain('- service：')
     expect(prompt).toContain(
-      '停下等待用户只有一种方式：用 write_todos 把该项标为 blocked（单步任务同样如此）',
+      '停下等待用户只有一种方式：用 write_todos 把该项标为 blocked（步骤不多于三个的任务同样如此）',
     )
     expect(prompt).toContain('受阻只有以下四类，每一类都是在等待用户')
     expect(prompt).toContain(
