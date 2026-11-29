@@ -17,7 +17,7 @@ export function ModeChip() {
 
   return (
     <button
-      class="mode-chip"
+      class="mode-chip access"
       classList={{ full: full() }}
       type="button"
       disabled={!state.activeConversation}
