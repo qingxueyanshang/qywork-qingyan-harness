@@ -7,6 +7,7 @@ import { touchPrimary } from '../lib/long-press.ts'
 import { sessionSignal } from '../lib/session.ts'
 import { slashDispatch } from '../lib/slash.ts'
 import {
+  absPath,
   activeModel,
   activeModelRow,
   composerSeed,
@@ -15,7 +16,6 @@ import {
   followUpMode,
   holdOverlay,
   interrupt,
-  isDesktopShell,
   isRunning,
   loadSkills,
   loadTeam,
@@ -300,11 +300,11 @@ export function Composer(props: { empty: boolean }) {
   })
 
   /**
-   * 把输入区登记为外壳拖放的接收方：命中测试使用输入区的矩形，路径交给 `takePaths`。
+   * 把输入区登记为拖放的接收方：命中测试使用输入区的矩形。系统拖入的文件与从文件树拖入的文件都作为附件，
+   * 以路径引用，不传输字节；后者按工作区换算为绝对路径。
    * 机制以及不使用 HTML5 `ondrop` 的原因，见 `registerDropSink` 的注释。
    */
   onMount(() => {
-    if (!isDesktopShell()) return
     const unregister = registerDropSink({
       hit: (pos) => {
         const r = wrap?.getBoundingClientRect()
@@ -312,6 +312,7 @@ export function Composer(props: { empty: boolean }) {
       },
       over: setDragOver,
       paths: (paths) => takePaths(paths),
+      file: (path) => takePaths([absPath(path)]),
     })
     onCleanup(unregister)
   })

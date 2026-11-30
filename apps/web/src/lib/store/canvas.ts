@@ -23,9 +23,6 @@ export const [exportRequests, setExportRequests] = createSignal<
   readonly { path: string; nodeId: string }[]
 >([])
 
-/** 从文件树拖出一行时携带的数据类型，值为工作区相对路径。画布据此将拖入的文件添加为节点。 */
-export const WORKSPACE_PATH_TYPE = 'application/x-qywork-path'
-
 export interface CanvasEdit extends CanvasView {
   refs: Record<string, string>
   /** 本次写入磁盘前后的文档指纹；两者相同表示没有改动。 */

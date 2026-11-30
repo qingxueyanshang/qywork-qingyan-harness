@@ -1,11 +1,12 @@
 import type { JSX } from 'solid-js'
 import { createEffect, createResource, createSignal, For, onCleanup, onMount, Show } from 'solid-js'
 import { composing } from '../../lib/input/composing.ts'
-import { attachLongPress, touchPrimary } from '../../lib/long-press.ts'
+import { attachLongPress } from '../../lib/long-press.ts'
 import { loaded } from '../../lib/resource.ts'
-import { client, WORKSPACE_PATH_TYPE } from '../../lib/store/index.ts'
+import { client } from '../../lib/store/index.ts'
 import FileTypeIcon from '../FileTypeIcon.tsx'
 import { IconChevron, IconFolder } from '../Icons.tsx'
+import { attachTreeDrag } from './tree-drag.ts'
 
 export interface FileNode {
   name: string
@@ -251,6 +252,10 @@ function TreeNode(props: { ctx: TreeCtx; node: FileNode; depth: number }) {
       ref={(el) => {
         button = el
         attachLongPress(el, (x, y) => props.ctx.menu(props.node, x, y))
+        // 文件可拖入输入区与画布；目录不可拖动。
+        attachTreeDrag(el, () =>
+          props.node.kind === 'file' ? { path: props.node.path, name: props.node.name } : null,
+        )
       }}
       data-path={props.node.path}
       aria-current={props.ctx.selected() === props.node.path ? 'true' : undefined}
@@ -258,9 +263,6 @@ function TreeNode(props: { ctx: TreeCtx; node: FileNode; depth: number }) {
       type="button"
       style={{ 'padding-left': `${treeIndent(props.depth)}px` }}
       aria-expanded={props.node.kind === 'dir' ? open() : undefined}
-      // 触屏不可拖动：长按可拖动的元素时浏览器开始拖放，长按菜单不会出现；触屏上也没有可放入的位置。
-      draggable={props.node.kind === 'file' && !touchPrimary()}
-      onDragStart={(e) => e.dataTransfer?.setData(WORKSPACE_PATH_TYPE, props.node.path)}
       onClick={onClick}
       onContextMenu={(e) => {
         e.preventDefault()

@@ -287,6 +287,74 @@ test('附件上传期间切换会话，完成后只加入原会话草稿', async
   }
 })
 
+/**
+ * 原始失败形状：从文件树把文件拖到输入框上松开没有任何反应。文件树以 HTML5 拖放投递，桌面外壳截获拖放后
+ * Windows 上页面不触发 `drop` 事件；输入框也只接收系统拖入的文件。
+ */
+test('从文件树拖入输入框的文件以绝对路径加入附件，松开时不打开该文件', async () => {
+  const store = await import('../lib/store/index.ts')
+  const { attachTreeDrag } = await import('./side-panel/tree-drag.ts')
+  const previous = store.workspace()
+  store.setWorkspace({ id: 'ws_tree_drag', root: 'C:/work', name: 'work' })
+  store.setState('activeConversation', 'cv_tree_drag')
+  const { dispose, host, wrap } = await mountComposer(false)
+  wrap.getBoundingClientRect = () =>
+    ({
+      left: 0,
+      top: 500,
+      right: 800,
+      bottom: 700,
+      x: 0,
+      y: 500,
+      width: 800,
+      height: 200,
+    }) as DOMRect
+  const row = document.createElement('button')
+  document.body.append(row)
+  let clicks = 0
+  row.addEventListener('click', () => clicks++)
+  attachTreeDrag(row, () => ({ path: 'output/成品.pptx', name: '成品.pptx' }))
+  const at = (type: string, x: number, y: number) =>
+    (type === 'pointerdown' ? row : window).dispatchEvent(
+      new PointerEvent(type, {
+        bubbles: true,
+        button: 0,
+        pointerId: 1,
+        pointerType: 'mouse',
+        clientX: x,
+        clientY: y,
+      }),
+    )
+  try {
+    at('pointerdown', 100, 100)
+    at('pointermove', 150, 300)
+    expect(document.querySelector('.tree-drag-ghost')?.textContent).toBe('成品.pptx')
+    at('pointermove', 300, 600)
+    expect(wrap.classList.contains('drag-over')).toBe(true)
+    at('pointerup', 300, 600)
+    row.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    expect(clicks).toBe(0)
+    expect(document.querySelector('.tree-drag-ghost')).toBeNull()
+    expect(wrap.classList.contains('drag-over')).toBe(false)
+    expect(host.querySelector('.attach-chip.file')?.getAttribute('data-tip')).toBe(
+      'C:/work/output/成品.pptx',
+    )
+
+    // 移动不超过阈值按点击处理，不加入附件。
+    at('pointerdown', 100, 100)
+    at('pointermove', 102, 101)
+    at('pointerup', 102, 101)
+    row.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    expect(clicks).toBe(1)
+    expect(host.querySelectorAll('.attach-chip.file')).toHaveLength(1)
+  } finally {
+    row.remove()
+    dispose()
+    store.setWorkspace(previous)
+    store.setState('activeConversation', null)
+  }
+})
+
 test('重新打开技能候选或收到安装事件后重新读取，过期请求不得覆盖新结果', async () => {
   const { dispose, host, textarea } = await mountComposer(false)
   const store = await import('../lib/store/index.ts')

@@ -6,44 +6,41 @@ import {
   explainApiError,
   importToCanvas,
   uploadToCanvas,
-  WORKSPACE_PATH_TYPE,
 } from '../../../lib/store/index.ts'
 import type { CanvasController } from '../board/controller.ts'
 import { addClips, dropOnTracks, gapFor, onTracksAt, timelineAt } from './clips.ts'
 
+/** 浏览器中从系统拖入的文件；桌面外壳中的系统拖放由外壳截获，经由 `dropSink` 处理。 */
 export const onDragOver = (e: DragEvent) => {
   const dt = e.dataTransfer
-  if (!dt || (!dt.types.includes(WORKSPACE_PATH_TYPE) && !dt.types.includes('Files'))) return
+  if (!dt?.types.includes('Files')) return
   e.preventDefault()
   dt.dropEffect = 'copy'
 }
 
 export const onDrop = (canvas: CanvasController, e: DragEvent) => {
-  const path = e.dataTransfer?.getData(WORKSPACE_PATH_TYPE)
   const files = [...(e.dataTransfer?.files ?? [])]
-  if (!path && files.length) {
-    // 浏览器中处理从系统拖入的文件；桌面外壳中的系统拖放由外壳截获，经由 shell-drop 处理。
-    e.preventDefault()
-    const into = timelineAt(canvas, e.clientX, e.clientY)
-    if (into)
-      void uploadClips(canvas, into, files, gapFor(canvas, into, e.clientX, dropOnTracks(e)))
-    else void uploadFiles(canvas, files, canvas.toWorld(e.clientX, e.clientY))
-    return
-  }
-  if (!path) return
+  if (!files.length) return
   e.preventDefault()
-  const target = (e.target as HTMLElement).closest<HTMLElement>('[data-node]')
+  const into = timelineAt(canvas, e.clientX, e.clientY)
+  if (into) void uploadClips(canvas, into, files, gapFor(canvas, into, e.clientX, dropOnTracks(e)))
+  else void uploadFiles(canvas, files, canvas.toWorld(e.clientX, e.clientY))
+}
+
+/** 从文件树拖入的工作区文件：落在缺失的文件节点上即替换该节点的路径，落在时间线上即插入轨道，其余添加为节点。 */
+const dropTreeFile = (canvas: CanvasController, path: string, pos: { x: number; y: number }) => {
+  const target = document.elementFromPoint(pos.x, pos.y)?.closest<HTMLElement>('[data-node]')
   const onto = target ? canvas.byId(target.dataset.node!) : undefined
-  // 拖放到缺失的文件节点上即替换该节点的路径。
   if (onto?.type === 'file' && canvas.view()?.states[onto.id]?.state === 'missing') {
     void canvas.apply([{ op: 'update', id: onto.id, path }])
     return
   }
   if (onto?.type === 'timeline') {
-    void addClips(canvas, onto.id, [path], gapFor(canvas, onto.id, e.clientX, dropOnTracks(e)))
+    const gap = gapFor(canvas, onto.id, pos.x, onTracksAt(onto.id, pos.x, pos.y))
+    void addClips(canvas, onto.id, [path], gap)
     return
   }
-  const at = canvas.toWorld(e.clientX, e.clientY)
+  const at = canvas.toWorld(pos.x, pos.y)
   void canvas.apply([{ op: 'add_file', path, x: Math.round(at.x - 110), y: Math.round(at.y - 80) }])
 }
 
@@ -129,8 +126,9 @@ export const placeInput = async (
   }
 }
 
-/** 桌面外壳中系统拖放的接收方：外壳截获拖放并提供绝对路径。 */
+/** 画布区作为拖放的接收方：系统拖入的文件（外壳提供绝对路径）与从文件树拖入的文件。 */
 export const dropSink = (canvas: CanvasController): DropSink => ({
+  file: (path, pos) => dropTreeFile(canvas, path, pos),
   hit: (pos) => {
     if (!canvas.props.active) return false
     const r = canvas.stage.getBoundingClientRect()

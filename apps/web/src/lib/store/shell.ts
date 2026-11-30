@@ -81,22 +81,40 @@ export function tauriEmitTo(label: string, event: string, payload: unknown): Pro
 }
 
 /**
- * 桌面外壳的系统拖放分发。
+ * 拖放的接收方（输入区、画布区）：按落点交给命中测试为真的接收方。两个来源：
  *
- * HTML5 的 `ondrop` 在桌面端不触发：Tauri 的 `drag_drop_handler_enabled` 默认为真，系统拖放被外壳截获，
- * 外壳 emit 的载荷中是绝对路径。事件作用于整个窗口，按落点交给命中测试为真的接收方（输入区、画布区）。
+ * - 系统拖入的文件：Tauri 的 `drag_drop_handler_enabled` 默认为真，系统拖放被外壳截获，HTML5 的 `ondrop` 在桌面端不触发，
+ *   外壳 emit 的载荷中是绝对路径。
+ * - 从文件树拖出的工作区文件：由文件树以指针事件实现（`side-panel/tree-drag.ts`），经 `hoverDropSinks` 与 `dropFile` 投递。
+ *   不要改用 HTML5 拖放：外壳截获拖放时，Windows 上页面内部的 HTML5 拖放同样不触发 `drop` 事件。
  *
- * 监听位于模块级且只注册一次：`tauriListen` 不提供退订。接收方挂载时登记、卸载时注销；监听持续接收事件，没有接收方时丢弃。
+ * 外壳的监听位于模块级且只注册一次：`tauriListen` 不提供退订。接收方挂载时登记、卸载时注销；监听持续接收事件，没有接收方时丢弃。
  */
 export interface DropSink {
   /** 坐标统一为 CSS 像素，与 `getBoundingClientRect()`、画布定位使用同一坐标系。 */
   hit(pos: { x: number; y: number }): boolean
   over(on: boolean): void
+  /** 系统拖入的文件，绝对路径。 */
   paths(paths: string[], pos: { x: number; y: number }): void
+  /** 从文件树拖入的文件，工作区相对路径。 */
+  file(path: string, pos: { x: number; y: number }): void
 }
 
 const dropSinks = new Set<DropSink>()
 let dropWired = false
+
+/** 拖动经过 `pos` 时各接收方的悬停状态；`null` 表示拖动结束或离开窗口。 */
+export function hoverDropSinks(pos: { x: number; y: number } | null): void {
+  for (const sink of dropSinks) sink.over(!!pos && sink.hit(pos))
+}
+
+/** 把从文件树拖出的文件交给落点处的接收方；落点处没有接收方时返回 false。 */
+export function dropFile(path: string, pos: { x: number; y: number }): boolean {
+  hoverDropSinks(null)
+  const target = [...dropSinks].find((sink) => sink.hit(pos))
+  target?.file(path, pos)
+  return !!target
+}
 
 export function registerDropSink(sink: DropSink): () => void {
   dropSinks.add(sink)
@@ -127,14 +145,13 @@ function wireShellDrop(): void {
   dropWired = true
   type DropPayload = { paths?: string[]; position?: { x: number; y: number } }
   void tauriListen<DropPayload>('tauri://drag-over', (pl) => {
-    const pos = dropClientPosition(pl.position)
-    for (const sink of dropSinks) sink.over(!!pos && sink.hit(pos))
+    hoverDropSinks(dropClientPosition(pl.position) ?? null)
   })
   void tauriListen<DropPayload>('tauri://drag-leave', () => {
-    for (const sink of dropSinks) sink.over(false)
+    hoverDropSinks(null)
   })
   void tauriListen<DropPayload>('tauri://drag-drop', (pl) => {
-    for (const sink of dropSinks) sink.over(false)
+    hoverDropSinks(null)
     const pos = dropClientPosition(pl.position)
     if (!pos) return
     const target = [...dropSinks].find((sink) => sink.hit(pos))

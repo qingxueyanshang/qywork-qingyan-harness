@@ -15,7 +15,7 @@ import { GENERATE_OUTPUTS } from '@qywork/core'
 import { For, onCleanup, onMount, Show } from 'solid-js'
 import { Portal } from 'solid-js/web'
 import { attachLongPress } from '../../lib/long-press.ts'
-import { isDesktopShell, registerDropSink } from '../../lib/store/index.ts'
+import { registerDropSink } from '../../lib/store/index.ts'
 import { IconCanvas, IconRedo, IconScissors, IconUndo } from '../Icons.tsx'
 import { CanvasContext } from './board/context.ts'
 import { createCanvasController } from './board/controller.ts'
@@ -50,11 +50,8 @@ export default function CanvasPanel(props: { path: string; active: boolean }) {
     // 滚轮监听必须设为 `passive: false` 才能阻止页面滚动。
     const wheel = (e: WheelEvent) => onWheel(canvas, e)
     canvas.stage.addEventListener('wheel', wheel, { passive: false })
-    // 桌面外壳中的系统拖放由外壳截获并提供绝对路径：画布区注册为接收方。
-    if (isDesktopShell()) {
-      const unregister = registerDropSink(dropSink(canvas))
-      onCleanup(unregister)
-    }
+    // 画布区登记为拖放的接收方：桌面外壳截获的系统拖放，以及各端从文件树拖入的文件。
+    onCleanup(registerDropSink(dropSink(canvas)))
     const keydown = (e: KeyboardEvent) => onKeyDown(canvas, e)
     const keyup = (e: KeyboardEvent) => onKeyUp(canvas, e)
     const blur = () => releaseSpace(canvas)

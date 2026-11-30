@@ -106,7 +106,6 @@ export {
   runCard,
   setExportRequests,
   uploadToCanvas,
-  WORKSPACE_PATH_TYPE,
 } from './canvas.ts'
 export { client } from './client.ts'
 export { applyEvent, applyRejected } from './connection.ts'
@@ -209,6 +208,8 @@ export {
 } from './settings.ts'
 export {
   type DropSink,
+  dropFile,
+  hoverDropSinks,
   isDesktopShell,
   registerDropSink,
   tauriInvoke,

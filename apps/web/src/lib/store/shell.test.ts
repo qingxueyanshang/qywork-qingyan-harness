@@ -1,5 +1,5 @@
 /**
- * 覆盖 `store/shell.ts`：只有外壳界面窗口按桌面端运行；外壳拖放分发按落点交给命中的接收方，悬停状态广播给全部接收方，注销后不再接收；
+ * 覆盖 `store/shell.ts`：只有外壳界面窗口按桌面端运行；外壳拖放与从文件树拖出的文件按落点交给命中的接收方，悬停状态广播给全部接收方，注销后不再接收；
  * 落点在 Windows 上按物理像素换算，在 macOS 与 Linux 上即 CSS 像素。
  */
 
@@ -74,7 +74,12 @@ describe('只有外壳界面窗口按桌面端运行', () => {
       const { isDesktopShell, registerDropSink, tauriInvoke } = await import('./shell.ts')
       expect(isDesktopShell()).toBe(false)
       await expect(tauriInvoke('remember_workspace')).rejects.toThrow('该功能仅在桌面端可用')
-      const dispose = registerDropSink({ hit: () => false, over: () => {}, paths: () => {} })
+      const dispose = registerDropSink({
+        hit: () => false,
+        over: () => {},
+        paths: () => {},
+        file: () => {},
+      })
       await new Promise((resolve) => setTimeout(resolve, 0))
       dispose()
       expect(invoked).toEqual([])
@@ -103,11 +108,13 @@ describe('外壳拖放分发', () => {
       hit: (p) => p.x < 100,
       over: (on) => over.push(`left:${on}`),
       paths: (paths) => got.push(`left:${paths.join(',')}`),
+      file: () => {},
     })
     const right = registerDropSink({
       hit: (p) => p.x >= 100,
       over: (on) => over.push(`right:${on}`),
       paths: (paths, pos) => got.push(`right:${paths.join(',')}@${pos.x}`),
+      file: () => {},
     })
     await new Promise((resolve) => setTimeout(resolve, 0))
 
@@ -122,6 +129,34 @@ describe('外壳拖放分发', () => {
     fire('tauri://drag-drop', { paths: ['C:/c.png'], position: { x: 10, y: 10 } })
     expect(got).toEqual(['right:C:/a.png@150', 'left:C:/c.png'])
     left()
+  })
+
+  test('从文件树拖出的文件交给落点所在区域的接收方，悬停状态与外壳拖放相同；落点处没有接收方时返回 false', async () => {
+    const { dropFile, hoverDropSinks, registerDropSink } = await import('./shell.ts')
+    const got: string[] = []
+    const over: string[] = []
+    const left = registerDropSink({
+      hit: (p) => p.x < 100,
+      over: (on) => over.push(`left:${on}`),
+      paths: () => {},
+      file: (path) => got.push(`left:${path}`),
+    })
+    const right = registerDropSink({
+      hit: (p) => p.x >= 100 && p.x < 200,
+      over: (on) => over.push(`right:${on}`),
+      paths: () => {},
+      file: (path, pos) => got.push(`right:${path}@${pos.x}`),
+    })
+    hoverDropSinks({ x: 150, y: 10 })
+    expect(over).toEqual(['left:false', 'right:true'])
+    over.length = 0
+    expect(dropFile('docs/a.md', { x: 150, y: 10 })).toBe(true)
+    expect(got).toEqual(['right:docs/a.md@150'])
+    expect(over).toEqual(['left:false', 'right:false'])
+    expect(dropFile('docs/b.md', { x: 500, y: 10 })).toBe(false)
+    expect(got).toEqual(['right:docs/a.md@150'])
+    left()
+    right()
   })
 
   test.each([1, 1.25, 1.5, 2])(
@@ -144,6 +179,7 @@ describe('外壳拖放分发', () => {
             else hovered.delete(r.target)
           },
           paths: (paths, pos) => received.push({ target: r.target, paths, pos }),
+          file: () => {},
         }),
       )
       try {
@@ -183,6 +219,7 @@ describe('外壳拖放分发', () => {
         hovered = on
       },
       paths: (_paths, pos) => received.push(pos),
+      file: () => {},
     })
     try {
       setPixelRatio(1.25)
@@ -221,6 +258,7 @@ describe('外壳拖放分发', () => {
           hit: (p) => p.x >= r.left && p.x <= r.right && p.y >= r.top && p.y <= r.bottom,
           over: () => {},
           paths: (_paths, pos) => received.push({ target: r.target, pos }),
+          file: () => {},
         }),
       )
       try {

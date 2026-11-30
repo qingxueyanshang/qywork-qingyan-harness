@@ -445,6 +445,29 @@ function node(host: HTMLElement, id: string): HTMLElement {
   return el
 }
 
+/**
+ * 从文件树把 `path` 拖到画布上的 `onto` 处松开：经拖放的接收方投递（`dropFile`）。
+ * happy-dom 不进行布局：画布区的矩形与落点处的元素直接替换为固定值。
+ */
+async function treeDrop(host: HTMLElement, onto: Element, path: string) {
+  const store = await import('../../lib/store/index.ts')
+  const stage = host.querySelector<HTMLElement>('.canvas-stage')!
+  const rect = stage.getBoundingClientRect
+  const from = document.elementFromPoint
+  const all = document.elementsFromPoint
+  stage.getBoundingClientRect = () =>
+    ({ left: 0, top: 0, right: 1000, bottom: 800, x: 0, y: 0, width: 1000, height: 800 }) as DOMRect
+  document.elementFromPoint = () => onto
+  document.elementsFromPoint = () => [onto]
+  try {
+    expect(store.dropFile(path, { x: 400, y: 300 })).toBe(true)
+  } finally {
+    stage.getBoundingClientRect = rect
+    document.elementFromPoint = from
+    document.elementsFromPoint = all
+  }
+}
+
 function pointer(el: Element, type: string, x: number, y: number, extra: PointerEventInit = {}) {
   el.dispatchEvent(
     new PointerEvent(type, {
@@ -998,29 +1021,14 @@ describe('画布：节点操作', () => {
 
   test('从文件树拖入时添加一个文件节点；拖放到缺失节点上即替换路径', async () => {
     const { host, server, refs } = await mount(FILES, { n2: { state: 'missing' } })
-    const store = await import('../../lib/store/index.ts')
     const stage = host.querySelector('.canvas-stage')!
-    const drop = (target: Element, path: string) => {
-      const ev = new Event('drop', { bubbles: true, cancelable: true })
-      Object.defineProperties(ev, {
-        dataTransfer: {
-          value: {
-            types: [store.WORKSPACE_PATH_TYPE],
-            getData: (type: string) => (type === store.WORKSPACE_PATH_TYPE ? path : ''),
-          },
-        },
-        clientX: { value: 400 },
-        clientY: { value: 300 },
-      })
-      target.dispatchEvent(ev)
-    }
-    drop(stage, 'c.png')
+    await treeDrop(host, stage, 'c.png')
     await waitFor(
       () => server.ops.length === 1,
       () => '',
     )
     expect(server.ops[0]![0]).toMatchObject({ op: 'add_file', path: 'c.png' })
-    drop(node(host, refs.$b!), 'b2.png')
+    await treeDrop(host, node(host, refs.$b!), 'b2.png')
     await waitFor(
       () => server.ops.length === 2,
       () => '',
@@ -5601,22 +5609,8 @@ describe('画布：时间线', () => {
     const restoreVideo = fakeDurations(5)
     try {
       const { host, server, refs } = await mount(TIMELINE)
-      const store = await import('../../lib/store/index.ts')
-      const drop = (path: string) => {
-        const ev = new Event('drop', { bubbles: true, cancelable: true })
-        Object.defineProperties(ev, {
-          dataTransfer: {
-            value: {
-              types: [store.WORKSPACE_PATH_TYPE],
-              getData: (type: string) => (type === store.WORKSPACE_PATH_TYPE ? path : ''),
-            },
-          },
-          clientX: { value: 100 },
-          clientY: { value: 100 },
-        })
-        node(host, refs.$t!).dispatchEvent(ev)
-      }
-      drop('镜头/雨夜.mp4')
+      const drop = (path: string) => treeDrop(host, node(host, refs.$t!), path)
+      await drop('镜头/雨夜.mp4')
       await waitFor(
         () => server.ops.length === 1,
         () => JSON.stringify(server.ops),
@@ -5632,7 +5626,7 @@ describe('画布：时间线', () => {
           ],
         },
       ])
-      drop('角色/小满.png')
+      await drop('角色/小满.png')
       await waitFor(
         () => host.querySelector('.canvas-fault')?.textContent === '只有视频可以加入时间线',
         () => host.querySelector('.canvas-fault')?.textContent ?? '',
@@ -5648,19 +5642,7 @@ describe('画布：时间线', () => {
     const restoreVideo = fakeDurations(0)
     try {
       const { host, server, refs } = await mount(TIMELINE)
-      const store = await import('../../lib/store/index.ts')
-      const ev = new Event('drop', { bubbles: true, cancelable: true })
-      Object.defineProperties(ev, {
-        dataTransfer: {
-          value: {
-            types: [store.WORKSPACE_PATH_TYPE],
-            getData: (type: string) => (type === store.WORKSPACE_PATH_TYPE ? '镜头/损坏.mp4' : ''),
-          },
-        },
-        clientX: { value: 100 },
-        clientY: { value: 100 },
-      })
-      node(host, refs.$t!).dispatchEvent(ev)
+      await treeDrop(host, node(host, refs.$t!), '镜头/损坏.mp4')
       await waitFor(
         () => host.querySelector('.canvas-fault')?.textContent === '无法读取视频时长：损坏.mp4',
         () => host.querySelector('.canvas-fault')?.textContent ?? '',

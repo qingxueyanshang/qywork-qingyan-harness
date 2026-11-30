@@ -843,6 +843,27 @@ button.overview-row:hover {
   padding: 0 6px var(--s-2);
 }
 
+/* 从文件树拖动文件时跟随指针的文件名（`side-panel/tree-drag.ts`）。不接收指针事件：
+   接收方按落点处的元素判定拖放位置（画布的节点与时间线），该元素不能是它自己。 */
+.tree-drag-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 70;
+  max-width: 240px;
+  padding: 3px 8px;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-md);
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
 .tree-item {
   display: flex;
   align-items: center;
