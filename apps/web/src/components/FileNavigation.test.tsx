@@ -142,6 +142,26 @@ test('点击深层文件链接会展开、选中并滚动到文件；重复点�
   expect(page.host.querySelectorAll('.tree-item.selected')).toHaveLength(1)
 })
 
+/** 原始失败形状：收起目录后再展开，其下已展开的子目录仍为展开，需要逐个收起。 */
+test('收起目录时其下各级目录一并收起，再次展开只显示下一级', async () => {
+  const page = await setup()
+  page.store.setSidePanel('files')
+  await page.mount()
+  const row = (path: string) => page.host.querySelector<HTMLElement>(`[data-path="${path}"]`)
+  await waitFor(() => !!row('output'))
+  row('output')!.click()
+  await waitFor(() => !!row('output/final'))
+  row('output/final')!.click()
+  await waitFor(() => !!row('output/final/成品.pptx'))
+
+  row('output')!.click()
+  await waitFor(() => !row('output/final'))
+  row('output')!.click()
+  await waitFor(() => !!row('output/final'))
+  expect(row('output/final')!.getAttribute('aria-expanded')).toBe('false')
+  expect(row('output/final/成品.pptx')).toBeNull()
+})
+
 test('画布链接进入画布页并复用页签，返回文件页后选中该画布', async () => {
   const page = await setup()
   page.store.setOpenFile('output/final/成品.pptx')

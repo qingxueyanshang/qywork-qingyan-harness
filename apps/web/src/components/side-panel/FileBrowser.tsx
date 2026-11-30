@@ -55,6 +55,13 @@ export function FileTab(props: { path: string }) {
 
 const parentDir = (path: string) => path.split('/').slice(0, -1).join('/')
 
+/**
+ * 收起目录时连同其下各级目录一并收起。只移除该目录时，其下各级的展开状态保留，
+ * 再次展开该目录时它们仍为展开。
+ */
+const collapseUnder = (expanded: ReadonlySet<string>, dir: string): Set<string> =>
+  new Set([...expanded].filter((p) => p !== dir && !p.startsWith(`${dir}/`)))
+
 export function FileBrowser() {
   const refreshKey = createRefreshKey(
     () => (state.connection === 'ready' ? workspace()?.id : undefined),
@@ -204,11 +211,9 @@ export function FileBrowser() {
     load: loadDir,
     toggle: (node) => {
       setSelected(node)
-      setExpanded((s) => {
-        const next = new Set(s)
-        if (!next.delete(node.path)) next.add(node.path)
-        return next
-      })
+      setExpanded((s) =>
+        s.has(node.path) ? collapseUnder(s, node.path) : new Set(s).add(node.path),
+      )
     },
     pick: (node) => {
       setSelected(node)
@@ -317,6 +322,8 @@ export function FileBrowser() {
             onClick={() => {
               // 根目录行是结构标题，不是可选节点。清空选择后，后续新建仍位于根目录。
               setSelected(null)
+              // 收起根目录时其下各级目录一并收起，与收起其他目录相同。
+              if (rootOpen()) setExpanded(new Set<string>())
               setRootOpen((v) => !v)
             }}
           >
