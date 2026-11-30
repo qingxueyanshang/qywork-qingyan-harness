@@ -313,6 +313,17 @@ describe('桌面发布清单', () => {
    * `bin/qy-computer-host` 由外壳自身的构建脚本在同一次编译中产出，工作流中再编译一次
    * 即构成第二个入口，外壳旁的 worker 因此可能来自另一次编译。
    */
+  /**
+   * worker 动态链接 VCRUNTIME140.dll 时，没有安装 Visual C++ 运行库的 Windows 电脑上一启动即报错。
+   * 外壳由 tauri-build 静态链接，worker 是嵌套编译的独立 crate，须由外壳的构建脚本另行指定。
+   */
+  test('Windows 上的 worker 静态链接 C 运行库', () => {
+    const buildScript = readFileSync(join(ROOT, 'apps/desktop/src-tauri/build.rs'), 'utf8')
+    expect(buildScript).toMatch(
+      /ends_with\("windows-msvc"\)\s*\{\s*cargo\.env\("CARGO_ENCODED_RUSTFLAGS", "-Ctarget-feature=\+crt-static"\)/,
+    )
+  })
+
   test('externalBin 的每个条目只由一处准备', () => {
     const setup = actionText('setup-build')
     const buildScript = readFileSync(join(ROOT, 'apps/desktop/src-tauri/build.rs'), 'utf8')
