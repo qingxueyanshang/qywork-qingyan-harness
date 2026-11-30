@@ -32,6 +32,10 @@ def pip(extra, args):
 
 
 def main(argv):
+    # 输出被管道接收时按系统区域编码写出，英文 Windows 的 cp1252 无法编码中文；不可编码的字符替换，
+    # 不让已完成的安装因打印结果而以失败退出。
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
     extra = argv[1:]
     current = "%d.%d" % sys.version_info[:2]
     if sys.version_info < MIN_PYTHON:

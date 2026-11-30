@@ -17,7 +17,7 @@ import shutil
 import sys
 import time
 import uuid
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import util
 
@@ -316,7 +316,8 @@ class Instance:
                 pid, method = pairs[0], "prometheus pair"
         elif pid is None:
             exe = _server_exe(self.progid)
-            exe = Path(exe).name.lower() if exe else None
+            # 注册表中的是 Windows 路径，按 Windows 路径解析；用 Path 时在其他平台上运行的测试无法得到文件名。
+            exe = PureWindowsPath(exe).name.lower() if exe else None
             same = [c for c in new if exe and after[c].get("name") == exe]
             if len(same) == 1:
                 pid, method = same[0], "only new process"
