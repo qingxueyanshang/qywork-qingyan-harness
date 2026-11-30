@@ -6,10 +6,11 @@
  * - 只有一套。文件不存在即默认值，恢复默认即删除整个目录。
  * - 校验先于落盘：内容、图片文件名与引用关系全部通过后才写入，任何一项不通过都不改动磁盘。
  * - `personalization.json` 先写临时文件再重命名，读取方只会读取到完整的旧文件或新文件。
+ *   重命名经 `renameWithRetry`：Windows 上刚写入的目标文件可能被其他进程短暂占用，直接调用 `rename` 会以 EPERM 失败。
  * - 目录中只保留当前引用的图片：换图后旧图片随同一次保存删除，目录不随修改次数增长。
  */
 
-import { mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   DEFAULT_PERSONALIZATION,
@@ -19,6 +20,7 @@ import {
   type PersonalizationEntry,
   parsePersonalization,
 } from '@qywork/core'
+import { renameWithRetry } from '@qywork/tools'
 import { configDir } from '../config.ts'
 
 /** 单张图片的上限。背景图按窗口尺寸显示，超过该值的图片不带来可见差异，只延迟首帧显示。 */
@@ -111,7 +113,7 @@ export async function savePersonalization(
   const temporary = `${file}.${crypto.randomUUID()}.tmp`
   try {
     await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, 'utf8')
-    await rename(temporary, file)
+    await renameWithRetry(temporary, file)
   } finally {
     await unlink(temporary).catch(() => undefined)
   }

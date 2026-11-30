@@ -4,11 +4,12 @@
  * 不变量：
  * - 文件不存在即默认值，`updatedAt` 为 0。
  * - 校验先于落盘：合并后的内容整体通过校验才写入，不通过时不改动磁盘。
- * - 先写临时文件再重命名，读取方只会读取到完整的旧文件或新文件。
+ * - 先写临时文件再重命名，读取方只会读取到完整的旧文件或新文件。重命名经 `renameWithRetry`：Windows 上刚写入的目标文件
+ *   可能被其他进程短暂占用，直接调用 `rename` 会以 EPERM 失败。
  * - 修改逐个执行（`queue`）。不要改为并发执行：两次修改读取到同一份内容时，后写入的一次会覆盖先写入的字段。
  */
 
-import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   DEFAULT_UI_PREFERENCES,
@@ -16,6 +17,7 @@ import {
   parseUiPreferences,
   type UiPreferencesEntry,
 } from '@qywork/core'
+import { renameWithRetry } from '@qywork/tools'
 import { configDir } from '../config.ts'
 
 const FILE = 'preferences.json'
@@ -63,7 +65,7 @@ export function saveUiPreferences(patch: unknown): Promise<UiPreferencesRead> {
     const temporary = `${file}.${crypto.randomUUID()}.tmp`
     try {
       await writeFile(temporary, `${JSON.stringify(merged.value, null, 2)}\n`, 'utf8')
-      await rename(temporary, file)
+      await renameWithRetry(temporary, file)
     } finally {
       await unlink(temporary).catch(() => undefined)
     }

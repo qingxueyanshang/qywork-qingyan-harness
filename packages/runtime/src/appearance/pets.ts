@@ -6,7 +6,7 @@
  * 目录中只保留当前引用的帧图片。
  */
 
-import { mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   isPetId,
@@ -16,6 +16,7 @@ import {
   parsePetPack,
   petFrameFiles,
 } from '@qywork/core'
+import { renameWithRetry } from '@qywork/tools'
 import { configDir } from '../config.ts'
 
 /** 单张帧图片的上限。宠物显示尺寸不超过 160 像素，更大的图片不带来可见差异。 */
@@ -137,7 +138,7 @@ export async function savePet(
   const temporary = `${file}.${crypto.randomUUID()}.tmp`
   try {
     await writeFile(temporary, `${JSON.stringify(pack, null, 2)}\n`, 'utf8')
-    await rename(temporary, file)
+    await renameWithRetry(temporary, file)
   } finally {
     await unlink(temporary).catch(() => undefined)
   }
