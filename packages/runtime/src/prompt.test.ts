@@ -706,9 +706,33 @@ describe('能力段', () => {
   test('注册了浏览器工具时写明页面显示在右侧面板、用户可见，并排在电脑控制之前；未注册时不出现', () => {
     const prompt = buildSystemPrompt(new Set(['browser_tabs', 'desktop_windows']))
     expect(prompt).toContain('- 内置浏览器：')
-    expect(prompt).toContain('打开的页面以页签显示在界面右侧面板中，用户可以直接查看')
+    expect(prompt).toContain('页面以页签显示在界面右侧面板中，用户可以查看并接手操作')
     expect(prompt.indexOf('- 内置浏览器：')).toBeLessThan(prompt.indexOf('- 电脑控制：'))
     expect(buildSystemPrompt(new Set(['desktop_windows']))).not.toContain('内置浏览器')
+  })
+
+  /**
+   * 原始失败形状：任务是登录后台并审核单据，模型以命令启动 Chrome、编写 CDP 脚本，再请用户在该 Chrome 窗口中登录。
+   * 内置浏览器一行只写了「供用户查看或核对」，命令一行写有启动 Chrome 的参数，三种访问网页的途径没有一处写明区别。
+   */
+  test('内置浏览器一行写明登录状态长期保留、登录由用户在页签中完成，以及与命令启动的浏览器的区别', () => {
+    const prompt = buildSystemPrompt(new Set(['run_command', 'browser_tabs', 'web_search']))
+    expect(prompt).toContain('登录状态保存在应用的浏览器配置中，后续会话持续有效')
+    expect(prompt).toContain('在网页上执行操作或读取需要登录的页面时，使用内置浏览器')
+    expect(prompt).toContain('将该项标为 blocked（user_only），由用户在该页签中完成')
+    expect(prompt).toContain('通过命令启动的浏览器是独立进程，用户无法查看，也不含上述登录状态')
+    expect(prompt).not.toContain('供用户查看或核对')
+    expect(prompt).toContain('二者不执行页面脚本，不使用登录状态')
+    for (const name of ['browser_wait', 'browser_upload', 'browser_download']) {
+      expect(prompt).toContain(name)
+    }
+  })
+
+  test('网页任务与电脑控制的分工只在两组工具都注册时写明', () => {
+    const line = '- 网页与电脑控制：'
+    expect(buildSystemPrompt(new Set(['browser_tabs', 'desktop_windows']))).toContain(line)
+    expect(buildSystemPrompt(new Set(['desktop_windows']))).not.toContain(line)
+    expect(buildSystemPrompt(new Set(['browser_tabs']))).not.toContain(line)
   })
 
   /**

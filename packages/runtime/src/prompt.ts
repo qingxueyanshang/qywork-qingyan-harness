@@ -88,17 +88,18 @@ export const ENVIRONMENT_LAYER = `## 工作方式
  * 能力段。每个类目都须逐条告知模型：未告知时模型不会使用该能力，
  * 这是当前模型不主动使用记忆、技能、任务派发、定时、电脑控制的直接原因。
  *
- * 每行绑定一个工具，该工具已注册时才输出这一行：subagent / new_conversation / workflow /
+ * 每行绑定一个工具，该工具已注册时才输出这一行；写有 `with` 的行说明两个工具的分工，两者都已注册时才输出。
+ * subagent / new_conversation / workflow /
  * load_tool / install_plugin / 五个桌面工具按通道注册（见 `tools/src/index.ts`），
  * 没有对应通道时输出该行等于指向一个不存在的工具。
  * 过滤结果在一个会话内固定，因此冻结前缀仍然逐字节稳定。
  *
  * files 与 code 不在此处：身份段已经提及，planning 由「工作方式」中的待办段落负责。
  */
-const CAPABILITY_LINES: { tool: string; line: string }[] = [
+const CAPABILITY_LINES: { tool: string; with?: string; line: string }[] = [
   {
     tool: 'run_command',
-    line: '- 命令：用 run_command 执行 shell 命令。需要写入脚本或配置后立即运行时，在同一次调用的 files 中给出这些文件，命令在全部写入之后执行。临时文件与缓存放在本会话临时目录（运行上下文中列出，命令的 TMP、TEMP、TMPDIR 指向它），该目录不计入变更。待办全部完成后系统删除该目录，交付给用户的文件与后续仍需使用的文件放在工作区的其他位置。启动 Chrome 时必须指定 --user-data-dir=.tmp/chrome，否则每次启动都会在临时目录留下一份无法删除的崩溃指标文件。',
+    line: '- 命令：用 run_command 执行 shell 命令。需要写入脚本或配置后立即运行时，在同一次调用的 files 中给出这些文件，命令在全部写入之后执行。临时文件与缓存放在本会话临时目录（运行上下文中列出，命令的 TMP、TEMP、TMPDIR 指向它），该目录不计入变更。待办全部完成后系统删除该目录，交付给用户的文件与后续仍需使用的文件放在工作区的其他位置。用命令启动 Chrome 时须指定 --user-data-dir=.tmp/chrome；不指定时，每次启动都会在临时目录留下一个无法删除的崩溃指标文件。',
   },
   {
     tool: 'background_command',
@@ -142,21 +143,30 @@ const CAPABILITY_LINES: { tool: string; line: string }[] = [
   },
   {
     tool: 'browser_tabs',
-    line: '- 内置浏览器：browser_tabs、browser_navigate、browser_observe、browser_act 操作应用内置的浏览器。打开的页面以页签显示在界面右侧面板中，用户可以直接查看；打开网页或本地 HTML 供用户查看或核对时使用它。',
+    line:
+      '- 内置浏览器：browser_tabs、browser_navigate、browser_observe、browser_act、browser_wait、browser_upload 与 browser_download 操作应用内置的浏览器。' +
+      '页面以页签显示在界面右侧面板中，用户可以查看并接手操作；登录状态保存在应用的浏览器配置中，后续会话持续有效。' +
+      '在网页上执行操作或读取需要登录的页面时，使用内置浏览器。页面要求登录或输入验证码时，将该项标为 blocked（user_only），由用户在该页签中完成。' +
+      '通过命令启动的浏览器是独立进程，用户无法查看，也不含上述登录状态。',
   },
   {
     tool: 'desktop_windows',
     line:
       '- 电脑控制：已有桌面窗口及其内容属于用户。操作本机应用使用 desktop_windows → desktop_observe → desktop_act，截图与鼠标、键盘输入都经这些工具完成，不经 run_command。' +
       '执行命令、启动应用优先使用 run_command；任务针对已打开终端中正在运行的程序（等待输入的提示、需要停止的服务、已登录的远程会话），或用户指定该终端窗口时，才用电脑控制操作终端。' +
-      'QyWork 自身的画布、文件与生成模型以上下文（界面右侧面板当前打开的文件、「可用的生成模型」）与对应的工具为准，优先使用这些来源；' +
+      'QyWork 自身的画布、文件与生成模型，以上下文中的信息（界面右侧面板当前打开的文件、「可用的生成模型」）与对应的工具为准。' +
       'QyWork 的界面本身是任务对象时（排查界面问题、核对布局与显示效果），使用电脑控制观察 QyWork 窗口。' +
       'QyWork 自身的窗口在「自动审批」模式下可观察、不可操作，在「完全访问」模式下可观察、可操作。' +
-      '操作前，应依据最新观察确认目标。系统窗口标题仅用于识别窗口，不作为当前页面或会话的确认依据。' +
+      '操作前依据最新的观察确认目标。系统窗口标题仅用于识别窗口，不作为当前页面或会话的确认依据。' +
       '桌面结果中的 foregroundEnabled 表示当前前台操作开关；为 false 时只使用可用的后台动作，任务必须使用前台操作时，把该项标为 blocked（user_only），由用户开启该开关，不重试。' +
       '前台操作开启且自绘界面缺少可操作控件时，使用观察结果附带的截图定位。截图包含同一应用位于该窗口之上的下拉框、菜单与搜索结果等弹出窗口，回执写明其位置；输入文字后依据回执附带的截图查看弹出的内容，再按图点击其中的项目。同一窗口内的连续动作使用 desktop_act_sequence。' +
       '指针、按键与激活动作的回执，以及自绘界面上各类动作与等待的回执，附带操作后的截图，应据此核验结果；证据不足或状态尚未确定时，应重新观察。' +
       '动作提交成功不等于任务完成：核验之后才报告完成；结果未确认时先重新观察，再决定是否重复可能产生副作用的动作。',
+  },
+  {
+    tool: 'desktop_windows',
+    with: 'browser_tabs',
+    line: '- 网页与电脑控制：网页任务使用内置浏览器；用户指定在其已打开的浏览器窗口中操作时，使用电脑控制。',
   },
   {
     tool: 'read_office_guide',
@@ -253,7 +263,7 @@ const CAPABILITY_LINES: { tool: string; line: string }[] = [
   },
   {
     tool: 'web_search',
-    line: '- 网络：需要外部信息时用 web_search 检索、web_fetch 获取网页内容。',
+    line: '- 网络：web_search 检索网络信息，web_fetch 读取网页正文。二者不执行页面脚本，不使用登录状态。',
   },
 ]
 
@@ -303,7 +313,9 @@ export function buildSystemPrompt(
   outputLimit?: number,
   deferredTools: ReadonlySet<string> = new Set(),
 ): string {
-  const caps = CAPABILITY_LINES.filter((c) => toolNames.has(c.tool)).map((c) =>
+  const caps = CAPABILITY_LINES.filter(
+    (c) => toolNames.has(c.tool) && (c.with === undefined || toolNames.has(c.with)),
+  ).map((c) =>
     deferredTools.has(c.tool)
       ? `${c.line}${c.tool} 为按需工具，调用前先用 load_tool 读取定义。`
       : c.line,
