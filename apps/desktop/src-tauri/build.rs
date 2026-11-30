@@ -97,7 +97,7 @@ fn build_worker(manifest_dir: &Path, target: &str) {
         cargo.env_remove(name);
     }
     // Windows 上静态链接 C 运行库。默认动态链接时 worker 依赖 VCRUNTIME140.dll，没有安装
-    // Visual C++ 运行库的电脑上一启动即弹出「找不到 VCRUNTIME140.dll」，电脑控制不可用。
+    // Visual C++ 运行库的电脑上启动时因缺少该 DLL 而报错，电脑控制不可用。
     // 外壳自身由 tauri-build 静态链接 vcruntime，不受影响。
     if target.ends_with("windows-msvc") {
         cargo.env("CARGO_ENCODED_RUSTFLAGS", "-Ctarget-feature=+crt-static");
