@@ -24,6 +24,7 @@ import {
   conversationTempDir,
   displayPath,
   isCloudSkillDir,
+  LockedSkillsPort,
   listScopedEntries,
   scanSkills,
   scopeRoots,
@@ -123,8 +124,9 @@ export async function prepareTurn(
     await loadExtensionTools(session, adapter.spec.density)
   }
   const roots = scopeRoots(session.opts.workspaceRoot)
-  // 内置技能只在装配方提供云端技能端口时列入（本轮经云端接口发送）。
+  // 内置技能只在装配方提供云端技能端口时列入（本轮经云端接口发送）；经其他接口发送时只列出名称，标明本轮不可用。
   const cloudSkills = session.ports.get(CloudSkillPort)?.packages ?? []
+  const lockedSkills = session.ports.get(LockedSkillsPort)?.packages ?? []
   const skills = await scanSkills(roots, cloudSkills).catch(() => [])
   // 只读目录只含本机路径：内置技能的目录是虚拟路径，由读取工具按云端技能路径识别。
   session.skillDirs = skills.filter((s) => !isCloudSkillDir(s.dir)).map((s) => s.dir)
@@ -200,6 +202,9 @@ export async function prepareTurn(
     mode,
     ...(projectInstructions.length ? { projectInstructions } : {}),
     skills,
+    ...(lockedSkills.length
+      ? { lockedSkills: lockedSkills.map(({ name, description }) => ({ name, description })) }
+      : {}),
     memories,
     // 派发工具存在时才提供；成员会话没有 delegate，既无法取得清单，也无法递归派发任务。
     // 已下架的型号不列出，与界面的模型选择一致：请求必然被拒绝，且云端型号换用新编号后旧编号保留同一名称，列出时出现两行同名。

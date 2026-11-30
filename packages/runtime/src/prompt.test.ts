@@ -61,6 +61,19 @@ describe('上下文末尾注记', () => {
     expect(skills).toContain('read_skill')
   })
 
+  test('本轮不经账号订阅的模型发送时，内置技能单独列出并要求标为受阻，不列入可用技能', () => {
+    const notes = buildTailNotes({
+      ...base,
+      lockedSkills: [{ name: '演示文稿', description: '制作演示文稿' }],
+    })
+    const locked = notes.find((n) => n.content.includes('本轮不可用的内置技能'))?.content ?? ''
+    expect(locked).toContain('- 演示文稿：制作演示文稿')
+    expect(locked).toContain('user_only')
+    expect(locked).toContain('账号订阅')
+    expect(notes.some((n) => n.content.includes('## 可用技能'))).toBe(false)
+    expect(buildTailNotes(base).some((n) => n.content.includes('不可用的内置技能'))).toBe(false)
+  })
+
   test('把模糊模型意图约束到本轮真实配置，并给出可直接调用的精确参数', () => {
     const notes = buildTailNotes({
       ...base,

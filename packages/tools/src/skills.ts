@@ -22,7 +22,7 @@ import { cp, mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs
 import { basename, join, resolve } from 'node:path'
 import type { ToolSpec } from '@qywork/agent'
 import { type CloudSkill, isSkillDescription, parseSkillFrontmatter } from '@qywork/core'
-import { CloudSkillPort } from './cloud-skills/port.ts'
+import { CloudSkillPort, LockedSkillsPort } from './cloud-skills/port.ts'
 import {
   CLOUD_SKILL_SCHEME,
   cloudSkillDir,
@@ -211,6 +211,13 @@ export const readSkillTool: ToolSpec = {
       return readCloudFile(ctx, target, {})
     }
     const hit = skills.find((s) => s.name === wanted || s.dir.endsWith(wanted))
+    if (!hit && ctx.port(LockedSkillsPort)?.packages.some((p) => p.name === wanted)) {
+      return {
+        status: 'failure',
+        message: `内置技能 ${wanted} 只能由账号订阅的模型使用，本轮使用的不是账号订阅的模型。需要用户在模型下拉列表中切换到账号订阅的模型，然后重新发送消息。`,
+        errorKind: 'not_found',
+      }
+    }
     if (!hit) {
       // 列出可用名称而不是只返回「未找到」：模型给出的名称通常只与实际名称相差一个字，
       // 给出候选后，模型在下一轮即可自行修正。

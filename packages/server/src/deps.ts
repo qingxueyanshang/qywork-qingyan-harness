@@ -8,7 +8,7 @@
 import { type PortEntry, provide } from '@qywork/agent'
 import type { OfficeHost, QyConfig } from '@qywork/runtime'
 import type { ContentStore, Store } from '@qywork/store'
-import { CloudSkillPort, OfficePort } from '@qywork/tools'
+import { CloudSkillPort, LockedSkillsPort, OfficePort } from '@qywork/tools'
 import type { ServerWebSocket } from 'bun'
 import type { BrowserCoordinator } from './browser/coordinator.ts'
 import type { EventBus } from './bus.ts'
@@ -68,16 +68,19 @@ export function officePortOf(deps: Pick<CommandDeps, 'office'>): PortEntry[] {
 }
 
 /**
- * 会话装配时的内置技能端口：只在本轮经云端接口（`provider`）发送时附带。标记只由云端网关替换，
+ * 会话装配时的内置技能端口：本轮经云端接口（`provider`）发送时附带读取端口；经其他接口发送时只附带技能清单
+ * （`LockedSkillsPort`），上下文末尾据此标明这些技能本轮不可用。读取端口不能附带给其他接口：标记只由云端网关替换，
  * 发往其他接口时模型取得的只是标记，同名的本地技能也会被内置技能覆盖。
  */
 export function builtinSkillPortOf(
   deps: Pick<CommandDeps, 'builtinSkills'>,
   provider: string | undefined,
 ): PortEntry[] {
-  if (provider !== CLOUD_PROVIDER) return []
   const port = deps.builtinSkills?.()
-  return port ? [provide(CloudSkillPort, port)] : []
+  if (!port) return []
+  return provider === CLOUD_PROVIDER
+    ? [provide(CloudSkillPort, port)]
+    : [provide(LockedSkillsPort, { packages: port.packages })]
 }
 
 /** 每条 WebSocket 连接各自的状态。握手前 `authed` 为 false。 */

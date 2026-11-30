@@ -57,6 +57,7 @@ export {
   CloudSkillPort,
   type CloudSkillResult,
   type CloudSkillScript,
+  LockedSkillsPort,
 } from './cloud-skills/port.ts'
 export { ConversationPort } from './conversation/port.ts'
 export {

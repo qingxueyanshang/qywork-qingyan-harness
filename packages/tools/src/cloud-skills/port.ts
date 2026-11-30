@@ -44,6 +44,17 @@ export interface CloudSkillScript {
 
 export const CloudSkillPort = definePort<CloudSkillPort>('cloudSkills')
 
+/**
+ * 账号有内置技能、而本轮不经云端接口发送时，这些技能的名称与描述。只列入上下文末尾，标明本轮不可用，
+ * 不进入技能索引、不提供读取：模型据此告知用户切换到账号订阅的模型，不在缺少技能的情况下继续执行。
+ * 与 `CloudSkillPort` 互斥，由装配方按本轮的接口二选一提供。
+ */
+export interface LockedSkillsPort {
+  readonly packages: readonly CloudSkill[]
+}
+
+export const LockedSkillsPort = definePort<LockedSkillsPort>('lockedSkills')
+
 export interface CloudSkillFile {
   /** 技能包内的相对路径，以 `/` 分隔。 */
   path: string

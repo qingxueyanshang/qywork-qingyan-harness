@@ -27,7 +27,7 @@ import { commandShell } from '../process/command-shell.ts'
 import { globTool, grepTool } from '../search.ts'
 import { makeShellTool } from '../shell.ts'
 import { readSkillTool } from '../skills.ts'
-import { type CloudSkillErrorCode, CloudSkillPort } from './port.ts'
+import { type CloudSkillErrorCode, CloudSkillPort, LockedSkillsPort } from './port.ts'
 
 const PKG = 'demo-pkg'
 /** 内置技能的脚本：打印收到的参数。 */
@@ -304,6 +304,23 @@ describe('read_skill 读取内置技能中的其他文件', () => {
     const skill = await readSkillTool.fn({ name: '演示' }, ctx(root, port))
     expect(skill.message).toContain('read_file 读取「cloud-skill://demo-pkg/<相对路径>」')
     expect(skill.message).toContain('python cloud-skill://demo-pkg/scripts/<文件>.py 参数')
+  })
+
+  /**
+   * 原始失败形状：已登录账号、本轮使用自己配置的接口时，模型读取内置技能只得到「未找到技能」，
+   * 没有技能步骤便继续执行，用户无从得知应切换模型。
+   */
+  test('本轮不经账号订阅的模型发送时，读取内置技能返回切换模型的说明', async () => {
+    const root = await workspace()
+    const base = ctx(root, undefined)
+    const locked = new Ports([
+      provide(LockedSkillsPort, { packages: [{ id: PKG, name: '演示', description: '演示' }] }),
+    ]).get
+    const out = await readSkillTool.fn({ name: '演示' }, { ...base, port: locked })
+    expect(out.status).toBe('failure')
+    expect(out.message).toContain('账号订阅的模型')
+    const other = await readSkillTool.fn({ name: '其他' }, { ...base, port: locked })
+    expect(other.message).toStartWith('未找到技能 其他')
   })
 })
 

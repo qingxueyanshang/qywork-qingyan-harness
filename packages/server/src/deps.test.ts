@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { Ports } from '@qywork/agent'
-import { CloudSkillPort } from '@qywork/tools'
+import { CloudSkillPort, LockedSkillsPort } from '@qywork/tools'
 import { CLOUD_PROVIDER } from './cloud/account.ts'
 import { builtinSkillPortOf } from './deps.ts'
 
@@ -13,11 +13,20 @@ const port: CloudSkillPort = {
 }
 
 describe('内置技能端口', () => {
-  test('只在本轮经云端接口发送时提供：标记只由云端网关替换', () => {
+  test('读取端口只在本轮经云端接口发送时提供：标记只由云端网关替换', () => {
     const deps = { builtinSkills: () => port }
-    expect(new Ports(builtinSkillPortOf(deps, CLOUD_PROVIDER)).get(CloudSkillPort)).toBe(port)
-    expect(builtinSkillPortOf(deps, 'mine')).toEqual([])
-    expect(builtinSkillPortOf(deps, undefined)).toEqual([])
+    const cloud = new Ports(builtinSkillPortOf(deps, CLOUD_PROVIDER))
+    expect(cloud.get(CloudSkillPort)).toBe(port)
+    expect(cloud.get(LockedSkillsPort)).toBeNull()
+  })
+
+  test('经其他接口发送时只提供技能清单，模型据此告知用户切换到账号订阅的模型', () => {
+    const deps = { builtinSkills: () => port }
+    for (const provider of ['mine', undefined]) {
+      const ports = new Ports(builtinSkillPortOf(deps, provider))
+      expect(ports.get(CloudSkillPort)).toBeNull()
+      expect(ports.get(LockedSkillsPort)?.packages).toEqual(port.packages)
+    }
   })
 
   test('未登录、清单中没有内置技能或未配置云端时不提供', () => {

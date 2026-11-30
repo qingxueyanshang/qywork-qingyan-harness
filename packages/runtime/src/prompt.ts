@@ -536,6 +536,11 @@ export function buildTailNotes(input: {
   context?: { used: number; window: number; compactAt: number }
   /** 技能索引：只含 name 与 description，正文由模型按需通过 read_skill 读取。 */
   skills?: { name: string; description: string }[]
+  /**
+   * 账号提供、但本轮不经账号订阅的模型发送而无法读取的内置技能。必须告知模型：未告知时模型在缺少技能的情况下
+   * 继续执行，用户无从得知应切换模型。
+   */
+  lockedSkills?: { name: string; description: string }[]
   /** 记忆索引：只含 key 与首行摘要，正文由模型按需通过 read_memory 读取。 */
   memories?: { key: string; preview: string }[]
   /**
@@ -718,6 +723,17 @@ export function buildTailNotes(input: {
     const list = input.skills.map((s) => `- ${s.name}：${s.description}`).join('\n')
     notes.push({
       content: `## 可用技能（需要完整步骤时用 read_skill 读取）\n${list}`,
+      group: 'skills',
+    })
+  }
+  if (input.lockedSkills?.length) {
+    const list = input.lockedSkills.map((s) => `- ${s.name}：${s.description}`).join('\n')
+    notes.push({
+      content:
+        `## 本轮不可用的内置技能（只能由账号订阅的模型使用）\n${list}\n\n` +
+        '本轮使用的不是账号订阅的模型，以上技能无法读取。用户用 `#技能名` 选中其中一项，或任务需要按其中一项的步骤执行时，' +
+        '不要在缺少该技能的情况下继续执行：用 write_todos 把该项标为 blocked（user_only），' +
+        'need 写明「在模型下拉列表中切换到账号订阅的模型，然后重新发送消息」。',
       group: 'skills',
     })
   }
