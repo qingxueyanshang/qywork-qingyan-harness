@@ -437,6 +437,7 @@ export const VENDORS: readonly Vendor[] = [
     displayName: 'Google',
     baseUrls: {
       openai_chat_completions: 'https://generativelanguage.googleapis.com/v1beta/openai',
+      gemini_generate_content: 'https://generativelanguage.googleapis.com/v1beta',
     },
   },
   {
@@ -2481,9 +2482,9 @@ export function applyTransportCapabilities(
   override?: SpecOverride,
 ): ModelSpec {
   const declared = applySpecOverride(seed, override)
-  // Messages 适配器始终发送原生 input_schema；运行时与检测应报告实际发送策略。
+  // Messages 与 Gemini 原生适配器始终发送原生 schema；运行时与检测应报告实际发送策略。
   const spec =
-    declared.provider === 'anthropic_messages'
+    declared.provider === 'anthropic_messages' || declared.provider === 'gemini_generate_content'
       ? { ...declared, chatToolSchema: 'native' as const }
       : declared
   if (!transport) return spec
@@ -2558,6 +2559,7 @@ export function lookupModel(
  * 判据按协议区分：
  * - `anthropic`：适配器只要 `effortLevels` 非空即发送 `output_config.effort`。
  * - `openai_responses`：只能通过 `reasoning.effort` 发送。
+ * - `gemini_generate_content`：只能通过 `thinkingConfig.thinkingLevel` 发送，参数格式同为命名档位。
  * - `openai_chat_completions`：`reasoning_effort`（OpenAI 的字段）或 `deepseek_thinking`
  *   （DeepSeek 需要同时发送两个字段），其余均无法发送。
  *
@@ -2567,7 +2569,8 @@ export function lookupModel(
 export function effortIsTransmittable(spec: ModelSpec): boolean {
   if (spec.effortLevels.length === 0) return false
   if (spec.provider === 'anthropic_messages') return true
-  if (spec.provider === 'openai_responses') return spec.thinking === 'reasoning_effort'
+  if (spec.provider === 'openai_responses' || spec.provider === 'gemini_generate_content')
+    return spec.thinking === 'reasoning_effort'
   return spec.thinking === 'reasoning_effort' || spec.thinking === 'deepseek_thinking'
 }
 
@@ -2587,7 +2590,7 @@ export interface ReasoningReplay {
 }
 
 /**
- * 历史推理的发送规则。**装配点的裁剪与三个适配器的转换共用此规则**：两处分别判定时，
+ * 历史推理的发送规则。**装配点的裁剪与各适配器的转换共用此规则**：两处分别判定时，
  * 估算计入的推理与实际发送的推理不一致，本地估算因此系统性地多出整段思考。
  *
  * - `anthropic`：带签名的思考块原样回放；Claude 不接受缺少签名的思考文字（静默丢弃），
@@ -2595,6 +2598,7 @@ export interface ReasoningReplay {
  * - `openai_responses`：由 `reasoningEcho` 声明，加密条目与文字条目二选一。
  * - `openai_chat_completions`：`reasoning_content` 字段，工具调用轮次始终携带（DeepSeek 思考模式
  *   缺少即返回 400，其余端点忽略该字段）；Google 回传签名，其余保留思考协议回传所有正文。
+ * - `gemini_generate_content`：签名始终随原片段回传，缺少工具调用的签名返回 400；思考摘要不回传。
  */
 export function reasoningReplay(spec: ModelSpec): ReasoningReplay {
   if (spec.provider === 'anthropic_messages') {
@@ -2608,7 +2612,10 @@ export function reasoningReplay(spec: ModelSpec): ReasoningReplay {
       spec.reasoningEcho === 'reasoning_text' || spec.reasoningEcho === 'reasoning_text_object'
     return { opaque: spec.reasoningEcho === 'encrypted_content', text: text ? 'all' : 'none' }
   }
-  if (spec.chatReasoningProtocol === 'google_signatures') {
+  if (
+    spec.provider === 'gemini_generate_content' ||
+    spec.chatReasoningProtocol === 'google_signatures'
+  ) {
     return { opaque: true, text: 'none', signatures: 'google_chat_signature' }
   }
   return { opaque: false, text: spec.chatReasoningProtocol === 'standard' ? 'tool_turns' : 'all' }

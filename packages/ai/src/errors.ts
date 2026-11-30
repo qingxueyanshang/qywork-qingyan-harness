@@ -534,10 +534,10 @@ export function classifyProviderError(
 
 /**
  * 流内错误事件中的错误对象，交给 `classifyStreamError` 归类；不是错误事件时为 null。`event` 是 `event:` 行的值，
- * `data` 是该帧 `data` 解析后的对象。三个对话适配器使用本函数，云端网关（改写发给客户端的错误事件）使用同一判定的 `streamErrorAt`：
+ * `data` 是该帧 `data` 解析后的对象。各对话适配器使用本函数，云端网关（改写发给客户端的错误事件）使用同一判定的 `streamErrorAt`：
  * 两处判定不同时，适配器按错误处理而网关未识别的事件会携带上游原文到达用户。
  * - Anthropic：类型为 `error`（取 `type` 字段，没有时取 `event:` 行，第三方接口不一定两者都发送）；错误对象为 `error` 字段，没有时为事件本身。
- * - Chat Completions：带对象形式的 `error` 字段，即错误对象。SSE 已返回 200，错误只能出现在 chunk 中。
+ * - Chat Completions 与 Gemini 原生协议：带对象形式的 `error` 字段，即错误对象。SSE 已返回 200，错误只能出现在 chunk 中。
  * - Responses：`type` 为 `error` 或 `response.failed`；错误对象依次取 `response.error`、`error`，都没有时为事件本身
  *   （顶层 `error` 事件的字段即错误字段）。
  * 错误字段存在而不是对象时返回空对象：其中没有可读取的字段，按没有字段的错误事件归类。
@@ -570,7 +570,7 @@ export function streamErrorAt(
     if (type !== 'error') return null
     return at(data, data.error == null ? null : 'error')
   }
-  if (provider === 'openai_chat_completions') {
+  if (provider === 'openai_chat_completions' || provider === 'gemini_generate_content') {
     return typeof data.error === 'object' && data.error !== null ? at(data, 'error') : null
   }
   const type = String(data.type ?? '')

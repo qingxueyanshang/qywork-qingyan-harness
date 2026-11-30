@@ -68,6 +68,7 @@ export const PROVIDER_KINDS = [
   'anthropic_messages',
   'openai_chat_completions',
   'openai_responses',
+  'gemini_generate_content',
 ] as const
 export type ProviderKind = (typeof PROVIDER_KINDS)[number]
 

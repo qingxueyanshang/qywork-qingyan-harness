@@ -2,7 +2,7 @@
  * `@qywork/ai` 的对外接口。**此处列出的即对外承诺，未列出的均为内部实现。**
  * 使用具名导出，不用 `export *`（B6）；新增导出前先确认它确有包外调用方（B3）。
  *
- * **三个 adapter 类有意不导出。** 分派只发生一次（`buildAdapter` 按 `profile.kind`），
+ * **对话 adapter 类有意不导出。** 分派只发生一次（`buildAdapter` 按 `profile.kind`），
  * 之后调用方只使用 `LlmAdapter` 接口；导出具体类会导致下游使用 `instanceof`
  * 或判断 kind，这正是 B1「里氏替换」禁止的做法。
  */

@@ -1,5 +1,5 @@
 /**
- * 三种对话协议的请求体中，本仓库的适配器会发送的顶层字段。
+ * 各对话协议的请求体中，本仓库的适配器会发送的顶层字段。
  *
  * 云端网关只转发名单内的字段，名单外的字段一律拒绝：上游按更高单价计费的选项（优先处理档、快速模式、
  * 指定推理地域等）都是顶层字段，网关按标准价计费，转发这些字段会少收费用。
@@ -44,4 +44,6 @@ export const REQUEST_FIELDS: Readonly<Record<ProviderKind, readonly string[]>> =
     'include',
     'stream',
   ],
+  // 型号与流式开关在请求路径中，不在请求体中。
+  gemini_generate_content: ['systemInstruction', 'contents', 'tools', 'generationConfig'],
 }

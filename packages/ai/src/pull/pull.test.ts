@@ -1,7 +1,7 @@
 /**
  * 覆盖 `index.ts`（拉取型号）：本地服务按计费清单与型号列表应答，核对分类、价格，没有计费清单时退回型号列表、
  * 按条目自带的类别与接口类型归类，名称按前缀对应模型库与生成目录的型号，官方接口按目录补齐自有协议的生成型号，
- * 以及登记的渠道（`registerPullChannel`）给出规格或完成整个拉取。站点与条目为合成数据。
+ * 以及登记的渠道（`registerPullChannel`）给出规格或完成整个拉取，Gemini 原生协议的型号列表。站点与条目为合成数据。
  */
 
 import { afterAll, afterEach, expect, spyOn, test } from 'bun:test'
@@ -521,4 +521,52 @@ test('两种来源都无法读取时报告失败的地址', async () => {
   const { target } = site({})
   await expect(pullModels(target, signal())).rejects.toThrow(PullError)
   await expect(pullModels(target, signal())).rejects.toThrow('/v1/models 返回 HTTP 404')
+})
+
+test('Gemini 原生协议读取自有格式的型号列表，凭证放在 x-goog-api-key', async () => {
+  const seen: { path: string; key: string | null; auth: string | null }[] = []
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(req) {
+      const url = new URL(req.url)
+      seen.push({
+        path: url.pathname + url.search,
+        key: req.headers.get('x-goog-api-key'),
+        auth: req.headers.get('authorization'),
+      })
+      if (url.pathname !== '/v1beta/models') return new Response('not found', { status: 404 })
+      return Response.json({
+        models: [
+          { name: 'models/gemini-4-carbon', supportedGenerationMethods: ['generateContent'] },
+          { name: 'models/new-model-x', supportedGenerationMethods: ['generateContent'] },
+          { name: 'models/text-embedding-x', supportedGenerationMethods: ['embedContent'] },
+          { name: 'models/listed-only' },
+        ],
+      })
+    },
+  })
+  servers.push(server)
+  const result = await pullModels(
+    {
+      kind: 'gemini_generate_content',
+      baseUrl: `http://127.0.0.1:${server.port}/`,
+      apiKey: 'goog-test',
+    },
+    signal(),
+  )
+  expect(result).toEqual({
+    source: 'models',
+    models: [
+      { id: 'gemini-4-carbon', output: 'chat', known: true },
+      { id: 'new-model-x', output: 'chat', known: false },
+      { id: 'listed-only', output: 'unknown' },
+    ],
+  })
+  const listing = seen.find((s) => s.path.startsWith('/v1beta/models'))
+  expect(listing).toEqual({
+    path: '/v1beta/models?pageSize=1000',
+    key: 'goog-test',
+    auth: null,
+  })
 })

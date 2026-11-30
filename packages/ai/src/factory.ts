@@ -8,6 +8,7 @@
 import { applyTransportCapabilities, lookupModel, officialBaseUrl } from './catalog.ts'
 import { ProviderError } from './errors.ts'
 import { AnthropicAdapter } from './providers/anthropic.ts'
+import { GeminiAdapter } from './providers/gemini.ts'
 import { OpenAICompatAdapter } from './providers/openai-compat.ts'
 import { OpenAIResponsesAdapter } from './providers/openai-responses.ts'
 import type { LlmAdapter, ProviderProfile } from './types.ts'
@@ -78,6 +79,8 @@ export function buildAdapter(profile: ProviderProfile, now = Date.now()): LlmAda
       return Object.assign(new OpenAICompatAdapter(resolved, spec), { endpoint: baseUrl })
     case 'openai_responses':
       return Object.assign(new OpenAIResponsesAdapter(resolved, spec), { endpoint: baseUrl })
+    case 'gemini_generate_content':
+      return Object.assign(new GeminiAdapter(resolved, spec), { endpoint: baseUrl })
     default: {
       const never: never = profile.kind
       throw new Error(`未知 provider: ${String(never)}`)

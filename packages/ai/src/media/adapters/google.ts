@@ -1,5 +1,6 @@
 /** Gemini Interactions 的图片、视频生成与语音合成，以及 Veo 的长任务接口。 */
-import { channelVendorOf, type MediaKind } from '@qywork/core'
+import type { MediaKind } from '@qywork/core'
+import { geminiBaseUrl } from '../../providers/gemini.ts'
 import type { MediaModelSpec } from '../catalog.ts'
 import { count, defined, download, getJson, postJson, sniffMime } from '../http.ts'
 import { resolveImages } from '../image-result.ts'
@@ -25,16 +26,8 @@ import {
 } from '../types.ts'
 
 function connection(profile: MediaProfile) {
-  const base = (
-    profile.baseUrl?.trim() || 'https://generativelanguage.googleapis.com/v1beta'
-  ).replace(/\/+$/, '')
-  const url = new URL(base)
-  if (channelVendorOf(url.href) === 'google' && url.pathname === '/v1beta/openai') {
-    url.pathname = '/v1beta'
-  }
-  if (url.pathname === '/') url.pathname = '/v1beta'
   return {
-    base: url.href.replace(/\/+$/, ''),
+    base: geminiBaseUrl(profile.baseUrl),
     auth: { 'x-goog-api-key': profile.apiKey, ...profile.headers },
   }
 }

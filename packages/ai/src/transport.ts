@@ -206,7 +206,7 @@ async function firstEvent(
 
 /**
  * 字段行是否为错误事件：`event: error` / `event: response.failed`，或 data 为带 `error` 的对象、
- * `type` 为 `error` / `response.failed` 的对象。三种协议的流内错误均为其中一种。
+ * `type` 为 `error` / `response.failed` 的对象。各对话协议的流内错误均为其中一种。
  */
 function errorEvent(line: string): boolean {
   if (line.startsWith('event:')) return /^(error|response\.failed)$/.test(line.slice(6).trim())

@@ -1,5 +1,5 @@
 /**
- * 将流中拼接完成的工具调用分片转换为 `WireToolCall`。三种协议共用此实现。
+ * 将流中拼接完成的工具调用分片转换为 `WireToolCall`。各协议共用此实现。
  */
 
 import type { ProviderKind } from '@qywork/core'

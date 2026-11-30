@@ -639,7 +639,8 @@ function normalizeStatus(response: Record<string, unknown>): ProviderStopReason 
   return 'end_turn'
 }
 
-function asError(
+/** 非 2xx 响应转为带状态码与错误字段的异常，供 `classifyProviderError` 归类；Gemini 原生适配器的错误体同为 `{error: {...}}`，共用本函数。 */
+export function asError(
   status: number,
   body: string,
   headers?: Headers,

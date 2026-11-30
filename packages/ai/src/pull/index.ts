@@ -1,5 +1,6 @@
 /**
- * 拉取接口上的型号：第三方接口的公开计费清单（New API 的 `/api/pricing`）优先，没有时退回 OpenAI 兼容的 `{base}/models`；
+ * 拉取接口上的型号：第三方接口的公开计费清单（New API 的 `/api/pricing`）优先，没有时退回接口协议的型号列表：
+ * OpenAI 兼容的 `{base}/models`，Gemini 原生协议为其自有格式的 `{base}/models`（`geminiModelList`）。
  * 退回时若站点有模型广场（`/api/v1/model-plaza`），对话型号的价格按 `plaza.ts` 折算。
  *
  * 计费清单与 New API 的型号列表给出每个型号的接口类型，类别按接口类型与名称确定（`categoryOf`）；价格按 `pricing.ts` 折算。
@@ -21,6 +22,7 @@ import {
 import { builtinCatalog, lookupModel } from '../catalog.ts'
 import { bodyMessage, httpStatusName } from '../errors.ts'
 import { mediaCatalog, mediaKindsOf } from '../media/catalog.ts'
+import { geminiBaseUrl } from '../providers/gemini.ts'
 import { normalizeBaseUrl } from '../providers/openai-compat.ts'
 import { PROVIDER_HEADERS, PROVIDER_HTTP } from '../types.ts'
 import { type PulledPrice, plazaPrices } from './plaza.ts'
@@ -166,11 +168,12 @@ function endpointTypesOf(entry: Record<string, unknown>): string[] {
   return Array.isArray(types) ? types.filter((t): t is string => typeof t === 'string') : []
 }
 
-/** 接口类型与协议的对应。`gemini` 没有对应的协议。 */
+/** 接口类型与协议的对应。 */
 const ENDPOINT_KIND: Readonly<Record<string, ProviderKind>> = {
   openai: 'openai_chat_completions',
   'openai-response': 'openai_responses',
   anthropic: 'anthropic_messages',
+  gemini: 'gemini_generate_content',
 }
 
 /**
@@ -262,18 +265,28 @@ function catalogFields(
 const mediaLibrary = () =>
   mediaCatalog().map((m) => ({ id: m.id, kind: m.kind, kinds: mediaKindsOf(m) }))
 
+/**
+ * 各协议在型号列表请求上的凭证头，与对话适配器发送的相同。
+ * Gemini 原生协议不要改发 `authorization`：官方接口将其按 OAuth 令牌校验，API Key 放在其中返回 401。
+ */
+function authOf(target: PullTarget): Record<string, string> {
+  switch (target.kind) {
+    case 'anthropic_messages':
+      return { 'x-api-key': target.apiKey, 'anthropic-version': '2023-06-01' }
+    case 'gemini_generate_content':
+      return { 'x-goog-api-key': target.apiKey }
+    default:
+      return { authorization: `Bearer ${target.apiKey}` }
+  }
+}
+
 function contextOf(target: PullTarget, signal: AbortSignal): PullContext {
   const base = normalizeBaseUrl(target.baseUrl)
   return {
     target,
     origin: new URL(base).origin,
     base,
-    auth: {
-      ...(target.kind === 'anthropic_messages'
-        ? { 'x-api-key': target.apiKey, 'anthropic-version': '2023-06-01' }
-        : { authorization: `Bearer ${target.apiKey}` }),
-      ...target.headers,
-    },
+    auth: { ...authOf(target), ...target.headers },
     signal,
     getJson: (url, headers) => getJson(url, headers, signal),
     chat(id, types, price) {
@@ -438,6 +451,36 @@ function fromModelList(
   return { source: 'models', models: [...listed.values(), ...own] }
 }
 
+/** OpenAI 兼容的型号列表（`{base}/models` 的 `data`）。 */
+async function openAiModelList(ctx: PullContext): Promise<Record<string, unknown>[]> {
+  const models = listOf(await ctx.getJson(`${ctx.base}/models`, ctx.auth), 'data')
+  if (!models) throw new PullError(`${new URL(ctx.base).pathname}/models 返回的格式无法识别`)
+  return models
+}
+
+/**
+ * Gemini 原生协议的型号列表：条目为 `{name: 'models/<id>', supportedGenerationMethods}`，转换为
+ * `fromModelList` 读取的 `{id, supported_endpoint_types}`。支持 `generateContent` 的记为 `gemini`（对话类型），
+ * 只支持向量方法的记为 `embeddings`（不列出），其余只带名称，按名称归类。
+ * 官方接口每页默认 50 条，`pageSize` 取其上限 1000，一页即可列全。
+ */
+async function geminiModelList(ctx: PullContext): Promise<Record<string, unknown>[]> {
+  const base = geminiBaseUrl(ctx.target.baseUrl)
+  const models = listOf(await ctx.getJson(`${base}/models?pageSize=1000`, ctx.auth), 'models')
+  if (!models) throw new PullError(`${new URL(base).pathname}/models 返回的格式无法识别`)
+  return models.flatMap((m) => {
+    if (typeof m.name !== 'string') return []
+    const id = m.name.replace(/^models\//, '')
+    const methods = Array.isArray(m.supportedGenerationMethods) ? m.supportedGenerationMethods : []
+    const types = methods.includes('generateContent')
+      ? ['gemini']
+      : methods.length && methods.every((x) => typeof x === 'string' && /embed/i.test(x))
+        ? ['embeddings']
+        : []
+    return [{ id, ...(types.length ? { supported_endpoint_types: types } : {}) }]
+  })
+}
+
 export async function pullModels(target: PullTarget, signal: AbortSignal): Promise<PullResult> {
   const ctx = contextOf(target, signal)
   const channel = PULL_CHANNELS.find((c) => c.matches(target.baseUrl))
@@ -448,11 +491,9 @@ export async function pullModels(target: PullTarget, signal: AbortSignal): Promi
   )
   if (entries?.length) return fromPricing(entries, pricing, ctx, channel)
 
-  const [listed, plaza] = await Promise.all([
-    ctx.getJson(`${ctx.base}/models`, ctx.auth),
+  const [models, plaza] = await Promise.all([
+    target.kind === 'gemini_generate_content' ? geminiModelList(ctx) : openAiModelList(ctx),
     optional(ctx.getJson(`${ctx.origin}/api/v1/model-plaza`, {})),
   ])
-  const models = listOf(listed, 'data')
-  if (!models) throw new PullError(`${new URL(ctx.base).pathname}/models 返回的格式无法识别`)
   return fromModelList(models, target, plaza ? plazaPrices(plaza, target.kind) : null)
 }
