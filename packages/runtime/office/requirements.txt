@@ -1,11 +1,15 @@
+# 最低支持 Python 3.9：macOS 命令行开发工具（安装 Python 的途径之一）附带的是 3.9。
+# Pillow 12 与 matplotlib 3.10 要求 3.10 及以上，3.9 上安装支持 3.9 的最后一个版本。
 python-docx==1.2.0
 openpyxl==3.1.5
 python-pptx==1.0.2
 lxml==6.0.2
-Pillow==12.2.0
+Pillow==12.2.0; python_version >= "3.10"
+Pillow==11.3.0; python_version < "3.10"
 pypdfium2==5.10.1
 psutil==7.2.2
-matplotlib==3.10.9
+matplotlib==3.10.9; python_version >= "3.10"
+matplotlib==3.9.4; python_version < "3.10"
 pywin32==311; sys_platform == "win32"
 --only-binary=av
 av>=14.1,<20
