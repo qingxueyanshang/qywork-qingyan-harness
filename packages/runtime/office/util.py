@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import struct
+import time
 import uuid
 import zipfile
 from pathlib import Path
@@ -36,7 +37,20 @@ def write_json(path, data) -> None:
     path = Path(path)
     tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2, default=str), "utf-8")
-    os.replace(tmp, path)
+    try:
+        # Windows 上目标刚被其他进程（杀毒软件、索引服务）短暂打开时替换报「拒绝访问」（WinError 5），
+        # 对方随即关闭文件：稍候重试，合计约 1.5 秒后仍失败才报错。
+        for wait in (0.05, 0.1, 0.2, 0.4, 0.8, None):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if wait is None:
+                    raise
+                time.sleep(wait)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
 
 
 def atomic_copy(src, dst) -> None:

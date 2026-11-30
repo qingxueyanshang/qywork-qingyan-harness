@@ -169,16 +169,23 @@ def _procs() -> dict:
 
     out = {}
     for p in psutil.process_iter(["pid", "name", "create_time", "cmdline"]):
-        if (p.info["name"] or "").lower() in AUTOMATION_NAMES:
-            out[p.info["pid"]] = {"create_time": p.info["create_time"],
+        name = (p.info["name"] or "").lower()
+        if name in AUTOMATION_NAMES:
+            out[p.info["pid"]] = {"name": name, "create_time": p.info["create_time"],
                                   "cmdline": " ".join(p.info["cmdline"] or [])}
     return out
 
 
-def _pid_of_hwnd(h) -> int:
+def _pid_of_hwnd(h):
+    """窗口所属进程号；h 不是有效窗口（0 或已销毁）时为 None。
+
+    GetWindowThreadProcessId 对无效窗口不报错：线程号为 0，进程号是未初始化的值（实测为与任何进程无关的大数），
+    必须按线程号判断，不能直接使用进程号。
+    """
     import win32process
 
-    return win32process.GetWindowThreadProcessId(int(h))[1]
+    tid, pid = win32process.GetWindowThreadProcessId(int(h))
+    return pid if tid else None
 
 
 class Lock:
@@ -253,12 +260,12 @@ class Instance:
             app = win32com.client.DispatchEx(self.progid)
             after = _procs()
             new = [p for p in after if p not in before]
-            pid, method = self._identify(app, new, after)
+            pid, method, note = self._identify(app, new, after)
             if pid is None or pid not in new:
-                # 绑定到已有进程（单实例组件正被其他自动化调用方占用）：不退出该进程，只释放引用。
+                # 不使用该对象：可能绑定到已有进程（单实例组件），不退出该进程，只释放引用。
                 del app
                 gc.collect()
-                raise Busy(f"{self.progid} 未启动新进程，现有自动化实例正被占用")
+                raise Busy(self._not_new(pid, new, after, note))
             self.app = app
             self._register(pid, after, method)
             _settle_marker(self.call_dir, marker, "registered")
@@ -280,9 +287,13 @@ class Instance:
         return marker
 
     def _identify(self, app, new, after):
-        """用窗口句柄确定组件进程；WPS 演示没有 HWND 成员，按宿主进程与组件进程配对。"""
-        pid = None
-        method = None
+        """确定组件进程，返回 (pid, method, note)。先用窗口句柄；无法取得句柄时按启动前后新出现的进程确定：
+        WPS 演示没有 HWND 成员，按宿主进程与组件进程配对；Microsoft Office 取唯一一个新出现的组件程序进程
+        （PowerPoint 以自动化启动、尚未显示时 HWND 可能为 0）。note 是无法取得句柄的原因，写入失败说明。
+
+        句柄指向的进程不在 new 中时原样返回，不改用新进程：这时对象确实绑定在已有进程上。
+        """
+        pid = method = note = None
         try:
             if self.fmt == "xlsx":
                 pid, method = _pid_of_hwnd(app.Hwnd), "Application.Hwnd"
@@ -294,14 +305,36 @@ class Instance:
                     d.Close(0)
             elif self.progid == "PowerPoint.Application":
                 pid, method = _pid_of_hwnd(app.HWND), "Application.HWND"
-        except Exception:
-            pid = None
+            if pid is None and method:
+                note = f"{method} 不是有效窗口"
+        except Exception as e:
+            pid, note = None, f"读取 {method or '窗口句柄'} 失败：{type(e).__name__}: {e}"
         if pid is None and product_of(self.progid) == "wps":
             pairs = [c for c in new if host_of(after[c]["cmdline"]) in new
                      and "/automation" in after[c]["cmdline"].lower()]
             if len(pairs) == 1:
                 pid, method = pairs[0], "prometheus pair"
-        return pid, method
+        elif pid is None:
+            exe = _server_exe(self.progid)
+            exe = Path(exe).name.lower() if exe else None
+            same = [c for c in new if exe and after[c].get("name") == exe]
+            if len(same) == 1:
+                pid, method = same[0], "only new process"
+        return pid, method, note
+
+    def _not_new(self, pid, new, after, note) -> str:
+        """没有取得本调用新启动的进程时的说明：区分绑定到已有进程与无法确定进程，并写明用户能做的处理。"""
+        if pid is not None:
+            proc = after.get(pid, {})
+            name = (proc.get("name") or "进程").upper()
+            if "/automation" in proc.get("cmdline", "").lower():
+                return (f"{self.progid} 未启动新进程，而是绑定到已在运行的 {name}（PID {pid}）。该进程由自动化方式启动，"
+                        f"不是本调用启动的，未使用也未结束它；在任务管理器中结束该进程后重试")
+            return (f"{self.progid} 未启动新进程，而是绑定到已打开的 {name}（PID {pid}，不是自动化方式启动的）。"
+                    f"未使用该进程，以免影响其中打开的文档；关闭该程序的全部窗口后重试")
+        started = "、".join(f"{(after[c].get('name') or '进程').upper()}（PID {c}）" for c in new) or "无"
+        return (f"{self.progid} 已创建，但无法确定它所在的进程（{note or '没有可用的识别方式'}；"
+                f"启动后新出现的办公软件进程：{started}），未使用该实例")
 
     def _register(self, pid, procs, method):
         import psutil
@@ -445,9 +478,13 @@ class Apps:
         info = default_app(fmt)
         if not info["available"]:
             raise Unavailable(info["reason"])
-        inst = Instance(fmt, info, self.call_dir, f"{self.label}-{fmt}").start()
-        for r in inst.residue:
-            self.residues[r["pid"]] = r
+        inst = Instance(fmt, info, self.call_dir, f"{self.label}-{fmt}")
+        try:
+            inst.start()
+        finally:
+            # 启动失败时同样记录：开始前已存在的自动化进程正是判断失败原因的依据。
+            for r in inst.residue:
+                self.residues[r["pid"]] = r
         if self.reuse:
             self.instances[fmt] = inst
         else:
