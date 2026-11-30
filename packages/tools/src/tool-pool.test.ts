@@ -8,7 +8,7 @@
 
 import { describe, expect, test } from 'bun:test'
 import type { ToolContext, ToolSpec } from '@qywork/agent'
-import { Ports, provide, ToolRegistry } from '@qywork/agent'
+import { Ports, provide, ToolRegistry, toolMessageContent } from '@qywork/agent'
 import { DEFAULT_DENSITY } from '@qywork/ai'
 import type { MediaOutput } from '@qywork/core'
 import { MediaPort } from './generate/port.ts'
@@ -154,7 +154,7 @@ describe('执行前按完整定义核对参数', () => {
   /** 原始失败形状：桩定义不约束参数，模型未读取定义时按推测的参数名调用，工具忽略未声明的参数后按缺省执行。 */
   test('未声明的参数、类型不符时不执行，报错附完整定义', async () => {
     const { registry } = setup()
-    const out = await registry.execute('mcp__demo__a', { q: '关键词', query: 'x', n: '2' }, ctx())
+    const out = await registry.execute('mcp__demo__a', { q: '关键词', query: 'x', n: '2.5' }, ctx())
     expect(out).toMatchObject({
       status: 'failure',
       executed: false,
@@ -162,7 +162,25 @@ describe('执行前按完整定义核对参数', () => {
     })
     expect(out.message).toContain('参数 不接受 query')
     expect(out.message).toContain('参数.n 应为整数，收到字符串')
-    expect(out.message).toContain('## mcp__demo__a')
+    expect(String(out.data?.definition)).toStartWith('## mcp__demo__a\n')
+  })
+
+  /**
+   * 原始失败形状：完整定义写在 `message` 中，界面的错误段与工作流卡片显示整份工具说明与 JSON Schema。
+   * `message` 只写错误原因；定义仍经信封的 `result` 送达模型。
+   */
+  test('界面显示的 message 不含完整定义，模型可见内容含完整定义', async () => {
+    const { registry } = setup()
+    const out = await registry.execute('mcp__demo__a', { q: '关键词', n: '2.5' }, ctx())
+    expect(out.message).toBe(
+      '工具 mcp__demo__a 的参数不符合定义，未执行：参数.n 应为整数，收到字符串。',
+    )
+    const visible = toolMessageContent('mcp__demo__a', out)
+    expect(typeof visible).toBe('string')
+    const envelope = JSON.parse(visible as string)
+    expect(envelope.summary).toBe(out.message)
+    expect(envelope.result.definition).toContain('参数定义（JSON Schema）：')
+    expect(envelope.result.definition).toContain('"required":["q"]')
   })
 
   /** 两种写法在常驻工具上由 strict 约束或适配器还原，按需工具在执行前按完整定义还原（`normalizeArgs`）。 */
@@ -187,6 +205,13 @@ describe('执行前按完整定义核对参数', () => {
     const out = await registry.execute('mcp__demo__json', { json: { a: 1 }, id: null }, ctx())
     expect(out.status).toBe('success')
     expect(received).toEqual([{ json: '{"a":1}' }])
+  })
+
+  /** 原始失败形状：调用按需的 workflow 时整数参数写为数字文本（`"maxConcurrent": "3"`），按「应为整数，收到字符串」被拒绝。 */
+  test('整数参数以数字文本到达时按定义还原后执行', async () => {
+    const { registry } = setup()
+    const out = await registry.execute('mcp__demo__a', { q: '关键词', n: '3' }, ctx())
+    expect(out).toMatchObject({ status: 'success', message: 'ok {"q":"关键词","n":3}' })
   })
 
   /** 原始失败形状：经 Anthropic 协议调用按需工具时数组参数以 JSON 文本到达，按「应为数组，收到字符串」连续被拒绝。 */
@@ -224,8 +249,8 @@ describe('执行前按完整定义核对参数', () => {
     const { registry } = setup()
     const out = await registry.execute('mcp__demo__a', {}, ctx())
     expect(out).toMatchObject({ status: 'failure', executed: false })
-    expect(out.message).toContain('缺少必填参数：q')
-    expect(out.message).toContain('## mcp__demo__a')
+    expect(out.message).toBe('工具 mcp__demo__a 缺少必填参数：q。请按工具定义传入 JSON 参数。')
+    expect(String(out.data?.definition)).toStartWith('## mcp__demo__a\n')
   })
 })
 

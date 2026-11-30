@@ -32,6 +32,9 @@ function matchesType(expected: string, value: unknown): boolean {
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v)
 
+/** 十进制数字文本。不接受空串、前后空白、前导零与指数写法：`Number` 会把它们也转为数值（`Number('') === 0`）。 */
+const NUMERIC_TEXT = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/
+
 /** 不是合法 JSON 时返回 undefined。 */
 function parseJson(text: string): unknown {
   try {
@@ -44,13 +47,15 @@ function parseJson(text: string): unknown {
 /**
  * 按定义规范化一次按需工具调用的参数，返回规范化后的参数；不修改传入的对象。
  *
- * 按需工具的桩定义不经 strict 约束，模型按文本形式的完整定义传参时有两种写法与常驻工具不同，在核对之前按完整定义还原：
+ * 按需工具的桩定义不经 strict 约束，模型按文本形式的完整定义传参时有以下写法与常驻工具不同，在核对之前按完整定义还原：
  * - 可选参数写为 null：模型在 strict 形状下以 null 表示不提供（适配器对 strict 工具按同一规则还原），视为未提供。
  *   类型声明含 null 的参数保留 null。
  * - 字符串参数收到对象或数组：定义为 JSON 文本的参数（如 `params_json`、`json`）在 strict 下必为字符串，
  *   以文本阅读定义时模型常直接传入对象，取其 JSON 文本。
  * - 数组或对象参数收到 JSON 文本：桩定义不声明参数类型，经 Anthropic 协议调用时数组参数可能以其 JSON 文本到达
  *   （`"[\"a.png\"]"`），模型按报错重新调用得到的仍是同一形式。解析结果是定义的类型时取解析结果。
+ * - 整数或数字参数收到数字文本（`"3"`）：取其数值。只接受十进制写法（`NUMERIC_TEXT`），
+ *   整数参数收到非整数文本（`"3.5"`）时不转换；类型声明含字符串的参数不转换。
  * 不要扩大为按参数名或取值的其他转换：其余不符合之处由 `schemaProblems` 报告，模型按报错中的定义改正。
  */
 export function normalizeArgs(schema: unknown, value: unknown): unknown {
@@ -68,6 +73,10 @@ export function normalizeArgs(schema: unknown, value: unknown): unknown {
     ) {
       return normalizeArgs(schema, parsed)
     }
+  }
+  if (typeof value === 'string' && !types.includes('string') && NUMERIC_TEXT.test(value)) {
+    const n = Number(value)
+    if (types.includes('number') || (types.includes('integer') && Number.isInteger(n))) return n
   }
   if (Array.isArray(value)) return value.map((item) => normalizeArgs(schema.items, item))
   if (!isRecord(value)) return value

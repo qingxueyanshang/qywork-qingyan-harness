@@ -102,8 +102,8 @@ test('字符串参数收到对象或数组时取其 JSON 文本，其余不转�
     },
   }
   expect(
-    normalizeArgs(schema, { json: { accent: '#22c55e' }, list: [{ pack_json: [1] }], count: '2' }),
-  ).toEqual({ json: '{"accent":"#22c55e"}', list: [{ pack_json: '[1]' }], count: '2' })
+    normalizeArgs(schema, { json: { accent: '#22c55e' }, list: [{ pack_json: [1] }], count: 'x' }),
+  ).toEqual({ json: '{"accent":"#22c55e"}', list: [{ pack_json: '[1]' }], count: 'x' })
   // 未声明的参数原样保留，由 schemaProblems 报告。
   expect(normalizeArgs(schema, { other: { a: 1 } })).toEqual({ other: { a: 1 } })
 })
@@ -140,5 +140,35 @@ test('数组或对象参数收到 JSON 文本时取解析结果，解析结果�
 test('数组元素按 items 核对并写明下标', () => {
   expect(schemaProblems(SCHEMA, { name: 'x', tags: ['a', 2] })).toEqual([
     '参数.tags[1] 应为字符串，收到整数',
+  ])
+})
+
+/**
+ * 原始失败形状（2026-11-29 用户会话诊断）：Claude 调用按需的 workflow 时写出 `"maxConcurrent": "3"`，
+ * 按「应为整数，收到字符串」被拒绝，工作流卡片显示为失败。
+ */
+test('整数或数字参数收到十进制数字文本时取其数值，其余文本不转换', () => {
+  const workflow = {
+    type: 'object',
+    properties: { goal: { type: 'string' }, maxConcurrent: { type: 'integer' } },
+  }
+  const args = normalizeArgs(workflow, { goal: '照拍', maxConcurrent: '3' })
+  expect(args).toEqual({ goal: '照拍', maxConcurrent: 3 })
+  expect(schemaProblems(workflow, args)).toEqual([])
+
+  expect(normalizeArgs(SCHEMA, { name: 'x', ratio: '0.5', count: '-2' })).toEqual({
+    name: 'x',
+    ratio: 0.5,
+    count: -2,
+  })
+  // 类型声明含字符串的参数保留文本。
+  expect(normalizeArgs(SCHEMA, { name: '3' })).toEqual({ name: '3' })
+  expect(normalizeArgs({ type: ['integer', 'string'] }, '3')).toBe('3')
+  // 非整数文本与非十进制写法不转换，由 schemaProblems 报告。
+  for (const text of ['3.5', '', ' 3', '03', '1e3', '0x10', 'Infinity', '+3']) {
+    expect(normalizeArgs(workflow, { maxConcurrent: text })).toEqual({ maxConcurrent: text })
+  }
+  expect(schemaProblems(workflow, normalizeArgs(workflow, { maxConcurrent: '3.5' }))).toEqual([
+    '参数.maxConcurrent 应为整数，收到字符串',
   ])
 })

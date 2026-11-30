@@ -523,10 +523,9 @@ export class ToolRegistry {
       return {
         status: 'failure',
         executed: false,
-        message:
-          `工具 ${name} 缺少必填参数：${missing.join('、')}。请按工具定义传入 JSON 参数。` +
-          (spec.deferred ? deferredDefinition(spec) : ''),
+        message: `工具 ${name} 缺少必填参数：${missing.join('、')}。请按工具定义传入 JSON 参数。`,
         errorKind: 'invalid_tool_arguments',
+        ...(spec.deferred ? { data: definitionData(spec) } : {}),
       }
     }
     // 按需工具的桩定义不约束参数，在此按完整定义核对；不符合时附上完整定义，模型据此改正后重新调用。
@@ -536,8 +535,9 @@ export class ToolRegistry {
         return {
           status: 'failure',
           executed: false,
-          message: `工具 ${name} 的参数不符合定义，未执行：${problems.join('；')}。${deferredDefinition(spec)}`,
+          message: `工具 ${name} 的参数不符合定义，未执行：${problems.join('；')}。`,
           errorKind: 'invalid_tool_arguments',
+          data: definitionData(spec),
         }
       }
     }
@@ -657,6 +657,14 @@ const DEFERRED_PARAMETERS: Record<string, unknown> = {
   type: 'object',
   properties: {},
   additionalProperties: true,
+}
+
+/**
+ * 参数报错附带的完整定义。放在 `data` 而不放在 `message`：`message` 是界面显示的错误原因，
+ * 写入定义时界面会显示整份说明与 JSON Schema；`data` 经信封的 `result` 送达模型，界面的错误段不显示它。
+ */
+function definitionData(spec: ToolSpec): Record<string, unknown> {
+  return { definition: deferredDefinition(spec).trim() }
 }
 
 /**
