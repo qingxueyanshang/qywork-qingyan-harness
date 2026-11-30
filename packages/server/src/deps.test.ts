@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 import { Ports } from '@qywork/agent'
-import { CloudSkillPort, LockedSkillsPort } from '@qywork/tools'
+import { type OfficeHost, type OfficeStatus, OfficeStatusPort } from '@qywork/runtime'
+import { CloudSkillPort, LockedSkillsPort, OfficePort } from '@qywork/tools'
 import { CLOUD_PROVIDER } from './cloud/account.ts'
-import { builtinSkillPortOf } from './deps.ts'
+import { builtinSkillPortOf, officePortsOf } from './deps.ts'
 
 const port: CloudSkillPort = {
   packages: [{ id: 'ppt', name: '演示文稿', description: '制作演示文稿' }],
@@ -32,5 +33,54 @@ describe('内置技能端口', () => {
   test('未登录、清单中没有内置技能或未配置云端时不提供', () => {
     expect(builtinSkillPortOf({ builtinSkills: () => null }, CLOUD_PROVIDER)).toEqual([])
     expect(builtinSkillPortOf({}, CLOUD_PROVIDER)).toEqual([])
+  })
+})
+
+/**
+ * 原始失败形状：模型以命令装好文档库之后，宿主仍缓存着启动时「缺少包」的探测结果，
+ * 直到重启或打开设置页都不注册 `office`。
+ */
+describe('Office 端口', () => {
+  const officePort = { python: 'python', worker: 'worker.py' } as OfficePort
+  /** 第 `readyAfter` 次探测起可用的宿主。 */
+  const host = (readyAfter: number, enabled = true) => {
+    let probes = 0
+    const status = (): OfficeStatus =>
+      ({ enabled, available: probes >= readyAfter, reason: '' }) as OfficeStatus
+    const office: OfficeHost = {
+      refresh: async () => {
+        probes += 1
+        return status()
+      },
+      status,
+      port: () => (status().available ? officePort : undefined),
+    }
+    return { office, probes: () => probes }
+  }
+
+  test('不可用时先重新探测，刚装好的文档库在本轮即注册', async () => {
+    const h = host(1)
+    const ports = new Ports(await officePortsOf({ office: h.office }))
+    expect(h.probes()).toBe(1)
+    expect(ports.get(OfficePort)).toBe(officePort)
+    expect(ports.get(OfficeStatusPort)?.status().available).toBe(true)
+  })
+
+  test('可用时不重新探测；仍不可用时只提供状态；开关关闭时不探测', async () => {
+    const ready = host(0)
+    await officePortsOf({ office: ready.office })
+    expect(ready.probes()).toBe(0)
+
+    const broken = host(Number.POSITIVE_INFINITY)
+    const ports = new Ports(await officePortsOf({ office: broken.office }))
+    expect(broken.probes()).toBe(1)
+    expect(ports.get(OfficePort)).toBeNull()
+    expect(ports.get(OfficeStatusPort)?.status().available).toBe(false)
+
+    const off = host(Number.POSITIVE_INFINITY, false)
+    await officePortsOf({ office: off.office })
+    expect(off.probes()).toBe(0)
+
+    expect(await officePortsOf({})).toEqual([])
   })
 })

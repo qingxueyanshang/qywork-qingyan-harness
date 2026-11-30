@@ -10,8 +10,8 @@
  * | rg | `tools/search.ts` 的 `runRipgrep()` | 只影响速度，由内置遍历替代 |
  * | node | `plugins/runtime.ts` 的 `probeNode()` | 插件无法运行 |
  * | Python | `tools/office.ts` 启动 worker、`runtime/office.ts` 探测 | Office 工具不注册 |
- * | Office 文档库 | worker 导入 | `office` 工具不注册；按清单用 pip 安装，不经包管理器 |
- * | 视频解码库 | worker 的 `frames` 动作 | 不支持原生视频的模型无法读取视频；使用同一份清单与同一条 pip 安装路径 |
+ * | Office 文档库 | worker 导入 | `office` 工具不注册；由产品附带的安装脚本用 pip 安装，不经包管理器 |
+ * | 视频解码库 | worker 的 `frames` 动作 | 不支持原生视频的模型无法读取视频；是同一安装脚本中的可选包 |
  * | 内置浏览器（macOS、Linux） | 宿主启动的专用 Chromium（`host-env/chromium.ts`） | 网页在单独的浏览器窗口中打开 |
  *
  * 仅属于「安装后更好」或「同类工具一并列出」的程序不入表：这类清单使设置页首次打开时
@@ -26,7 +26,7 @@
  *    查询命令；未查到时返回 400。命令串中没有任何字节来自请求；执行用户给出的命令
  *    是另一件事，由 `run_command` 负责并受裁决层约束。
  * 2. **程序交给系统的包管理器。** 签名校验、来源、回滚由包管理器负责（winget、Homebrew、apt 等）；文档库交给 pip，
- *    按产品附带的固定版本清单安装。唯一由本进程下载的是内置浏览器：版本与 SHA-256 写在代码中，校验不一致时不使用，
+ *    由产品附带的安装脚本按清单中的版本范围安装。唯一由本进程下载的是内置浏览器：版本与 SHA-256 写在代码中，校验不一致时不使用，
  *    可信程度与安装包本身相同；它不是用户日常使用的浏览器，包管理器安装的 Chrome 不满足「始终可以安装」的要求。
  * 3. **打开可见的终端窗口，不在后台静默执行。** 提权、下载进度、失败原因都必须对
  *    用户可见；本项目没有 PTY，在管道中执行时安装过程在界面上只显示为一个不会结束的加载状态。
@@ -35,10 +35,14 @@
  * 应用内安装依赖本身是一条额外的执行入口，因用户明确要求而存在；不要在此追加其他软件。
  */
 
-import { existsSync } from 'node:fs'
-import { dirname, join } from 'node:path'
 import type { EnvDependency } from '@qywork/core'
-import { findPython, type OfficeHost, officeDir, officeVenv, type QyConfig } from '@qywork/runtime'
+import {
+  findPython,
+  type OfficeHost,
+  officeDir,
+  officeInstallCommand,
+  type QyConfig,
+} from '@qywork/runtime'
 import type { CommandShell } from '@qywork/tools'
 import { commandShell, probeBash } from '@qywork/tools'
 import {
@@ -86,7 +90,7 @@ interface DepState {
  * 一条依赖的定义。`probe` 返回它在本机上的当前状态。
  *
  * `via` 是安装方式：`packages` 经包管理器（`packages` 中没有本机包管理器的包名时不显示安装按钮，B5）；
- * `pip` 用选定的 Python 按产品附带的依赖清单安装（`office/requirements.txt`）；`chromium` 下载专用 Chromium。
+ * `pip` 用选定的 Python 执行产品附带的安装脚本（`office/install.py`）；`chromium` 下载专用 Chromium。
  * `platforms` 给出时，只在这些平台上列出。
  */
 interface DepSpec {
@@ -223,7 +227,7 @@ const DEPS: DepSpec[] = [
       winget: ['Python.Python.3.12'],
       brew: ['python@3.12'],
       xcode: [],
-      // 文档库安装在 QyWork 的虚拟环境中（`pipCommand`），Debian 系另需 venv 模块。
+      // 文档库安装在 QyWork 的虚拟环境中（`officeInstallCommand`），Debian 系另需 venv 模块。
       apt: ['python3', 'python3-venv', 'python3-pip'],
       dnf: ['python3', 'python3-pip'],
       pacman: ['python', 'python-pip'],
@@ -244,6 +248,9 @@ const DEPS: DepSpec[] = [
       const python = findPython(config)
       const missing = office?.status().missing ?? []
       if (!python) return { path: null, required: false, hint: '需要先安装 Python。' }
+      if (office?.status().pythonTooOld) {
+        return { path: null, required: false, hint: `${office.status().reason}。` }
+      }
       if (missing.length) {
         return { path: null, required: false, hint: `缺少 ${missing.join('、')}。` }
       }
@@ -253,11 +260,14 @@ const DEPS: DepSpec[] = [
   {
     id: 'video-decoder',
     label: '视频解码库',
-    // 与 Office 文档库使用同一份依赖清单与同一个解释器，一键安装经由同一条 pip 安装路径。
+    // 与 Office 文档库使用同一个解释器与同一个安装脚本（视频解码库是其中的可选包），一键安装经由同一条安装路径。
     via: 'pip',
     probe: ({ config, office }) => {
       const python = findPython(config)
       if (!python) return { path: null, required: false, hint: '需要先安装 Python。' }
+      if (office?.status().pythonTooOld) {
+        return { path: null, required: false, hint: `${office.status().reason}。` }
+      }
       if (!office?.status().videoDecoder) {
         return { path: null, required: false, hint: '不支持原生视频的模型无法读取视频。' }
       }
@@ -286,7 +296,7 @@ const DEPS: DepSpec[] = [
 /**
  * 已打开、尚未关闭的安装窗口，按窗口中执行的命令记录（`windowKey`）：同一条命令只打开一个窗口。
  * 两个 winget 进程安装同一个包时，后一个无法删除前一个正在写入的安装包，下载从头开始；
- * 文档库与视频解码库执行同一条 pip 命令，bash 与 git 安装同一个 winget 包，各自只打开一个窗口。
+ * 文档库与视频解码库执行同一条安装命令，bash 与 git 安装同一个 winget 包，各自只打开一个窗口。
  *
  * Windows 上发起进程在窗口关闭后才退出（`terminalArgv` 的 `start /wait`）。macOS 与 Linux 的终端程序多数立即返回，
  * 记录随即清除，这两个平台不阻止重复打开。
@@ -299,7 +309,7 @@ const windowKey = (argv: readonly string[]) => argv.join('\0')
 function installArgv(dep: DepSpec, ctx: EnvProbeContext): string[] | null {
   if (dep.via === 'pip') {
     const target = pipTarget(ctx)
-    return target && pipCommand(target.python)
+    return target && officeInstallCommand(target.python).argv
   }
   if (dep.via === 'packages') return installCommand(dep.packages ?? {})?.argv ?? null
   return null
@@ -318,10 +328,14 @@ function canInstall(dep: DepSpec, ctx: EnvProbeContext, argv: string[] | null): 
   return chromiumBuild() !== null && Boolean(ctx.restartBrowser) && !(state && 'progress' in state)
 }
 
-/** 安装文档库所需的解释器与清单所在目录；缺少任一项时不提供安装按钮。 */
+/**
+ * 安装文档库所需的解释器与安装脚本所在目录。缺少任一项，或解释器低于最低版本（安装必然失败）时
+ * 不提供安装按钮，B5。
+ */
 function pipTarget(ctx: EnvProbeContext): { python: string; dir: string } | null {
   const python = findPython(ctx.config)
   const dir = officeDir()
+  if (ctx.office?.status().pythonTooOld) return null
   return python && dir ? { python, dir } : null
 }
 
@@ -347,31 +361,6 @@ export function probeEnvironment(ctx: EnvProbeContext): EnvDependency[] {
       ...(install && 'progress' in install ? { progress: install.progress } : {}),
     }
   })
-}
-
-/**
- * 安装文档库的命令：用选定的解释器按清单安装。在清单所在目录中执行。
- *
- * - Windows：系统解释器安装到用户目录（`--user`，无需管理员权限）；虚拟环境（解释器所在目录或上一级目录有
- *   `pyvenv.cfg`）安装到环境本身，虚拟环境中 pip 拒绝 `--user`。清单使用相对路径：解释器与清单路径都含空格时
- *   命令行有四个引号，`cmd /k` 会去掉首尾两个，命令被拆开。
- * - macOS 与 Linux：先建立 QyWork 的虚拟环境（`officeVenv`）再安装到其中，`findPython` 随后取用它；
- *   已在虚拟环境中的解释器直接安装。系统 Python 标记为外部管理时 `pip install --user` 被拒绝。
- */
-export function pipCommand(python: string, platform: string = process.platform): string[] {
-  const dir = dirname(python)
-  const venv = existsSync(join(dir, 'pyvenv.cfg')) || existsSync(join(dir, '..', 'pyvenv.cfg'))
-  if (platform === 'win32') {
-    return [python, '-m', 'pip', 'install', ...(venv ? [] : ['--user']), '-r', 'requirements.txt']
-  }
-  if (venv) return [python, '-m', 'pip', 'install', '-r', 'requirements.txt']
-  const env = officeVenv()
-  const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`
-  return [
-    'sh',
-    '-c',
-    `${q(python)} -m venv ${q(env)} && ${q(join(env, 'bin', 'python3'))} -m pip install -r requirements.txt`,
-  ]
 }
 
 /**
@@ -430,13 +419,22 @@ export const handleHostApi: ApiHandler = async (url, req, d) => {
 
   if (dep.via === 'pip') {
     const target = pipTarget(ctx)
-    if (!target) return json({ error: 'no python', message: '需要先安装 Python。' }, 409)
-    const argv = pipCommand(target.python)
-    const failed = launch('Install Office libraries', argv, target.dir)
+    if (!target) {
+      const tooOld = ctx.office?.status().pythonTooOld
+      return json(
+        {
+          error: 'no python',
+          message: tooOld ? `${ctx.office?.status().reason}。` : '需要先安装 Python。',
+        },
+        409,
+      )
+    }
+    const command = officeInstallCommand(target.python)
+    const failed = launch('Install Office libraries', command.argv, target.dir)
     if (failed) return failed
     return json({
       started: true,
-      command: argv.join(' '),
+      command: command.display,
       // 文档库安装到解释器自身或 QyWork 的虚拟环境，不修改 PATH；重新检测即可生效。
       note: '安装窗口已打开。安装完成后重新打开本页即显示结果。',
     })

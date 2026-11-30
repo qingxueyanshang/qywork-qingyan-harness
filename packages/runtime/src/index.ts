@@ -105,8 +105,9 @@ export {
   findPython,
   type OfficeHost,
   type OfficeStatus,
+  OfficeStatusPort,
   officeDir,
-  officeVenv,
+  officeInstallCommand,
 } from './office.ts'
 // 提示词装配：agent 的前缀审计测试经动态 import 取得真实实现进行审计
 export { buildSystemPrompt, buildTailNotes } from './prompt.ts'

@@ -37,6 +37,7 @@
       "../../../THIRD_PARTY_NOTICES.md": "licenses/THIRD_PARTY_NOTICES.md",
       "../../../packages/runtime/office/*.py": "office/",
       "../../../packages/runtime/office/requirements.txt": "office/requirements.txt",
+      "../../../packages/runtime/office/requirements-optional.txt": "office/requirements-optional.txt",
       "../../../packages/runtime/office/guides/*.md": "office/guides/",
       "bin/sidecar/": "sidecar/"
     },

@@ -1,0 +1,4 @@
+# 文档库可选的包，由 install.py 逐个安装：matplotlib 供 office.figure 画图，av 供视频抽帧。
+# 某个包在本机没有安装包时只有对应的功能不可用，不影响 requirements.txt 中的必需包。
+matplotlib>=3.9.4,<4
+av>=14.1,<20

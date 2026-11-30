@@ -36,7 +36,7 @@ import type { Role } from '@qywork/team'
 import { BrowserPort, CanvasPort, CommandPort, DesktopPort } from '@qywork/tools'
 import { artRenderOf, canvasPort } from './canvas/port.ts'
 import { commandPortOf, settleAfterRound } from './command-tasks/table.ts'
-import { builtinSkillPortOf, type CommandDeps, officePortOf } from './deps.ts'
+import { builtinSkillPortOf, type CommandDeps, officePortsOf } from './deps.ts'
 
 /**
  * 成员会话使用的「接口 × 模型」。优先级：角色指定 > 父会话当前的接口与模型 > 配置默认值。
@@ -271,6 +271,7 @@ export async function runBuiltinMember(
       getConversation(deps.store, input.conversationId)?.parentConversationId ??
       input.conversationId
     const workspaceId = ownerWorkspace(deps.store, ownerConversation)
+    const officePorts = await officePortsOf(deps)
 
     session = new Session({
       store: deps.store,
@@ -305,7 +306,7 @@ export async function runBuiltinMember(
           ? [provide(DesktopPort, deps.desktop.portFor(ownerConversation))]
           : []),
         // 成员会话与顶层会话使用同一判定：处理文档的成员同样需要 `office`。
-        ...officePortOf(deps),
+        ...officePorts,
         // 内置技能按成员会话行上的接口判定，与顶层会话同一个函数。
         ...builtinSkillPortOf(deps, getConversation(deps.store, conversationId)?.provider),
         // 画布与顶层会话使用同一个服务：成员修改的节点同样即时推送给界面。

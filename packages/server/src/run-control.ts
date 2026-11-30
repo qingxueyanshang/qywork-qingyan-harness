@@ -81,7 +81,7 @@ import { CLOUD_PROVIDER } from './cloud/account.ts'
 import { commandPortOf } from './command-tasks/table.ts'
 import { conversationPortOf } from './conversations/open.ts'
 import { makeDelegate } from './delegate.ts'
-import { builtinSkillPortOf, type CommandDeps, officePortOf } from './deps.ts'
+import { builtinSkillPortOf, type CommandDeps, officePortsOf } from './deps.ts'
 import { publishGitState } from './http-util.ts'
 import { makePluginPort } from './plugin-port.ts'
 import type { GoalArm } from './runs.ts'
@@ -276,8 +276,8 @@ export async function startRun(
 
       /*
        * 使用云端型号时先同步云端的当前倍率：后台调价后，配置中的旧倍率会使本轮按旧价记账，与云端扣费不一致。
-       * 同步失败（云端无法访问、超时）时沿用已保存的价格，不阻止本轮。只有这一处 await 位于准备阶段，
-       * 占位已在上方同步完成，同一会话的另一条消息仍按「已有任务在执行」排队。
+       * 同步失败（云端无法访问、超时）时沿用已保存的价格，不阻止本轮。准备阶段的 await 只有这里与下方的
+       * Office 端口（`officePortsOf`），占位已在上方同步完成，同一会话的另一条消息仍按「已有任务在执行」排队。
        */
       const runProvider = resolveModel(
         deps.config,
@@ -290,6 +290,7 @@ export async function startRun(
           log.warn('cloud', `同步云端价格失败，沿用已保存的价格：${String(err)}`)
         })
       }
+      const officePorts = await officePortsOf(deps)
 
       // 子 agent 与后台命令的回执可能在本轮结束较长时间之后才到达，此时该 Session 已经 dispose：
       // 投递经由会话级路径，与用户发送消息使用同一个函数。
@@ -362,7 +363,7 @@ export async function startRun(
             ? [provide(DesktopPort, deps.desktop.portFor(conversationId))]
             : []),
           // Office 同样实时判定：开关关闭或本机缺少 Python 与文档库时不提供端口，本轮没有 `office`。
-          ...officePortOf(deps),
+          ...officePorts,
           // 内置技能只在本轮经云端接口发送时提供。
           ...builtinSkillPortOf(deps, runProvider),
           // 设计稿渲染使用内置浏览器的隐藏页，与浏览器端口同样实时判定；宿主不可用时画布端口不提供渲染。

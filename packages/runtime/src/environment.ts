@@ -13,6 +13,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { PermissionMode } from '@qywork/core'
 import { displayPath, workspacePythonBin, workspacePythonDir } from '@qywork/tools'
+import { type OfficeStatus, officeDir, officeInstallCommand } from './office.ts'
 
 /** 列出的包目录与模型的上限：超出部分只写数量，避免运行上下文随工作区的历史产物增长。 */
 const MAX_DIRS = 20
@@ -143,15 +144,42 @@ function capped(items: string[], max: number): string {
 }
 
 /**
+ * Office 文档库一行。不可用时写明原因与安装方式，模型据此处理，不推测解释器或设置项。
+ * 安装命令与设置页的「安装」是同一条（`officeInstallCommand`）；它写入用户目录（Windows 的 `--user` 目录
+ * 或 QyWork 的虚拟环境），「自动审批」模式下这类写入被拒绝，由用户在设置页安装。
+ */
+export function officeLine(office: OfficeStatus, mode: PermissionMode): string {
+  if (!office.enabled)
+    return '- Office 文档库：用户已在设置中关闭「Office 文档」，本轮没有 office 工具。'
+  if (office.available)
+    return `- Office 文档库：可用（Python ${office.version}，${office.python}）。`
+  const head = `- Office 文档库：不可用（${office.reason}），本轮没有 office 工具。`
+  const settings = '「设置 › 通用 › 运行环境」'
+  const dir = officeDir()
+  if (!office.python || office.pythonTooOld || !dir) {
+    return `${head}需要用户安装更高版本的 Python 后，在${settings}中安装文档库。`
+  }
+  return (
+    `${head}安装命令（在 ${dir} 中执行）：${officeInstallCommand(office.python).display}；` +
+    `也可由用户在${settings}中点击「安装」。安装完成后下一轮起提供 office 工具。` +
+    (mode === 'auto'
+      ? '「自动审批」模式下写入用户目录的命令会被拒绝，此时由用户在设置中安装。'
+      : '')
+  )
+}
+
+/**
  * 运行上下文中的「运行环境」一节。`python` 为基础解释器（office 的 `findPython`），未找到时为 null；
  * `venvError` 为创建工作区 Python 环境的失败原因（只在 auto 模式下创建）。
  * 安装位置按权限模式写明可选的范围，不替模型选择：auto 只能装入工作区环境，完全访问时全局与工作区均可。
+ * `office` 为文档库的当前状态（`OfficeStatusPort`）；未提供时没有文档库一行。
  */
 export async function describeEnvironment(
   workspaceRoot: string,
   python: string | null,
   venvError: string | null,
   mode: PermissionMode,
+  office?: OfficeStatus,
 ): Promise<string> {
   const lines: string[] = ['## 运行环境（本轮开始时读取本机目录）']
   const shown = (p: string) => displayPath(workspaceRoot, p)
@@ -236,6 +264,7 @@ export async function describeEnvironment(
         ? `- ffmpeg：不在 PATH 中；imageio-ffmpeg 提供 ${shown(bundled)}，直接以该路径调用。`
         : '- ffmpeg：未找到。',
   )
+  if (office) lines.push(officeLine(office, mode))
 
   const hfHome = process.env.HF_HOME ?? join(homedir(), '.cache', 'huggingface')
   const globalHub = process.env.HF_HUB_CACHE ?? join(hfHome, 'hub')

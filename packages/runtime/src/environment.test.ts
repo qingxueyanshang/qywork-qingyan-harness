@@ -14,8 +14,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { probeBash } from '@qywork/tools'
 import type { QyConfig } from './config.ts'
-import { describeEnvironment, ensureWorkspacePython, workspacePythonReady } from './environment.ts'
-import { findPython } from './office.ts'
+import {
+  describeEnvironment,
+  ensureWorkspacePython,
+  officeLine,
+  workspacePythonReady,
+} from './environment.ts'
+import { findPython, type OfficeStatus } from './office.ts'
 
 const WIN = process.platform === 'win32'
 const saved = {
@@ -146,6 +151,72 @@ describe('运行环境', () => {
     expect(await describeEnvironment(f.ws, f.python, null, 'full')).toContain(
       '以 python -m venv --system-site-packages .tmp/python 创建）。',
     )
+  })
+
+  /**
+   * 原始失败形状：运行环境中没有文档库一行，模型不知道 office 工具为什么不在，
+   * 建议用户「在设置里选择 Python 解释器」这类不存在的选项。
+   */
+  describe('文档库一行', () => {
+    const status = (over: Partial<OfficeStatus>): OfficeStatus => ({
+      enabled: true,
+      available: false,
+      reason: '',
+      python: 'C:\\Python312\\python.exe',
+      version: '3.12.0',
+      pythonTooOld: false,
+      missing: [],
+      videoDecoder: false,
+      apps: null,
+      ...over,
+    })
+
+    test('可用、开关关闭、未传入各自写明', async () => {
+      expect(officeLine(status({ available: true }), 'full')).toBe(
+        '- Office 文档库：可用（Python 3.12.0，C:\\Python312\\python.exe）。',
+      )
+      expect(officeLine(status({ enabled: false }), 'full')).toContain('关闭「Office 文档」')
+      const f = await fixture()
+      expect(await describeEnvironment(f.ws, f.python, null, 'full')).not.toContain('Office 文档库')
+    })
+
+    test('缺少包时写明原因与安装命令，「自动审批」模式下另写明由用户在设置中安装', () => {
+      const dir = join(import.meta.dir, '..', 'office')
+      const prev = process.env.QYWORK_OFFICE_DIR
+      process.env.QYWORK_OFFICE_DIR = dir
+      try {
+        const missing = status({ reason: '缺少 Python 包：lxml', missing: ['lxml'] })
+        const full = officeLine(missing, 'full')
+        expect(full).toContain(
+          '- Office 文档库：不可用（缺少 Python 包：lxml），本轮没有 office 工具。',
+        )
+        expect(full).toContain(`安装命令（在 ${dir} 中执行）：`)
+        expect(full).toContain('install.py')
+        expect(full).toContain('安装完成后下一轮起提供 office 工具。')
+        expect(full).not.toContain('会被拒绝')
+        expect(officeLine(missing, 'auto')).toContain(
+          '「自动审批」模式下写入用户目录的命令会被拒绝',
+        )
+      } finally {
+        if (prev === undefined) delete process.env.QYWORK_OFFICE_DIR
+        else process.env.QYWORK_OFFICE_DIR = prev
+      }
+    })
+
+    test('Python 版本过低或未找到时不给出必然失败的安装命令', () => {
+      const old = status({
+        reason: 'Python 3.8.20 版本过低，需要 3.9 及以上',
+        version: '3.8.20',
+        pythonTooOld: true,
+      })
+      const line = officeLine(old, 'full')
+      expect(line).toContain('不可用（Python 3.8.20 版本过低，需要 3.9 及以上）')
+      expect(line).toContain('需要用户安装更高版本的 Python')
+      expect(line).not.toContain('install.py')
+      expect(officeLine(status({ python: null, reason: '未找到 Python' }), 'full')).not.toContain(
+        'install.py',
+      )
+    })
   })
 
   const python = findPython({ providers: {} } as unknown as QyConfig)

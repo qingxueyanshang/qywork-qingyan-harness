@@ -10,6 +10,7 @@
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { delimiter, dirname, join } from 'node:path'
+import { definePort } from '@qywork/agent'
 import { collectProcess, type OfficePort, scrubbedEnv } from '@qywork/tools'
 import { collectSecrets, configDir, type QyConfig } from './config.ts'
 
@@ -24,6 +25,8 @@ export interface OfficeStatus {
   reason: string
   python: string | null
   version: string | null
+  /** 解释器低于文档库的最低版本（`install.py` 的 `MIN_PYTHON`）。为真时不提供安装：安装必然失败。 */
+  pythonTooOld: boolean
   /** 必需而缺失的 Python 包。 */
   missing: string[]
   /** 视频解码库 av 是否已安装。该库为可选依赖：缺少时仅视频抽帧不可用，不计入 `missing`。 */
@@ -89,12 +92,50 @@ export function findPython(config: QyConfig): string | null {
   return null
 }
 
+/**
+ * 文档库的当前状态，供运行环境一节写给模型（`describeEnvironment`）。不可用时同样提供，
+ * 模型据此得知原因与安装方式；`OfficePort` 只在可用时提供。未提供时运行环境中没有这一行。
+ */
+export const OfficeStatusPort = definePort<{ status(): OfficeStatus }>('office-status')
+
+/**
+ * 安装文档库的命令：用选定的解释器执行 office 目录中的 `install.py`（安装规则只在该文件中定义），
+ * 在 office 目录中执行。设置页的安装窗口执行 `argv`；`display` 是写给模型的同一条命令。
+ *
+ * - Windows：系统解释器安装到用户目录（`--user`，无需管理员权限）；虚拟环境（解释器所在目录或上一级目录有
+ *   `pyvenv.cfg`）安装到环境本身，虚拟环境中 pip 拒绝 `--user`。脚本使用相对路径：解释器与脚本路径都含空格时
+ *   命令行有四个引号，`cmd /k` 会去掉首尾两个，命令被拆开。同一样由于这一规则，必需与可选的包由脚本内部分步安装，
+ *   不在命令行中以 `&` 连接两条命令。
+ * - macOS 与 Linux：先建立 QyWork 的虚拟环境（`officeVenv`）再安装到其中，`findPython` 随后取用它；
+ *   已在虚拟环境中的解释器直接安装。系统 Python 标记为外部管理时 `pip install --user` 被拒绝。
+ */
+export function officeInstallCommand(
+  python: string,
+  platform: string = process.platform,
+): { argv: string[]; display: string } {
+  const dir = dirname(python)
+  const venv = existsSync(join(dir, 'pyvenv.cfg')) || existsSync(join(dir, '..', 'pyvenv.cfg'))
+  const shown = (s: string) => (/[\s'"]/.test(s) ? `"${s}"` : s)
+  if (platform === 'win32' || venv) {
+    const argv = [python, 'install.py', ...(platform === 'win32' && !venv ? ['--user'] : [])]
+    return { argv, display: argv.map(shown).join(' ') }
+  }
+  const env = officeVenv()
+  const envPython = join(env, 'bin', 'python3')
+  const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`
+  return {
+    argv: ['sh', '-c', `${q(python)} -m venv ${q(env)} && ${q(envPython)} install.py`],
+    display: `${shown(python)} -m venv ${shown(env)} && ${shown(envPython)} install.py`,
+  }
+}
+
 const UNPROBED: OfficeStatus = {
   enabled: true,
   available: false,
   reason: '尚未探测',
   python: null,
   version: null,
+  pythonTooOld: false,
   missing: [],
   videoDecoder: false,
   apps: null,
@@ -102,6 +143,9 @@ const UNPROBED: OfficeStatus = {
 
 interface ProbeResult {
   python?: string
+  /** 解释器是否不低于 `min_python`。 */
+  supported?: boolean
+  min_python?: string
   missing?: string[]
   packages?: Record<string, string | null>
   apps?: Record<string, { available?: boolean; reason?: string }>
@@ -166,11 +210,17 @@ export function createOfficeHost(config: () => QyConfig): OfficeHost {
       const p = await probe(python, dir, config())
       worker = join(dir, 'worker.py')
       const missing = p.missing ?? []
+      const pythonTooOld = p.supported === false
       return {
         ...base,
-        available: missing.length === 0,
-        reason: missing.length ? `缺少 Python 包：${missing.join('、')}` : '',
+        available: !pythonTooOld && missing.length === 0,
+        reason: pythonTooOld
+          ? `Python ${p.python} 版本过低，需要 ${p.min_python} 及以上`
+          : missing.length
+            ? `缺少 Python 包：${missing.join('、')}`
+            : '',
         version: p.python ?? null,
+        pythonTooOld,
         missing,
         videoDecoder: typeof p.packages?.av === 'string',
         apps: appsOf(p),

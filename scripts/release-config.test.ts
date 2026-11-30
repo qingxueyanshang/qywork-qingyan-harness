@@ -267,9 +267,11 @@ describe('桌面发布清单', () => {
       '../../../LICENSE': 'licenses/LICENSE',
       '../../../NOTICE': 'licenses/NOTICE',
       '../../../THIRD_PARTY_NOTICES.md': 'licenses/THIRD_PARTY_NOTICES.md',
-      // Office 执行程序：worker、依赖清单与三份操作指南；单元测试目录不进入安装包。
+      // Office 执行程序：worker 与安装脚本、必需与可选的依赖清单、三份操作指南；单元测试目录不进入安装包。
       '../../../packages/runtime/office/*.py': 'office/',
       '../../../packages/runtime/office/requirements.txt': 'office/requirements.txt',
+      '../../../packages/runtime/office/requirements-optional.txt':
+        'office/requirements-optional.txt',
       '../../../packages/runtime/office/guides/*.md': 'office/guides/',
       // sidecar 的入口脚本与它按文件导入的资源；运行时本体是 `externalBin` 的 `qy`。
       'bin/sidecar/': 'sidecar/',

@@ -51,15 +51,15 @@ runs:
       run: bun install --frozen-lockfile
 
     # Office 的 worker 使用 Python，门禁运行其纯逻辑单测（`bun run test:office`）。
-    # 以 runner 自带的解释器创建虚拟环境，按产品附带的固定版本清单安装依赖；
-    # Ubuntu 的系统解释器禁止直接用 pip 安装，因此不安装到系统目录。
+    # 以 runner 自带的解释器创建虚拟环境，经产品的安装脚本（install.py）安装依赖，与客户安装执行同一段规则；
+    # Ubuntu 的系统解释器禁止直接用 pip 安装，因此不安装到系统目录。其他 Python 版本见 ci.yml 的 office-python。
     - name: Prepare Office worker Python
       shell: bash
       run: |
         if command -v python3 >/dev/null 2>&1; then BASE=python3; else BASE=python; fi
         "$BASE" -m venv .tmp/office-venv
         if [ -x .tmp/office-venv/Scripts/python.exe ]; then PY="$PWD/.tmp/office-venv/Scripts/python.exe"; else PY="$PWD/.tmp/office-venv/bin/python"; fi
-        "$PY" -m pip install -r packages/runtime/office/requirements.txt
+        (cd packages/runtime/office && "$PY" install.py)
         PY="$("$PY" -c 'import sys; print(sys.executable)')"
         echo "QYWORK_TEST_PYTHON=$PY" >> "$GITHUB_ENV"
 

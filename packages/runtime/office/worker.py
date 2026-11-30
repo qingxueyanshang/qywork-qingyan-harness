@@ -56,6 +56,8 @@ class Response:
 # ───────────────────────── probe / guide / read / cleanup ─────────────────────────
 
 def do_probe(req, resp):
+    from install import MIN_PYTHON
+
     packages, missing = {}, []
     for dist, _ in PACKAGES:
         try:
@@ -66,16 +68,21 @@ def do_probe(req, resp):
                 missing.append(dist)
     apps = {f: com.default_app(f) for f in ("docx", "xlsx", "pptx")}
     resp["probe"] = {"python": ".".join(map(str, sys.version_info[:3])),
+                     "min_python": ".".join(map(str, MIN_PYTHON)),
+                     "supported": sys.version_info >= MIN_PYTHON,
                      "executable": sys.executable, "packages": packages, "missing": missing,
                      "apps": apps, "platform": sys.platform}
     lines = [f"Python {resp['probe']['python']}（{sys.executable}）"]
+    if not resp["probe"]["supported"]:
+        lines.append(f"版本过低，需要 {resp['probe']['min_python']} 及以上")
     lines.append("缺少：" + "、".join(missing) if missing else "所需的包齐全")
     for f, a in apps.items():
         lines.append(f"{f}：{a['progid']} {a['version'] or ''} 规则 {a['rule']}" if a["available"]
                      else f"{f}：不可用（{a['reason']}）")
     resp["text"] = "\n".join(lines)
-    resp["ok"] = not missing
-    resp["message"] = "环境齐全" if not missing else f"缺少 {len(missing)} 个包"
+    resp["ok"] = resp["probe"]["supported"] and not missing
+    resp["message"] = ("Python 版本过低" if not resp["probe"]["supported"]
+                       else "环境齐全" if not missing else f"缺少 {len(missing)} 个包")
 
 
 def do_guide(req, resp):

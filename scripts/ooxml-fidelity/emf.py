@@ -11,6 +11,8 @@ WPS 页面 EMF 中有两类主机上没有的字体：WPS 自带的字体（以 
 主机字体（`with_faces`，与本方绘制相同）；文档嵌入的字体由 `replay-fonts.ts` 给出字节，回放期间以 `private_fonts` 载入。
 """
 
+from __future__ import annotations
+
 import base64
 import ctypes
 import json

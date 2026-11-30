@@ -40,7 +40,7 @@ import {
 } from '../../config.ts'
 import { contextPanel } from '../../context-panel.ts'
 import { describeEnvironment, ensureWorkspacePython } from '../../environment.ts'
-import { findPython } from '../../office.ts'
+import { findPython, OfficeStatusPort } from '../../office.ts'
 import { buildTailNotes, mediaModelsNote } from '../../prompt.ts'
 import { loadExtensionTools } from '../extension-tools.ts'
 import type { AskOptions, SessionState } from '../types.ts'
@@ -172,7 +172,13 @@ export async function prepareTurn(
     python && mode === 'auto'
       ? await ensureWorkspacePython(session.opts.workspaceRoot, python)
       : null
-  const environment = await describeEnvironment(session.opts.workspaceRoot, python, venvError, mode)
+  const environment = await describeEnvironment(
+    session.opts.workspaceRoot,
+    python,
+    venvError,
+    mode,
+    session.ports.get(OfficeStatusPort)?.status(),
+  )
   // 本轮开始时的上下文占用：与面板、运行中读数和压缩触发同一口径，不另行估算。
   const context = contextPanel(
     store,

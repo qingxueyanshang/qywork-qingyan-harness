@@ -3,9 +3,14 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, win32 } from 'node:path'
 import type { EnvDependency } from '@qywork/core'
-import type { OfficeHost, OfficeStatus, QyConfig } from '@qywork/runtime'
+import {
+  type OfficeHost,
+  type OfficeStatus,
+  officeInstallCommand,
+  type QyConfig,
+} from '@qywork/runtime'
 import { canOpenTerminal, resolveWinget, terminalArgv } from '../host-env/managers.ts'
-import { handleHostApi, pipCommand, probeEnvironment } from './host.ts'
+import { handleHostApi, probeEnvironment } from './host.ts'
 
 /** Windows 上安装一个 winget 包时打开的窗口与其中的命令。 */
 const wingetWindow = (exe: string, id: string, label: string) =>
@@ -17,7 +22,12 @@ const wingetWindow = (exe: string, id: string, label: string) =>
   )
 /** Windows 上安装文档库时打开的窗口与其中的命令。 */
 const pipWindow = (python: string) =>
-  terminalArgv('Install Office libraries', pipCommand(python, 'win32'), null, 'win32')
+  terminalArgv(
+    'Install Office libraries',
+    officeInstallCommand(python, 'win32').argv,
+    null,
+    'win32',
+  )
 
 describe('winget 执行位置', () => {
   const localAppData = 'C:\\Users\\Test User\\AppData\\Local'
@@ -97,13 +107,14 @@ describe('winget 执行位置', () => {
 
 describe('Office 依赖三行', () => {
   const missingPython = { providers: {}, officePython: join(tmpdir(), 'qywork-no-python.exe') }
-  const host = (missing: string[], videoDecoder = true): OfficeHost => {
+  const host = (missing: string[], videoDecoder = true, pythonTooOld = false): OfficeHost => {
     const status: OfficeStatus = {
       enabled: true,
-      available: missing.length === 0,
-      reason: '',
+      available: missing.length === 0 && !pythonTooOld,
+      reason: pythonTooOld ? 'Python 3.8.20 版本过低，需要 3.9 及以上' : '',
       python: process.execPath,
-      version: '3.12.0',
+      version: pythonTooOld ? '3.8.20' : '3.12.0',
+      pythonTooOld,
       missing,
       videoDecoder,
       apps: null,
@@ -146,6 +157,44 @@ describe('Office 依赖三行', () => {
       path: null,
       hint: '需要先安装 Python。',
     })
+  })
+
+  /**
+   * 解释器低于最低版本时安装必然失败：两行都写明原因，不提供安装按钮，安装请求返回 409 且不启动进程。
+   * 原始失败形状：只显示「缺少 python-docx、…」并提供按钮，点击后在终端中看到 pip 的英文报错。
+   */
+  test('Python 版本过低：写明原因，不提供安装', async () => {
+    const config = { providers: {}, officePython: process.execPath } as QyConfig
+    const office = host(['python-docx', 'lxml'], false, true)
+    const rows = probeEnvironment({ config, office })
+    for (const id of ['office-libs', 'video-decoder']) {
+      expect(row(rows, id)).toMatchObject({
+        path: null,
+        hint: 'Python 3.8.20 版本过低，需要 3.9 及以上。',
+        canInstall: false,
+      })
+    }
+    const launched: unknown[] = []
+    const spawn = Bun.spawn
+    Bun.spawn = ((argv: string[]) => {
+      launched.push(argv)
+      return { exited: new Promise(() => {}), unref() {} }
+    }) as unknown as typeof Bun.spawn
+    try {
+      const url = new URL('http://localhost/api/host/install')
+      const res = await handleHostApi(
+        url,
+        new Request(url.href, { method: 'POST', body: JSON.stringify({ id: 'office-libs' }) }),
+        { config, office } as never,
+      )
+      expect(res?.status).toBe(409)
+      expect(((await res?.json()) as { message: string }).message).toBe(
+        'Python 3.8.20 版本过低，需要 3.9 及以上。',
+      )
+      expect(launched).toHaveLength(0)
+    } finally {
+      Bun.spawn = spawn
+    }
   })
 
   test('没有解释器时安装文档库返回 409，不启动进程', async () => {
@@ -216,12 +265,13 @@ describe('Office 依赖三行', () => {
     const venv = await mkdtemp(join(tmpdir(), 'qywork-venv-'))
     await mkdir(join(venv, 'Scripts'))
     await writeFile(join(venv, 'pyvenv.cfg'), 'include-system-site-packages = false\n')
-    expect(pipCommand(join(venv, 'Scripts', 'python.exe'), 'win32')).not.toContain('--user')
-    const plain = await mkdtemp(join(tmpdir(), 'qywork-python-'))
-    expect(pipCommand(join(plain, 'python.exe'), 'win32')).toContain('--user')
+    const inVenv = join(venv, 'Scripts', 'python.exe')
+    expect(officeInstallCommand(inVenv, 'win32').argv).toEqual([inVenv, 'install.py'])
+    const plain = join(await mkdtemp(join(tmpdir(), 'qywork-python-')), 'python.exe')
+    expect(officeInstallCommand(plain, 'win32').argv).toEqual([plain, 'install.py', '--user'])
   })
 
-  test('pip 安装命令在含空格的解释器与清单目录下照常执行', async () => {
+  test('安装命令在含空格的解释器与脚本目录下照常执行', async () => {
     if (process.platform !== 'win32') return
     const root = await mkdtemp(join(tmpdir(), 'qywork-python '))
     const stub = join(root, 'python.cmd')
@@ -231,6 +281,6 @@ describe('Office 依赖三行', () => {
     inner[inner.indexOf('/k')] = '/c'
     const result = Bun.spawnSync(inner, { cwd: root, stdout: 'pipe', stderr: 'pipe' })
     expect(result.exitCode).toBe(0)
-    expect(result.stdout.toString().trim()).toBe('-m pip install --user -r requirements.txt')
+    expect(result.stdout.toString().trim()).toBe('install.py --user')
   })
 })

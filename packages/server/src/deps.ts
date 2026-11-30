@@ -6,7 +6,7 @@
  */
 
 import { type PortEntry, provide } from '@qywork/agent'
-import type { OfficeHost, QyConfig } from '@qywork/runtime'
+import { type OfficeHost, OfficeStatusPort, type QyConfig } from '@qywork/runtime'
 import type { ContentStore, Store } from '@qywork/store'
 import { CloudSkillPort, LockedSkillsPort, OfficePort } from '@qywork/tools'
 import type { ServerWebSocket } from 'bun'
@@ -61,10 +61,23 @@ export interface CommandDeps {
   builtinSkills?: () => CloudSkillPort | null
 }
 
-/** 会话装配时的 Office 端口：宿主当前提供端口时附带，否则不附带（工具不注册）。 */
-export function officePortOf(deps: Pick<CommandDeps, 'office'>): PortEntry[] {
-  const port = deps.office?.port()
-  return port ? [provide(OfficePort, port)] : []
+/**
+ * 会话装配时的 Office 端口：状态端口始终附带（运行环境一节据此写明文档库是否可用）；宿主当前提供端口时
+ * 附带 `OfficePort`，否则工具不注册。
+ *
+ * 开关开启而文档库不可用时先重新探测：模型或用户在上一轮之后以命令安装了文档库时，本轮即注册 `office`，
+ * 不要求重启或打开设置页。探测只读取已安装的包与注册表（本机实测约 0.12 秒），可用时不重新探测。
+ */
+export async function officePortsOf(deps: Pick<CommandDeps, 'office'>): Promise<PortEntry[]> {
+  const office = deps.office
+  if (!office) return []
+  const now = office.status()
+  if (now.enabled && !now.available) await office.refresh()
+  const port = office.port()
+  return [
+    provide(OfficeStatusPort, { status: () => office.status() }),
+    ...(port ? [provide(OfficePort, port)] : []),
+  ]
 }
 
 /**
