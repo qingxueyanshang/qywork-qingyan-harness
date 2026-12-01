@@ -47,3 +47,9 @@ export const REQUEST_FIELDS: Readonly<Record<ProviderKind, readonly string[]>> =
   // 型号与流式开关在请求路径中，不在请求体中。
   gemini_generate_content: ['systemInstruction', 'contents', 'tools', 'generationConfig'],
 }
+
+/**
+ * Gemini 请求体 `generationConfig` 中适配器会发送的字段，网关同样只转发名单内的字段。
+ * 按更高单价计费的输出在该对象中（`responseModalities` 要求输出图片或音频），网关按型号的文本单价计费。
+ */
+export const GEMINI_GENERATION_FIELDS: readonly string[] = ['maxOutputTokens', 'thinkingConfig']

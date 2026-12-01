@@ -151,6 +151,7 @@ export {
   toTransportCapabilities,
 } from './probe.ts'
 // 模型网关透传上游响应时读取用量：分帧与接口地址的补全规则须与适配器相同，否则网关与客户端对同一地址得出不同的请求路径
+export { applyUsage as applyGeminiUsage, geminiBaseUrl } from './providers/gemini.ts'
 export { normalizeBaseUrl } from './providers/openai-compat.ts'
 // 拉取模型：设置页的「拉取模型」按钮
 export {
@@ -176,7 +177,7 @@ export {
   videoPriceOf,
 } from './pull/pricing.ts'
 // 模型网关只转发适配器会发送的请求字段
-export { REQUEST_FIELDS } from './request-fields.ts'
+export { GEMINI_GENERATION_FIELDS, REQUEST_FIELDS } from './request-fields.ts'
 // 云端技能标记：云端签发、校验与替换，本机解析与回传
 export {
   isSkillPackageId,
