@@ -90,8 +90,9 @@ fn plan(prefs: Option<Preferences>, snapshot: &Snapshot, download_paused: bool, 
     }
 }
 
-/// 应用内安装更新的平台：Windows 运行安装程序，macOS 原地替换应用。Linux 的安装包由系统的包管理器安装，没有该能力。
-const INSTALLS: bool = cfg!(any(windows, target_os = "macos"));
+/// 应用内安装更新的平台：Windows 运行安装程序；macOS 原地替换应用包；Linux 上 AppImage 原地替换文件，
+/// deb 经系统的管理员授权（pkexec，其次为 zenity、kdialog 的密码框）以 dpkg 安装。安装方式由插件按安装包类型选择。
+const INSTALLS: bool = cfg!(any(windows, target_os = "macos", target_os = "linux"));
 
 /// 应用所在位置无法原地替换时的说明。
 #[cfg(target_os = "macos")]
@@ -369,7 +370,7 @@ async fn execute(app: &AppHandle, owner: &UpdateOwner, action: &str) -> Result<(
         crate::sidecar::stop_for_update(app).await;
         // 桌面 worker 是独立进程，安装会替换其可执行文件，必须先结算进行中的请求再终止它。
         // 边界：安装失败时电脑控制不再恢复，能力发布为不可用，由用户重启应用恢复。
-        // 不要移到安装之后：macOS 上随后的重启不等待退出收尾（`exit.rs`），终端与 worker 会成为孤儿进程。
+        // 不要移到安装之后：macOS 与 Linux 上随后的重启不等待退出收尾（`exit.rs`），终端与 worker 会成为孤儿进程。
         // WebView 随外壳退出释放；此时安装仍可能失败，不能永久关闭浏览器宿主。
         let blocking = app.clone();
         let _ = tauri::async_runtime::spawn_blocking(move || {
@@ -383,7 +384,7 @@ async fn execute(app: &AppHandle, owner: &UpdateOwner, action: &str) -> Result<(
             let _ = claim(owner, "cancel").await;
             return Err(error.to_string());
         }
-        // Windows 上插件启动安装程序后即结束本进程，不执行到此处；macOS 上安装只替换应用包，由此重启进入新版本。
+        // Windows 上插件启动安装程序后即结束本进程，不执行到此处；macOS 与 Linux 上安装只替换应用文件，由此重启进入新版本。
         app.request_restart();
     }
     Ok(())

@@ -144,8 +144,8 @@ Release 中各平台的 `SHA256SUMS-*.txt` 可用于校验文件完整性。
 ## Linux 与 macOS
 
 Releases 同时提供 Linux x86_64 的 `.deb`、`.AppImage` 与 macOS 的 `.dmg`（Intel 与 Apple 芯片通用），
-均由[发布工作流](.github/workflows/)构建。Windows 与 macOS 支持应用内安装更新；macOS 上应用须位于「应用程序」文件夹，
-从下载位置或磁盘映像中直接打开时无法替换应用。Linux 需下载新安装包进行更新。
+均由[发布工作流](.github/workflows/)构建。三个系统都支持应用内安装更新：macOS 上应用须位于「应用程序」文件夹，
+从下载位置或磁盘映像中直接打开时无法替换应用；Linux 上 AppImage 原地替换文件，deb 安装时由系统提示输入管理员密码。
 
 - **deb**：依赖已写入包内（`at-spi2-core`，推荐 PipeWire 与 `xdg-desktop-portal`），
   `sudo apt install ./qywork_*.deb` 会一并安装。
