@@ -1377,16 +1377,16 @@ GitHub Actions 的 Windows 映像缺少等线、黑体、楷体等中文补充�
 实测（2026-11-15，`bun run scripts/run-tests.ts packages/ooxml`）：在安装了全部所需字体的 Windows 开发机上 1058 个用例全部运行、
 0 个跳过；设 `GITHUB_ACTIONS=true` 时 255 个跳过，公式用例照常运行；把 `WINDIR` 指向没有字体的目录时 305 个跳过、0 个失败。
 
-## 40. 看页由后台渲染窗口以自研引擎绘制
+## 40. Office 页面由后台渲染窗口以自研引擎绘制
 
-Office 工具的看页（`view_office` 与 `write_office` 提交后的渲染）由桌面端的后台渲染窗口绘制：外壳随主窗口创建一个
+Office 工具查看的页面（`view_office` 与 `write_office` 提交后的渲染）由桌面端的后台渲染窗口绘制：外壳随主窗口创建一个
 不显示、不取得焦点、不出现在任务栏的窗口（`apps/desktop/src-tauri/src/render.rs`），加载 `render.html`，
 向本机服务领取任务（`packages/server/src/render/queue.ts`），以界面预览所用的同一引擎（`@qywork/ooxml`）逐页绘制并交回 PNG；
 工具把结果写入渲染缓存，worker 只从缓存中取页并裁出局部。PDF 原件仍由 worker 直接栅格化。
 
 不经办公软件渲染的理由：办公软件的自动化接口只在 Windows 上可用，macOS 与 Linux 上转可编辑 PPT 无法检查页面；
 Windows 上定制版 WPS 注册为 PowerPoint 的服务程序、PowerPoint 正显示对话框时，实例无法启动（第 5.8 节）。
-后台窗口的理由：引擎依赖浏览器的 Canvas 与 `FontFace`，sidecar 中没有画布；主窗口隐藏到托盘、智能体在后台运行时同样需要看页，
+后台窗口的理由：引擎依赖浏览器的 Canvas 与 `FontFace`，sidecar 中没有画布；主窗口隐藏到托盘、智能体在后台运行时同样需要查看页面，
 因此不借用主窗口，也不借用内置浏览器的页签（页签显示在用户的面板中）。
 
 实测（2026-12-01）：Windows（WebView2）与 Linux（WebKitGTK，Xvfb）上不显示的窗口完整绘制，与 Edge 的结果相比只有抗锯齿差异；
@@ -1396,5 +1396,25 @@ Windows 上定制版 WPS 注册为 PowerPoint 的服务程序、PowerPoint 正�
 - 重算、目录页码回填与导出 PDF 仍需 Windows 上的 WPS 或 Microsoft Office：自研引擎不计算公式、不导出 PDF。
 - xlsx 的页按已用区域划分（先向下、再向右），不读取打印区域与分页符：引擎不实现打印排版。
 - 引擎未显示的内容按种类列在回执中（与预览的能力边界同一份名称，`apps/web/src/components/office/boundary.ts`）。
-- 没有桌面端（命令行运行）时看页答复不可用；渲染窗口曾经在线而未领取或未交回时，按期限答复未响应，不无限等待。
+- 没有桌面端（命令行运行）时查看页面答复不可用；渲染窗口曾经在线而未领取或未交回时，按期限答复未响应，不无限等待。
+- 缺少字体与缺字时的字体依次取宋体与其他系统上与之对应的中文字体（`fallbackFont`：Songti SC、Noto Serif CJK SC 等），
+  都没有时取文档字体中主机已有的第一个；预览与渲染窗口相同。问题记录（2026-12-01）：只取宋体时，没有宋体的 Linux 上
+  pptx 与 docx 的渲染全部失败（「本机没有宋体」「字体集中没有回退字体：宋体」），macOS 同样没有宋体。
+  检查脚本 `scripts/render-window-e2e.ts` 以开发构建的外壳查看一份 pptx 与一份 docx，持续集成在 macOS 与 Linux 上运行。
 
+
+## 41. macOS 只发布通用安装包，应用内安装更新
+
+macOS 的安装包为 Intel 与 Apple 芯片通用的一个包（`universal-apple-darwin`），更新清单中 `darwin-x86_64` 与 `darwin-aarch64`
+指向同一个包；应用内安装更新与 Windows 共用流程（检查、下载、验签、等待任务结束、安装），安装替换应用包后重启进入新版本。
+
+通用包的理由：问题记录（2026-12-01，macOS 用户的会话导出）中，Apple 芯片的电脑装的是 Intel 版，经 Rosetta 运行，Python 环境中
+混有两种芯片的包，文档库无法加载；按芯片分别下载时，用户无从判断应选哪一个。两种芯片的门禁仍各在架构匹配的 runner 上运行：
+sidecar 运行时是构建机上 Bun 可执行文件的副本，编译后在本机自检，arm64 runner 无法运行 x86_64 的运行时。
+
+- 打包需要每个 externalBin 的三份文件：两种芯片的各一份（外壳按芯片分别编译时复制），与以 lipo 合并的一份（放入安装包）；
+  Tauri 只合并外壳本身。发布工作流检查安装包中每个可执行文件都含两种芯片，并在两种 runner 上运行一次。
+- 应用从下载位置直接打开时，系统在只读的隔离路径（AppTranslocation）中运行它；从磁盘映像中打开时位于只读的挂载卷。
+  两种情况下安装无法替换应用，下载之前即答复「QyWork 未位于「应用程序」文件夹……」（同一份会话导出中 Office 工具的路径即为
+  `/private/var/folders/…/AppTranslocation/…`）。不可写而非只读的目录（标准用户的「应用程序」文件夹）由更新插件请求管理员授权。
+- 安装之前结束终端与电脑控制的 worker：macOS 上安装后的重启不经过退出收尾，此时才结束会留下孤儿进程。

@@ -175,9 +175,9 @@ describe('桌面发布清单', () => {
 
   test('Apple 签名配置完整时才传给打包器，空值与缺项不导入证书', () => {
     const workflow = Bun.YAML.parse(workflowText('release-macos.yml')) as {
-      jobs: { release: { steps: { id?: string; run?: string; env?: Record<string, string> }[] } }
+      jobs: { universal: { steps: { id?: string; run?: string; env?: Record<string, string> }[] } }
     }
-    const steps = workflow.jobs.release.steps
+    const steps = workflow.jobs.universal.steps
     const apple = steps.find((step) => step.id === 'apple')!
     const tauri = steps.find((step) => step.id === 'tauri')!
     const credentials = {
@@ -232,21 +232,47 @@ describe('桌面发布清单', () => {
     }
   })
 
-  /** 两种架构各用匹配架构的 runner：外部二进制按 `rustc -vV` 的宿主三元组命名。 */
-  test('macOS 发布覆盖 x86_64 与 arm64 两种目标', () => {
-    const workflow = workflowText('release-macos.yml')
+  /**
+   * macOS 只发布一个通用安装包。两种芯片的门禁各用架构匹配的 runner：sidecar 运行时按 `rustc -vV` 的宿主三元组命名，
+   * 编译后在本机自检。打包时 Tauri 只合并外壳本身，两个 externalBin 须由工作流以 lipo 合并为 `-universal-apple-darwin`；
+   * 缺少合并的文件时打包失败，合并后缺少某一芯片时安装包在该芯片上无法运行。
+   */
+  test('macOS 发布一个通用安装包，两种芯片各运行门禁与安装包检查', () => {
+    type Step = { id?: string; name?: string; run?: string; with?: { args?: string } }
+    type Job = {
+      needs?: string
+      'runs-on': string
+      strategy?: { matrix: { include: { runner: string }[] } }
+      steps: Step[]
+    }
+    const workflow = Bun.YAML.parse(workflowText('release-macos.yml')) as {
+      jobs: { gate: Job; universal: Job; verify: Job }
+    }
+    const runners = (job: Job) => job.strategy?.matrix.include.map((m) => m.runner).sort()
+    expect(runners(workflow.jobs.gate)).toEqual(['macos-15-intel', 'macos-latest'])
+    expect(runners(workflow.jobs.verify)).toEqual(['macos-15-intel', 'macos-latest'])
+    expect(workflow.jobs.gate.steps.some((step) => step.run === 'bun run gate')).toBe(true)
+    expect([workflow.jobs.universal.needs, workflow.jobs.verify.needs]).toEqual([
+      'gate',
+      'universal',
+    ])
 
-    expect(workflow).toContain('x86_64-apple-darwin')
-    expect(workflow).toContain('aarch64-apple-darwin')
-    expect(workflow).toContain('macos-15-intel')
-    expect(workflow).toContain('macos-latest')
+    const steps = workflow.jobs.universal.steps
+    const args = steps.find((step) => step.id === 'tauri')?.with?.args?.split(/\s+/)
+    expect(args).toContain('universal-apple-darwin')
+    const merge = steps.find((step) => step.name === 'Merge external binaries')?.run ?? ''
+    expect(merge).toContain('for name in qy qy-computer-host')
+    expect(merge).toContain('lipo -create -output "$bin/$name-universal-apple-darwin"')
+    const archs = steps.find((step) => step.name === 'Check architectures')?.run ?? ''
+    expect(archs).toContain('x86_64')
+    expect(archs).toContain('arm64')
   })
 
   test('macOS 打包保留 DMG 子命令输出', () => {
     const workflow = Bun.YAML.parse(workflowText('release-macos.yml')) as {
-      jobs: { release: { steps: { id?: string; with?: { args?: string } }[] } }
+      jobs: { universal: { steps: { id?: string; with?: { args?: string } }[] } }
     }
-    const args = workflow.jobs.release.steps.find((step) => step.id === 'tauri')?.with?.args
+    const args = workflow.jobs.universal.steps.find((step) => step.id === 'tauri')?.with?.args
     expect(args?.split(/\s+/)).toContain('--verbose')
   })
 

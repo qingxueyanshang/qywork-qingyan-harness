@@ -90,13 +90,64 @@ fn plan(prefs: Option<Preferences>, snapshot: &Snapshot, download_paused: bool, 
     }
 }
 
+/// 应用内安装更新的平台：Windows 运行安装程序，macOS 原地替换应用。Linux 的安装包由系统的包管理器安装，没有该能力。
+const INSTALLS: bool = cfg!(any(windows, target_os = "macos"));
+
+/// 应用所在位置无法原地替换时的说明。
+#[cfg(target_os = "macos")]
+const NOT_IN_APPLICATIONS: &str =
+    "QyWork 未位于「应用程序」文件夹，无法自动安装更新。请将 QyWork 移至「应用程序」文件夹后重新打开。";
+
+/// 应用包能否原地替换：从下载位置直接打开的应用由系统在隔离路径（AppTranslocation）中运行，
+/// 从磁盘映像中打开的应用位于映像的挂载卷，两处都是只读的，安装在替换应用时失败。
+/// 不可写但不是只读的目录（标准用户的「应用程序」文件夹）由更新插件请求管理员授权，不在此列。
+#[cfg(target_os = "macos")]
+fn replaceable(bundle: &std::path::Path) -> bool {
+    let translocated = bundle
+        .components()
+        .any(|c| c.as_os_str() == "AppTranslocation");
+    !translocated && !read_only_volume(bundle)
+}
+
+/// `path` 所在的卷是否以只读方式挂载。无法判定时按可写处理，由安装步骤报告实际的错误。
+#[cfg(target_os = "macos")]
+fn read_only_volume(path: &std::path::Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let mut stat = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: `path` 以 NUL 结尾；`stat` 只在调用成功后读取。
+    if unsafe { libc::statfs(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+        return false;
+    }
+    // SAFETY: statfs 返回 0 时已写入整个结构。
+    let stat = unsafe { stat.assume_init() };
+    stat.f_flags & libc::MNT_RDONLY as u32 != 0
+}
+
+/// 本次运行能否在应用内安装更新；不能时为原因。只在下载之前检查：位置在运行期间不变。
+fn install_location_error() -> Option<&'static str> {
+    #[cfg(target_os = "macos")]
+    {
+        // 可执行文件位于 `<应用包>/Contents/MacOS/`。
+        let exe = std::env::current_exe().ok()?;
+        let bundle = exe.ancestors().nth(3)?;
+        if !replaceable(bundle) {
+            return Some(NOT_IN_APPLICATIONS);
+        }
+    }
+    None
+}
+
 pub fn owner() -> UpdateOwner {
-    #[cfg(windows)]
-    let key = crate::hostkey::new_host_key();
-    // 非 Windows 平台没有安装更新实现，空串表示不向 sidecar 发送 `updateHostKey`，该能力不存在。
-    #[cfg(not(windows))]
-    let key = String::new();
-    let enabled = cfg!(windows)
+    // 没有安装更新能力的平台以空串表示不向 sidecar 发送 `updateHostKey`，该能力不存在。
+    let key = if INSTALLS {
+        crate::hostkey::new_host_key()
+    } else {
+        String::new()
+    };
+    let enabled = INSTALLS
         && !tauri::is_dev()
         && option_env!("QYWORK_UPDATER_PUBLIC_KEY").is_some_and(|s| !s.trim().is_empty());
     Arc::new(Owner {
@@ -213,7 +264,6 @@ async fn execute(app: &AppHandle, owner: &UpdateOwner, action: &str) -> Result<(
             inner.snapshot.version = None;
             inner.snapshot.notes.clear();
         }
-        let exit_app = app.clone();
         let update = app
             .updater_builder()
             .pubkey(
@@ -229,14 +279,6 @@ async fn execute(app: &AppHandle, owner: &UpdateOwner, action: &str) -> Result<(
                 client
                     .connect_timeout(Duration::from_secs(30))
                     .read_timeout(Duration::from_secs(60))
-            })
-            .on_before_exit(move || {
-                crate::terminal::shutdown(&exit_app.state::<crate::terminal::TerminalHandle>());
-                // 桌面 worker 是独立进程，安装程序会替换其可执行文件，必须先结算进行中的
-                // 请求再终止它。边界：安装失败时电脑控制不再恢复，能力发布为不可用，
-                // 由用户重启应用恢复。
-                crate::desktop::shutdown();
-                // WebView 随外壳退出释放；此时安装程序仍可能启动失败，不能永久关闭浏览器宿主。
             })
             .build()
             .map_err(|e| e.to_string())?
@@ -257,6 +299,9 @@ async fn execute(app: &AppHandle, owner: &UpdateOwner, action: &str) -> Result<(
             inner.snapshot.stage = "latest";
         }
     } else if action == "download" {
+        if let Some(error) = install_location_error() {
+            return Err(error.into());
+        }
         let update = owner.inner.lock().update.clone().ok_or("请先检查更新")?;
         let mut received: u64 = 0;
         let downloaded = update.download(
@@ -319,15 +364,27 @@ async fn execute(app: &AppHandle, owner: &UpdateOwner, action: &str) -> Result<(
             claim(owner, "cancel").await?;
             return Err("更新已取消".into());
         }
-        // 安装程序替换 qy 的可执行文件。sidecar 在此之前自行停止，运行中的命令进程树、MCP 与插件随之结束；
+        // 安装替换 qy 的可执行文件。sidecar 在此之前自行停止，运行中的命令进程树、MCP 与插件随之结束；
         // 安装态期间监督器不恢复它。
         crate::sidecar::stop_for_update(app).await;
+        // 桌面 worker 是独立进程，安装会替换其可执行文件，必须先结算进行中的请求再终止它。
+        // 边界：安装失败时电脑控制不再恢复，能力发布为不可用，由用户重启应用恢复。
+        // 不要移到安装之后：macOS 上随后的重启不等待退出收尾（`exit.rs`），终端与 worker 会成为孤儿进程。
+        // WebView 随外壳退出释放；此时安装仍可能失败，不能永久关闭浏览器宿主。
+        let blocking = app.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            crate::terminal::shutdown(&blocking.state::<crate::terminal::TerminalHandle>());
+            crate::desktop::shutdown();
+        })
+        .await;
         if let Err(error) = update.install(bytes) {
-            // 安装程序可能在清理子进程后启动失败；解除安装态，原监督器恢复服务。
+            // 安装可能在清理子进程后失败；解除安装态，原监督器恢复服务。
             owner.inner.lock().snapshot.stage = "error";
             let _ = claim(owner, "cancel").await;
             return Err(error.to_string());
         }
+        // Windows 上插件启动安装程序后即结束本进程，不执行到此处；macOS 上安装只替换应用包，由此重启进入新版本。
+        app.request_restart();
     }
     Ok(())
 }
@@ -402,6 +459,21 @@ mod tests {
             "darwin-aarch64-app".into()
         ])));
         assert!(!super::platform_absent(&Error::ReleaseNotFound));
+    }
+
+    /// 原始失败形状：从下载位置直接打开的应用运行在 `/private/var/folders/…/AppTranslocation/…/QyWork.app`，
+    /// 安装无法替换它；从磁盘映像中打开时位于只读的挂载卷。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn translocated_or_read_only_bundles_are_not_replaced_in_place() {
+        use std::path::Path;
+        assert!(!super::replaceable(Path::new(
+            "/private/var/folders/xy/abc/T/AppTranslocation/0A1B2C3D/d/QyWork.app"
+        )));
+        // 系统卷以只读方式挂载。
+        assert!(super::read_only_volume(Path::new("/System")));
+        assert!(!super::replaceable(Path::new("/System/Applications/Calculator.app")));
+        assert!(super::replaceable(&std::env::temp_dir()));
     }
 
     use super::*;

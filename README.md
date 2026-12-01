@@ -130,7 +130,7 @@ Graph 由 Agent 根据任务生成，不需要事先写固定流程。临时子 
 
 ## 快速开始
 
-1. 从 [GitHub Releases](https://github.com/qingxueyanshang/qywork-qingyan-harness/releases/latest) 下载对应系统与架构的安装包：Windows x64 `.exe`、macOS Intel / Apple Silicon `.dmg`、Linux x64 `.deb` 或 `.AppImage`。
+1. 从 [GitHub Releases](https://github.com/qingxueyanshang/qywork-qingyan-harness/releases/latest) 下载对应系统与架构的安装包：Windows x64 `.exe`、macOS `.dmg`（Intel 与 Apple 芯片通用）、Linux x64 `.deb` 或 `.AppImage`。
 2. 首次启动时登录 QyWork 账号即可使用内置模型；也可选择“使用自己的 API key”，在“系统设置”中填写接口地址、API Key 和模型名称。
 3. 点击“新建 work”，选择项目目录，输入任务。
 
@@ -143,8 +143,9 @@ Release 中各平台的 `SHA256SUMS-*.txt` 可用于校验文件完整性。
 
 ## Linux 与 macOS
 
-Releases 同时提供 Linux x86_64 的 `.deb`、`.AppImage` 与 macOS Intel / Apple Silicon 的 `.dmg`，
-均由[发布工作流](.github/workflows/)构建。应用内自动安装更新目前仅支持 Windows；macOS 与 Linux 需下载新安装包进行更新。
+Releases 同时提供 Linux x86_64 的 `.deb`、`.AppImage` 与 macOS 的 `.dmg`（Intel 与 Apple 芯片通用），
+均由[发布工作流](.github/workflows/)构建。Windows 与 macOS 支持应用内安装更新；macOS 上应用须位于「应用程序」文件夹，
+从下载位置或磁盘映像中直接打开时无法替换应用。Linux 需下载新安装包进行更新。
 
 - **deb**：依赖已写入包内（`at-spi2-core`，推荐 PipeWire 与 `xdg-desktop-portal`），
   `sudo apt install ./qywork_*.deb` 会一并安装。

@@ -1,8 +1,13 @@
 name: macOS Release
 
-# 两种架构各使用架构匹配的 runner，不由一个 job 生成两种架构：`bin/qy` 与 `bin/qy-computer-host`
-# 都按 `rustc -vV` 的宿主三元组命名，sidecar 编译完成后还会在本机执行一次自检，arm64 runner
-# 既无法生成也无法运行 x86_64 的产物。
+# macOS 只发布一个通用安装包（Intel 与 Apple 芯片），更新清单中 darwin-x86_64 与 darwin-aarch64 都指向它。
+#
+# 1. gate：两种芯片各在架构匹配的 runner 上运行门禁，并提供本芯片的 sidecar 运行时。`bin/qy` 是构建机上 Bun 可执行文件的副本，
+#    按 `rustc -vV` 的宿主三元组命名，编译后在本机自检；arm64 runner 既无法生成也无法运行 x86_64 的运行时。
+# 2. universal：以 lipo 把两种芯片的运行时与 computer-host 合并为通用二进制，按 universal-apple-darwin 打包并创建草稿发布。
+#    打包需要每个 externalBin 的三份文件：两种芯片的各一份（外壳按芯片分别编译时复制），与合并后的一份（放入安装包）；
+#    Tauri 只合并外壳本身，不合并 externalBin。
+# 3. verify：在两种 runner 上各检查一次安装包：每个可执行文件含两种芯片，sidecar 以本机芯片运行并通过自检，应用能够启动。
 
 on:
   workflow_dispatch:
@@ -15,15 +20,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: Build macOS ${{ matrix.arch }} installer
+  gate:
+    name: Gate on macOS ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
-      # 两个 job 向同一个 tag 的草稿 Release 上传，并发时各自创建该 Release。
-      # 串行运行时，第二个 job 使用第一个 job 创建的 Release。
-      max-parallel: 1
-      fail-fast: false
+      fail-fast: true
       matrix:
         include:
           - runner: macos-15-intel
@@ -32,6 +34,45 @@ jobs:
           - runner: macos-latest
             target: aarch64-apple-darwin
             arch: arm64
+    env:
+      CI: true
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Prepare release
+        uses: ./.github/actions/release-prepare
+        with:
+          updater-public-key: ${{ vars.QYWORK_UPDATER_PUBLIC_KEY }}
+          updater-private-key: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+
+      - name: Set up build
+        uses: ./.github/actions/setup-build
+
+      - name: Run release gate
+        run: bun run gate
+
+      # 制品不保留文件权限，可执行位须经 tar 保留。
+      - name: Pack sidecar runtime
+        shell: bash
+        run: tar -cf sidecar-runtime.tar -C apps/desktop/src-tauri/bin "qy-${{ matrix.target }}"
+
+      - name: Upload sidecar runtime
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sidecar-runtime-${{ matrix.target }}
+          path: sidecar-runtime.tar
+          if-no-files-found: error
+          retention-days: 3
+
+  universal:
+    name: Build macOS universal installer
+    needs: gate
+    runs-on: macos-latest
+    timeout-minutes: 60
     env:
       CI: true
 
@@ -77,10 +118,30 @@ jobs:
       - name: Set up build
         uses: ./.github/actions/setup-build
         with:
-          targets: ${{ matrix.target }}
+          targets: x86_64-apple-darwin,aarch64-apple-darwin
 
-      - name: Run release gate
-        run: bun run gate
+      - name: Download sidecar runtimes
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: sidecar-runtime-*
+          path: .tmp/sidecar-runtimes
+
+      # computer-host 的编译命令与目录和外壳的构建脚本相同（`build.rs` 的 `build_worker`），随后打包时构建脚本取得同一份产物。
+      - name: Merge external binaries
+        shell: bash
+        run: |
+          bin=apps/desktop/src-tauri/bin
+          for pack in .tmp/sidecar-runtimes/*/sidecar-runtime.tar; do tar -xf "$pack" -C "$bin"; done
+          for target in x86_64-apple-darwin aarch64-apple-darwin; do
+            cargo build --release --locked --manifest-path apps/desktop/native/computer-host/Cargo.toml \
+              --target "$target" --target-dir .tmp/cargo-target/computer-host
+            cp ".tmp/cargo-target/computer-host/$target/release/qy-computer-host" "$bin/qy-computer-host-$target"
+          done
+          for name in qy qy-computer-host; do
+            lipo -create -output "$bin/$name-universal-apple-darwin" \
+              "$bin/$name-x86_64-apple-darwin" "$bin/$name-aarch64-apple-darwin"
+            echo "$name: $(lipo -archs "$bin/$name-universal-apple-darwin")"
+          done
 
       - name: Build installer and create draft release
         id: tauri
@@ -92,7 +153,7 @@ jobs:
         with:
           projectPath: apps/desktop
           tauriScript: bun run tauri
-          args: --verbose --target ${{ matrix.target }} --bundles app,dmg --config ../../.tmp/updater-config.json
+          args: --verbose --target universal-apple-darwin --bundles app,dmg --config ../../.tmp/updater-config.json
           tagName: v__VERSION__
           releaseName: QyWork v__VERSION__
           releaseCommitish: ${{ github.sha }}
@@ -102,10 +163,46 @@ jobs:
           generateReleaseNotes: true
           releaseBody: ${{ steps.prepare.outputs.notes }}
 
+      - name: Check architectures
+        shell: bash
+        run: |
+          app=".tmp/cargo-target/universal-apple-darwin/release/bundle/macos/QyWork.app"
+          [ -d "$app" ] || { echo "Missing $app" >&2; exit 1; }
+          status=0
+          count=0
+          while IFS= read -r -d '' file; do
+            file -b "$file" | grep -q 'Mach-O' || continue
+            count=$((count + 1))
+            archs=" $(lipo -archs "$file") "
+            case "$archs" in *" x86_64 "*) ;; *) echo "Missing x86_64: $file ($archs)" >&2; status=1 ;; esac
+            case "$archs" in *" arm64 "*) ;; *) echo "Missing arm64: $file ($archs)" >&2; status=1 ;; esac
+          done < <(find "$app" -type f -print0)
+          echo "Checked $count Mach-O files."
+          [ "$count" -ge 3 ] || { echo "Expected the shell, qy and qy-computer-host." >&2; exit 1; }
+          exit "$status"
+
+      # 两种芯片的应用内更新都取这一个包：清单中两项的地址相同，均指向通用包，且带签名。
+      - name: Check updater manifest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="$(tr -d '[:space:]' < VERSION)"
+          mkdir -p .tmp/manifest
+          gh release download "v$version" -p latest.json -D .tmp/manifest --clobber
+          x64="$(jq -r '.platforms["darwin-x86_64"].url // empty' .tmp/manifest/latest.json)"
+          arm="$(jq -r '.platforms["darwin-aarch64"].url // empty' .tmp/manifest/latest.json)"
+          sigs="$(jq -r '[.platforms["darwin-x86_64"].signature, .platforms["darwin-aarch64"].signature] | map(select(. != null and . != "")) | length' .tmp/manifest/latest.json)"
+          echo "darwin-x86_64: $x64"
+          echo "darwin-aarch64: $arm"
+          case "$x64" in *_universal.app.tar.gz) ;; *) echo "darwin-x86_64 does not point to the universal package." >&2; exit 1 ;; esac
+          [ "$x64" = "$arm" ] || { echo "darwin-x86_64 and darwin-aarch64 differ." >&2; exit 1; }
+          [ "$sigs" = 2 ] || { echo "Missing updater signatures." >&2; exit 1; }
+
       - name: Create checksum
         shell: bash
         run: |
-          bundle=".tmp/cargo-target/${{ matrix.target }}/release/bundle/dmg"
+          bundle=".tmp/cargo-target/universal-apple-darwin/release/bundle/dmg"
           installers=("$bundle"/*.dmg)
           # glob 未匹配时原样保留在数组中，先按文件是否存在清除，报告的个数才准确。
           [ -f "${installers[0]}" ] || installers=()
@@ -114,7 +211,7 @@ jobs:
             exit 1
           fi
           ( cd "$bundle" && shasum -a 256 "$(basename "${installers[0]}")" ) \
-            > "SHA256SUMS-macos-${{ matrix.arch }}${{ steps.apple.outputs.suffix }}.txt"
+            > "SHA256SUMS-macos-universal${{ steps.apple.outputs.suffix }}.txt"
 
       - name: Upload checksum to draft release
         shell: bash
@@ -123,4 +220,79 @@ jobs:
         run: |
           version="$(tr -d '[:space:]' < VERSION)"
           gh release upload "v$version" \
-            "SHA256SUMS-macos-${{ matrix.arch }}${{ steps.apple.outputs.suffix }}.txt" --clobber
+            "SHA256SUMS-macos-universal${{ steps.apple.outputs.suffix }}.txt" --clobber
+
+      - name: Upload app for verification
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-app
+          path: .tmp/cargo-target/universal-apple-darwin/release/bundle/macos/QyWork.app.tar.gz
+          if-no-files-found: error
+          retention-days: 3
+
+  verify:
+    name: Verify on macOS ${{ matrix.arch }}
+    needs: universal
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: x86_64
+            node_arch: x64
+          - runner: macos-latest
+            arch: arm64
+            node_arch: arm64
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Download app
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: macos-app
+          path: .tmp/verify
+
+      # 通用二进制按本机芯片运行：在 Rosetta 下运行 x86_64 部分时 `process.arch` 为 x64。
+      - name: Run sidecar natively
+        shell: bash
+        run: |
+          tar -xzf .tmp/verify/QyWork.app.tar.gz -C .tmp/verify
+          app=.tmp/verify/QyWork.app
+          [ "$(uname -m)" = "${{ matrix.arch }}" ] || { echo "Runner is $(uname -m)." >&2; exit 1; }
+          arch="$("$app/Contents/MacOS/qy" -e 'console.log(process.arch)')"
+          echo "qy runs as $arch"
+          [ "$arch" = "${{ matrix.node_arch }}" ] || exit 1
+          version="$("$app/Contents/MacOS/qy" "$app/Contents/Resources/sidecar/index.js" --version)"
+          expected="$(tr -d '[:space:]' < VERSION)"
+          echo "sidecar reports $version"
+          [ "$version" = "$expected" ] || exit 1
+
+      # 应用启动后由外壳启动 sidecar；60 秒内 sidecar 运行且外壳未退出即通过。
+      - name: Launch app
+        shell: bash
+        run: |
+          app="$PWD/.tmp/verify/QyWork.app"
+          "$app/Contents/MacOS/qywork" > .tmp/verify/shell.log 2>&1 &
+          shell=$!
+          for _ in $(seq 60); do
+            if ! kill -0 "$shell" 2>/dev/null; then
+              echo "The app exited." >&2
+              cat .tmp/verify/shell.log >&2
+              exit 1
+            fi
+            if pgrep -f "$app/Contents/Resources/sidecar/index.js" > /dev/null; then
+              echo "The app started its sidecar."
+              kill "$shell"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "The sidecar did not start within 60 seconds." >&2
+          cat .tmp/verify/shell.log >&2
+          exit 1
