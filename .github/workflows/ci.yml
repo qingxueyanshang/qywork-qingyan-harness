@@ -51,7 +51,7 @@ jobs:
       - name: Run gate
         run: bun run gate
 
-  # 后台渲染窗口在 macOS（WKWebView）与 Linux（WebKitGTK）上绘制页面：开发构建的外壳连接脚本启动的服务，
+  # 后台渲染窗口在 macOS（WKWebView，Apple 芯片与 Intel）与 Linux（WebKitGTK）上绘制页面：开发构建的外壳连接脚本启动的服务，
   # 模拟的模型经 view_office 查看一份 pptx（scripts/render-window-e2e.ts）。Windows 上的同一检查在本机运行。
   # Linux runner 没有中文字体，安装发行版的 Noto CJK：macOS 与 Linux 上缺字字体取与宋体对应的中文字体（`fallbackFont`）。
   render-window:
@@ -63,6 +63,7 @@ jobs:
       matrix:
         os:
           - macos-latest
+          - macos-15-intel
           - ubuntu-latest
     env:
       CI: true

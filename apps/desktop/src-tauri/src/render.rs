@@ -14,6 +14,9 @@ pub fn build(app: &AppHandle, script: &str) -> tauri::Result<()> {
         .focused(false)
         .skip_taskbar(true)
         .inner_size(800.0, 600.0)
+        // 不显示的窗口中 WKWebView 默认限制并暂停页面的任务：macOS 持续集成中一页 PPT 需 14 秒，Word 交回第 1 页后
+        // 90 秒没有进展。关闭该限制（macOS 14 起生效；其他平台忽略此项）。
+        .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
         .initialization_script(script);
     // 与主窗口共用用户数据目录，环境参数必须完全相同，见 `shell_browser_args`。
     #[cfg(windows)]
