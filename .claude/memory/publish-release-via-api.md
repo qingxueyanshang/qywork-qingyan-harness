@@ -69,4 +69,7 @@ GitHub 令牌，直接调用仓库接口。该脚本在 `.tmp/` 下、不入库�
 - 调用 `.tmp/scratch/` 下这些脚本时，同样须先在当前会话中设置上述三项编码：脚本内部设置的 `$OutputEncoding` 只作用于脚本作用域，
   `git credential fill` 仍报「missing protocol field」（v0.3.30 实测）。
 - 官网的下载清单地址是 `https://qywork.io/download/latest.json`（单数 `download`），由服务器每 10 分钟同步一次，
-  同步记录在服务器的 `/opt/qywork-cloud/downloads/mirror.log`；同步后版本公告自动写入。
+  同步记录在服务器的 `/opt/qywork-cloud/downloads/mirror.log`；同步后版本公告自动写入。公开 15 分钟后仍未同步时先读该日志，
+  需要立即同步时经 SSH 执行 `/opt/qywork-cloud/infra/mirror-release.sh >> /opt/qywork-cloud/downloads/mirror.log 2>&1`。
+  GitHub 返回的附件清单与 `latest.json` 可能分别是较早的内容（v0.3.39 两种都出现过，附件清单晚 10 分钟以上）；
+  同步脚本此时同步能对应的平台、记为未完成并在下次执行时重新同步（云端 c1b8a6e）。核对官网清单的平台数与发布中的 `latest.json` 相同。
