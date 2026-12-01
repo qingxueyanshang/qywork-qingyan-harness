@@ -432,6 +432,7 @@ export {
   type SquareMineItem,
   type SquarePublishManifest,
   type SquarePublishSource,
+  type SquareSource,
   type SquareStatus,
   type SquareWorkFormat,
   squareMediaMime,

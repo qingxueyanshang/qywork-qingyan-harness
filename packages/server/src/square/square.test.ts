@@ -56,11 +56,13 @@ function publish(
     summary: '',
     author: '用户 a1b2c3',
     cover: checked.cover ? sha(list.find((f) => f.path === checked.cover)!.bytes) : null,
+    icon: null,
     version: 1,
     updatedAt: '2026-11-27T00:00:00.000Z',
     source: 'upload',
     repo: null,
     license: null,
+    homepage: null,
     meta: checked.meta,
     files: list.map((f) => ({
       path: f.path,

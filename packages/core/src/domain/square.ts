@@ -62,22 +62,35 @@ export interface SquareFile {
   mime: string
 }
 
+/**
+ * 条目的来源。`upload` 为用户上传；`github` 与 `curated` 为官方收录：`github` 的内容取自 GitHub 仓库并随仓库更新，
+ * `curated` 由后台直接录入（MCP 的启动配置），与是否开源无关。官方收录的条目在界面上显示「官方收录」与来源名称，
+ * 不显示执行收录的账号。
+ */
+export type SquareSource = 'upload' | 'github' | 'curated'
+
 /** 列表中的一个条目：最新的已上架版本。 */
 export interface SquareCard {
   id: string
   kind: SquareKind
   title: string
   summary: string
-  /** 发布者的用户名；GitHub 收录的条目为仓库（`owner/name`）。 */
+  /** 上传的条目为发布者的用户名；官方收录的条目为来源名称：GitHub 收录为仓库所有者，后台录入为填写的来源名称。 */
   author: string
   /** 封面文件的哈希；没有封面时为 null。 */
   cover: string | null
+  /** 图标文件的哈希，与封面同样经 `GET /v1/square/files/<hash>` 读取；没有图标时为 null，界面显示类型图标。 */
+  icon: string | null
   version: number
   /** 该版本通过审核的时刻。 */
   updatedAt: string
-  source: 'upload' | 'github'
+  source: SquareSource
+  /** GitHub 仓库（`owner/name`）；没有时为 null。 */
   repo: string | null
+  /** 许可证的 SPDX 标识；没有时为 null。 */
   license: string | null
+  /** 来源的地址：GitHub 收录为仓库或其中的目录，后台录入为填写的链接、未填写时为仓库；都没有时为 null。 */
+  homepage: string | null
 }
 
 export interface SquareDetail extends SquareCard {
@@ -99,8 +112,8 @@ export interface SquareMineItem {
   /** 有已上架的版本：新版本审核期间仍提供该版本。 */
   listed: boolean
   updatedAt: string
-  /** GitHub 收录的条目没有手动发布的新版本：新版本由云端定时检查仓库的标签生成。 */
-  source: 'upload' | 'github'
+  /** 只列出本人上传的条目，取值恒为 `upload`。已发布的电脑端按它决定是否显示「发布新版本」，云端须继续返回。 */
+  source: 'upload'
 }
 
 /** 可从 GitHub 仓库收录的类型：仓库（或其中的子目录）的内容即快照的布局。 */

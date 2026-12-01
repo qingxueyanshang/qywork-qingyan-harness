@@ -3,8 +3,9 @@
  * `gallery` 为封面网格，用于有封面的类型；`list` 为图标加简介的双列行，用于没有封面的类型。
  */
 
-import type { SquareKind } from '@qywork/core'
-import type { JSX } from 'solid-js'
+import type { SquareCard, SquareKind } from '@qywork/core'
+import { type JSX, Show } from 'solid-js'
+import { squareFileUrl } from '../../lib/store/square.ts'
 import {
   IconCanvas,
   IconImage,
@@ -32,4 +33,21 @@ export const KIND_VIEW: Record<SquareKind, KindView> = {
   mcp: { icon: IconTerminal, layout: 'list' },
   pet: { icon: IconPaw, layout: 'gallery', contain: true },
   skin: { icon: IconPalette, layout: 'gallery' },
+}
+
+/** 条目的图标：有图标文件时显示该图片，否则显示类型图标。尺寸由所在位置的 `.square-icon` 规则决定。 */
+export function SquareIcon(props: { card: SquareCard; size: number }) {
+  const view = KIND_VIEW[props.card.kind]
+  return (
+    <span class="square-icon">
+      <Show
+        when={props.card.icon}
+        fallback={
+          <view.icon size={props.size} {...(view.iconClass ? { class: view.iconClass } : {})} />
+        }
+      >
+        {(hash) => <img src={squareFileUrl(hash())} alt="" loading="lazy" />}
+      </Show>
+    </span>
+  )
 }

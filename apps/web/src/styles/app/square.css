@@ -167,7 +167,8 @@
   padding: var(--s-2) var(--s-3) 10px;
 }
 
-/* 双列行：图标、标题与简介，右侧为操作。 */
+/* 双列行：图标、标题与来源名、简介，右侧为操作。顶部对齐：同一行两列的简介行数不同时，标题仍在同一高度。
+   操作按钮的上边距等于 `.square-row-main` 的上内距，与图标和标题顶部对齐。 */
 .square-list {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -175,7 +176,7 @@
 }
 .square-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--s-2);
   min-width: 0;
   padding: 0 var(--s-3) 0 0;
@@ -187,15 +188,20 @@
 .square-row:hover {
   border-color: var(--border-strong);
 }
+.square-row > .btn-ghost {
+  margin-top: var(--s-3);
+}
 .square-row-main {
   flex: 1;
+  align-self: stretch;
   min-width: 0;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--s-3);
   padding: var(--s-3);
   text-align: left;
 }
+/* 条目的图标（`SquareIcon`）与发布窗口中选择卡片的类型图标。图标文件填满整个方块。 */
 .square-icon {
   flex: none;
   display: grid;
@@ -206,6 +212,13 @@
   border-radius: var(--r-md);
   background: var(--bg-raised);
   color: var(--text-secondary);
+  overflow: hidden;
+}
+.square-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 .square-row-text {
   flex: 1;
@@ -214,8 +227,24 @@
   flex-direction: column;
   gap: 3px;
 }
+/* 标题完整显示优先：来源名只占标题之后的剩余宽度，超出时截断；标题超过整行时再截断标题。 */
+.square-row-title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.square-source {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  color: var(--text-tertiary);
+}
 
-/* 列表、详情与发布记录共用的名称与次要信息：单行，超出时截断。 */
+/* 列表与发布窗口共用的名称与次要信息：单行，超出时截断。列表行的简介另按两行截断（`.square-row .square-desc`）。 */
 .square-name {
   min-width: 0;
   overflow: hidden;
@@ -236,8 +265,12 @@
 .square-desc.bad {
   color: var(--danger);
 }
-.square-more {
-  align-self: center;
+.square-row .square-desc {
+  display: -webkit-box;
+  white-space: normal;
+  line-height: 1.5;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 .square-error {
   margin: 0;
@@ -250,18 +283,27 @@
   color: var(--text-secondary);
 }
 
-/* ── 详情 ── */
+/* ── 详情 ──
+ * 信息区（`.square-detail-head`）与内容区（`.square-detail-body`）都不加框、不加分隔线，两区之间的间距大于内容区各块之间的间距。
+ * 代码、文件列表等内容保留各自的容器。 */
 .square-detail {
   display: flex;
   flex-direction: column;
-  gap: var(--s-4);
+  gap: var(--s-6);
 }
 .square-detail-head {
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+.square-detail-top {
+  display: flex;
+  align-items: flex-start;
   gap: var(--s-4);
-  padding: var(--s-4);
-  border: 1px solid var(--border-subtle);
+}
+.square-detail .square-icon {
+  width: 48px;
+  height: 48px;
   border-radius: var(--r-lg);
   background: var(--bg-sunken);
 }
@@ -278,6 +320,37 @@
   font-weight: 600;
   color: var(--text-primary);
   word-break: break-word;
+}
+.square-detail-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-tertiary);
+}
+.square-detail-meta a {
+  color: var(--text-secondary);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.square-detail-meta a:hover {
+  color: var(--text-primary);
+  text-decoration: underline;
+}
+.square-official {
+  padding: 1px 6px;
+  border-radius: var(--r-xs);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+.square-detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
 }
 .square-summary {
   margin: 0;

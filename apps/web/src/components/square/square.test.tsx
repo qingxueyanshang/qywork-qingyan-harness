@@ -1,7 +1,8 @@
 /**
- * 覆盖范围：`square/SquareDialog.tsx`、`SquareGrid.tsx`、`SquareItem.tsx`、`MineList.tsx`、`actions.ts`、
- * `previews.tsx`、`SquareEntry.tsx`、`PublishDialog.tsx`（各类型的内容区、作品按名称搜索文件）
- * 与 `lib/store/square.ts`。本机服务的应答由测试给出（替换 `client.api`）。
+ * 覆盖范围：`square/SquareDialog.tsx`、`SquareGrid.tsx`（含末尾哨兵读取下一页）、`SquareItem.tsx`、`MineList.tsx`、
+ * `actions.ts`、`kinds.tsx`（条目图标）、`previews.tsx`、`SquareEntry.tsx`、`PublishDialog.tsx`（各类型的内容区、作品按名称搜索文件）
+ * 与 `lib/store/square.ts`，以及详情中的来源链接在右侧面板打开并关闭弹窗。本机服务的应答由测试给出（替换 `client.api`）。
+ * happy-dom 没有 IntersectionObserver，此处使用只记录回调与观察元素的替身，由测试自行触发相交。
  */
 
 import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test'
@@ -18,7 +19,35 @@ let published: Record<string, unknown> | null = null
 let calls: string[] = []
 /** 给出时 `/api/square/mine` 等它完成后才应答。 */
 let mineGate: Promise<void> | null = null
+/** 大于 0 时插件第二页的读取失败，每失败一次减一。 */
+let pageFailures = 0
 let cloud: CloudState
+
+class FakeObserver {
+  static instances: FakeObserver[] = []
+  observed: Element[] = []
+  constructor(
+    readonly callback: IntersectionObserverCallback,
+    readonly options?: IntersectionObserverInit,
+  ) {
+    FakeObserver.instances.push(this)
+  }
+  observe(el: Element) {
+    this.observed.push(el)
+  }
+  unobserve(el: Element) {
+    this.observed = this.observed.filter((e) => e !== el)
+  }
+  disconnect() {
+    this.observed = []
+  }
+  takeRecords() {
+    return []
+  }
+  intersect() {
+    this.callback([{ isIntersecting: true } as IntersectionObserverEntry], this as never)
+  }
+}
 
 const card = (id: string, kind: SquareCard['kind'], title: string): SquareCard => ({
   id,
@@ -27,12 +56,17 @@ const card = (id: string, kind: SquareCard['kind'], title: string): SquareCard =
   summary: '',
   author: '用户 a1b2c3',
   cover: null,
+  icon: null,
   version: 1,
   updatedAt: '2026-11-27T00:00:00.000Z',
   source: 'upload',
   repo: null,
   license: null,
+  homepage: null,
 })
+
+const SKILL_ICON = 'c'.repeat(64)
+const SKILL_HOME = 'https://github.com/acme/skills/tree/main/release'
 
 const DETAILS: Record<string, SquareDetail> = {
   sq_work: {
@@ -44,14 +78,27 @@ const DETAILS: Record<string, SquareDetail> = {
   sq_skill: {
     ...card('sq_skill', 'skill', '发版流程'),
     summary: '按步骤发布版本',
+    author: 'acme',
+    icon: SKILL_ICON,
+    source: 'github',
+    repo: 'acme/skills',
+    license: 'MIT',
+    homepage: SKILL_HOME,
     meta: { name: '发版流程', description: '发布一个版本' },
     files: [{ path: 'SKILL.md', hash: 'a'.repeat(64), size: 10, mime: 'text/markdown' }],
+    mine: false,
+  },
+  sq_mcp: {
+    ...card('sq_mcp', 'mcp', '本机记忆'),
+    meta: { name: 'memory', server: { command: 'npx', args: ['-y', 'memory-server'] } },
+    files: [],
     mine: false,
   },
 }
 
 beforeAll(async () => {
   GlobalRegistrator.register({ url: 'http://localhost/' })
+  ;(globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = FakeObserver
   const { delegateEvents } = await import('solid-js/web')
   delegateEvents(['click', 'input', 'submit'])
   store = await import('../../lib/store/index.ts')
@@ -69,7 +116,17 @@ beforeAll(async () => {
     calls.push(`${init?.method ?? 'GET'} ${path}`)
     if (path === '/api/cloud/state') return structuredClone(cloud) as T
     if (path.startsWith('/api/square/items?')) {
-      const kind = new URLSearchParams(path.split('?')[1]).get('kind')
+      const p = new URLSearchParams(path.split('?')[1])
+      const kind = p.get('kind')
+      // 插件分两页：第一页带下一页的起点 `p1`。
+      if (kind === 'plugin') {
+        if (!p.get('before')) return { items: [card('sq_p1', 'plugin', '插件一')], next: 'p1' } as T
+        if (pageFailures > 0) {
+          pageFailures--
+          throw new Error('云端服务暂时不可用')
+        }
+        return { items: [card('sq_p2', 'plugin', '插件二')], next: null } as T
+      }
       const items = Object.values(DETAILS).filter((d) => d.kind === kind)
       return { items, next: null } as T
     }
@@ -112,6 +169,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   calls = []
   mineGate = null
+  pageFailures = 0
   cloud = {
     state: 'signed_in',
     email: 'me@example.com',
@@ -264,6 +322,109 @@ test('技能详情显示文件并可安装；标题行的返回回到列表', as
   view.host.querySelector<HTMLButtonElement>('[aria-label="返回"]')!.click()
   await until(() => view.host.querySelector('.square-row') !== null)
   expect(view.host.querySelector('.square-detail')).toBeNull()
+  view.close()
+})
+
+/** 切换到该类型，等标题为 `title` 的列表行出现后返回该行。 */
+async function rowOf(host: HTMLElement, label: string, title: string) {
+  navItem(host, label).click()
+  const find = () =>
+    [...host.querySelectorAll<HTMLElement>('.square-row')].find(
+      (r) => r.querySelector('.square-name')?.textContent === title,
+    )
+  await until(() => find() !== undefined)
+  return find()!
+}
+
+/** 打开该行的详情，等列表被详情替换后返回详情元素。 */
+async function openRow(host: HTMLElement, row: HTMLElement) {
+  row.querySelector<HTMLButtonElement>('.square-row-main')!.click()
+  await until(
+    () =>
+      host.querySelector('.square-detail') !== null && host.querySelector('.square-row') === null,
+  )
+  return host.querySelector<HTMLElement>('.square-detail')!
+}
+
+test('列表行：有图标文件时显示该图片，否则显示类型图标；标题后为来源名；没有简介时不显示简介', async () => {
+  const { default: SquareDialog } = await import('./SquareDialog.tsx')
+  const view = await mount(() => <SquareDialog />)
+  const skill = await rowOf(view.host, '技能', '发版流程')
+  expect(skill.querySelector('.square-icon img')?.getAttribute('src')).toContain(
+    `/api/square/files/${SKILL_ICON}`,
+  )
+  expect(skill.querySelector('.square-icon svg')).toBeNull()
+  expect(skill.querySelector('.square-source')?.textContent).toBe('acme')
+  expect(skill.querySelector('.square-desc')?.textContent).toBe('按步骤发布版本')
+
+  const mcp = await rowOf(view.host, 'MCP', '本机记忆')
+  expect(mcp.querySelector('.square-icon img')).toBeNull()
+  expect(mcp.querySelector('.square-icon svg')).not.toBeNull()
+  expect(mcp.querySelector('.square-source')?.textContent).toBe('用户 a1b2c3')
+  expect(mcp.querySelector('.square-desc')).toBeNull()
+  view.close()
+})
+
+test('官方收录的详情显示「官方收录」与来源链接，链接在右侧面板打开并关闭创作广场；上传的条目只显示发布者', async () => {
+  const { default: SquareDialog } = await import('./SquareDialog.tsx')
+  store.setWorkspace({ id: 'ws_square', root: 'C:/ws', name: 'ws' })
+  squareStore.setSquareOpen(true)
+  const view = await mount(() => <SquareDialog />)
+
+  const skill = await openRow(view.host, await rowOf(view.host, '技能', '发版流程'))
+  expect(skill.querySelector('.square-official')?.textContent).toBe('官方收录')
+  const meta = skill.querySelector('.square-detail-meta')!
+  expect(meta.textContent).toContain('MIT')
+  expect(meta.textContent).toContain('版本 1')
+  const link = meta.querySelector('a')!
+  expect(link.textContent).toBe('acme/skills')
+  expect(link.getAttribute('href')).toBe(SKILL_HOME)
+  expect(skill.querySelector('.square-icon img')?.getAttribute('src')).toContain(SKILL_ICON)
+  expect(skill.textContent?.split('按步骤发布版本').length).toBe(2)
+  const click = new MouseEvent('click', { bubbles: true, cancelable: true })
+  link.dispatchEvent(click)
+  expect(click.defaultPrevented).toBe(true)
+  expect(store.panelTabs()).toMatchObject([{ kind: 'preview', url: SKILL_HOME }])
+  expect(squareStore.squareOpen()).toBe(false)
+  for (const t of store.panelTabs()) store.closePanelTab(t.id)
+
+  const mcp = await openRow(view.host, await rowOf(view.host, 'MCP', '本机记忆'))
+  expect(mcp.querySelector('.square-official')).toBeNull()
+  expect(mcp.querySelector('.square-detail-meta a')).toBeNull()
+  expect(mcp.querySelector('.square-detail-meta')?.textContent).toContain('用户 a1b2c3')
+  expect(mcp.querySelector('.square-icon svg')).not.toBeNull()
+  view.close()
+  store.setWorkspace(null)
+})
+
+test('列表滚动到末尾时读取下一页：读取进行中不重复读取，失败时显示原因与重试，重试后继续读取', async () => {
+  const { default: SquareDialog } = await import('./SquareDialog.tsx')
+  const view = await mount(() => <SquareDialog />)
+  navItem(view.host, '插件').click()
+  await until(() => view.text().includes('插件一'))
+  expect(view.button('加载更多')).toBeUndefined()
+  const observer = () =>
+    FakeObserver.instances.find((o) => o.observed.some((el) => view.host.contains(el)))
+  await until(() => observer() !== undefined)
+  expect(observer()!.options?.root).toBe(view.host.querySelector('.square-scroll'))
+
+  pageFailures = 1
+  observer()!.intersect()
+  await until(() => view.button('重试') !== undefined)
+  expect(view.text()).toContain('云端服务暂时不可用')
+  expect(observer()).toBeUndefined()
+
+  view.button('重试')!.click()
+  await until(() => observer() !== undefined)
+  observer()!.intersect()
+  observer()!.intersect()
+  await until(() => view.text().includes('插件二'))
+  const titles = [...view.host.querySelectorAll('.square-row .square-name')].map(
+    (e) => e.textContent,
+  )
+  expect(titles).toEqual(['插件一', '插件二'])
+  expect(view.button('重试')).toBeUndefined()
+  expect(observer()).toBeUndefined()
   view.close()
 })
 

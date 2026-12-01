@@ -61,7 +61,7 @@ export function MineList(props: {
                     }`}
                     actions={
                       <>
-                        <Show when={item.status !== 'pending' && item.source === 'upload'}>
+                        <Show when={item.status !== 'pending'}>
                           <button
                             type="button"
                             class="btn-ghost sm"

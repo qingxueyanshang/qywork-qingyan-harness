@@ -47,6 +47,7 @@ export default function SquareDialog() {
 
   let searchTimer: ReturnType<typeof setTimeout> | undefined
   onCleanup(() => clearTimeout(searchTimer))
+  let scroll!: HTMLDivElement
 
   const body = (): string => {
     const v = view()
@@ -158,7 +159,7 @@ export default function SquareDialog() {
                 </Show>
               </div>
             </header>
-            <div class="square-scroll">
+            <div class="square-scroll" ref={scroll}>
               <div class="square-inner">
                 <HoldSwitch key={body()}>
                   {(key) => {
@@ -168,6 +169,7 @@ export default function SquareDialog() {
                         <SquareGrid
                           kind={b.kind}
                           query={b.query}
+                          scroll={scroll}
                           onOpen={(id) => setView({ type: 'item', id })}
                         />
                       )
