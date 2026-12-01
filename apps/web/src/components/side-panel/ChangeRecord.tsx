@@ -200,23 +200,29 @@ function ChangeList(props: { changes: ChangesView; conversationId: string | null
 
   let list!: HTMLUListElement
   let sentinel!: HTMLLIElement
+  let io: IntersectionObserver | undefined
+  /**
+   * 读取更早的一页。一页加载完成后哨兵可能仍在视口中，观察器不会再次通知：重新观察一次以取得初始通知。
+   * 重试经同一函数：重试成功后不重新观察时，哨兵仍在视口中的清单不再继续读取。
+   */
   const loadOlder = async () => {
-    if (!props.conversationId) return false
-    return loadOlderConversationChanges(props.conversationId)
+    if (!props.conversationId) return
+    if (!(await loadOlderConversationChanges(props.conversationId))) return
+    io?.unobserve(sentinel)
+    io?.observe(sentinel)
   }
   onMount(() => {
-    const io = new IntersectionObserver(
-      async (entries) => {
-        if (!entries.some((e) => e.isIntersecting)) return
-        if (!(await loadOlder())) return
-        // 一页加载完成后哨兵可能仍在视口中，观察器不会再次通知：重新观察一次以取得初始通知。
-        io.unobserve(sentinel)
-        io.observe(sentinel)
+    io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) void loadOlder()
       },
       { root: list },
     )
     io.observe(sentinel)
-    onCleanup(() => io.disconnect())
+    onCleanup(() => {
+      io?.disconnect()
+      io = undefined
+    })
   })
 
   return (

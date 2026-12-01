@@ -1079,12 +1079,15 @@ describe('变更页按轮次分组', () => {
 
   class FakeObserver {
     static instances: FakeObserver[] = []
+    /** 为真时观察的元素位于视口中：`observe` 随即给出相交的初始通知，与真实观察器相同。 */
+    static visible = false
     observed: Element[] = []
     constructor(readonly callback: IntersectionObserverCallback) {
       FakeObserver.instances.push(this)
     }
     observe(el: Element) {
       this.observed.push(el)
+      if (FakeObserver.visible) queueMicrotask(() => this.intersect())
     }
     unobserve() {}
     disconnect() {}
@@ -1130,6 +1133,7 @@ describe('变更页按轮次分组', () => {
   const mount = async () => {
     ;(globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = FakeObserver
     FakeObserver.instances = []
+    FakeObserver.visible = false
     const { render } = await import('solid-js/web')
     const { default: SidePanel } = await import('./SidePanel.tsx')
     const host = document.createElement('div')
@@ -1350,6 +1354,66 @@ describe('变更页按轮次分组', () => {
     ])
     expect(turns.map((t) => t.getAttribute('aria-expanded'))).toEqual(['true', 'false'])
     expect(turns[1]?.querySelector('.change-count')?.textContent).toBe('1 个文件')
+  })
+
+  test('更早的轮次加载失败后重试：读取一页后哨兵仍在视口中时继续读取下一页', async () => {
+    const store = await import('../lib/store/index.ts')
+    const originalApi = store.client.api
+    const pages: Record<string, unknown> = {
+      ms_1: {
+        turns: [turn('ms_0', '最早那次', [wireStep('st_0', 'z.ts', 1, 0)])],
+        totals: { paths: ['a.ts', 'b.ts', 'z.ts'], additions: 3, deletions: 0 },
+        nextCursor: null,
+      },
+      ms_2: {
+        turns: [turn('ms_1', '中间那次', [wireStep('st_1', 'b.ts', 1, 0)])],
+        totals: { paths: ['a.ts', 'b.ts', 'z.ts'], additions: 3, deletions: 0 },
+        nextCursor: 'ms_1',
+      },
+    }
+    let failed = false
+    ;(store.client as unknown as { api: (path: string) => Promise<unknown> }).api = async (p) => {
+      if (!failed) {
+        failed = true
+        throw new Error('网络断开')
+      }
+      return pages[new URLSearchParams(p.split('?')[1]).get('before') ?? '']
+    }
+    restoreApi = () => {
+      ;(store.client as unknown as { api: typeof originalApi }).api = originalApi
+    }
+    store.setState({
+      activeConversation: 'cv_changes',
+      views: {
+        cv_changes: viewWith({
+          turns: [turn('ms_2', '后来', [step('st_2', 'a.ts', 1, 0)])],
+          totals: { paths: ['a.ts', 'b.ts', 'z.ts'], additions: 3, deletions: 0 },
+          nextCursor: 'ms_2',
+          loading: null,
+          error: null,
+        }),
+      },
+    })
+    store.setSidePanel('changes')
+    const host = await mount()
+    await waitFor(
+      () => host.querySelectorAll('.change-turn').length === 1,
+      () => host.innerHTML,
+    )
+    FakeObserver.instances.at(-1)?.intersect()
+    await waitFor(
+      () => host.querySelector('.change-more [role="alert"]') !== null,
+      () => host.innerHTML,
+    )
+    // 清单较短，哨兵始终在视口中：重试读取一页后，下一页由重新观察取得的初始通知读取。
+    FakeObserver.visible = true
+    host.querySelector<HTMLButtonElement>('.change-more .btn-ghost')?.click()
+    await waitFor(
+      () => host.querySelectorAll('.change-turn').length === 3,
+      () => host.innerHTML,
+    )
+    const turns = [...host.querySelectorAll('.change-turn .truncate')].map((t) => t.textContent)
+    expect(turns).toEqual(['后来', '中间那次', '最早那次'])
   })
 
   test('首页加载失败有终态：显示错误与重试按钮', async () => {
