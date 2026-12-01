@@ -311,4 +311,40 @@ describe('运行环境', () => {
     // 启动 Python 与 pip 共五次，负载高时单次可达数秒。
     30_000,
   )
+
+  /**
+   * 原始失败形状：macOS 与 Linux 上 QyWork 的 Python 是一个虚拟环境，文档库装在其中；工作区环境以它的解释器创建，
+   * `--system-site-packages` 只继承其基础解释器的包，自动审批模式下技能脚本报「缺少 Python 模块 PIL」。
+   * 路径含中文，验证 `.pth` 中的转义。
+   */
+  test.skipIf(!python)(
+    'python 在虚拟环境中时，工作区环境可导入该环境中的包，运行环境一节写明继承该环境',
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), 'qy-venv-中文-'))
+      const base = join(root, '全局环境')
+      const made = Bun.spawnSync([python!, '-m', 'venv', '--without-pip', base])
+      expect(made.exitCode).toBe(0)
+      const basePython = join(base, WIN ? 'Scripts' : 'bin', WIN ? 'python.exe' : 'python3')
+      const lib = join(base, WIN ? 'Lib' : 'lib')
+      const site = WIN
+        ? join(lib, 'site-packages')
+        : join(lib, (await readdir(lib))[0]!, 'site-packages')
+      await writeFile(join(site, 'qy_inherit_marker.py'), 'VALUE = 42\n')
+
+      const ws = join(root, 'ws')
+      await mkdir(ws)
+      expect(await ensureWorkspacePython(ws, basePython)).toBeNull()
+      const own = join(ws, '.tmp', 'python', WIN ? 'Scripts' : 'bin', WIN ? 'python.exe' : 'python')
+      const run = Bun.spawnSync([
+        own,
+        '-c',
+        'import qy_inherit_marker; print(qy_inherit_marker.VALUE)',
+      ])
+      expect([run.exitCode, run.stdout.toString().trim()]).toEqual([0, '42'])
+
+      const text = await describeEnvironment(ws, basePython, null, 'auto')
+      expect(text).toContain(`该环境继承 ${base} 的全部包`)
+    },
+    30_000,
+  )
 })

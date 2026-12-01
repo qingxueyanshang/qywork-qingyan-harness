@@ -56,10 +56,42 @@ export function workspacePythonReady(workspaceRoot: string): boolean {
 }
 
 /**
+ * 解释器 `python` 所在虚拟环境的根目录与 site-packages；`python` 不在虚拟环境中时为 null。
+ * macOS 与 Linux 上 QyWork 把文档库装在自己的虚拟环境中（`globalPythonDir`），`python` 即该环境的解释器。
+ */
+async function inheritedEnv(python: string): Promise<{ root: string; site: string } | null> {
+  const root = dirname(dirname(python))
+  const cfg = await venvConfig(root)
+  return cfg ? { root, site: sitePackages(root, cfg.version_info ?? cfg.version) } : null
+}
+
+/**
+ * 工作区环境中加入 `site` 的 `.pth` 文件：以 `site.addsitedir` 加入，`site` 中的 `.pth` 同样生效；工作区环境自身的包排在前面。
+ * 路径中的非 ASCII 字符写为 Python 的 `\u`、`\U` 转义：Python 按区域设置的编码读取 `.pth`。
+ */
+function inheritPth(site: string): string {
+  const literal = JSON.stringify(site).replace(/[\u0080-\u{10ffff}]/gu, (c) => {
+    const code = c.codePointAt(0) as number
+    return code > 0xffff
+      ? `\\U${code.toString(16).padStart(8, '0')}`
+      : `\\u${code.toString(16).padStart(4, '0')}`
+  })
+  return `import site; site.addsitedir(${literal})\n`
+}
+
+/** 工作区环境继承 `python` 所在虚拟环境的包时写入的 `.pth` 文件名。 */
+const INHERIT_PTH = 'qywork-inherit.pth'
+
+/**
  * 确保工作区 Python 环境存在：基于 `python` 创建，继承其全部包（`--system-site-packages`），不另装 pip，
  * 写入 pip 启动脚本（`pipLaunchers`），命令中单独的 `pip` 因此同样装入本环境。基础解释器目录已不存在时原地升级。
  * 不要改为带 pip 创建：安装 pip 需 2.5–4.7 秒，每个新工作区的首轮都要等待；继承全局包时基础解释器的 pip 可以导入，
- * 以本环境的解释器运行即装入本环境。返回失败原因；成功或无需处理时为 null。
+ * 以本环境的解释器运行即装入本环境。
+ *
+ * `python` 本身在虚拟环境中时（macOS 与 Linux 上 QyWork 的 Python 环境），`--system-site-packages` 继承的是该环境的
+ * 基础解释器的包，不含该环境中的包：另写 `INHERIT_PTH` 把该环境的 site-packages 加入导入路径。缺少该文件时，
+ * 自动审批模式下命令中的 python 无法导入文档库（Pillow、python-pptx），技能脚本以缺少 Python 模块失败。
+ * 每次调用都补写缺少的文件：环境被重建（`venv --clear`）后同样恢复。返回失败原因；成功或无需处理时为 null。
  */
 export async function ensureWorkspacePython(
   workspaceRoot: string,
@@ -85,6 +117,12 @@ export async function ensureWorkspacePython(
   }
   for (const l of pipLaunchers(workspacePythonBin(workspaceRoot))) {
     if (!existsSync(l.path)) await writeFile(l.path, l.text, { mode: 0o755 })
+  }
+  const inherited = await inheritedEnv(python)
+  if (inherited) {
+    const own = await venvConfig(dir)
+    const pth = join(sitePackages(dir, own?.version_info ?? own?.version), INHERIT_PTH)
+    if (!existsSync(pth)) await writeFile(pth, inheritPth(inherited.site))
   }
   return null
 }
@@ -202,8 +240,12 @@ export async function describeEnvironment(
   if (!python) {
     lines.push('- Python：未找到。')
   } else {
-    const prefix = venv?.home ?? dirname(python)
-    const base = sitePackages(existsSync(join(prefix, 'Lib')) ? prefix : dirname(prefix), version)
+    // `python` 在虚拟环境中时，工作区环境继承的是该环境的包（`ensureWorkspacePython` 的 `INHERIT_PTH`）。
+    const inherited = await inheritedEnv(python)
+    const prefix = inherited?.root ?? venv?.home ?? dirname(python)
+    const base =
+      inherited?.site ??
+      sitePackages(existsSync(join(prefix, 'Lib')) ? prefix : dirname(prefix), version)
     const user = userSitePackages(version)
     const venvSite = sitePackages(venvDir, version)
     const venvPython = join(
