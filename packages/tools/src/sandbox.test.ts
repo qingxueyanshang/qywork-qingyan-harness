@@ -605,6 +605,45 @@ describe('seatbelt profile', () => {
   })
 })
 
+/**
+ * 完全访问模式（`writeAnywhere`）：写入不限位置，凭证目录的屏蔽与 `.qy` 的只读照常生效。
+ * 原始失败形状：完全访问模式下 `mkdir ~/Desktop/…` 被沙箱拒绝，模型三次请用户在系统设置中授权桌面访问。
+ */
+describe('完全访问模式的写入范围', () => {
+  const policy = {
+    workspaceRoot: '/ws',
+    readOnlySubdirs: ['.qy'],
+    maskPaths: ['/home/u/.ssh'],
+    writeAnywhere: true,
+  }
+
+  test('seatbelt 不收紧写入，屏蔽与 .qy 不变', () => {
+    const sb = buildSeatbeltProfile(policy, { exists: always })
+    expect(sb).not.toContain('(deny file-write*)\n')
+    expect(sb).toContain('(deny file-write* (subpath "/ws/.qy"))')
+    expect(sb).toContain('(deny file-read* (subpath "/home/u/.ssh"))')
+  })
+
+  test('bwrap 以可写方式挂载根目录，屏蔽与 .qy 不变', () => {
+    const argv = buildBwrapArgv(policy, inner, { exists: always })
+    expect(binds(argv, '--bind')[0]).toEqual({ src: '/', dst: '/' })
+    expect(binds(argv, '--ro-bind').some((b) => b.src === '/')).toBe(false)
+    expect(tmpfsTargets(argv)).toContain('/home/u/.ssh')
+    expect(binds(argv, '--ro-bind-try')).toContainEqual({ src: '/ws/.qy', dst: '/ws/.qy' })
+  })
+
+  test('缺省时写入只限可写根', () => {
+    expect(buildSeatbeltProfile({ workspaceRoot: '/ws' }, { exists: never })).toContain(
+      '(deny file-write*)\n',
+    )
+    expect(buildBwrapArgv({ workspaceRoot: '/ws' }, inner, { exists: never }).slice(1, 4)).toEqual([
+      '--ro-bind',
+      '/',
+      '/',
+    ])
+  })
+})
+
 describe('两个后端提供相同的承诺', () => {
   /*
    * bwrap 与 seatbelt 的实现方式完全不同（一个基于挂载，一个基于规则），但
@@ -957,6 +996,102 @@ describe('屏蔽目录中的只读目录', () => {
     if (detectSandbox().active) expect(secret.stdout).not.toContain('sk-reopen-test')
     else expect(secret.stdout).toContain('sk-reopen-test')
   }, 30_000)
+
+  /** 原始失败形状：附件位于 `~/.qywork/attachments/<会话>/`，文件工具可读，技能脚本读取时报 Operation not permitted。 */
+  test('只读目录可以是文件：屏蔽目录中的附件可读，同目录的其他文件不可读', async () => {
+    const shell = commandShell()
+    if (!shell) throw new Error('本机没有可用的 shell')
+    const base = await realpath(await mkdtemp(join(tmpdir(), 'qywork-sandbox-attach-')))
+    const slash = (p: string) => p.replaceAll('\\', '/')
+    const mask = slash(join(base, 'qy'))
+    const ws = slash(join(base, 'ws'))
+    const conv = `${mask}/attachments/cv_1`
+    await mkdir(ws, { recursive: true })
+    await mkdir(conv, { recursive: true })
+    await writeFile(`${conv}/a.txt`, 'attached\n')
+    await writeFile(`${conv}/b.txt`, 'other\n')
+    const policy = { workspaceRoot: ws, maskPaths: [mask], readablePaths: [`${conv}/a.txt`] }
+    const run = async (command: string) => {
+      const { proc } = await spawnGuarded({
+        shell,
+        command,
+        cwd: ws,
+        policy,
+        env: process.env as Record<string, string>,
+      })
+      return collectProcess(proc, { timeoutMs: 20_000 })
+    }
+    expect((await run(`cat "${conv}/a.txt"`)).stdout.trim()).toBe('attached')
+    const other = await run(`cat "${conv}/b.txt"`)
+    if (detectSandbox().active) expect(other.stdout).not.toContain('other')
+    else expect(other.stdout).toContain('other')
+  }, 30_000)
+
+  /** 原始失败形状：完全访问模式下 `mkdir ~/Desktop/…` 报 Operation not permitted。 */
+  test('完全访问模式下写入工作区以外的位置，自动审批模式下拒绝', async () => {
+    const shell = commandShell()
+    if (!shell) throw new Error('本机没有可用的 shell')
+    // 不放在系统临时目录中：两个后端都允许写入临时目录。
+    const base = await realpath(await mkdtemp(join(process.cwd(), '.tmp', 'qywork-sandbox-write-')))
+    const slash = (p: string) => p.replaceAll('\\', '/')
+    const ws = slash(join(base, 'ws'))
+    const outside = slash(join(base, 'Desktop', 'MBTI_12页'))
+    await mkdir(ws, { recursive: true })
+    const run = async (writeAnywhere: boolean) => {
+      const { proc } = await spawnGuarded({
+        shell,
+        command: `mkdir -p "${outside}" && echo made`,
+        cwd: ws,
+        policy: { workspaceRoot: ws, maskPaths: [], ...(writeAnywhere ? { writeAnywhere } : {}) },
+        env: process.env as Record<string, string>,
+      })
+      return collectProcess(proc, { timeoutMs: 20_000 })
+    }
+    if (detectSandbox().active) expect((await run(false)).stdout).not.toContain('made')
+    expect((await run(true)).stdout.trim()).toBe('made')
+  }, 30_000)
+
+  /**
+   * 原始失败形状（macOS，自动审批模式，默认工作区位于全局数据目录中）：工作区环境中以命令名运行 `python`，
+   * 系统 Python 的启动程序对所在目录取 realpath，逐级读取上级目录的属性被拒绝，
+   * 报 `realpath: …/.tmp/python/bin/: Operation not permitted`。以命令名与绝对路径各运行一次。
+   */
+  const systemPython =
+    process.platform === 'darwin' && Bun.file('/usr/bin/python3').size > 0
+      ? '/usr/bin/python3'
+      : Bun.which('python3')
+  test.skipIf(process.platform === 'win32' || !systemPython)(
+    '屏蔽目录中的工作区环境：以命令名与绝对路径启动 python',
+    async () => {
+      const shell = commandShell()
+      if (!shell) throw new Error('本机没有可用的 shell')
+      const base = await realpath(await mkdtemp(join(tmpdir(), 'qywork-sandbox-venv-')))
+      const mask = join(base, '.qywork')
+      const ws = join(mask, 'workspaces', '默认工作区')
+      const venv = join(ws, '.tmp', 'python')
+      await mkdir(ws, { recursive: true })
+      const made = Bun.spawn(
+        [systemPython!, '-m', 'venv', '--system-site-packages', '--without-pip', venv],
+        { stdout: 'ignore', stderr: 'pipe' },
+      )
+      expect(await made.exited).toBe(0)
+      const env = { ...(process.env as Record<string, string>) }
+      env.PATH = `${join(venv, 'bin')}:${env.PATH ?? ''}`
+      for (const command of ['python -c "print(42)"', `"${venv}/bin/python" -c "print(42)"`]) {
+        const { proc } = await spawnGuarded({
+          shell,
+          command,
+          cwd: ws,
+          policy: { workspaceRoot: ws, maskPaths: [mask], readablePaths: [] },
+          env,
+        })
+        const got = await collectProcess(proc, { timeoutMs: 30_000 })
+        expect(got.stderr).not.toContain('Operation not permitted')
+        expect(got.stdout.trim()).toBe('42')
+      }
+    },
+    60_000,
+  )
 })
 
 /**

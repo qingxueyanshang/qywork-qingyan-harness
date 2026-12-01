@@ -116,6 +116,7 @@ describe('Office 依赖三行', () => {
       version: pythonTooOld ? '3.8.20' : '3.12.0',
       pythonTooOld,
       missing,
+      archMismatch: null,
       videoDecoder,
       apps: null,
     }
@@ -269,6 +270,27 @@ describe('Office 依赖三行', () => {
     expect(officeInstallCommand(inVenv, 'win32').argv).toEqual([inVenv, 'install.py'])
     const plain = join(await mkdtemp(join(tmpdir(), 'qywork-python-')), 'python.exe')
     expect(officeInstallCommand(plain, 'win32').argv).toEqual([plain, 'install.py', '--user'])
+  })
+
+  /**
+   * 原始失败形状：环境中的包按 x86_64 编译、解释器为 arm64，重装时 pip 认为包已安装，不更换。
+   * 重建以基础解释器带 --clear 执行，不以环境自身的解释器执行（--clear 先删除它）。
+   */
+  test('处理器架构不一致时以基础解释器带 --clear 重建解释器所在的虚拟环境', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'qywork-rebuild-'))
+    const base = join(root, 'base')
+    const env = join(root, 'env')
+    await mkdir(base, { recursive: true })
+    await writeFile(join(base, 'python3'), '')
+    await mkdir(join(env, 'bin'), { recursive: true })
+    await writeFile(join(env, 'pyvenv.cfg'), `home = ${base}\n`)
+    const inEnv = join(env, 'bin', 'python3')
+    expect(officeInstallCommand(inEnv, 'darwin').argv).toEqual([inEnv, 'install.py'])
+    const rebuild = officeInstallCommand(inEnv, 'darwin', true)
+    expect(rebuild.display).toBe(
+      `${join(base, 'python3')} -m venv --clear ${env} && ${join(env, 'bin', 'python3')} install.py`,
+    )
+    expect(rebuild.argv.slice(0, 2)).toEqual(['sh', '-c'])
   })
 
   test('安装命令在含空格的解释器与脚本目录下照常执行', async () => {

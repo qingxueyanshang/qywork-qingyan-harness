@@ -34,9 +34,9 @@ const PROTOCOLS: { provider: string; kind: ProviderKind; model: string }[] = [
 
 /** 期望值：各协议全部请求体按顺序以换行连接、替换占位后的 SHA-256。 */
 const EXPECTED: Record<string, string> = {
-  anthropic: 'c69a3c979811e0d1ba89867432387e10ac3b83c05c2e7a104139db0e500588ae',
-  chat: '8bda6f5b57ac0ed62001338418461b945fdb368213df596fc62b43495fe4183a',
-  responses: '02e5bed5ba6f4c615b8aacd7ec7c01513411d5fa06360bc0706635522f66a672',
+  anthropic: '5748ef637992cc7c172a67a73eb09ce46b2fd9140e136e5bb0d8c24f73d51e37',
+  chat: '80eedba50b298cac857d705a86c1d4512a630bca4843fc72e599bb6a34f12184',
+  responses: '2dc8bbfe5d7891cd7a78ecc224485fcce555a73f293156fa17dd9a4d5b47f2d1',
 }
 
 function sse(events: Record<string, unknown>[], named: boolean): string {

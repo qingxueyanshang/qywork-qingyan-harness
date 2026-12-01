@@ -11,6 +11,7 @@ import contextlib
 import importlib.metadata
 import io
 import os
+import re
 import runpy
 import shutil
 import sys
@@ -31,6 +32,12 @@ PACKAGES = [("python-docx", "docx"), ("openpyxl", "openpyxl"), ("python-pptx", "
 if sys.platform == "win32":
     PACKAGES.append(("pywin32", "win32com"))
 OPTIONAL = {"matplotlib", "av"}
+# 含编译扩展的必需包与加载扩展的模块：只读取版本时，按另一种处理器架构编译的包同样计为已安装，
+# 制作脚本导入时才以 incompatible architecture 失败。
+NATIVE_MODULES = [("lxml", "lxml.etree"), ("Pillow", "PIL.Image"), ("psutil", "psutil"),
+                  ("pypdfium2", "pypdfium2")]
+# 较新的 macOS 写作 need 'arm64e' or 'arm64'，取最后一项。
+ARCH_MISMATCH = re.compile(r"incompatible architecture \(have '([^']+)', need ([^)]+)\)")
 SCRIPT_OUTPUT_LIMIT = 20000
 CJK_FONTS = ("Microsoft YaHei", "SimHei", "SimSun", "DengXian", "Noto Sans CJK SC",
              "Source Han Sans SC", "PingFang SC")
@@ -66,23 +73,42 @@ def do_probe(req, resp):
             packages[dist] = None
             if dist not in OPTIONAL:
                 missing.append(dist)
+    arch = arch_mismatch(packages)
     apps = {f: com.default_app(f) for f in ("docx", "xlsx", "pptx")}
     resp["probe"] = {"python": ".".join(map(str, sys.version_info[:3])),
                      "min_python": ".".join(map(str, MIN_PYTHON)),
                      "supported": sys.version_info >= MIN_PYTHON,
                      "executable": sys.executable, "packages": packages, "missing": missing,
-                     "apps": apps, "platform": sys.platform}
+                     "arch_mismatch": arch, "apps": apps, "platform": sys.platform}
     lines = [f"Python {resp['probe']['python']}（{sys.executable}）"]
     if not resp["probe"]["supported"]:
         lines.append(f"版本过低，需要 {resp['probe']['min_python']} 及以上")
     lines.append("缺少：" + "、".join(missing) if missing else "所需的包齐全")
+    if arch:
+        lines.append(f"{arch['package']} 的处理器架构为 {arch['have']}，当前 Python 为 {arch['need']}")
     for f, a in apps.items():
         lines.append(f"{f}：{a['progid']} {a['version'] or ''} 规则 {a['rule']}" if a["available"]
                      else f"{f}：不可用（{a['reason']}）")
     resp["text"] = "\n".join(lines)
-    resp["ok"] = resp["probe"]["supported"] and not missing
+    resp["ok"] = resp["probe"]["supported"] and not missing and not arch
     resp["message"] = ("Python 版本过低" if not resp["probe"]["supported"]
-                       else "环境齐全" if not missing else f"缺少 {len(missing)} 个包")
+                       else f"缺少 {len(missing)} 个包" if missing
+                       else "处理器架构不一致" if arch else "环境齐全")
+
+
+def arch_mismatch(packages):
+    """已安装的编译扩展中第一个按另一种处理器架构编译的包：{package, have, need}；没有时为 None。"""
+    for dist, module in NATIVE_MODULES:
+        if not packages.get(dist):
+            continue
+        try:
+            importlib.import_module(module)
+        except Exception as e:  # noqa: BLE001 加载失败的形式随包而异（ImportError、OSError）
+            m = ARCH_MISMATCH.search(str(e))
+            need = re.findall(r"'([^']+)'", m.group(2)) if m else []
+            if need:
+                return {"package": dist, "have": m.group(1), "need": need[-1]}
+    return None
 
 
 def do_guide(req, resp):

@@ -18,7 +18,7 @@ import {
 import { DEFAULT_DENSITY } from '@qywork/ai'
 import { registerBuiltinTools } from './index.ts'
 import { BASH_PATH_ENV, commandShell } from './process/command-shell.ts'
-import { CommandPort } from './shell/port.ts'
+import { CommandPort, PythonPort } from './shell/port.ts'
 import { backgroundCommandTool, commandEnv, makeShellTool, RecentOutput } from './shell.ts'
 
 const shell = { path: 'unused', argv: [], hint: '测试 shell。' }
@@ -225,6 +225,56 @@ describe('run_command 的子进程环境', () => {
       const full = await makeShellTool(found).fn({ command }, ctx(root, true))
       expect(full.status).toBe('success')
       expect(String(full.data?.stdout).trim()).toBe(String(without.data?.stdout).trim())
+    },
+  )
+
+  /**
+   * 原始失败形状：完全访问模式下 PATH 中只有系统的 `python3`，`python cloud-skill://…` 退出码 127，
+   * `python3` 又是另一个没有技能依赖的解释器。PythonPort 给出的解释器在两种情况下都由命令中的
+   * python、python3、pip 使用：完全访问模式，以及 auto 模式下工作区环境不存在时。
+   */
+  test.skipIf(!python || /WindowsApps/i.test(python))(
+    '完全访问模式与没有工作区环境时，命令中的 python、python3、pip 指向 PythonPort 给出的解释器',
+    async () => {
+      const found = commandShell()
+      if (!found) throw new Error('本机未找到 bash、pwsh 或 powershell，无法执行本测试')
+      const base = await mkdtemp(join(tmpdir(), 'qywork-shell-global-py-'))
+      const env = join(base, 'env')
+      const made = Bun.spawn([python!, '-m', 'venv', '--without-pip', env], {
+        stdout: 'ignore',
+        stderr: 'ignore',
+      })
+      expect(await made.exited).toBe(0)
+      const interpreter =
+        process.platform === 'win32'
+          ? join(env, 'Scripts', 'python.exe')
+          : join(env, 'bin', 'python3')
+      const pythonPort: PythonPort = { interpreter: () => interpreter, officeRebuild: () => null }
+      const ctx = (root: string, full: boolean) =>
+        ({
+          workspaceRoot: root,
+          signal: new AbortController().signal,
+          conversationId: 'cv_shell',
+          emit: () => {},
+          sink: null,
+          port: (key: unknown) => (key === PythonPort ? pythonPort : null),
+          density: DEFAULT_DENSITY,
+          contextWindow: 200_000,
+          state: openBatchBudget(new Map(), Number.POSITIVE_INFINITY, 0),
+          ...(full ? { unrestrictedPaths: true } : {}),
+        }) as unknown as ToolContext
+      const names = process.platform === 'win32' ? ['python'] : ['python', 'python3']
+      for (const full of [true, false]) {
+        const root = await mkdtemp(join(tmpdir(), 'qywork-shell-global-ws-'))
+        for (const name of names) {
+          const outcome = await makeShellTool(found).fn(
+            { command: `${name} -c "import sys; print(sys.prefix)"` },
+            ctx(root, full),
+          )
+          expect(outcome.status).toBe('success')
+          expect(String(outcome.data?.stdout).trim()).toBe(env)
+        }
+      }
     },
   )
 

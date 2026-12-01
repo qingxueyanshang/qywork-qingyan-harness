@@ -80,7 +80,8 @@ export async function decide(
   return {
     allowed: false,
     reason:
-      `权限规则拒绝执行此命令：${d.reason}。当前为「自动审批」模式。` +
-      `需要该操作时用 write_todos 把该项标为 blocked（user_only），由用户改为「完全访问」；不要以其他写法执行同一操作。`,
+      `该命令已被权限规则拒绝，原因：${d.reason}。当前权限模式为「自动审批」。` +
+      '如任务需要执行该操作，应调用 write_todos，将对应待办项的状态设为 blocked，blocker 设为 user_only，' +
+      'need 填写「将权限模式更改为完全访问」，由用户完成更改。不得改用其他命令或写法执行同一操作。',
   }
 }

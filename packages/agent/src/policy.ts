@@ -168,7 +168,7 @@ export const HARD_DENY: readonly { pattern: RegExp; reason: string }[] = [
     pattern: atCommandStart(
       String.raw`rm\b[^\n]*?\s-{1,2}(?:[a-z]*r[a-z]*f|[a-z]*f[a-z]*r|recursive|force)[^\n]*?\s(?:(?:\/|~)[*/]*|[A-Za-z]:[\\/][*\\/]*)(?=\s|$)`,
     ),
-    reason: '命令会递归删除根目录或家目录',
+    reason: '命令会递归删除根目录或用户主目录',
   },
   {
     pattern: /--no-preserve-root\b/,
@@ -183,7 +183,7 @@ export const HARD_DENY: readonly { pattern: RegExp; reason: string }[] = [
      * 目标包含 `~`：PowerShell 支持该写法，而 `rm -rf ~` 规则只匹配 POSIX 的 `rm`。
      */
     pattern: /\bRemove-Item\b(?=[^\n]*-Recurse\b)[^\n]*\s(?:[A-Za-z]:[\\/]|~|\/)[*\\/]*(?=\s|$)/i,
-    reason: '命令会递归删除盘符根目录或家目录',
+    reason: '命令会递归删除盘符根目录或用户主目录',
   },
   {
     pattern: /\b(?:del|rd|rmdir)\b[^\n]*\s\/[sS]\b[^\n]*\s[A-Za-z]:\\[*\\]*(?=\s|$)/,
@@ -221,7 +221,7 @@ export const HARD_DENY: readonly { pattern: RegExp; reason: string }[] = [
   },
   {
     pattern: /\bchmod\b[^\n]*\b(?:777|a\+rwx)\b[^\n]*\s(?:\/|~)[*/]*(?=\s|$)/i,
-    reason: '命令会将根目录或家目录改为所有用户可写',
+    reason: '命令会将根目录或用户主目录改为所有用户可写',
   },
   {
     pattern: /\bdd\b[^\n]*\bof=\s*\/dev\/(?!null\b|zero\b|tty\b|stdout\b|stderr\b|u?random\b)/i,

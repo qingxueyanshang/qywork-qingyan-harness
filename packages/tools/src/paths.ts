@@ -78,8 +78,8 @@ export class PathEscapeError extends Error {
     super(
       `${paramPrefix(param)}路径越界，已拒绝：${attempted}\n` +
         '该路径不在工作区与额外目录之内，且当前为「自动审批」模式。\n' +
-        '改用工作区内的路径继续；或用 write_todos 把该项标为 blocked（user_only），由用户切换到「完全访问」，' +
-        '或在「设置 → 权限 → 工作区之外额外可读写的目录」中加入该目录。' +
+        '可改用工作区内的路径继续；如任务需要访问该路径，应调用 write_todos，将对应待办项的状态设为 blocked，blocker 设为 user_only，' +
+        'need 填写「将权限模式更改为完全访问，或在『设置 → 权限 → 工作区之外额外可读写的目录』中加入该目录」，由用户完成更改。' +
         '这是本次路径参数的边界；run_command 的命令内容由命令权限规则另行判定。',
     )
     this.name = 'PathEscapeError'
@@ -652,6 +652,15 @@ export function workspacePythonDir(workspaceRoot: string): string {
 /** 工作区 Python 环境的可执行目录：Windows 为 `Scripts`，其他平台为 `bin`。 */
 export function workspacePythonBin(workspaceRoot: string): string {
   return join(workspacePythonDir(workspaceRoot), process.platform === 'win32' ? 'Scripts' : 'bin')
+}
+
+/**
+ * 命令中 `python`、`python3`、`pip`、`pip3` 的启动脚本目录（macOS 与 Linux）：`<工作区>/.tmp/python-launchers`。
+ * 脚本以绝对路径运行本机的 Python 解释器（`PythonPort`），由 `commandEnv` 在完全访问模式、以及 auto 模式下
+ * 工作区环境不存在时写入并放在 PATH 最前。
+ */
+export function pythonLauncherDir(workspaceRoot: string): string {
+  return join(workspaceRoot, '.tmp', 'python-launchers')
 }
 
 /**

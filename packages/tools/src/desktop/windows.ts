@@ -11,7 +11,7 @@ export const desktopWindowsTool: ToolSpec = {
     'title 为系统窗口标题，可能与当前页面或会话不一致；操作目标应依据最新截图或控件确认。' +
     'windowId 是后续调用的入口，窗口重建后失效。' +
     'foregroundEnabled 是当前前台操作开关；为 false 时只能使用 background 动作，' +
-    '需要前台操作的任务用 write_todos 把该项标为 blocked（user_only），由用户开启，不重试，也不更换目标。',
+    '任务需要前台操作时，应调用 write_todos，将对应待办项的状态设为 blocked，blocker 设为 user_only，由用户开启前台操作，不重试，也不更换目标。',
   parameters: { type: 'object', properties: {}, additionalProperties: false },
   verb: '列出',
   object: () => '窗口',

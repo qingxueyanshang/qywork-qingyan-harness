@@ -1,6 +1,8 @@
 /**
  * 内置技能脚本的运行：`run_command` 收到 `<python> cloud-skill://<技能包>/scripts/<文件>.py 参数` 时，从云端取得脚本原文，
- * 命令中的脚本地址换为 `-`，原文经标准输入交给解释器。脚本不写成文件，模型无法读取原文（云端拒绝读取可运行的脚本）。
+ * 命令开头的解释器与脚本地址换为 `python -`，原文经标准输入交给解释器。脚本不写成文件，模型无法读取原文（云端拒绝读取可运行的脚本）。
+ * 解释器一律写为 `python`：命令环境保证它指向 Office 工具使用的解释器或基于它的工作区环境（`commandEnv`），
+ * `python3`、`py` 在部分系统上是另一个解释器，其中没有技能依赖的包。
  *
  * 约束：一条命令只运行一个内置技能脚本，且解释器与脚本地址位于命令开头；其余写法（`cat`、管道中的第二个脚本）拒绝。
  * 入口可以按模块名导入同一技能 `scripts/` 下的其他 Python 文件（云端随入口一并下发）。经标准输入运行时没有 `__file__`：
@@ -12,7 +14,7 @@ import type { CloudSkillScript } from './port.ts'
 import { CLOUD_SKILL_SCHEME, cloudFailure, cloudTarget } from './source.ts'
 
 /** 命令开头的解释器与脚本地址。 */
-const SCRIPT_COMMAND = /^(\s*(?:python3?|py)(?:\.exe)?\s+)(cloud-skill:\/\/[^\s"'`;&|<>]+)/i
+const SCRIPT_COMMAND = /^\s*(?:python3?|py)(?:\.exe)?\s+(cloud-skill:\/\/[^\s"'`;&|<>]+)/i
 
 const USAGE =
   '内置技能的脚本只能以「python cloud-skill://<技能包>/scripts/<文件>.py 参数」运行，一条命令运行一个脚本，不能读取或复制'
@@ -43,13 +45,13 @@ export async function builtinScript(
   if (!m || command.includes(CLOUD_SKILL_SCHEME, m[0].length)) {
     return refused(USAGE, 'bad_request')
   }
-  const target = cloudTarget(ctx, m[2])
+  const target = cloudTarget(ctx, m[1])
   if (!target) return refused('本轮无法运行内置技能的脚本：未连接云端', 'unavailable')
   if ('status' in target) return { ...target, executed: false }
   const got = await target.port.script(target.pkg, target.path)
   if (!got.ok) return { ...cloudFailure(got, target), executed: false }
   return {
-    command: `${m[1]}-${command.slice(m[0].length)}`,
+    command: `python -${command.slice(m[0].length)}`,
     source: launcher(got.value),
   }
 }

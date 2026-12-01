@@ -146,7 +146,8 @@ export class DesktopSelfWindowError extends Error implements DesktopRefusal {
 
 const SELF_WINDOW_REFUSAL =
   '该窗口属于本应用，当前权限模式下不能由电脑控制操作 · ' +
-  '界面状态可用 desktop_observe 读取；需要操作界面本身时用 write_todos 把该项标为 blocked（user_only），由用户改为「完全访问」'
+  '界面状态可用 desktop_observe 读取；如任务需要操作界面本身，应调用 write_todos，将对应待办项的状态设为 blocked，' +
+  'blocker 设为 user_only，need 填写「将权限模式更改为完全访问」，由用户完成更改'
 
 /**
  * 宿主 ref 中的控件身份，作为编号表的键。

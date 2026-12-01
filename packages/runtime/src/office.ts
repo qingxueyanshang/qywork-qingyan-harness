@@ -7,7 +7,7 @@
  * 探测结果同时供设置页的「Office 文档」分组与「运行环境」中的两行显示，三处读取同一份结果。
  */
 
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { delimiter, dirname, join } from 'node:path'
 import { definePort, globalPythonDir } from '@qywork/agent'
@@ -29,6 +29,11 @@ export interface OfficeStatus {
   pythonTooOld: boolean
   /** 必需而缺失的 Python 包。 */
   missing: string[]
+  /**
+   * 环境中按另一种处理器架构编译的包（`have`）与当前解释器的架构（`need`）；没有时为 null。
+   * 为真时安装命令带 `--clear` 重建环境（`officeInstallCommand` 的 `rebuild`）：只重装时 pip 认为包已安装，不更换。
+   */
+  archMismatch: { package: string; have: string; need: string } | null
   /** 视频解码库 av 是否已安装。该库为可选依赖：缺少时仅视频抽帧不可用，不计入 `missing`。 */
   videoDecoder: boolean
   apps: OfficePort['apps'] | null
@@ -100,24 +105,58 @@ export const OfficeStatusPort = definePort<{ status(): OfficeStatus }>('office-s
  *   不在命令行中以 `&` 连接两条命令。
  * - macOS 与 Linux：先建立 QyWork 的虚拟环境（`globalPythonDir`）再安装到其中，`findPython` 随后取用它；
  *   已在虚拟环境中的解释器直接安装。系统 Python 标记为外部管理时 `pip install --user` 被拒绝。
+ * - `rebuild`（环境中的包按另一种处理器架构编译，`OfficeStatus.archMismatch`）：macOS 与 Linux 上以 `--clear`
+ *   重建解释器所在的虚拟环境（解释器不在虚拟环境中时为 `globalPythonDir`）再安装。不要省略 `--clear`：
+ *   原有的包仍在时 pip 认为已安装，不更换。
  */
 export function officeInstallCommand(
   python: string,
   platform: string = process.platform,
+  rebuild = false,
 ): { argv: string[]; display: string } {
   const dir = dirname(python)
-  const venv = existsSync(join(dir, 'pyvenv.cfg')) || existsSync(join(dir, '..', 'pyvenv.cfg'))
+  const venvRoot = [dir, dirname(dir)].find((d) => existsSync(join(d, 'pyvenv.cfg'))) ?? null
   const shown = (s: string) => (/[\s'"]/.test(s) ? `"${s}"` : s)
-  if (platform === 'win32' || venv) {
-    const argv = [python, 'install.py', ...(platform === 'win32' && !venv ? ['--user'] : [])]
+  if (platform === 'win32' || (venvRoot && !rebuild)) {
+    const argv = [python, 'install.py', ...(platform === 'win32' && !venvRoot ? ['--user'] : [])]
     return { argv, display: argv.map(shown).join(' ') }
   }
-  const env = globalPythonDir()
+  const env = venvRoot ?? globalPythonDir()
+  const base = venvRoot ? venvBase(venvRoot, python) : python
   const envPython = join(env, 'bin', 'python3')
+  const clear = rebuild ? ' --clear' : ''
   const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`
   return {
-    argv: ['sh', '-c', `${q(python)} -m venv ${q(env)} && ${q(envPython)} install.py`],
-    display: `${shown(python)} -m venv ${shown(env)} && ${shown(envPython)} install.py`,
+    argv: ['sh', '-c', `${q(base)} -m venv${clear} ${q(env)} && ${q(envPython)} install.py`],
+    display: `${shown(base)} -m venv${clear} ${shown(env)} && ${shown(envPython)} install.py`,
+  }
+}
+
+/**
+ * 重建文档库所在环境并安装文档库的完整命令，含进入安装脚本目录：命令失败的说明中使用（tools 的 `failureNote`）。
+ * Windows 上文档库不在 QyWork 的虚拟环境中，没有重建命令，为 null。
+ */
+export function officeRebuildCommand(config: QyConfig): string | null {
+  const python = findPython(config)
+  const dir = officeDir()
+  if (process.platform === 'win32' || !python || !dir) return null
+  const shown = /[\s'"]/.test(dir) ? `"${dir}"` : dir
+  return `cd ${shown} && ${officeInstallCommand(python, process.platform, true).display}`
+}
+
+/**
+ * 虚拟环境的基础解释器：`pyvenv.cfg` 的 `home` 目录中的 `python3`，其次为环境中解释器链接的目标。
+ * 不要以环境自身的解释器重建：`--clear` 先删除该解释器。
+ */
+function venvBase(root: string, python: string): string {
+  try {
+    const home = /^\s*home\s*=\s*(.+?)\s*$/m.exec(
+      readFileSync(join(root, 'pyvenv.cfg'), 'utf8'),
+    )?.[1]
+    if (home && existsSync(join(home, 'python3'))) return join(home, 'python3')
+    return realpathSync(python)
+  } catch {
+    return python
   }
 }
 
@@ -129,6 +168,7 @@ const UNPROBED: OfficeStatus = {
   version: null,
   pythonTooOld: false,
   missing: [],
+  archMismatch: null,
   videoDecoder: false,
   apps: null,
 }
@@ -139,6 +179,7 @@ interface ProbeResult {
   supported?: boolean
   min_python?: string
   missing?: string[]
+  arch_mismatch?: { package: string; have: string; need: string } | null
   packages?: Record<string, string | null>
   apps?: Record<string, { available?: boolean; reason?: string }>
 }
@@ -203,17 +244,21 @@ export function createOfficeHost(config: () => QyConfig): OfficeHost {
       worker = join(dir, 'worker.py')
       const missing = p.missing ?? []
       const pythonTooOld = p.supported === false
+      const arch = p.arch_mismatch ?? null
       return {
         ...base,
-        available: !pythonTooOld && missing.length === 0,
+        available: !pythonTooOld && missing.length === 0 && !arch,
         reason: pythonTooOld
           ? `Python ${p.python} 版本过低，需要 ${p.min_python} 及以上`
           : missing.length
             ? `缺少 Python 包：${missing.join('、')}`
-            : '',
+            : arch
+              ? `Python 环境的处理器架构（${arch.have}）与 QyWork 不一致（${arch.need}）`
+              : '',
         version: p.python ?? null,
         pythonTooOld,
         missing,
+        archMismatch: arch,
         videoDecoder: typeof p.packages?.av === 'string',
         apps: appsOf(p),
       }

@@ -23,12 +23,14 @@ import {
   HistoryPort,
   MediaPort,
   OfficePort,
+  PythonPort,
   SchedulePort,
   SkillSourcePaths,
   TodoBroadcast,
 } from '@qywork/tools'
 import { collectSecrets, listMediaModels, type ModelRef } from '../config.ts'
 import { makeMediaPort } from '../media.ts'
+import { findPython, officeRebuildCommand } from '../office.ts'
 import { RuntimeSink } from '../sink.ts'
 import { historyPortFor } from './history-port.ts'
 import { recordMediaSpend } from './media-spend.ts'
@@ -153,6 +155,11 @@ export function makeToolContext(
         HistoryPort,
         historyPortFor(store, session.opts.content, conversationId as ConversationId),
       ),
+      // 命令中的 python 与 Office 工具、运行环境一节使用同一个解释器（`findPython`），每次取用时按当前配置查找。
+      provide(PythonPort, {
+        interpreter: () => findPython(session.opts.config),
+        officeRebuild: () => officeRebuildCommand(session.opts.config),
+      }),
       provide(TodoBroadcast, (todos) => {
         emit({ type: 'todos', runId, todos })
       }),

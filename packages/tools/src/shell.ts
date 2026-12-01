@@ -35,7 +35,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { isIP } from 'node:net'
-import { delimiter, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import {
   deliveredTokens,
   recordBatchSpent,
@@ -51,6 +51,7 @@ import { classifyAddress } from './net-safety.ts'
 import {
   conversationTempDir,
   PROTECTED_DIRS,
+  pythonLauncherDir,
   resolveCommandDir,
   rootsOf,
   workspacePythonBin,
@@ -58,12 +59,13 @@ import {
 } from './paths.ts'
 import { type CollectedProcess, collectProcess } from './process/collect.ts'
 import type { CommandShell } from './process/command-shell.ts'
-import type { SandboxPolicy } from './process/sandbox.ts'
+import { defaultReadablePaths, type SandboxPolicy } from './process/sandbox.ts'
 import { spawnGuarded } from './process/spawn.ts'
 import { killTree, treeBusy } from './process/tree.ts'
 import type { ProcessInput } from './runner.ts'
 import { createStreamRedactor, scrubEnv } from './secrets.ts'
-import { type CommandOutput, CommandPort } from './shell/port.ts'
+import { type FailureContext, failureNote } from './shell/failure-notes.ts'
+import { type CommandOutput, CommandPort, PythonPort } from './shell/port.ts'
 import { deliver, excerptBytes } from './sink.ts'
 import { openChangeWindow } from './workspace-watch.ts'
 
@@ -200,30 +202,128 @@ export async function commandEnv(
   ctx: Pick<
     ToolContext,
     'secrets' | 'envAllowList' | 'workspaceRoot' | 'conversationId' | 'unrestrictedPaths'
-  >,
+  > &
+    Partial<Pick<ToolContext, 'port'>>,
 ): Promise<Record<string, string>> {
   const env = {
     ...scrubbedEnv(ctx),
     ...NON_INTERACTIVE_ENV,
     ...(await tmpEnv(conversationTempDir(ctx.workspaceRoot, ctx.conversationId))),
   }
-  return ctx.unrestrictedPaths ? env : withWorkspacePython(env, ctx.workspaceRoot)
+  // auto 模式下工作区环境创建失败时同样指向本机解释器：运行环境一节写明「命令中的 python 指向该解释器」。
+  const venv = ctx.unrestrictedPaths ? null : withWorkspacePython(env, ctx.workspaceRoot)
+  if (venv) return venv
+  const python = ctx.port?.(PythonPort)?.interpreter() ?? null
+  return python ? withGlobalPython(env, ctx.workspaceRoot, python) : env
+}
+
+/** PATH 的键名沿用环境中原有的写法（Windows 上通常为 `Path`）：变量名不区分大小写，另写一个 `PATH` 会传入两份。 */
+function prependPath(env: Record<string, string>, dirs: readonly string[]): Record<string, string> {
+  const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH'
+  return { ...env, [key]: [...dirs, ...(env[key] ? [env[key]] : [])].join(delimiter) }
+}
+
+/**
+ * 命令中的 `python`、`pip` 指向 `python`（本机解释器），包安装到它的环境中：完全访问模式，
+ * 以及 auto 模式下工作区环境不存在时（此时全局安装由命令规则拒绝）。
+ *
+ * - Windows：解释器所在目录与其中的 `Scripts`（pip 所在）放在 PATH 最前。不要改为 `.cmd` 启动脚本：
+ *   PowerShell 经 cmd.exe 运行 `.cmd`，参数中的 `%`、`^` 被改写。
+ * - macOS 与 Linux：解释器所在目录可能没有 `python` 与 `pip`（系统的 `/usr/bin` 只有 `python3`），
+ *   且不能整体放在 PATH 最前（其中的其他程序会遮盖用户安装的版本），因此写入 `python`、`python3`、`pip`、`pip3`
+ *   四个以 `exec` 运行解释器的脚本（`pythonLauncherDir`）。写入失败时不调整 PATH。
+ */
+async function withGlobalPython(
+  env: Record<string, string>,
+  workspaceRoot: string,
+  python: string,
+): Promise<Record<string, string>> {
+  if (process.platform === 'win32') {
+    const dir = dirname(python)
+    const scripts = join(dir, 'Scripts')
+    return prependPath(env, existsSync(scripts) ? [dir, scripts] : [dir])
+  }
+  const dir = pythonLauncherDir(workspaceRoot)
+  const quoted = `'${python.replaceAll("'", `'\\''`)}'`
+  const launchers = [
+    ['python', `exec ${quoted} "$@"`],
+    ['python3', `exec ${quoted} "$@"`],
+    ['pip', `exec ${quoted} -m pip "$@"`],
+    ['pip3', `exec ${quoted} -m pip "$@"`],
+  ] as const
+  try {
+    await mkdir(dir, { recursive: true })
+    for (const [name, line] of launchers) {
+      const path = join(dir, name)
+      const text = `#!/bin/sh\n${line}\n`
+      if ((await readFile(path, 'utf8').catch(() => null)) !== text) {
+        await writeFile(path, text, { mode: 0o755 })
+      }
+    }
+  } catch {
+    return env
+  }
+  return prependPath(env, [dir])
+}
+
+/**
+ * 命令失败说明（`failureNote`）所需的本次调用的事实：命令中的 `python` 实际运行的解释器取自与 `commandEnv` 相同的判定。
+ */
+function failureContext(ctx: ToolContext, sandboxActive: boolean): FailureContext {
+  const venv = join(
+    workspacePythonBin(ctx.workspaceRoot),
+    process.platform === 'win32' ? 'python.exe' : 'python',
+  )
+  const port = ctx.port(PythonPort)
+  return {
+    sandboxActive,
+    python: !ctx.unrestrictedPaths && existsSync(venv) ? venv : (port?.interpreter() ?? null),
+    restricted: !ctx.unrestrictedPaths,
+    writable: [ctx.workspaceRoot, ...(ctx.additionalDirectories ?? [])],
+    officeRebuild: port?.officeRebuild() ?? null,
+  }
+}
+
+/**
+ * 执行模型代码的子进程所用的沙箱策略：`run_command` 与 `office` 共用。
+ *
+ * 根目录与只读根取自文件工具使用的同一份清单（`additionalDirectories`、`readOnlyRoots`）。只接入一侧时，
+ * 一侧放行而另一侧拒绝：文件工具可读的技能目录与会话附件，命令以 Operation not permitted 无法读取；
+ * 额外目录只接入路径层时，模型收到 EACCES 并尝试 chmod。
+ * 完全访问模式（`unrestrictedPaths`）下写入不限位置，与文件工具的路径层一致；凭证目录的屏蔽两种模式相同。
+ */
+export function commandPolicy(
+  ctx: Pick<
+    ToolContext,
+    | 'workspaceRoot'
+    | 'additionalDirectories'
+    | 'readOnlyRoots'
+    | 'denyNetwork'
+    | 'unrestrictedPaths'
+  >,
+): SandboxPolicy {
+  return {
+    workspaceRoot: ctx.workspaceRoot,
+    ...(ctx.additionalDirectories?.length ? { writableRoots: ctx.additionalDirectories } : {}),
+    readOnlySubdirs: PROTECTED_DIRS,
+    readablePaths: [...defaultReadablePaths(), ...(ctx.readOnlyRoots ?? [])],
+    ...(ctx.denyNetwork ? { denyNetwork: true } : {}),
+    ...(ctx.unrestrictedPaths ? { writeAnywhere: true } : {}),
+  }
 }
 
 /**
  * auto 模式下激活工作区 Python 环境：可执行目录放在 PATH 最前并设置 `VIRTUAL_ENV`，命令中的 `python`、`pip`
- * 与安装的命令行工具都取自该环境，包只安装到工作区。完全访问模式不调用：安装到全局还是工作区由模型选择。
- * 键名沿用环境中原有的写法（Windows 上通常为 `Path`）：变量名不区分大小写，另写一个 `PATH` 会传入两份。
+ * 与安装的命令行工具都取自该环境，包只安装到工作区。环境不存在时为 null。
+ * 完全访问模式不调用：安装到全局还是工作区由模型选择。
  */
-function withWorkspacePython(env: Record<string, string>, workspaceRoot: string) {
+function withWorkspacePython(
+  env: Record<string, string>,
+  workspaceRoot: string,
+): Record<string, string> | null {
   const bin = workspacePythonBin(workspaceRoot)
-  if (!existsSync(join(bin, process.platform === 'win32' ? 'python.exe' : 'python'))) return env
-  const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH'
-  return {
-    ...env,
-    [key]: env[key] ? `${bin}${delimiter}${env[key]}` : bin,
-    VIRTUAL_ENV: workspacePythonDir(workspaceRoot),
-  }
+  if (!existsSync(join(bin, process.platform === 'win32' ? 'python.exe' : 'python'))) return null
+  return { ...prependPath(env, [bin]), VIRTUAL_ENV: workspacePythonDir(workspaceRoot) }
 }
 
 /**
@@ -590,21 +690,7 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
       // 缺少 secrets 时按空集合处理：含义是没有已知凭证，而不是无需剥离。
       const secrets = ctx.secrets ?? { values: [] }
 
-      /*
-       * 沙箱策略与路径层使用同一份根目录清单。
-       *
-       * 两处分别计算时，若一条 `additionalDirectories` 只接入路径层，结果是
-       * 工具参数被放行而内核拒绝，模型收到一条 EACCES，
-       * 会把它当作文件权限问题并尝试 chmod。反之只接入沙箱层时，
-       * 参数在工具层被拒绝，而内核实际允许。
-       * 两种情况都表现为配置不生效，且错误信息彼此无关。
-       */
-      const policy: SandboxPolicy = {
-        workspaceRoot: ctx.workspaceRoot,
-        ...(ctx.additionalDirectories?.length ? { writableRoots: ctx.additionalDirectories } : {}),
-        readOnlySubdirs: PROTECTED_DIRS,
-        ...(ctx.denyNetwork ? { denyNetwork: true } : {}),
-      }
+      const policy = commandPolicy(ctx)
 
       const env = await commandEnv(ctx)
       // 已收到停止时不写入文件、不启动命令，也不打开观察窗口。
@@ -768,10 +854,10 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
             trackReported(reported, late.changes)
             const statuses = (await pipe?.read()) ?? null
             if (halt.signal.aborted) return { receipt: null, fileChanges: late.changes }
-            // `got` 只含转入后台之前的输出，判定与回执使用保留的那份：`pipelineExit` 与 `sandboxHint` 读取 stderr 的末尾。
+            // `got` 只含转入后台之前的输出，判定与回执使用保留的那份：`pipelineExit` 与 `failureNote` 读取 stderr。
             const out = keptOutput()
             const kept = { ...got, stdout: out.stdout, stderr: out.stderr }
-            const summary = settledSummary(kept, statuses, sandbox.active)
+            const summary = settledSummary(kept, statuses, failureContext(ctx, sandbox.active))
             const notes = droppedNote(out.dropped) + (late.incomplete ? WATCH_INCOMPLETE : '')
             return {
               receipt: receiptBody(ctx, command, summary.message + notes, kept),
@@ -805,7 +891,7 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
       const watched = await closeWindow()
       const delivered = deliverStreams(ctx, command, got.stdout, got.stderr)
       const watchNote = watched.incomplete ? WATCH_INCOMPLETE : ''
-      const summary = settledSummary(got, statuses, sandbox.active)
+      const summary = settledSummary(got, statuses, failureContext(ctx, sandbox.active))
       return {
         // 非零退出码是事实而不是异常：模型需要取得失败输出才能修复。
         status: summary.ok ? 'success' : 'failure',
@@ -879,7 +965,7 @@ async function foregroundWait(
 function settledSummary(
   got: CollectedProcess,
   statuses: readonly number[] | null,
-  sandboxActive: boolean,
+  failure: FailureContext,
 ): { ok: boolean; message: string; exitCode: number } {
   const held = got.backgroundHeld ? BACKGROUND_HELD : ''
   const exit = pipelineExit(got.exitCode, statuses, got.stderr)
@@ -889,7 +975,7 @@ function settledSummary(
     message:
       (exit.exitCode === 0
         ? `命令执行成功${exit.note}`
-        : `命令退出码 ${exit.exitCode}${exit.note}${sandboxHint(sandboxActive, got.stderr)}`) +
+        : `命令退出码 ${exit.exitCode}${exit.note}${failureNote(exit.exitCode, got.stderr, failure)}`) +
       held,
   }
 }
@@ -1240,27 +1326,6 @@ export const backgroundCommandTool: ToolSpec = {
       ...(delivered.resources.length ? { resources: delivered.resources } : {}),
     }
   },
-}
-
-/**
- * 为沙箱造成的失败附加明确说明。
- *
- * 内核拒绝写入时报错为 `Read-only file system` / `EROFS` / `Permission denied`，
- * 模型收到这些报错时会尝试 `chmod`、`sudo`，或换用另一个同样位于工作区外的路径，
- * 连续重试多轮，而每一次尝试都会被同一道边界拒绝。
- *
- * 这是「沙箱是否生效」这一事实唯一的消费方：不附加说明时，
- * 边界确实生效，但代价是一轮无意义的重试。只在失败且沙箱确实生效时附加，
- * 否则每条成功命令的结果都会带上一段与它无关的文字。
- */
-function sandboxHint(active: boolean, stderr: string): string {
-  if (!active) return ''
-  if (!/read-only file system|EROFS|permission denied|EACCES/i.test(stderr)) return ''
-  return (
-    '。注意：shell 命令运行在内核沙箱中：工作区（及显式配置的额外目录）之外只读，' +
-    '凭证目录不可见。这不是文件权限问题，chmod / sudo 无法解除。' +
-    '如需写入工作区外的路径，请说明用途，由用户将该目录加入 additionalDirectories。'
-  )
 }
 
 /**

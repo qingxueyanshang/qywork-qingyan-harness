@@ -964,7 +964,7 @@ describe('权限判定', () => {
     )
     void startRun(cv, '以管理员身份启动', undefined, deps())
     await until(() => bodies.length === 2, '工具结果送达')
-    expect(bodies[1]).toContain('权限规则拒绝执行此命令')
+    expect(bodies[1]).toContain('该命令已被权限规则拒绝')
     await idle(cv)
     expect(commands.listOf(cv)).toEqual([])
     expect(existsSync(join(dir, 'E.pid'))).toBe(false)

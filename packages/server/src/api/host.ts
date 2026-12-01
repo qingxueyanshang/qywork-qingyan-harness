@@ -254,6 +254,9 @@ const DEPS: DepSpec[] = [
       if (missing.length) {
         return { path: null, required: false, hint: `缺少 ${missing.join('、')}。` }
       }
+      if (office?.status().archMismatch) {
+        return { path: null, required: false, hint: `${office.status().reason}。` }
+      }
       return { path: python, required: false, hint: '' }
     },
   },
@@ -309,7 +312,7 @@ const windowKey = (argv: readonly string[]) => argv.join('\0')
 function installArgv(dep: DepSpec, ctx: EnvProbeContext): string[] | null {
   if (dep.via === 'pip') {
     const target = pipTarget(ctx)
-    return target && officeInstallCommand(target.python).argv
+    return target && officeInstallCommand(target.python, process.platform, target.rebuild).argv
   }
   if (dep.via === 'packages') return installCommand(dep.packages ?? {})?.argv ?? null
   return null
@@ -332,11 +335,11 @@ function canInstall(dep: DepSpec, ctx: EnvProbeContext, argv: string[] | null): 
  * 安装文档库所需的解释器与安装脚本所在目录。缺少任一项，或解释器低于最低版本（安装必然失败）时
  * 不提供安装按钮，B5。
  */
-function pipTarget(ctx: EnvProbeContext): { python: string; dir: string } | null {
+function pipTarget(ctx: EnvProbeContext): { python: string; dir: string; rebuild: boolean } | null {
   const python = findPython(ctx.config)
   const dir = officeDir()
   if (ctx.office?.status().pythonTooOld) return null
-  return python && dir ? { python, dir } : null
+  return python && dir ? { python, dir, rebuild: Boolean(ctx.office?.status().archMismatch) } : null
 }
 
 /**
@@ -429,7 +432,7 @@ export const handleHostApi: ApiHandler = async (url, req, d) => {
         409,
       )
     }
-    const command = officeInstallCommand(target.python)
+    const command = officeInstallCommand(target.python, process.platform, target.rebuild)
     const failed = launch('Install Office libraries', command.argv, target.dir)
     if (failed) return failed
     return json({

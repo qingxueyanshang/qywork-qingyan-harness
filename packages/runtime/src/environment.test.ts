@@ -99,7 +99,7 @@ describe('运行环境', () => {
     const lines = text.split('\n')
     expect(lines[0]).toBe('## 运行环境（本轮开始时读取本机目录）')
     expect(lines[1]).toStartWith(
-      '- Python 3.12.10：「自动审批」模式下包只能装入工作区环境 .tmp/python，命令中的 python 与 pip 即该环境',
+      '- Python 3.12.10：自动审批模式下，Python 包只能安装至工作区环境 .tmp/python；命令中的 python 与 pip 均指向该环境',
     )
     expect(lines[1]).toEndWith('全局环境不可写入。')
     expect(text).toContain('- 已安装的包（主动安装的 1 个，不含依赖）：numpy\n')
@@ -120,8 +120,9 @@ describe('运行环境', () => {
     const full = await describeEnvironment(f.ws, f.python, null, 'full')
     const venvPython = WIN ? '.tmp/python/Scripts/python.exe' : '.tmp/python/bin/python'
     expect(full).toContain(
-      `- Python：${f.python}。完全访问模式下包可以装入全局环境（命令中的 python 与 pip 即该解释器，所有工作区共用），` +
-        `也可以装入工作区环境 .tmp/python（继承全局的全部包，只在本工作区生效；已存在，以 ${venvPython} 运行）。`,
+      `- Python：${f.python}。命令中的 python 与 pip 均指向该解释器。完全访问模式下，Python 包可安装至全局环境` +
+        '（所有工作区共用），也可安装至工作区环境 .tmp/python（继承全局环境的全部包，仅在本工作区生效）；' +
+        `工作区环境已存在，以 ${venvPython} 运行。`,
     )
     expect(full).toContain('- 工作区环境中的包：pyjokes\n')
     expect(full).toEndWith(`新下载的模型可以放在全局缓存 ${f.hub}，也可以放在 .tmp/models 下。`)
@@ -146,10 +147,10 @@ describe('运行环境', () => {
     const failed = await describeEnvironment(f.ws, f.python, 'Error: [WinError 5] 拒绝访问', 'auto')
     expect(failed).toContain(
       `- Python：${f.python}。工作区环境 .tmp/python 创建失败（Error: [WinError 5] 拒绝访问），` +
-        '「自动审批」模式下无法安装 Python 包；命令中的 python 为该解释器。',
+        '自动审批模式下无法安装 Python 包；命令中的 python 指向该解释器。',
     )
     expect(await describeEnvironment(f.ws, f.python, null, 'full')).toContain(
-      '以 python -m venv --system-site-packages .tmp/python 创建）。',
+      '工作区环境尚未创建，可执行 python -m venv --system-site-packages .tmp/python 创建。',
     )
   })
 
@@ -166,6 +167,7 @@ describe('运行环境', () => {
       version: '3.12.0',
       pythonTooOld: false,
       missing: [],
+      archMismatch: null,
       videoDecoder: false,
       apps: null,
       ...over,
@@ -188,14 +190,41 @@ describe('运行环境', () => {
         const missing = status({ reason: '缺少 Python 包：lxml', missing: ['lxml'] })
         const full = officeLine(missing, 'full')
         expect(full).toContain(
-          '- Office 文档库：不可用（缺少 Python 包：lxml），本轮没有 office 工具。',
+          '- Office 文档库：不可用，本轮没有 office 工具。Python 环境缺少必需的包：lxml。',
         )
-        expect(full).toContain(`安装命令（在 ${dir} 中执行）：`)
+        expect(full).toContain(`执行以下命令安装（在 ${dir} 中执行）：`)
+        expect(full).toContain('修复失败时，将原因告知用户。')
         expect(full).toContain('install.py')
         expect(full).toContain('安装完成后下一轮起提供 office 工具。')
         expect(full).not.toContain('会被拒绝')
         expect(officeLine(missing, 'auto')).toContain(
           '「自动审批」模式下写入用户目录的命令会被拒绝',
+        )
+      } finally {
+        if (prev === undefined) delete process.env.QYWORK_OFFICE_DIR
+        else process.env.QYWORK_OFFICE_DIR = prev
+      }
+    })
+
+    /** 原始失败形状：探测只读取版本，按另一种处理器架构编译的包计为已安装，制作脚本导入时才失败。 */
+    test('处理器架构不一致时写明两种架构与重建命令', () => {
+      const dir = join(import.meta.dir, '..', 'office')
+      const prev = process.env.QYWORK_OFFICE_DIR
+      process.env.QYWORK_OFFICE_DIR = dir
+      try {
+        const line = officeLine(
+          status({
+            reason: 'Python 环境的处理器架构（x86_64）与 QyWork 不一致（arm64）',
+            archMismatch: { package: 'lxml', have: 'x86_64', need: 'arm64' },
+          }),
+          'full',
+        )
+        expect(line).toStartWith(
+          '- Office 文档库：不可用，本轮没有 office 工具。Python 环境的处理器架构（x86_64）与 QyWork 不一致（arm64），' +
+            `环境中的包无法加载。执行以下命令重建环境（在 ${dir} 中执行）：`,
+        )
+        expect(line).toEndWith(
+          '文档库不可用时，按运行环境一节给出的原因与命令修复；修复失败时，将原因告知用户。',
         )
       } finally {
         if (prev === undefined) delete process.env.QYWORK_OFFICE_DIR

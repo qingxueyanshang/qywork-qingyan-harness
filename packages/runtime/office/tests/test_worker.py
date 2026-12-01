@@ -1,8 +1,9 @@
 """覆盖 worker.py：请求校验、目标冲突、脚本 API 的输出路径对应、脚本执行、没有办公软件时的 write 流水线、
-probe / guide / main 的响应文件、加密文件的拒绝、PDF 原件只进 view 不进 read，以及 util.py 的格式判定、宏检测、加密判定与原子替换。
+probe / guide / main 的响应文件、probe 的处理器架构判定、加密文件的拒绝、PDF 原件只进 view 不进 read，以及 util.py 的格式判定、宏检测、加密判定与原子替换。
 """
 
 import sys
+import types
 import unittest
 import zipfile
 
@@ -222,6 +223,40 @@ class MainTest(unittest.TestCase):
                     self.assertIn("office.output", resp["text"])
                 else:
                     self.assertFalse(resp["ok"])
+
+
+class ArchMismatchTest(unittest.TestCase):
+    """原始失败形状：环境中的 lxml 按 x86_64 编译，探测只读取版本，报告可用；制作脚本导入时报 incompatible architecture。"""
+
+    def test_native_module_built_for_another_arch_is_reported(self):
+        error = ImportError(
+            "dlopen(/env/lib/python3.9/site-packages/lxml/etree.cpython-39-darwin.so, 0x0002): "
+            "tried: '/env/lib/python3.9/site-packages/lxml/etree.cpython-39-darwin.so' (mach-o file, "
+            "but is an incompatible architecture (have 'x86_64', need 'arm64e' or 'arm64'))")
+
+        def fake_import(name):
+            if name == "lxml.etree":
+                raise error
+            return types.ModuleType(name)
+
+        original = worker.importlib.import_module
+        worker.importlib.import_module = fake_import
+        try:
+            got = worker.arch_mismatch({"lxml": "6.0.0", "Pillow": "11.0.0", "psutil": None})
+        finally:
+            worker.importlib.import_module = original
+        self.assertEqual(got, {"package": "lxml", "have": "x86_64", "need": "arm64"})
+
+    def test_other_import_errors_are_not_arch_mismatch(self):
+        def fake_import(name):
+            raise ImportError("No module named 'lxml._elementpath'")
+
+        original = worker.importlib.import_module
+        worker.importlib.import_module = fake_import
+        try:
+            self.assertIsNone(worker.arch_mismatch({"lxml": "6.0.0"}))
+        finally:
+            worker.importlib.import_module = original
 
 
 class ReadableTest(unittest.TestCase):

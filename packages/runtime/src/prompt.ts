@@ -146,7 +146,7 @@ const CAPABILITY_LINES: { tool: string; with?: string; line: string }[] = [
     line:
       '- 内置浏览器：browser_tabs、browser_navigate、browser_observe、browser_act、browser_wait、browser_upload 与 browser_download 操作应用内置的浏览器。' +
       '页面以页签显示在界面右侧面板中，用户可以查看并接手操作；登录状态保存在应用的浏览器配置中，后续会话持续有效。' +
-      '在网页上执行操作或读取需要登录的页面时，使用内置浏览器。页面要求登录或输入验证码时，将该项标为 blocked（user_only），由用户在该页签中完成。' +
+      '在网页上执行操作或读取需要登录的页面时，使用内置浏览器。页面要求登录或输入验证码时，应调用 write_todos，将对应待办项的状态设为 blocked，blocker 设为 user_only，由用户在该页签中完成。' +
       '通过命令启动的浏览器是独立进程，用户无法查看，也不含上述登录状态。',
   },
   {
@@ -158,7 +158,7 @@ const CAPABILITY_LINES: { tool: string; with?: string; line: string }[] = [
       'QyWork 的界面本身是任务对象时（排查界面问题、核对布局与显示效果），使用电脑控制观察 QyWork 窗口。' +
       'QyWork 自身的窗口在「自动审批」模式下可观察、不可操作，在「完全访问」模式下可观察、可操作。' +
       '操作前依据最新的观察确认目标。系统窗口标题仅用于识别窗口，不作为当前页面或会话的确认依据。' +
-      '桌面结果中的 foregroundEnabled 表示当前前台操作开关；为 false 时只使用可用的后台动作，任务必须使用前台操作时，把该项标为 blocked（user_only），由用户开启该开关，不重试。' +
+      '桌面结果中的 foregroundEnabled 表示当前前台操作开关；为 false 时只使用可用的后台动作，任务必须使用前台操作时，应调用 write_todos，将对应待办项的状态设为 blocked，blocker 设为 user_only，由用户开启该开关，不重试。' +
       '前台操作开启且自绘界面缺少可操作控件时，使用观察结果附带的截图定位。截图包含同一应用位于该窗口之上的下拉框、菜单与搜索结果等弹出窗口，回执写明其位置；输入文字后依据回执附带的截图查看弹出的内容，再按图点击其中的项目。同一窗口内的连续动作使用 desktop_act_sequence。' +
       '指针、按键与激活动作的回执，以及自绘界面上各类动作与等待的回执，附带操作后的截图，应据此核验结果；证据不足或状态尚未确定时，应重新观察。' +
       '动作提交成功不等于任务完成：核验之后才报告完成；结果未确认时先重新观察，再决定是否重复可能产生副作用的动作。',
@@ -622,9 +622,11 @@ export function buildTailNotes(input: {
   if (input.tempDir) lines.push(`本会话临时目录：${input.tempDir}`)
   lines.push(
     input.mode === 'full'
-      ? '权限模式：完全访问，不检查权限，也不限制路径。'
-      : '权限模式：自动审批。在家目录或系统目录中写入与删除（工作区与额外目录除外）、把 Python 包装入全局环境、' +
-          '修改系统状态的命令、读写凭证文件会被拒绝，其余放行。',
+      ? '权限模式：完全访问。全部操作均可直接执行，不进行权限审批，访问路径不受限制。'
+      : '权限模式：自动审批。下列操作将被拒绝：在用户主目录或系统目录中写入、删除文件（工作区及设置中添加的额外目录除外）；' +
+          '将 Python 包安装至全局环境；执行修改系统状态的命令；读取或写入凭证文件。其余操作均可直接执行。' +
+          '如任务需要执行上述被拒绝的操作，应调用 write_todos，将对应待办项的状态设为 blocked，blocker 设为 user_only，' +
+          'need 填写「将权限模式更改为完全访问」，由用户完成更改。',
   )
   if (input.context) {
     const { used, window, compactAt } = input.context
@@ -732,8 +734,8 @@ export function buildTailNotes(input: {
       content:
         `## 本轮不可用的内置技能（只能由账号订阅的模型使用）\n${list}\n\n` +
         '本轮使用的不是账号订阅的模型，以上技能无法读取。用户用 `#技能名` 选中其中一项，或任务需要按其中一项的步骤执行时，' +
-        '不要在缺少该技能的情况下继续执行：用 write_todos 把该项标为 blocked（user_only），' +
-        'need 写明「在模型下拉列表中切换到账号订阅的模型，然后重新发送消息」。',
+        '不要在缺少该技能的情况下继续执行，应调用 write_todos，将对应待办项的状态设为 blocked，blocker 设为 user_only，' +
+        'need 填写「在模型下拉列表中切换到账号订阅的模型，然后重新发送消息」。',
       group: 'skills',
     })
   }

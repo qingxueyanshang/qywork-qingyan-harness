@@ -394,6 +394,23 @@ describe('内置技能脚本的运行', () => {
   })
 
   /**
+   * 原始失败形状：Mac 上完全访问模式下 `python3 cloud-skill://…` 由系统的另一个解释器运行，其中没有技能依赖的包
+   * （ModuleNotFoundError: numpy），`python` 又未找到。解释器一律改写为命令环境保证可用的 `python`。
+   */
+  test('命令开头的 python3、py 改写为 python', async () => {
+    const root = await workspace()
+    const port = fakePort({ 'scripts/a.py': 'print(1)\n' })
+    for (const head of ['python3', 'py', 'python.exe', 'python']) {
+      const got = await builtinScript(
+        ctx(root, port),
+        `${head} cloud-skill://demo-pkg/scripts/a.py --x 1`,
+      )
+      if (got === null || 'status' in got) throw new Error('本应取得内置技能脚本')
+      expect(got.command).toBe('python - --x 1')
+    }
+  })
+
+  /**
    * 原始失败形状：脚本原文写在启动程序的一行字面量中，含中文时 Python 3.9 分段读取标准输入，在多字节字符中间截断，
    * 报 `SyntaxError: Non-UTF-8 code starting with '\xe5'`。经标准输入交给解释器的程序只含 ASCII，
    * 中文与 BMP 之外的字符原样到达脚本。

@@ -317,12 +317,12 @@ describe('上一级目录与工作目录', () => {
       if (before === undefined) delete process.env.QYWORK_HOME
       else process.env.QYWORK_HOME = before
     }
-    expect(decideCommand('rm -rf /', nested).reason).toBe('命令会递归删除根目录或家目录')
+    expect(decideCommand('rm -rf /', nested).reason).toBe('命令会递归删除根目录或用户主目录')
     expect(decideCommand('Remove-Item -Recurse C:/', nested).reason).toBe(
-      '命令会递归删除盘符根目录或家目录',
+      '命令会递归删除盘符根目录或用户主目录',
     )
     expect(decideCommand('Remove-Item -Recurse D:/', nested).reason).toBe(
-      '命令会递归删除盘符根目录或家目录',
+      '命令会递归删除盘符根目录或用户主目录',
     )
   })
 

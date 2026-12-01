@@ -97,6 +97,11 @@ export interface SandboxPolicy {
    * 失败时网络间歇性不可用，比不提供该功能更糟。
    */
   denyNetwork?: boolean
+  /**
+   * 写入不限位置（完全访问模式）。凭证目录的屏蔽与 `readOnlySubdirs` 照常生效。
+   * 缺省时只有可写根与临时目录可写。
+   */
+  writeAnywhere?: boolean
 }
 
 // ───────────────────────── 平台判定 ─────────────────────────
@@ -218,7 +223,7 @@ function probe(): SandboxStatus {
     return {
       backend: 'bwrap',
       active: true,
-      reason: `bubblewrap 已验证可用：工作区之外只读，凭证目录不可见，网络不受限。`,
+      reason: `bubblewrap 已验证可用：自动审批模式下工作区之外只读，凭证目录不可见，网络不受限。`,
       platform,
       wsl,
     }
@@ -238,7 +243,7 @@ function probe(): SandboxStatus {
     return {
       backend: 'seatbelt',
       active: true,
-      reason: 'seatbelt 已验证可用：工作区之外只读，凭证目录不可读，网络不受限。',
+      reason: 'seatbelt 已验证可用：自动审批模式下工作区之外只读，凭证目录不可读，网络不受限。',
       platform,
       wsl,
     }
@@ -262,7 +267,7 @@ function probe(): SandboxStatus {
        * 路径无法拦截。静态规则的判定方式、WSL2 的替代方案均不写入。
        * 下方其他平台的缺省分支使用同一措辞，理由相同。
        */
-      reason: '原生 Windows 无内核沙箱后端，工作区与家目录之外的路径不受约束。',
+      reason: '原生 Windows 无内核沙箱后端，工作区与用户主目录之外的路径不受约束。',
       platform,
       wsl,
     }
@@ -271,7 +276,7 @@ function probe(): SandboxStatus {
   return {
     backend: 'none',
     active: false,
-    reason: `${platform} 上没有对应的内核沙箱实现，工作区与家目录之外的路径不受约束。`,
+    reason: `${platform} 上没有对应的内核沙箱实现，工作区与用户主目录之外的路径不受约束。`,
     platform,
     wsl,
   }
@@ -407,8 +412,8 @@ export function buildBwrapArgv(
   const exists = opts.exists ?? existsSync
   const args: string[] = [
     'bwrap',
-    // 整机只读。后续的 --bind 在此基础上开放可写目录。
-    '--ro-bind',
+    // 整机只读，后续的 --bind 在此基础上开放可写目录；`writeAnywhere` 时整机可写。
+    policy.writeAnywhere ? '--bind' : '--ro-bind',
     '/',
     '/',
     '--dev',
@@ -504,13 +509,14 @@ export function buildSeatbeltProfile(
     // 先全部放行，再逐条收紧。反向写法（deny default）需要枚举能运行 node/git 的
     // 完整白名单，该名单必然有遗漏，遗漏时某个工具无法启动，且报错中没有原因。
     '(allow default)',
-    '',
-    ';; 写入：默认全部禁止，只开放可写根目录',
-    '(deny file-write*)',
   ]
 
-  for (const dir of writable) {
-    lines.push(`(allow file-write* (subpath ${sbplString(dir)}))`)
+  // `writeAnywhere` 时不收紧写入，`(allow default)` 已放行。
+  if (!policy.writeAnywhere) {
+    lines.push('', ';; 写入：默认全部禁止，只开放可写根目录', '(deny file-write*)')
+    for (const dir of writable) {
+      lines.push(`(allow file-write* (subpath ${sbplString(dir)}))`)
+    }
   }
 
   // /tmp 与 /private/var/folders（macOS 的实际临时目录）必须可写：

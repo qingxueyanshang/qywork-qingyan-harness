@@ -297,7 +297,7 @@ describe('上下文末尾注记', () => {
 
     expect(state('auto')).toContain('权限模式：自动审批')
     expect(state('auto')).toContain('凭证')
-    expect(state('auto')).toContain('把 Python 包装入全局环境')
+    expect(state('auto')).toContain('将 Python 包安装至全局环境')
     expect(state('full')).toContain('完全访问')
     // full 下不设裁决，不发送 auto 的边界说明。
     expect(state('full')).not.toContain('会被拒绝')
@@ -732,7 +732,9 @@ describe('能力段', () => {
     const prompt = buildSystemPrompt(new Set(['run_command', 'browser_tabs', 'web_search']))
     expect(prompt).toContain('登录状态保存在应用的浏览器配置中，后续会话持续有效')
     expect(prompt).toContain('在网页上执行操作或读取需要登录的页面时，使用内置浏览器')
-    expect(prompt).toContain('将该项标为 blocked（user_only），由用户在该页签中完成')
+    expect(prompt).toContain(
+      '应调用 write_todos，将对应待办项的状态设为 blocked，blocker 设为 user_only，由用户在该页签中完成',
+    )
     expect(prompt).toContain('通过命令启动的浏览器是独立进程，用户无法查看，也不含上述登录状态')
     expect(prompt).not.toContain('供用户查看或核对')
     expect(prompt).toContain('二者不执行页面脚本，不使用登录状态')

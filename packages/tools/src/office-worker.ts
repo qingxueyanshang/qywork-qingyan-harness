@@ -18,12 +18,11 @@ import { chargeImage, type ToolContext, type ToolOutcome } from '@qywork/agent'
 import { imageSizeOf } from '@qywork/core'
 import { shrinkImage } from './image.ts'
 import type { OfficePort } from './office/port.ts'
-import { conversationTempDir, PROTECTED_DIRS } from './paths.ts'
+import { conversationTempDir } from './paths.ts'
 import { collectProcess } from './process/collect.ts'
-import type { SandboxPolicy } from './process/sandbox.ts'
 import { spawnGuarded } from './process/spawn.ts'
 import { redactSecrets } from './secrets.ts'
-import { commandEnv } from './shell.ts'
+import { commandEnv, commandPolicy } from './shell.ts'
 
 /** 只读动作（read、view、frames、frame）的超时。 */
 export const READ_TIMEOUT_MS = 180_000
@@ -95,12 +94,14 @@ export type WorkerScope = Pick<
   | 'conversationId'
   | 'runId'
   | 'additionalDirectories'
+  | 'readOnlyRoots'
   | 'denyNetwork'
   | 'signal'
   | 'secrets'
   | 'envAllowList'
   | 'unrestrictedPaths'
->
+> &
+  Partial<Pick<ToolContext, 'port'>>
 
 /** 启动一次 worker 并读取 `response.json`；超时、取消或未取得结果时以 `cleanup` 处理残留的办公软件进程。 */
 export async function runWorker(
@@ -117,13 +118,8 @@ export async function runWorker(
     workspace: ctx.workspaceRoot,
     cache_dir: join(runDir, 'cache'),
   }
-  // 模型代码在 worker 中执行，沙箱与路径边界使用与 `run_command` 相同的根目录清单。
-  const policy: SandboxPolicy = {
-    workspaceRoot: ctx.workspaceRoot,
-    ...(ctx.additionalDirectories?.length ? { writableRoots: ctx.additionalDirectories } : {}),
-    readOnlySubdirs: PROTECTED_DIRS,
-    ...(ctx.denyNetwork ? { denyNetwork: true } : {}),
-  }
+  // 模型代码在 worker 中执行，沙箱策略与 `run_command` 相同。
+  const policy = commandPolicy(ctx)
   // 不写入 `__pycache__`：安装目录可能不可写，从源码运行时会在仓库中留下编译缓存。
   const env = { ...(await commandEnv(ctx)), PYTHONDONTWRITEBYTECODE: '1' }
 

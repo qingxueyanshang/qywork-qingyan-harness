@@ -76,3 +76,19 @@ export interface CommandOutput {
   stderr: string
   dropped: { stdout: number; stderr: number }
 }
+
+/**
+ * 本机的 Python 解释器：Office 工具使用的同一个（runtime 的 `findPython`），未找到时为 null。
+ * 完全访问模式下命令中的 `python`、`pip` 指向它（`commandEnv`）；auto 模式下指向基于它的工作区环境。
+ * 未注入时命令环境不调整 PATH。
+ */
+export interface PythonPort {
+  interpreter(): string | null
+  /**
+   * 重建 Office 文档库所在虚拟环境并重新安装文档库的完整命令（含进入安装脚本目录）；
+   * 文档库不在虚拟环境中（Windows）或无法确定时为 null。
+   */
+  officeRebuild(): string | null
+}
+
+export const PythonPort = definePort<PythonPort>('python')

@@ -159,12 +159,22 @@ export function officeLine(office: OfficeStatus, mode: PermissionMode): string {
   if (!office.python || office.pythonTooOld || !dir) {
     return `${head}需要用户安装更高版本的 Python 后，在${settings}中安装文档库。`
   }
+  const arch = office.archMismatch
+  const command = officeInstallCommand(office.python, process.platform, arch !== null).display
+  const cause = arch
+    ? '- Office 文档库：不可用，本轮没有 office 工具。' +
+      `Python 环境的处理器架构（${arch.have}）与 QyWork 不一致（${arch.need}），环境中的包无法加载。` +
+      `执行以下命令重建环境（在 ${dir} 中执行）：${command}`
+    : office.missing.length
+      ? '- Office 文档库：不可用，本轮没有 office 工具。' +
+        `Python 环境缺少必需的包：${office.missing.join('、')}。执行以下命令安装（在 ${dir} 中执行）：${command}`
+      : `${head}安装命令（在 ${dir} 中执行）：${command}`
   return (
-    `${head}安装命令（在 ${dir} 中执行）：${officeInstallCommand(office.python).display}；` +
-    `也可由用户在${settings}中点击「安装」。安装完成后下一轮起提供 office 工具。` +
+    `${cause}；也可由用户在${settings}中点击「安装」。安装完成后下一轮起提供 office 工具。` +
     (mode === 'auto'
       ? '「自动审批」模式下写入用户目录的命令会被拒绝，此时由用户在设置中安装。'
-      : '')
+      : '') +
+    '文档库不可用时，按运行环境一节给出的原因与命令修复；修复失败时，将原因告知用户。'
   )
 }
 
@@ -204,18 +214,19 @@ export async function describeEnvironment(
     if (mode === 'auto')
       lines.push(
         venv
-          ? `- Python ${version ?? ''}：「自动审批」模式下包只能装入工作区环境 ${shown(venvDir)}，命令中的 python 与 pip 即该环境，` +
-              `继承 ${prefix} 的全部包；装入后，后续的命令与会话可直接导入，装入的命令行工具位于 PATH 最前。全局环境不可写入。`
+          ? `- Python${version ? ` ${version}` : ''}：自动审批模式下，Python 包只能安装至工作区环境 ${shown(venvDir)}；` +
+              `命令中的 python 与 pip 均指向该环境，该环境继承 ${prefix} 的全部包。安装后，后续的命令与会话可直接导入，` +
+              '安装的命令行工具位于 PATH 最前。全局环境不可写入。'
           : `- Python：${python}。工作区环境 ${shown(venvDir)} 创建失败（${venvError ?? '未知原因'}），` +
-              '「自动审批」模式下无法安装 Python 包；命令中的 python 为该解释器。',
+              '自动审批模式下无法安装 Python 包；命令中的 python 指向该解释器。',
       )
     else
       lines.push(
-        `- Python：${python}。完全访问模式下包可以装入全局环境（命令中的 python 与 pip 即该解释器，所有工作区共用），` +
-          `也可以装入工作区环境 ${shown(venvDir)}（继承全局的全部包，只在本工作区生效；` +
+        `- Python：${python}。命令中的 python 与 pip 均指向该解释器。完全访问模式下，Python 包可安装至全局环境` +
+          `（所有工作区共用），也可安装至工作区环境 ${shown(venvDir)}（继承全局环境的全部包，仅在本工作区生效）；` +
           (venv
-            ? `已存在，以 ${shown(venvPython)} 运行）。`
-            : `以 python -m venv --system-site-packages ${shown(venvDir)} 创建）。`),
+            ? `工作区环境已存在，以 ${shown(venvPython)} 运行。`
+            : `工作区环境尚未创建，可执行 python -m venv --system-site-packages ${shown(venvDir)} 创建。`),
       )
     const global = [
       ...new Set([...(await requestedIn(base)), ...(user ? await requestedIn(user) : [])]),

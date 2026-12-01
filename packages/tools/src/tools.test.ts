@@ -184,7 +184,7 @@ describe('越界拒绝是判定，不是崩溃', () => {
   test('结果给出两种解决方式，不承诺命令判定会拒绝同一路径', async () => {
     const out = await denial()
     expect(out.message).toContain('完全访问')
-    expect(out.message).toContain('「设置 → 权限 → 工作区之外额外可读写的目录」')
+    expect(out.message).toContain('『设置 → 权限 → 工作区之外额外可读写的目录』')
     expect(out.message).toContain('命令权限规则另行判定')
     expect(out.message).not.toContain('同一份根目录清单拦')
   })

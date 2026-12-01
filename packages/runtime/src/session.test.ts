@@ -1029,7 +1029,7 @@ describe('被拒绝时返回的说明', () => {
     const v = await denyFor('rm -rf ~/')
     expect(v.allowed).toBe(false)
     expect(v.reason).toContain('完全访问')
-    expect(v.reason).toContain('blocked（user_only）')
+    expect(v.reason).toContain('blocker 设为 user_only')
   })
 
   test('不引导更换写法：提及「换」之处必须都是否定句', async () => {
