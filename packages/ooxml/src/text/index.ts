@@ -24,6 +24,7 @@ export {
   type SlotContext,
 } from './classify.ts'
 export {
+  fallbackFont,
   type HostFamilies,
   NO_HOST_FAMILIES,
   prefixFont,

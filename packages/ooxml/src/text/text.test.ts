@@ -2,7 +2,7 @@
  * 文字排版。覆盖 `classify.ts`（字体选择与字符类别）、`breaking.ts`（断点与禁则）、
  * `line-height.ts`（单倍行高、上下沿、行距规则、网格与基线）、`layout.ts`（断行、悬挂、中西文间距、对齐、制表符、行高与片段，
  * 上下标、字符间距、基线提升、字距调整、`wordWrap` 关闭与单双字节宽度协调、行内对象、段落标记计入行高的条件、最小与最大内容宽度）、
- * `punctuation.ts`（相邻标点压缩与压缩标点）、`font-substitutes.ts`（Windows 字体替换表的大小写与按主机字体族名的前缀匹配）、
+ * `punctuation.ts`（相邻标点压缩与压缩标点）、`font-substitutes.ts`（Windows 字体替换表的大小写、按主机字体族名的前缀匹配与缺字字体）、
  * `wps-fonts.ts`（页面 EMF 中 WPS 自带字体名的对应、按数据表排版的字体的字形编号），
  * `language.ts`（Windows 语言标识到语言标记），
  * 以及 `../font/vertical.ts`（`hhea` 与 `OS/2` 纵向度量、上下标字号）与 `../font/features/kern.ts`（`kern` 表的字偶）。
@@ -25,6 +25,7 @@ import {
   DEFAULT_NO_LINE_BREAK_BEFORE,
   DEFAULT_SLOT_CONTEXT,
   faceExtent,
+  fallbackFont,
   fontSlot,
   type InlineObject,
   isEastAsian,
@@ -171,6 +172,23 @@ describe('主机没有的字体名', () => {
     ]
     for (const [name, expected] of cases)
       expect([name, prefixFont(name, local)]).toEqual([name, expected])
+  })
+
+  test('缺字字体：主机有宋体时取宋体，macOS 与 Linux 上取与之对应的中文字体，都没有时为 null', () => {
+    const host = (...names: string[]) => ({
+      local: names,
+      names: names.map((n) => n.toLowerCase()),
+      language: 0x804,
+    })
+    expect(fallbackFont(host('SimSun', '宋体', 'Songti SC'))).toBe('宋体')
+    // macOS：系统自带 Songti SC，没有宋体。
+    expect(fallbackFont(host('Arial', 'Songti SC', '宋体-简', 'PingFang SC'))).toBe('Songti SC')
+    // Linux：发行版的 Noto CJK 与用户安装的思源黑体。
+    expect(fallbackFont(host('DejaVu Sans', 'Noto Sans CJK SC', 'Noto Serif CJK SC'))).toBe(
+      'Noto Serif CJK SC',
+    )
+    expect(fallbackFont(host('Noto Sans SC'))).toBe('Noto Sans SC')
+    expect(fallbackFont(host('Arial', 'DejaVu Sans'))).toBeNull()
   })
 
   test('WPS 自带度量的字体：页面 EMF 中各字形的自带字体名对应数据表的西文绘制字体', () => {

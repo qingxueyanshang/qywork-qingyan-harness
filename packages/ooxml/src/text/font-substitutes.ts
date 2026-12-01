@@ -134,6 +134,25 @@ export interface HostFamilies {
 export const NO_HOST_FAMILIES: HostFamilies = { local: [], names: [], language: LANGUAGE_EN_US }
 
 /**
+ * 缺少字体与缺字时使用的字体，依次取主机上有的第一个：宋体，其后为其他系统上与之对应的中文字体（macOS 自带的
+ * Songti SC，Linux 发行版的 Noto Serif CJK SC 与 Noto Sans CJK SC，用户安装的思源宋体、思源黑体）。
+ * macOS 与 Linux 通常没有宋体，只列宋体时这两个系统上缺字的文字没有可用的字体。
+ */
+const FALLBACK_FONTS = [
+  '宋体',
+  'Songti SC',
+  'Noto Serif CJK SC',
+  'Noto Serif SC',
+  'Noto Sans CJK SC',
+  'Noto Sans SC',
+]
+
+/** 主机上的缺字字体名（`FALLBACK_FONTS` 中主机有的第一个）；都没有时为 `null`，调用方取文档字体中主机已有的第一个。 */
+export function fallbackFont(host: HostFamilies): string | null {
+  return FALLBACK_FONTS.find((name) => host.names.includes(name.toLowerCase())) ?? null
+}
+
+/**
  * 按主机字体族名的前缀为主机没有的字体名取替代字体；没有时为 `null`。名称按空格分词，只用 `local` 中的族名，返回该族名：
  * 1. 名称的前若干词（不含全部）恰为主机字体名时，取词数最少的一个（`Calibri Light Fake` 取 Calibri，`Yu Gothic UI X`
  *    取 Yu Gothic，`等线 Fake` 取等线）；

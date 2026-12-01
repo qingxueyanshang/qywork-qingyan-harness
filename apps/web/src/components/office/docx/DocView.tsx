@@ -7,8 +7,8 @@
  * - Worker 只在解析与分页期间存在：分页结果为纯数据，图片字节随结果转交主线程。
  * - 字体：主机字体经 `../fonts.ts` 取得，同一份字节交给 Worker 排版、在主线程读取绘制度量。分页结果以文档中的字体名引用字形，
  *   绘制前换算为注册时的族名：文档以另一个名称引用已注册的字体时（如 `SimSun` 与 `宋体`），注册的族名是首次注册时的名称。
- * - 缺少字体与缺字时使用宋体；主机没有宋体时取文档字体中主机已有的第一个。主机字体的族名在解析前取得（`loadHostFamilies`），
- *   Worker 据此为主机没有的字体名做前缀匹配。
+ * - 缺少字体与缺字时的字体为主机上的宋体，或其他系统上与之对应的中文字体（`fallbackFont`）；都没有时取文档字体中
+ *   主机已有的第一个。主机字体的族名在解析前取得（`loadHostFamilies`），Worker 据此为主机没有的字体名做前缀匹配。
  * - 文档的嵌入字体（主机没有其字体名的项）随解析结果取得，每次加载以新的族名注册，与主机字体一同排版；文档被替换、加载失败
  *   或组件卸载时从 `document.fonts` 删除：不同文件嵌入同名字体的不同子集时，族名相同会使绘制取到另一份字形。
  * - 主机显示器的 ClearType 设置随文档一同取得（`loadClearType`）：不为 `null` 时平滑字号的文字以 ClearType 字形写入画布像素，
@@ -36,6 +36,7 @@ import {
   type PaintCanvas,
   type PaintPicture,
 } from '@qywork/ooxml/drawingml'
+import { fallbackFont } from '@qywork/ooxml/text'
 import { createEffect, createSignal, on, onCleanup, Show } from 'solid-js'
 import { suspendUntil } from '../../../lib/resource.ts'
 import { readView, writeView } from '../../preview/view-state.ts'
@@ -53,8 +54,6 @@ import type { ViewPosition } from '../viewport.ts'
 import { officeZoom } from '../zoom.tsx'
 import type { DocxReplies, DocxRequest } from './docx-worker.ts'
 import { createPageViewport, type PageViewport } from './page-viewport.ts'
-
-const FALLBACK = '宋体'
 
 interface Doc {
   readonly pages: DocumentPages
@@ -156,8 +155,10 @@ async function loadDoc(
     const hostFamilies = await loadHostFamilies()
     const parsed = await channel.request({ kind: 'parse', bytes, host: hostFamilies }, [bytes])
     if (!parsed.ok) return failureText(parsed.failure)
+    const preferred = fallbackFont(hostFamilies)
+    const candidates = [...new Set([...(preferred === null ? [] : [preferred]), ...parsed.fonts])]
     const [loaded, clearType] = await Promise.all([
-      loadHostFaces([...parsed.fonts, FALLBACK], source, new Map(parsed.styles)),
+      loadHostFaces(candidates, source, new Map(parsed.styles)),
       loadClearType(),
     ])
     const host = new Map(loaded)
@@ -181,7 +182,7 @@ async function loadDoc(
       }
       families.push([name, indexes])
     }
-    const fallback = [FALLBACK, ...parsed.fonts].find((name) =>
+    const fallback = candidates.find((name) =>
       families.some(([n, indexes]) => n === name && indexes.length > 0),
     )
     if (fallback === undefined) throw new Error('主机上没有可用于排版的字体')

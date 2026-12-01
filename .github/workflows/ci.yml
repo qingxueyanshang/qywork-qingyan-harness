@@ -51,6 +51,56 @@ jobs:
       - name: Run gate
         run: bun run gate
 
+  # 后台渲染窗口在 macOS（WKWebView）与 Linux（WebKitGTK）上绘制页面：开发构建的外壳连接脚本启动的服务，
+  # 模拟的模型经 view_office 查看一份 pptx（scripts/render-window-e2e.ts）。Windows 上的同一检查在本机运行。
+  # Linux runner 没有中文字体，安装发行版的 Noto CJK：macOS 与 Linux 上缺字字体取与宋体对应的中文字体（`fallbackFont`）。
+  render-window:
+    name: Render window on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - macos-latest
+          - ubuntu-latest
+    env:
+      CI: true
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up build
+        uses: ./.github/actions/setup-build
+
+      - name: Install Linux display and fonts
+        if: runner.os == 'Linux'
+        shell: bash
+        run: sudo apt-get install -y xvfb fonts-noto-cjk
+
+      - name: Build development shell
+        run: cargo build --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
+
+      - name: Run render window check
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a bun run scripts/render-window-e2e.ts
+          else
+            bun run scripts/render-window-e2e.ts
+          fi
+
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: render-window-${{ matrix.os }}
+          path: .tmp/render-e2e
+          retention-days: 7
+
   # 文档库的依赖清单写版本范围，客户安装到的版本随其 Python 版本而异。gate 只用 runner 自带的解释器测试，
   # 此处再用支持范围的两端（最低版本与最新发布版本）各安装一次并测试：安装经由产品的 install.py，
   # 与客户在设置页点击「安装」执行同一段规则。最新版本在新的 Python 发布后更新。

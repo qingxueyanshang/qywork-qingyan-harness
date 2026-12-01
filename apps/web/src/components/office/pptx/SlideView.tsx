@@ -9,7 +9,8 @@
  *   每注册一个即重绘用到它的可见幻灯片。
  * - 嵌入字体每次加载以新的族名注册，文档被替换或卸载时从 `document.fonts` 删除，尚未完成的还原结果丢弃：
  *   不同文件嵌入同名字体的不同子集时，族名相同会使绘制取到另一份字形。
- * - 缺少字体与缺字时使用宋体；主机没有宋体时取文档字体中主机已有的第一个。
+ * - 缺少字体与缺字时的字体为主机上的宋体，或其他系统上与之对应的中文字体（`fallbackFont`）；都没有时取文档字体中
+ *   主机已有的第一个。
  * - 主机显示器的 ClearType 设置随文档一同取得（`loadClearType`）：不为 `null` 时文字以 ClearType 字形写入画布像素，
  *   画布按频繁读取像素创建。
  * - 图片（位图与图元文件）在幻灯片首次进入可见区域时读取并解码，按部件缓存到文档被替换为止。
@@ -37,7 +38,7 @@ import {
   SlideFontSet,
   slideImages,
 } from '@qywork/ooxml/pptx'
-import type { HostFamilies, StyleMask } from '@qywork/ooxml/text'
+import { fallbackFont, type HostFamilies, type StyleMask } from '@qywork/ooxml/text'
 import { createEffect, createSignal, on, onCleanup, Show } from 'solid-js'
 import { suspendUntil } from '../../../lib/resource.ts'
 import { readView, writeView } from '../../preview/view-state.ts'
@@ -61,7 +62,6 @@ import { officeZoom } from '../zoom.tsx'
 import type { PptxReplies, PptxRequest } from './pptx-worker.ts'
 import { createSlideViewport, type SlideViewport } from './slide-viewport.ts'
 
-const FALLBACK = '宋体'
 const EMU_PER_PX = 9525
 
 const imageDecoder: ImageDecoder = {
@@ -144,9 +144,13 @@ async function loadDoc(
     }
     const presentation = parsed.value
     const [families, clearType] = await Promise.all([loadHostFamilies(), loadClearType()])
+    const fallback = fallbackFont(families)
     const styles = new Map<string, StyleMask>()
     const host = await loadHostFaces(
-      [...presentationFonts(presentation, families, styles), FALLBACK],
+      [
+        ...(fallback === null ? [] : [fallback]),
+        ...presentationFonts(presentation, families, styles),
+      ],
       source,
       styles,
     )
@@ -155,7 +159,8 @@ async function loadDoc(
       const faces = list.map(slideFont).filter((f) => f !== null)
       loaded.set(name, faces)
     }
-    const fonts = SlideFontSet.of(loaded, [FALLBACK, ...loaded.keys()], families)
+    // 缺字字体排在最前：`SlideFontSet.of` 取名称中第一个有字体的一个。
+    const fonts = SlideFontSet.of(loaded, [...loaded.keys()], families)
     if (fonts === null) throw new Error('主机上没有可用于排版的字体')
     const missing = presentation.embeddedFonts.filter((f) => !loaded.get(f.typeface)?.length)
     const request = (f: EmbeddedFont | undefined) =>
