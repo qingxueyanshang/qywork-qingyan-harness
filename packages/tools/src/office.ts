@@ -1,8 +1,9 @@
 /**
  * Office 工具分别提供操作说明、读取、制作与页面查看，共用一个执行程序（Python worker）。
  *
- * 模型编写 Python 制作脚本，由 `write` 执行；办公软件只以只读方式打开文件，用于重算、目录页码回填、导出与渲染，
+ * 模型编写 Python 制作脚本，由 `write` 执行；办公软件只以只读方式打开文件，用于重算、目录页码回填与导出 PDF，
  * 交付文件从不经由办公软件另存（WPS 另存会写入最近文档与账号打开记录，并重写整个文件包）。
+ * 页面由桌面端的后台渲染窗口以自研引擎绘制（`RenderPort`），结果写入渲染缓存，worker 从缓存中读取页面图。
  * 执行程序的位置与本机能力由宿主注入（`OfficePort`），工具在 `requires` 中声明该端口：没有可用的 Python 与文档库时不注册。
  *
  * worker 的调用约定见 `office-worker.ts`。
@@ -17,8 +18,10 @@ import { readHashes } from './files.ts'
 import { landFiles } from './generate.ts'
 import { downscaleNote, shrinkImage, zoomImage } from './image.ts'
 import { OfficePort } from './office/port.ts'
+import { ensureRendered, type RenderSummary } from './office/render-cache.ts'
 import {
   noResponse,
+  officeRunDir,
   READ_TIMEOUT_MS,
   releaseCall,
   residueNote,
@@ -36,7 +39,7 @@ import { redactSecrets } from './secrets.ts'
 import { backgroundable } from './shell/detach.ts'
 import { deliverReadable } from './sink.ts'
 
-/** `write` 执行模型脚本并渲染整份文件，大文档导出需要数十秒；其余动作只读。 */
+/** `write` 执行模型脚本，大文档的重算与目录回填需要数十秒；其余动作只读。 */
 const WRITE_TIMEOUT_MS = 600_000
 
 /**
@@ -164,21 +167,37 @@ async function write(ctx: ToolContext, port: OfficePort, args: Record<string, un
   if (res.ok) await releaseCall(run)
   const fileChanges: FileChange[] = []
   const lines: string[] = []
+  const cacheDir = join(officeRunDir(ctx.workspaceRoot, ctx.conversationId, ctx.runId), 'cache')
   for (const f of res.files ?? []) {
     const shown = displayPath(ctx.workspaceRoot, f.path)
+    const format = formatOf(f.path)
+    let rendered: RenderSummary | null = null
     if (f.committed && f.sha256) {
       seen.set(f.path, f.sha256)
       fileChanges.push({ path: shown, changeType: existed.has(f.path) ? 'modified' : 'created' })
+      if (format) {
+        const got = await ensureRendered(ctx, f.path, format, cacheDir, f.sha256)
+        if (typeof got === 'string') {
+          res.stages = [
+            ...(res.stages ?? []),
+            { name: 'render', file: f.path, status: 'unavailable', detail: got },
+          ]
+        } else rendered = got
+      }
     }
-    const pages = f.sheets?.length
-      ? f.sheets.map((s) => `${s.name} ${s.pages} 页`).join('，')
-      : f.pages !== null
-        ? `${f.pages} 页`
+    const pages = rendered?.sheets?.length
+      ? rendered.sheets
+          .filter((s) => !s.hidden)
+          .map((s) => `${s.name} ${s.pages} 页`)
+          .join('，')
+      : rendered
+        ? `${rendered.pages} 页`
         : ''
     const state = f.committed
       ? `已写入${pages ? `（${pages}）` : ''}，sha256 ${f.sha256?.slice(0, 12)}`
       : `未写入${f.candidate ? `，候选文件位于 ${f.candidate}` : ''}`
     lines.push(`- ${shown}：${state}`)
+    if (rendered?.unsupported) lines.push(`  · 页面图未显示以下内容：${rendered.unsupported}`)
     for (const c of f.checks ?? []) {
       if (c.level !== 'info') lines.push(`  · [${c.level}] ${c.message}`)
     }
@@ -228,6 +247,14 @@ async function view(ctx: ToolContext, port: OfficePort, args: Record<string, unk
     pages: pages.length ? pages : ['1'],
     region,
   }
+  const format = formatOf(abs)
+  let unsupported: string | null = null
+  if (format) {
+    const cacheDir = join(officeRunDir(ctx.workspaceRoot, ctx.conversationId, ctx.runId), 'cache')
+    const rendered = await ensureRendered(ctx, abs, format, cacheDir, request.expected_sha256)
+    if (typeof rendered === 'string') return { status: 'failure' as const, message: rendered }
+    unsupported = rendered.unsupported
+  }
   const run = await runWorker(ctx, port, request, WRITE_TIMEOUT_MS)
   if (!run.response) return noResponse(run)
   const res = run.response
@@ -269,7 +296,9 @@ async function view(ctx: ToolContext, port: OfficePort, args: Record<string, unk
         ? `
 整页${note.slice(1)}`
         : ''
-    }${saved.length ? `\n页面原图已保存：${saved.join('、')}` : ''}${residueNote(res)}`,
+    }${unsupported ? `\n页面图未显示以下内容：${unsupported}` : ''}${
+      saved.length ? `\n页面原图已保存：${saved.join('、')}` : ''
+    }${residueNote(res)}`,
     data: { images },
     ...(saved.length
       ? { fileChanges: saved.map((path) => ({ path, changeType: 'created' as const })) }

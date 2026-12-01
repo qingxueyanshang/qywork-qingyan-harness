@@ -17,13 +17,13 @@ import {
   type LoadedFace,
   loadFace,
   substituteFont,
-  type UnsupportedKind,
   type Workbook,
 } from '@qywork/ooxml/xlsx'
 import { createEffect, createSignal, For, on, onCleanup, Show } from 'solid-js'
 import { suspendUntil } from '../../lib/resource.ts'
 import { readView, writeView } from '../preview/view-state.ts'
-import { boundaryText, connectWorker, createDocumentLoader, failureText } from './document.ts'
+import { xlsxBoundary } from './boundary.ts'
+import { connectWorker, createDocumentLoader, failureText } from './document.ts'
 import { type FontDocument, type HostFace, loadClearType, loadHostFaces } from './fonts.ts'
 import { createSheetViewport, type SheetViewport } from './sheet-viewport.ts'
 import type { ViewPosition } from './viewport.ts'
@@ -42,27 +42,6 @@ interface Doc {
   readonly fonts: FontSet
   /** 主机显示器的 ClearType 设置，随文档一同取得；为 `null` 时单元格、形状与图表文字以浏览器字体绘制。 */
   readonly clearType: ClearTypeDisplay | null
-}
-
-/** 能力边界中各种类的名称，按此顺序列出。 */
-const UNSUPPORTED_LABEL: Record<UnsupportedKind, string> = {
-  chart: '图表',
-  otherSheet: '宏表与对话框表',
-  graphic: '其他对象',
-  textWarp: '文字变形',
-  effect3d: '三维效果',
-  effect: '其他效果',
-  verticalText: '竖排文字',
-  image: '图片',
-  cellImage: '单元格内图片',
-  pivotTable: '数据透视表',
-  slicer: '切片器',
-  sparkline: '迷你图',
-  table: '表格样式',
-  conditionalFormat: '条件格式',
-  comment: '批注',
-  control: '控件',
-  oleObject: '嵌入对象',
 }
 
 const imageDecoder: ImageDecoder = {
@@ -226,15 +205,7 @@ export default function SheetView(props: { path: string; mtime: number }) {
     const d = doc()
     const sheet = d?.workbook.sheets[sheetIndex()]
     if (!d || !sheet) return null
-    const book = d.workbook.unsupported
-    return boundaryText(
-      {
-        ...sheet.unsupported,
-        otherSheet: book.otherSheet ?? 0,
-        image: (sheet.unsupported.image ?? 0) + undecoded(),
-      },
-      UNSUPPORTED_LABEL,
-    )
+    return xlsxBoundary(d.workbook.unsupported, sheet.unsupported, undecoded())
   }
 
   const ready = () => doc() !== null && error() === null

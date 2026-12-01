@@ -161,7 +161,7 @@ class WriteTest(unittest.TestCase):
                 "outputs": [{"path": str(d / "out" / "r.docx"), "expected_sha256": None}],
                 **extra}
 
-    def test_write_without_apps_commits_and_reports_unavailable(self):
+    def test_write_without_apps_commits_without_render_stage(self):
         with TempDir() as d:
             resp = worker.Response("write")
             worker.do_write(self.request(d), resp, apps_factory=NoApps)
@@ -169,7 +169,8 @@ class WriteTest(unittest.TestCase):
             final = str(d / "out" / "r.docx")
             st = stages(resp, final)
             self.assertEqual(st["execute"], "completed")
-            self.assertEqual(st["render"], "unavailable")
+            # 页面由渲染窗口绘制（tools 的 render-cache.ts），worker 不再有渲染阶段。
+            self.assertNotIn("render", st)
             self.assertEqual(st["commit"], "completed")
             f = resp["files"][0]
             self.assertTrue(f["committed"])

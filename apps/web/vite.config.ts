@@ -112,11 +112,12 @@ export default defineConfig(({ command }) => ({
     // 不在启动路径上；它需要读取任意格式的视频（`ALL_FORMATS`），各格式的解封装器无法按需剔除。
     // 出现超限警告时先查明是哪个 chunk、是否在启动时加载，不要直接上调。
     chunkSizeWarningLimit: 800,
-    // 两个页面：主界面与桌面宠物窗口（外壳以 `WebviewUrl::App("pet.html")` 加载）。
+    // 三个页面：主界面、桌面宠物窗口与后台渲染窗口（外壳以 `WebviewUrl::App("pet.html")`、`WebviewUrl::App("render.html")` 加载）。
     rollupOptions: {
       input: {
         main: fileURLToPath(new URL('./index.html', import.meta.url)),
         pet: fileURLToPath(new URL('./pet.html', import.meta.url)),
+        render: fileURLToPath(new URL('./render.html', import.meta.url)),
       },
     },
   },

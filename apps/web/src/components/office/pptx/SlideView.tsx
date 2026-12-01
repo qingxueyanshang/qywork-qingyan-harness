@@ -36,14 +36,13 @@ import {
   type SlideFace,
   SlideFontSet,
   slideImages,
-  type UnsupportedKind,
 } from '@qywork/ooxml/pptx'
 import type { HostFamilies, StyleMask } from '@qywork/ooxml/text'
 import { createEffect, createSignal, on, onCleanup, Show } from 'solid-js'
 import { suspendUntil } from '../../../lib/resource.ts'
 import { readView, writeView } from '../../preview/view-state.ts'
+import { pptxBoundary } from '../boundary.ts'
 import {
-  boundaryText,
   connectWorker,
   createDocumentLoader,
   failureText,
@@ -61,26 +60,6 @@ import type { ViewPosition } from '../viewport.ts'
 import { officeZoom } from '../zoom.tsx'
 import type { PptxReplies, PptxRequest } from './pptx-worker.ts'
 import { createSlideViewport, type SlideViewport } from './slide-viewport.ts'
-
-/** 能力边界中各种类的名称，按此顺序列出。 */
-const UNSUPPORTED_LABEL: Record<UnsupportedKind, string> = {
-  chart: '图表',
-  smartArt: 'SmartArt',
-  ole: '嵌入对象',
-  graphic: '其他对象',
-  media: '音视频',
-  ink: '墨迹',
-  imageFormat: '图片',
-  verticalText: '竖排文字',
-  textWarp: '文字变形',
-  tableStyle: '表格样式',
-  effect3d: '三维效果',
-  imageEffect: '图片效果',
-  effect: '其他效果',
-  math: '公式',
-  animation: '动画',
-  transition: '切换效果',
-}
 
 const FALLBACK = '宋体'
 const EMU_PER_PX = 9525
@@ -343,7 +322,7 @@ export default function SlideView(props: { path: string; mtime: number }) {
 
   const boundary = () => {
     const d = doc()
-    return d ? boundaryText(d.presentation.unsupported, UNSUPPORTED_LABEL) : null
+    return d ? pptxBoundary(d.presentation.unsupported) : null
   }
 
   const ready = () => doc() !== null && error() === null

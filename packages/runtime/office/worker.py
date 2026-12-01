@@ -197,16 +197,12 @@ def do_view(req, resp):
     if not pages:
         resp["message"] = "pages 不能为空"
         return
-    apps = com.Apps(req["call_dir"], "view")
     try:
         manifest, images, missing = render.view(path, fmt, pages, req.get("region"),
-                                                req["cache_dir"], req["call_dir"], apps)
-    except (com.Unavailable, com.Busy, render.Unreadable) as e:
+                                                req["cache_dir"], req["call_dir"])
+    except (com.Unavailable, render.Unreadable) as e:
         resp["message"] = f"无法渲染：{e}"
         return
-    finally:
-        apps.close()
-        resp["residue"] = apps.residue
     resp["images"] = images
     resp["files"].append({"path": path, "committed": False, "sha256": cur, "candidate": None,
                           "pages": None if fmt == "xlsx" else len(manifest["pages"]),
@@ -378,7 +374,6 @@ def open_check(path, fmt):
 
 def postprocess(fmt, work, req, apps, call_dir, resp, file):
     import docx_toc
-    import render
     import xlsx_calc
 
     try:
@@ -397,11 +392,6 @@ def postprocess(fmt, work, req, apps, call_dir, resp, file):
                 return
             rep = docx_toc.update(work, apps, call_dir)
             resp.stage("postprocess", rep["status"], rep["detail"], file)
-            if rep.get("pdf"):
-                # 最后一次核对的 PDF 由回填后的工作副本导出，与交付字节一致，直接作为渲染缓存。
-                info = com.default_app("docx")
-                render.seed_docx(work, rep["pdf"], req["cache_dir"],
-                                 {k: info.get(k) for k in ("progid", "product", "version")})
         else:
             resp.stage("postprocess", "not_run", "pptx 无后处理", file)
     except (com.Unavailable, com.Busy) as e:
@@ -479,15 +469,6 @@ def do_write(req, resp, apps_factory=com.Apps):
             postprocess(fmt, work, req, apps, call, resp, final)
             entry["checks"] = structure.check(work, fmt)
             resp.stage("check", "completed", f"{len(entry['checks'])} 条检查结果", final)
-            try:
-                manifest = render.render(work, fmt, req["cache_dir"], apps)
-                entry["pages"] = None if fmt == "xlsx" else len(manifest["pages"])
-                entry["sheets"] = manifest.get("sheets")
-                resp.stage("render", "completed", f"{len(manifest['pages'])} 页已渲染", final)
-            except (com.Unavailable, com.Busy) as e:
-                resp.stage("render", "unavailable", str(e), final)
-            except Exception as e:
-                resp.stage("render", "failed", f"{type(e).__name__}: {e}", final)
             cur = util.sha256_or_none(final)
             if cur != o.get("expected_sha256"):
                 resp.stage("commit", "failed", "目标在执行期间被修改，未覆盖；需重新 read 后再写入", final)
@@ -502,8 +483,7 @@ def do_write(req, resp, apps_factory=com.Apps):
                 resp.stage("commit", "not_run", "来源文件未提交，不导出 PDF", p["path"])
                 continue
             try:
-                render.export_pdf(src["path"], util.fmt_of(src["path"]), p["path"], req["cache_dir"],
-                                  apps)
+                render.export_pdf(src["path"], util.fmt_of(src["path"]), p["path"], apps)
                 resp.stage("commit", "completed", "PDF 已导出", p["path"])
             except (com.Unavailable, com.Busy) as e:
                 resp.stage("commit", "unavailable", f"PDF 未导出：{e}", p["path"])

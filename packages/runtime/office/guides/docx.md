@@ -4,7 +4,7 @@
 
 1. 修改已有文件时先调用 `read_office`，取得文档结构与 `sha256`。
 2. 用 `write_file` 在工作区中写入 Python 制作脚本。
-3. 用 `write_office` 执行脚本：脚本写出工作副本 → 按请求回填目录页码 → 结构检查 → 渲染 → 提交到正式路径。结果中包含每个文件的页数、检查项与各阶段状态。
+3. 用 `write_office` 执行脚本：脚本写出工作副本 → 按请求回填目录页码 → 结构检查 → 提交到正式路径 → 渲染。结果中包含每个文件的页数、检查项与各阶段状态。
 4. 用 `view_office` 查看页面：一次可取多页；表格密集、含图表或小字的区域用 `region` 取局部。
 5. 发现问题时修改脚本，再次执行 `write`。修改后重新查看改动的页；分页发生变化时，其后受影响的页也要重新查看。
 
@@ -91,7 +91,7 @@ def add_toc(paragraph, levels="1-3"):
 ## 边界
 
 - 带宏的文件（.docm 等）一律拒绝打开。
-- 渲染、目录回填需要 Windows 上的 WPS 或 Microsoft Office；未安装时这两个阶段返回 unavailable，不能视为已查看页面。
+- 目录回填需要 Windows 上的 WPS 或 Microsoft Office；未安装时该阶段返回 unavailable。页面由 QyWork 桌面端的渲染窗口以自研引擎绘制，与界面预览一致；没有桌面端时渲染阶段返回 unavailable，不能视为已查看页面。
 - 技能中写明的其他产品的执行方式（artifact-tool、soffice、shell 导出脚本等）仅作为做法参考，执行一律使用 write_office。技能已生成供 write_office 执行的脚本时（例如它输出的 `office_job.py`），直接把该脚本交给 write_office，不要改写技能的代码。
 
 ## 最小示例

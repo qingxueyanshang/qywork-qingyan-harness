@@ -1031,8 +1031,8 @@ describe('屏蔽目录中的只读目录', () => {
   test('完全访问模式下写入工作区以外的位置，自动审批模式下拒绝', async () => {
     const shell = commandShell()
     if (!shell) throw new Error('本机没有可用的 shell')
-    // 不放在系统临时目录中：两个后端都允许写入临时目录。
-    const base = await realpath(await mkdtemp(join(process.cwd(), '.tmp', 'qywork-sandbox-write-')))
+    // 测试的临时目录位于仓库的 .tmp 中，不是两个后端都允许写入的系统临时目录。
+    const base = await realpath(await mkdtemp(join(tmpdir(), 'qywork-sandbox-write-')))
     const slash = (p: string) => p.replaceAll('\\', '/')
     const ws = slash(join(base, 'ws'))
     const outside = slash(join(base, 'Desktop', 'MBTI_12页'))

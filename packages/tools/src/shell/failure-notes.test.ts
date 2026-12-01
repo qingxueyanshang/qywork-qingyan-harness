@@ -121,7 +121,7 @@ describe('沙箱拒绝', () => {
   test.skipIf(WIN)(
     '自动审批模式下写入可写根以外、QyWork 进程自身可写：写明写入边界与处理方式',
     async () => {
-      const dir = await mkdtemp(join(process.cwd(), '.tmp', 'qywork-denied-'))
+      const dir = await mkdtemp(join(tmpdir(), 'qywork-denied-'))
       const target = join(dir, 'Desktop', 'MBTI_12页')
       const line = `mkdir: ${target}: Operation not permitted`
       const note = failureNote(1, line, ctx({ writable: ['/nonexistent-ws'] }))
@@ -140,7 +140,7 @@ describe('沙箱拒绝', () => {
   test.skipIf(WIN || process.getuid?.() === 0)(
     'QyWork 进程自身同样无法写入时，拒绝来自系统或文件权限，不附加',
     async () => {
-      const dir = await mkdtemp(join(process.cwd(), '.tmp', 'qywork-denied-ro-'))
+      const dir = await mkdtemp(join(tmpdir(), 'qywork-denied-ro-'))
       await chmod(dir, 0o500)
       try {
         const line = `mkdir: ${join(dir, 'x')}: Permission denied`

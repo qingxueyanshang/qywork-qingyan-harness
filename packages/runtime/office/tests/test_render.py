@@ -1,19 +1,13 @@
-"""覆盖 render.py 的 segments、seed_docx、rasterize，view 在缓存命中时的整页、局部与缺页处理，
+"""覆盖 render.py：view 在渲染缓存命中时的整页、局部与缺页处理，docx、xlsx、pptx 缓存不存在时报告不可用，
 以及 PDF 原件按页栅格化与无法打开的 PDF（均不启动办公软件）。"""
 
 import unittest
 
 from helpers import TempDir
 
+import com
 import render
 import util
-
-
-class NoApps:
-    residue = []
-
-    def get(self, fmt):
-        raise AssertionError("缓存命中时不应启动办公软件")
 
 
 def pdf_with_pages(path, n):
@@ -27,39 +21,49 @@ def pdf_with_pages(path, n):
     return path
 
 
-class SegmentsTest(unittest.TestCase):
-    def test_segments(self):
-        self.assertEqual(render.segments(1, 200, [52, 103, 154]),
-                         [(1, 51), (52, 102), (103, 153), (154, 200)])
-        self.assertEqual(render.segments(1, 12, [10]), [(1, 9), (10, 12)])
-        self.assertEqual(render.segments(5, 9, []), [(5, 9)])
-        self.assertEqual(render.segments(1, 10, [1, 11]), [(1, 10)])
+def cache_pages(doc, cache, n, size):
+    """按渲染窗口写入的格式建立缓存（tools 的 render-cache.ts）：每页一张 PNG，清单最后写入。"""
+    from PIL import Image
+
+    d = cache / util.sha256(doc)
+    d.mkdir(parents=True)
+    pages = []
+    for i in range(1, n + 1):
+        png = d / f"page-{i}.png"
+        Image.new("RGB", size, "white").save(png)
+        pages.append({"key": str(i), "label": f"第 {i} 页", "png": str(png), "width": size[0],
+                      "height": size[1]})
+    util.write_json(d / "manifest.json", {"sha256": util.sha256(doc), "format": "docx", "dpi": 200,
+                                          "pages": pages, "sheets": None, "pdf": None,
+                                          "renderer": {"progid": "qywork-ooxml"}})
 
 
-class SeedViewTest(unittest.TestCase):
-    def test_seed_then_view(self):
+class CachedViewTest(unittest.TestCase):
+    def test_view_reads_pages_and_crops_from_cache(self):
         from PIL import Image
 
         with TempDir() as d:
             doc = d / "a.docx"
             doc.write_bytes(b"not really a docx")
-            pdf = pdf_with_pages(d / "a.pdf", 2)
             cache = d / "cache"
-            render.seed_docx(doc, pdf, cache, {"progid": "KWPS.Application"})
-            manifest = util.read_json(cache / util.sha256(doc) / "manifest.json")
-            self.assertEqual([p["key"] for p in manifest["pages"]], ["1", "2"])
-            w, h = manifest["pages"][0]["width"], manifest["pages"][0]["height"]
-            self.assertAlmostEqual(w / 595, render.DPI / 72, delta=0.02)
-
-            _, images, missing = render.view(doc, "docx", ["1", "3"], None, cache, d, NoApps())
+            cache_pages(doc, cache, 2, (1654, 2339))
+            _, images, missing = render.view(doc, "docx", ["1", "3"], None, cache, d)
             self.assertEqual(missing, ["3"])
             self.assertEqual(images[0]["label"], "第 1 页")
             _, images, _ = render.view(doc, "docx", ["2"], {"left": 0, "top": 0.5, "width": 0.5,
-                                                            "height": 0.5}, cache, d, NoApps())
+                                                            "height": 0.5}, cache, d)
             crop = images[0]
             self.assertIn("局部", crop["label"])
             with Image.open(crop["path"]) as im:
-                self.assertEqual(im.size, (round(w / 2), h - round(h / 2)))
+                self.assertEqual(im.size, (827, 2339 - round(2339 / 2)))
+
+    def test_missing_cache_is_unavailable_without_office(self):
+        with TempDir() as d:
+            doc = d / "a.pptx"
+            doc.write_bytes(b"x")
+            with self.assertRaises(com.Unavailable) as cm:
+                render.view(doc, "pptx", ["1"], None, d / "cache", d)
+            self.assertIn("未找到页面渲染结果", str(cm.exception))
 
 
 class PdfViewTest(unittest.TestCase):
@@ -69,7 +73,7 @@ class PdfViewTest(unittest.TestCase):
         with TempDir() as d:
             pdf = pdf_with_pages(d / "a.pdf", 3)
             cache = d / "cache"
-            _, images, missing = render.view(pdf, "pdf", ["2", "9"], None, cache, d, NoApps())
+            _, images, missing = render.view(pdf, "pdf", ["2", "9"], None, cache, d)
             self.assertEqual(missing, ["9"])
             self.assertEqual([i["label"] for i in images], ["第 2 页"])
             self.assertAlmostEqual(images[0]["width"] / 595, render.DPI / 72, delta=0.02)
@@ -78,10 +82,10 @@ class PdfViewTest(unittest.TestCase):
             self.assertFalse(os.path.exists(pages[0]["png"]))
             first = os.path.getmtime(images[0]["path"])
 
-            _, again, _ = render.view(pdf, "pdf", ["2"], None, cache, d, NoApps())
+            _, again, _ = render.view(pdf, "pdf", ["2"], None, cache, d)
             self.assertEqual(os.path.getmtime(again[0]["path"]), first)
             _, crop, _ = render.view(pdf, "pdf", ["3"], {"left": 0.5, "top": 0, "width": 0.5, "height": 0.5},
-                                     cache, d, NoApps())
+                                     cache, d)
             self.assertIn("局部", crop[0]["label"])
             self.assertLess(crop[0]["width"], images[0]["width"])
 
@@ -90,7 +94,7 @@ class PdfViewTest(unittest.TestCase):
             bad = d / "bad.pdf"
             bad.write_bytes(b"not a pdf at all")
             with self.assertRaises(render.Unreadable) as cm:
-                render.view(bad, "pdf", ["1"], None, d / "cache", d, NoApps())
+                render.view(bad, "pdf", ["1"], None, d / "cache", d)
             self.assertIn("bad.pdf", str(cm.exception))
 
 

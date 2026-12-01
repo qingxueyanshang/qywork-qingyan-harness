@@ -23,6 +23,7 @@ import { lookupModel } from '@qywork/ai'
 import { readFileTool } from './files.ts'
 import { registerBuiltinTools } from './index.ts'
 import { OfficePort } from './office/port.ts'
+import { NO_RENDERER, RenderPort, type RenderResult } from './office/render-port.ts'
 import {
   officeTools,
   readOfficeGuideTool,
@@ -80,7 +81,45 @@ function indexedMp4(bytes = 4096): Buffer {
   ])
 }
 
-function ctx(root: string, office: OfficePort | null = PORT): ToolContext {
+/** 1×1 的白色 PNG。 */
+const PNG = Uint8Array.from(
+  atob(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC',
+  ),
+  (c) => c.charCodeAt(0),
+)
+
+/** 渲染窗口的替身：每份文件 3 页；`calls` 记录每次渲染的文件。 */
+function fakeRender(result?: RenderResult): RenderPort & { calls: string[] } {
+  const calls: string[] = []
+  return {
+    calls,
+    render: async (path) => {
+      calls.push(path)
+      return (
+        result ?? {
+          ok: true,
+          pages: [1, 2, 3].map((n) => ({
+            key: String(n),
+            label: `第 ${n} 页`,
+            width: 1,
+            height: 1,
+            range: null,
+            png: PNG,
+          })),
+          sheets: null,
+          unsupported: null,
+        }
+      )
+    },
+  }
+}
+
+function ctx(
+  root: string,
+  office: OfficePort | null = PORT,
+  render: RenderPort | null = fakeRender(),
+): ToolContext {
   return {
     workspaceRoot: root,
     conversationId: 'cv_test',
@@ -91,7 +130,10 @@ function ctx(root: string, office: OfficePort | null = PORT): ToolContext {
     vision: null,
     state: openBatchBudget(new Map(), 100_000, 25_000),
     sink: null,
-    port: new Ports(office ? [provide(OfficePort, office)] : []).get,
+    port: new Ports([
+      ...(office ? [provide(OfficePort, office)] : []),
+      ...(render ? [provide(RenderPort, render)] : []),
+    ]).get,
     signal: new AbortController().signal,
     emit: () => {},
     requestPermission: async () => ({ allowed: true }),
@@ -227,6 +269,75 @@ describe('office write', () => {
     expect(bad1.errorKind).toBe('invalid_args')
     expect(bad2.errorKind).toBe('invalid_args')
     expect(await requests(root)).toEqual([])
+  })
+})
+
+/**
+ * 页面由桌面端的后台渲染窗口绘制（`RenderPort`），结果写入本轮的渲染缓存，worker 从缓存中读取。
+ * 原始失败形状：Mac 与 Linux 上看页报「渲染与重算只支持 Windows 上的 WPS / Microsoft Office」，转可编辑 PPT 无法检查页面。
+ */
+describe('office 页面渲染', () => {
+  test('view 先经渲染窗口写入缓存，同一份文件再次查看不重新渲染', async () => {
+    const root = await workspace()
+    await writeFile(join(root, 'deck.pptx'), 'deck')
+    const render = fakeRender()
+    const c = ctx(root, PORT, render)
+    expect((await viewOfficeTool.fn({ path: 'deck.pptx', pages: ['1'] }, c)).status).toBe('success')
+    expect((await viewOfficeTool.fn({ path: 'deck.pptx', pages: ['2'] }, c)).status).toBe('success')
+    expect(render.calls).toHaveLength(1)
+    const sha = new Bun.CryptoHasher('sha256').update('deck').digest('hex')
+    const manifest = JSON.parse(
+      await readFile(join(runDir(root), 'cache', sha, 'manifest.json'), 'utf8'),
+    ) as { pages: { key: string; png: string }[]; renderer: { progid: string } }
+    expect(manifest.pages.map((p) => p.key)).toEqual(['1', '2', '3'])
+    expect(manifest.renderer.progid).toBe('qywork-ooxml')
+  })
+
+  test('没有渲染窗口时看页答复不可用，不启动 worker；PDF 原件不经过渲染窗口', async () => {
+    const root = await workspace()
+    await writeFile(join(root, 'r.docx'), 'doc')
+    await writeFile(join(root, 'scan.pdf'), blankPdf())
+    const res = await viewOfficeTool.fn({ path: 'r.docx' }, ctx(root, PORT, null))
+    expect(res.status).toBe('failure')
+    expect(res.message).toBe(NO_RENDERER)
+    expect((await requests(root)).some((r) => r.action === 'view')).toBe(false)
+    const pdf = await viewOfficeTool.fn({ path: 'scan.pdf' }, ctx(root, PORT, null))
+    expect(pdf.status).toBe('success')
+  })
+
+  test('write 提交后渲染：渲染失败时文件照常提交，阶段写明原因；未显示的内容写入回执', async () => {
+    const root = await workspace()
+    const failed = await writeOfficeTool.fn(
+      { script: 'make.py', outputs: ['out/a.pptx'] },
+      ctx(
+        root,
+        PORT,
+        fakeRender({
+          ok: false,
+          message: '渲染窗口未响应，本次未渲染页面；文件的读取、制作与结构检查不受影响。',
+        }),
+      ),
+    )
+    expect(failed.status).toBe('success')
+    expect(failed.message).toContain('out/a.pptx：已写入，sha256')
+    expect(failed.message).toContain('- render（')
+    expect(failed.message).toContain('渲染窗口未响应')
+
+    const noted = await writeOfficeTool.fn(
+      { script: 'make.py', outputs: ['out/b.pptx'] },
+      ctx(
+        root,
+        PORT,
+        fakeRender({
+          ok: true,
+          pages: [{ key: '1', label: '第 1 页', width: 1, height: 1, range: null, png: PNG }],
+          sheets: null,
+          unsupported: '图表 2、SmartArt 1',
+        }),
+      ),
+    )
+    expect(noted.message).toContain('out/b.pptx：已写入（1 页）')
+    expect(noted.message).toContain('页面图未显示以下内容：图表 2、SmartArt 1')
   })
 })
 

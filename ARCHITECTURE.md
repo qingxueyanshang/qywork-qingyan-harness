@@ -1376,3 +1376,25 @@ GitHub Actions 的 Windows 映像缺少等线、黑体、楷体等中文补充�
 
 实测（2026-11-15，`bun run scripts/run-tests.ts packages/ooxml`）：在安装了全部所需字体的 Windows 开发机上 1058 个用例全部运行、
 0 个跳过；设 `GITHUB_ACTIONS=true` 时 255 个跳过，公式用例照常运行；把 `WINDIR` 指向没有字体的目录时 305 个跳过、0 个失败。
+
+## 40. 看页由后台渲染窗口以自研引擎绘制
+
+Office 工具的看页（`view_office` 与 `write_office` 提交后的渲染）由桌面端的后台渲染窗口绘制：外壳随主窗口创建一个
+不显示、不取得焦点、不出现在任务栏的窗口（`apps/desktop/src-tauri/src/render.rs`），加载 `render.html`，
+向本机服务领取任务（`packages/server/src/render/queue.ts`），以界面预览所用的同一引擎（`@qywork/ooxml`）逐页绘制并交回 PNG；
+工具把结果写入渲染缓存，worker 只从缓存中取页并裁出局部。PDF 原件仍由 worker 直接栅格化。
+
+不经办公软件渲染的理由：办公软件的自动化接口只在 Windows 上可用，macOS 与 Linux 上转可编辑 PPT 无法检查页面；
+Windows 上定制版 WPS 注册为 PowerPoint 的服务程序、PowerPoint 正显示对话框时，实例无法启动（第 5.8 节）。
+后台窗口的理由：引擎依赖浏览器的 Canvas 与 `FontFace`，sidecar 中没有画布；主窗口隐藏到托盘、智能体在后台运行时同样需要看页，
+因此不借用主窗口，也不借用内置浏览器的页签（页签显示在用户的面板中）。
+
+实测（2026-12-01）：Windows（WebView2）与 Linux（WebKitGTK，Xvfb）上不显示的窗口完整绘制，与 Edge 的结果相比只有抗锯齿差异；
+文字页每页 20–70 毫秒，图片页每页 0.16–0.7 秒，首页另有字体加载。经真实队列与接口渲染 2 份 docx（18 页、9 页）、
+2 份 xlsx、2 份 pptx，耗时 0.1–4.8 秒。
+
+- 重算、目录页码回填与导出 PDF 仍需 Windows 上的 WPS 或 Microsoft Office：自研引擎不计算公式、不导出 PDF。
+- xlsx 的页按已用区域划分（先向下、再向右），不读取打印区域与分页符：引擎不实现打印排版。
+- 引擎未显示的内容按种类列在回执中（与预览的能力边界同一份名称，`apps/web/src/components/office/boundary.ts`）。
+- 没有桌面端（命令行运行）时看页答复不可用；渲染窗口曾经在线而未领取或未交回时，按期限答复未响应，不无限等待。
+

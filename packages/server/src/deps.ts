@@ -8,7 +8,7 @@
 import { type PortEntry, provide } from '@qywork/agent'
 import { type OfficeHost, OfficeStatusPort, type QyConfig } from '@qywork/runtime'
 import type { ContentStore, Store } from '@qywork/store'
-import { CloudSkillPort, LockedSkillsPort, OfficePort } from '@qywork/tools'
+import { CloudSkillPort, LockedSkillsPort, OfficePort, RenderPort } from '@qywork/tools'
 import type { ServerWebSocket } from 'bun'
 import type { BrowserCoordinator } from './browser/coordinator.ts'
 import type { EventBus } from './bus.ts'
@@ -16,6 +16,7 @@ import type { CanvasService } from './canvas/service.ts'
 import { CLOUD_PROVIDER } from './cloud/account.ts'
 import type { CommandTaskTable } from './command-tasks/table.ts'
 import type { DesktopCoordinator } from './desktop/coordinator.ts'
+import type { RenderQueue } from './render/queue.ts'
 import type { RunManager } from './runs.ts'
 import type { SubagentRegistry } from './subagents.ts'
 
@@ -55,6 +56,8 @@ export interface CommandDeps {
   canvas?: CanvasService
   /** Office 执行程序的宿主。会话按其当前是否提供端口决定是否注册 `office`。 */
   office?: OfficeHost
+  /** 页面渲染的任务队列：Office 工具经它请求后台渲染窗口绘制页面。未传入时看页不可用。 */
+  renders?: RenderQueue
   /** 从云端读取当前的型号与倍率并写入配置。未配置云端地址时不传入。 */
   syncCloudPrices?: () => Promise<void>
   /** 内置技能的读取端口；未登录或型号清单中没有内置技能时为 null。未配置云端地址时不传入。 */
@@ -68,7 +71,9 @@ export interface CommandDeps {
  * 开关开启而文档库不可用时先重新探测：模型或用户在上一轮之后以命令安装了文档库时，本轮即注册 `office`，
  * 不要求重启或打开设置页。探测只读取已安装的包与注册表（本机实测约 0.12 秒），可用时不重新探测。
  */
-export async function officePortsOf(deps: Pick<CommandDeps, 'office'>): Promise<PortEntry[]> {
+export async function officePortsOf(
+  deps: Pick<CommandDeps, 'office' | 'renders'>,
+): Promise<PortEntry[]> {
   const office = deps.office
   if (!office) return []
   const now = office.status()
@@ -77,6 +82,7 @@ export async function officePortsOf(deps: Pick<CommandDeps, 'office'>): Promise<
   return [
     provide(OfficeStatusPort, { status: () => office.status() }),
     ...(port ? [provide(OfficePort, port)] : []),
+    ...(deps.renders ? [provide(RenderPort, deps.renders)] : []),
   ]
 }
 

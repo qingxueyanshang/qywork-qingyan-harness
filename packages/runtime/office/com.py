@@ -143,7 +143,7 @@ _NO_APP = {"progid": None, "product": None, "version": None, "rule": "report", "
 def default_app(fmt: str) -> dict:
     """按扩展名的默认关联选择组件，见 app_for_choice。"""
     if sys.platform != "win32":
-        return {**_NO_APP, "reason": "渲染与重算只支持 Windows 上的 WPS / Microsoft Office"}
+        return {**_NO_APP, "reason": "重算、目录页码回填与导出 PDF 只支持 Windows 上的 WPS / Microsoft Office"}
     import winreg
 
     ext = "." + fmt

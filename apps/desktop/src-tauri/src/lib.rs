@@ -23,6 +23,7 @@ mod exit;
 mod hostkey;
 mod logfile;
 mod pet;
+mod render;
 mod restart;
 mod sidecar;
 mod skill_source;
@@ -336,6 +337,10 @@ fn finish_startup(
     // tauri.conf.json 的 app.windows 保持为空，窗口只由外壳创建一次。
     let script = sidecar::init_script(&info, &sidecar::app_origin(app));
     build_main_window(app, &script)?;
+    // 渲染窗口创建失败不阻止启动：看页随后答复渲染窗口未响应，其余功能不受影响。
+    if let Err(e) = render::build(app, &script) {
+        log::warn!("后台渲染窗口创建失败：{e}");
+    }
     #[cfg(desktop)]
     build_tray(app)?;
     updater::start(app, &info);
@@ -720,6 +725,13 @@ pub fn run() {
                     }
                     WindowEvent::CloseRequested { api, .. } => api.prevent_close(),
                     _ => {}
+                }
+                return;
+            }
+            // 后台渲染窗口不显示，只随进程退出；系统发来的关闭请求一律拒绝。
+            if window.label() == render::LABEL {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
                 }
                 return;
             }

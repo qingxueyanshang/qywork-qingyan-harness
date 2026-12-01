@@ -20,6 +20,7 @@ import type { CloudAccount } from '../cloud/account.ts'
 import type { RemoteAccess } from '../cloud/remote.ts'
 import type { CommandTaskTable } from '../command-tasks/table.ts'
 import type { Pairing } from '../pairing.ts'
+import type { RenderQueue } from '../render/queue.ts'
 import type { RunManager } from '../runs.ts'
 
 export interface ApiDeps {
@@ -31,6 +32,8 @@ export interface ApiDeps {
   commands: CommandTaskTable
   /** 画布服务：界面与 Agent 共用同一个实例，画布的写入与生成只经由它。 */
   canvas: CanvasService
+  /** 页面渲染的任务队列，后台渲染窗口经 `/api/render/*` 领取任务。 */
+  renders: RenderQueue
   pairing: Pairing
   token: string
   port: number

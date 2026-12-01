@@ -4,7 +4,7 @@
 
 1. 修改已有文件时先调用 `read_office`，取得每页的形状、位置尺寸、文字、图表、表格与 `sha256`。
 2. 用 `write_file` 写入 Python 制作脚本。
-3. 用 `write_office` 执行：脚本写出工作副本 → 结构检查 → 逐页渲染 → 提交。pptx 没有后处理阶段。
+3. 用 `write_office` 执行：脚本写出工作副本 → 结构检查 → 提交 → 逐页渲染。pptx 没有后处理阶段。
 4. 用 `view_office` 查看页面：每页都要查看；文字密集或有小字的区域用 `region` 取局部。
 5. 发现问题时修改脚本，再次执行 `write`，修改后重新查看改动的页。
 
@@ -75,7 +75,7 @@ def set_fonts(run, latin, east_asia):
 ## 边界
 
 - 带宏的文件（.pptm 等）一律拒绝打开。
-- 渲染需要 Windows 上的 WPS 或 Microsoft Office；未安装时渲染阶段返回 unavailable，不能视为已查看页面。
+- 页面由 QyWork 桌面端的渲染窗口以自研引擎绘制，与界面预览一致；没有桌面端时渲染阶段返回 unavailable，不能视为已查看页面。
 - 技能中写明的其他产品的执行方式（artifact-tool、soffice、shell 导出脚本等）仅作为做法参考，执行一律使用 write_office。技能已生成供 write_office 执行的脚本时（例如它输出的 `office_job.py`），直接把该脚本交给 write_office，不要改写技能的代码。
 
 ## 最小示例

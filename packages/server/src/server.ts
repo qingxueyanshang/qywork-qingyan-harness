@@ -90,6 +90,7 @@ import { extractToken, Pairing, timingSafeEqual } from './pairing.ts'
 import { servePluginUi } from './plugin-ui.ts'
 import { type PowerPort, startPowerGuard } from './power.ts'
 import { sanitizeProcessExitObservation } from './process-exit.ts'
+import { RenderQueue } from './render/queue.ts'
 import { submitMessage } from './run-control.ts'
 import { RunManager } from './runs.ts'
 import { startScheduler } from './scheduler.ts'
@@ -302,6 +303,11 @@ export function serve(opts: ServeOptions) {
    */
   const office = createOfficeHost(() => opts.config)
   void office.refresh()
+  /*
+   * 页面渲染的任务队列。桌面端启动时（有宿主凭据）外壳随即创建后台渲染窗口，任务等待它领取；
+   * 否则没有渲染窗口，看页立即答复不可用。
+   */
+  const renders = new RenderQueue(Boolean(opts.hostKey))
   const gitWatch = createGitWatch(opts.store, bus, opts.config)
   // 令牌只有这一个持有者。外部注入的令牌也传给它，使鉴权只有一条路径。
   const pairing = new Pairing({
@@ -470,6 +476,7 @@ export function serve(opts: ServeOptions) {
         commands,
         canvas,
         office,
+        renders,
         ...(browser ? { browser } : {}),
         ...(desktop ? { desktop } : {}),
         ...cloudDeps,
@@ -710,6 +717,7 @@ export function serve(opts: ServeOptions) {
             runs,
             commands,
             canvas,
+            renders,
             pairing,
             token,
             port: srv.port ?? opts.port,
@@ -829,6 +837,7 @@ export function serve(opts: ServeOptions) {
             commands,
             canvas,
             office,
+            renders,
             ...(browser ? { browser } : {}),
             ...(desktop ? { desktop } : {}),
             ...cloudDeps,

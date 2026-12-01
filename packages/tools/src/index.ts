@@ -122,6 +122,14 @@ export {
 // 网络访问：供 runtime/capabilities.ts 实现插件的 host.net.fetch
 export { safeFetch } from './net-safety.ts'
 export { OfficePort } from './office/port.ts'
+export {
+  NO_RENDERER,
+  type RenderedPage,
+  type RenderedSheet,
+  type RenderFormat,
+  RenderPort,
+  type RenderResult,
+} from './office/render-port.ts'
 // 路径：工作区边界的唯一判据，runtime 与 server 均使用
 export {
   officeRunDir,

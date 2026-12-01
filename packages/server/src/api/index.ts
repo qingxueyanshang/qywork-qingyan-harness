@@ -29,6 +29,7 @@ import { handlePanelApi } from './panel.ts'
 import { handlePluginsApi } from './plugins.ts'
 import { handleProbeApi } from './probe.ts'
 import { handlePullApi } from './pull.ts'
+import { handleRenderApi } from './render.ts'
 import { handleSchedulesApi } from './schedules.ts'
 import { handleSquareApi } from './square.ts'
 import { handleTeamApi } from './team.ts'
@@ -63,6 +64,7 @@ function resolveWorkspace(store: Store, url: URL): { id: string; root: string } 
 
 const HANDLERS: ApiHandler[] = [
   handlePairingApi,
+  handleRenderApi,
   handleWorkspaceApi,
   handleConfigApi,
   handleCloudApi,

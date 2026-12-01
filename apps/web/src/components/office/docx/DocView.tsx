@@ -28,7 +28,6 @@ import {
   pageImages,
   paintPage,
   type UnsupportedCounts,
-  type UnsupportedKind,
 } from '@qywork/ooxml/docx'
 import {
   type CreateCanvas,
@@ -40,7 +39,8 @@ import {
 import { createEffect, createSignal, on, onCleanup, Show } from 'solid-js'
 import { suspendUntil } from '../../../lib/resource.ts'
 import { readView, writeView } from '../../preview/view-state.ts'
-import { boundaryText, connectWorker, createDocumentLoader, failureText } from '../document.ts'
+import { docxBoundary } from '../boundary.ts'
+import { connectWorker, createDocumentLoader, failureText } from '../document.ts'
 import {
   type FontDocument,
   type HostFace,
@@ -53,53 +53,6 @@ import type { ViewPosition } from '../viewport.ts'
 import { officeZoom } from '../zoom.tsx'
 import type { DocxReplies, DocxRequest } from './docx-worker.ts'
 import { createPageViewport, type PageViewport } from './page-viewport.ts'
-
-type BoundaryKind = Exclude<UnsupportedKind, 'imageFormat' | 'vml'> | 'math'
-
-/**
- * 能力边界中各种类的名称，按此顺序列出。无法绘制的图片格式（`imageFormat`）计入「图片」，无法转换的 VML（`vml`）
- * 计入「其他对象」：同一名称只列一次。
- */
-const UNSUPPORTED_LABEL: Record<BoundaryKind, string> = {
-  picture: '图片',
-  chart: '图表',
-  smartArt: 'SmartArt',
-  shape: '形状',
-  group: '组合',
-  canvas: '绘图画布',
-  drawing: '其他对象',
-  ole: '嵌入对象',
-  math: '公式',
-  contentPart: '墨迹',
-  effect: '其他效果',
-  frame: '图文框',
-  floatingTable: '浮动表格',
-  altChunk: '外部内容',
-  subDocument: '子文档',
-  footnote: '脚注',
-  endnote: '尾注',
-  comment: '批注',
-  revision: '修订',
-  dynamicField: '域',
-  columns: '分栏',
-  textDirection: '文字方向',
-  lineNumbers: '行号',
-  charGrid: '字符网格',
-  artBorder: '艺术型页面边框',
-  numberFormat: '编号格式',
-  nesting: '嵌套过深的内容',
-  decimalTab: '小数点对齐制表位',
-  barTab: '竖线对齐制表位',
-  ptab: '对齐方式选项卡',
-  characterScale: '字符缩放',
-  emphasisMark: '着重号',
-  smallCaps: '小型大写字母',
-  eastAsianLayout: '中文版式',
-  fitText: '调整宽度',
-  rtl: '从右向左',
-  ruby: '拼音指南',
-  softHyphen: '可选连字符',
-}
 
 const FALLBACK = '宋体'
 
@@ -334,16 +287,9 @@ export default function DocView(props: { path: string; mtime: number }) {
   const boundary = () => {
     const d = doc()
     if (!d) return null
-    const u = d.unsupported
-    const math = d.pages.pages.reduce((n, p) => n + p.hiddenMath, 0)
-    return boundaryText<BoundaryKind>(
-      {
-        ...u,
-        picture: (u.picture ?? 0) + (u.imageFormat ?? 0),
-        drawing: (u.drawing ?? 0) + (u.vml ?? 0),
-        math,
-      },
-      UNSUPPORTED_LABEL,
+    return docxBoundary(
+      d.unsupported,
+      d.pages.pages.reduce((n, p) => n + p.hiddenMath, 0),
     )
   }
 
