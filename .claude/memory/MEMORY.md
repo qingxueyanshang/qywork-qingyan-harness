@@ -54,3 +54,4 @@ qywork 自身的记忆存放于此，每条一个文件，下方每行对应一�
 - [远程访问下画布状态的时序实测](remote-canvas-timing-probe.md) — `.tmp/probe/canvas-run` 的模拟视频接口、远程监听器代理（延迟、慢读取）与窄屏 WebKit 脚本；不用 page.route 加延迟
 - [驱动用户已打开的 Edge 与 QyWork](drive-user-apps-via-host.md) — host.ts 直接驱动 qy-computer-host；前台动作置 foreground；地址栏先点击再填写再回车；型号菜单点外部关闭
 - [图标灰色，颜色只用于数据图形](icons-gray-color-for-data.md) — 分组与分类不给图标着色；同一概念全界面一个颜色，取自 tokens.css 的 `--ctx-*` 与 `--data-*`
+- [WPS 冒充 PowerPoint 的本机模拟不是复现](wps-as-powerpoint-simulation-limits.md) — 0.3.38 在模拟中同样成功；用户的定制版 WPS 另有差异，确认须取得其服务程序路径或 0.3.39 的报错原文
