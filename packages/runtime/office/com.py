@@ -373,9 +373,20 @@ class Instance:
                         f"不是本调用启动的，未使用也未结束它；在任务管理器中结束该进程后重试")
             return (f"{self.progid} 未启动新进程，而是绑定到已打开的 {name}（PID {pid}，不是自动化方式启动的）。"
                     f"未使用该进程，以免影响其中打开的文档；关闭该程序的全部窗口后重试")
+        # 没有新进程而服务程序已在运行时，对象来自该进程：PowerPoint 只运行一个进程，正显示对话框时拒绝调用，
+        # 读取句柄随之失败。只写「无法确定进程」时，模型与用户都无从判断该关闭哪个程序。
+        exe = _server_exe(self.progid)
+        server = PureWindowsPath(exe).name.lower() if exe else None
+        running = [c for c in after if c not in new and after[c].get("name") == server]
+        if not new and running:
+            names = "、".join(f"{server.upper()}（PID {c}）" for c in running)
+            reason = (note or "没有可用的识别方式").rstrip("。")
+            return (f"{self.progid} 未启动新进程，而是连接到已在运行的 {names}，{reason}。"
+                    f"该程序可能正显示对话框或处理其他操作，未使用也未结束它；关闭该程序的全部窗口，"
+                    f"没有窗口时在任务管理器中结束该进程后重试")
         started = "、".join(f"{(after[c].get('name') or '进程').upper()}（PID {c}）" for c in new) or "无"
         return (f"{self.progid} 已创建，但无法确定它所在的进程（{note or '没有可用的识别方式'}；"
-                f"启动后新出现的办公软件进程：{started}），未使用该实例")
+                f"服务程序：{exe or '未登记'}；启动后新出现的办公软件进程：{started}），未使用该实例")
 
     def _register(self, pid, procs, method):
         import psutil

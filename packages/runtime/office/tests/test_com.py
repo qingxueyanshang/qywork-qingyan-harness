@@ -298,6 +298,8 @@ class StartTest(unittest.TestCase):
         class App:
             @property
             def HWND(self):
+                if isinstance(test.hwnd, Exception):
+                    raise test.hwnd
                 return test.hwnd
 
         win32com = types.ModuleType("win32com")
@@ -364,10 +366,26 @@ class StartTest(unittest.TestCase):
             self.assertIn("无法确定它所在的进程", msg)
             self.assertIn("Application.HWND 不是有效窗口", msg)
             self.assertIn("启动后新出现的办公软件进程：无", msg)
+            self.assertIn(r"服务程序：C:\Program Files\Microsoft Office\root\Office16\POWERPNT.EXE", msg)
             self.assertNotIn("占用", msg)
             self.assertNotIn(str(BOGUS_PID), msg)
             saved = util.read_json(d / "instances.json")
             self.assertEqual([e["status"] for e in saved], ["start_failed"])
+
+    def test_unreadable_window_of_a_running_process_names_that_process(self):
+        """PowerPoint 已在运行且拒绝调用（正显示对话框）时，新的请求连接到该进程，读取句柄失败。说明只写
+        「无法确定它所在的进程；新出现的进程：无」时，无法看出应关闭已在运行的 PowerPoint。"""
+        self.hwnd = Exception("被呼叫方拒绝接收呼叫。")
+        opened = {5152: self.proc(r"C:\Office16\POWERPNT.EXE C:\Users\a\report.pptx")}
+        self.snapshots = [dict(opened), dict(opened)]
+        with TempDir() as d:
+            with self.assertRaises(com.Busy) as cm:
+                self.start(d)
+            msg = str(cm.exception)
+            self.assertIn("未启动新进程，而是连接到已在运行的 POWERPNT.EXE（PID 5152），"
+                          "读取 窗口句柄 失败：Exception: 被呼叫方拒绝接收呼叫。该程序可能正显示对话框", msg)
+            self.assertIn("没有窗口时在任务管理器中结束该进程后重试", msg)
+            self.assertNotIn("无法确定", msg)
 
     def test_two_new_processes_are_not_guessed(self):
         a, b = self.spawn(), self.spawn()
