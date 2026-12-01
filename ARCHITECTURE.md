@@ -1400,7 +1400,10 @@ Windows 上定制版 WPS 注册为 PowerPoint 的服务程序、PowerPoint 正�
 - 缺少字体与缺字时的字体依次取宋体与其他系统上与之对应的中文字体（`fallbackFont`：Songti SC、Noto Serif CJK SC 等），
   都没有时取文档字体中主机已有的第一个；预览与渲染窗口相同。问题记录（2026-12-01）：只取宋体时，没有宋体的 Linux 上
   pptx 与 docx 的渲染全部失败（「本机没有宋体」「字体集中没有回退字体：宋体」），macOS 同样没有宋体。
-  检查脚本 `scripts/render-window-e2e.ts` 以开发构建的外壳查看一份 pptx 与一份 docx，持续集成在 macOS 与 Linux 上运行。
+  检查脚本 `scripts/render-window-e2e.ts` 以开发构建的外壳查看一份 pptx 与一份 docx，持续集成在 macOS（Apple 芯片与 Intel）与 Linux 上运行。
+- macOS 上渲染窗口关闭 WKWebView 对不显示页面的任务限制（`background_throttling`，macOS 14 起生效）。实测（2026-12-01，持续集成）：
+  不关闭时两页 PPT 需 28.8 秒，Word 交回第 1 页后 90 秒没有进展；关闭后 Word 0.26 秒（Apple 芯片）与 1.5 秒（Intel）。macOS 11–13 上该设置不生效。
+- 渲染窗口领取任务之后、再次请求领取之前都按正在处理计：任务超时结束后渲染窗口仍在处理它，其后的任务按「正在处理其他任务」等待。
 - 文件使用而主机没有、文件也未嵌入的字体，在结果中列出，并写明当前用户的字体目录（`userFontDir`）：模型可联网查找发布方提供的
   下载，安装后重新查看；没有可用的下载时以代替字体为结果。列出的只有文件本身的字体名（`documentFonts`），不含替代规则与
   排版自行使用的字体名。该次渲染不缓存，渲染窗口也不缓存主机没有的字体名：安装后再次查看即重新绘制。
