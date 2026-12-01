@@ -274,7 +274,7 @@ describe('office write', () => {
 
 /**
  * 页面由桌面端的后台渲染窗口绘制（`RenderPort`），结果写入本轮的渲染缓存，worker 从缓存中读取。
- * 原始失败形状：Mac 与 Linux 上看页报「渲染与重算只支持 Windows 上的 WPS / Microsoft Office」，转可编辑 PPT 无法检查页面。
+ * 原始失败形状：Mac 与 Linux 上查看页面报「渲染与重算只支持 Windows 上的 WPS / Microsoft Office」，转可编辑 PPT 无法检查页面。
  */
 describe('office 页面渲染', () => {
   test('view 先经渲染窗口写入缓存，同一份文件再次查看不重新渲染', async () => {
@@ -293,7 +293,7 @@ describe('office 页面渲染', () => {
     expect(manifest.renderer.progid).toBe('qywork-ooxml')
   })
 
-  test('没有渲染窗口时看页答复不可用，不启动 worker；PDF 原件不经过渲染窗口', async () => {
+  test('没有渲染窗口时查看页面答复不可用，不启动 worker；PDF 原件不经过渲染窗口', async () => {
     const root = await workspace()
     await writeFile(join(root, 'r.docx'), 'doc')
     await writeFile(join(root, 'scan.pdf'), blankPdf())

@@ -337,7 +337,7 @@ fn finish_startup(
     // tauri.conf.json 的 app.windows 保持为空，窗口只由外壳创建一次。
     let script = sidecar::init_script(&info, &sidecar::app_origin(app));
     build_main_window(app, &script)?;
-    // 渲染窗口创建失败不阻止启动：看页随后答复渲染窗口未响应，其余功能不受影响。
+    // 渲染窗口创建失败不阻止启动：查看页面随后答复渲染窗口未响应，其余功能不受影响。
     if let Err(e) = render::build(app, &script) {
         log::warn!("后台渲染窗口创建失败：{e}");
     }

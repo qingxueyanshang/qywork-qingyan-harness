@@ -33,7 +33,7 @@ export type RenderResult =
 
 /**
  * 页面渲染：桌面端的后台渲染窗口以自研引擎（`@qywork/ooxml`）绘制 docx、xlsx、pptx 的每一页，与界面预览为同一引擎。
- * 由服务端注入；未注入（命令行运行）时看页不可用。
+ * 由服务端注入；未注入（命令行运行）时无法查看页面。
  */
 export interface RenderPort {
   render(path: string, format: RenderFormat, signal: AbortSignal): Promise<RenderResult>

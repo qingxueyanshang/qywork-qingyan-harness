@@ -56,7 +56,7 @@ export interface CommandDeps {
   canvas?: CanvasService
   /** Office 执行程序的宿主。会话按其当前是否提供端口决定是否注册 `office`。 */
   office?: OfficeHost
-  /** 页面渲染的任务队列：Office 工具经它请求后台渲染窗口绘制页面。未传入时看页不可用。 */
+  /** 页面渲染的任务队列：Office 工具经它请求后台渲染窗口绘制页面。未传入时无法查看页面。 */
   renders?: RenderQueue
   /** 从云端读取当前的型号与倍率并写入配置。未配置云端地址时不传入。 */
   syncCloudPrices?: () => Promise<void>

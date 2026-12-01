@@ -305,7 +305,7 @@ export function serve(opts: ServeOptions) {
   void office.refresh()
   /*
    * 页面渲染的任务队列。桌面端启动时（有宿主凭据）外壳随即创建后台渲染窗口，任务等待它领取；
-   * 否则没有渲染窗口，看页立即答复不可用。
+   * 否则没有渲染窗口，查看页面时立即答复不可用。
    */
   const renders = new RenderQueue(Boolean(opts.hostKey))
   const gitWatch = createGitWatch(opts.store, bus, opts.config)

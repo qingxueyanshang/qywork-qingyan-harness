@@ -84,14 +84,14 @@ function usedExtent(scene: SheetScene): { width: number; height: number } | null
   return width > 0 && height > 0 ? { width, height } : null
 }
 
-/** 把 [0, total) 按网格线切成每段不超过 `limit` 的区间；单个格子超过 `limit` 时独占一段。 */
+/** 把 [0, total) 按网格线切成每段不超过 `limit` 的区间；单个单元格超过 `limit` 时独占一段。 */
 function cuts(total: number, limit: number, at: (x: number) => number): [number, number][] {
   const out: [number, number][] = []
   let start = 0
   while (start < total) {
     let end = Math.min(total, start + limit)
     if (end < total) {
-      // 退到所在格的起点，使一页不在格子中间截断；退回起点即该格比 limit 宽，此时按 limit 截断。
+      // 回退至所在单元格的起点，使一页不在单元格中间截断；回退后与起点重合时该单元格宽于 limit，此时按 limit 截断。
       const snapped = at(end)
       if (snapped > start) end = snapped
     }

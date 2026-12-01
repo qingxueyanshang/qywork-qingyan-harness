@@ -23,7 +23,7 @@ QyWork 只有**两种权限模式**，没有逐次审批弹窗。模式按会话
 | `run_command` 的命令串，以及模型写入、启用、迁移 MCP 服务时的启动命令 | 过拒绝清单，命中即拒 | 不裁决，直接放行 |
 | `run_command` 的 `cwd` 参数 | 范围与写入相同：工作区与 `additionalDirectories` 之外、位于家目录或系统目录中时拒 | 不设 |
 | 电脑控制对本应用自身窗口的动作 | 拒；观察照常 | 不拒 |
-| 内核沙箱（只有 Linux / WSL2 / macOS 有） | 工作区 + `additionalDirectories` 可写，其余只读，凭证目录读不到 | 写入不限位置；凭证目录的屏蔽与 `.qy/` 的只读照常生效 |
+| 内核沙箱（只有 Linux / WSL2 / macOS 有） | 工作区 + `additionalDirectories` 可写，其余只读，凭证目录不可读 | 写入不限位置；凭证目录的屏蔽与 `.qy/` 的只读照常生效 |
 | 凭证剥离与输出脱敏 | 生效 | 生效 |
 | `web_fetch` 的 SSRF 闸、`run_command` 的 `probe_url` 只准回环 | 生效 | 生效 |
 | shell 出网 | 默认不限，`sandboxNetwork: "deny"` 只在有内核沙箱的平台上生效 | 同左 |
