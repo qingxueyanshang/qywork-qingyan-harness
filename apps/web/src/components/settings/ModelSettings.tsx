@@ -56,7 +56,7 @@ const KIND_LABEL: Record<ProviderKind, string> = {
   anthropic_messages: 'anthropic_messages',
   openai_chat_completions: 'openai_chat',
   openai_responses: 'openai_responses',
-  gemini_generate_content: 'gemini',
+  gemini_generate_content: 'gemini_generateContent',
 }
 
 const probeKey = (provider: string, model: string) => JSON.stringify([provider, model])
