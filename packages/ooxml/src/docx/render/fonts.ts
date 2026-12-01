@@ -217,13 +217,14 @@ function addMathFonts(out: Set<string>, nodes: MathArg<RunProps>): void {
 
 /**
  * 块中字段、段落标记、编号与公式用到的字体名；有公式时含数学字体 `mathFont`。给出 `styles` 时另记录字段、段落标记与编号
- * 用到的字形样式；公式与其中的字段不记录，调用方按需要全部样式处理。
+ * 用到的字形样式；公式与其中的字段不记录，调用方按需要全部样式处理。`emoji` 为真时，含表情字符的字段另加入表情回退字体。
  */
 export function blockFonts(
   blocks: readonly Block[],
   mathFont: string,
   out: Set<string> = new Set(),
   styles?: Map<string, StyleMask>,
+  emoji = true,
 ): Set<string> {
   for (const b of blocks) {
     if (b.kind !== 'paragraph') continue
@@ -231,7 +232,8 @@ export function blockFonts(
     if (b.numbering !== null) addRunFonts(out, b.numbering.props, styles)
     for (const r of b.runs) {
       addRunFonts(out, r.props, styles)
-      for (const ch of r.text) if (emojiFallback(ch.codePointAt(0)!)) out.add(EMOJI_FALLBACK)
+      if (emoji)
+        for (const ch of r.text) if (emojiFallback(ch.codePointAt(0)!)) out.add(EMOJI_FALLBACK)
       if (r.math === undefined) continue
       out.add(mathFont)
       addMathFonts(out, r.math.zone.nodes)

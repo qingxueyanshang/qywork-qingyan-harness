@@ -54,7 +54,7 @@ export type {
   UnsupportedKind,
   Wrap,
 } from './model.ts'
-export { layoutPages, type PagesResult, requiredFonts } from './page/build.ts'
+export { documentFonts, layoutPages, type PagesResult, requiredFonts } from './page/build.ts'
 export type {
   BorderLine,
   DocumentPages,

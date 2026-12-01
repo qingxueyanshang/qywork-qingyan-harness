@@ -6,6 +6,7 @@
 
 import { decodePicture, type PaintPicture } from '@qywork/ooxml/drawingml'
 import {
+  documentFonts,
   fieldDate,
   paintSlide,
   parsePptx,
@@ -85,5 +86,9 @@ export async function renderPptx(bytes: Uint8Array<ArrayBuffer>, emit: Emit): Pr
     const n = String(i + 1)
     if (!(await emit({ key: n, label: `第 ${n} 页`, range: null, canvas }))) break
   }
-  return { sheets: null, unsupported: boundaryList(pptxBoundary(presentation.unsupported)) }
+  return {
+    sheets: null,
+    unsupported: boundaryList(pptxBoundary(presentation.unsupported)),
+    missingFonts: documentFonts(presentation).filter((name) => !loaded.get(name)?.length),
+  }
 }

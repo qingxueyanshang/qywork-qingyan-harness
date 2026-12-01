@@ -77,6 +77,18 @@ function addShape(
 }
 
 /**
+ * 演示文稿本身使用的字体名（含图元文件文字的字体），不含替代规则所用的字体名与 `MISSING_LATIN`：
+ * 调用方据此列出主机没有的字体。
+ */
+export function documentFonts(p: Presentation): string[] {
+  const out = new Set<string>()
+  for (const slide of p.slides) for (const s of slide.shapes) addShape(out, s, new Map(), new Set())
+  for (const name of p.metafileFonts) out.add(name)
+  out.delete('')
+  return [...out]
+}
+
+/**
  * 演示文稿中出现的全部字体名（含图元文件文字的字体），以及主机没有其中的字体名时 WPS 演示的替代规则所用的字体名
  * （`presentationFontNames`，`host` 为主机字体的族名），按首次出现的顺序，不含空串；末项为 `MISSING_LATIN`。
  *

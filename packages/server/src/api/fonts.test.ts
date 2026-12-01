@@ -23,7 +23,7 @@ import {
   tableBytes,
 } from '@qywork/ooxml/font'
 import { Store, upsertWorkspace } from '@qywork/store'
-import { fontRoots } from '@qywork/tools'
+import { fontRoots, userFontDir } from '@qywork/tools'
 import {
   faceBytes,
   fontSmoothing,
@@ -45,6 +45,16 @@ describe('字体目录', () => {
       'C:\\Users\\u\\AppData\\Local\\Microsoft\\Windows\\Fonts',
     ])
     expect(fontRoots('win32', {}, 'C:\\Users\\u')).toEqual([])
+  })
+
+  test('当前用户的字体目录在清单中；Windows 上缺少 LOCALAPPDATA 时为 null', () => {
+    const env = { WINDIR: 'C:\\Windows', LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local' }
+    expect(userFontDir('win32', env, 'C:\\Users\\u')).toBe(
+      fontRoots('win32', env, 'C:\\Users\\u')[1]!,
+    )
+    expect(userFontDir('win32', {}, 'C:\\Users\\u')).toBeNull()
+    expect(userFontDir('darwin', {}, '/Users/u')).toBe('/Users/u/Library/Fonts')
+    expect(userFontDir('linux', {}, '/home/u')).toBe('/home/u/.local/share/fonts')
   })
 
   test('macOS 与 Linux 为系统目录与用户主目录下的字体目录', () => {

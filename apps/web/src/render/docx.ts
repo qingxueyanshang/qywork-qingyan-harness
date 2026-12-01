@@ -8,6 +8,7 @@
 import {
   type DocxFace,
   DocxFonts,
+  documentFonts,
   embeddedFaces,
   type FaceRef,
   layoutPages,
@@ -88,5 +89,10 @@ export async function renderDocx(bytes: Uint8Array<ArrayBuffer>, emit: Emit): Pr
     if (!(await emit({ key: n, label: `第 ${n} 页`, range: null, canvas }))) break
   }
   const hiddenMath = pages.pages.reduce((n, p) => n + p.hiddenMath, 0)
-  return { sheets: null, unsupported: boundaryList(docxBoundary(doc.unsupported, hiddenMath)) }
+  return {
+    sheets: null,
+    unsupported: boundaryList(docxBoundary(doc.unsupported, hiddenMath)),
+    // 嵌入字体以文档中的字体名读入 `faces`，与主机字体一同计为已有。
+    missingFonts: documentFonts(doc).filter((name) => !faces.some((f) => f.family === name)),
+  }
 }

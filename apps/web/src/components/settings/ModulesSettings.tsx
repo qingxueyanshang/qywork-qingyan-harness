@@ -263,7 +263,7 @@ const MODULES: Module[] = [
   },
   /*
    * 分组标题为开关，理由同电脑控制。缺少 Python 或文档库时，开关开启也无法使用：
-   * 标题旁显示环境状态，安装入口在「通用 → 运行环境」；render 行说明能力边界。
+   * 标题旁显示环境状态，安装入口在「通用 → 运行环境」；office.app 行说明依赖办公软件的能力边界。
    */
   {
     ...category('office'),
@@ -274,8 +274,8 @@ const MODULES: Module[] = [
     },
     notes: [
       {
-        label: 'render',
-        text: () => '渲染、公式重算与目录页码更新依赖本机的 Word 或 WPS，仅支持 Windows。',
+        label: 'office.app',
+        text: () => '公式重算、目录页码更新与导出 PDF 依赖本机的 Word 或 WPS，仅支持 Windows。',
       },
     ],
   },

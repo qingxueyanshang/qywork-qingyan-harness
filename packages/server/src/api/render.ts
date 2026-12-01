@@ -4,7 +4,7 @@
  * - `GET /api/render/next`：领取下一个任务，最长等待 `POLL_MS`；没有任务时为 204。
  * - `GET /api/render/file?job=<编号>`：任务文件的字节。路径由提交任务的工具解析与判定，本接口不接受路径参数。
  * - `POST /api/render/page?job=<编号>&key=&label=&width=&height=[&range=]`：交回一页，正文为 PNG。
- * - `POST /api/render/done?job=<编号>`：任务完成，正文为 `{ sheets, unsupported }`。
+ * - `POST /api/render/done?job=<编号>`：任务完成，正文为 `{ sheets, unsupported, missingFonts }`。
  * - `POST /api/render/fail?job=<编号>`：任务失败，正文为原因。
  *
  * 任务已结束（完成、失败或被调用方取消）时后三项返回 410，渲染窗口据此停止该任务。
@@ -45,8 +45,12 @@ export const handleRenderApi: ApiHandler = async (url, req, d) => {
       const body = (await req.json()) as {
         sheets: RenderedSheet[] | null
         unsupported: string | null
+        missingFonts?: unknown
       }
-      return queue.done(id, body.sheets ?? null, body.unsupported ?? null)
+      const missing = Array.isArray(body.missingFonts)
+        ? body.missingFonts.filter((n): n is string => typeof n === 'string').slice(0, 100)
+        : []
+      return queue.done(id, body.sheets ?? null, body.unsupported ?? null, missing)
         ? json({ ok: true })
         : gone()
     }

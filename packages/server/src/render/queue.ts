@@ -138,14 +138,19 @@ export class RenderQueue {
     return true
   }
 
-  done(id: string, sheets: readonly RenderedSheet[] | null, unsupported: string | null): boolean {
+  done(
+    id: string,
+    sheets: readonly RenderedSheet[] | null,
+    unsupported: string | null,
+    missingFonts: readonly string[],
+  ): boolean {
     const job = this.active.get(id)
     if (!job) return false
     if (job.pages.length === 0) {
       job.finish({ ok: false, message: '页面渲染失败：文件中没有可渲染的页面' })
       return true
     }
-    job.finish({ ok: true, pages: job.pages, sheets, unsupported })
+    job.finish({ ok: true, pages: job.pages, sheets, unsupported, missingFonts })
     return true
   }
 

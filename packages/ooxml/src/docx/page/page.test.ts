@@ -2,7 +2,7 @@
  * docx 分页与页面绘制。覆盖 `paginate.ts`（行可容纳的判据与 `lineNeed`、相邻段间距、页首段前间距、段内分页符与分栏符、
  * 孤行控制、段中不分页、与下段同页、分节类型、奇偶页空白页、分栏、表格的逐行放置、行内切开、标题行重复、
  * 不能跨页的行与同页的行、页码与页面种类、只有段落标记的分节段落）、`number.ts`（页码格式）、`build.ts`（`partRef` 页眉页脚的沿用、
- * `requiredFonts`、独占一行的嵌入式图片的横向位置、未绘制图片的计数、制表位前导符）、`../parse/body.ts`（页眉页脚不对齐行网格）、
+ * `requiredFonts` 与 `documentFonts`、独占一行的嵌入式图片的横向位置、未绘制图片的计数、制表位前导符）、`../parse/body.ts`（页眉页脚不对齐行网格）、
  * `../layout.ts`（对齐网格的多倍行距各行的文字底边）、`../render/paint.ts`（字形按组取整定位、点阵模式、`pageImages`、页面背景的平铺单元）与 `../render/fonts.ts`（字形登记）。
  *
  * 期望值取自 WPS 12.1 只读打开构造文档后逐段取得的所在页与垂直位置（`Range.Information(3)`、`Information(6)`）。
@@ -36,7 +36,7 @@ import { type DocxFace, DocxFonts, loadDocxFace } from '../render/fonts.ts'
 import { pageImages, paintPage } from '../render/paint.ts'
 import type { CellBox, RowBox, TableLayout } from '../table/layout.ts'
 import { buildDocx, p, r } from '../test-helper.ts'
-import { layoutPages, partRef, requiredFonts } from './build.ts'
+import { documentFonts, layoutPages, partRef, requiredFonts } from './build.ts'
 import type { Page, PageItem, PageParagraph } from './model.ts'
 import { pageNumberText } from './number.ts'
 import {
@@ -680,6 +680,31 @@ describe('build：页眉页脚与所需字体', () => {
     const names = requiredFonts(d, NO_HOST_FAMILIES)
     expect(names).toContain('A1')
     expect(names).toContain('T2')
+  })
+
+  /** 页面结果据此列出主机没有的字体：制表符前导（Times New Roman）与表情回退的字体由排版自行使用，不是文档的字体。 */
+  test('documentFonts：文档的字体名，不含制表符前导与表情回退的字体', async () => {
+    // 文档缺省字体为 A1、E1：没有 docDefaults 时缺省西文字体为 Times New Roman，与前导字体无法区分。
+    const fonts = '<w:rFonts w:ascii="A1" w:hAnsi="A1" w:eastAsia="E1" w:cs="A1"/>'
+    const parsed = await parseDocx(
+      buildDocx({
+        body:
+          p(r('目录 😀'), '<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="8000"/></w:tabs>') +
+          SECT(),
+        styles: `<w:docDefaults><w:rPrDefault><w:rPr>${fonts}</w:rPr></w:rPrDefault></w:docDefaults>`,
+        settings: COMPAT14,
+      }),
+    )
+    if (!parsed.ok) throw new Error('解析失败')
+    const d = parsed.value
+    const own = documentFonts(d)
+    expect(own).toContain('A1')
+    expect(own).toContain('E1')
+    expect(own).not.toContain('Times New Roman')
+    expect(own).not.toContain('Segoe UI Emoji')
+    const required = requiredFonts(d, NO_HOST_FAMILIES)
+    expect(required).toContain('Times New Roman')
+    expect(required).toContain('Segoe UI Emoji')
   })
 
   /**

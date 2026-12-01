@@ -42,6 +42,7 @@ export type {
   UnsupportedKind,
 } from './model.ts'
 export {
+  documentFonts,
   presentationFonts,
   readSlideFace,
   type SlideFace,

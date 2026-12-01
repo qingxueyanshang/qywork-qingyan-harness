@@ -3,7 +3,8 @@
  * worker 只读取缓存中的页面图并按 `region` 裁出局部，不自行渲染 docx、xlsx、pptx。
  *
  * `manifest.json` 最后写入：该文件存在即表示本份渲染完整，worker 与本模块都据此判断缓存命中。
- * 缓存按文件字节的哈希区分，同一哈希的文件不重复渲染。
+ * 缓存按文件字节的哈希区分，同一哈希的文件不重复渲染；以其他字体代替了缺少的字体的渲染结果除外，
+ * 安装字体后再次查看须重新绘制。
  */
 
 import { copyFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
@@ -14,17 +15,19 @@ import { NO_RENDERER, type RenderedSheet, type RenderFormat, RenderPort } from '
 /** 清单中记录的渲染器，与 worker 中办公软件渲染时记录的字段相同。 */
 const RENDERER = { progid: 'qywork-ooxml', product: 'QyWork', version: null }
 
-/** 渲染结果的摘要：页数（xlsx 为各工作表的页数）与未显示的内容。 */
+/** 渲染结果的摘要：页数（xlsx 为各工作表的页数）、未显示的内容与主机缺少的字体。 */
 export interface RenderSummary {
   readonly pages: number
   readonly sheets: readonly RenderedSheet[] | null
   readonly unsupported: string | null
+  readonly missingFonts: readonly string[]
 }
 
 interface Manifest {
   readonly pages: readonly unknown[]
   readonly sheets: readonly RenderedSheet[] | null
   readonly unsupported?: string | null
+  readonly missing_fonts?: readonly string[]
 }
 
 /**
@@ -39,7 +42,8 @@ export async function ensureRendered(
 ): Promise<RenderSummary | string> {
   const dir = join(cacheDir, sha)
   const cached = await readFile(join(dir, 'manifest.json'), 'utf8').catch(() => null)
-  if (cached !== null) return summary(JSON.parse(cached) as Manifest)
+  const reuse = cached === null ? null : (JSON.parse(cached) as Manifest)
+  if (reuse !== null && !reuse.missing_fonts?.length) return summary(reuse)
   const port = ctx.port(RenderPort)
   if (!port) return NO_RENDERER
   const result = await port.render(path, format, ctx.signal)
@@ -68,6 +72,7 @@ export async function ensureRendered(
     pdf: null,
     renderer: RENDERER,
     unsupported: result.unsupported,
+    missing_fonts: result.missingFonts,
   }
   await writeFile(join(dir, 'manifest.json'), JSON.stringify(manifest), 'utf8')
   return summary(manifest)
@@ -115,5 +120,10 @@ export async function savePages(
 }
 
 function summary(m: Manifest): RenderSummary {
-  return { pages: m.pages.length, sheets: m.sheets, unsupported: m.unsupported ?? null }
+  return {
+    pages: m.pages.length,
+    sheets: m.sheets,
+    unsupported: m.unsupported ?? null,
+    missingFonts: m.missing_fonts ?? [],
+  }
 }

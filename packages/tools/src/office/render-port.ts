@@ -28,6 +28,8 @@ export type RenderResult =
       readonly sheets: readonly RenderedSheet[] | null
       /** 引擎未显示的内容（「未显示：图表 2、SmartArt 1」）；全部显示时为 null。 */
       readonly unsupported: string | null
+      /** 文件本身使用而主机没有、文件也未嵌入的字体名；页面中这些文字以其他字体绘制。 */
+      readonly missingFonts: readonly string[]
     }
   | { readonly ok: false; readonly message: string }
 

@@ -3,6 +3,7 @@
  * 后台渲染窗口的端到端检查：真实的本机服务（`serve`）、模拟的模型服务与开发构建的外壳。
  * 模型经 view_office 依次查看一份两页的 pptx 与一份 docx，外壳创建的后台渲染窗口绘制页面；每次查看的结果中应有所查看页数的页面图。
  * 两份文件的文字为中文且未指定字体：macOS 与 Linux 上没有宋体时，缺字字体取主机上与之对应的中文字体。
+ * pptx 第二页的正文使用一个主机没有的字体（`ABSENT_FONT`）：查看结果中应列出该字体。
  *
  *   cargo build --manifest-path apps/desktop/src-tauri/Cargo.toml
  *   bun run scripts/render-window-e2e.ts
@@ -35,6 +36,8 @@ const WEB = 'http://localhost:5180'
 /** view_office 答复渲染窗口未响应时重新查看的次数上限：外壳与 WebView 冷启动的耗时随机器而异。 */
 const ATTEMPTS = 8
 const NOT_RESPONDING = '渲染窗口未响应'
+/** 任何主机上都没有的字体名。 */
+const ABSENT_FONT = 'QyWork 检查用缺失字体'
 
 const shellArg = process.argv.indexOf('--shell')
 const SHELL =
@@ -53,7 +56,7 @@ const work = mkdtempSync(join(ROOT, '.tmp', 'render-e2e', 'run-'))
 const ws = join(work, 'ws')
 mkdirSync(ws)
 
-function slide(title: string, body: string): { xml: string } {
+function slide(title: string, body: string, font?: string): { xml: string } {
   return {
     xml: slideXml(
       sp(2, {
@@ -64,7 +67,16 @@ function slide(title: string, body: string): { xml: string } {
         sp(3, {
           txBox: true,
           spPr: xfrm(838200, 2743200, 10515600, 2400000),
-          body: text(para(run(body, '<a:rPr lang="zh-CN" sz="2400"/>'))),
+          body: text(
+            para(
+              run(
+                body,
+                font
+                  ? `<a:rPr lang="zh-CN" sz="2400"><a:latin typeface="${font}"/><a:ea typeface="${font}"/></a:rPr>`
+                  : '<a:rPr lang="zh-CN" sz="2400"/>',
+              ),
+            ),
+          ),
         }),
     ),
   }
@@ -74,7 +86,7 @@ writeFileSync(
   buildPptx({
     slides: [
       slide('第一页标题', '中文正文与 English text 混排。'),
-      slide('第二页', '渲染窗口端到端检查。'),
+      slide('第二页', '渲染窗口端到端检查。', ABSENT_FONT),
     ],
   }),
 )
@@ -306,6 +318,10 @@ for (const view of views) {
     failed.push(`${view.path} 的页面图 ${view.images} 张，应为 ${view.expected} 张`)
 }
 const viewed = STEPS.filter((s) => s.name === 'view_office').length
+const deck = views.find((v) => v.path === 'deck.pptx')
+const listed = /已以其他字体代替：([^。]*)。/.exec(deck?.text ?? '')?.[1]?.split('、') ?? []
+if (deck && !listed.includes(ABSENT_FONT))
+  failed.push(`deck.pptx 的结果未列出主机没有的字体 ${ABSENT_FONT}`)
 if (views.length !== viewed) failed.push(`查看了 ${views.length} 份文件，应为 ${viewed} 份`)
 if (failed.length) finish(1, `未通过：${failed.join('；')}`)
 finish(0, '通过：渲染窗口绘制了全部页面')

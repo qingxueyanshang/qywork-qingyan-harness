@@ -2,7 +2,7 @@
  * 后台渲染窗口的字体：经 `/api/fonts` 取得主机上的完整字体文件，以文件中的字体名注册为 `FontFace`。
  *
  * 不按文档裁剪（预览的做法）：渲染的文件可以在工作区之外，裁剪接口只接受工作区中的文档；
- * 完整字体在本页面的生命周期内按字体名缓存，同一字体不重复下载。页面空闲后重新加载以释放字体（`main.ts`）。
+ * 完整字体在本页面的生命周期内按字体名缓存，同一字体不重复下载；主机上没有的字体名不缓存。页面空闲后重新加载以释放字体（`main.ts`）。
  * 排版度量与绘制来自同一份字节：调用方从 `bytes` 读取度量，绘制按字体名引用已注册的 `FontFace`。
  */
 
@@ -41,7 +41,13 @@ export function hostFont(name: string): Promise<readonly HostFont[]> {
       return out
     })()
     families.set(name, pending)
-    pending.catch(() => families.delete(name))
+    // 主机上没有的字体不缓存：用户或模型安装该字体后，下一次渲染即取得。
+    pending.then(
+      (out) => {
+        if (out.length === 0) families.delete(name)
+      },
+      () => families.delete(name),
+    )
   }
   return pending
 }

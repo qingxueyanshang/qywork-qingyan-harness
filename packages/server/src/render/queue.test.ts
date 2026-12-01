@@ -40,10 +40,11 @@ describe('渲染队列', () => {
     expect(q.file(job!.id)).toBe('/x/a.pptx')
     expect(q.page(job!.id, page('1'))).toBe(true)
     expect(q.page(job!.id, page('2'))).toBe(true)
-    expect(q.done(job!.id, null, '图表 1')).toBe(true)
+    expect(q.done(job!.id, null, '图表 1', ['微软雅黑'])).toBe(true)
     const got = await pending
     expect(got.ok && got.pages.map((p) => p.key)).toEqual(['1', '2'])
     expect(got.ok && got.unsupported).toBe('图表 1')
+    expect(got.ok && got.missingFonts).toEqual(['微软雅黑'])
     // 结束后的交回被拒绝，渲染窗口据此停止。
     expect(q.page(job!.id, page('3'))).toBe(false)
     expect(q.file(job!.id)).toBeNull()
@@ -84,7 +85,7 @@ describe('渲染队列', () => {
     const q = new RenderQueue(true, FAST)
     const pending = q.render('/x/empty.xlsx', 'xlsx', signal())
     const job = await q.next(signal())
-    q.done(job!.id, [], null)
+    q.done(job!.id, [], null, [])
     expect(await pending).toEqual({ ok: false, message: '页面渲染失败：文件中没有可渲染的页面' })
   })
 

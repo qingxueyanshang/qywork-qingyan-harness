@@ -21,6 +21,7 @@ import {
 } from '@qywork/agent'
 import { lookupModel } from '@qywork/ai'
 import { readFileTool } from './files.ts'
+import { userFontDir } from './fonts/roots.ts'
 import { registerBuiltinTools } from './index.ts'
 import { OfficePort } from './office/port.ts'
 import { NO_RENDERER, RenderPort, type RenderResult } from './office/render-port.ts'
@@ -109,6 +110,7 @@ function fakeRender(result?: RenderResult): RenderPort & { calls: string[] } {
           })),
           sheets: null,
           unsupported: null,
+          missingFonts: [],
         }
       )
     },
@@ -333,11 +335,43 @@ describe('office 页面渲染', () => {
           pages: [{ key: '1', label: '第 1 页', width: 1, height: 1, range: null, png: PNG }],
           sheets: null,
           unsupported: '图表 2、SmartArt 1',
+          missingFonts: [],
         }),
       ),
     )
     expect(noted.message).toContain('out/b.pptx：已写入（1 页）')
     expect(noted.message).toContain('页面图未显示以下内容：图表 2、SmartArt 1')
+  })
+
+  /**
+   * 主机没有文件所用的字体时，结果写明字体名与当前用户的字体目录，模型可查找、安装后重新查看。
+   * 该次渲染结果不复用：安装字体后再次查看须重新绘制，复用时页面仍是代替字体。
+   */
+  test('缺少字体时写明字体与当前用户的字体目录；该次渲染不复用，再次查看重新渲染', async () => {
+    const root = await workspace()
+    await writeFile(join(root, 'r.pptx'), 'deck')
+    const render = fakeRender({
+      ok: true,
+      pages: [{ key: '1', label: '第 1 页', width: 1, height: 1, range: null, png: PNG }],
+      sheets: null,
+      unsupported: null,
+      missingFonts: ['微软雅黑', 'QyWork 测试字体'],
+    })
+    const c = ctx(root, PORT, render)
+    const first = await viewOfficeTool.fn({ path: 'r.pptx' }, c)
+    expect(first.status).toBe('success')
+    expect(first.message).toContain(
+      '页面图中以下字体本机没有，已以其他字体代替：微软雅黑、QyWork 测试字体。',
+    )
+    expect(first.message).toContain(` ${userFontDir()} 后重新查看`)
+    await viewOfficeTool.fn({ path: 'r.pptx' }, c)
+    expect(render.calls).toHaveLength(2)
+
+    const written = await writeOfficeTool.fn(
+      { script: 'make.py', outputs: ['out/c.pptx'] },
+      ctx(root, PORT, render),
+    )
+    expect(written.message).toContain('  · 页面图中以下字体本机没有，已以其他字体代替：微软雅黑')
   })
 })
 

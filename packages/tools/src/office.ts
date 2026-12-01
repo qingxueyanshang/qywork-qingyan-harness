@@ -15,6 +15,7 @@ import { chargeImage, type ToolContext, type ToolOutcome, type ToolSpec } from '
 import type { FileChange } from '@qywork/core'
 import { imageSizeOf } from '@qywork/core'
 import { readHashes } from './files.ts'
+import { userFontDir } from './fonts/roots.ts'
 import { landFiles } from './generate.ts'
 import { downscaleNote, shrinkImage, zoomImage } from './image.ts'
 import { OfficePort } from './office/port.ts'
@@ -213,6 +214,7 @@ async function write(ctx: ToolContext, port: OfficePort, args: Record<string, un
       : `未写入${f.candidate ? `，候选文件位于 ${f.candidate}` : ''}`
     lines.push(`- ${shown}：${state}`)
     if (rendered?.unsupported) lines.push(`  · 页面图未显示以下内容：${rendered.unsupported}`)
+    if (rendered?.missingFonts.length) lines.push(`  · ${missingFontsNote(rendered.missingFonts)}`)
     lines.push(...savedNotes)
     for (const c of f.checks ?? []) {
       if (c.level !== 'info') lines.push(`  · [${c.level}] ${c.message}`)
@@ -265,11 +267,13 @@ async function view(ctx: ToolContext, port: OfficePort, args: Record<string, unk
   }
   const format = formatOf(abs)
   let unsupported: string | null = null
+  let missingFonts: readonly string[] = []
   if (format) {
     const cacheDir = join(officeRunDir(ctx.workspaceRoot, ctx.conversationId, ctx.runId), 'cache')
     const rendered = await ensureRendered(ctx, abs, format, cacheDir, request.expected_sha256)
     if (typeof rendered === 'string') return { status: 'failure' as const, message: rendered }
     unsupported = rendered.unsupported
+    missingFonts = rendered.missingFonts
   }
   const run = await runWorker(ctx, port, request, WRITE_TIMEOUT_MS)
   if (!run.response) return noResponse(run)
@@ -313,8 +317,8 @@ async function view(ctx: ToolContext, port: OfficePort, args: Record<string, unk
 整页${note.slice(1)}`
         : ''
     }${unsupported ? `\n页面图未显示以下内容：${unsupported}` : ''}${
-      saved.length ? `\n页面原图已保存：${saved.join('、')}` : ''
-    }${residueNote(res)}`,
+      missingFonts.length ? `\n${missingFontsNote(missingFonts)}` : ''
+    }${saved.length ? `\n页面原图已保存：${saved.join('、')}` : ''}${residueNote(res)}`,
     data: { images },
     ...(saved.length
       ? { fileChanges: saved.map((path) => ({ path, changeType: 'created' as const })) }
@@ -359,6 +363,19 @@ function pageFileName(source: string, key: string, region: boolean): string {
 }
 
 /** 两个路径是否指向同一文件：Windows 上不区分大小写，分隔符与相对写法按解析后的绝对路径比较。 */
+/**
+ * 页面中以其他字体代替的字体：写明字体名与当前用户的字体目录。模型可联网查找并安装后重新查看（缺少字体的渲染结果不缓存，
+ * 见 `render-cache.ts`）；没有可用的下载时，代替字体即为结果。
+ */
+function missingFontsNote(fonts: readonly string[]): string {
+  const dir = userFontDir()
+  return (
+    `页面图中以下字体本机没有，已以其他字体代替：${fonts.join('、')}。` +
+    `可联网查找这些字体的发布方提供的下载，安装至${dir ? ` ${dir} ` : '当前用户的字体目录'}后重新查看；` +
+    '没有可用的下载时，保留代替字体，并告知用户页面中的字形与换行可能与原稿不同。'
+  )
+}
+
 function samePath(a: string, b: string): boolean {
   const norm = (p: string) => (process.platform === 'win32' ? resolve(p).toLowerCase() : resolve(p))
   return norm(a) === norm(b)

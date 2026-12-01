@@ -1,7 +1,8 @@
 /**
  * 覆盖 `load.ts`（`parsePptx` 的部件定位、失败分类、背景与颜色映射、SmartArt 与墨迹部件读取）、`parse/`（演示文稿、幻灯片部件、
  * 形状树、几何、表格、文本、SmartArt 部件引用、InkML）与 `resolve/`（占位符匹配与继承、样式矩阵引用、文字样式链、组合坐标换算、
- * 组合填充、表格样式、SmartArt 求值、墨迹坐标与笔宽、未实现元素计数）；`render/fonts.ts` 收集 SmartArt 文字的字体。
+ * 组合填充、表格样式、SmartArt 求值、墨迹坐标与笔宽、未实现元素计数）；`render/fonts.ts` 收集 SmartArt 文字的字体，
+ * 以及演示文稿本身使用的字体名（`documentFonts`）。
  *
  * 夹具由 `test-helper.ts` 在测试内生成最小 pptx。
  */
@@ -14,7 +15,7 @@ import type { Paragraph } from '../drawingml/text/model.ts'
 import { NO_HOST_FAMILIES } from '../text/index.ts'
 import { parsePptx } from './load.ts'
 import type { AutoShape, Group, Ink, Picture, Presentation, Shape, Slide, Table } from './model.ts'
-import { presentationFonts } from './render/fonts.ts'
+import { documentFonts, presentationFonts } from './render/fonts.ts'
 import {
   buildPptx,
   buildZip,
@@ -1048,5 +1049,34 @@ describe('SmartArt', () => {
     expect(missing.kind === 'graphic' ? missing.content : null).toBe('smartArt')
     expect(slide.unsupported).toEqual({ smartArt: 1 })
     expect(presentationFonts(p, NO_HOST_FAMILIES)).toContain('等线')
+  })
+
+  /** 页面结果据此列出主机没有的字体：替代规则所用的字体名与缺少西文字体时的 Segoe Print 不是文件的字体。 */
+  test('documentFonts：文件中文字的字体名，不含替代规则所用的字体名', async () => {
+    const p = await parse({
+      slides: [
+        {
+          xml: slideXml(
+            sp(2, {
+              txBox: true,
+              spPr: xfrm(0, 0, 1000000, 500000),
+              body: text(
+                para(
+                  run(
+                    '文字 text',
+                    '<a:rPr lang="zh-CN"><a:latin typeface="L1"/><a:ea typeface="E1"/></a:rPr>',
+                  ),
+                ),
+              ),
+            }),
+          ),
+        },
+      ],
+    })
+    const own = documentFonts(p)
+    expect(own).toContain('L1')
+    expect(own).toContain('E1')
+    expect(own).not.toContain('Segoe Print')
+    expect(presentationFonts(p, NO_HOST_FAMILIES)).toContain('Segoe Print')
   })
 })

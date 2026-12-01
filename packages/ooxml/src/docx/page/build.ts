@@ -341,6 +341,53 @@ function graphicFontNames(graphics: readonly DrawingGraphic[]): string[] {
 }
 
 /**
+ * 正文、表格、文本框与各节引用的页眉页脚中字段、段落标记、编号与公式的字体名，写入 `names`；返回是否有带前导符的制表位。
+ * `internal` 为真时另加入排版自行使用的字体：制表符前导的字体与表情回退字体。
+ */
+function collectBodyFonts(
+  doc: DocxDocument,
+  names: Set<string>,
+  runStyles: Map<string, StyleMask> | undefined,
+  internal: boolean,
+): boolean {
+  let leader = false
+  const visit = (blocks: readonly Block[]) => {
+    blockFonts(blocks, doc.settings.math.font, names, runStyles, internal)
+    for (const b of blocks) {
+      if (b.kind === 'table') {
+        for (const r of b.rows) for (const c of r.cells) visit(c.content)
+        continue
+      }
+      if (b.props.tabs.some((t) => t.leader !== null)) {
+        if (internal) names.add(LEADER_FONT)
+        leader = true
+      }
+      for (const a of b.anchors) if (a.drawing !== null) visitNode(a.drawing)
+    }
+  }
+  const visitNode = (n: DrawingNode) => {
+    if (n.kind === 'group') for (const c of n.children) visitNode(c)
+    else if (n.kind === 'shape' && n.text !== null) visit(n.text.content)
+  }
+  visit(doc.body)
+  for (const part of Object.values(doc.parts)) visit(part)
+  return leader
+}
+
+/**
+ * 文档本身使用的字体名：正文、表格、文本框、页眉页脚、图表、SmartArt 与图元文件中的字体。不含替代字体、WPS 度量字体与
+ * 排版自行使用的字体（制表符前导、表情回退）：调用方据此列出主机没有的字体，这些名称不是文档的字体。
+ */
+export function documentFonts(doc: DocxDocument): string[] {
+  const names = new Set<string>()
+  collectBodyFonts(doc, names, undefined, false)
+  const { graphics, metafiles } = documentGraphics(doc)
+  for (const name of graphicFontNames(graphics)) names.add(name)
+  for (const name of metafileFontNames(doc, metafiles)) names.add(name)
+  return [...names]
+}
+
+/**
  * 文档所需的全部字体名：正文、表格、文本框、各节引用的页眉页脚、图表、SmartArt 与图元文件，以及主机没有其中的字体时所用的替代字体
  * （`substitutes`，数学字体的替代为 Cambria Math）与 WPS 按自带度量排版时的绘制字体（`wpsMetricFontNames`）。调用方据此
  * 预先取得字体文件。`host` 为主机字体的族名：主机有的字体名不列出其替代字体，主机没有的字体名按它做前缀匹配。
@@ -357,27 +404,7 @@ export function requiredFonts(
   /** 字段、段落标记与编号记录的样式；其余字体名为全部样式。 */
   const runStyles = new Map<string, StyleMask>()
   /** 有带前导符的制表位：前导符的字体与字段的字体可能同名，单独记录。 */
-  let leader = false
-  const visit = (blocks: readonly Block[]) => {
-    blockFonts(blocks, doc.settings.math.font, names, runStyles)
-    for (const b of blocks) {
-      if (b.kind === 'table') {
-        for (const r of b.rows) for (const c of r.cells) visit(c.content)
-        continue
-      }
-      if (b.props.tabs.some((t) => t.leader !== null)) {
-        names.add(LEADER_FONT)
-        leader = true
-      }
-      for (const a of b.anchors) if (a.drawing !== null) visitNode(a.drawing)
-    }
-  }
-  const visitNode = (n: DrawingNode) => {
-    if (n.kind === 'group') for (const c of n.children) visitNode(c)
-    else if (n.kind === 'shape' && n.text !== null) visit(n.text.content)
-  }
-  visit(doc.body)
-  for (const part of Object.values(doc.parts)) visit(part)
+  const leader = collectBodyFonts(doc, names, runStyles, true)
   /** 跟随 `from` 的样式加入 `name`：替代字体与度量字体按原字体名的样式选用。 */
   const follow = (name: string, from: string) => {
     names.add(name)

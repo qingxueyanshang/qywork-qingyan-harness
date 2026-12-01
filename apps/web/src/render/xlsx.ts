@@ -123,10 +123,9 @@ export async function renderXlsx(bytes: Uint8Array<ArrayBuffer>, emit: Emit): Pr
   if (!parsed.ok) throw new Error(`无法解析：${parsed.failure.kind}`)
   const workbook = parsed.value
   const fallbacks = fallbackFonts(workbook)
-  const fonts = new FontSet(
-    await loadFonts([...new Set([...workbook.fontNames, ...fallbacks])]),
-    fallbacks,
-  )
+  const faces = await loadFonts([...new Set([...workbook.fontNames, ...fallbacks])])
+  const fonts = new FontSet(faces, fallbacks)
+  const missingFonts = workbook.fontNames.filter((name) => !faces.some((f) => f.family === name))
   const sheets: SheetOut[] = []
   const notes: string[] = []
   for (const sheet of workbook.sheets) {
@@ -156,7 +155,8 @@ export async function renderXlsx(bytes: Uint8Array<ArrayBuffer>, emit: Emit): Pr
       const n = i + 1
       const key = `${sheet.name}:${n}`
       const label = `${sheet.name} 第 ${n} 页${range ? `（${range}）` : ''}`
-      if (!(await emit({ key, label, range, canvas }))) return { sheets: null, unsupported: null }
+      if (!(await emit({ key, label, range, canvas })))
+        return { sheets: null, unsupported: null, missingFonts }
     }
     sheets.push({
       name: sheet.name,
@@ -167,5 +167,5 @@ export async function renderXlsx(bytes: Uint8Array<ArrayBuffer>, emit: Emit): Pr
     const note = xlsxBoundary(workbook.unsupported, sheet.unsupported, undecoded)
     if (note) notes.push(`${sheet.name}：${boundaryList(note)}`)
   }
-  return { sheets, unsupported: notes.length ? notes.join('；') : null }
+  return { sheets, unsupported: notes.length ? notes.join('；') : null, missingFonts }
 }
