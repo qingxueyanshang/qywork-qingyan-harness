@@ -210,6 +210,22 @@ JSDoc 中写 `**/24 掩码` 时 `*/` 会闭合注释，此后的整个文件成�
 可读性没有任何损失，而转义序列要经过多少层字符串处理不可控；
 描述这个问题时它再次触发，说明它极易复发。
 
+### 5.8 按 ProgID 判定办公软件的产品
+
+Office worker 曾按 ProgID 的名称判定产品：`PowerPoint.Application` 即为 Microsoft PowerPoint。
+WPS 可以注册为该接口的服务程序（2026-12-01 一位用户的运营商定制版 WPS 即如此），此时启动的是 WPS 演示，
+而 worker 按 PowerPoint 读取 `Application.HWND` 识别进程。实测 WPS 演示的应用对象报告的接口 GUID 与 PowerPoint 的
+`_Application` 相同（`{91493442-5A91-11CF-8700-00AA0060263B}`），类型库名称为 PowerPoint，`HWND` 的 DISPID 同为 2031，
+读取时却返回 `DISP_E_MEMBERNOTFOUND`（「找不到成员」）。实例无法启动，渲染与可编辑 PPT 的重建全部失败。
+
+错误信息只写明「无法确定它所在的进程」，没有指出接口的服务程序是 WPS。模型据此判断为 QyWork 的故障，
+反复让用户关闭 PowerPoint、修改默认程序，并建议不要卸载；用户卸载定制版 WPS 后恢复。
+
+现在产品只按服务程序的文件名判定（`com.py` 的 `PRODUCTS_BY_EXE`）。默认关联的产品与服务程序所属产品不一致时，
+改用服务程序所属产品自己的 ProgID；服务程序不属于两者时返回不可用，原因中写明程序路径。
+
+测试：`packages/runtime/office/tests/test_com.py`
+
 ---
 
 ## 6. 不要"优化"掉的不变量

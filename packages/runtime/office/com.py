@@ -21,16 +21,23 @@ from pathlib import Path, PureWindowsPath
 
 import util
 
-# 默认关联 ProgId 的前缀 → 对应的自动化 ProgID。
+# 默认关联 ProgId 的前缀 → 产品。关联为 `Applications\<程序文件名>` 时按 PRODUCTS_BY_EXE 判定。
 ASSOC = {
-    "docx": (("WPS.", "KWPS.Application"), ("KWPS.", "KWPS.Application"),
-             ("Word.", "Word.Application")),
-    "xlsx": (("ET.", "KET.Application"), ("KET.", "KET.Application"),
-             ("Excel.", "Excel.Application")),
-    "pptx": (("WPP.", "KWPP.Application"), ("KWPP.", "KWPP.Application"),
-             ("PowerPoint.", "PowerPoint.Application")),
+    "docx": (("WPS.", "wps"), ("KWPS.", "wps"), ("Word.", "msoffice")),
+    "xlsx": (("ET.", "wps"), ("KET.", "wps"), ("Excel.", "msoffice")),
+    "pptx": (("WPP.", "wps"), ("KWPP.", "wps"), ("PowerPoint.", "msoffice")),
 }
-WPS_PROGIDS = {"KWPS.Application", "KET.Application", "KWPP.Application"}
+PROGIDS = {
+    "wps": {"docx": "KWPS.Application", "xlsx": "KET.Application", "pptx": "KWPP.Application"},
+    "msoffice": {"docx": "Word.Application", "xlsx": "Excel.Application", "pptx": "PowerPoint.Application"},
+}
+WPS_PROGIDS = set(PROGIDS["wps"].values())
+
+# 自动化服务程序的文件名 → 产品。产品只按服务程序判定，不按 ProgID 判定：WPS 可以注册为 PowerPoint.Application
+# 等接口的服务程序（部分定制版默认如此），此时按 ProgID 会把 WPS 当作 Microsoft Office，读取 WPS 演示不支持的
+# Application.HWND（返回 DISP_E_MEMBERNOTFOUND）。
+PRODUCTS_BY_EXE = {"wps.exe": "wps", "et.exe": "wps", "wpp.exe": "wps",
+                   "winword.exe": "msoffice", "excel.exe": "msoffice", "powerpnt.exe": "msoffice"}
 
 # 每个实例只打开一个文件、再次打开时改用新实例的组件：
 # - KWPS：第二次及以后的打开会写入最近文档与账号打开记录（只读打开同样如此）。
@@ -43,7 +50,7 @@ ONE_OPEN_PER_INSTANCE = {"KWPS.Application", "KWPP.Application"}
 RULES = {("wps", "12"): {"KWPS.Application": "end", "KET.Application": "end",
                          "KWPP.Application": "end"}}
 
-AUTOMATION_NAMES = {"wps.exe", "et.exe", "wpp.exe", "winword.exe", "excel.exe", "powerpnt.exe"}
+AUTOMATION_NAMES = set(PRODUCTS_BY_EXE)
 
 # Value2 中的错误值是 0x800A0000 加 Excel 错误号（CVErr）。表中列出全部错误号，不要只列常见几种：
 # 缺少任一项，含该错误的工作簿整份写回失败，交付件没有任何计算结果。
@@ -92,11 +99,17 @@ def _reg_value(root, path, name="", flags=0):
         return None
 
 
+def _clsid(progid: str):
+    import winreg
+
+    return _reg_value(winreg.HKEY_CLASSES_ROOT, rf"{progid}\CLSID")
+
+
 def _server_exe(progid: str):
     """ProgID 对应的本地服务程序路径。32 位与 64 位两个视图均查询。"""
     import winreg
 
-    clsid = _reg_value(winreg.HKEY_CLASSES_ROOT, rf"{progid}\CLSID")
+    clsid = _clsid(progid)
     if not clsid:
         return None
     for flags in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
@@ -118,12 +131,19 @@ def _file_version(path):
         return None
 
 
+def _served_by(progid: str):
+    """(服务程序路径, 所属产品)。未登记服务程序，或该程序不属于 WPS 与 Microsoft Office 时，产品为 None。"""
+    exe = _server_exe(progid)
+    return exe, (PRODUCTS_BY_EXE.get(PureWindowsPath(exe).name.lower()) if exe else None)
+
+
+_NO_APP = {"progid": None, "product": None, "version": None, "rule": "report", "available": False, "reason": ""}
+
+
 def default_app(fmt: str) -> dict:
-    """按扩展名的默认关联选择组件，并核验其自动化接口已注册。"""
-    base = {"progid": None, "product": None, "version": None, "rule": "report",
-            "available": False, "reason": ""}
+    """按扩展名的默认关联选择组件，见 app_for_choice。"""
     if sys.platform != "win32":
-        return {**base, "reason": "渲染与重算只支持 Windows 上的 WPS / Microsoft Office"}
+        return {**_NO_APP, "reason": "渲染与重算只支持 Windows 上的 WPS / Microsoft Office"}
     import winreg
 
     ext = "." + fmt
@@ -132,16 +152,36 @@ def default_app(fmt: str) -> dict:
         rf"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\{ext}\UserChoice",
         "ProgId",
     ) or _reg_value(winreg.HKEY_CLASSES_ROOT, ext)
+    return app_for_choice(fmt, choice)
+
+
+def app_for_choice(fmt: str, choice) -> dict:
+    """按默认关联 choice 选择产品，并核验其自动化接口的服务程序属于该产品。
+
+    关联的产品与其 ProgID 的服务程序所属产品不一致时（关联为 PowerPoint，PowerPoint.Application 由 WPS 提供），
+    改用服务程序所属产品自己的 ProgID：经原 ProgID 启动的同样是该程序，进程识别与组件规则须按该产品执行。
+    """
+    ext = "." + fmt
     if not choice:
-        return {**base, "reason": f"{ext} 没有默认打开程序"}
-    progid = next((p for prefix, p in ASSOC[fmt] if choice.startswith(prefix)), None)
-    if not progid:
-        return {**base, "reason": f"{ext} 的默认打开程序是 {choice}，不是 WPS 或 Microsoft Office"}
-    if _reg_value(winreg.HKEY_CLASSES_ROOT, rf"{progid}\CLSID") is None:
-        return {**base, "progid": progid, "reason": f"{progid} 的自动化接口未注册"}
-    exe = _server_exe(progid)
-    version = _file_version(exe) if exe else None
-    return {**base, "progid": progid, "product": product_of(progid), "version": version,
+        return {**_NO_APP, "reason": f"{ext} 没有默认打开程序"}
+    if choice.lower().startswith("applications\\"):
+        product = PRODUCTS_BY_EXE.get(choice.split("\\", 1)[1].lower())
+    else:
+        product = next((p for prefix, p in ASSOC[fmt] if choice.startswith(prefix)), None)
+    if not product:
+        return {**_NO_APP, "reason": f"{ext} 的默认打开程序是 {choice}，不是 WPS 或 Microsoft Office"}
+    progid = PROGIDS[product][fmt]
+    exe, served = _served_by(progid)
+    if served is not None and served != product:
+        progid = PROGIDS[served][fmt]
+        exe, served = _served_by(progid)
+    if _clsid(progid) is None:
+        return {**_NO_APP, "progid": progid, "reason": f"{progid} 的自动化接口未注册"}
+    if PROGIDS.get(served, {}).get(fmt) != progid:
+        return {**_NO_APP, "progid": progid,
+                "reason": f"{progid} 的服务程序是 {exe or '（未登记）'}，不是 WPS 或 Microsoft Office 的程序"}
+    version = _file_version(exe)
+    return {**_NO_APP, "progid": progid, "product": served, "version": version,
             "rule": rule_for(progid, version), "available": True}
 
 

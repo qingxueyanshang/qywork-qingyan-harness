@@ -1,5 +1,5 @@
-"""覆盖 com.py 的组件规则表（rule_for）、宿主进程号解析（host_of）、残留扫描排除本调用实例
-（foreign_residue）与异常结束后的清理（cleanup），包括启动后、登记前被结束的进程（starting 记录）；
+"""覆盖 com.py 的组件规则表（rule_for）、宿主进程号解析（host_of）、按默认关联与服务程序选择组件（app_for_choice）、
+残留扫描排除本调用实例（foreign_residue）与异常结束后的清理（cleanup），包括启动后、登记前被结束的进程（starting 记录）；
 以及启动实例时的进程识别（Instance.start / _identify）与未找到新进程时的说明。
 
 cleanup 用本测试自行启动的子进程代替办公软件进程，不启动 WPS / Office。进程识别用替身的
@@ -32,6 +32,48 @@ class RuleTest(unittest.TestCase):
         cmd = r"et.exe /et /from_prome /prome-pipe-token=kprometheus.8088.11904.8152 /Automation"
         self.assertEqual(com.host_of(cmd), 8088)
         self.assertIsNone(com.host_of("wps.exe /prometheus /wps /Automation"))
+
+
+WPS_EXE = r"D:\WPS Office\12.1.0.29690\office6\wps.exe"
+PPT_EXE = r"C:\Program Files\Microsoft Office\root\Office16\POWERPNT.EXE"
+
+
+class AppForChoiceTest(unittest.TestCase):
+    """按默认关联与 ProgID 的服务程序选择组件。servers 为 ProgID → 服务程序路径，未列出的 ProgID 视为未注册。"""
+
+    def choose(self, choice, servers):
+        with mock.patch.object(com, "_clsid", lambda p: "{clsid}" if p in servers else None), \
+                mock.patch.object(com, "_server_exe", lambda p: servers.get(p)), \
+                mock.patch.object(com, "_file_version", lambda exe: "12.1.0.29690" if exe == WPS_EXE else "16.0.1"):
+            return com.app_for_choice("pptx", choice)
+
+    def test_powerpoint(self):
+        info = self.choose("PowerPoint.Show.12", {"PowerPoint.Application": PPT_EXE, "KWPP.Application": WPS_EXE})
+        self.assertEqual((info["progid"], info["product"], info["available"]),
+                         ("PowerPoint.Application", "msoffice", True))
+
+    def test_powerpoint_interface_served_by_wps_uses_wps_interface(self):
+        """原始失败形状：关联为 PowerPoint，PowerPoint.Application 的服务程序是 WPS（定制版 WPS 的注册）。
+        按 ProgID 当作 PowerPoint 时读取 Application.HWND，WPS 演示对该成员返回 DISP_E_MEMBERNOTFOUND，实例无法启动。"""
+        info = self.choose("PowerPoint.Show.12", {"PowerPoint.Application": WPS_EXE, "KWPP.Application": WPS_EXE})
+        self.assertEqual((info["progid"], info["product"], info["rule"], info["available"]),
+                         ("KWPP.Application", "wps", "end", True))
+
+    def test_wps_without_its_own_interface_is_unavailable(self):
+        info = self.choose("PowerPoint.Show.12", {"PowerPoint.Application": WPS_EXE})
+        self.assertFalse(info["available"])
+        self.assertEqual(info["reason"], "KWPP.Application 的自动化接口未注册")
+
+    def test_program_chosen_by_file_name(self):
+        """在「打开方式」中浏览选择程序时，关联记为 Applications\\<程序文件名>。"""
+        info = self.choose(r"Applications\wpp.exe", {"KWPP.Application": WPS_EXE})
+        self.assertEqual((info["progid"], info["available"]), ("KWPP.Application", True))
+        self.assertIn("不是 WPS 或 Microsoft Office", self.choose(r"Applications\notepad.exe", {})["reason"])
+
+    def test_server_of_another_program_is_unavailable(self):
+        info = self.choose("PowerPoint.Show.12", {"PowerPoint.Application": r"C:\Tools\launcher.exe"})
+        self.assertFalse(info["available"])
+        self.assertIn(r"C:\Tools\launcher.exe", info["reason"])
 
 
 class ResidueTest(unittest.TestCase):
