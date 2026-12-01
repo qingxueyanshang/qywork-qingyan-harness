@@ -1,4 +1,4 @@
-/** 停止与压缩：停止会话的执行、停止一条后台命令、手动压缩。 */
+/** 停止与压缩：停止会话的执行、停止一条后台命令或一个子 agent、手动压缩。 */
 
 import { getConversation, interruptRunningNodes, listRuns } from '@qywork/store'
 import { compactConversation } from '../run-control.ts'
@@ -52,6 +52,15 @@ export const controlCommands = handlers({
       // 只停止这一条后台命令，会话中的其他执行不受影响。不在表中只有一种可能：该命令已结束。
       if (!deps.commands?.stop(cmd.conversationId, cmd.id)) {
         reject(deps.ws, cmd.type, 'conflict', '该命令已结束')
+      }
+    },
+  },
+
+  'subagent.stop': {
+    handle(cmd, deps) {
+      // 与父会话的模型调用 `stop_subagent` 是同一个停止入口；不在注册表中只有一种可能：该子 agent 已结束。
+      if (deps.subagents.interrupt(cmd.conversationId, cmd.subagentId, 'user') === null) {
+        reject(deps.ws, cmd.type, 'conflict', '该子 agent 已结束')
       }
     },
   },

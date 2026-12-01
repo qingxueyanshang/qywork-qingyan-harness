@@ -90,13 +90,18 @@ export class SubagentRegistry {
   }
 
   /**
-   * 停止该会话中的一个子 agent，返回其名称；该子 agent 没有在执行时返回 null。
-   * 发起方是父会话的模型，中断来源记为 `parent_agent`。条目同样在完成回调中删除。
+   * 停止该会话中的一个子 agent，返回其名称；该子 agent 没有在执行时返回 null。条目同样在完成回调中删除。
+   * `source` 是发起方：父会话的模型（`stop_subagent`）为 `parent_agent`，用户在界面上停止为 `user`。
+   * 中止原因带 `single`，与停止整个会话（`interruptConversation`）区分：只停止一个时图上其余节点照常推进。
    */
-  interrupt(conversationId: ConversationId, subagentId: string): string | null {
+  interrupt(
+    conversationId: ConversationId,
+    subagentId: string,
+    source: 'parent_agent' | 'user',
+  ): string | null {
     const entry = this.byConversation.get(conversationId)?.get(subagentId)
     if (!entry) return null
-    entry.controller.abort({ source: 'parent_agent', observedAt: Date.now() })
+    entry.controller.abort({ source, observedAt: Date.now(), single: true })
     return entry.name
   }
 

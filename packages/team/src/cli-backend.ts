@@ -25,6 +25,7 @@ import {
   MAX_TIMEOUT_MS,
   redactSecrets,
   scrubEnv,
+  treeBusy,
 } from '@qywork/tools'
 import { createCliOutput } from './cli-output.ts'
 import type { CliAgent } from './types.ts'
@@ -76,8 +77,6 @@ export interface CliRunResult {
   ok: boolean
   output: string
   exitCode: number
-  /** 因静默超时被终止。时限为 `MAX_TIMEOUT_MS`，与总时长无关。 */
-  timedOut: boolean
   stderr: string
   /** 已脱敏的失败原因；调度器、节点和回执共用，避免再次按 stderr 推测。 */
   error?: string
@@ -118,6 +117,11 @@ export async function runCli(
      * `text` 格式原样提供，`json` 格式在流中无法解析出正文，不提供任何内容。
      */
     onChunk?: (text: string) => void
+    /**
+     * 连续 `MAX_TIMEOUT_MS` 没有输出、且进程树没有占用 CPU 或读写磁盘时调用，同一段无输出只调用一次。
+     * 不终止 CLI：没有输出且进程树空闲不能证明它已失效，由派发它的会话决定继续等待或停止。
+     */
+    onIdle?: () => void
   },
 ): Promise<CliRunResult> {
   const template = input.resume ? (agent.resumeArgs ?? agent.args) : agent.args
@@ -188,21 +192,22 @@ export async function runCli(
     stderrTail = (stderrTail + text).slice(-STDERR_TAIL_CHARS)
   }
 
-  // 等待与收尾使用同一个出口：完成判据是进程退出而不是管道 EOF，超时与中断都执行**进程树终止**。
+  // 等待与收尾使用同一个出口：完成判据是进程退出而不是管道 EOF，中断时执行**进程树终止**。
   // 被调度的 CLI 自身也在运行 agent，必然派生子进程；只终止 CLI 本身时子进程仍在运行，
   // 用户点击停止后，此处仍会等待一个永远不会到达的 EOF。
   //
-  // **判据是静默时长，不是总时长。** 总时长无法区分仍在执行与已停止响应，而外部 CLI
-  // 执行构建与测试时流中没有输出，一次审查运行数分钟是常见情况。
-  // 时限取本机单次工具执行的上限（`MAX_TIMEOUT_MS`），与 CLI 内部单次工具执行的时限相同。
-  // 只要仍有输出就持续等待，上限由用户点击停止或父会话本轮结束决定。
-  // `collectProcess` 的无输出检查只通知，终止经 `silent` 的中止信号执行，与输出超限相同。
+  // 不按时长终止：外部 CLI 执行构建与测试时流中没有输出，一次审查运行数分钟是常见情况。
+  // 无输出检查与 `run_command` 相同（连续 `MAX_TIMEOUT_MS` 没有输出、进程树空闲），触发时只调用 `onIdle`，
+  // 由派发它的会话决定继续等待或停止（`stop_subagent`、界面的停止）。
   //
   // 输出由解析器与 stderr 尾部持有，`onText` 返回空串：`collectProcess` 不再另外累积一份全部输出。
-  const silent = new AbortController()
   const got = await collectProcess(proc, {
-    idle: { ms: MAX_TIMEOUT_MS, busy: async () => false, onIdle: () => silent.abort() },
-    signal: AbortSignal.any([input.signal, overflowed.signal, silent.signal]),
+    idle: {
+      ms: MAX_TIMEOUT_MS,
+      busy: () => treeBusy(proc.pid),
+      onIdle: () => input.onIdle?.(),
+    },
+    signal: AbortSignal.any([input.signal, overflowed.signal]),
     // 跨分片脱敏后才解析，实时页与回执使用同一条解析流。
     onText: (channel: 'stdout' | 'stderr', text: string) => {
       const safe = redactors[channel].push(text)
@@ -229,18 +234,15 @@ export async function runCli(
     ? '已停止'
     : overflowed.signal.aborted
       ? `${parsed.error}，已终止 CLI 进程`
-      : silent.signal.aborted
-        ? `${MAX_TIMEOUT_MS / 1000} 秒无输出，已终止${detail ? `：${detail}` : ''}`
-        : got.exitCode !== 0
-          ? `退出码 ${got.exitCode}：${detail || (agent.output === 'text' ? output : '') || parsed.incomplete || 'CLI 未提供错误详情'}`
-          : parsed.error ||
-            (incomplete ? `${incomplete}${stderr.trim() ? `：${stderr.trim()}` : ''}` : '')
+      : got.exitCode !== 0
+        ? `退出码 ${got.exitCode}：${detail || (agent.output === 'text' ? output : '') || parsed.incomplete || 'CLI 未提供错误详情'}`
+        : parsed.error ||
+          (incomplete ? `${incomplete}${stderr.trim() ? `：${stderr.trim()}` : ''}` : '')
 
   return {
     ok: !error,
     output,
     exitCode: got.exitCode,
-    timedOut: silent.signal.aborted,
     stderr,
     ...(error ? { error: redactSecrets(error, secrets).slice(0, 4000) } : {}),
     ...(parsed.session ? { session: parsed.session } : {}),

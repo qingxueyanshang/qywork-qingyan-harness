@@ -11,6 +11,7 @@ import {
   openFileInPanel,
   state,
   stopBackgroundCommand,
+  stopSubagent,
   transcript,
 } from '../lib/store/index.ts'
 import { IconCanvas, IconSpinner, IconUser } from './Icons.tsx'
@@ -138,6 +139,7 @@ function cliNodeOf(id: string): { stepId: string; nodeId: string } | null {
 /**
  * 一个子 agent。运行中取自忙态（派发方占用子会话时发布），与侧栏、宠物的运行状态同一来源。
  * 内置子 agent 打开子会话页；外部 CLI 打开其输出页，派发卡未加载时该行不可点击。
+ * 运行中时行后有停止按钮，与后台任务相同；停止按钮放在行外：行本身可以是按钮，按钮不能嵌套。
  */
 function SubagentRow(props: { agent: Subagent }) {
   const running = () => state.busyConversations.includes(props.agent.id)
@@ -158,24 +160,32 @@ function SubagentRow(props: { agent: Subagent }) {
     </>
   )
   return (
-    <Show
-      when={open()}
-      fallback={
-        <div class="overview-row" classList={{ running: running() }}>
-          {body()}
-        </div>
-      }
-    >
-      {(go) => (
-        <button
-          class="overview-row"
-          classList={{ running: running() }}
-          type="button"
-          onClick={() => go()()}
-        >
-          {body()}
+    <div class="overview-subagent">
+      <Show
+        when={open()}
+        fallback={
+          <div class="overview-row" classList={{ running: running() }}>
+            {body()}
+          </div>
+        }
+      >
+        {(go) => (
+          <button
+            class="overview-row"
+            classList={{ running: running() }}
+            type="button"
+            onClick={() => go()()}
+          >
+            {body()}
+          </button>
+        )}
+      </Show>
+      <Show when={running()}>
+        {/* 停止只结束这一个子 agent，行的状态以服务端的忙态为准。 */}
+        <button class="overview-act" type="button" onClick={() => stopSubagent(props.agent.id)}>
+          停止
         </button>
-      )}
-    </Show>
+      </Show>
+    </div>
   )
 }

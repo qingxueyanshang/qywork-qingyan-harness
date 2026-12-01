@@ -639,6 +639,36 @@ describe('子 agent 会话中的后台命令', () => {
     expect(alive(pid)).toBe(false)
   }, 30_000)
 
+  test('界面单独停止一个子 agent：其前台命令随之结束，父会话收到失败回执；已结束时拒绝', async () => {
+    const cv = conversation()
+    script.push(
+      dispatch('运行查询 M4'),
+      callsTurn([run('call_q', { command: spin('M4'), timeout_ms: 60_000, wait_seconds: 20 })]),
+      textTurn('父会话已知悉。'),
+    )
+
+    void startRun(cv, '派发查询', undefined, deps())
+    const pid = await pidOf('M4')
+    const [entry] = subagents.listOf(cv)
+    expect(entry).toBeDefined()
+    const sock = socket()
+    const stop = {
+      type: 'subagent.stop',
+      conversationId: cv,
+      subagentId: entry!.subagentId,
+    } as const
+    await handleCommand(stop, { ...deps(), ws: sock.ws })
+    expect(sock.sent).toEqual([])
+    await until(() => !alive(pid), '子 agent 的命令进程结束')
+    await until(() => bodies.some((b) => b.includes('失败：已由用户停止')), '父会话收到失败回执')
+    await idle(cv)
+    await handleCommand(stop, { ...deps(), ws: sock.ws })
+    expect(sock.sent.at(-1)).toMatchObject({
+      type: 'command.rejected',
+      message: '该子 agent 已结束',
+    })
+  }, 30_000)
+
   test('以 background 启动的命令在子 agent 结束时停止，并写入返回父会话的回执', async () => {
     const cv = conversation()
     script.push(

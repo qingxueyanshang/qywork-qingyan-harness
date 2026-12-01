@@ -1084,6 +1084,30 @@ describe('运行表按会话管理', () => {
     expect(receipts[0]?.content).toContain('乙任务完成')
   })
 
+  /**
+   * 原始失败形状：用户只能停止整个会话；单独停止一个子 agent 时，父会话的模型没有发起这次停止，不回执时它无从得知。
+   */
+  test('用户单独停止一个子 agent：节点写入中断，以失败回执告知父会话，中断来源记为 user', async () => {
+    const cid = conversation()
+    const slow = gate()
+    router = () => slow.respond()
+    const res = await delegate(cid).dispatch({
+      target: { kind: 'temp', name: '写手' },
+      task: '甲任务',
+      ...spot(cid),
+    })
+    const id = res.subagentId as ConversationId
+    await until(() => slow.arrived(), '子 agent 的请求已发出')
+
+    expect(subagents.interrupt(cid, id, 'user')).toBe('写手')
+    await until(() => phasesOf('child').includes('interrupted'), '节点写入中断')
+    expect(members().at(-1)?.state.error).toBe('已由用户停止')
+    await until(() => receipts.length > 0, '失败回执')
+    expect(receipts[0]?.content).toContain('失败：已由用户停止')
+    expect(listRuns(store, id)[0]?.interruption?.source).toBe('user')
+    expect(subagents.interrupt(cid, id, 'user')).toBeNull()
+  })
+
   test('停止未在执行或不属于本会话的子 agent 时如实返回失败', async () => {
     const cid = conversation()
     const other = conversation()

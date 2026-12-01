@@ -244,6 +244,7 @@ export type ClientCommand =
   | FollowUpSteerCommand
   | FollowUpDropCommand
   | CommandStopCommand
+  | SubagentStopCommand
 
 export interface SendMessageCommand {
   type: 'message.send'
@@ -330,6 +331,17 @@ export interface CommandStopCommand {
   conversationId: ConversationId
   /** 任务编号，即 `BackgroundCommand.id`。 */
   id: string
+}
+
+/**
+ * 停止会话中正在执行的一个子 agent，其余执行不受影响。与父会话的模型调用 `stop_subagent` 是同一个停止入口，
+ * 中断来源记为 `user`；父会话的模型没有发起这次停止，因此该子 agent 按失败发送回执。
+ */
+export interface SubagentStopCommand {
+  type: 'subagent.stop'
+  conversationId: ConversationId
+  /** 子 agent 的会话 id，即 `Subagent.id`。 */
+  subagentId: string
 }
 
 /** 用户显式触发上下文压缩。 */

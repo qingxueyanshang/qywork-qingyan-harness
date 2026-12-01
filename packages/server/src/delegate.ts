@@ -71,7 +71,7 @@ import {
   runCli,
   validatePlan,
 } from '@qywork/team'
-import { deliverAgentOutput, openChangeWindow } from '@qywork/tools'
+import { deliverAgentOutput, MAX_TIMEOUT_MS, openChangeWindow } from '@qywork/tools'
 import type { CommandDeps } from './deps.ts'
 import { gitEnv } from './git.ts'
 import {
@@ -657,6 +657,14 @@ export function makeDelegate(ctx: {
                   ),
               }
             : {}),
+          // 不终止 CLI：经回执的同一投递入口告知父会话，由它决定继续等待或停止（`stop_subagent`）。
+          onIdle: () =>
+            send(
+              `[子 agent] ${SUBAGENT_KIND_LABEL[conversation.source ?? 'temp']} ${conversation.title}` +
+                `（subagentId ${conversation.id}）仍在运行：连续 ${MAX_TIMEOUT_MS / 1000} 秒没有输出，` +
+                '检查时它的进程树也没有占用 CPU、没有读写磁盘。需要时用 stop_subagent 停止，或继续等待。',
+              'subagent',
+            ),
         }).catch(async (e: unknown) => {
           await changeWindow.close()
           throw e
@@ -724,6 +732,8 @@ export function makeDelegate(ctx: {
    * 父会话用 `stop_subagent` 停止单个子 agent 时，停止由父会话发起、工具结果已告知，同样不回执；
    * 但图须继续推进：其余节点照常执行，不推进时该节点若是最后一个在执行的节点，检查点回执不再到达。
    * 中断事实写入节点状态，模型下次被唤醒时可从快照中读取。
+   * 用户在界面上单独停止一个子 agent 时（`subagent.stop`）按失败发送回执，图照常推进：父会话的模型没有发起这次停止，
+   * 不回执时它无从得知。
    */
   const complete = (
     resolved: Resolved,
@@ -743,10 +753,17 @@ export function makeDelegate(ctx: {
     deps.runs.announce(conversationId)
 
     const interrupted = controller.signal.aborted || outcome.stop === 'user_interrupt'
-    const stoppedByParent =
-      (controller.signal.reason as { source?: unknown } | undefined)?.source === 'parent_agent'
+    const reason = controller.signal.reason as { source?: unknown; single?: unknown } | undefined
+    const stoppedByParent = reason?.source === 'parent_agent'
+    const stoppedByUser = reason?.single === true && reason.source === 'user'
     const output = interrupted ? '' : excerpt(at, nodeId, outcome.output)
-    const error = interrupted ? (stoppedByParent ? '已由当前会话停止' : '已停止') : outcome.error
+    const error = interrupted
+      ? stoppedByParent
+        ? '已由当前会话停止'
+        : stoppedByUser
+          ? '已由用户停止'
+          : '已停止'
+      : outcome.error
     note(
       at,
       nodeId,
@@ -762,22 +779,23 @@ export function makeDelegate(ctx: {
       ...(outcome.fileChanges?.length ? { fileChanges: outcome.fileChanges } : {}),
       ...(outcome.usage ? { usage: outcome.usage } : {}),
     })
-    if (interrupted) {
+    if (interrupted && !stoppedByUser) {
       if (stoppedByParent && at.workflow) {
         continueGraph(at.workflow.workflowId, at, { nodeId, failed: true, stoppedByParent: true })
       }
       return
     }
+    const ok = outcome.ok && !interrupted
 
     if (at.workflow) {
-      continueGraph(at.workflow.workflowId, at, { nodeId, failed: !outcome.ok })
+      continueGraph(at.workflow.workflowId, at, { nodeId, failed: !ok })
       return
     }
     const unread = missed.length
       ? `以下 ${missed.length} 条补充指令在子 agent 结束前未送达，需要时再次派发：\n${missed.map((m) => `- ${m}`).join('\n')}`
       : ''
     send(
-      [head(resolved, outcome.ok, error, outcome.usage), output, unread].filter(Boolean).join('\n'),
+      [head(resolved, ok, error, outcome.usage), output, unread].filter(Boolean).join('\n'),
       'subagent',
     )
   }
@@ -1029,7 +1047,7 @@ export function makeDelegate(ctx: {
 
     stop(subagentId) {
       // 注册表按本会话查找：其他会话的子 agent 在这里不可见，无法被停止。
-      const name = deps.subagents.interrupt(conversationId, subagentId)
+      const name = deps.subagents.interrupt(conversationId, subagentId, 'parent_agent')
       if (name === null) {
         return { ok: false, error: `本会话中没有正在执行的子 agent ${subagentId}` }
       }

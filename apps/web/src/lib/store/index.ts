@@ -34,6 +34,7 @@ export {
   setModel,
   steerFollowUp,
   stopBackgroundCommand,
+  stopSubagent,
   type TeamRoleRow,
 } from './actions.ts'
 export { fontScale, initFontScale } from './appearance/font-scale.ts'

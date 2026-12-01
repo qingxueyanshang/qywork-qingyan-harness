@@ -575,3 +575,10 @@ export function stopBackgroundCommand(id: string): void {
   if (!conversationId) return
   client.send({ type: 'command.stop', conversationId: conversationId as never, id })
 }
+
+/** 停止当前会话的一个子 agent。运行状态以服务端的忙态为准，此处不预先改动。 */
+export function stopSubagent(subagentId: string): void {
+  const conversationId = state.activeConversation
+  if (!conversationId) return
+  client.send({ type: 'subagent.stop', conversationId: conversationId as never, subagentId })
+}

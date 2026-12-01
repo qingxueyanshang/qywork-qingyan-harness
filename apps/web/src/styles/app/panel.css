@@ -433,6 +433,15 @@ button.overview-row:hover {
   background: var(--bg-hover);
   color: var(--danger);
 }
+/* 子 agent 的行与其停止按钮并排：行本身可以是按钮，停止按钮不能放在行内。 */
+.overview-subagent {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.overview-subagent > .overview-row {
+  flex: 1 1 auto;
+}
 @media (pointer: coarse) {
   .overview-row {
     padding-top: 6px;

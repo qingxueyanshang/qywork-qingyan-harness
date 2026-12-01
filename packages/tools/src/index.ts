@@ -158,6 +158,8 @@ export {
 // 沙箱：cli 的 doctor/config 与 server 的握手均报告沙箱状态
 export { detectSandbox } from './process/sandbox.ts'
 export { setCommandRunner, spawnGuarded } from './process/spawn.ts'
+// 无输出检查判定进程树是否仍在工作：`run_command` 与外部 CLI 使用同一个判据。
+export { treeBusy } from './process/tree.ts'
 export { renameWithRetry } from './rename.ts'
 // 命令运行在先于监听端口启动的子进程中。`qy serve` 在绑定端口前启动该子进程，
 // 隐藏的 `runner` 子命令是该子进程的入口。
