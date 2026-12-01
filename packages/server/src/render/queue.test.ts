@@ -1,5 +1,5 @@
 /**
- * 覆盖 `render/queue.ts`：没有渲染窗口时立即答复、领取与交回、取消后丢弃、领取与交回的期限；
+ * 覆盖 `render/queue.ts`：没有渲染窗口时立即答复、领取与交回、取消后丢弃、领取与交回的期限、超时后渲染窗口仍在处理时的等待；
  * 以及 `api/render.ts` 的接口经队列交付任务、文件与页面。
  */
 
@@ -79,6 +79,25 @@ describe('渲染队列', () => {
     await q.next(signal())
     const stalled = await pending
     expect(!stalled.ok && stalled.message).toContain('渲染窗口未响应')
+  })
+
+  /**
+   * 原始失败形状（macOS 持续集成）：首个任务超时后渲染窗口仍在处理它，其后的任务只等待 `pickup` 即答复未响应，
+   * 模型重试数次后停止，渲染窗口始终来不及领取。渲染窗口再次请求领取之前，新任务按「正在处理其他任务」等待。
+   */
+  test('已领取的任务超时后渲染窗口仍在处理它：其后的任务等待到渲染窗口再次领取', async () => {
+    const q = new RenderQueue(true, FAST)
+    const first = q.render('/x/a.docx', 'docx', signal())
+    await q.next(signal())
+    expect((await first).ok).toBe(false)
+    const second = q.render('/x/b.docx', 'docx', signal())
+    // 长于 pickup（100），短于 pickup + progress（250）。
+    await Bun.sleep(160)
+    const job = await q.next(signal())
+    expect(job?.name).toBe('b.docx')
+    q.page(job!.id, page('1'))
+    q.done(job!.id, null, null, [])
+    expect((await second).ok).toBe(true)
   })
 
   test('没有交回任何页面就报告完成：按失败答复', async () => {

@@ -5,11 +5,16 @@
  * - 渲染窗口以等待领取（`next`）的请求表明在线。由桌面端启动时（`expectRenderer`）渲染窗口随外壳创建，
  *   任务等待它领取；否则从未领取过任务时判定为没有渲染窗口（命令行运行），立即答复。
  * - 等待领取的任务在 `pickup` 内未被领取即判定为未响应；渲染窗口正在处理其他任务时另加 `progress`。
+ *   渲染窗口领取任务后到再次请求领取之前都按正在处理计（`busy`），不按进行中的任务计：任务因超时或取消结束后，
+ *   渲染窗口仍在处理它，直到交回时收到 410；按进行中的任务计时，其后的任务只等待 `pickup` 即判定为未响应，
+ *   模型重试数次后停止，渲染窗口始终来不及领取。
  * - 已领取的任务连续 `progress` 没有交回页面即判定为未响应：一页通常在一秒内绘制完成。
+ * - 任务完成与判定为未响应时写日志（`render`），记录文件、页数与耗时。
  * - 任务被调用方取消后，渲染窗口随后交回的页面与结果被丢弃。
  */
 
 import { randomUUID } from 'node:crypto'
+import { log } from '@qywork/core'
 import {
   NO_RENDERER,
   type RenderedPage,
@@ -44,6 +49,8 @@ interface Job extends RenderJobInfo {
   readonly pages: RenderedPage[]
   readonly finish: (result: RenderResult) => void
   timer: ReturnType<typeof setTimeout> | null
+  /** 提交时刻（毫秒），日志中的耗时由此计算。 */
+  readonly submitted: number
 }
 
 export class RenderQueue {
@@ -51,6 +58,8 @@ export class RenderQueue {
   private readonly active = new Map<string, Job>()
   private readonly pollers = new Set<(job: Job | null) => void>()
   private everOnline = false
+  /** 渲染窗口领取任务之后、再次请求领取之前：它仍在处理上一个任务，可能已超时或已取消。 */
+  private busy = false
 
   /** `expectRenderer`：由桌面端启动，渲染窗口随外壳创建，启动后的首个任务等待它领取。 */
   constructor(
@@ -73,6 +82,7 @@ export class RenderQueue {
         path,
         pages: [],
         timer: null,
+        submitted: Date.now(),
         finish: (result) => {
           if (settled) return
           settled = true
@@ -96,8 +106,8 @@ export class RenderQueue {
       }
       this.waiting.push(job)
       job.timer = setTimeout(
-        () => job.finish({ ok: false, message: NOT_RESPONDING }),
-        this.active.size > 0 ? this.limits.pickup + this.limits.progress : this.limits.pickup,
+        () => this.timeout(job, 'pickup'),
+        this.busy ? this.limits.pickup + this.limits.progress : this.limits.pickup,
       )
     })
   }
@@ -105,6 +115,7 @@ export class RenderQueue {
   /** 渲染窗口领取下一个任务；`poll` 内没有任务或 `signal` 中止时为 null。 */
   next(signal: AbortSignal): Promise<RenderJobInfo | null> {
     this.everOnline = true
+    this.busy = false
     const job = this.waiting.shift()
     if (job) {
       this.start(job)
@@ -151,6 +162,11 @@ export class RenderQueue {
       return true
     }
     job.finish({ ok: true, pages: job.pages, sheets, unsupported, missingFonts })
+    log.info('render', '页面渲染完成', {
+      file: job.name,
+      pages: job.pages.length,
+      ms: Date.now() - job.submitted,
+    })
     return true
   }
 
@@ -162,16 +178,25 @@ export class RenderQueue {
   }
 
   private start(job: Job): void {
+    this.busy = true
     this.active.set(job.id, job)
     this.arm(job)
   }
 
   private arm(job: Job): void {
     if (job.timer) clearTimeout(job.timer)
-    job.timer = setTimeout(
-      () => job.finish({ ok: false, message: NOT_RESPONDING }),
-      this.limits.progress,
-    )
+    job.timer = setTimeout(() => this.timeout(job, 'progress'), this.limits.progress)
+  }
+
+  /** 按期限判定为未响应：`pickup` 为未被领取，`progress` 为领取后没有按时交回页面。 */
+  private timeout(job: Job, limit: 'pickup' | 'progress'): void {
+    log.warn('render', '渲染窗口未响应', {
+      file: job.name,
+      limit,
+      pages: job.pages.length,
+      ms: Date.now() - job.submitted,
+    })
+    job.finish({ ok: false, message: NOT_RESPONDING })
   }
 }
 

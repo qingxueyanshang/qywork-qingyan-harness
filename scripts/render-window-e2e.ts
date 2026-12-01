@@ -13,7 +13,7 @@
  * 日志、请求记录与临时文件写入 `.tmp/render-e2e/`。退出码 0 为通过。
  */
 
-import { mkdirSync, mkdtempSync, openSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { buildDocx, p, r } from '../packages/ooxml/src/docx/test-helper.ts'
 import {
@@ -178,6 +178,8 @@ const provider = Bun.serve({
     const body = await req.text()
     bodies.push(body)
     const id = `r${bodies.length}`
+    // 每次模型请求的时刻：失败时据此判断查看等待了多久。
+    process.stdout.write(`[${new Date().toISOString()}] 模型请求 ${bodies.length}\n`)
     const done = step > 0 ? STEPS[step - 1] : undefined
     const last = lastOutput(body)
     let next: (typeof STEPS)[number] | undefined
@@ -233,6 +235,12 @@ function finish(code: number, message: string): never {
   for (const child of children) child.kill()
   server.stop()
   provider.stop(true)
+  // 失败时输出外壳日志的末尾：CI 中的日志目录只能作为制品下载，体积较大。
+  const shellLog = join(work, 'shell.log')
+  if (code !== 0 && existsSync(shellLog)) {
+    const tail = readFileSync(shellLog, 'utf8').split(/\r?\n/).slice(-80).join('\n')
+    process.stdout.write(`外壳日志的最后 80 行：\n${tail}\n`)
+  }
   // 不在此处删除：子进程尚未退出时目录中的日志与数据库仍被占用（Windows 上删除失败）。
   process.stdout.write(`日志与临时文件：${work}\n`)
   process.exit(code)
