@@ -69,7 +69,6 @@ export {
   markProviderRequestContent,
   markProviderRequestFirstEvent,
   markProviderRequestHeaders,
-  markProviderRequestHedge,
   markProviderRequestSent,
   openProviderRequest,
   providerFinishRates,

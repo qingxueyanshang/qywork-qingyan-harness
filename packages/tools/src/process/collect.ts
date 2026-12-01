@@ -22,7 +22,7 @@ export interface CollectedProcess {
   exitCode: number
   stdout: string
   stderr: string
-  /** `timeoutMs` 到期，或 `idleMs` 到期且 `busy` 判定进程树没有在工作，进程树已终止。 */
+  /** `timeoutMs` 到期，进程树已终止。 */
   timedOut: boolean
   /**
    * 进程已经退出，但仍有后代进程持有输出管道，读取由本地主动结束。
@@ -37,18 +37,14 @@ export interface CollectOptions {
   /** 到期后终止进程树。不提供时不设超时，只适用于不可能长时间运行的命令。 */
   timeoutMs?: number
   /**
-   * 无输出时限：任一条流每收到一片输出即重置计时，到期后终止进程树并报告 `timedOut`。
+   * 无输出检查：连续 `ms` 没有输出、且 `busy` 判定进程树没有在工作时调用 `onIdle`。不终止进程，不影响 `timedOut`：
+   * 没有输出且进程树空闲不能证明命令已失效，等待网络应答的命令同样如此，由调用方交给模型判断。
    *
-   * 与 `timeoutMs` 相互独立，两者都提供时先到期的生效。二者判据不同：
-   * `timeoutMs` 计量总时长，无法区分仍在输出与已停止响应；
-   * `idleMs` 计量两片输出之间的间隔，只要仍在输出就持续等待。
-   */
-  idleMs?: number
-  /**
-   * `idleMs` 到期时先调用：返回 true 表示进程树仍在工作（占用 CPU、读写磁盘），重新计时而不终止。
+   * 任一条流每收到一片输出即重新计时。`busy` 返回 true 时重新计时；调用 `onIdle` 之后不再计时，
+   * 直到再次收到输出：同一段无输出只通知一次。
    * 没有输出不等于没有进展：输出接到 `| tail` 时在命令结束后才一次送出，长时间计算本身也可能不输出。
    */
-  busy?: () => Promise<boolean>
+  idle?: { ms: number; busy: () => Promise<boolean>; onIdle: () => void }
   /** 中断信号。abort 时终止进程树，使用户点击停止后子进程确实停止。 */
   signal?: AbortSignal
   /** 每片解码后的文本先经过此函数，其返回值计入结果。脱敏与流式回传都在此完成。 */
@@ -96,7 +92,7 @@ export async function collectProcess(
 
   // 无输出计时。每片输出重置一次，因此计量的是两片之间的间隔而不是总时长。
   // 进程退出后必须停止：退出后还有一段读取剩余缓冲的时间，其间没有输出属于正常情况，
-  // 不停止时一次正常退出会被报告为 `timedOut`。
+  // 不停止时一次正常退出之后仍会调用 `onIdle`。
   let idleTimer: ReturnType<typeof setTimeout> | null = null
   // 每次计时一个序号：检查进程树期间若收到输出（序号已变）或进程已退出，本次到期作废。
   let idleGen = 0
@@ -106,20 +102,22 @@ export async function collectProcess(
     idleTimer = null
   }
   const armIdle = () => {
-    if (opts.idleMs === undefined) return
+    if (opts.idle === undefined) return
     stopIdle()
     const gen = ++idleGen
-    idleTimer = setTimeout(() => void onIdle(gen), opts.idleMs)
+    idleTimer = setTimeout(() => void onIdle(gen), opts.idle.ms)
   }
   const onIdle = async (gen: number) => {
-    const working = opts.busy ? await opts.busy().catch(() => false) : false
+    const idle = opts.idle
+    if (!idle) return
+    const working = await idle.busy().catch(() => false)
     if (gen !== idleGen || finished) return
     if (working) {
       armIdle()
       return
     }
-    timedOut = true
-    killTree(proc)
+    idleTimer = null
+    idle.onIdle()
   }
 
   // 使用显式 reader 而不是 `for await`：后者把流锁定在循环中，结束时在外部调用
@@ -154,11 +152,11 @@ export async function collectProcess(
     }
   }
 
-  // 先启动计时再开始读取：不输出任何字节的进程同样必须在到期时终止。
+  // 先启动计时再开始读取：不输出任何字节的进程同样必须在到期时通知。
   armIdle()
   const pumping = Promise.all([pump(proc.stdout, 'stdout'), pump(proc.stderr, 'stderr')])
 
-  // 总时长到期、无输出到期与中断都终止整个进程树：启动的是 shell 或会派生子进程的程序，
+  // 总时长到期与中断都终止整个进程树：启动的是 shell 或会派生子进程的程序，
   // 只终止它本身时，实际执行命令的进程仍在运行（详见 `killTree`）。
   const timer =
     opts.timeoutMs === undefined

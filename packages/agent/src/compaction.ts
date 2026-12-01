@@ -40,7 +40,6 @@ import type {
   CompactionManifest,
   CompactionSummaryBlock,
   FileReadProgress,
-  ProviderHedge,
   ToolCategory,
 } from '@qywork/core'
 import { FILE_TARGET_CATEGORIES } from '@qywork/core'
@@ -396,8 +395,6 @@ export interface SummaryTrace {
    * 不是经云端的请求时为 null。
    */
   headers(requestId: string, at: number, cloudRequestId: string | null): void
-  /** 响应头之前补发过第二份请求；规则与主请求相同。 */
-  hedge(requestId: string, hedge: ProviderHedge): void
   firstEvent(requestId: string): void
   /** 每段非空内容都调用；`at` 是适配器解析该段时的观察时刻，不是调用时刻。 */
   content(

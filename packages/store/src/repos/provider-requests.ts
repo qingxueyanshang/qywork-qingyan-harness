@@ -9,7 +9,6 @@ import {
   emptyBreakdown,
   emptyOmitted,
   newProviderRequestId,
-  type ProviderHedge,
   type ProviderKind,
   type ProviderRequest,
   type ProviderRequestConfiguration,
@@ -83,7 +82,6 @@ export function openProviderRequest(
     sentAt: null,
     headersAt: null,
     cloudRequestId: null,
-    hedge: null,
     firstEventAt: null,
     firstContentAt: null,
     lastContentAt: null,
@@ -149,17 +147,6 @@ export function markProviderRequestHeaders(
          cloud_request_id = COALESCE(cloud_request_id, ?) WHERE id = ?`,
     )
     .run(at, cloudRequestId, id)
-}
-
-/** 响应头之前补发的第二份请求。`hedge` 来自传输层读数：成功时经 `response_started`，失败时经诊断中的传输读数。 */
-export function markProviderRequestHedge(
-  store: Store,
-  id: ProviderRequestId,
-  hedge: ProviderHedge,
-): void {
-  store.db
-    .query('UPDATE provider_requests SET hedge_sent_at = ?, hedge_won = ? WHERE id = ?')
-    .run(hedge.sentAt, hedge.won ? 1 : 0, id)
 }
 
 /** provider 的第一个实际流事件。重复调用时保留首次的值，不被后续事件覆盖。 */
@@ -344,7 +331,6 @@ export function rowToProviderRequest(r: ProviderRequestRow): ProviderRequest {
     sentAt: r.sent_at,
     headersAt: r.headers_at,
     cloudRequestId: r.cloud_request_id,
-    hedge: r.hedge_sent_at === null ? null : { sentAt: r.hedge_sent_at, won: r.hedge_won === 1 },
     firstEventAt: r.first_event_at,
     firstContentAt: r.first_content_at,
     lastContentAt: r.last_content_at,

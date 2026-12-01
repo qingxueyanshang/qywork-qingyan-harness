@@ -1036,12 +1036,16 @@ describe('静默计时', () => {
           clearTimeout(startupTimer)
           reader.releaseLock()
         }
-        // 30 行 × 50ms = 1500ms，静默上限为 1000ms：按总时长判定必然失败。
-        // 静默上限取输出间隔的 20 倍：机器负载高时两行之间的停顿可达数百毫秒，上限过小时把停顿判为静默。
-        const collected = collectProcess(proc, { idleMs: 1000 })
+        // 30 行 × 50ms = 1500ms，无输出时限为 1000ms：按总时长判定必然触发。
+        // 时限取输出间隔的 20 倍：机器负载高时两行之间的停顿可达数百毫秒，时限过小时把停顿判为无输出。
+        let idleCalls = 0
+        const collected = collectProcess(proc, {
+          idle: { ms: 1000, busy: async () => false, onIdle: () => idleCalls++ },
+        })
         proc.stdin.write('start\n')
         proc.stdin.end()
         const got = await collected
+        expect(idleCalls).toBe(0)
         expect(got.timedOut).toBe(false)
         expect(got.exitCode).toBe(0)
         expect(got.stdout.split('tick').length - 1).toBe(30)
@@ -1057,11 +1061,18 @@ describe('静默计时', () => {
       stderr: 'pipe',
       stdin: 'ignore',
     })
-    const got = await collectProcess(proc, { idleMs: 30_000, timeoutMs: 500 })
+    const got = await collectProcess(proc, {
+      idle: { ms: 30_000, busy: async () => false, onIdle: () => {} },
+      timeoutMs: 500,
+    })
     expect(got.timedOut).toBe(true)
   }, 20_000)
 
-  test('写入一行后静默，到期终止进程树，孙进程随之退出', async () => {
+  /**
+   * 原始失败形状：等待网络应答的命令没有输出、进程树空闲，到期即被终止，即将到达的结果随之丢失。
+   * 现在到期只通知调用方，进程继续运行；同一段无输出只通知一次；中止信号仍终止整个进程树。
+   */
+  test('写入一行后静默：到期通知一次、不终止进程；中止时终止进程树，孙进程随之退出', async () => {
     // 与 killTree 一组的结构相同：spawn 的是 shell，监听端口的是其子进程。
     const shell = commandShell()
     if (shell === null) throw new Error('本机未找到 bash，无法执行本端到端用例')
@@ -1079,14 +1090,24 @@ describe('静默计时', () => {
     } as Bun.SpawnOptions.OptionsObject<'ignore', 'pipe', 'pipe'>
     const proc = Bun.spawn([...shell.argv, `node -e "${src}"`], opts)
 
+    const controller = new AbortController()
     try {
-      // 静默时限从启动时起算：取 5 秒，使启动 bash 与 node 较慢的机器上进程不会在开始监听之前被终止。
+      // 计时从启动时起算，启动较慢时在写出那一行之前可能已通知一次；断言只取写出之后的通知。
       let settled = false
-      const collecting = collectProcess(proc, { idleMs: 5000 }).finally(() => {
+      let startedAt = Number.POSITIVE_INFINITY
+      const calls: number[] = []
+      const collecting = collectProcess(proc, {
+        idle: { ms: 1000, busy: async () => false, onIdle: () => calls.push(Date.now()) },
+        signal: controller.signal,
+        onText: (_channel, text) => {
+          if (text.includes('started')) startedAt = Date.now()
+          return text
+        },
+      }).finally(() => {
         settled = true
       })
 
-      // 端口未开始监听时，测试的已不是静默计时，直接失败。等到端口可达或进程已结束：
+      // 端口未开始监听时，测试的已不是无输出计时，直接失败。等到端口可达或进程已结束：
       // 固定只等待 2 秒时，GitHub 的 Windows 机器上启动较慢会偶发失败。
       let up = false
       while (!up && !settled) {
@@ -1095,8 +1116,18 @@ describe('静默计时', () => {
       }
       expect(up).toBe(true)
 
+      for (let i = 0; i < 100 && !calls.some((at) => at >= startedAt); i++) await Bun.sleep(100)
+      expect(calls.some((at) => at >= startedAt)).toBe(true)
+      // 通知之后进程仍在运行，且同一段无输出不再通知。
+      const notified = calls.length
+      await Bun.sleep(2500)
+      expect(calls.length).toBe(notified)
+      expect(settled).toBe(false)
+      expect(await hit()).toBe(true)
+
+      controller.abort()
       const got = await collecting
-      expect(got.timedOut).toBe(true)
+      expect(got.timedOut).toBe(false)
       // 终止之前写出的那一行必须保留在结果中。
       expect(got.stdout).toContain('started')
 

@@ -623,7 +623,6 @@ describe('摘要块：旧块原样保留，新块只覆盖本次折叠的区段'
         },
         markRequestSent: noop,
         markRequestHeaders: noop,
-        markRequestHedge: noop,
         markRequestFirstEvent: noop,
         markRequestContent: noop,
         recordRequestDiagnostic: noop,
@@ -653,7 +652,6 @@ describe('摘要块：旧块原样保留，新块只覆盖本次折叠的区段'
           messages: [{ role: 'user', content: p }],
           tools: [],
           maxOutputTokens: null,
-          idleTimeoutMs: 1000,
         })
         return isMerge(p) ? '合并后的较早摘要' : '新摘要'
       })

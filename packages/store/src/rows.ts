@@ -181,10 +181,6 @@ export interface ProviderRequestRow {
   headers_at: number | null
   /** 云端模型网关返回的请求号；不是经云端的请求为 NULL。 */
   cloud_request_id: string | null
-  /** 补发第二份请求的时刻；未补发为 NULL。 */
-  hedge_sent_at: number | null
-  /** SQLite 没有布尔类型，使用 0/1。1 表示采用的是补发的一份；未补发为 NULL。 */
-  hedge_won: number | null
   /** 0/1。1 表示该回执作为占用锚点（`agent` 的 `settleResponse` 判定）。 */
   anchored: number
   first_event_at: number | null
@@ -353,8 +349,6 @@ export const ROW_COLUMNS: Record<string, readonly string[]> = {
     'sent_at',
     'headers_at',
     'cloud_request_id',
-    'hedge_sent_at',
-    'hedge_won',
     'anchored',
     'first_event_at',
     'first_content_at',

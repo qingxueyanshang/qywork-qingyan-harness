@@ -223,7 +223,6 @@ test('摘要请求写入请求行，不写入明细', () => {
       messages: [{ role: 'user', content: '执行记录片段' }],
       tools: [],
       maxOutputTokens: null,
-      idleTimeoutMs: 1000,
     })
     const rows = listProviderRequests(store, run.id)
     expect(rows.map((r) => r.purpose)).toEqual(['summary'])

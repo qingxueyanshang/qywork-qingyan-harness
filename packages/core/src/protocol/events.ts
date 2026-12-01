@@ -410,7 +410,6 @@ export type ErrorCode =
   | 'skill_rejected'
   | 'provider_unavailable'
   | 'network_error'
-  | 'stream_idle_timeout'
   | 'tool_execution_failed'
   | 'workspace_unavailable'
   | 'internal_error'

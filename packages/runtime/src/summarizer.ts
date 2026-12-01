@@ -21,7 +21,6 @@ import {
   type ProviderProfile,
   type ProviderUsage,
   providerContentKind,
-  STREAM_IDLE_TIMEOUT_MS,
 } from '@qywork/ai'
 import { type EffortLevel, RESEND_LIMIT, resendDelay, waitOrAbort } from '@qywork/core'
 
@@ -43,9 +42,8 @@ export interface SummarizerOptions {
  * 思考档位遵循用户选择：用户已选择时原样继承，未选择时省略该字段、沿用模型默认值。
  * 摘要任务不得为提速而在后台降低用户选择的档位，也不得发送关闭思考的参数。
  *
- * 空闲上限交给传输层按字节判定（`idleTimeoutMs`，与主请求使用同一基准），此处不另设计时。
- * 不要改为总时长上限：持续输出的慢速摘要并非无响应，中止它等于作废一次已经计费的
- * 正常调用。
+ * 不设时限，与主请求相同：响应结束由传输层判定（`ai` 的 `traceFetch`）。不要另设总时长或静默上限：
+ * 慢速或长时间思考的摘要并非无响应，中止它等于作废一次已经计费的正常调用。
  *
  * 发出前取得与主请求同一个在途名额（`sendLimiter`）：第三方接口的并发按请求方计算，
  * 绕过名额的请求在第三方接口饱和时不排队，收到的并发拒绝也不会收紧上限。
@@ -89,7 +87,6 @@ export function makeSummarizer(opts: SummarizerOptions): Summarizer {
       maxOutputTokens: willThink
         ? adapter.spec.maxOutputTokens
         : Math.min(adapter.spec.maxOutputTokens ?? budgetTokens, budgetTokens),
-      idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS,
       ...(effort ? { effort } : {}),
       ...(opts.signal ? { signal: opts.signal } : {}),
     }
@@ -128,7 +125,6 @@ export function makeSummarizer(opts: SummarizerOptions): Summarizer {
           }
           if (ev.type === 'response_started') {
             trace.headers(requestId, ev.headersAt, ev.cloudRequestId ?? null)
-            if (ev.hedge) trace.hedge(requestId, ev.hedge)
           }
           const kind = providerContentKind(ev)
           if (kind !== null && 'at' in ev) trace.content(requestId, ev.at, kind)
@@ -149,7 +145,6 @@ export function makeSummarizer(opts: SummarizerOptions): Summarizer {
         if (pe?.transport?.headersAt != null) {
           trace.headers(requestId, pe.transport.headersAt, pe.transport.cloudRequestId ?? null)
         }
-        if (pe?.transport?.hedge) trace.hedge(requestId, pe.transport.hedge)
         // 与主请求使用同一套终态：被拒绝为 rejected，其余情况（流被截断、中断、连接断开）均为 uncertain。
         trace.settle(
           requestId,

@@ -63,7 +63,6 @@ describe('输出被截断时不执行工具', () => {
         systemPrompt: 's',
         makeToolContext: baseCtx,
         persist,
-        streamIdleTimeoutMs: 5_000,
       })
       const types: string[] = []
       let stopReason = ''

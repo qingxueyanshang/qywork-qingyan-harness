@@ -18,7 +18,7 @@
  */
 
 import { createSummaryTrace } from '@qywork/agent'
-import { buildAdapter, estimateMessages, STREAM_IDLE_TIMEOUT_MS } from '@qywork/ai'
+import { buildAdapter, estimateMessages } from '@qywork/ai'
 import { COMPACT_PERCENT_DEFAULT } from '@qywork/core'
 import {
   buildHistory,
@@ -163,7 +163,6 @@ async function main(): Promise<number> {
       messages: [{ role: 'user', content: question }],
       tools: [],
       maxOutputTokens: maxOut,
-      idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS,
       signal: AbortSignal.timeout(120_000),
     })) {
       if (ev.type === 'text_delta') text += ev.delta

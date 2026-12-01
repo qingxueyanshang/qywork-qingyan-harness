@@ -179,7 +179,7 @@ export class OpenAICompatAdapter implements LlmAdapter {
        * 官方类型中），因此请求体与响应在此边界处做类型断言，内部按 Record 处理。
        */
       const res = await this.client
-        .withOptions({ fetch: traceFetch(trace, 'openai_chat_completions', req.idleTimeoutMs) })
+        .withOptions({ fetch: traceFetch(trace) })
         .chat.completions.create(
           { ...body, stream: true, stream_options: { include_usage: true } } as never,
           {
@@ -203,7 +203,6 @@ export class OpenAICompatAdapter implements LlmAdapter {
       yield {
         type: 'response_started',
         headersAt: trace.headersAt!,
-        ...(trace.hedge ? { hedge: trace.hedge } : {}),
         ...(trace.cloudRequestId ? { cloudRequestId: trace.cloudRequestId } : {}),
       }
 
@@ -1139,9 +1138,7 @@ const THINKING_CLOSE = '</thinking>'
  * 流在闭合之前结束时，已累积的部分连同起始标签一起原样作为正文输出。
  * 因此误判的最坏结果是显示在错误的区域，而不是内容丢失。
  *
- * 代价：块内内容累积到闭合标签后才输出，该段不是逐字显示。实测此类块为一行摘要，
- * 而流空闲上限的基准是 180 秒（`transport.ts` 的 `STREAM_IDLE_TIMEOUT_MS`），不会触及。
- * 此外空闲计时在传输层按字节计算，正文在本地累积不影响计时。
+ * 代价：块内内容累积到闭合标签后才输出，该段不是逐字显示。实测此类块为一行摘要。
  */
 export function createThinkingSplitter(): {
   push(delta: string): { thinking: string; text: string }

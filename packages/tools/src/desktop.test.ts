@@ -16,7 +16,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { ToolContext, ToolOutcome, ToolSpec } from '@qywork/agent'
 import { openBatchBudget, Ports, provide, ToolRegistry } from '@qywork/agent'
-import { buildAdapter, DEFAULT_DENSITY, STREAM_IDLE_TIMEOUT_MS } from '@qywork/ai'
+import { buildAdapter, DEFAULT_DENSITY } from '@qywork/ai'
 import type { DesktopAction } from '@qywork/core'
 import { desktopActTool } from './desktop/act.ts'
 import { desktopObserveTool } from './desktop/observe.ts'
@@ -4124,7 +4124,6 @@ describe('可选参数填写空值', () => {
           messages: [{ role: 'user', content: '向上滚动' }],
           tools: registry.schemas(),
           maxOutputTokens: 64,
-          idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS,
         })) {
           // 消费本地端点的响应，检查实际发送的参数定义。
         }

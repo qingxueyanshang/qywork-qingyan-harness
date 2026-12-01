@@ -85,7 +85,6 @@ function request(
             modelMaxOutputTokens: null,
             maxOutputTokens: null,
             effort: null,
-            idleTimeoutMs: 1,
             toolCount: 0,
             messageCount: 0,
             compactAt: opts.compactAt,

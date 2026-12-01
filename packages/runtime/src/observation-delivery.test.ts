@@ -708,7 +708,6 @@ function persistence(store: Store, counters: { userSteps: number }): LoopPersist
     nextSeq: () => ++seq,
     markImagesUndelivered: () => [],
     markRequestHeaders: () => {},
-    markRequestHedge: () => {},
     markRequestFirstEvent: () => {},
     markRequestContent: () => {},
     recordRequestDiagnostic: () => {},

@@ -19,6 +19,7 @@ function harness(steered: Promise<void>) {
       adopted.push(task)
       return 'task_1'
     },
+    notify: () => {},
     list: () => [],
     heldRuns: () => [],
     output: () => null,

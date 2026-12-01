@@ -3,7 +3,7 @@
  * 对协议终态、流内错误事件与终态前 EOF 的处置，经真实 HTTP 与
  * `fault-server.test-helper.ts` 的故障端点。共用读取器是 `../sse.ts`。
  *
- * 与 `stream-supervision.test.ts` 的分界：该文件验证响应体何时结束（字节空闲、
+ * 与 `stream-supervision.test.ts` 的分界：该文件验证响应体何时结束（连接中断、
  * 诊断上限），本文件验证协议是否已报告本轮结束。
  */
 
@@ -34,13 +34,7 @@ for (const { kind, model } of FAULT_PROTOCOLS) {
    */
   test(`${kind} 协议终态到达即交付工具调用与用量，随后释放连接`, async () => {
     const result = await withFault('tool_then_no_eof', async (fault) => {
-      const drained = await drainAdapter({
-        fault,
-        kind,
-        model,
-        // 空闲上限远大于断言时限：交付必须由协议终态触发，不能由超时触发。
-        idleTimeoutMs: 30_000,
-      })
+      const drained = await drainAdapter({ fault, kind, model })
       const released = await waitFor(() => fault.closedByClient > 0)
       return { ...drained, released }
     })
@@ -62,9 +56,7 @@ for (const { kind, model } of FAULT_PROTOCOLS) {
 
   /** 200 之后的流内错误事件。 */
   test(`${kind} 流内 overloaded 事件记为可重发错误码并保留原文`, async () => {
-    const result = await withFault('inline_error', (fault) =>
-      drainAdapter({ fault, kind, model, idleTimeoutMs: 30_000 }),
-    )
+    const result = await withFault('inline_error', (fault) => drainAdapter({ fault, kind, model }))
     expect(result.err).toBeInstanceOf(ProviderError)
     const pe = result.err as ProviderError
     expect(pe.code).toBe('provider_unavailable')
@@ -77,14 +69,14 @@ for (const { kind, model } of FAULT_PROTOCOLS) {
   test(`${kind} 流内 authentication_error 记为 auth_failed，rate_limit_error 记为 rate_limited`, async () => {
     const auth = await withFault('inline_error', (fault) => {
       fault.inlineError = { type: 'authentication_error', message: 'invalid x-api-key' }
-      return drainAdapter({ fault, kind, model, idleTimeoutMs: 30_000 })
+      return drainAdapter({ fault, kind, model })
     })
     expect((auth.err as ProviderError).code).toBe('auth_failed')
     expect((auth.err as ProviderError).message).toBe('invalid x-api-key')
 
     const limited = await withFault('inline_error', (fault) => {
       fault.inlineError = { type: 'rate_limit_error', message: 'Number of requests has exceeded' }
-      return drainAdapter({ fault, kind, model, idleTimeoutMs: 30_000 })
+      return drainAdapter({ fault, kind, model })
     })
     expect((limited.err as ProviderError).code).toBe('rate_limited')
     expect((limited.err as ProviderError).message).toBe('Number of requests has exceeded')
@@ -93,7 +85,7 @@ for (const { kind, model } of FAULT_PROTOCOLS) {
   /** 正常 FIN，没有协议终态。 */
   test(`${kind} 终态之前 EOF 时报告 network_error`, async () => {
     const result = await withFault('eof_before_terminal', (fault) =>
-      drainAdapter({ fault, kind, model, idleTimeoutMs: 30_000 }),
+      drainAdapter({ fault, kind, model }),
     )
     expect(result.err).toBeInstanceOf(ProviderError)
     const pe = result.err as ProviderError
@@ -106,7 +98,7 @@ for (const { kind, model } of FAULT_PROTOCOLS) {
   /** 参数拼接中途触及输出上限，不得将截断记为一次工具调用。 */
   test(`${kind} 参数截断加输出上限终态：终态仍是 max_tokens，参数原文另存`, async () => {
     const result = await withFault('truncated_tool_call', (fault) =>
-      drainAdapter({ fault, kind, model, idleTimeoutMs: 30_000 }),
+      drainAdapter({ fault, kind, model }),
     )
     expect(result.err).toBeNull()
     const done = result.events.find((ev) => ev.type === 'done')
@@ -132,7 +124,6 @@ test('openai_chat_completions finish_reason 之后的用量 chunk 不丢失', as
       fault,
       kind: 'openai_chat_completions',
       model: 'deepseek-chat',
-      idleTimeoutMs: 30_000,
     }),
   )
   expect(result.err).toBeNull()
@@ -154,7 +145,7 @@ test('终态前 EOF 时已回报的用量附在错误上，未回报时不填零
   const withUsage = ['openai_chat_completions', 'anthropic_messages']
   for (const { kind, model } of FAULT_PROTOCOLS) {
     const result = await withFault('eof_before_terminal', (fault) =>
-      drainAdapter({ fault, kind, model, idleTimeoutMs: 30_000 }),
+      drainAdapter({ fault, kind, model }),
     )
     const pe = result.err as ProviderError
     if (withUsage.includes(kind)) {

@@ -195,7 +195,6 @@ export function requestItems(
               tools: [],
               messages: [sent],
               maxOutputTokens: null,
-              idleTimeoutMs: 0,
             },
             density,
           )

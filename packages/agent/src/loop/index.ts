@@ -36,7 +36,6 @@ import {
   breakdownOf,
   declaredMaxOutput,
   envelopeHashOf,
-  idleTimeoutFor,
   materialize,
   mediaCapabilitiesOf,
 } from './request.ts'
@@ -275,7 +274,6 @@ export class AgentLoop {
       messages,
       tools,
       maxOutputTokens: adapter.spec.maxOutputTokens,
-      idleTimeoutMs: this.deps.streamIdleTimeoutMs ?? idleTimeoutFor(input.effort),
       ...(input.effort ? { effort: input.effort } : {}),
       ...(input.cacheKey ? { cacheKey: input.cacheKey } : {}),
       signal: input.signal,

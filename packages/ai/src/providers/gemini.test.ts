@@ -6,7 +6,6 @@ import { lookupModel, officialBaseUrl, reasoningReplay } from '../catalog.ts'
 import { ProviderError } from '../errors.ts'
 import { buildAdapter } from '../factory.ts'
 import { REQUEST_FIELDS } from '../request-fields.ts'
-import { STREAM_IDLE_TIMEOUT_MS } from '../transport.ts'
 import type { ChatRequest, ProviderEvent, WireMessage } from '../types.ts'
 import { applyUsage, geminiBaseUrl } from './gemini.ts'
 
@@ -61,7 +60,6 @@ const request = (messages: WireMessage[], extra: Partial<ChatRequest> = {}): Cha
   system: [{ text: '系统提示词' }],
   messages,
   maxOutputTokens: 1_000_000,
-  idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS,
   cacheKey: 'conversation',
   tools: [
     {

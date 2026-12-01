@@ -42,6 +42,8 @@ export class CommandTaskTable {
    * 不能答复「没有该任务」。只保留信号，不保留句柄与输出。
    */
   private readonly endedByConversation = new Map<ConversationId, Map<string, Promise<boolean>>>()
+  /** 等待 `notify` 投递的唤醒函数，键是会话 id（`noticed`）。 */
+  private readonly noticeWaiters = new Map<ConversationId, Set<() => void>>()
 
   constructor(
     /** 发布某会话的后台命令快照（`commands.changed`）与追加的文件改动（`file.changed`），按会话过滤下发。 */
@@ -86,6 +88,49 @@ export class CommandTaskTable {
     this.byConversation.set(conversationId, table)
     this.announce(conversationId)
     return id
+  }
+
+  /**
+   * 为该会话中一条仍在运行的后台命令投递一条消息，见 `CommandPort.notify`；不在表中时不投递。
+   * 投递之后唤醒该会话的 `noticed` 等待：`settleAfterRound` 据此以该消息执行下一轮，不等待命令结束。
+   */
+  notify(
+    conversationId: ConversationId,
+    id: string,
+    text: string,
+    deliver: (followUp: FollowUp) => void,
+  ): void {
+    const task = this.byConversation.get(conversationId)?.get(id)
+    if (!task) return
+    deliver({
+      id: `rc_${crypto.randomUUID()}`,
+      content: `[后台任务] 任务 ${id} 仍在运行：${text}\n任务：${task.command}`,
+      steer: true,
+      origin: 'command',
+    })
+    const waiters = this.noticeWaiters.get(conversationId)
+    this.noticeWaiters.delete(conversationId)
+    for (const wake of waiters ?? []) wake()
+  }
+
+  /** 该会话下一次 `notify` 投递时兑现；`signal` 中止时移除等待，不兑现。 */
+  noticed(conversationId: ConversationId, signal: AbortSignal): Promise<void> {
+    return new Promise((resolve) => {
+      if (signal.aborted) return
+      const waiters = this.noticeWaiters.get(conversationId) ?? new Set<() => void>()
+      waiters.add(resolve)
+      this.noticeWaiters.set(conversationId, waiters)
+      signal.addEventListener(
+        'abort',
+        () => {
+          waiters.delete(resolve)
+          if (waiters.size === 0 && this.noticeWaiters.get(conversationId) === waiters) {
+            this.noticeWaiters.delete(conversationId)
+          }
+        },
+        { once: true },
+      )
+    })
   }
 
   /** 该会话中一条后台命令的结束信号，见 `CommandPort.ended`；该会话从未登记该编号时为 null。 */
@@ -214,8 +259,10 @@ export class CommandTaskTable {
  * 无人接收回执的会话（`qy exec` 与子 agent）一轮结束之后的后台命令处理。两者的回执只在本次执行内作为下一轮的消息执行，
  * 不发起顶层会话的一轮；执行结束之后没有人读取后台命令的输出与回执。
  *
- * 由前台等待转入后台的命令预期自行结束：等到其中一条结束（回执随之投递，`hasReceipts` 变为真）后返回空数组，
- * 调用方以回执执行下一轮。不要改为直接停止：转入后台只交回控制权，不改变命令的结局，直接停止时超过等待上限的构建在本轮结束时被终止。
+ * 由前台等待转入后台的命令预期自行结束：等到其中一条结束（回执随之投递，`hasReceipts` 变为真），或其中一条长时间
+ * 没有输出而投递了消息（`CommandTaskTable.notify`）之后返回空数组，调用方以回执或该消息执行下一轮，由模型决定继续等待或停止。
+ * 不要省去后一个条件：命令不再因没有输出而被终止，阻塞于等待的命令永不结束，只等待结束时本次执行不再返回。
+ * 不要改为直接停止：转入后台只交回控制权，不改变命令的结局，直接停止时超过等待上限的构建在本轮结束时被终止。
  * 没有这类命令时停止其余命令（以 background 启动的服务与监听进程），等它们结束后返回被停止的命令；停止之前自行结束的命令已投递回执，
  * 调用方照常以回执执行一轮，被停止的命令没有回执。`signal` 中止时立即返回空数组。
  */
@@ -231,7 +278,16 @@ export async function settleAfterRound(
   while (!hasReceipts() && !signal.aborted) {
     const finishing = table.handedOffOf(conversationId)
     if (finishing.length === 0) break
-    await Promise.race([...finishing.map((c) => table.ended(conversationId, c.id)), aborted])
+    const waiting = new AbortController()
+    try {
+      await Promise.race([
+        ...finishing.map((c) => table.ended(conversationId, c.id)),
+        table.noticed(conversationId, waiting.signal),
+        aborted,
+      ])
+    } finally {
+      waiting.abort()
+    }
   }
   if (signal.aborted || hasReceipts()) return []
   const left = table.listOf(conversationId)
@@ -263,6 +319,7 @@ export function commandPortOf(
       }
     },
     adopt: (task) => table.adopt(conversationId, task, deliver),
+    notify: (id, text) => table.notify(conversationId, id, text, deliver),
     list: () => table.listOf(conversationId),
     heldRuns: () => table.heldRunsOf(conversationId),
     output: (id) => table.output(conversationId, id),

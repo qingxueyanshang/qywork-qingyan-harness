@@ -9,7 +9,6 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import type { EffortLevel } from '@qywork/core'
 import { lookupModel } from '../catalog.ts'
 import { buildAdapter } from '../factory.ts'
-import { STREAM_IDLE_TIMEOUT_MS } from '../transport.ts'
 import type { ProviderEvent, ProviderProfile, WireMessage } from '../types.ts'
 
 const bodies: Record<string, unknown>[] = []
@@ -92,7 +91,6 @@ async function send(
     messages,
     tools: [],
     maxOutputTokens: 64,
-    idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS,
     ...(effort ? { effort } : {}),
     signal: new AbortController().signal,
   })) {

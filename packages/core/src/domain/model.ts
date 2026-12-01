@@ -1506,7 +1506,6 @@ export interface ProviderRequestConfiguration {
   modelMaxOutputTokens: number | null
   maxOutputTokens: number | null
   effort: EffortLevel | null
-  idleTimeoutMs: number
   toolCount: number
   messageCount: number
   endpoint?: string | null
@@ -1610,8 +1609,6 @@ export interface ProviderRequest {
    * 不是经云端的请求、未收到响应头或迁移前的旧行为 null。
    */
   cloudRequestId: string | null
-  /** 响应头之前补发的第二份请求；未补发或迁移前的旧行为 null。 */
-  hedge: ProviderHedge | null
   /** provider 返回的第一个流事件；不含本地 request_prepared 和响应头 response_started。 */
   firstEventAt: number | null
   /** 第一段思考、正文或工具调用到达的时刻。 */
@@ -1686,29 +1683,6 @@ export interface ProviderTransportReading {
   keepAliveLines: number
   /** 云端模型网关返回的请求号（`@qywork/ai` 的 `CLOUD_REQUEST_ID_HEADER`）；不是经云端的请求时不存在。 */
   cloudRequestId?: string
-  /** 响应头之前补发过第二份请求时存在。 */
-  hedge?: ProviderHedge
-  /**
-   * 补发后尚未选定响应时，各份响应已经收到的读数。此时顶层读数取第一份已收到响应头的响应，
-   * 不代表它已被采用，也不把另一份的字节或保活混入。选定后仅保留所选响应的顶层读数。
-   */
-  pendingResponses?: Array<{
-    copy: 'original' | 'hedge'
-    status: number | null
-    headersAt: number | null
-    bytes: number
-    sinceLastByteMs: number | null
-    keepAliveLines: number
-  }>
-}
-
-/**
- * 响应头之前补发的第二份请求：发出时刻，以及最终采用的是否为它。
- * 两份请求都已发出，都可能计费；被中断的一份是否计费由服务商决定。
- */
-export interface ProviderHedge {
-  sentAt: number
-  won: boolean
 }
 
 /**

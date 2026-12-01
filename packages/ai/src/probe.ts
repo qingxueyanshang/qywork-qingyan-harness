@@ -10,7 +10,6 @@ import { declaredEffortLevels, effortIsTransmittable, lookupModel } from './cata
 import { ProviderError } from './errors.ts'
 import { buildAdapter } from './factory.ts'
 import { probeToolCalls } from './probe-tools.ts'
-import { STREAM_IDLE_TIMEOUT_MS } from './transport.ts'
 import {
   type ChatRequest,
   hasThinkingEvidence,
@@ -85,7 +84,6 @@ async function attempt(
       ],
       tools: [],
       maxOutputTokens: 2048,
-      idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS,
       ...(effort ? { effort } : {}),
       ...(signal ? { signal } : {}),
     }

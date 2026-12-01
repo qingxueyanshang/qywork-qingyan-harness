@@ -301,7 +301,6 @@ describe('上下文分组占用', () => {
       messages: [],
       tools: [schema('read_file'), schema('mcp__demo__ping'), schema('demo_plugin__run')],
       maxOutputTokens: null,
-      idleTimeoutMs: 1,
     }
     const items = envelopeItemsOf(req, DEFAULT_DENSITY)
     const groups = breakdownOf(req, DEFAULT_DENSITY)

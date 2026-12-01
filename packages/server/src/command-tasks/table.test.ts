@@ -505,7 +505,11 @@ describe('前台命令超过等待上限转入后台', () => {
     expect(bodies.length).toBe(4)
   }, 30_000)
 
-  test('转入后台的命令结束时送达回执；不再占用 CPU 的命令仍按 timeout_ms 判定停滞并送达回执，以 background 启动的命令不判定', async () => {
+  /**
+   * 原始失败形状：等待网络应答的命令没有输出、进程树空闲，到 timeout_ms 即被终止，即将到达的结果随之丢失。
+   * 现在不终止，以一条消息发起一轮，由模型决定继续等待或停止。
+   */
+  test('转入后台的命令结束时送达回执；不再占用 CPU 的命令到 timeout_ms 投递一条消息、不被终止，以 background 启动的命令不检查', async () => {
     const cv = conversation()
     script.push(
       callsTurn([
@@ -515,7 +519,7 @@ describe('前台命令超过等待上限转入后台', () => {
       ]),
       textTurn('三条命令在后台运行。'),
       textTurn('Q2 已完成。'),
-      textTurn('Q3 已终止。'),
+      textTurn('Q3 没有输出，继续等待。'),
     )
 
     void startRun(cv, '运行三条命令', undefined, deps())
@@ -536,18 +540,22 @@ describe('前台命令超过等待上限转入后台', () => {
     await idle(cv)
 
     await writeFile(join(dir, 'Q3.idle'), '')
-    await until(() => bodies.length === 4, 'Q3 被判定停滞后的回执')
-    expect(bodies[3]).toContain(`[后台任务回执] 任务 ${ids.Q3} 已结束：命令连续 1 秒没有输出`)
-    expect(bodies[3]).toContain('判定为停滞，已终止')
-    await until(() => !alive(pidQ3), 'Q3 的进程结束')
+    await until(() => bodies.length === 4, 'Q3 没有输出后的消息发起的一轮')
+    expect(bodies[3]).toContain(`[后台任务] 任务 ${ids.Q3} 仍在运行：命令连续 1 秒没有输出`)
+    expect(bodies[3]).toContain('没有占用 CPU')
     await idle(cv)
+    // 消息不终止命令。
+    expect(alive(pidQ3)).toBe(true)
 
-    // Q4 以 background 启动，同样每 20 毫秒检查一次文件、没有输出，在 Q3 被判定停滞之后仍在运行。
+    // Q4 以 background 启动，同样没有输出，不做无输出检查，没有消息。
     expect(alive(pidQ4)).toBe(true)
-    expect(commands.listOf(cv).map((c) => c.id)).toEqual([ids.Q4!])
+    expect(bodies.filter((b) => b.includes(`任务 ${ids.Q4} 仍在运行`))).toHaveLength(0)
+    expect(commands.listOf(cv).map((c) => c.id)).toEqual([ids.Q3!, ids.Q4!])
+    commands.stop(cv, ids.Q3!)
     commands.stop(cv, ids.Q4!)
-    await until(() => !alive(pidQ4), 'Q4 的进程结束')
+    await until(() => !alive(pidQ3) && !alive(pidQ4), 'Q3 与 Q4 的进程结束')
     await until(() => commands.listOf(cv).length === 0, '任务表移除')
+    expect(bodies.length).toBe(4)
   }, 30_000)
 })
 
@@ -591,6 +599,42 @@ describe('子 agent 会话中的后台命令', () => {
     expect(bodies[4]).toContain('查询仍在后台运行。')
     expect(bodies[4]).toContain('查询已完成。')
     expect(bodies[4]).not.toContain('停止了仍在运行的后台命令')
+    await idle(cv)
+    expect(alive(pid)).toBe(false)
+  }, 30_000)
+
+  /**
+   * 原始失败形状：本轮结束后只等待由前台转入后台的命令结束，命令不再因没有输出而被终止，阻塞于等待的命令使派发永不返回。
+   * 现在命令没有输出时投递的消息同样结束等待，子 agent 以该消息执行下一轮。
+   */
+  test('本轮结束后转入后台的命令没有输出：以投递的消息执行子 agent 下一轮，命令继续运行', async () => {
+    const cv = conversation()
+    script.push(
+      dispatch('运行查询 M3'),
+      callsTurn([run('call_n', { command: spin('M3'), timeout_ms: 1000, wait_seconds: 1 })]),
+      textTurn('查询仍在后台运行。'),
+      textTurn('查询没有输出，继续等待。'),
+      textTurn('查询已完成。'),
+      textTurn('子 agent 已完成。'),
+    )
+
+    void startRun(cv, '派发查询', undefined, deps())
+    const pid = await pidOf('M3')
+    await until(() => bodies.length >= 3, '子 agent 在等待上限之后的请求')
+    expect(bodies[2]).toContain('命令在 1 秒内没有结束，已转入后台继续运行')
+
+    await writeFile(join(dir, 'M3.idle'), '')
+    await until(() => bodies.length >= 4, '消息发起的子 agent 下一轮')
+    expect(bodies[3]).toContain('[后台任务] 任务 cmd_')
+    expect(bodies[3]).toContain('仍在运行：命令连续 1 秒没有输出')
+    expect(alive(pid)).toBe(true)
+
+    await writeFile(join(dir, 'M3.go'), '')
+    await until(() => bodies.length >= 5, '回执发起的子 agent 下一轮')
+    expect(bodies[4]).toContain('已结束：命令执行成功')
+    await until(() => bodies.length === 6, '父会话收到子 agent 回执后的请求')
+    expect(bodies[5]).toContain('[子 agent 回执]')
+    expect(bodies[5]).toContain('查询已完成。')
     await idle(cv)
     expect(alive(pid)).toBe(false)
   }, 30_000)

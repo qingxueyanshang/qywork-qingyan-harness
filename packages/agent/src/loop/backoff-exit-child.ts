@@ -14,7 +14,6 @@ const persist: LoopPersistence = {
   nextSeq: () => ++seq,
   markImagesUndelivered: () => [],
   markRequestHeaders: () => {},
-  markRequestHedge: () => {},
   markRequestFirstEvent: () => {},
   markRequestContent: () => {},
   recordRequestDiagnostic: () => {},
@@ -58,7 +57,6 @@ const loop = new AgentLoop({
     requestPermission: async () => ({ allowed: true }),
   }),
   persist,
-  streamIdleTimeoutMs: 2_000,
 })
 
 for await (const ev of loop.run({

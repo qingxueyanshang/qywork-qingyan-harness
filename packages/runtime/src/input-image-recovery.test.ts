@@ -64,7 +64,6 @@ function harness(): Harness {
     },
     markImagesUndelivered: () => [],
     markRequestHeaders: () => {},
-    markRequestHedge: () => {},
     markRequestFirstEvent: () => {},
     markRequestContent: () => {},
     recordRequestDiagnostic: () => {},
@@ -192,7 +191,6 @@ async function drainRun(opts: {
     systemPrompt: 'sys',
     makeToolContext: (runId) => baseCtx(opts.h.store, runId),
     persist: opts.h.persist,
-    streamIdleTimeoutMs: 5_000,
     // 退避只会延长测试耗时：本组验证请求体是否包含图片，与等待时长无关。
     sleep: async () => {},
   })

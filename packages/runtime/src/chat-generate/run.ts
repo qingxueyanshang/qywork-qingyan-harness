@@ -33,7 +33,6 @@ import {
   type MediaInput,
   ProviderError,
   type ProviderUsage,
-  STREAM_IDLE_TIMEOUT_MS,
 } from '@qywork/ai'
 import {
   CHAT_MENTION,
@@ -269,7 +268,6 @@ export async function runChatGeneration(
       messages: [{ role: 'user', content: generation.content((input) => videos.get(input) ?? []) }],
       tools: [],
       maxOutputTokens: adapter.spec.maxOutputTokens,
-      idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS,
       signal,
     },
     mediaCapabilitiesOf(adapter, { density, imagesRejected: false, videosRejected: false }),

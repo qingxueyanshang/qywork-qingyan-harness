@@ -643,9 +643,9 @@ export function classifyStreamError(
 /**
  * 沿 cause 链取回已归类的错误。只遍历四层，既覆盖 SDK 包装，又防止损坏对象成环。
  *
- * 传输层判定的断流是 `ProviderError`，而 SDK 在响应体流出错时会再包装一层
- * （Anthropic 的 `messages.stream` 经实测如此）。只检查最外层会把 `stream_idle_timeout`
- * 归为 `internal_error`，重发表因此无法识别该码。
+ * 适配器抛出的 `ProviderError` 可能被 SDK 在响应体流出错时再包装一层
+ * （Anthropic 的 `messages.stream` 经实测如此）。只检查最外层会把它归为 `internal_error`，
+ * 重发表因此无法识别其中的失败码。
  */
 function carriedProviderError(err: unknown): ProviderError | null {
   let current: unknown = err

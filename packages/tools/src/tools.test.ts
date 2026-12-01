@@ -47,6 +47,7 @@ import { BASH_PATH_ENV, commandShell } from './process/command-shell.ts'
 import { localCharset } from './process/decode.ts'
 import { setCommandRunner } from './process/spawn.ts'
 import { startCommandRunner } from './runner.ts'
+import { CommandPort } from './shell/port.ts'
 
 async function workspace(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), 'qywork-test-'))
@@ -2019,11 +2020,35 @@ describe('搜索与命令', () => {
     expect(out.message).toContain('后台进程仍在运行并持有输出管道')
   }, 30_000)
 
+  /** 记录转入后台的任务与消息的后台任务端口。 */
+  function recordingCommandPort() {
+    const adopted: Parameters<CommandPort['adopt']>[0][] = []
+    const notices: { id: string; text: string }[] = []
+    const port: CommandPort = {
+      steered: () => new Promise(() => {}),
+      adopt: (task) => {
+        adopted.push(task)
+        return `cmd_${adopted.length}`
+      },
+      notify: (id, text) => {
+        notices.push({ id, text })
+      },
+      list: () => [],
+      heldRuns: () => [],
+      output: () => null,
+      stop: () => null,
+      write: () => null,
+      ended: () => null,
+    }
+    return { port, adopted, notices }
+  }
+
   /**
    * 原始失败：一套 25 页 PPT 的重建脚本逐页处理，运行 15–20 分钟，按总时长在 600 秒时被终止，
-   * 模型连续四次重新运行后改为放到后台轮询。三条命令：持续输出、总时长超过时限的命令正常结束；
-   * 不输出但一直占用 CPU 的命令也正常结束（输出接到 `| tail` 时即属此类）；不输出也不占用 CPU
-   * 的命令到时限后终止。三项都锁定：只锁定前两项时，删除全部时限也能通过。
+   * 模型连续四次重新运行后改为放到后台轮询；等待网络应答的脚本没有输出、进程树空闲，到时限即被终止。
+   * 三条命令：持续输出、总时长超过时限的命令正常结束；不输出但一直占用 CPU 的命令也正常结束
+   * （输出接到 `| tail` 时即属此类）；不输出也不占用 CPU 的命令到时限后转入后台继续运行，不被终止。
+   * 三项都锁定：只锁定前两项时，删除无输出检查也能通过。
    */
   async function idleJudged(root: string) {
     const shell = commandShell()
@@ -2035,15 +2060,21 @@ describe('搜索与命令', () => {
     const computing = ps
       ? "$e = (Get-Date).AddSeconds(6); while ((Get-Date) -lt $e) {}; 'finished'"
       : 'end=$((SECONDS+6)); while [ $SECONDS -lt $end ]; do :; done; echo finished'
-    // 不要缩短：判定停滞要两次读取进程表（Windows 上经 PowerShell 查询），负载高时一次可达十余秒；
-    // 命令在判定完成前自行结束时结果为成功。判定为停滞后命令随即被终止，时长不影响正常用时。
+    // 不要缩短：检查进程树要两次读取进程表（Windows 上经 PowerShell 查询），负载高时一次可达十余秒；
+    // 命令在检查完成前自行结束时结果为命令执行成功，而不是转入后台。转入后台之后由本测试停止，时长不影响用时。
     const silent = ps ? 'Start-Sleep -Seconds 45' : 'sleep 45'
+    const commands = recordingCommandPort()
+    const withPort: ToolContext = {
+      ...ctx(root),
+      stepId: 'st_idle',
+      port: new Ports([provide(CommandPort, commands.port)]).get,
+    }
 
     const started = Date.now()
     const ok = await registry().execute(
       'run_command',
       { command: talking, timeout_ms: 1500 },
-      ctx(root),
+      withPort,
     )
     expect(ok.status).toBe('success')
     expect(String(ok.data?.stdout)).toContain('6')
@@ -2052,26 +2083,33 @@ describe('搜索与命令', () => {
     const busy = await registry().execute(
       'run_command',
       { command: computing, timeout_ms: 1500 },
-      ctx(root),
+      withPort,
     )
     expect(busy.status).toBe('success')
     expect(String(busy.data?.stdout)).toContain('finished')
+    expect(commands.adopted).toHaveLength(0)
 
     const stuck = await registry().execute(
       'run_command',
       { command: silent, timeout_ms: 1500 },
-      ctx(root),
+      withPort,
     )
-    expect(stuck.status).toBe('failure')
-    expect(stuck.errorKind).toBe('timeout')
+    expect(stuck.status).toBe('success')
     expect(stuck.message).toContain('没有占用 CPU')
+    expect(stuck.message).toContain('已转入后台继续运行')
+    expect(stuck.data?.taskId).toBe('cmd_1')
+    const task = commands.adopted[0]
+    expect(task).toBeDefined()
+    // 转入后台时命令仍在运行：由本测试停止，停止的命令没有回执。
+    task!.stop()
+    expect((await task!.settled).receipt).toBeNull()
   }
 
-  test('timeout_ms 判定停滞：仍在输出或仍在计算的命令运行超过时限照常结束，既不输出也不计算的命令按时终止', async () => {
+  test('timeout_ms 无输出检查：仍在输出或仍在计算的命令运行超过时限照常结束，既不输出也不计算的命令到时限转入后台、不被终止', async () => {
     await idleJudged(await workspace())
   }, 60_000)
 
-  /** 产品经 runner 执行命令：runner 若在命令退出后才转发输出，无输出判定会把持续输出的命令当作停滞。 */
+  /** 产品经 runner 执行命令：runner 若在命令退出后才转发输出，无输出检查会把持续输出的命令转入后台。 */
   test('runner 代为执行时同样按无输出判定', async () => {
     const root = await workspace()
     const runner = startCommandRunner([

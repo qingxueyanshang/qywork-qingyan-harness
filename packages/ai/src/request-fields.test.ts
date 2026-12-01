@@ -7,7 +7,6 @@ import { expect, test } from 'bun:test'
 import { builtinCatalog } from './catalog.ts'
 import { buildAdapter } from './factory.ts'
 import { REQUEST_FIELDS } from './request-fields.ts'
-import { STREAM_IDLE_TIMEOUT_MS } from './transport.ts'
 
 test('各适配器发出的顶层字段都在云端网关的名单内', async () => {
   let keys: string[] = []
@@ -39,7 +38,6 @@ test('各适配器发出的顶层字段都在云端网关的名单内', async ()
             system: [{ text: '系统提示词' }],
             messages: [{ role: 'user', content: '你好' }],
             maxOutputTokens: 1000,
-            idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS,
             tools: [
               {
                 name: 'read_file',

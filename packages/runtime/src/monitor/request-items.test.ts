@@ -379,7 +379,6 @@ describe('T7：重建结果与实际请求逐条一致', () => {
             tools: [],
             messages: [expected],
             maxOutputTokens: null,
-            idleTimeoutMs: 0,
           },
           spec.density,
         )

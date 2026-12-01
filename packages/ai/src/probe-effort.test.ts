@@ -257,7 +257,6 @@ describe('五档逐一检测', () => {
       tools: [],
       effort: 'high',
       maxOutputTokens: 2048,
-      idleTimeoutMs: 1000,
     })) {
     }
     expect(bodies.at(-1)).toMatchObject({ thinking: { type: 'enabled' }, reasoning_effort: 'high' })
@@ -371,7 +370,6 @@ test.each([false, true])(
         tools: [],
         effort: 'high',
         maxOutputTokens: 2048,
-        idleTimeoutMs: 1000,
       }))
         events.push(event)
       expect(requests.at(-1)?.output_config).toEqual({ effort: 'high' })

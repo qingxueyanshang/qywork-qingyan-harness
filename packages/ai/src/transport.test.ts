@@ -1,19 +1,27 @@
 /**
  * 覆盖 `transport.ts`：`traceFetch` 记录响应头、正文字节与保活行数，并在响应头到达后接管
- * 响应体：2xx 按字节空闲计时，非 2xx 按诊断读取上限截断；`readTransport` 将读数
- * 转换为失败诊断中的字段。
+ * 响应体：2xx 只在读完、读取出错或调用方取消时结束，不按静默时长中止；非 2xx 按诊断读取上限截断；
+ * 一次调用只发出一份请求；`readTransport` 将读数转换为失败诊断中的字段。
  *
  * 对端是本机 server，正文分片发送：一条保活行被分割在两个分片中时只计一次。
+ * 服务端按路径记录收到的请求次数（`hits`），用于核对客户端没有另发第二份请求。
  */
 
 import { afterAll, beforeAll, expect, spyOn, test } from 'bun:test'
-import { ProviderError } from './errors.ts'
 import { ERROR_BODY_TIMEOUT_MS, newTrace, readTransport, traceFetch } from './transport.ts'
 
 const enc = new TextEncoder()
+const SSE = { 'content-type': 'text/event-stream' }
+
+/** 响应头之前、正文两段之间的等待。须远长于本机回环的往返，又不使用例按真实时间等待过久。 */
+const SLOW_HEADERS_MS = 400
+const PAUSE_MS = 400
 
 let server: ReturnType<typeof Bun.serve>
 let base = ''
+const hits = new Map<string, number>()
+/** 由用例调用：`/reset` 的正文开头一段被读取之后才重置连接，重置不会与读取开头一段竞争。 */
+let releaseReset = () => {}
 
 /**
  * 永不结束的正文：调用方必须自行取消，否则读取方持续挂起。
@@ -35,27 +43,36 @@ beforeAll(() => {
     port: 0,
     async fetch(req) {
       const path = new URL(req.url).pathname
+      hits.set(path, (hits.get(path) ?? 0) + 1)
       if (path === '/empty') return new Response(null, { status: 204 })
-      // 单个换行只用于促使响应头发出：它不构成任何 SSE 事件，之后不再发送任何字节。
-      if (path === '/silent') return endless('\n', 200, { 'content-type': 'text/event-stream' })
       if (path === '/slow-headers') {
-        await Bun.sleep(400)
-        return new Response('data: {"a":1}\n\n', {
-          headers: { 'content-type': 'text/event-stream' },
-        })
+        await Bun.sleep(SLOW_HEADERS_MS)
+        return new Response('data: {"a":1}\n\n', { headers: SSE })
       }
-      if (path === '/keepalive') {
+      if (path === '/pause') {
         const body = new ReadableStream<Uint8Array>({
           async start(controller) {
-            for (let i = 0; i < 5; i++) {
-              controller.enqueue(enc.encode(': ping\n\n'))
-              await Bun.sleep(60)
-            }
             controller.enqueue(enc.encode('data: {"a":1}\n\n'))
+            await Bun.sleep(PAUSE_MS)
+            controller.enqueue(enc.encode('data: {"b":2}\n\n'))
             controller.close()
           },
         })
-        return new Response(body, { headers: { 'content-type': 'text/event-stream' } })
+        return new Response(body, { headers: SSE })
+      }
+      if (path === '/reset') {
+        const released = new Promise<void>((resolve) => {
+          releaseReset = resolve
+        })
+        const body = new ReadableStream<Uint8Array>({
+          async start(controller) {
+            controller.enqueue(enc.encode('data: {"a":1}\n\n'))
+            await released
+            // 不传原因：`Bun.serve` 将带原因的正文错误写入标准错误。连接随即被关闭，客户端以 `ECONNRESET` 出错。
+            controller.error()
+          },
+        })
+        return new Response(body, { headers: SSE })
       }
       if (path === '/hung-error') {
         return endless('{"error":{"message":"No available accounts', 503, {
@@ -86,7 +103,7 @@ afterAll(() => server.stop(true))
 
 test('记录响应头、正文字节与保活行，正文原样透传', async () => {
   const trace = newTrace()
-  const res = await traceFetch(trace, 'openai_responses', 5_000)(`${base}/sse`)
+  const res = await traceFetch(trace)(`${base}/sse`)
   expect(trace.status).toBe(200)
   expect(trace.headersAt).not.toBeNull()
   expect(trace.bytes).toBe(0)
@@ -122,48 +139,55 @@ test('响应头未到达时读数全部为空，状态码为 null', () => {
 
 test('没有正文的响应只记录状态码与响应头时刻', async () => {
   const trace = newTrace()
-  await traceFetch(trace, 'openai_responses', 5_000)(`${base}/empty`)
+  await traceFetch(trace)(`${base}/empty`)
   expect(trace.status).toBe(204)
   expect(trace.headersAt).not.toBeNull()
   expect(trace.bytes).toBe(0)
   expect(trace.lastByteAt).toBeNull()
 })
 
-test('响应头之后不再收到字节，按空闲上限使读取方失败并附带读数', async () => {
+/**
+ * 原始失败形状：模型思考期间正文静默，传输层按静默时长中止仍在生成的流，随后的重发使同一轮计费两次。
+ */
+test('2xx 正文中途静默后继续：读完且不报错，对端只收到一份请求', async () => {
   const trace = newTrace()
-  const res = await traceFetch(trace, 'anthropic_messages', 200)(`${base}/silent`)
   const started = Date.now()
-  const err = await res.text().then(
+  const res = await traceFetch(trace)(`${base}/pause`)
+  expect(await res.text()).toBe('data: {"a":1}\n\ndata: {"b":2}\n\n')
+  // 静默确实发生在两段之间：耗时短于静默时长时，本用例只验证了一次普通读取。
+  expect(Date.now() - started).toBeGreaterThanOrEqual(PAUSE_MS * 0.9)
+  expect(trace.bytes).toBe(enc.encode('data: {"a":1}\n\ndata: {"b":2}\n\n').byteLength)
+  expect(hits.get('/pause')).toBe(1)
+})
+
+/**
+ * 原始失败形状：响应头迟到时另发第二份相同的请求，原请求仍在处理，两份都计费。
+ */
+test('响应头迟到：只发出一份请求，响应头时刻按实际到达记录', async () => {
+  const trace = newTrace()
+  const res = await traceFetch(trace)(`${base}/slow-headers`)
+  expect(trace.headersAt! - trace.sentAt).toBeGreaterThanOrEqual(SLOW_HEADERS_MS * 0.9)
+  expect(await res.text()).toBe('data: {"a":1}\n\n')
+  expect(hits.get('/slow-headers')).toBe(1)
+})
+
+/** 连接断开由读取出错给出：对端关闭或重置连接时，读取方立即失败，不依赖任何计时。 */
+test('对端在正文中途重置连接：读取方立即以连接错误失败，已接收的字节计入读数', async () => {
+  const trace = newTrace()
+  const res = await traceFetch(trace)(`${base}/reset`)
+  const reader = res.body!.getReader()
+  const first = await reader.read()
+  expect(new TextDecoder().decode(first.value)).toBe('data: {"a":1}\n\n')
+  releaseReset()
+  const started = Date.now()
+  const err = await reader.read().then(
     () => null,
     (e: unknown) => e,
   )
-  const elapsed = Date.now() - started
-  expect(err).toBeInstanceOf(ProviderError)
-  const pe = err as ProviderError
-  expect(pe.code).toBe('stream_idle_timeout')
-  expect(pe.message).toBe('模型响应中断')
-  expect(pe.provider).toBe('anthropic_messages')
-  expect(pe.timedOut).toBe(true)
-  expect(pe.transport?.status).toBe(200)
-  expect(pe.transport?.bytes).toBe(1)
-  expect(pe.transport?.keepAliveLines).toBe(0)
-  expect(pe.transport?.sinceLastByteMs).toBeGreaterThanOrEqual(150)
-  expect(elapsed).toBeLessThan(2_000)
-})
-
-test('空闲时间从响应头到达起算，响应头之前的等待不计为空闲', async () => {
-  const trace = newTrace()
-  const res = await traceFetch(trace, 'openai_responses', 200)(`${base}/slow-headers`)
-  expect(trace.headersAt! - trace.sentAt).toBeGreaterThanOrEqual(300)
-  expect(await res.text()).toBe('data: {"a":1}\n\n')
-})
-
-test('保活注释行重置空闲计时，间隔短于上限时不中止', async () => {
-  const trace = newTrace()
-  const res = await traceFetch(trace, 'openai_responses', 300)(`${base}/keepalive`)
-  const text = await res.text()
-  expect(text.endsWith('data: {"a":1}\n\n')).toBe(true)
-  expect(trace.keepAliveLines).toBe(5)
+  expect((err as { code?: string } | null)?.code).toBe('ECONNRESET')
+  expect(Date.now() - started).toBeLessThan(2_000)
+  expect(trace.bytes).toBe(enc.encode('data: {"a":1}\n\n').byteLength)
+  expect(hits.get('/reset')).toBe(1)
 })
 
 test('非 2xx 正文永不结束时按时限截断，状态码与响应头原样返回', async () => {
@@ -175,7 +199,7 @@ test('非 2xx 正文永不结束时按时限截断，状态码与响应头原样
   try {
     const trace = newTrace()
     const started = Date.now()
-    const res = await traceFetch(trace, 'openai_responses', 60_000)(`${base}/hung-error`)
+    const res = await traceFetch(trace)(`${base}/hung-error`)
     const text = await res.text()
     const elapsed = Date.now() - started
     expect(res.status).toBe(503)
@@ -193,7 +217,7 @@ test('非 2xx 正文永不结束时按时限截断，状态码与响应头原样
 test('非 2xx 正文超过字节上限时提前结束读取，不等待时限届满', async () => {
   const trace = newTrace()
   const started = Date.now()
-  const res = await traceFetch(trace, 'openai_responses', 60_000)(`${base}/huge-error`)
+  const res = await traceFetch(trace)(`${base}/huge-error`)
   const text = await res.text()
   expect(text.length).toBeGreaterThanOrEqual(32 * 1024)
   expect(Date.now() - started).toBeLessThan(1_500)

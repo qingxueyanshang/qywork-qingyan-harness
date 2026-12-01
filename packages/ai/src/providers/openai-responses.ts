@@ -156,11 +156,7 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
     const trace = newTrace()
     let res: Response
     try {
-      res = await traceFetch(
-        trace,
-        'openai_responses',
-        req.idleTimeoutMs,
-      )(`${this.baseUrl}/responses`, {
+      res = await traceFetch(trace)(`${this.baseUrl}/responses`, {
         method: 'POST',
         headers: this.headers,
         body: JSON.stringify({ ...body, stream: true }),
@@ -219,7 +215,6 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
     yield {
       type: 'response_started',
       headersAt: trace.headersAt!,
-      ...(trace.hedge ? { hedge: trace.hedge } : {}),
       ...(trace.cloudRequestId ? { cloudRequestId: trace.cloudRequestId } : {}),
     }
 

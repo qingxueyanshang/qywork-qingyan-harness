@@ -22,7 +22,6 @@ import { afterAll, describe, expect, test } from 'bun:test'
 import { builtinCatalog, lookupModel } from '../catalog.ts'
 import { ProviderError } from '../errors.ts'
 import { buildAdapter } from '../factory.ts'
-import { STREAM_IDLE_TIMEOUT_MS } from '../transport.ts'
 import {
   type ChatRequest,
   PROVIDER_HTTP,
@@ -280,7 +279,6 @@ async function run(
     messages: [{ role: 'user', content: '你好' }],
     tools: [],
     maxOutputTokens: 1024,
-    idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS,
     ...over,
   })) {
     events.push(ev)
@@ -394,7 +392,6 @@ test('MiMo Responses 回传完整历史思考、标准工具 JSON 及官方输�
     effort: 'high',
     cacheKey: 'mimo-session',
     maxOutputTokens: 200_000,
-    idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS,
     messages: [
       { role: 'user', content: '开始' },
       { role: 'assistant', content: '计划', reasoningContent: '第一轮思考' },
@@ -484,7 +481,6 @@ test('GPT-6 内置规格通过 Responses 发送工具、输出上限与推理档
         messages: [{ role: 'user', content: '读取文件' }],
         tools: [{ name: 'read_file', description: '读取文件', parameters: { type: 'object' } }],
         maxOutputTokens: 200_000,
-        idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS,
         cacheKey: 'gpt-6-session',
         ...(effort ? { effort } : {}),
       })) {
@@ -529,7 +525,6 @@ test('GPT-6.1 Sol 的工具调用续轮保留 call_id，使用 strict schema 且
       },
     ],
     maxOutputTokens: 128_000,
-    idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS,
     effort: 'high',
   }
   // 复用协议夹具验证客户端续轮，不作为 GPT-6.1 Sol 官方端点实测。
@@ -831,7 +826,6 @@ describe('发送的请求', () => {
         messages: [{ role: 'user', content: '你好' }],
         tools: [],
         maxOutputTokens: 1024,
-        idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS,
       })) {
         // 只检查请求体。
       }

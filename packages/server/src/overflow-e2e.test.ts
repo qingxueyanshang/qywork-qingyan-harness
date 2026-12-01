@@ -190,7 +190,6 @@ test('容量拒绝 → 识别凭证 → 压缩一次 → 无法缩小时以 cont
       nextSeq: () => 1,
       markImagesUndelivered: () => [],
       markRequestHeaders: () => {},
-      markRequestHedge: () => {},
       markRequestFirstEvent: () => {},
       markRequestContent: () => {},
       recordRequestDiagnostic: () => {},

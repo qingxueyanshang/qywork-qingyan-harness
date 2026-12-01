@@ -20,7 +20,6 @@ import {
   estimateMessages,
   estimateRequest,
   lookupModel,
-  STREAM_IDLE_TIMEOUT_MS,
 } from '@qywork/ai'
 import type { AgentEvent, MessageId, RunUsage } from '@qywork/core'
 import { compactTierOf, RESEND_LIMIT } from '@qywork/core'
@@ -52,7 +51,6 @@ function noopPersistence(recorded: RecordedCompaction[] = []): LoopPersistence {
     nextSeq: () => ++seq,
     markImagesUndelivered: () => [],
     markRequestHeaders: () => {},
-    markRequestHedge: () => {},
     markRequestFirstEvent: () => {},
     markRequestContent: () => {},
     recordRequestDiagnostic: () => {},
@@ -208,7 +206,6 @@ test('自动压缩后的发送读数与请求账采用 manifest 估算，回执�
                   messages: [],
                   tools: [],
                   maxOutputTokens: spec.maxOutputTokens,
-                  idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS,
                 },
                 spec.density,
               ),
@@ -340,7 +337,6 @@ test('压缩计量的装配与发送的请求相同：缩略图与推理裁剪�
       messages: [],
       tools: [],
       maxOutputTokens: spec.maxOutputTokens,
-      idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS,
     },
     spec.density,
   )
@@ -1945,7 +1941,6 @@ function summarizingCompaction(outcome: CompactionOutcome) {
           messages: [{ role: 'user', content: '摘要提示词' }],
           tools: [],
           maxOutputTokens: null,
-          idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS,
         })
         trace.sent(id)
         trace.firstEvent(id)

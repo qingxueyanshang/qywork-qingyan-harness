@@ -43,7 +43,6 @@ function noopPersistence(): LoopPersistence {
     nextSeq: () => ++seq,
     markImagesUndelivered: () => [],
     markRequestHeaders: () => {},
-    markRequestHedge: () => {},
     markRequestFirstEvent: () => {},
     markRequestContent: () => {},
     recordRequestDiagnostic: () => {},
@@ -100,7 +99,6 @@ async function runAgainst(opts: RunOptions): Promise<AgentEvent[]> {
     systemPrompt: 'sys',
     makeToolContext: baseCtx,
     persist: noopPersistence(),
-    streamIdleTimeoutMs: 2_000,
     sleep: opts.sleep,
   })
   const events: AgentEvent[] = []
@@ -259,7 +257,6 @@ test('退避等待期间停止：立即以 user_interrupt 结束，不再发送�
       systemPrompt: 'sys',
       makeToolContext: baseCtx,
       persist: noopPersistence(),
-      streamIdleTimeoutMs: 2_000,
     })
     const types: string[] = []
     let stopReason = ''

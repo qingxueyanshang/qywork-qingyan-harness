@@ -307,9 +307,8 @@ async function main(): Promise<number> {
 
     // 先单独提取 provider 错误并断言。
     //
-    // 否则一次流停滞或容量拒绝会表现为「收到 tool.started ✗」
+    // 否则一次连接中断或容量拒绝会表现为「收到 tool.started ✗」
     // 等多条下游失败，真正的原因混在数十条事件中难以定位。
-    // 流空闲看门狗使流停滞变为一条 run.error，而不是等待到脚本超时；
     // 该断言把该错误放在最显眼的位置。
     const errored = frames.find((f) => f.event.type === 'run.error')
     check('本轮没有 provider 错误', errored === undefined, errored?.event)

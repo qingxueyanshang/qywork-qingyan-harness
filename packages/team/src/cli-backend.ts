@@ -196,11 +196,13 @@ export async function runCli(
   // 执行构建与测试时流中没有输出，一次审查运行数分钟是常见情况。
   // 时限取本机单次工具执行的上限（`MAX_TIMEOUT_MS`），与 CLI 内部单次工具执行的时限相同。
   // 只要仍有输出就持续等待，上限由用户点击停止或父会话本轮结束决定。
+  // `collectProcess` 的无输出检查只通知，终止经 `silent` 的中止信号执行，与输出超限相同。
   //
   // 输出由解析器与 stderr 尾部持有，`onText` 返回空串：`collectProcess` 不再另外累积一份全部输出。
+  const silent = new AbortController()
   const got = await collectProcess(proc, {
-    idleMs: MAX_TIMEOUT_MS,
-    signal: AbortSignal.any([input.signal, overflowed.signal]),
+    idle: { ms: MAX_TIMEOUT_MS, busy: async () => false, onIdle: () => silent.abort() },
+    signal: AbortSignal.any([input.signal, overflowed.signal, silent.signal]),
     // 跨分片脱敏后才解析，实时页与回执使用同一条解析流。
     onText: (channel: 'stdout' | 'stderr', text: string) => {
       const safe = redactors[channel].push(text)
@@ -227,7 +229,7 @@ export async function runCli(
     ? '已停止'
     : overflowed.signal.aborted
       ? `${parsed.error}，已终止 CLI 进程`
-      : got.timedOut
+      : silent.signal.aborted
         ? `${MAX_TIMEOUT_MS / 1000} 秒无输出，已终止${detail ? `：${detail}` : ''}`
         : got.exitCode !== 0
           ? `退出码 ${got.exitCode}：${detail || (agent.output === 'text' ? output : '') || parsed.incomplete || 'CLI 未提供错误详情'}`
@@ -238,7 +240,7 @@ export async function runCli(
     ok: !error,
     output,
     exitCode: got.exitCode,
-    timedOut: got.timedOut,
+    timedOut: silent.signal.aborted,
     stderr,
     ...(error ? { error: redactSecrets(error, secrets).slice(0, 4000) } : {}),
     ...(parsed.session ? { session: parsed.session } : {}),

@@ -33,8 +33,12 @@ export type FaultMode =
   | 'tool_then_unavailable'
   /** 200 响应头已到达，之后不再发送任何字节。 */
   | 'headers_then_silence'
-  /** 先发送若干 SSE 注释行保活，间隔短于空闲上限，再正常完成。 */
+  /** 200 响应头已到达，之后对端重置连接：客户端读取正文时以 `ECONNRESET` 出错。 */
+  | 'headers_then_reset'
+  /** 先发送若干 SSE 注释行保活，再正常完成。 */
   | 'keepalive_then_ok'
+  /** 发送第一个事件后静默 `PAUSE_MS`，不发送任何字节，再发送其余事件并正常完成。 */
+  | 'pause_then_ok'
   /** 一次完整的正常响应：协议终态与用量全部发送，随后 EOF。 */
   | 'complete'
   /** 工具参数只发送了不完整的 JSON，协议终态是输出上限。 */
@@ -111,7 +115,44 @@ function endless(
   return new Response(body, { status, headers })
 }
 
-/** 保活行的条数与间隔。间隔须短于被测客户端的空闲上限，总时长须长于该上限。 */
+/** 正文开头一段写出之后、重置连接之前的等待，使响应头与开头一段先于重置到达客户端。 */
+const RESET_AFTER_MS = 20
+
+/**
+ * 发送正文开头一段后重置连接的响应。
+ *
+ * `controller.error()` 不传原因：`Bun.serve` 将带原因的正文错误写入标准错误，测试输出中会混入无关的报错。
+ */
+function resetAfter(prefix: string): Response {
+  const body = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      controller.enqueue(enc.encode(prefix))
+      await Bun.sleep(RESET_AFTER_MS)
+      controller.error()
+    },
+  })
+  return new Response(body, { headers: SSE_HEADERS })
+}
+
+/** `pause_then_ok` 在第一个事件之后的静默时长。 */
+export const PAUSE_MS = 300
+
+/** 发送第一个事件，静默 `PAUSE_MS` 后发送其余事件，再正常结束。 */
+function pauseThen(protocol: Protocol): Response {
+  const text = bodyOf(protocol, 'text')
+  const cut = text.indexOf('\n\n') + 2
+  const body = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      controller.enqueue(enc.encode(text.slice(0, cut)))
+      await Bun.sleep(PAUSE_MS)
+      controller.enqueue(enc.encode(text.slice(cut)))
+      controller.close()
+    },
+  })
+  return new Response(body, { headers: SSE_HEADERS })
+}
+
+/** 保活行的条数与间隔。 */
 const KEEP_ALIVE_LINES = 5
 const KEEP_ALIVE_GAP_MS = 80
 
@@ -487,8 +528,13 @@ function respond(protocol: Protocol, fault: FaultServer): Response {
     case 'headers_then_silence':
       // 单个换行仅用于促使响应头发出：它不构成任何 SSE 事件，之后不再发送任何字节。
       return endless('\n', 200, SSE_HEADERS, closed)
+    case 'headers_then_reset':
+      // 单个换行的作用同上：响应头随它发出，随后连接被重置。
+      return resetAfter('\n')
     case 'keepalive_then_ok':
       return keepAliveThen(protocol)
+    case 'pause_then_ok':
+      return pauseThen(protocol)
     case 'complete':
       return new Response(bodyOf(protocol, 'text'), { headers: SSE_HEADERS })
     case 'truncated_tool_call':
@@ -598,7 +644,6 @@ export async function drainAdapter(opts: {
   fault: FaultServer
   kind: ProviderProfile['kind']
   model: string
-  idleTimeoutMs: number
   signal?: AbortSignal
 }): Promise<DrainResult> {
   const adapter = buildAdapter({
@@ -616,7 +661,6 @@ export async function drainAdapter(opts: {
       messages: [{ role: 'user', content: '你好' }],
       tools: [],
       maxOutputTokens: 64,
-      idleTimeoutMs: opts.idleTimeoutMs,
       ...(opts.signal ? { signal: opts.signal } : {}),
     })) {
       events.push(ev)

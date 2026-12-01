@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'bun:test'
 import { computeCost, lookupModel, officialBaseUrl } from '../catalog.ts'
-import { STREAM_IDLE_TIMEOUT_MS } from '../transport.ts'
 import type { ChatRequest, ProviderEvent, WireMessage } from '../types.ts'
 import { OpenAICompatAdapter } from './openai-compat.ts'
 
@@ -153,7 +152,6 @@ describe('Gemini 4 Argon', () => {
         system: [],
         messages,
         maxOutputTokens: 1_048_576,
-        idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS,
         cacheKey: 'session',
         tools: [
           {

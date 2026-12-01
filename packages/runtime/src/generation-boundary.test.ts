@@ -59,7 +59,6 @@ function harness(): Harness {
     },
     markImagesUndelivered: () => [],
     markRequestHeaders: () => {},
-    markRequestHedge: () => {},
     markRequestFirstEvent: () => {},
     markRequestContent: () => {},
     recordRequestDiagnostic: () => {},
@@ -194,7 +193,6 @@ async function drainRun(
     systemPrompt: 'sys',
     makeToolContext: baseCtx,
     persist: h.persist,
-    streamIdleTimeoutMs: 5_000,
     // 退避只会延长测试时间：本组验证的是消息边界，不是等待时长。
     sleep: async () => {},
   })

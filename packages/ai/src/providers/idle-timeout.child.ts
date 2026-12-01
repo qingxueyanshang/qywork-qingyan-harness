@@ -6,7 +6,6 @@
  */
 import { buildAdapter } from '../factory.ts'
 import { postJson } from '../media/http.ts'
-import { STREAM_IDLE_TIMEOUT_MS } from '../transport.ts'
 import type { ChatRequest, ProviderProfile } from '../types.ts'
 
 /** Bun 1.4 的空闲定时器对 1 秒阈值追加一个 4 秒刻度，再向上取整；静默时长须超过两个周期并留有余量。 */
@@ -107,7 +106,6 @@ async function drain(kind: ProviderProfile['kind'], model: string): Promise<stri
       messages: [{ role: 'user', content: 'hi' }],
       tools: [],
       maxOutputTokens: 16,
-      idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS,
       signal: new AbortController().signal,
     }
     for await (const _ of adapter.stream(req)) {

@@ -238,8 +238,8 @@ describe('SDK 包装保留具体的传输失败原因', () => {
 
   test('已分类的原因保持原实例和超时标记', () => {
     const original = new ProviderError({
-      code: 'stream_idle_timeout',
-      message: '模型响应中断',
+      code: 'network_error',
+      message: '请求超时',
       provider: P,
       timedOut: true,
     })
@@ -591,9 +591,7 @@ describe('按用户的下一步动作分类', () => {
     ] as const
     for (const [mode, message] of cases) {
       for (const { kind, model } of FAULT_PROTOCOLS) {
-        const { err } = await withFault(mode, (fault) =>
-          drainAdapter({ fault, kind, model, idleTimeoutMs: 5_000 }),
-        )
+        const { err } = await withFault(mode, (fault) => drainAdapter({ fault, kind, model }))
         expect(err).toBeInstanceOf(ProviderError)
         const pe = err as ProviderError
         expect([kind, pe.code, pe.message, pe.detail?.providerCode]).toEqual([
@@ -687,7 +685,7 @@ describe('按用户的下一步动作分类', () => {
     )
     for (const { kind, model } of FAULT_PROTOCOLS) {
       const { err } = await withFault('payment_required', (fault) =>
-        drainAdapter({ fault, kind, model, idleTimeoutMs: 5_000 }),
+        drainAdapter({ fault, kind, model }),
       )
       expect(err).toBeInstanceOf(ProviderError)
       expect((err as ProviderError).code).toBe('insufficient_quota')
@@ -702,7 +700,7 @@ describe('按用户的下一步动作分类', () => {
   test('HTML 错误页取页面标题，没有标题时取页面文字', async () => {
     for (const { kind, model } of FAULT_PROTOCOLS) {
       const { err } = await withFault('gateway_html', (fault) =>
-        drainAdapter({ fault, kind, model, idleTimeoutMs: 5_000 }),
+        drainAdapter({ fault, kind, model }),
       )
       expect((err as ProviderError).code).toBe('provider_unavailable')
       expect((err as ProviderError).message).toBe('HTTP 502 网关错误：502 Bad Gateway')

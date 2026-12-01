@@ -10,7 +10,6 @@ import type {
   ContextGroup,
   EffortLevel,
   ImageSize,
-  ProviderHedge,
   ProviderKind,
   ProviderRequestContentKind,
   ResponseReasoning,
@@ -31,15 +30,14 @@ export type TextFeatureCounts = Readonly<Record<TextFeature, number>>
  * - `timeout` 的计时截至**响应头到达**（两个 SDK 都在 fetch 的 finally 中 `clearTimeout`，
  *   `openai-responses` 手写的定时器同样如此）。响应头到达之前只有这一个期限：部分第三方接口在
  *   上游产出第一段内容后才返回响应头，实测 gemini-3.8-flash 处理「写整个游戏」的请求，响应头在 39.7 秒
- *   后到达，长上下文耗时更长。该阶段等待超过 `HEDGE_AFTER_MS` 时传输层补发一份请求，补发不中断原请求，
- *   不构成第二个期限。响应头到达之后由传输层按字节计时（`transport.ts` 的 `traceFetch`，
- *   上限取自 `ChatRequest.idleTimeoutMs`）。两段各有一个权威，任何一方都不得跨段计时。
+ *   后到达，长上下文耗时更长。响应头到达之后不设期限：正文只在读完、读取出错、调用方取消时结束
+ *   （`transport.ts` 的 `traceFetch`），连接是否断开由读取出错给出。任何一方都不得在响应头之后另设计时。
  * - `maxRetries: 0`：连接失败时 SDK 默认自行重试两次，等待时间因此变为三倍。
  *   自动重发由 AgentLoop 的统一判据负责，适配器不得另设重试。
  * - `fetchOptions.timeout: false`：关闭 Bun 的 socket 空闲超时。该超时默认 300 秒
- *   （`BUN_CONFIG_HTTP_IDLE_TIMEOUT`），正文静默达到时限即以 `TimeoutError` 中止流，早于看门狗
- *   触发：实测（2026-09-07，Bun 1.3.14）静默 300.6 秒后流被中止，deepseek-v4-pro max 档一轮
- *   思考期间静默 320 秒即因此失败。两个 SDK 把它合并进每次 fetch 的 init，手写 fetch 的
+ *   （`BUN_CONFIG_HTTP_IDLE_TIMEOUT`），正文静默达到时限即以 `TimeoutError` 中止流：实测（2026-09-07，
+ *   Bun 1.3.14）静默 300.6 秒后流被中止，deepseek-v4-pro max 档一轮思考期间静默 320 秒即因此失败。
+ *   关闭之后无声失效的连接由系统的 TCP 保活发现（实测约 70 秒）。两个 SDK 把它合并进每次 fetch 的 init，手写 fetch 的
  *   位置（`openai-responses.ts` 与生成接口的 `media/http.ts`）需要自行展开。标准 `RequestInit` 没有这个键，SDK 的 `fetchOptions` 又不接受
  *   body / headers / method / signal 四个键，因此类型声明为去除这四个键的 `RequestInit`。
  */
@@ -57,7 +55,7 @@ export const PROVIDER_HTTP = {
  *
  * 第三方接口会关闭空闲连接：实测（2026-09-06，转发 deepseek 与 gemini 的两个第三方接口）空闲 250 秒后
  * 复用旧连接的第一次请求立即返回 `ECONNRESET`，自动重发可能使用连接池中另一条同样已失效的连接，
- * 不返回任何字节，直到看门狗 180 秒到期，该轮以 provider_error 结束。
+ * 该次请求不返回任何字节。
  * 派发任务由事件驱动，请求常在数分钟的等待之后发出（等待子 agent 回执、等待长时间运行的命令），
  * 因此必然遇到这种情况。代价是每次请求多一次 TLS 握手，远小于一次模型往返的耗时。
  *
@@ -120,12 +118,6 @@ export interface ChatRequest {
    */
   maxOutputTokens: number | null
   effort?: EffortLevel
-  /**
-   * 响应头到达之后允许的最长字节空闲时间，由 `traceFetch` 执行。
-   *
-   * 适配器只负责把它传给传输层，不自行判定超时：同一段时间存在两个计时器会形成两本账。
-   */
-  idleTimeoutMs: number
   /** 缓存路由字段的值；同一会话内保持不变。 */
   cacheKey?: string
   signal?: AbortSignal
@@ -338,10 +330,9 @@ export type ProviderEvent =
    * **不要改为事件产生时的当前时刻**：该事件在 SDK 解析完首批字节之后才能发出，
    * 两者相差的毫秒数正是这一列要度量的首包等待时间。
    *
-   * `hedge` 取 `TransportTrace.hedge`：响应头之前补发过第二份请求时存在。
    * `cloudRequestId` 取 `TransportTrace.cloudRequestId`：经云端模型网关的请求时存在。
    */
-  | { type: 'response_started'; headersAt: number; hedge?: ProviderHedge; cloudRequestId?: string }
+  | { type: 'response_started'; headersAt: number; cloudRequestId?: string }
   /*
    * 带内容的五个事件都携带 `at`：该段内容**到达本地并解析完成**的时刻。
    *

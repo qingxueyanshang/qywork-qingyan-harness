@@ -8,8 +8,9 @@
  * 1. 每次调用都经过权限检查（`auto` 模式下由硬边界与静态规则裁决，不弹出确认框）。
  * 2. cwd 的范围与写入相同：根目录（工作区 + 显式配置的额外目录）之外位于家目录或系统目录中的位置拒绝。
  * 3. 凭证不进入子进程，输出中出现的凭证明文也要屏蔽，见下。
- * 4. 前台命令按停滞判定终止，输出经投递限制后交给模型，防止耗尽上下文；转入后台的命令由
- *    服务进程级的任务表持有（`CommandPort`），由模型、用户或应用退出结束，每条输出流只保留最近的一段。
+ * 4. 命令不因没有输出而被终止：长时间没有输出且进程树空闲时转入后台并通知模型，输出经投递限制后交给模型，
+ *    防止耗尽上下文；转入后台的命令由服务进程级的任务表持有（`CommandPort`），由模型、用户或应用退出结束，
+ *    每条输出流只保留最近的一段。
  * 5. 不对 shell 解释符做「安全化」处理，原样执行裁决过的命令。
  * 6. 在有内核沙箱的平台上再加一层（`process/sandbox.ts`）：这一层不检查命令文本，
  *    它弥补的正是前五条无法覆盖的部分，即未预料到的写法。
@@ -428,8 +429,9 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
       '用于构建、测试、包管理、git 等操作。命令会流式回传输出。' +
       '需要写入脚本或配置文件后立即运行时，在同一次调用的 files 中给出这些文件：执行命令前依次写入，全部写入成功后才执行命令。' +
       (opts.background
-        ? `未指定 background 时等待命令结束；等待超过 wait_seconds（缺省 ${FOREGROUND_WAIT_SECONDS} 秒）或等待期间用户发来消息时，` +
-          '命令转入后台继续运行，本次结果给出任务编号与已产生的输出。' +
+        ? `未指定 background 时等待命令结束；等待超过 wait_seconds（缺省 ${FOREGROUND_WAIT_SECONDS} 秒）、等待期间用户发来消息，` +
+          '或命令连续 timeout_ms 没有输出且进程树空闲时，命令转入后台继续运行，本次结果给出任务编号与已产生的输出。' +
+          '已在后台的命令出现同样的情况时，以一条消息告知。' +
           '转入后台之后按已产生的输出与已用时长判断：需要结果时用 background_command 的 wait_seconds 继续等待，' +
           '判断无法在合理时间内完成时停止该命令并调整做法。' +
           '后台命令结束时结果作为回执消息送达；用 background_command 按任务编号读取至今的输出、等待命令结束或停止命令。'
@@ -477,8 +479,8 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
           type: 'integer',
           description:
             `无输出时限（毫秒），默认 ${DEFAULT_TIMEOUT_MS}，上限 ${MAX_TIMEOUT_MS}，超过按上限执行。` +
-            '命令在该时长内没有输出时检查它的进程树：仍在占用 CPU 或读写磁盘就继续运行，' +
-            '两者都没有时才判定为停滞并终止。命令本身不限总时长',
+            '命令在该时长内没有输出时检查它的进程树：仍在占用 CPU 或读写磁盘就继续等待，' +
+            '两者都没有时转入后台或以消息告知，命令继续运行，不被终止。命令本身不限总时长',
         },
         probe_url: {
           type: 'string',
@@ -496,7 +498,7 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
                   '可用 background_command 的 input 写入（与 REPL、命令行向导等交互程序交互）。' +
                   '用于开发服务器、监听进程、交互程序等不自行退出的命令。' +
                   '构建、测试、安装、远程命令等会自行结束的命令优先不指定：等待超过 wait_seconds 或用户发来消息时命令自动转入后台。' +
-                  '以 background 启动的命令不按 timeout_ms 判定停滞；其余命令转入后台之后仍按 timeout_ms 判定。不能与 probe_url 同时使用',
+                  '以 background 启动的命令不做 timeout_ms 的无输出检查；其余命令转入后台之后仍做该检查。不能与 probe_url 同时使用',
               },
               wait_seconds: {
                 type: 'number',
@@ -686,20 +688,32 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
         return text
       }
 
-      // 等待与收尾的规则集中在 `collectProcess` 中：完成判据是进程退出而不是管道 EOF，
-      // 超时与中断都终止进程树。此处只负责把字节转换为结果。
-      //
-      // 判据是「停滞」而不是「运行太久」：按总时长判定时，一条仍在逐页处理的长任务与一条停滞的
-      // 命令在 600 秒时被同样终止，已完成的输出随之丢失（实测一套 25 页 PPT 的重建需要
-      // 15–20 分钟，模型连续四次在 600 秒被终止后改为放到后台轮询，又重复启动一份）。
-      // 没有输出满 `timeout` 时检查进程树是否仍在占用 CPU 或读写磁盘，两者都没有时才终止。命令本身不设总时长：
-      // 仍在工作的命令没有理由被终止；前台等待的上限只交回控制权（`foregroundWait`），不终止命令。
-      // 判定只看启动方式：以 background 启动的命令（服务进程、监听进程）长时间无输出是常态，不判定；
-      // 前台启动的命令声明了会自行结束，转入后台之后仍按停滞终止。不要改为按是否已转入后台判定：
-      // 阻塞于等待输入的命令在等待上限到期后转入后台，将永不结束。
+      /*
+       * 无输出检查：连续 `timeout` 没有输出、且进程树没有占用 CPU 或读写磁盘时交给模型判断，不终止命令。
+       * 没有输出且进程树空闲不能证明命令已失效：等待网络应答的命令同样如此，终止它会丢失即将到达的结果。
+       * 前台等待中出现时结束等待、转入后台（`foregroundWait` 的 `stalled`），本次结果写明情况；已在后台时
+       * 经任务表投递一条消息（`CommandPort.notify`），发起一轮。同一段无输出只处理一次（`collectProcess`）。
+       * 以 background 启动的命令（服务进程、监听进程）长时间无输出是常态，不检查；前台启动的命令声明了
+       * 会自行结束，转入后台之后仍检查：阻塞于等待的命令在后台永不结束，需要由模型停止。
+       * 转入后台的过程中（`detached` 已置位、任务编号尚未取得）出现的一次记入 `stallDue`，取得编号后投递。
+       */
+      let stalled: () => void = () => {}
+      const stalledInForeground = new Promise<'stalled'>((resolve) => {
+        stalled = () => resolve('stalled')
+      })
+      let notify: (() => void) | null = null
+      let stallDue = false
+      const onIdle = () => {
+        if (!detached) stalled()
+        else if (notify) notify()
+        else stallDue = true
+      }
+
+      // 等待与收尾的规则集中在 `collectProcess` 中：完成判据是进程退出而不是管道 EOF，中断时终止进程树。
+      // 此处只负责把字节转换为结果。命令本身不设总时长：按总时长判定时，一条仍在逐页处理的长任务与一条
+      // 阻塞的命令在同一时刻被同样终止，已完成的输出随之丢失（实测一套 25 页 PPT 的重建需要 15–20 分钟）。
       const collecting = collectProcess(proc, {
-        ...(background ? {} : { idleMs: timeout }),
-        busy: () => treeBusy(proc.pid),
+        ...(background ? {} : { idle: { ms: timeout, busy: () => treeBusy(proc.pid), onIdle } }),
         signal: halt.signal,
         onText: (channel, text) => emit(channel, redactors[channel].push(text)),
         // 不调用 flush 会静默丢弃输出末尾，这比泄露更难发现，因为无人逐字节核对。
@@ -728,13 +742,13 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
       }
 
       /*
-       * 等待在四种情况下结束：命令退出；`background` 为真（不等待）；等待到达 `waitSeconds`；等待期间本会话收到用户的
-       * 「调整方向」消息。后三种命令继续运行，句柄交给任务表，本次结果写明任务编号与已产生的输出。
+       * 等待在五种情况下结束：命令退出；`background` 为真（不等待）；等待到达 `waitSeconds`；等待期间本会话收到用户的
+       * 「调整方向」消息；无输出检查触发。后四种命令继续运行，句柄交给任务表，本次结果写明任务编号与已产生的输出。
        */
       const ended =
         owner === null || background
           ? null
-          : await foregroundWait(owner.port, collecting, waitSeconds * 1000)
+          : await foregroundWait(owner.port, collecting, waitSeconds * 1000, stalledInForeground)
       if (owner !== null && ended !== 'exited') {
         ctx.signal.removeEventListener('abort', haltWithRun)
         detached = true
@@ -757,7 +771,7 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
             // `got` 只含转入后台之前的输出，判定与回执使用保留的那份：`pipelineExit` 与 `sandboxHint` 读取 stderr 的末尾。
             const out = keptOutput()
             const kept = { ...got, stdout: out.stdout, stderr: out.stderr }
-            const summary = settledSummary(kept, statuses, sandbox.active, timeout, args.timeout_ms)
+            const summary = settledSummary(kept, statuses, sandbox.active)
             const notes = droppedNote(out.dropped) + (late.incomplete ? WATCH_INCOMPLETE : '')
             return {
               receipt: receiptBody(ctx, command, summary.message + notes, kept),
@@ -765,17 +779,16 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
             }
           }),
         })
+        const stallNote = `${stallFact(timeout, args.timeout_ms)}，命令仍在运行。需要时用 background_command 读取输出、继续等待或停止`
+        notify = () => owner.port.notify(id, stallNote)
+        if (stallDue) notify()
         const now = keptOutput()
         const delivered = deliverStreams(ctx, command, now.stdout, now.stderr)
         return {
           status: 'success',
           message:
             wrote +
-            (ended === 'waited'
-              ? `命令在 ${waitSeconds} 秒内没有结束，已转入后台继续运行`
-              : ended === 'message'
-                ? '等待期间用户发来新消息，命令转入后台继续运行'
-                : '命令已在后台启动') +
+            detachedHead(ended, waitSeconds, stallFact(timeout, args.timeout_ms)) +
             `，任务编号 ${id}；结束时结果作为回执消息送达，已产生的输出见 stdout / stderr` +
             droppedNote(now.dropped) +
             (watched.incomplete ? WATCH_INCOMPLETE : ''),
@@ -792,25 +805,47 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
       const watched = await closeWindow()
       const delivered = deliverStreams(ctx, command, got.stdout, got.stderr)
       const watchNote = watched.incomplete ? WATCH_INCOMPLETE : ''
-      const summary = settledSummary(got, statuses, sandbox.active, timeout, args.timeout_ms)
+      const summary = settledSummary(got, statuses, sandbox.active)
       return {
         // 非零退出码是事实而不是异常：模型需要取得失败输出才能修复。
         status: summary.ok ? 'success' : 'failure',
         message: wrote + summary.message + watchNote,
-        data: got.timedOut
-          ? { ...delivered.data, timedOut: true }
-          : { exitCode: summary.exitCode, ...delivered.data },
+        data: { exitCode: summary.exitCode, ...delivered.data },
         ...withWritten(watched.changes),
         ...(delivered.resources.length ? { resources: delivered.resources } : {}),
-        ...(got.timedOut ? { errorKind: 'timeout' } : {}),
       }
     },
   }
 }
 
 /**
- * 前台等待：命令退出时为 `exited`，到达 `waitMs` 时为 `waited`，本会话收到用户的「调整方向」消息时为 `message`。
- * 后两种由调用方把命令转入后台。
+ * 无输出检查触发时的事实陈述。`requested` 是调用参数中的 `timeout_ms` 原值。
+ *
+ * 请求的时限超过上限时必须说明：实测模型传 2400000 后在 600 秒收到结果，
+ * 不说明时它无从得知是上限所致。
+ */
+function stallFact(timeout: number, requested: unknown): string {
+  const asked = Number(requested)
+  const capped =
+    asked > MAX_TIMEOUT_MS ? `（请求的 ${asked}ms 超过上限，按 ${MAX_TIMEOUT_MS}ms 执行）` : ''
+  return `命令连续 ${timeout / 1000} 秒没有输出${capped}，检查时它的进程树也没有占用 CPU、没有读写磁盘`
+}
+
+/** 转入后台时结果的第一句，按前台等待的结束原因给出；`ended` 为 null 表示以 background 启动。 */
+function detachedHead(
+  ended: 'waited' | 'message' | 'stalled' | null,
+  waitSeconds: number,
+  stall: string,
+): string {
+  if (ended === 'waited') return `命令在 ${waitSeconds} 秒内没有结束，已转入后台继续运行`
+  if (ended === 'message') return '等待期间用户发来新消息，命令转入后台继续运行'
+  if (ended === 'stalled') return `${stall}，已转入后台继续运行`
+  return '命令已在后台启动'
+}
+
+/**
+ * 前台等待：命令退出时为 `exited`，到达 `waitMs` 时为 `waited`，本会话收到用户的「调整方向」消息时为 `message`，
+ * 无输出检查触发时为 `stalled`。后三种由调用方把命令转入后台。
  *
  * `steered` 只因本函数的中止而拒绝；其他原因的拒绝不结束等待，命令不因端口故障失去持有方，等待仍由退出或上限结束。
  */
@@ -818,7 +853,8 @@ async function foregroundWait(
   port: CommandPort,
   collecting: Promise<unknown>,
   waitMs: number,
-): Promise<'exited' | 'waited' | 'message'> {
+  stalled: Promise<'stalled'>,
+): Promise<'exited' | 'waited' | 'message' | 'stalled'> {
   const done = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
@@ -831,6 +867,7 @@ async function foregroundWait(
       new Promise<'waited'>((resolve) => {
         timer = setTimeout(() => resolve('waited'), waitMs)
       }),
+      stalled,
     ])
   } finally {
     clearTimeout(timer)
@@ -838,34 +875,13 @@ async function foregroundWait(
   }
 }
 
-/**
- * 命令结束后的判定与说明：前台结果与后台回执共用。观察范围与输出丢弃的说明不在此处，由两处各自附加。
- * `requestedTimeout` 是调用参数中的 `timeout_ms` 原值。
- */
+/** 命令结束后的判定与说明：前台结果与后台回执共用。观察范围与输出丢弃的说明不在此处，由两处各自附加。 */
 function settledSummary(
   got: CollectedProcess,
   statuses: readonly number[] | null,
   sandboxActive: boolean,
-  timeout: number,
-  requestedTimeout: unknown,
 ): { ok: boolean; message: string; exitCode: number } {
   const held = got.backgroundHeld ? BACKGROUND_HELD : ''
-  if (got.timedOut) {
-    // 请求的时限超过上限时必须说明：实测模型传 2400000 后在 600 秒被终止，
-    // 不说明时它无从得知是上限所致，会按「命令出错」处理。
-    const requested = Number(requestedTimeout)
-    const capped =
-      requested > MAX_TIMEOUT_MS
-        ? `；请求的 ${requested}ms 超过上限，按 ${MAX_TIMEOUT_MS}ms 执行`
-        : ''
-    return {
-      ok: false,
-      exitCode: got.exitCode,
-      message:
-        `命令连续 ${timeout / 1000} 秒没有输出，检查时它的进程树也没有占用 CPU、没有读写磁盘，` +
-        `判定为停滞，已终止${capped}。常见原因：等待输入、等待网络、后台进程未结束${held}`,
-    }
-  }
   const exit = pipelineExit(got.exitCode, statuses, got.stderr)
   return {
     ok: exit.exitCode === 0,

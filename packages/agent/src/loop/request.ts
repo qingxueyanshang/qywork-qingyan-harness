@@ -25,7 +25,6 @@ import {
   estimateMessage,
   estimateSchemas,
   estimateText,
-  STREAM_IDLE_TIMEOUT_MS,
   TEXT_FEATURES,
   THUMBNAIL_EDGE,
   videoOutOfRange,
@@ -52,25 +51,9 @@ export function requestConfiguration(
         ? null
         : Math.min(req.maxOutputTokens, adapter.spec.maxOutputTokens ?? req.maxOutputTokens),
     effort: req.effort ?? null,
-    idleTimeoutMs: req.idleTimeoutMs,
     toolCount: req.tools.length,
     messageCount: req.messages.length,
   }
-}
-
-/**
- * 按思考档位放宽流空闲上限，结果写入 `ChatRequest.idleTimeoutMs`，由传输层执行。
- *
- * 基准 180 秒针对常规档位。高档位下模型在首个 token 之前的思考时间较长：`xhigh`/`max`
- * 在长 prompt 上实测超过三分钟，此时中断的是一次正常请求。
- * 误判的代价（中断慢请求）远大于漏判（多等待一段时间），因此取较宽的值。
- *
- * 本规则不违反「不按模型名推测行为」：档位是用户显式选择的配置，不是从模型名推测的。
- */
-export function idleTimeoutFor(effort: ChatRequest['effort']): number {
-  if (effort === 'max') return STREAM_IDLE_TIMEOUT_MS * 3
-  if (effort === 'xhigh') return STREAM_IDLE_TIMEOUT_MS * 2
-  return STREAM_IDLE_TIMEOUT_MS
 }
 
 /**

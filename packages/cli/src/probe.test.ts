@@ -109,7 +109,6 @@ test.each([true, false])(
         tools: [],
         effort: 'high',
         maxOutputTokens: 2048,
-        idleTimeoutMs: 1000,
       })) {
       }
       expect(bodies.at(-1)?.reasoning_effort).toBe('high')

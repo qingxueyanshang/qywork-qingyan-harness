@@ -52,14 +52,13 @@ const NEWLINE = String.fromCharCode(10)
  * （例如该模型不接受图片）推迟到五次重发之后才显示。第三方接口已证实可恢复的模糊拒绝
  * 由 `ai/errors.ts` 精确归入 `provider_unavailable`，此处不再按文案分支判断。
  *
- * **超时与断连同等处理。** `stream_idle_timeout` 是传输层按字节空闲中断的流，连接已判定失效；
- * 连接超时（`timedOut` 的 `network_error`）是等待 `PROVIDER_HTTP.timeout` 后响应头仍未返回，
- * 处理相同。中断后不重发意味着本轮必然失败；重复推理的代价由重发窗口限制：正文已显示的部分
- * 作为上一条保留，不重新执行。
+ * **超时与断连同等处理。** 连接超时（`timedOut` 的 `network_error`）是等待 `PROVIDER_HTTP.timeout`
+ * 后响应头仍未返回，与连接被重置、提前关闭处理相同。中断后不重发意味着本轮必然失败；重复推理的代价
+ * 由重发窗口限制：正文已显示的部分作为上一条保留，不重新执行。
+ * 响应头到达之后不因静默判定失败（`ai` 的 `transport.ts`），本集合中没有按静默产生的失败码。
  */
 const RESENDABLE_CODES: ReadonlySet<string> = new Set([
   'network_error',
-  'stream_idle_timeout',
   'provider_unavailable',
   'rate_limited',
 ])
@@ -300,7 +299,6 @@ export async function* sendTurn(
           pe.transport.cloudRequestId ?? null,
         )
       }
-      if (pe?.transport?.hedge) persist.markRequestHedge(requestId, pe.transport.hedge)
       const recordDecision = (
         decision: ProviderRetryDecision,
         attempt: number | null = null,
@@ -323,8 +321,8 @@ export async function* sendTurn(
        *
        * 对端明确报告了失败（HTTP 错误状态或流内错误事件，见 `ProviderError.rejected`）记为 `rejected`；
        * 其余情况是连接层未成功，是否送达、是否计费均无从判断，只能记为 `uncertain`。
-       * 不要按 `code === 'stream_idle_timeout'` 判定：那会把一次「未连接成功」
-       * 记为「provider 已拒绝」，这是无依据的确定性。
+       * 不要按错误码判定：`network_error` 同时覆盖未连接成功与连接中途被重置，按码判定会把
+       * 后者记为「provider 已拒绝」，这是无依据的确定性。
        *
        * **用量与终态相互独立。** 流在结束之前中断时，provider 通常已经报告过用量
        * （实测：断流样本带有 `completion_tokens` 6476/5126）。该字段是实际数值，
@@ -395,7 +393,7 @@ export async function* sendTurn(
        *
        * `errno` 与 SDK 的英文原文是排查的依据，不在界面显示：传输层失败的正文只是分类说明，
        * 不包含具体错误码。缺少这行日志时，账本中只有分类说明，
-       * 事后无法区分 `ECONNRESET`（对端重置）与本地空闲超时中止。
+       * 事后无法区分 `ECONNRESET`（对端重置或系统保活判定断开）与响应头之前的连接超时。
        *
        * 读取 `cause` 而不是 `err`：执行到此处时 `err` 已是归类后的
        * `ProviderError`，其 `code` 是 `network_error` 这类分类码，
@@ -747,13 +745,12 @@ async function* consumeStream(
         break
       }
       case 'tool_call_progress':
-        // 参数进度只提供给界面显示；空闲计时在传输层按字节计算，不依据事件。
+        // 参数进度只提供给界面显示。
         yield { type: 'tool.generating', runId: input.runId, at: ev.at }
         break
       case 'response_started':
         // 只作为传输遥测边界；不产生模型可见内容或 UI step。
         persist.markRequestHeaders(turn.requestId, ev.headersAt, ev.cloudRequestId ?? null)
-        if (ev.hedge) persist.markRequestHedge(turn.requestId, ev.hedge)
         yield {
           type: 'run.request',
           runId: input.runId,

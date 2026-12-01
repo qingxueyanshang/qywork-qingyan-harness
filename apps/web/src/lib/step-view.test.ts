@@ -81,32 +81,6 @@ describe('请求结果只显示产品文案', () => {
     )
   })
 
-  /** 补发过第二份请求时两份都可能计费，结果列须注明，逐请求表才能与服务商账单对照。 */
-  test('补发过第二份请求时在结果后注明，并区分采用的是哪一份', () => {
-    const base = {
-      finishReason: 'stop',
-      errorMessage: null,
-      diagnostic: null,
-    } as const
-    expect(requestOutcome({ ...base, status: 'received', hedge: { won: true } })).toBe(
-      '已完成，采用补发的请求',
-    )
-    expect(requestOutcome({ ...base, status: 'received', hedge: { won: false } })).toBe(
-      '已完成，已补发',
-    )
-    expect(requestOutcome({ ...base, status: 'received', hedge: null })).toBe('已完成')
-    expect(
-      requestOutcome({
-        ...base,
-        status: 'uncertain',
-        finishReason: '',
-        errorMessage: '连接被断开',
-        diagnostic: { retry: { decision: 'resend' } },
-        hedge: { won: false },
-      }),
-    ).toBe('连接被断开，已自动重发，已补发')
-  })
-
   /** 同一个错误码对应多种原因：按码写标签会使表中的原因与读数条不一致。 */
   test('失败时显示请求行的报错正文，没有正文时按状态显示', () => {
     expect(outcome({ status: 'uncertain', errorMessage: '请求超时' })).toBe('请求超时')

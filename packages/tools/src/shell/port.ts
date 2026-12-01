@@ -43,6 +43,11 @@ export interface CommandPort {
      */
     settled: Promise<{ receipt: string | null; fileChanges: FileChange[] }>
   }): string
+  /**
+   * 为一条仍在运行的后台命令向本会话投递一条消息，与回执经同一投递入口，同样发起一轮。
+   * 用于命令长时间没有输出时交给模型判断（`run_command`）。不在本会话的任务表中时不投递。
+   */
+  notify(id: string, text: string): void
   /** 本会话正在后台运行的命令。 */
   list(): { id: string; command: string }[]
   /** 本会话仍有后台任务在运行的轮次（`adopt` 的 `runId`），不重复。 */

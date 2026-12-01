@@ -23,7 +23,7 @@
  */
 
 import type { ProviderEvent, ProviderUsage, WireMessage, WireToolCall } from '@qywork/ai'
-import { buildAdapter, lookupModel, STREAM_IDLE_TIMEOUT_MS } from '@qywork/ai'
+import { buildAdapter, lookupModel } from '@qywork/ai'
 
 /**
  * 一个待测端点。
@@ -154,7 +154,6 @@ async function streamOnce(
     messages,
     tools: opts.tools ? [WEATHER] : [],
     maxOutputTokens: 2048,
-    idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS,
     // `ThinkingRequest` 只有 adaptive / budget 两档，没有关闭档：
     // 不发送该字段即不请求思考，因此 `noThink` 只影响下方几条断言的期望值。
     ...(opts.cacheKey ? { cacheKey: opts.cacheKey } : {}),

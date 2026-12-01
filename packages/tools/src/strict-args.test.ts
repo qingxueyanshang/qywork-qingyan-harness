@@ -78,6 +78,7 @@ function commandPort(stopped: string[]): CommandPort {
     adopt: () => {
       throw new Error('本用例不启动命令')
     },
+    notify: () => {},
     list: () => [{ id: TASK, command: running.command }],
     heldRuns: () => [],
     output: (id) => (id === TASK ? { ...running, dropped: { stdout: 0, stderr: 0 } } : null),
@@ -243,7 +244,6 @@ async function restoredArguments(
       messages: [{ role: 'user', content: '调用工具' }],
       tools,
       maxOutputTokens: null,
-      idleTimeoutMs: 10_000,
     })) {
       if (event.type === 'tool_calls') return event.calls.map((c) => c.arguments)
     }

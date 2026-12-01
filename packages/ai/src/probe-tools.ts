@@ -101,7 +101,6 @@ export async function probeToolCalls(
         messages,
         tools,
         maxOutputTokens: 2048,
-        idleTimeoutMs: 60_000,
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       })) {
         thinkingObserved ||= hasThinkingEvidence(event)

@@ -1,6 +1,6 @@
 /**
  * 覆盖范围：`loop/attempt.ts` 的逐请求账在真实 HTTP 故障下写入的记录
- * （`openRequest` / `markRequestSent` / `markRequestHeaders` / `markRequestHedge` / `settleRequest`），
+ * （`openRequest` / `markRequestSent` / `markRequestHeaders` / `settleRequest`），
  * 与 `@qywork/ai` 的 `providers/fault-server.test-helper.ts` 三协议故障端点。
  *
  * 另覆盖响应头中的云端请求号（`@qywork/ai` 的 `CLOUD_REQUEST_ID_HEADER`）经三种协议的适配器写入账本行；
@@ -19,7 +19,6 @@ import {
   DEFAULT_DENSITY,
   type LlmAdapter,
   lookupModel,
-  ProviderError,
   type ProviderEvent,
 } from '@qywork/ai'
 import {
@@ -36,7 +35,6 @@ import {
   markProviderRequestContent,
   markProviderRequestFirstEvent,
   markProviderRequestHeaders,
-  markProviderRequestHedge,
   markProviderRequestSent,
   openProviderRequest,
   Store,
@@ -87,7 +85,6 @@ function ledger(): Ledger {
     markRequestSent: (id) => markProviderRequestSent(store, id as never),
     markRequestHeaders: (id, at, cloudRequestId) =>
       markProviderRequestHeaders(store, id as never, at, cloudRequestId),
-    markRequestHedge: (id, hedge) => markProviderRequestHedge(store, id as never, hedge),
     markRequestFirstEvent: (id) => markProviderRequestFirstEvent(store, id as never),
     markRequestContent: (id, at) => markProviderRequestContent(store, id as never, at),
     settleRequest: (id, status, usage, errorCode, finishReason, errorMessage) =>
@@ -145,7 +142,6 @@ async function runAgainst(
     systemPrompt: 'sys',
     makeToolContext: baseCtx,
     persist: ledgerUnderTest.persist,
-    streamIdleTimeoutMs: 2_000,
     sleep,
   })
   const events: AgentEvent[] = []
@@ -267,73 +263,6 @@ test('用量已回报后流中断：终态非 received，已收到的用量保�
     await fault.stop()
   }
 }, 30_000)
-
-/**
- * 补发记录进入请求账：两份都没有返回响应头时经诊断中的传输读数写入，补发的一份被采用时经 `response_started` 写入。
- * 补发本身由 `@qywork/ai` 的 `transport-hedge.test.ts` 覆盖；此处的适配器直接产出带补发记录的事件。
- */
-test('补发记录写入请求账：两份都未返回时随失败写入，补发的一份被采用时随响应头写入', async () => {
-  const led = ledger()
-  const inner = fakeAdapter([null], 'deepseek-flash')
-  let calls = 0
-  const adapter: LlmAdapter = {
-    ...inner,
-    async *stream(): AsyncGenerator<ProviderEvent, void, unknown> {
-      calls++
-      yield { type: 'request_prepared', measuredInputTokens: 1 }
-      if (calls === 1) {
-        const err = new ProviderError({
-          code: 'network_error',
-          message: '连接超时',
-          provider: 'openai_responses',
-          timedOut: true,
-        })
-        err.transport = {
-          status: null,
-          headersAfterMs: null,
-          headersAt: null,
-          bytes: 0,
-          sinceLastByteMs: null,
-          keepAliveLines: 0,
-          hedge: { sentAt: 1_700_000_180_000, won: false },
-        }
-        throw err
-      }
-      yield {
-        type: 'response_started',
-        headersAt: Date.now(),
-        hedge: { sentAt: 1_700_000_360_000, won: true },
-      }
-      yield { type: 'text_delta', delta: '完成', at: Date.now() }
-      yield { type: 'done', stopReason: 'end_turn', rawStopReason: 'completed' }
-    },
-  }
-  try {
-    const loop = new AgentLoop({
-      adapter,
-      registry: new ToolRegistry(),
-      systemPrompt: 'sys',
-      makeToolContext: baseCtx,
-      persist: led.persist,
-      sleep: async () => {},
-    })
-    for await (const _ of loop.run({
-      compactPercent: 80,
-      runId: led.runId,
-      history: [],
-      signal: new AbortController().signal,
-    })) {
-      // 只需执行完毕
-    }
-    const [failed, received] = led.rows()
-    expect(failed?.status).toBe('uncertain')
-    expect(failed?.hedge).toEqual({ sentAt: 1_700_000_180_000, won: false })
-    expect(received?.status).toBe('received')
-    expect(received?.hedge).toEqual({ sentAt: 1_700_000_360_000, won: true })
-  } finally {
-    led.close()
-  }
-})
 
 /**
  * 缓存写入的 1 小时档随用量写入账本行，并经 `mergeUsage` 按分档计价。上游回报分档的解析由 `@qywork/ai` 的

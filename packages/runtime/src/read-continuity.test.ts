@@ -119,7 +119,6 @@ function persistence(store: Store, compactions: { count: number }): LoopPersiste
     nextSeq: () => ++seq,
     markImagesUndelivered: () => [],
     markRequestHeaders: () => {},
-    markRequestHedge: () => {},
     markRequestFirstEvent: () => {},
     markRequestContent: () => {},
     recordRequestDiagnostic: () => {},

@@ -34,7 +34,6 @@ function persistence(): LoopPersistence {
     nextSeq: () => ++seq,
     markImagesUndelivered: () => [],
     markRequestHeaders: () => {},
-    markRequestHedge: () => {},
     markRequestFirstEvent: () => {},
     markRequestContent: () => {},
     recordRequestDiagnostic: () => {},

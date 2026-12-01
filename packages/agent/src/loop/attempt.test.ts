@@ -1,6 +1,6 @@
 /**
  * 覆盖 `loop/attempt.ts`：一轮请求的发送与事件消费（通道顺序、思考密文、参数进度）、
- * 流停滞与停止、断流后的账本记录与重发形状，以及逐请求传输证据。
+ * 连接中途被重置与停止、断流后的账本记录与重发形状，以及逐请求传输证据。
  */
 
 import { describe, expect, test } from 'bun:test'
@@ -9,7 +9,6 @@ import { buildAdapter, classifyProviderError, lookupModel, ProviderError } from 
 import {
   FAULT_PROTOCOLS,
   type FaultMode,
-  type FaultServer,
   faultBaseUrl,
   startFaultServer,
 } from '@qywork/ai/fault-server.test-helper'
@@ -289,38 +288,34 @@ describe('流式通道的顺序', () => {
   })
 })
 
-describe('流停滞时必须有终态，不能无限期挂起', () => {
-  function loopAgainst(fault: FaultServer, idleMs: number): AgentLoop {
-    return new AgentLoop({
-      adapter: buildAdapter({
-        kind: 'openai_responses',
-        model: 'deepseek-flash',
-        apiKey: 'sk-fault',
-        baseUrl: fault.openaiBaseUrl,
-      }),
-      registry: new ToolRegistry(),
-      systemPrompt: 's',
-      makeToolContext: baseCtx,
-      persist: noopPersistence(),
-      streamIdleTimeoutMs: idleMs,
-      // 本组检查超时判据与接收次数，退避时长由 `resend-policy.test.ts` 锁定。
-      sleep: async () => {},
-    })
-  }
-
-  async function runAgainst(
-    mode: FaultMode,
-    runId: string,
-    idleMs = 150,
-  ): Promise<{ types: string[]; receipts: number; code: string; message: string }> {
-    const fault = startFaultServer(mode)
+/**
+ * 响应头之后连接被重置是可重发的连接失败（`network_error`）：每次重发都实际发出，
+ * 额度用尽后本轮以 run.error 与 run.finished 结束，账本中不留下始终为 running 的记录。
+ */
+describe('响应头之后连接被重置：原样重发，额度用尽后有终态', () => {
+  test('每次重置都原样重发，额度用尽后以 network_error 结束', async () => {
+    const fault = startFaultServer('headers_then_reset')
     const types: string[] = []
     let code = ''
     let message = ''
     try {
-      for await (const ev of loopAgainst(fault, idleMs).run({
+      const loop = new AgentLoop({
+        adapter: buildAdapter({
+          kind: 'openai_responses',
+          model: 'deepseek-flash',
+          apiKey: 'sk-fault',
+          baseUrl: fault.openaiBaseUrl,
+        }),
+        registry: new ToolRegistry(),
+        systemPrompt: 's',
+        makeToolContext: baseCtx,
+        persist: noopPersistence(),
+        // 本组检查重发次数与终态，退避时长由 `resend-policy.test.ts` 锁定。
+        sleep: async () => {},
+      })
+      for await (const ev of loop.run({
         compactPercent: 80,
-        runId: runId as never,
+        runId: 'rn_reset' as never,
         history: [],
         signal: new AbortController().signal,
       })) {
@@ -330,47 +325,23 @@ describe('流停滞时必须有终态，不能无限期挂起', () => {
           message = ev.message
         }
       }
-      return { types, receipts: fault.receipts.length, code, message }
     } finally {
       await fault.stop()
     }
-  }
-
-  test('响应头之后的静默判定为超时，读数为「未收到后续数据」', async () => {
-    const result = await runAgainst('headers_then_silence', 'rn_1')
-    expect(result.code).toBe('stream_idle_timeout')
-    // 响应头已到达，因此读数为「未收到后续数据」，而不是「未收到响应」。
-    expect(result.message).toMatch(/未收到后续数据/)
-    expect(result.message).not.toMatch(/未收到响应/)
-    // 必须有终态。没有 run.finished 时，账本中会留下一条始终为 running 的记录。
-    expect(result.types).toContain('run.finished')
-  }, 20_000)
-
-  test('正文之前的静默原样重发，额度用尽后才进入终态', async () => {
-    const result = await runAgainst('headers_then_silence', 'rn_2')
-    expect(result.code).toBe('stream_idle_timeout')
-    expect(result.types.filter((t) => t === 'run.retrying')).toHaveLength(ALL_RESENDS)
-    expect(result.message).toMatch(
-      new RegExp(`^模型响应中断，\\d+ 秒未收到后续数据，已重发 ${ALL_RESENDS} 次$`),
-    )
+    expect(code).toBe('network_error')
+    expect(types.filter((t) => t === 'run.retrying')).toHaveLength(ALL_RESENDS)
+    // 连接错误不是按时间判定的失败，不附带静默读数。
+    expect(message).toBe(`连接被断开，已重发 ${ALL_RESENDS} 次`)
     // 每次尝试都已实际发出：服务端的接收次数等于首发次数加重发次数。
-    expect(result.receipts).toBe(ALL_RESENDS + 1)
-  }, 20_000)
-
-  test('保活行维持的流不受影响：超时按字节间隔计算，不按总时长', async () => {
-    // 夹具发送 5 行保活、每行间隔 80 ms，总时长不短于 400 ms。空闲上限取 350 ms：短于总时长，
-    // 本用例因此证明超时不按总时长计算；为行间隔的 4 倍以上，负载高时单次间隔延长也不会触发超时。
-    const result = await runAgainst('keepalive_then_ok', 'rn_4', 350)
-    expect(result.types).not.toContain('run.error')
-    expect(result.types).toContain('run.finished')
-    expect(result.receipts).toBe(1)
+    expect(fault.receipts.length).toBe(ALL_RESENDS + 1)
+    expect(types).toContain('run.finished')
   }, 20_000)
 })
 
 /**
  * 传输层接管响应体期间点击停止。
  *
- * 超时中断与用户停止在适配器中都表现为流出错，只有 run 的中止信号能区分两者；
+ * 连接中断与用户停止在适配器中都表现为流出错，只有 run 的中止信号能区分两者；
  * 归类错误时，用户点击停止后界面会显示自动重连。
  */
 
@@ -404,8 +375,6 @@ describe('监督期间点击停止，不报告断流，也不再发送请求', (
       systemPrompt: 's',
       makeToolContext: baseCtx,
       persist,
-      // 空闲上限设为远大于停止时刻：停止必须由用户触发，而不是由监督触发。
-      streamIdleTimeoutMs: 5_000,
     })
     const types: string[] = []
     let stopReason = ''
@@ -431,7 +400,7 @@ describe('监督期间点击停止，不报告断流，也不再发送请求', (
     }
   }
 
-  // 三种协议都必须通过：超时中断与用户停止的归类在每个适配器中各实现一次，只验证一种协议会遗漏另外两种。
+  // 三种协议都必须通过：连接中断与用户停止的归类在每个适配器中各实现一次，只验证一种协议会遗漏另外两种。
   for (const protocol of FAULT_PROTOCOLS) {
     for (const mode of ['hung_error_body', 'headers_then_silence'] as const) {
       test(`${protocol.kind} 在 ${mode} 期间停止：run 以 user_interrupt 结束，不再发送请求`, async () => {
@@ -465,12 +434,14 @@ describe('监督期间点击停止，不报告断流，也不再发送请求', (
  * 截断处恰好是合法 JSON 时也不会产生 `argumentsError`。按其执行即以不完整的参数执行操作。
  */
 
-describe('工具参数流贯穿适配器、空闲计时和界面事件', () => {
+describe('工具参数流贯穿适配器、传输层和界面事件', () => {
   const kinds = ['openai_responses', 'openai_chat_completions', 'anthropic_messages'] as const
   type Kind = (typeof kinds)[number]
   const encode = new TextEncoder()
-  /** 首个真实参数片段之前的保活轮数。总时长必须长于被测的空闲上限。 */
+  /** 首个真实参数片段之前的保活轮数。 */
   const HEARTBEATS = 8
+  /** `reset` 在发送该数量的参数片段之后重置连接：已收到的参数不完整。 */
+  const RESET_AFTER_PARTS = 2
   const sse = (event: Record<string, unknown>) =>
     `${event.type ? `event: ${event.type}\n` : ''}data: ${JSON.stringify(event)}\n\n`
 
@@ -554,7 +525,7 @@ describe('工具参数流贯穿适配器、空闲计时和界面事件', () => {
     }
   }
 
-  async function exercise(kind: Kind, mode: 'continuous' | 'stall' | 'heartbeat' | 'cancel') {
+  async function exercise(kind: Kind, mode: 'continuous' | 'reset' | 'heartbeat' | 'cancel') {
     let requests = 0
     let executions = 0
     let parametersComplete = false
@@ -568,8 +539,8 @@ describe('工具参数流贯穿适配器、空闲计时和界面事件', () => {
       port: 0,
       fetch() {
         requests++
-        const broken = requests === 1 && (mode === 'stall' || mode === 'heartbeat')
-        const tool = requests === 1 || (mode === 'stall' && requests === 2)
+        const broken = requests === 1 && (mode === 'reset' || mode === 'heartbeat')
+        const tool = requests === 1 || (mode === 'reset' && requests === 2)
         const frames = wire(kind, tool)
         if (!tool)
           return new Response(frames.start + frames.delta('完成') + frames.end, {
@@ -589,9 +560,11 @@ describe('工具参数流贯穿适配器、空闲计时和界面事件', () => {
                 sink.enqueue(encode.encode(frames.start))
                 return
               }
-              // 空闲判定在传输层按字节进行，因此「停滞」只能模拟为不再发送任何字节：
-              // 保活行与空参数片段都是字节，发送后即不计为静默。
-              if (broken && mode === 'stall') return
+              if (broken && mode === 'reset' && sent === RESET_AFTER_PARTS) {
+                // 不传原因：`Bun.serve` 将带原因的正文错误写入标准错误。连接随即被关闭。
+                sink.error()
+                return
+              }
               if (broken && mode === 'heartbeat' && pings < HEARTBEATS) {
                 pings++
                 // 保活与空参数维持连接，但都不是生成进展：界面不得据此报告进度。
@@ -654,8 +627,7 @@ describe('工具参数流贯穿适配器、空闲计时和界面事件', () => {
       systemPrompt: 's',
       persist,
       makeToolContext: baseCtx,
-      streamIdleTimeoutMs: 300,
-      // `stall` 会重发一次，退避时长不在本组的检查范围内。
+      // `reset` 会重发一次，退避时长不在本组的检查范围内。
       sleep: async () => {},
     })
     try {
@@ -676,7 +648,7 @@ describe('工具参数流贯穿适配器、空闲计时和界面事件', () => {
   }
 
   for (const kind of kinds) {
-    test(`${kind} 参数持续到达超过空闲窗口，实时报告生成且只执行完整调用一次`, async () => {
+    test(`${kind} 参数分片持续到达，实时报告生成且只执行完整调用一次`, async () => {
       const result = await exercise(kind, 'continuous')
       expect(result.requests).toBe(2)
       expect(result.executions).toBe(1)
@@ -691,8 +663,8 @@ describe('工具参数流贯穿适配器、空闲计时和界面事件', () => {
       )
     })
 
-    test(`${kind} 参数停止后只有心跳和空片段，仍重连且不执行残缺调用`, async () => {
-      const result = await exercise(kind, 'stall')
+    test(`${kind} 参数生成中连接被重置，重连且不执行残缺调用`, async () => {
+      const result = await exercise(kind, 'reset')
       expect(result.requests).toBe(3)
       expect(result.executions).toBe(1)
       expect(result.earlyExecution).toBe(false)
@@ -701,9 +673,8 @@ describe('工具参数流贯穿适配器、空闲计时和界面事件', () => {
     })
   }
 
-  test('首个内容之前只有保活，不伪造生成进度，也不被误判为断流', async () => {
+  test('首个内容之前只有保活与空片段，不伪造生成进度，也不重发', async () => {
     const result = await exercise('openai_responses', 'heartbeat')
-    // 保活与空参数片段维持了连接，因此本次请求不应被判定为断流。
     expect(result.events.some((ev) => ev.type === 'run.retrying')).toBe(false)
     expect(result.events.some((ev) => ev.type === 'run.error')).toBe(false)
     // 进度事件数等于真实参数片段数：保活与空片段均不计入。

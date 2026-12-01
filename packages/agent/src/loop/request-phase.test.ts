@@ -56,7 +56,6 @@ function ledger(): Ledger {
   const persist: LoopPersistence = {
     nextSeq: () => ++seq,
     markImagesUndelivered: () => [],
-    markRequestHedge: () => {},
     landUserStep: () => 'st_user',
     openTextStep: () => 'st_text',
     openThinkingStep: () => 'st_thinking',
@@ -126,7 +125,6 @@ async function runAgainst(led: Ledger, baseUrl: string): Promise<AgentEvent[]> {
     systemPrompt: 'sys',
     makeToolContext: baseCtx,
     persist: led.persist,
-    streamIdleTimeoutMs: 2_000,
     // 退避时长按夹具给出的 Retry-After 写入事件，但不实际等待：本文件断言的是字段，不是时长。
     sleep: async () => {},
   })

@@ -19,7 +19,6 @@ import type {
   CompactionStage,
   ContextBreakdown,
   ContextOmitted,
-  ProviderHedge,
   ProviderKind,
   ProviderRequestConfiguration,
   ProviderRequestContentKind,
@@ -66,11 +65,6 @@ export interface LoopDeps {
    * 若将其扩散到调用点，需要三处 `if (compaction)`，任何一处遗漏都会导致压缩静默不执行。
    */
   compaction?: CompactionPort
-  /**
-   * 流空闲上限（毫秒）。未传入时按 `effort` 从 `STREAM_IDLE_TIMEOUT_MS` 放宽。
-   * 仅供测试在数百毫秒内验证该路径：回归测试不能等待三分钟。
-   */
-  streamIdleTimeoutMs?: number
   /**
    * 重发前的退避等待。未传入时按真实计时器等待，并随中止信号提前结束。
    * 仅供重发回归测试断言退避毫秒数，而无需实际等待约两分钟。
@@ -333,11 +327,6 @@ export interface LoopPersistence {
    * 不是本方法被调用的时刻。`cloudRequestId` 是同一响应头中云端模型网关的请求号，不是经云端的请求时为 null。
    */
   markRequestHeaders(requestId: string, at: number, cloudRequestId: string | null): void
-  /**
-   * 响应头之前补发过第二份请求。成功时由 `response_started` 携带，失败时取自诊断中的传输读数；
-   * 两份请求都没有返回响应头时同样记录。
-   */
-  markRequestHedge(requestId: string, hedge: ProviderHedge): void
   /** 首个 provider 事件到达。 */
   markRequestFirstEvent(requestId: string): void
   /**
