@@ -90,7 +90,7 @@ test('全局导入遵循 QYWORK_HOME；被项目层覆盖时明确报告实际�
   expect(await Bun.file(join(root, '.qy', 'skills', 'demo', 'SKILL.md')).exists()).toBe(false)
 })
 
-test('无描述、YAML 多行标量、路径穿越及符号链接条目均在提交前拒绝', async () => {
+test('无描述、没有内容的 YAML 块标量、路径穿越及符号链接条目均在提交前拒绝', async () => {
   for (const description of ['', '|']) {
     const path = await bundle({ 'demo/SKILL.md': strToU8(markdown('demo', description)) })
     expect((await importSkills(root, 'project', path)).ok).toBe(false)

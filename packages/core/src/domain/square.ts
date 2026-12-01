@@ -400,7 +400,7 @@ const KIND_CHECKS: Record<SquareKind, KindCheck> = {
     if (content === null) return fail('快照中缺少 SKILL.md')
     const fm = parseSkillFrontmatter(content)
     if (!isSkillDescription(fm.description)) {
-      return fail('SKILL.md 的 description 必须是非空的单行文本')
+      return fail('SKILL.md 缺少 description')
     }
     if (!fm.name) return fail('SKILL.md 缺少 name')
     return { meta: { name: fm.name, description: fm.description }, cover: null }

@@ -62,7 +62,7 @@ export async function validateSkillDirectory(
   if (text === null) throw new SkillInstallError(`目录中没有可读取的 SKILL.md：${dir}`)
   const meta = parseSkillFrontmatter(text)
   if (!isSkillDescription(meta.description)) {
-    throw new SkillInstallError(`SKILL.md 的 description 必须是非空的单行文本：${dir}`)
+    throw new SkillInstallError(`SKILL.md 缺少 description：${dir}`)
   }
   return { name: meta.name || basename(dir), description: meta.description }
 }
