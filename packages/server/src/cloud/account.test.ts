@@ -7,7 +7,12 @@
 import { afterAll, beforeEach, expect, setSystemTime, test } from 'bun:test'
 import { readFile, stat, utimes } from 'node:fs/promises'
 import { cloudModelSpec, lookupMediaModel, lookupModel, quoteMedia } from '@qywork/ai'
-import type { Announcement, CloudModelSpec } from '@qywork/core'
+import {
+  type Announcement,
+  CLOUD_PROTOCOLS_HEADER,
+  type CloudModelSpec,
+  PROVIDER_KINDS,
+} from '@qywork/core'
 import { catalogKey, configPath, loadConfig, modelSpecOf, type QyConfig } from '@qywork/runtime'
 import { createConversation, getConversation, Store, upsertWorkspace } from '@qywork/store'
 import { handleCloudApi } from '../api/cloud.ts'
@@ -124,6 +129,10 @@ const cloud = {
   media: false,
   /** 型号清单中是否有以对外编号列出、对应 claude-opus-5-5 的对话型号。 */
   publicChat: false,
+  /** 型号清单中是否有本机不支持的协议的型号。 */
+  futureModel: false,
+  /** `/v1/catalog` 与 `/v1/account` 收到的声明支持协议的请求头，按到达顺序。 */
+  protocols: [] as (string | null)[],
 }
 
 const server: ReturnType<typeof Bun.serve> = Bun.serve({
@@ -318,6 +327,7 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
     // 与云端相同：账号概览的各项与分别读取各接口的结果相同。
     if (path === '/v1/account' && authed) {
       cloud.accountQuery = url.search
+      cloud.protocols.push(req.headers.get(CLOUD_PROTOCOLS_HEADER))
       const read = async (p: string) =>
         (await server.fetch(new Request(`${url.origin}${p}`, { headers: req.headers }))).json()
       const tz = encodeURIComponent(url.searchParams.get('tz') ?? '')
@@ -356,6 +366,7 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
     }
     if (path === '/v1/catalog' && authed) {
       cloud.catalogReads++
+      cloud.protocols.push(req.headers.get(CLOUD_PROTOCOLS_HEADER))
       const price = { input: 300, output: 1500, cacheRead: 30, cacheWrite: 375 }
       const flat = { ratio: 1, official: false, price }
       return Response.json({
@@ -401,6 +412,17 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
                     displayName: cloud.opusName,
                     base: cloud.opusSpec ? 'claude-sonnet-5-5' : 'claude-opus-5-5',
                   },
+                },
+              ]
+            : []),
+          ...(cloud.futureModel
+            ? [
+                {
+                  id: 'qy-future',
+                  displayName: '新协议型号',
+                  protocol: 'future_protocol',
+                  ...flat,
+                  spec: { displayName: '新协议型号' },
                 },
               ]
             : []),
@@ -484,6 +506,8 @@ beforeEach(async () => {
     catalogReads: 0,
     media: false,
     publicChat: false,
+    futureModel: false,
+    protocols: [],
   })
   live = await loadConfig()
   delete live.catalog
@@ -861,6 +885,42 @@ test('同步型号清单：后台调价后配置中的倍率随之更新；清�
   const before = (await stat(configPath())).mtimeMs
   await account.catalogChanged()
   expect((await stat(configPath())).mtimeMs).toBe(before)
+})
+
+test('读取型号清单时声明本机支持的对话协议：登录、同步与账号概览', async () => {
+  const declared = PROVIDER_KINDS.join(',')
+  await account.login('me@example.com', PASSWORD)
+  await account.catalogChanged()
+  await account.overview(20)
+  // 账号概览的请求头由模拟云端转给内部读取的清单，两处各记一次。
+  expect(cloud.protocols).toEqual([declared, declared, declared, declared])
+})
+
+/**
+ * 原始失败形状：清单中有本机不支持的协议时，配置校验拒绝写入，同步不检查写入结果，没有任何记录，
+ * 本机的型号与价格停在上一次，此后每次同步都同样失败。
+ */
+test('清单中有本机不支持的协议时：写入被拒绝，同步报错并沿用已保存的型号，不记为已同步', async () => {
+  const start = Date.now()
+  await account.login('me@example.com', PASSWORD)
+  const saved = JSON.stringify(live.providers[CLOUD_PROVIDER]?.models)
+  cloud.futureModel = true
+  try {
+    // 登录时的同步已超过一分钟。
+    setSystemTime(new Date(start + 2 * 60_000))
+    await expect(account.overview(20)).rejects.toThrow('写入配置失败')
+    expect(JSON.stringify(live.providers[CLOUD_PROVIDER]?.models)).toBe(saved)
+    // 推送触发的同步只记录失败，不抛出。
+    await account.catalogChanged()
+    expect(JSON.stringify(live.providers[CLOUD_PROVIDER]?.models)).toBe(saved)
+    // 失败的同步不记为已同步：30 秒后开始一轮前仍重新读取（记为已同步时清单视为最新，不读取），失败时抛出，调用方沿用已保存的价格。
+    const reads = cloud.catalogReads
+    setSystemTime(new Date(start + 2 * 60_000 + 30_000))
+    await expect(account.syncModels()).rejects.toThrow('写入配置失败')
+    expect(cloud.catalogReads).toBe(reads + 1)
+  } finally {
+    setSystemTime()
+  }
 })
 
 /** 等待后台同步完成。按 `performance.now()` 计时：用例以 `setSystemTime` 拨动了 `Date.now()`。 */

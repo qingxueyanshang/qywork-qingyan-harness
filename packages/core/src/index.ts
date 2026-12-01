@@ -258,6 +258,7 @@ export {
   baseNameOf,
   CACHE_ROUTINGS,
   type CacheRouting,
+  CLOUD_PROTOCOLS_HEADER,
   CONTEXT_GROUPS,
   type CompactionCut,
   type CompactionFacts,

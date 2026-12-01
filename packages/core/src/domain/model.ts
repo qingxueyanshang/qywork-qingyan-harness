@@ -72,6 +72,12 @@ export const PROVIDER_KINDS = [
 ] as const
 export type ProviderKind = (typeof PROVIDER_KINDS)[number]
 
+/**
+ * 电脑端读取云端型号清单时声明本机支持的对话协议的请求头，值为 `PROVIDER_KINDS` 以逗号连接。
+ * 云端只下发其中协议的型号：清单中有本机不支持的协议时，型号写入配置被校验拒绝，登录与清单同步随之失败。
+ */
+export const CLOUD_PROTOCOLS_HEADER = 'x-qywork-protocols'
+
 /** 工具定义的发送策略；兼容同一 API 不代表支持相同的 JSON Schema 子集。 */
 export const TOOL_SCHEMA_MODES = ['native', 'openai_strict'] as const
 export type ToolSchemaMode = (typeof TOOL_SCHEMA_MODES)[number]

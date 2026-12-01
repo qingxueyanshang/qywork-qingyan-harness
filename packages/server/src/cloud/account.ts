@@ -28,6 +28,7 @@ import {
 import {
   type Announcement,
   CLOUD_MEDIA_KIND,
+  CLOUD_PROTOCOLS_HEADER,
   type CloudAccountOverview,
   type CloudModel,
   type CloudModelSpec,
@@ -41,6 +42,7 @@ import {
   log,
   type MediaOutput,
   type MediaUnit,
+  PROVIDER_KINDS,
   type ProviderKind,
   type ReleaseNotes,
   type UnitPrice,
@@ -58,6 +60,8 @@ import { hostLabel } from '../http-util.ts'
 
 /** 云端接口在配置中的名称。 */
 export const CLOUD_PROVIDER = 'qywork'
+/** 读取型号清单的请求（`/v1/catalog`、`/v1/account`）声明本机支持的对话协议，云端只下发其中协议的型号。 */
+const PROTOCOLS_DECLARED = { [CLOUD_PROTOCOLS_HEADER]: PROVIDER_KINDS.join(',') }
 /** 云端接口的默认协议；网关上协议不同的型号带各自的 `kind`。 */
 const DEFAULT_KIND = 'anthropic_messages'
 
@@ -518,7 +522,7 @@ export class CloudAccount {
       usage: CloudUsage
       catalog: Catalog
       requests: GatewayRequest[]
-    }>(`/v1/account?${query}`)
+    }>(`/v1/account?${query}`, { headers: PROTOCOLS_DECLARED })
     await this.applyModels(reply.catalog)
     const me = meOf(reply.me)
     const key = cloudProviderOf(this.live, this.origin)?.apiKey
@@ -747,7 +751,7 @@ export class CloudAccount {
                 headers: { ...init.headers, authorization },
                 signal: this.timeout(),
               })
-            : await this.read(path, { authorization })
+            : await this.read(path, { ...(init.headers as Record<string, string>), authorization })
     } catch (err) {
       if (err instanceof TransferStalled)
         throw new CloudAccountError(`${err.message}，请检查网络后重试`)
@@ -820,7 +824,7 @@ export class CloudAccount {
   /** 以设备密钥读取云端型号清单（登录完成时尚未写入接口，因此不经 `call`）。 */
   private async catalog(key: string, signal = this.timeout()): Promise<Catalog> {
     const res = await fetch(`${this.origin}/v1/catalog`, {
-      headers: { authorization: `Bearer ${key}` },
+      headers: { authorization: `Bearer ${key}`, ...PROTOCOLS_DECLARED },
       signal,
     })
     if (!res.ok) throw new Error(`读取型号清单失败：${res.status} ${httpStatusName(res.status)}`)
@@ -889,11 +893,14 @@ export class CloudAccount {
     await this.applyModels(await this.catalog(provider.apiKey, AbortSignal.timeout(3000)))
   }
 
-  /** 写入清单中的型号与价格；与配置中已有的内容相同时不写入。 */
+  /**
+   * 写入清单中的型号与价格；与配置中已有的内容相同时不写入。写入被拒绝（配置校验不通过）时抛出，调用方沿用已保存的型号与价格，
+   * 不记为已同步：不要忽略写入结果，忽略时同步失败没有任何记录，此后的每次同步都同样失败。
+   */
   private async applyModels(list: Catalog): Promise<void> {
     const listed = storedModels(list.models)
     const listedMedia = storedMedia(list.media ?? [])
-    await writeConfig(this.live, (current) => {
+    const result = await writeConfig(this.live, (current) => {
       const provider = cloudProviderOf(current, this.origin)
       if (!provider) return current
       // 按清单的顺序写入，清单中已没有的型号排在其后：输入框的模型选择按配置中的顺序列出，
@@ -961,6 +968,11 @@ export class CloudAccount {
         },
       }
     })
+    if (result instanceof Response || 'problems' in result) {
+      throw new Error(
+        `写入配置失败：${'problems' in result ? result.problems.join('；') : result.status}`,
+      )
+    }
     this.syncedAt = Date.now()
     this.builtin = list.skills
     this.reportRenamed(list.models)
