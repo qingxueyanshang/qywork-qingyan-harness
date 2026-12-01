@@ -633,7 +633,7 @@ dependencies = [
 
 [[package]]
 name = "qy-computer-host"
-version = "0.3.40"
+version = "0.4.0"
 dependencies = [
  "atspi",
  "block2",
