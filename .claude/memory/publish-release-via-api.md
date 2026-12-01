@@ -16,7 +16,7 @@ GitHub 令牌，直接调用仓库接口。该脚本在 `.tmp/` 下、不入库�
    提交 `chore(release): 发布 <版本>` 并推送 master。不需要手动打标签。
 3. 对 `release-windows.yml`、`release-macos.yml`、`release-linux.yml` 各发送一次
    `POST /actions/workflows/<文件>/dispatches`，请求体 `{"ref":"master"}`；工作流只接受 master。
-4. 三端成功后各自上传到同一个草稿 Release（18 个附件，含 `latest.json`）。核对附件与 `latest.json` 的版本后，
+4. 三端成功后各自上传到同一个草稿 Release（0.4.0 起 Mac 只发布通用包，共 14 个附件，含 `latest.json`）。核对附件与 `latest.json` 的版本后，
    `PATCH /releases/<id>`，请求体 `{"draft":false,"make_latest":"true"}`；公开时 GitHub 按草稿的提交创建标签。
 5. 公开约 10 分钟后官网同步完成，执行 `bun run install:release` 把同一版本装到本机（安装版须已退出）。
    开发版与安装版共用 `~/.qywork`，不安装时安装版因数据库的结构版本更高而无法启动。这一步是发版的一部分，不等用户提出。
@@ -64,6 +64,8 @@ GitHub 令牌，直接调用仓库接口。该脚本在 `.tmp/` 下、不入库�
   后者以 `POST /actions/runs/<id>/rerun-failed-jobs` 只重新运行失败的任务：macOS 工作流的两个架构是两个任务，已成功并上传的任务不重新运行，
   草稿中的附件保留。v0.3.30 实测两例：Windows 门禁中 Bun 的测试进程崩溃（`worker crashed: exit code 0xC0000409`，全部断言通过），
   macOS x86_64 门禁通过后创建草稿时连接 GitHub 超时（`Connect Timeout Error`）；两者重新运行后均成功。
+  重新运行的请求发出后立即开始等待时，运行仍是上一次尝试的 `completed` 状态，等待脚本随即退出；先确认 `run_attempt` 已增加、状态为 `in_progress`
+  再等待（0.4.0 实测）。
   等待运行结束用 `.tmp/scratch/wait-release-runs.ps1 -Ids '<id>,<id>'`（每 60 秒输出一次状态）。编号须写成带引号的一个字符串：
   不加引号时 PowerShell 按数组传入、以空格连接，脚本按逗号拆分后得到一个无效编号，每次都输出 `?=unknown`，90 分钟后超时（v0.3.35 实测）。
 - 调用 `.tmp/scratch/` 下这些脚本时，同样须先在当前会话中设置上述三项编码：脚本内部设置的 `$OutputEncoding` 只作用于脚本作用域，
@@ -73,3 +75,6 @@ GitHub 令牌，直接调用仓库接口。该脚本在 `.tmp/` 下、不入库�
   需要立即同步时经 SSH 执行 `/opt/qywork-cloud/infra/mirror-release.sh >> /opt/qywork-cloud/downloads/mirror.log 2>&1`。
   GitHub 返回的附件清单与 `latest.json` 可能分别是较早的内容（v0.3.39 两种都出现过，附件清单晚 10 分钟以上）；
   同步脚本此时同步能对应的平台、记为未完成并在下次执行时重新同步（云端 c1b8a6e）。核对官网清单的平台数与发布中的 `latest.json` 相同。
+- 本次发版同时修改了云端的同步脚本（`deploy/mirror-release.sh`）时，公开之后部署云端，部署完成后立即手动执行同步脚本：部署之前 cron 以旧脚本
+  同步了新版本，旧脚本不识别新的安装包文件名，该平台缺失（0.4.0 实测：旧脚本同步时没有 Mac）。脚本以 flock 加锁，与 cron 同时执行时直接退出。
+- `install:release` 在安装版运行时拒绝执行，不强制结束安装版（进行中的任务随之中断）：后台每 60 秒重试，安装版退出后即安装（`.tmp/scratch/install-when-closed.sh`）。
