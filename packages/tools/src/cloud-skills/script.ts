@@ -55,19 +55,34 @@ export async function builtinScript(
 }
 
 /**
+ * Python 字符串字面量（或以其为值的字典），只含 ASCII：JSON 的转义都是合法的 Python 转义，非 ASCII 字符改写为
+ * `\uXXXX` 或 `\UXXXXXXXX`。不要保留原字符：Python 3.9 按固定长度分段读取标准输入并逐段校验 UTF-8，
+ * 含中文的长行在多字节字符中间被截断，报 `SyntaxError: Non-UTF-8 code`。不要用 JSON 的代理对表示 BMP 之外的字符：
+ * Python 不合并两个 `\u` 代理项，得到的是两个孤立的代理字符。
+ */
+function pyLiteral(value: unknown): string {
+  return JSON.stringify(value).replace(/[\u0080-\u{10ffff}]/gu, (c) => {
+    const code = c.codePointAt(0) ?? 0
+    return code > 0xffff
+      ? `\\U${code.toString(16).padStart(8, '0')}`
+      : `\\u${code.toString(16).padStart(4, '0')}`
+  })
+}
+
+/**
  * 经标准输入交给解释器的程序：同目录的脚本由 `sys.meta_path` 中的查找器按模块名从内存加载，入口以 `__main__` 执行；
  * `sys.argv[0]` 设为入口的文件名，帮助与报错中的程序名是文件名而不是 `-`。
- * 原文以 JSON 字面量嵌入（也是合法的 Python 字面量）；按文件名编译，磁盘上没有该文件，报错不显示源码行。
+ * 原文以 `pyLiteral` 嵌入；按文件名编译，磁盘上没有该文件，报错不显示源码行。
  * 查找器插在 `sys.meta_path` 首位：当前目录中的同名文件不取代技能中的模块，与从磁盘运行时脚本目录排在 `sys.path` 首位的结果相同。
  */
 function launcher(script: CloudSkillScript): string {
   const modules = Object.fromEntries(
     Object.entries(script.modules).map(([file, text]) => [file.replace(/\.py$/, ''), text]),
   )
-  const main = JSON.stringify(script.main)
+  const main = pyLiteral(script.main)
   return [
     'import sys, importlib.abc, importlib.util',
-    `_SOURCES = ${JSON.stringify(modules)}`,
+    `_SOURCES = ${pyLiteral(modules)}`,
     'class _SkillModules(importlib.abc.MetaPathFinder, importlib.abc.Loader):',
     '    def find_spec(self, name, path=None, target=None):',
     '        return importlib.util.spec_from_loader(name, self) if path is None and name in _SOURCES else None',
@@ -77,7 +92,7 @@ function launcher(script: CloudSkillScript): string {
     "        exec(compile(_SOURCES[module.__name__], module.__name__ + '.py', 'exec'), module.__dict__)",
     'sys.meta_path.insert(0, _SkillModules())',
     `sys.argv[0] = ${main}`,
-    `exec(compile(_SOURCES[${JSON.stringify(script.main.replace(/\.py$/, ''))}], ${main}, 'exec'), {'__name__': '__main__', '__builtins__': __builtins__})`,
+    `exec(compile(_SOURCES[${pyLiteral(script.main.replace(/\.py$/, ''))}], ${main}, 'exec'), {'__name__': '__main__', '__builtins__': __builtins__})`,
     '',
   ].join('\n')
 }

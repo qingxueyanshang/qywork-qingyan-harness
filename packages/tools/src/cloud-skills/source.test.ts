@@ -28,6 +28,7 @@ import { globTool, grepTool } from '../search.ts'
 import { makeShellTool } from '../shell.ts'
 import { readSkillTool } from '../skills.ts'
 import { type CloudSkillErrorCode, CloudSkillPort, LockedSkillsPort } from './port.ts'
+import { builtinScript } from './script.ts'
 
 const PKG = 'demo-pkg'
 /** 内置技能的脚本：打印收到的参数。 */
@@ -390,6 +391,31 @@ describe('内置技能脚本的运行', () => {
     )
     expect(run.status).toBe('success')
     expect(run.data?.stdout).toContain('模块 技能中的模块 helper')
+  })
+
+  /**
+   * 原始失败形状：脚本原文写在启动程序的一行字面量中，含中文时 Python 3.9 分段读取标准输入，在多字节字符中间截断，
+   * 报 `SyntaxError: Non-UTF-8 code starting with '\xe5'`。经标准输入交给解释器的程序只含 ASCII，
+   * 中文与 BMP 之外的字符原样到达脚本。
+   */
+  test('经标准输入交给解释器的程序只含 ASCII，长行中的中文与 BMP 之外的字符原样到达脚本', async () => {
+    const shell = commandShell()
+    if (!shell) throw new Error('本机没有可用的 shell')
+    const tool = makeShellTool(shell)
+    const root = await workspace()
+    const port = fakePort({
+      'scripts/zh.py': `# ${'把图片转为可编辑的演示文稿，'.repeat(400)}\nprint("中文", ascii("\u{1F600}"), len("${'汉'.repeat(3000)}"))\n`,
+    })
+    const command = 'python cloud-skill://demo-pkg/scripts/zh.py'
+    const got = await builtinScript(ctx(root, port), command)
+    if (got === null || 'status' in got) throw new Error('本应取得内置技能脚本')
+    expect([...got.source].filter((c) => c.charCodeAt(0) >= 0x80)).toEqual([])
+    const run = await tool.fn(
+      { command },
+      { ...ctx(root, port), signal: new AbortController().signal },
+    )
+    expect(run.status).toBe('success')
+    expect(run.data?.stdout).toContain("中文 '\\U0001f600' 3000")
   })
 })
 

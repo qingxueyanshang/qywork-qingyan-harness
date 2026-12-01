@@ -4,6 +4,9 @@
  */
 
 import { describe, expect, test } from 'bun:test'
+import { mkdir, mkdtemp, realpath, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { collectProcess } from './process/collect.ts'
 import {
   BASH_PATH_ENV,
@@ -17,6 +20,7 @@ import {
   buildSeatbeltArgv,
   buildSeatbeltProfile,
   defaultMaskPaths,
+  defaultReadablePaths,
   detectSandbox,
 } from './process/sandbox.ts'
 import { spawnGuarded } from './process/spawn.ts'
@@ -351,6 +355,59 @@ describe('bwrap 参数生成', () => {
     expect(deny).toBeGreaterThan(-1)
     expect(allow).toBeGreaterThan(deny)
     expect(profile).toContain('(deny file-read* (subpath "/Users/u/.ssh"))')
+  })
+
+  /**
+   * 原始失败形状（macOS）：Office 工具的解释器位于全局数据目录的 `python/` 中，沙箱拒绝读取整个全局数据目录，
+   * `sandbox-exec: execvp() of '/Users/u/.qywork/python/bin/python3' failed: Operation not permitted`；
+   * 默认工作区中的程序以绝对路径启动时 realpath 读取上级目录 `~/.qywork` 的属性被拒，报 `realpath: …: Operation not permitted`。
+   */
+  test('seatbelt：屏蔽目录中的只读目录恢复读取，上级目录只允许读取属性', () => {
+    const ws = '/Users/u/.qywork/workspaces/default'
+    const py = '/Users/u/.qywork/python'
+    const profile = buildSeatbeltProfile(
+      { workspaceRoot: ws, maskPaths: ['/Users/u/.qywork'], readablePaths: [py] },
+      { exists: always },
+    )
+    const deny = profile.indexOf('(deny file-read* (subpath "/Users/u/.qywork"))')
+    expect(profile.indexOf(`(allow file-read* (subpath "${py}"))`)).toBeGreaterThan(deny)
+    expect(profile).not.toContain(`(allow file-write* (subpath "${py}"))`)
+    const meta = profile.split('\n').find((l) => l.startsWith('(allow file-read-metadata'))
+    expect(meta?.match(/\(literal "[^"]+"\)/g)?.sort()).toEqual([
+      '(literal "/Users/u/.qywork")',
+      '(literal "/Users/u/.qywork/workspaces")',
+    ])
+    expect(profile).not.toContain('(allow file-read* (literal')
+    expect(profile).not.toContain('(allow file-read* (subpath "/Users/u/.qywork"))')
+  })
+
+  test('只读目录不在任何存在的屏蔽目录中时不生成规则', () => {
+    const policy = {
+      workspaceRoot: '/ws',
+      maskPaths: ['/home/u/.qywork'],
+      readablePaths: ['/home/u/.qywork/python'],
+    }
+    expect(buildSeatbeltProfile(policy, { exists: never })).not.toContain('/home/u/.qywork/python')
+    expect(buildBwrapArgv(policy, inner, { exists: never })).not.toContain('/home/u/.qywork/python')
+  })
+
+  test('bwrap：屏蔽目录中的只读目录在屏蔽之后以只读挂载恢复', () => {
+    const py = '/home/u/.qywork/python'
+    const argv = buildBwrapArgv(
+      { workspaceRoot: '/ws', maskPaths: ['/home/u/.qywork'], readablePaths: [py] },
+      inner,
+      { exists: always },
+    )
+    const mask = argv.findIndex((a, i) => a === '--tmpfs' && argv[i + 1] === '/home/u/.qywork')
+    const reopen = argv.findIndex((a, i) => a === '--ro-bind-try' && argv[i + 1] === py)
+    expect(mask).toBeGreaterThan(-1)
+    expect(reopen).toBeGreaterThan(mask)
+    expect(binds(argv, '--bind').map((b) => b.dst)).not.toContain(py)
+  })
+
+  test('默认的只读目录是全局数据目录中的 Python 环境', () => {
+    expect(defaultReadablePaths('/data/qy/python')).toEqual(['/data/qy/python'])
+    expect(defaultReadablePaths('C:\\Users\\u\\.qywork\\python')).toEqual([])
   })
 
   test('/tmp 始终替换为 tmpfs', () => {
@@ -859,6 +916,46 @@ describe('命令正文逐字节到达', () => {
     // 折减一半时此处为 SyntaxError；完整到达时 python 统计出 1 个字符。
     expect(got.stderr).not.toContain('SyntaxError')
     expect(got.stdout.trim()).toBe('1')
+  }, 30_000)
+})
+
+/**
+ * 屏蔽目录中的工作区与只读目录，按本机的沙箱实际执行。macOS 与安装了 bubblewrap 的 Linux 上沙箱生效：
+ * 只读目录中的程序可以按绝对路径启动，工作区中的路径可以解析，屏蔽目录中的其他文件不可读。
+ * 没有沙箱的平台上三条命令都成功。
+ */
+describe('屏蔽目录中的只读目录', () => {
+  test('只读目录中的程序按绝对路径启动，工作区路径可解析，其余文件不可读', async () => {
+    const shell = commandShell()
+    if (!shell) throw new Error('本机没有可用的 shell')
+    const base = await realpath(await mkdtemp(join(tmpdir(), 'qywork-sandbox-reopen-')))
+    const slash = (p: string) => p.replaceAll('\\', '/')
+    const mask = slash(join(base, 'qy'))
+    const ws = `${mask}/workspaces/ws`
+    const py = `${mask}/python`
+    await mkdir(`${ws}/sub`, { recursive: true })
+    await mkdir(`${py}/bin`, { recursive: true })
+    await writeFile(`${py}/bin/hello`, '#!/bin/sh\necho hello\n', { mode: 0o755 })
+    await writeFile(`${mask}/config.json`, '{"apiKey":"sk-reopen-test"}\n')
+    const policy = { workspaceRoot: ws, maskPaths: [mask], readablePaths: [py] }
+    const run = async (command: string) => {
+      const { proc } = await spawnGuarded({
+        shell,
+        command,
+        cwd: ws,
+        policy,
+        env: process.env as Record<string, string>,
+      })
+      return collectProcess(proc, { timeoutMs: 20_000 })
+    }
+    const hello = await run(`"${py}/bin/hello"`)
+    expect(hello.stdout.trim()).toBe('hello')
+    const resolved = await run(`realpath "${ws}/sub"`)
+    expect(resolved.exitCode).toBe(0)
+    expect(resolved.stdout.trim()).toEndWith('/ws/sub')
+    const secret = await run(`cat "${mask}/config.json"`)
+    if (detectSandbox().active) expect(secret.stdout).not.toContain('sk-reopen-test')
+    else expect(secret.stdout).toContain('sk-reopen-test')
   }, 30_000)
 })
 

@@ -1117,6 +1117,13 @@ CI 保证形状，运行期保证可用性。这比已实现但从未运行更�
 
 - 工作区外的**普通文件仍可读取**；
 - 凭证目录（`~/.ssh`、`~/.aws`、`~/.qywork` 等）**逐个以 `--tmpfs` 覆盖为空目录**。
+- 凭证目录中不含凭证、且沙箱内的进程必须使用的目录恢复读取：工作区（可写）与 QyWork 的 Python 环境（只读）。
+
+问题记录（2026-12-01，macOS）：屏蔽整个 `~/.qywork` 时，Office 工具每次调用都以
+`sandbox-exec: execvp() of '~/.qywork/python/bin/python3' failed: Operation not permitted` 失败，
+设置页的安装在沙箱外执行，因此安装成功、工具显示可用。只恢复工作区本身同样不够：macOS 的 realpath
+对路径中的每一级调用 getattrlist，`~/.qywork` 的属性被拒绝时，默认工作区中以绝对路径启动的 Python 报
+`realpath: …: Operation not permitted`。因此 seatbelt 另外允许读取这些上级目录本身的属性，不允许列出其内容。
 
 实现读边界需要只挂载少数几个目录，此时 `/usr`、`/lib`、`/etc` 全部不可用，
 几乎所有命令都无法运行。**因此凭证目录清单是列举，与静态规则一样会遗漏**，

@@ -17,7 +17,7 @@ import {
   mentionsCredentialFile,
   placePath,
 } from '@qywork/agent'
-import { defaultMaskPaths, detectSandbox } from './process/sandbox.ts'
+import { defaultMaskPaths, defaultReadablePaths, detectSandbox } from './process/sandbox.ts'
 
 /**
  * 路径位于允许范围内，但该位置不存在文件。
@@ -365,9 +365,14 @@ async function resolveScoped(
 /**
  * 内核沙箱生效时，`target` 是否位于沙箱屏蔽的凭证目录中。沙箱中的命令无法读取这些目录，文件工具的读取同样拒绝；
  * 没有沙箱的平台（原生 Windows）上命令可以读取，两侧都只按凭证文件判定。
+ * 沙箱在屏蔽目录中恢复为只读的目录（`defaultReadablePaths`）不计为屏蔽，两侧都可读。
  */
 async function sandboxMasked(target: string): Promise<boolean> {
-  return detectSandbox().active && (await withinAny(defaultMaskPaths(), target))
+  return (
+    detectSandbox().active &&
+    (await withinAny(defaultMaskPaths(), target)) &&
+    !(await withinAny(defaultReadablePaths(), target))
+  )
 }
 
 /**

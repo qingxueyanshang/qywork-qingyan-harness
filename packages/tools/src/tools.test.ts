@@ -705,12 +705,12 @@ describe('写入范围', () => {
   /**
    * 全局数据目录由 `QYWORK_HOME` 指向家目录之外，并经目录联接指向别处。文件工具的结论与命令裁决相同：
    * 其中的 `config.json` 与 `mcp.json` 不可读，其余位置不可写，其余文件在没有内核沙箱的平台上可读；
-   * 经联接与经真实路径结论相同。
+   * 其中的 Python 环境（`python/`）在任何平台上都可读，与沙箱恢复为只读的范围相同；经联接与经真实路径结论相同。
    *
    * 原始失败形状：凭证判定只识别 `.qywork/` 下的写法，位置判定只比较家目录。`read_file` 读取了其中的明文 key，
    * `write_file` 写入其中的插件目录与 MCP 启动确认。
    */
-  test('QYWORK_HOME 指向家目录之外的全局数据目录：配置文件拒绝读取，其中的位置拒绝写入', async () => {
+  test('QYWORK_HOME 指向家目录之外的全局数据目录：配置文件拒绝读取，Python 环境可读，其中的位置拒绝写入', async () => {
     const base = await realpath(await mkdtemp(join(tmpdir(), 'qywork-data-home-')))
     const home = join(base, 'home')
     const root = join(home, 'a', 'ws')
@@ -721,12 +721,15 @@ describe('写入范围', () => {
     await writeFile(join(real, 'config.json'), '{"apiKey":"sk-data-home-test"}\n')
     await writeFile(join(real, 'mcp.json'), '{"servers":{}}\n')
     await writeFile(join(real, 'notes.md'), 'notes\n')
+    await mkdir(join(real, 'python'), { recursive: true })
+    await writeFile(join(real, 'python', 'pyvenv.cfg'), 'home = /usr/bin\n')
     await symlink(real, link, process.platform === 'win32' ? 'junction' : 'dir')
     const calls = [
       ['read_file', { path: join(link, 'config.json') }],
       ['read_file', { path: join(real, 'config.json') }],
       ['read_file', { path: join(real, 'mcp.json') }],
       ['read_file', { path: join(real, 'notes.md') }],
+      ['read_file', { path: join(link, 'python', 'pyvenv.cfg') }],
       [
         'write_file',
         { path: join(real, 'plugins', 'p', 'index.js'), mode: 'create', content: 'x' },
@@ -745,6 +748,7 @@ describe('写入范围', () => {
       credential,
       credential,
       masked,
+      ok,
       denied,
       denied,
       ok,

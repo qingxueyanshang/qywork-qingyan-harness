@@ -36,8 +36,8 @@ import { homedir } from 'node:os'
  * 且 Windows 上不启用沙箱，该错误在运行时不会暴露，
  * 只有在 Windows 上调试这些函数时才会发现。因此固定使用 posix 版本。
  */
-import { isAbsolute, join, normalize } from 'node:path/posix'
-import { globalScopeRoot } from '@qywork/agent'
+import { dirname, isAbsolute, join, normalize } from 'node:path/posix'
+import { globalPythonDir, globalScopeRoot } from '@qywork/agent'
 import { whichSync } from './command-shell.ts'
 
 export type SandboxBackend = 'bwrap' | 'seatbelt' | 'none'
@@ -74,6 +74,12 @@ export interface SandboxPolicy {
    * 未提供时使用 `defaultMaskPaths()`。
    */
   maskPaths?: readonly string[]
+  /**
+   * 位于屏蔽目录中、恢复为只读的绝对路径。不在任何存在的屏蔽目录中的条目不生效。
+   *
+   * 未提供时使用 `defaultReadablePaths()`。
+   */
+  readablePaths?: readonly string[]
   /**
    * 禁止 shell 命令访问网络。默认 `false`。
    *
@@ -307,9 +313,41 @@ export function defaultMaskPaths(home = homedir(), globalRoot = globalScopeRoot(
   ]
 }
 
+/**
+ * 屏蔽目录中恢复为只读的目录：QyWork 的 Python 虚拟环境（`globalPythonDir`）。其中没有凭证；
+ * 屏蔽时 Office 工具的解释器与基于它的命令都无法启动（`execvp` 返回 Operation not permitted）。
+ */
+export function defaultReadablePaths(pythonDir = globalPythonDir()): string[] {
+  return pythonDir.startsWith('/') ? [pythonDir] : []
+}
+
 /** `p` 是否位于 `dir` 之中或即为 `dir`。两者都是规范化后的 POSIX 绝对路径。 */
 function inside(dir: string, p: string): boolean {
   return p === dir || p.startsWith(dir === '/' ? '/' : `${dir}/`)
+}
+
+/** `readable` 中位于某个已存在的屏蔽目录之内（且不是该目录本身）的条目：只有这些需要恢复读取。 */
+function reopenedReadable(readable: readonly string[], masked: readonly string[]): string[] {
+  return dedupe(readable).filter((p) => masked.some((m) => m !== p && inside(m, p)))
+}
+
+/**
+ * 恢复读取的目录在屏蔽目录中的各级上级目录，从屏蔽目录本身到直接上级。
+ * macOS 的 realpath 对路径中的每一级调用 getattrlist，任何一级被拒绝即解析失败，
+ * 绝对路径位于这些目录中的程序因此无法启动。
+ */
+function maskedAncestors(roots: readonly string[], masked: readonly string[]): string[] {
+  const out: string[] = []
+  for (const root of roots) {
+    for (const m of masked) {
+      if (m === root || !inside(m, root)) continue
+      for (let d = dirname(root); inside(m, d); d = dirname(d)) {
+        out.push(d)
+        if (d === m) break
+      }
+    }
+  }
+  return dedupe(out)
 }
 
 /**
@@ -346,6 +384,7 @@ function splitMasks(
  * - 可写根目录逐个 `--bind`。
  * - `.qy/` 在可写根之后再以 `--ro-bind` 恢复为只读：顺序不能颠倒，bwrap 中后出现的挂载生效。
  * - 凭证目录以 `--tmpfs` 覆盖为空目录；其中有可写根的，排在可写根之前（`splitMasks`）。
+ *   其中的只读目录（`readablePaths`）在全部屏蔽之后以 `--ro-bind-try` 恢复。
  * - `--unshare-pid` + `--proc /proc`：无法查看宿主进程表（`/proc/<pid>/environ`
  *   中有其他进程的环境变量，而传给子进程的环境变量已剥离凭证）。
  * - 默认不使用 `--unshare-net`：网络照常可用。断网后 agent 无法安装依赖、拉取代码，
@@ -419,6 +458,12 @@ export function buildBwrapArgv(
   }
 
   mask(masks.rest)
+
+  // 屏蔽目录中的只读目录排在全部屏蔽之后，否则随后的 `--tmpfs` 把它重新覆盖为空目录。
+  const present = [...masks.outer, ...masks.rest].filter(exists)
+  for (const p of reopenedReadable(policy.readablePaths ?? defaultReadablePaths(), present)) {
+    args.push('--ro-bind-try', p, p)
+  }
 
   args.push('--unshare-pid', '--unshare-uts', '--unshare-ipc', '--proc', '/proc')
   // `--unshare-net` 创建空的网络命名空间，其中只有 lo。
@@ -502,12 +547,22 @@ export function buildSeatbeltProfile(
       lines.push(`(deny file-read* (subpath ${sbplString(p)}))`)
     }
   }
-  // 位于屏蔽目录中的可写根恢复为可读：最后匹配的规则生效，必须排在上方的拒绝之后，见 `splitMasks`。
-  const reopened = writable.filter((root) => masks.outer.some((m) => exists(m) && inside(m, root)))
+  // 位于屏蔽目录中的可写根与只读目录恢复为可读：最后匹配的规则生效，必须排在上方的拒绝之后，见 `splitMasks`。
+  const reopened = [
+    ...writable.filter((root) => masks.outer.some((m) => exists(m) && inside(m, root))),
+    ...reopenedReadable(policy.readablePaths ?? defaultReadablePaths(), masked),
+  ]
   if (reopened.length) {
-    lines.push('', ';; 位于凭证目录中的可写根：恢复读取')
+    lines.push('', ';; 位于凭证目录中的可写根与只读目录：恢复读取')
     for (const root of reopened) {
       lines.push(`(allow file-read* (subpath ${sbplString(root)}))`)
+    }
+    // 只允许读取上级目录本身的属性，不允许列出其内容；其中的其他文件仍按上方的拒绝处理。
+    // 可写根本身即屏蔽目录时没有上级目录；空的过滤器列表是 SBPL 语法错误，每条命令都无法启动。
+    const ancestors = maskedAncestors(reopened, masked)
+    if (ancestors.length) {
+      const literals = ancestors.map((d) => `(literal ${sbplString(d)})`).join(' ')
+      lines.push(`(allow file-read-metadata ${literals})`)
     }
   }
 

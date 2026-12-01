@@ -21,6 +21,14 @@ export function globalScopeRoot(): string {
 }
 
 /**
+ * QyWork 自己的 Python 虚拟环境（全局数据目录的 `python/`）。macOS 与 Linux 上 Office 文档库安装在其中。
+ * 内核沙箱屏蔽全局数据目录时把它恢复为只读（`defaultReadablePaths`），文件工具的读取判定与之相同。
+ */
+export function globalPythonDir(): string {
+  return join(globalScopeRoot(), 'python')
+}
+
+/**
  * 一个目录的绝对路径与真实路径（展开符号链接与目录联接），两者相同时只有一项；无法解析时只有绝对路径。
  * 相对路径以进程的当前目录为基准，与读取 `QYWORK_HOME` 的各处相同。
  *

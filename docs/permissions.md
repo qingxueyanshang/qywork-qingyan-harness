@@ -86,6 +86,7 @@ qy config     # 只看配置与沙箱那两条
 | 工作区 + `additionalDirectories` | 可读**可写** |
 | 其余整个文件系统 | 可读、**不可写** |
 | `~/.ssh`、`~/.aws`、`~/.gnupg`、`~/.docker`、`~/.kube`、`~/.config/gh`、`~/.config/gcloud`、`~/.qywork` | **读不到**（bubblewrap 挂成空目录，seatbelt 直接拒绝读） |
+| `~/.qywork` 中的工作区与 Python 环境（`python/`，Office 文档库安装在其中） | 可读；工作区可写，Python 环境只读。macOS 上 `~/.qywork` 与 `~/.qywork/workspaces` 只能读取目录属性，不能列出内容 |
 | `.qy/` | 可读、不可写（在可写根之上再盖一层只读） |
 | 宿主进程表 | bubblewrap：看不见（独立 PID namespace + 新挂的 `/proc`）。seatbelt 无此项 |
 | 网络 | 默认**不受限**，可整个断掉，见下 |
@@ -300,6 +301,7 @@ rustup、bun、deno、homebrew 的官方安装方式**就是** `curl … | sh`�
 - **有沙箱的平台上，边界是「写」不是「读」。** 工作区外的普通文件仍然读得到，
   只有点名的那几个凭证目录不可见，文件工具同样无法读取它们。那份名单是列举，会漏。
   已安装技能的目录与会话附件例外：它们位于 `~/.qywork` 中，文件工具可读，shell 无法读取。
+  QyWork 的 Python 环境（全局数据目录的 `python/`）不屏蔽：沙箱把它恢复为只读，文件工具同样可读。
 - **凭证文件的判定是按名称的列举。** 名单之外的凭证不受保护；没有内核沙箱的平台上，两侧都只有这份名单。
   `QYWORK_HOME` 指向别处时，内核沙箱按该目录的实际位置屏蔽它，`~/.qywork` 同样屏蔽；
   位于其中的工作区不受屏蔽。
