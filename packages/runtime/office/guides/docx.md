@@ -18,6 +18,7 @@
 - `office.inputs`：已声明的输入路径列表。
 - `office.workspace`：工作区根目录。
 - `office.figure(宽cm, 高cm)`：按最终插入尺寸创建 matplotlib 画布，已设置中文字体；返回 `(fig, ax)`。
+- `office.save_pages(路径, 目录)` 登记提交后把该输出的页面图保存到目录（`page-01.png` 起逐页，最后写入 `pages.json`）。
 - `office.app("docx")`：取得新启动的 WPS / Word 实例的原生对象，用于只有办公软件才能完成的读取或计算。每次调用都启动一个新实例，一个实例只打开一个文件。不要用它另存文件：WPS 另存文件，以及 WPS 文字在同一实例中再次打开文件，都会写入用户的最近文档与账号打开记录。
 
 可使用 python-docx、lxml、Pillow、matplotlib 的完整 API，也可以直接修改 OOXML。

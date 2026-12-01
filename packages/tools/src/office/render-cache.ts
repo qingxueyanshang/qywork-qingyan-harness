@@ -6,7 +6,7 @@
  * 缓存按文件字节的哈希区分，同一哈希的文件不重复渲染。
  */
 
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { ToolContext } from '@qywork/agent'
 import { NO_RENDERER, type RenderedSheet, type RenderFormat, RenderPort } from './render-port.ts'
@@ -71,6 +71,47 @@ export async function ensureRendered(
   }
   await writeFile(join(dir, 'manifest.json'), JSON.stringify(manifest), 'utf8')
   return summary(manifest)
+}
+
+/**
+ * 把渲染缓存中 `sha` 的页面图复制到 `dir`（已判定可写的绝对路径）：`page-01.png` 起按页码命名（xlsx 的页按「工作表名-页码」），
+ * 最后写入 `pages.json`（来源、哈希与各页）。目录中原有的 `page-*.png` 与 `pages.json` 先删除：读取方以 `pages.json` 判断
+ * 一次保存已完成，旧文件留下时会被当作本次的页面。返回保存的文件（含 `pages.json`）。
+ */
+export async function savePages(
+  cacheDir: string,
+  sha: string,
+  source: string,
+  dir: string,
+): Promise<string[]> {
+  const manifest = JSON.parse(await readFile(join(cacheDir, sha, 'manifest.json'), 'utf8')) as {
+    pages: { key: string; label: string; png: string; width: number; height: number }[]
+  }
+  await mkdir(dir, { recursive: true })
+  for (const name of await readdir(dir)) {
+    if (/^page-.*\.png$/i.test(name) || name === 'pages.json')
+      await rm(join(dir, name), { force: true })
+  }
+  const saved: string[] = []
+  const pages = []
+  for (const page of manifest.pages) {
+    const tag = /^\d+$/.test(page.key)
+      ? page.key.padStart(2, '0')
+      : page.key.replace(/[\\/:*?"<>|\s]+/g, '-')
+    const file = join(dir, `page-${tag}.png`)
+    await copyFile(page.png, file)
+    saved.push(file)
+    pages.push({
+      key: page.key,
+      label: page.label,
+      file: `page-${tag}.png`,
+      width: page.width,
+      height: page.height,
+    })
+  }
+  const index = join(dir, 'pages.json')
+  await writeFile(index, JSON.stringify({ source, sha256: sha, pages }), 'utf8')
+  return [...saved, index]
 }
 
 function summary(m: Manifest): RenderSummary {

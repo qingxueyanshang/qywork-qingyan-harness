@@ -225,9 +225,14 @@ class OfficeContext:
         self.inputs = [str(p) for p in inputs]
         self._works = works
         self._apps = None
+        self.pages = []
 
     def output(self, path):
-        """已声明输出对应的工作副本路径。脚本写入该路径，worker 检查并渲染后再提交到正式路径。
+        """已声明输出对应的工作副本路径。脚本写入该路径，worker 检查后再提交到正式路径。"""
+        return str(self._declared(path)[1])
+
+    def _declared(self, path):
+        """path 对应的已声明输出与其工作副本。
 
         只提供文件名时按文件名对应：输出声明在子目录中，而指南示例只写文件名。恰有一个同名输出时返回它，
         有多个时报错并列出这些输出，由脚本改写为完整路径。
@@ -235,17 +240,25 @@ class OfficeContext:
         target = path if os.path.isabs(path) else os.path.join(self.workspace, path)
         for o, _, work in self._works:
             if util.same_path(o["path"], target):
-                return str(work)
+                return o, work
         if os.path.basename(path) == path:
             named = [(o, work) for o, _, work in self._works
                      if os.path.normcase(os.path.basename(o["path"])) == os.path.normcase(path)]
             if len(named) == 1:
-                return str(named[0][1])
+                return named[0]
             if named:
                 listed = "、".join(o["path"] for o, _ in named)
                 raise KeyError(f"{path} 对应多个已声明的输出，需写完整路径：{listed}")
         declared = "、".join(o["path"] for o, _, _ in self._works)
         raise KeyError(f"{path} 不是已声明的输出；已声明：{declared}")
+
+    def save_pages(self, path, directory):
+        """提交后把已声明输出 path 的页面图保存到 directory（工作区相对路径或绝对路径）。
+
+        页面在提交之后由 QyWork 的渲染窗口绘制，脚本执行时尚不存在：此处只登记，保存由调用方在渲染后完成，
+        目录中写入 page-01.png 起的各页，最后写入 pages.json。
+        """
+        self.pages.append({"path": self._declared(path)[0]["path"], "dir": str(directory)})
 
     def app(self, kind):
         """每次调用启动一个新的办公软件实例并登记，返回其原生对象；脚本结束时统一回收。
@@ -434,6 +447,7 @@ def do_write(req, resp, apps_factory=com.Apps):
     ctx = OfficeContext(req["workspace"], call, req.get("inputs") or [], works)
     ok, output = run_script(script, ctx)
     script_residue = ctx.close()
+    resp["save_pages"] = ctx.pages
     resp["script_output"] = util.truncate(output, SCRIPT_OUTPUT_LIMIT)
     if util.sha256(script) != script_sha:
         resp["errors"].append("脚本在执行期间被修改，调用目录中的 script.py 是执行前的版本")

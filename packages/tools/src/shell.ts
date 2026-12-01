@@ -47,6 +47,7 @@ import type { FileChange, IntermediateResourceRef } from '@qywork/core'
 import { idArg } from './args.ts'
 import { builtinScript } from './cloud-skills/script.ts'
 import { writeWholeFile } from './files.ts'
+import { fontRoots } from './fonts/roots.ts'
 import { classifyAddress } from './net-safety.ts'
 import {
   conversationTempDir,
@@ -209,6 +210,8 @@ export async function commandEnv(
     ...scrubbedEnv(ctx),
     ...NON_INTERACTIVE_ENV,
     ...(await tmpEnv(conversationTempDir(ctx.workspaceRoot, ctx.conversationId))),
+    // 字体目录：技能脚本按同一份清单查找字体文件，与渲染器可绘制的字体一致。
+    QYWORK_FONT_DIRS: fontRoots().join(delimiter),
   }
   // auto 模式下工作区环境创建失败时同样指向本机解释器：运行环境一节写明「命令中的 python 指向该解释器」。
   const venv = ctx.unrestrictedPaths ? null : withWorkspacePython(env, ctx.workspaceRoot)

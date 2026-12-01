@@ -23,9 +23,9 @@ import {
   tableBytes,
 } from '@qywork/ooxml/font'
 import { Store, upsertWorkspace } from '@qywork/store'
+import { fontRoots } from '@qywork/tools'
 import {
   faceBytes,
-  fontRoots,
   fontSmoothing,
   handleFontsApi,
   hostFaces,

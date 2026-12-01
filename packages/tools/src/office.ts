@@ -10,7 +10,7 @@
  */
 
 import { readFile, stat } from 'node:fs/promises'
-import { basename, extname, join } from 'node:path'
+import { basename, extname, join, resolve } from 'node:path'
 import { chargeImage, type ToolContext, type ToolOutcome, type ToolSpec } from '@qywork/agent'
 import type { FileChange } from '@qywork/core'
 import { imageSizeOf } from '@qywork/core'
@@ -18,7 +18,7 @@ import { readHashes } from './files.ts'
 import { landFiles } from './generate.ts'
 import { downscaleNote, shrinkImage, zoomImage } from './image.ts'
 import { OfficePort } from './office/port.ts'
-import { ensureRendered, type RenderSummary } from './office/render-cache.ts'
+import { ensureRendered, type RenderSummary, savePages } from './office/render-cache.ts'
 import {
   noResponse,
   officeRunDir,
@@ -185,6 +185,21 @@ async function write(ctx: ToolContext, port: OfficePort, args: Record<string, un
         } else rendered = got
       }
     }
+    const savedNotes: string[] = []
+    for (const want of res.save_pages ?? []) {
+      if (!rendered || !f.sha256 || !samePath(want.path, f.path)) continue
+      const dir = await resolveWritablePath(rootsOf(ctx), want.dir)
+      const saved = await savePages(cacheDir, f.sha256, f.path, dir)
+      fileChanges.push(
+        ...saved.map((p) => ({
+          path: displayPath(ctx.workspaceRoot, p),
+          changeType: 'created' as const,
+        })),
+      )
+      savedNotes.push(
+        `  · 页面图已保存至 ${displayPath(ctx.workspaceRoot, dir)}（${saved.length - 1} 页）`,
+      )
+    }
     const pages = rendered?.sheets?.length
       ? rendered.sheets
           .filter((s) => !s.hidden)
@@ -198,6 +213,7 @@ async function write(ctx: ToolContext, port: OfficePort, args: Record<string, un
       : `未写入${f.candidate ? `，候选文件位于 ${f.candidate}` : ''}`
     lines.push(`- ${shown}：${state}`)
     if (rendered?.unsupported) lines.push(`  · 页面图未显示以下内容：${rendered.unsupported}`)
+    lines.push(...savedNotes)
     for (const c of f.checks ?? []) {
       if (c.level !== 'info') lines.push(`  · [${c.level}] ${c.message}`)
     }
@@ -340,6 +356,12 @@ async function saveTarget(
 function pageFileName(source: string, key: string, region: boolean): string {
   const tag = /^\d+$/.test(key) ? `p${key}` : key.replace(/[\\/:*?"<>|\s]+/g, '-')
   return `${basename(source, extname(source))}-${tag}${region ? '-region' : ''}.png`
+}
+
+/** 两个路径是否指向同一文件：Windows 上不区分大小写，分隔符与相对写法按解析后的绝对路径比较。 */
+function samePath(a: string, b: string): boolean {
+  const norm = (p: string) => (process.platform === 'win32' ? resolve(p).toLowerCase() : resolve(p))
+  return norm(a) === norm(b)
 }
 
 function stringList(v: unknown): string[] {

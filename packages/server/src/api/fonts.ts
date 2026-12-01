@@ -27,8 +27,7 @@
 import { dlopen, FFIType, ptr } from 'bun:ffi'
 import type { Dirent } from 'node:fs'
 import { type FileHandle, lstat, open, readdir, readFile, stat } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { join, posix, win32 } from 'node:path'
+import { join, win32 } from 'node:path'
 import { log } from '@qywork/core'
 import {
   extractFace,
@@ -41,34 +40,10 @@ import {
   type TableRecord,
   tableRecord,
 } from '@qywork/ooxml/font'
-import { resolveInWorkspace } from '@qywork/tools'
+import { fontRoots, resolveInWorkspace } from '@qywork/tools'
 import { faceDigest, faceFile } from '../media-jobs.ts'
 import { documentCodePoints } from './font-subset.ts'
 import { type ApiHandler, json } from './types.ts'
-
-/** 系统与当前用户的字体目录。环境变量缺失时略去对应目录。 */
-export function fontRoots(
-  platform: string = process.platform,
-  env: Record<string, string | undefined> = process.env,
-  home: string = homedir(),
-): string[] {
-  if (platform === 'win32') {
-    const roots: string[] = []
-    const windir = env.WINDIR ?? env.SystemRoot
-    if (windir) roots.push(win32.join(windir, 'Fonts'))
-    if (env.LOCALAPPDATA) roots.push(win32.join(env.LOCALAPPDATA, 'Microsoft', 'Windows', 'Fonts'))
-    return roots
-  }
-  if (platform === 'darwin') {
-    return ['/System/Library/Fonts', '/Library/Fonts', posix.join(home, 'Library', 'Fonts')]
-  }
-  return [
-    '/usr/share/fonts',
-    '/usr/local/share/fonts',
-    posix.join(home, '.local', 'share', 'fonts'),
-    posix.join(home, '.fonts'),
-  ]
-}
 
 const FONT_FILE = /\.(ttf|otf|ttc|otc)$/i
 

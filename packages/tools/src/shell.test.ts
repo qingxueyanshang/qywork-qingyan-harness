@@ -5,7 +5,7 @@ import { describe, expect, test } from 'bun:test'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import {
   batchRemaining,
   chargeBatchBudget,
@@ -16,6 +16,7 @@ import {
   ToolRegistry,
 } from '@qywork/agent'
 import { DEFAULT_DENSITY } from '@qywork/ai'
+import { fontRoots } from './fonts/roots.ts'
 import { registerBuiltinTools } from './index.ts'
 import { BASH_PATH_ENV, commandShell } from './process/command-shell.ts'
 import { CommandPort, PythonPort } from './shell/port.ts'
@@ -174,6 +175,8 @@ describe('run_command 的子进程环境', () => {
         unrestrictedPaths,
       })
       expect(env.PYTHONUTF8).toBe('1')
+      // 技能脚本按渲染器读取的同一份字体目录查找字体文件（`fontRoots`）。
+      expect(env.QYWORK_FONT_DIRS?.split(delimiter)).toEqual(fontRoots())
       expect(Object.keys(env).filter((k) => k.toUpperCase() === 'PATH')).toEqual(
         Object.keys(process.env).filter((k) => k.toUpperCase() === 'PATH'),
       )

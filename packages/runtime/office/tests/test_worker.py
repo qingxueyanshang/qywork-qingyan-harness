@@ -177,6 +177,22 @@ class WriteTest(unittest.TestCase):
             self.assertEqual(f["sha256"], util.sha256(final))
             self.assertIn("east_asia_font_missing", [c["code"] for c in f["checks"]])
 
+    def test_save_pages_is_recorded_for_declared_outputs_only(self):
+        with TempDir() as d:
+            req = self.request(d)
+            (d / "make.py").write_text(SCRIPT + 'office.save_pages("out/r.docx", "render")\n', "utf-8")
+            resp = worker.Response("write")
+            worker.do_write(req, resp, apps_factory=NoApps)
+            self.assertTrue(resp["ok"], resp.data)
+            self.assertEqual(resp["save_pages"], [{"path": str(d / "out" / "r.docx"), "dir": "render"}])
+
+            (d / "make.py").write_text(SCRIPT + 'office.save_pages("other.docx", "render")\n', "utf-8")
+            (d / "out" / "r.docx").unlink()
+            resp = worker.Response("write")
+            worker.do_write(req, resp, apps_factory=NoApps)
+            self.assertFalse(resp["ok"])
+            self.assertIn("不是已声明的输出", resp["script_output"])
+
     def test_existing_target_without_expected_is_not_touched(self):
         with TempDir() as d:
             (d / "out").mkdir()

@@ -4,6 +4,7 @@
  *
  * - `crash.py`：不写结果，以退出码 1 退出（工具随后应以 cleanup 动作再启动一次 worker）。
  * - `uncommitted.py`：只在调用目录的 `work/` 中写出候选文件，返回未提交。
+ * - `pages.py`：同其余脚本，另以 `office.save_pages` 登记第一个输出的页面图保存到工作区的 `render/`。
  * - 其余脚本：为每个输出写入内容，返回已写入状态、页数与一条检查提示。
  * 每次调用把收到的请求追加到调用目录上一级的 `requests.jsonl`，测试据此核对请求。
  */
@@ -68,7 +69,15 @@ switch (req.action) {
       }
     })
     for (const p of req.pdf as { path: string }[]) writeFileSync(p.path, 'pdf')
-    respond({ action: 'write', message: '已执行脚本', files, script_output: 'hello' })
+    const pages =
+      basename(String(req.script)) === 'pages.py' ? [{ path: outputs[0]?.path, dir: 'render' }] : []
+    respond({
+      action: 'write',
+      message: '已执行脚本',
+      files,
+      script_output: 'hello',
+      save_pages: pages,
+    })
     break
   }
   case 'view': {

@@ -8,7 +8,7 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import { mkdtemp, readdir, readFile, realpath, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -339,6 +339,35 @@ describe('office 页面渲染', () => {
     expect(noted.message).toContain('out/b.pptx：已写入（1 页）')
     expect(noted.message).toContain('页面图未显示以下内容：图表 2、SmartArt 1')
   })
+})
+
+/**
+ * 原始失败形状：转可编辑 PPT 的导出作业经 `office.app('pptx')` 由办公软件导出页面，macOS 与 Linux 上没有办公软件。
+ * 脚本以 `office.save_pages` 登记后，提交并渲染的页面图保存到指定目录，`pages.json` 最后写入。
+ */
+test('write 按脚本登记的位置保存渲染后的页面图，目录中原有的页面图先删除', async () => {
+  const root = await workspace()
+  await writeFile(join(root, 'pages.py'), 'print(1)\n')
+  await mkdir(join(root, 'render'), { recursive: true })
+  await writeFile(join(root, 'render', 'page-09.png'), 'old')
+  const res = await writeOfficeTool.fn(
+    { script: 'pages.py', outputs: ['out/deck.pptx'] },
+    ctx(root),
+  )
+  expect(res.status).toBe('success')
+  expect(res.message).toContain('页面图已保存至 render（3 页）')
+  expect((await readdir(join(root, 'render'))).sort()).toEqual([
+    'page-01.png',
+    'page-02.png',
+    'page-03.png',
+    'pages.json',
+  ])
+  const index = JSON.parse(await readFile(join(root, 'render', 'pages.json'), 'utf8')) as {
+    source: string
+    pages: { key: string; file: string }[]
+  }
+  expect(index.source).toBe(join(root, 'out', 'deck.pptx'))
+  expect(index.pages.map((p) => p.file)).toEqual(['page-01.png', 'page-02.png', 'page-03.png'])
 })
 
 describe('office view 与 guide', () => {

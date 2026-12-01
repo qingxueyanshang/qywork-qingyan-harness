@@ -12,7 +12,7 @@
 
 ## 脚本 API
 
-全局变量 `office`（也可用 `from qyoffice import office` 导入）：`office.output(路径)` 取得工作副本路径；`office.inputs`；`office.workspace`；`office.figure(宽cm, 高cm)` 按最终尺寸生成图；`office.app("pptx")` 取得新启动的 WPS 演示 / PowerPoint 实例的原生对象（每次调用启动一个新实例，一个实例只打开一个文件），不要用它另存文件。
+全局变量 `office`（也可用 `from qyoffice import office` 导入）：`office.output(路径)` 取得工作副本路径；`office.inputs`；`office.workspace`；`office.figure(宽cm, 高cm)` 按最终尺寸生成图；`office.save_pages(路径, 目录)` 登记提交后把该输出的页面图保存到目录（`page-01.png` 起逐页，最后写入 `pages.json`）；`office.app("pptx")` 取得新启动的 WPS 演示 / PowerPoint 实例的原生对象（每次调用启动一个新实例，一个实例只打开一个文件），不要用它另存文件。
 
 可使用 python-pptx、lxml、Pillow 的完整 API，也可以直接修改 OOXML。
 

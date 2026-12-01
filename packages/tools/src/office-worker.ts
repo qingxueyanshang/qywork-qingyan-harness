@@ -71,6 +71,8 @@ export interface WorkerResponse {
   /** frame 动作：截取的实际时间与视频时长（秒）；时长无法读取时为 null。 */
   frame?: { time: number; duration: number | null }
   script_output?: string
+  /** write：脚本以 `office.save_pages(输出, 目录)` 登记的页面图保存位置，提交并渲染后由调用方保存（`savePages`）。 */
+  save_pages?: { path: string; dir: string }[]
   residue?: { pid: number; name: string; cmdline: string }[]
   errors?: string[]
 }
