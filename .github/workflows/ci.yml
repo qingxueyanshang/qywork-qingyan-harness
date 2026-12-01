@@ -144,6 +144,8 @@ jobs:
           python -m venv .tmp/office-venv
           if [ -x .tmp/office-venv/Scripts/python.exe ]; then PY="$PWD/.tmp/office-venv/Scripts/python.exe"; else PY="$PWD/.tmp/office-venv/bin/python"; fi
           (cd packages/runtime/office && "$PY" install.py)
+          # Git Bash 的 $PWD 是 /d/a/... 形式，Windows 上的 Bun 无法以此启动程序；取解释器自身报告的路径。
+          PY="$("$PY" -c 'import sys; print(sys.executable)')"
           echo "QYWORK_TEST_PYTHON=$PY" >> "$GITHUB_ENV"
 
       - name: Run Office tests
