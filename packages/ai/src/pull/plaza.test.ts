@@ -38,9 +38,9 @@ const group = (rate: number, models: unknown[], extra: Record<string, unknown> =
 
 const astra = model('gpt-6-astra', 10, 50, 1, 12.5)
 astra.pricing.intervals = [tier(0, 10, 50, 1, 12.5), tier(272_000, 20, 75, 2, 25)]
-// 站点仍按降价前的 $5 / $30 收费，与模型库的促销价不一致，分档也由站点自定。
-const sol = model('gpt-5.6-sol', 5, 30, 0.5, 6.25)
-sol.pricing.intervals = [tier(0, 5, 30, 0.5, 6.25), tier(272_000, 10, 45, 1, 12.5)]
+// 站点按 $6 / $36 收费，与模型库的标准价 $5 / $30 不一致，分档也由站点自定。
+const sol = model('gpt-5.6-sol', 6, 36, 0.6, 7.5)
+sol.pricing.intervals = [tier(0, 6, 36, 0.6, 7.5), tier(272_000, 12, 54, 1.2, 15)]
 
 const PLAZA = {
   code: 0,
@@ -59,12 +59,12 @@ test('基础价与分档都与模型库官方价一致时写倍率；站点自�
   const prices = plazaPrices(PLAZA, 'openai_responses')
   expect(prices?.get('gpt-6-astra')).toEqual({ scale: 0.33, currency: 'USD' })
   const relay = prices?.get('gpt-5.6-sol') as SpecOverride
-  expect(relay).toMatchObject({ input: 1.65, output: 9.9, cacheRead: 0.165, currency: 'USD' })
-  // 30 万 token 的请求按站点的高档实扣：(300K × $10 + 1000 × $45) × 0.33。
+  expect(relay).toMatchObject({ input: 1.98, output: 11.88, cacheRead: 0.198, currency: 'USD' })
+  // 30 万 token 的请求按站点的高档实扣：(300K × $12 + 1000 × $54) × 0.33。
   const spec = applySpecOverride(lookupModel('gpt-5.6-sol', 'openai_responses'), relay)
   const usage = { inputTokens: 300_000, outputTokens: 1000 }
-  expect(computeCost(spec, usage)).toBeCloseTo((300_000 * 10 + 1000 * 45) * 1e-6 * 0.33, 9)
-  expect(computeCost(spec, { inputTokens: 1000, outputTokens: 0 })).toBeCloseTo(0.00165, 9)
+  expect(computeCost(spec, usage)).toBeCloseTo((300_000 * 12 + 1000 * 54) * 1e-6 * 0.33, 9)
+  expect(computeCost(spec, { inputTokens: 1000, outputTokens: 0 })).toBeCloseTo(0.00198, 9)
 })
 
 test('分组倍率不一致、分组开启高峰加价、不按 token 计费时价格不明；格式无法识别时返回 null', () => {

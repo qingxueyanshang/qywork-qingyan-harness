@@ -828,12 +828,12 @@ describe('长上下文阶梯价', () => {
 
   test('GPT-5.6 长上下文档的缓存写入价同步切换', () => {
     const sol = lookupModel('gpt-5.6-sol', 'openai_chat_completions')
-    expect(priceAt(sol, { promptTokens: 272_000 }).cacheWrite5m).toBe(5)
+    expect(priceAt(sol, { promptTokens: 272_000 }).cacheWrite5m).toBe(6.25)
     const long = priceAt(sol, { promptTokens: 272_001 })
-    expect(long.input).toBe(8)
-    expect(long.output).toBe(30)
-    expect(long.cacheRead).toBe(0.8)
-    expect(long.cacheWrite5m).toBe(10)
+    expect(long.input).toBe(10)
+    expect(long.output).toBe(45)
+    expect(long.cacheRead).toBe(1)
+    expect(long.cacheWrite5m).toBe(12.5)
   })
 
   test('MiniMax M3 以 512K 为价格分界', () => {
@@ -936,8 +936,8 @@ describe('目录中的价格与档位', () => {
   ) => lookupModel(id, kind)
 
   test('OpenAI GPT-5.6 三档 + Cyber', () => {
-    expect(spec('gpt-5.6-sol').pricing.input).toBe(4)
-    expect(spec('gpt-5.6-sol').pricing.output).toBe(20)
+    expect(spec('gpt-5.6-sol').pricing.input).toBe(5)
+    expect(spec('gpt-5.6-sol').pricing.output).toBe(30)
     // terra 不是 2.5/15，luna 不是 1/6。
     expect(spec('gpt-5.6-terra').pricing.input).toBe(2)
     expect(spec('gpt-5.6-terra').pricing.output).toBe(12)
