@@ -535,6 +535,11 @@ export class CloudAccount {
     }
   }
 
+  /** 本机保存了账号的接口密钥（已登录）。密钥是否仍有效以云端的答复为准。 */
+  hasKey(): boolean {
+    return Boolean(cloudProviderOf(this.live, this.origin)?.apiKey)
+  }
+
   /** 内置技能（上一次取得的型号清单）；未登录或尚未取得清单时为空。 */
   builtinSkills(): readonly CloudSkill[] {
     return this.builtin

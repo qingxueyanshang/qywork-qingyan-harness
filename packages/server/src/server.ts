@@ -94,6 +94,7 @@ import { RenderQueue } from './render/queue.ts'
 import { submitMessage } from './run-control.ts'
 import { RunManager } from './runs.ts'
 import { startScheduler } from './scheduler.ts'
+import { squarePort } from './square/port.ts'
 import { SubagentRegistry } from './subagents.ts'
 
 export interface ServeOptions {
@@ -432,7 +433,7 @@ export function serve(opts: ServeOptions) {
         onModelsRenamed: (renamed) => renameCloudConversations(opts.store, bus, renamed),
       })
     : null
-  // 云端账号提供的两项会话依赖：使用云端型号前同步倍率，与本轮的内置技能端口。
+  // 云端账号提供的会话依赖：使用云端型号前同步倍率、本轮的内置技能端口与创作广场端口。
   const cloudDeps =
     cloud && origin
       ? {
@@ -443,6 +444,10 @@ export function serve(opts: ServeOptions) {
               ? cloudSkillPort({ config: opts.config, origin, packages })
               : null
           },
+          squarePort: (workspaceRoot: string) =>
+            cloud.hasKey()
+              ? squarePort({ account: cloud, config: opts.config, workspaceRoot, office })
+              : null,
         }
       : {}
 

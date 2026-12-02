@@ -552,6 +552,14 @@
   color: var(--text-secondary);
   overflow: hidden;
 }
+button.square-listing-thumb {
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+}
+button.square-listing-thumb:hover {
+  border-color: var(--border-strong);
+}
 .square-listing-thumb img,
 .square-listing-thumb video {
   width: 100%;

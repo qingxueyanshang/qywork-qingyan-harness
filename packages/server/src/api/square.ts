@@ -5,7 +5,8 @@
  * - `GET files/:hash`：文件内容，按哈希保存在本机后提供（`square/files.ts`）；`content-type` 按文件头判定图片与视频。
  * - `POST install`：正文 `{ id }`，安装该条目的最新已上架版本（`square/install.ts`），返回 `{ message, canvas? }`。
  * - `POST publish`：multipart，`manifest` 为 `{ title, summary, source, itemId? }`（`source` 见 `square/publish.ts`），
- *   视频作品另带 `cover`（PNG）。打包、校验后上传，返回云端的 `{ id, version, status }`；校验不通过时 422。
+ *   可另带 `cover`：视频作品的封面，或插件、技能与 MCP 的图标（`PublishInput.cover`）。打包、校验后上传，
+ *   返回云端的 `{ id, version, status }`；校验不通过时 422。
  *
  * 未配置云端地址时 404；云端返回的失败按云端的状态码与说明返回，未取得云端答复时 400；安装失败以 409 或 422 返回原因。
  */

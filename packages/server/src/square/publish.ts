@@ -21,6 +21,7 @@ import {
   CLOUD_PROVIDER,
   canvasFilePaths,
   checkSquareSnapshot,
+  imageSizeOf,
   isSquareKind,
   type McpServerSpec,
   parseCanvas,
@@ -28,10 +29,13 @@ import {
   resolveArtRef,
   SQUARE_DEFINITION,
   SQUARE_HEAD_BYTES,
+  SQUARE_ICON_KINDS,
   SQUARE_LIMITS,
   type SquareKind,
   type SquarePublishSource,
   serializeCanvas,
+  squareIconProblem,
+  squareMediaMime,
   squareTextProblem,
   TASK_SUFFIX,
 } from '@qywork/core'
@@ -54,6 +58,7 @@ import {
   scopeRoots,
 } from '@qywork/tools'
 import type { CloudAccount } from '../cloud/account.ts'
+import { scaleImageBytes } from '../media-jobs.ts'
 
 export interface PublishInput {
   title: string
@@ -61,7 +66,10 @@ export interface PublishInput {
   source: SquarePublishSource
   /** 发布者已有的条目：给出时发布该条目的新版本。 */
   itemId?: string
-  /** 视频作品的封面（PNG），由界面截取视频的首帧。 */
+  /**
+   * 发布者提供的封面图片：视频作品的封面（PNG、JPEG 或 WebP），以及 `SQUARE_ICON_KINDS` 中的类型的图标
+   * （缩小后经 `squareIconProblem` 校验）。其余类型的封面取自内容，给出时拒绝发布。
+   */
   cover?: Uint8Array
 }
 
@@ -135,6 +143,14 @@ function publishable(node: CanvasGenerateNode): CanvasGenerateNode {
 
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif'])
 const VIDEO_EXT = new Set(['.mp4', '.webm'])
+/** 视频封面在快照中的扩展名，按文件头的类型；`checkSquareSnapshot` 只接受这三种。 */
+const COVER_EXT: Record<string, string> = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/webp': '.webp',
+}
+/** 图标缩小后的长边（像素）：界面中的图标至多 48 像素，按 2 倍以上的像素密度取值。 */
+const ICON_EDGE = 128
 
 type Packers = {
   [K in SquareKind]: (
@@ -150,6 +166,8 @@ const PACKERS: Packers = {
     const ext = extname(abs).toLowerCase()
     const meta = { ...(src.prompt?.trim() ? { prompt: src.prompt } : {}) }
     const file = Bun.file(abs)
+    if (input.cover && !VIDEO_EXT.has(ext))
+      return fail('图片与 PPT 作品的封面取自内容，不能另行上传')
     if (IMAGE_EXT.has(ext)) {
       return {
         ok: true,
@@ -159,10 +177,12 @@ const PACKERS: Packers = {
     }
     if (VIDEO_EXT.has(ext)) {
       if (!input.cover) return fail('缺少视频封面')
+      const coverExt = COVER_EXT[squareMediaMime(input.cover.subarray(0, SQUARE_HEAD_BYTES)) ?? '']
+      if (!coverExt) return fail('视频封面须为 PNG、JPEG 或 WebP 图片')
       return {
         ok: true,
         meta: { ...meta, format: 'video' },
-        files: [{ path: `video${ext}`, file }, generated('cover.png', input.cover)],
+        files: [{ path: `video${ext}`, file }, generated(`cover${coverExt}`, input.cover)],
       }
     }
     if (ext !== '.pptx') return fail('作品只能是图片、mp4 或 webm 视频、PPTX 文件')
@@ -353,7 +373,11 @@ export async function publishToSquare(
 ): Promise<PublishResult> {
   const problem = squareTextProblem(input.title, input.summary)
   if (problem) return { ok: false, error: problem }
-  const pack = PACKERS[input.source.kind] as (
+  const kind = input.source.kind
+  // 作品的封面由打包处理（视频的封面是快照中的文件），其余类型的封面是条目的图标。
+  const icon = input.cover && kind !== 'work' ? await iconOf(kind, input.cover) : null
+  if (icon && !icon.ok) return icon
+  const pack = PACKERS[kind] as (
     src: SquarePublishSource,
     ctx: PublishContext,
     input: PublishInput,
@@ -361,10 +385,32 @@ export async function publishToSquare(
   const packed = await pack(input.source, ctx, input)
   if (!packed.ok) return packed
   try {
-    return await upload(input, ctx, packed.meta, packed.files)
+    return await upload(input, ctx, packed.meta, packed.files, icon?.bytes ?? null)
   } finally {
     await packed.cleanup?.()
   }
+}
+
+/** 上传的图标：可上传图标的类型先缩小到长边 `ICON_EDGE`，再按 `squareIconProblem` 校验。 */
+async function iconOf(
+  kind: SquareKind,
+  bytes: Uint8Array,
+): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; error: string }> {
+  const scaled = SQUARE_ICON_KINDS.includes(kind) ? await shrinkIcon(bytes) : bytes
+  const problem = squareIconProblem(kind, scaled.length, scaled.subarray(0, SQUARE_HEAD_BYTES))
+  return problem ? { ok: false, error: problem } : { ok: true, bytes: scaled }
+}
+
+/** 长边超过 `ICON_EDGE` 的图片缩小到该长边；不是图片或无法读取尺寸时原样返回，由校验给出原因。 */
+async function shrinkIcon(bytes: Uint8Array): Promise<Uint8Array> {
+  const mime = squareMediaMime(bytes.subarray(0, SQUARE_HEAD_BYTES))
+  const size = imageSizeOf(bytes)
+  if (!mime?.startsWith('image/') || !size) return bytes
+  const width =
+    size.width >= size.height
+      ? ICON_EDGE
+      : Math.max(1, Math.round((ICON_EDGE * size.width) / size.height))
+  return (await scaleImageBytes(bytes, mime, width)).bytes
 }
 
 /** 文件开头的 `SQUARE_HEAD_BYTES` 个字节（文件更短时为全部内容），只读取开头的一块。 */
@@ -391,12 +437,16 @@ async function headOf(file: Blob): Promise<Uint8Array> {
   return head.subarray(0, SQUARE_HEAD_BYTES)
 }
 
-/** 校验快照（只读取各文件的大小与开头的字节，定义文件读取全部内容）并按流上传。 */
+/**
+ * 校验快照（只读取各文件的大小与开头的字节，定义文件读取全部内容）并按流上传。
+ * `icon` 为已校验的图标，放在全部文件之后的 `icon` 字段中（`SquarePublishManifest`）。
+ */
 async function upload(
   input: PublishInput,
   ctx: PublishContext,
   meta: unknown,
   files: readonly PackedFile[],
+  icon: Uint8Array | null,
 ): Promise<PublishResult> {
   const kind = input.source.kind
   const snapshot = await Promise.all(
@@ -433,6 +483,16 @@ async function upload(
       type: checked.mime[f.path] ?? 'application/octet-stream',
       file: f.file,
     })),
+    ...(icon
+      ? [
+          {
+            name: 'icon',
+            filename: 'icon',
+            type: squareMediaMime(icon.subarray(0, SQUARE_HEAD_BYTES)) as string,
+            file: new Blob([icon]),
+          },
+        ]
+      : []),
   ]
   const body = multipartBody(fields)
   const path = input.itemId

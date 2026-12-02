@@ -219,6 +219,7 @@ export {
   scanAllSkills,
   scanSkills,
 } from './skills.ts'
+export { SquarePort } from './square/port.ts'
 export { TodoBroadcast } from './todos/port.ts'
 // 外部工具按总量分档：runtime/session/extension-tools.ts 计量一次，决定全部常驻还是全部按需
 export {
@@ -259,6 +260,7 @@ import { OfficePort } from './office/port.ts'
 import { officeTools } from './office.ts'
 import { openInPanelTool } from './panel.ts'
 import { installPluginTool } from './plugin-install.ts'
+import { squareTool } from './square/tool.ts'
 import { stopSubagentTool } from './stop-subagent.ts'
 import { subagentTool } from './subagent.ts'
 import { makeLoadToolTool } from './tool-pool.ts'
@@ -385,6 +387,7 @@ function builtinCandidates(ports: Ports, opts: BuiltinOptions): ToolSpec[] {
     waitSubagentsTool,
     workflowTool,
     installPluginTool,
+    squareTool,
   ]
 }
 

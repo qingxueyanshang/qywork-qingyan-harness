@@ -16,6 +16,8 @@ let squareStore: typeof import('../../lib/store/square.ts')
 let originalApi: typeof import('../../lib/store/index.ts')['client']['api']
 let originalRaw: typeof import('../../lib/store/index.ts')['client']['raw']
 let published: Record<string, unknown> | null = null
+/** 发布请求中的 `cover` 字段；没有时为 null。 */
+let publishedCover: FormDataEntryValue | null = null
 let calls: string[] = []
 /** 给出时 `/api/square/mine` 等它完成后才应答。 */
 let mineGate: Promise<void> | null = null
@@ -110,6 +112,7 @@ beforeAll(async () => {
     calls.push(`${init?.method ?? 'GET'} ${path}`)
     if (path !== '/api/square/publish') throw new Error(`unexpected ${path}`)
     published = JSON.parse(String((init?.body as FormData).get('manifest')))
+    publishedCover = (init?.body as FormData).get('cover')
     return Response.json({ id: 'sq_new', version: 1, status: 'pending' })
   }
   store.client.api = async <T,>(path: string, init?: RequestInit): Promise<T> => {
@@ -496,6 +499,32 @@ test('发布插件：从已安装的插件卡片中选择；缺少标题或内�
   submit(dialog)
   await until(() => published !== null)
   expect(published).toMatchObject({ title: '天气插件', source: { kind: 'plugin', id: 'weather' } })
+  view.close()
+})
+
+test('发布插件：点击条目左侧的方块选择封面图片，方块显示该图片，发布时随请求提交', async () => {
+  const { default: SquareDialog } = await import('./SquareDialog.tsx')
+  const view = await mount(() => <SquareDialog />)
+  published = null
+  const dialog = await openPublish(view.host, '插件')
+  const pick = dialog.querySelector<HTMLButtonElement>('button.square-listing-thumb')!
+  expect(pick.getAttribute('aria-label')).toBe('封面')
+  expect(pick.querySelector('img')).toBeNull()
+  pick.click()
+  const input = dialog.querySelector<HTMLInputElement>('input[type="file"]')!
+  const image = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'logo.png', {
+    type: 'image/png',
+  })
+  Object.defineProperty(input, 'files', { value: [image], configurable: true })
+  input.dispatchEvent(new Event('change'))
+  await until(() => pick.querySelector('img') !== null)
+  fill(control(dialog, '标题'), '天气插件')
+  await until(() => dialog.querySelector('.square-choice') !== null)
+  dialog.querySelector<HTMLButtonElement>('.square-choice')!.click()
+  submit(dialog)
+  await until(() => published !== null)
+  expect(publishedCover).toBeInstanceOf(Blob)
+  expect((publishedCover as Blob).size).toBe(4)
   view.close()
 })
 

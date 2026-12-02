@@ -37,6 +37,13 @@ export function isSquareKind(v: unknown): v is SquareKind {
 
 export type SquareStatus = 'pending' | 'approved' | 'rejected'
 
+/** 审核状态的名称。电脑端的发布记录与模型工具的列表共用。 */
+export const SQUARE_STATUS_LABEL: Record<SquareStatus, string> = {
+  pending: '待审核',
+  approved: '已上架',
+  rejected: '已驳回',
+}
+
 /** 作品的格式。 */
 export type SquareWorkFormat = 'pptx' | 'video' | 'image'
 
@@ -147,7 +154,10 @@ export type SquarePublishSource =
   | { kind: 'pet'; id: string }
   | { kind: 'skin' }
 
-/** 发布请求中的清单（multipart 的 `manifest` 字段）。文件按 `files` 的顺序放在 `file:<序号>` 字段中。 */
+/**
+ * 发布请求中的清单（multipart 的 `manifest` 字段）。文件按 `files` 的顺序放在 `file:<序号>` 字段中；
+ * 可上传图标的类型（`SQUARE_ICON_KINDS`）可在全部文件之后另带一个 `icon` 字段（`squareIconProblem`）。
+ */
 export interface SquarePublishManifest {
   kind: SquareKind
   title: string
@@ -174,7 +184,15 @@ export const SQUARE_LIMITS = {
   definition: 20 * 1024 * 1024,
   /** 一个版本全部文件的字节上限。 */
   total: 2 * 1024 * 1024 * 1024,
+  /** 条目图标的字节上限：图标显示为数十像素的方块。 */
+  icon: 256 * 1024,
 } as const
+
+/**
+ * 发布时可上传图标的类型：列表中以图标显示、内容中没有封面的类型。其余类型的封面取自内容（`checkSquareSnapshot`）。
+ * 图标随版本审核，通过时成为条目的图标（`SquareCard.icon`）。
+ */
+export const SQUARE_ICON_KINDS: readonly SquareKind[] = ['plugin', 'skill', 'mcp']
 
 /** 快照内的相对路径是否合法（见文件头的不变量）。 */
 export function isSquarePath(path: string): boolean {
@@ -532,6 +550,19 @@ export function checkSquareSnapshotBytes(
     })),
     files.find((f) => f.path === defPath)?.bytes ?? null,
   )
+}
+
+/**
+ * 发布时上传的图标：类型须可上传图标，内容为图片且不超过 `SQUARE_LIMITS.icon`；不合格时返回原因。
+ * 电脑端上传之前与云端保存之前调用同一个函数。`head` 至少 `SQUARE_HEAD_BYTES` 个字节。
+ */
+export function squareIconProblem(kind: SquareKind, size: number, head: Uint8Array): string | null {
+  if (!SQUARE_ICON_KINDS.includes(kind)) {
+    return `${SQUARE_KIND_LABEL[kind]}的封面取自内容，不能另行上传`
+  }
+  if (!imageMime(head)) return '封面须为 PNG、JPEG、WebP 或 GIF 图片'
+  if (size > SQUARE_LIMITS.icon) return `封面超过 ${SQUARE_LIMITS.icon / 1024} KB`
+  return null
 }
 
 /** 标题与简介：去除首尾空白后非空，且不超过上限。 */

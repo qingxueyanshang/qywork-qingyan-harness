@@ -53,6 +53,18 @@ function run(job: MediaJob, transfer: ArrayBuffer[] = []): Promise<MediaResult> 
   })
 }
 
+/** 图片内容缩小到宽度 `width` 的版本，不缓存；规则见 `@qywork/tools` 的 `imageAtWidth`。 */
+export async function scaleImageBytes(
+  bytes: Uint8Array,
+  mime: string,
+  width: number,
+): Promise<{ bytes: Uint8Array; mime: string }> {
+  const copy = bytes.slice()
+  const r = await run({ kind: 'scale', bytes: copy, mime, width }, [copy.buffer as ArrayBuffer])
+  if (r.kind !== 'scale') throw new Error('计算线程回复的类型不符')
+  return { bytes: r.bytes, mime: r.mime }
+}
+
 /** 缩小结果的缓存总量上限（字节）：画布卡片不带版本时浏览器不缓存，每次打开画布都会再次请求。 */
 const SCALED_LIMIT = 64 * 1024 * 1024
 const scaled = new Map<string, Promise<{ bytes: Uint8Array; mime: string }>>()

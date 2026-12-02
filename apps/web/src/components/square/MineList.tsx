@@ -1,8 +1,8 @@
 import {
   SQUARE_KIND_LABEL,
+  SQUARE_STATUS_LABEL,
   type SquareKind,
   type SquareMineItem,
-  type SquareStatus,
 } from '@qywork/core'
 import { createResource, createSignal, For, Show } from 'solid-js'
 import { loaded, suspendUntil } from '../../lib/resource.ts'
@@ -11,12 +11,6 @@ import { mySquareItems, removeSquareItem } from '../../lib/store/square.ts'
 import { ConfirmDialog } from '../ConfirmDialog.tsx'
 import { LoadState } from '../settings/LoadState.tsx'
 import { EmptyBox, EntryCard } from '../settings/Page.tsx'
-
-const STATUS: Record<SquareStatus, string> = {
-  pending: '待审核',
-  approved: '已上架',
-  rejected: '已驳回',
-}
 
 /**
  * 本人发布的条目：最新版本的审核状态与驳回原因；可发布新版本或下架。`revision` 变化时重新读取，读取期间保留上一份列表。
@@ -53,7 +47,7 @@ export function MineList(props: {
                         class="entry-tag"
                         classList={{ 'square-rejected': item.status === 'rejected' }}
                       >
-                        {STATUS[item.status]}
+                        {SQUARE_STATUS_LABEL[item.status]}
                       </span>
                     }
                     desc={`${SQUARE_KIND_LABEL[item.kind]} · 版本 ${item.version}${

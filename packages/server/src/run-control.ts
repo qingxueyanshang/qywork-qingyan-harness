@@ -81,7 +81,7 @@ import { artRenderOf, canvasPort } from './canvas/port.ts'
 import { commandPortOf } from './command-tasks/table.ts'
 import { conversationPortOf } from './conversations/open.ts'
 import { makeDelegate } from './delegate.ts'
-import { builtinSkillPortOf, type CommandDeps, officePortsOf } from './deps.ts'
+import { builtinSkillPortOf, type CommandDeps, officePortsOf, squarePortOf } from './deps.ts'
 import { publishGitState } from './http-util.ts'
 import { makePluginPort } from './plugin-port.ts'
 import type { GoalArm } from './runs.ts'
@@ -336,6 +336,8 @@ export async function startRun(
             : []),
           // 插件安装端口同样只提供给顶层会话：成员会话不应为整台机器安装插件。
           provide(PluginPort, makePluginPort({ workspaceRoot: ws.rootPath })),
+          // 创作广场同样只提供给顶层会话：发布与下架以用户的账号进行，成员会话没有面向用户的入口。
+          ...squarePortOf(deps, ws.rootPath),
           // 新开会话只提供给顶层会话：用户要求另开的会话由用户直接对话，成员会话没有面向用户的入口。
           provide(
             ConversationPort,

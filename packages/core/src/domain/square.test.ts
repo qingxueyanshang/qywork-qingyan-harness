@@ -1,6 +1,6 @@
 /**
  * 覆盖范围：`square.ts` 的 `checkSquareSnapshot`（按大小与文件头校验、定义文件的上限）、`checkSquareSnapshotBytes`
- * （各类型的规则）与 `squareTextProblem`。
+ * （各类型的规则）、`squareTextProblem` 与 `squareIconProblem`。
  */
 
 import { describe, expect, test } from 'bun:test'
@@ -8,6 +8,7 @@ import {
   checkSquareSnapshot,
   checkSquareSnapshotBytes,
   SQUARE_LIMITS,
+  squareIconProblem,
   squareTextProblem,
 } from './square.ts'
 
@@ -235,5 +236,21 @@ describe('各类型', () => {
         file('bg.png', PNG),
       ]),
     ).toMatchObject({ ok: true, cover: 'bg.png' })
+  })
+})
+
+describe('squareIconProblem', () => {
+  test('插件、技能与 MCP 可上传图片作为图标，不超过上限', () => {
+    for (const kind of ['plugin', 'skill', 'mcp'] as const) {
+      expect(squareIconProblem(kind, PNG.length, PNG)).toBeNull()
+    }
+    expect(squareIconProblem('skill', SQUARE_LIMITS.icon + 1, PNG)).toBe('封面超过 256 KB')
+    expect(squareIconProblem('skill', MP4.length, MP4)).toBe('封面须为 PNG、JPEG、WebP 或 GIF 图片')
+  })
+
+  test('其余类型的封面取自内容，不接受上传', () => {
+    for (const kind of ['work', 'canvas', 'pet', 'skin'] as const) {
+      expect(squareIconProblem(kind, PNG.length, PNG)).toContain('的封面取自内容')
+    }
   })
 })

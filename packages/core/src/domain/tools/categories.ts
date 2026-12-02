@@ -36,6 +36,7 @@ export const TOOL_CATEGORY_HEADS = {
   mcp_call: 'MCP 调用',
   plugins: '插件管理',
   plugin_call: '插件调用',
+  square: '创作发布',
 } as const
 
 export type ToolCategory = keyof typeof TOOL_CATEGORY_HEADS

@@ -1,6 +1,6 @@
 /**
  * 覆盖范围：`api/square.ts` 的各路由、`square/files.ts`（查看时按流转发并透传 Range、安装时续传与哈希核对、快照目录）与 `square/install.ts`
- * 的安装表，以及 `canvas/docs.ts` 的 `importDoc`。云端由本文件中的模拟服务提供，条目的 `meta` 与 MIME 取自
+ * 的安装表、`square/publish.ts` 的打包与封面，以及 `canvas/docs.ts` 的 `importDoc`。云端由本文件中的模拟服务提供，条目的 `meta` 与 MIME 取自
  * `@qywork/core` 的 `checkSquareSnapshotBytes`，与云端保存时相同。全局数据目录由测试预载按进程分开。
  */
 
@@ -9,9 +9,11 @@ import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { deflateSync } from 'node:zlib'
 import {
   CLOUD_PROVIDER,
   checkSquareSnapshotBytes,
+  imageSizeOf,
   parseCanvas,
   type SquareDetail,
   type SquareKind,
@@ -26,6 +28,30 @@ import { squareDir } from './files.ts'
 const enc = (s: string) => new TextEncoder().encode(s)
 const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex')
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3])
+
+/** `width`×`height` 的纯灰色 PNG：可解码与缩放，用于图标的缩小。 */
+function grayPng(width: number, height: number): Uint8Array {
+  const chunk = (type: string, data: Uint8Array) => {
+    const body = new Uint8Array([...enc(type), ...data])
+    const out = new Uint8Array(8 + body.length)
+    const v = new DataView(out.buffer)
+    v.setUint32(0, data.length)
+    out.set(body, 4)
+    v.setUint32(4 + body.length, Bun.hash.crc32(body))
+    return out
+  }
+  const ihdr = new Uint8Array(13)
+  new DataView(ihdr.buffer).setUint32(0, width)
+  new DataView(ihdr.buffer).setUint32(4, height)
+  ihdr.set([8, 0, 0, 0, 0], 8)
+  const raw = new Uint8Array((width + 1) * height).map((_, i) => (i % (width + 1) ? 128 : 0))
+  return new Uint8Array([
+    ...PNG.subarray(0, 8),
+    ...chunk('IHDR', ihdr),
+    ...chunk('IDAT', deflateSync(raw)),
+    ...chunk('IEND', new Uint8Array()),
+  ])
+}
 
 const blobs = new Map<string, Uint8Array>()
 const items = new Map<string, SquareDetail>()
@@ -78,11 +104,12 @@ function publish(
 }
 
 const listQueries: string[] = []
-/** 云端收到的发布：清单与按路径的文件内容。 */
+/** 云端收到的发布：清单、按路径的文件内容与全部文件之后的图标（没有时为 null）。 */
 let uploaded: {
   path: string
   manifest: Record<string, unknown>
   files: Map<string, Uint8Array>
+  icon: Uint8Array | null
 } | null = null
 const cloud = Bun.serve({
   port: 0,
@@ -98,7 +125,13 @@ const cloud = Bun.serve({
       for (const [i, f] of manifest.files.entries()) {
         files.set(f.path, new Uint8Array(await (form.get(`file:${i}`) as Blob).arrayBuffer()))
       }
-      uploaded = { path: url.pathname, manifest, files }
+      const icon = form.get('icon')
+      uploaded = {
+        path: url.pathname,
+        manifest,
+        files,
+        icon: icon instanceof Blob ? new Uint8Array(await icon.arrayBuffer()) : null,
+      }
       return Response.json({ id: 'sq_new', version: 1, status: 'pending' })
     }
     const file = /^\/v1\/square\/files\/([0-9a-f]{64})$/.exec(url.pathname)
@@ -373,7 +406,7 @@ describe('安装', () => {
   })
 })
 
-/** 经 `/api/square/publish` 发布；`cover` 为视频封面。 */
+/** 经 `/api/square/publish` 发布；`cover` 为视频封面，或插件、技能与 MCP 的图标。 */
 async function publishLocal(manifest: Record<string, unknown>, cover?: Uint8Array) {
   uploaded = null
   const form = new FormData()
@@ -541,12 +574,51 @@ describe('发布', () => {
       PNG,
     )
     expect([...uploaded!.files.keys()].sort()).toEqual(['cover.png', 'video.mp4'])
+    expect(uploaded!.icon).toBeNull()
+    // 封面的扩展名按文件头的类型：模型给出的封面可以是 JPEG。
+    const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46])
+    await publishLocal(
+      { title: '片', summary: '', source: { kind: 'work', path: 'pub/v.mp4' } },
+      JPEG,
+    )
+    expect([...uploaded!.files.keys()].sort()).toEqual(['cover.jpg', 'video.mp4'])
+    const imageCover = await publishLocal(
+      { title: '图', summary: '', source: { kind: 'work', path: 'pub/w.png' } },
+      PNG,
+    )
+    expect(imageCover.status).toBe(422)
 
     await writeFile(join(workspaceRoot, 'pub', 'n.txt'), 'x')
     expect(
       (await publishLocal({ title: 'X', summary: '', source: { kind: 'work', path: 'pub/n.txt' } }))
         .status,
     ).toBe(422)
+  })
+
+  test('插件、技能与 MCP 的封面缩小后作为图标放在全部文件之后；其余类型带封面时 422 且不上传', async () => {
+    const dir = join(process.env.QYWORK_HOME!, 'skills', 'icon-demo')
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'SKILL.md'), '---\nname: 图标示例\ndescription: 示例\n---\n')
+    const wide = grayPng(600, 300)
+    const res = await publishLocal(
+      { title: '图标', summary: '', source: { kind: 'skill', dir } },
+      wide,
+    )
+    expect(res.status).toBe(200)
+    expect([...uploaded!.files.keys()]).toEqual(['SKILL.md'])
+    expect(imageSizeOf(uploaded!.icon!)).toEqual({ width: 128, height: 64 })
+
+    const notImage = await publishLocal(
+      { title: '图标', summary: '', source: { kind: 'skill', dir } },
+      enc('不是图片'),
+    )
+    expect(notImage.status).toBe(422)
+    expect(uploaded).toBeNull()
+
+    const skin = await publishLocal({ title: '夜色', summary: '', source: { kind: 'skin' } }, PNG)
+    expect(skin.status).toBe(422)
+    expect(((await skin.json()) as { message: string }).message).toContain('皮肤的封面取自内容')
+    expect(uploaded).toBeNull()
   })
 
   test('宠物与皮肤取自本机的宠物库与当前个性化', async () => {

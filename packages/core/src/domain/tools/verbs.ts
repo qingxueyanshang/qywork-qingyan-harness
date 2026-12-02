@@ -35,6 +35,7 @@ export const VERB_KINDS = {
   取消: 'edit',
   停止: 'edit',
   删除: 'delete',
+  下架: 'delete',
   运行: 'run',
   派发: 'run',
   调用: 'call',
@@ -60,6 +61,7 @@ export const VERB_KINDS = {
   激活: 'call',
   缩放: 'call',
   上传: 'call',
+  发布: 'call',
   下载: 'call',
   操作: 'call',
 } as const satisfies Record<string, ActionKind>

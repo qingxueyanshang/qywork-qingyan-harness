@@ -313,6 +313,7 @@ describe('内置工具分档', () => {
         'read_office_guide',
         'retrieve_canvas',
         'run_canvas',
+        'square',
         'view_office',
         'workflow',
         'write_mcp_server',

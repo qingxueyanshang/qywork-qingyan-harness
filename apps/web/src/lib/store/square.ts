@@ -63,14 +63,17 @@ export interface SquarePublishRequest {
   itemId?: string
 }
 
-/** 发布到创作广场；`cover` 为视频作品的封面（PNG）。返回云端的条目与版本。 */
+/**
+ * 发布到创作广场；`cover` 为视频作品的封面，或插件、技能与 MCP 的图标（类型由服务端按文件头判定）。
+ * 返回云端的条目与版本。
+ */
 export async function publishSquare(
   manifest: SquarePublishRequest,
   cover?: Blob,
 ): Promise<{ id: string; version: number; status: string }> {
   const form = new FormData()
   form.set('manifest', JSON.stringify(manifest))
-  if (cover) form.set('cover', cover, 'cover.png')
+  if (cover) form.set('cover', cover, 'cover')
   const path = '/api/square/publish'
   const res = await client.raw(path, { method: 'POST', body: form })
   if (!res.ok) throw new ApiError(res.status, path, await res.text().catch(() => ''))

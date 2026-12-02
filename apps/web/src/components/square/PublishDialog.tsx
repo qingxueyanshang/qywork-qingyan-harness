@@ -1,5 +1,6 @@
 import {
   GRADIENT_ANGLE,
+  SQUARE_ICON_KINDS,
   SQUARE_KIND_LABEL,
   type SquareKind,
   type SquarePublishSource,
@@ -172,7 +173,8 @@ const titleOf = (kind: SquareKind) => {
 /**
  * 发布窗口，打开在创作广场之上，类型取创作广场当前的类型。上方是条目在创作广场中的样子，标题与简介在其中填写；
  * 下方是该类型的内容：本机的插件、技能等逐项列出供选择，作品按名称搜索文件并可附提示词，皮肤为当前的皮肤。
- * `itemId` 给出时发布该条目的新版本。视频作品的封面在本界面截取首帧。
+ * `itemId` 给出时发布该条目的新版本。视频作品的封面在本界面截取首帧；插件、技能与 MCP 的封面（条目的图标）
+ * 点击条目左侧的方块选择，不选择时新条目显示类型图标，新版本沿用已有的图标。
  * 尺寸固定（B9）：各类型的内容区高度不同，超出时在窗口内滚动。
  */
 export function PublishDialog(props: {
@@ -188,6 +190,15 @@ export function PublishDialog(props: {
   const [busy, setBusy] = createSignal(false)
   const [error, setError] = createSignal('')
   const [options] = createResource(() => spec.source?.() ?? Promise.resolve([] as Option[]))
+  /** 选择的图标与其预览地址；只有可上传图标的类型（`SQUARE_ICON_KINDS`）可以选择。 */
+  const [icon, setIcon] = createSignal<{ file: File; url: string } | null>(null)
+  const pickIcon = (file: File | undefined) => {
+    const prev = icon()
+    if (prev) URL.revokeObjectURL(prev.url)
+    setIcon(file ? { file, url: URL.createObjectURL(file) } : null)
+  }
+  onCleanup(() => pickIcon(undefined))
+  let iconInput!: HTMLInputElement
 
   const media = createFileSearch(() => ({ kinds: ['image', 'video'] }))
   const decks = createFileSearch(() => ({ office: 'pptx' }))
@@ -209,7 +220,7 @@ export function PublishDialog(props: {
     const cover =
       source.kind === 'work' && VIDEO.test(source.path)
         ? await captureVideoFrame(client.fileUrl(source.path, Date.now()), 0)
-        : undefined
+        : icon()?.file
     await publishSquare(
       {
         title: form.title,
@@ -264,20 +275,51 @@ export function PublishDialog(props: {
       <form class="square-publish" onSubmit={(e) => void submit(e)}>
         <div class="square-publish-body">
           <div class="square-listing">
-            <div class="square-listing-thumb">
-              <Switch
-                fallback={
-                  <view.icon size={22} {...(view.iconClass ? { class: view.iconClass } : {})} />
-                }
+            <Show
+              when={SQUARE_ICON_KINDS.includes(props.kind)}
+              fallback={
+                <div class="square-listing-thumb">
+                  <Switch
+                    fallback={
+                      <view.icon size={22} {...(view.iconClass ? { class: view.iconClass } : {})} />
+                    }
+                  >
+                    <Match when={props.kind === 'skin' && paintedPersonalization()?.imageUrl}>
+                      {(src) => <img src={src()} alt="" />}
+                    </Match>
+                    <Match when={props.kind === 'work' && form.picked}>
+                      {(path) => <FileThumb path={path()} width={112} />}
+                    </Match>
+                  </Switch>
+                </div>
+              }
+            >
+              <button
+                type="button"
+                class="square-listing-thumb"
+                aria-label="封面"
+                onClick={() => iconInput.click()}
               >
-                <Match when={props.kind === 'skin' && paintedPersonalization()?.imageUrl}>
-                  {(src) => <img src={src()} alt="" />}
-                </Match>
-                <Match when={props.kind === 'work' && form.picked}>
-                  {(path) => <FileThumb path={path()} width={112} />}
-                </Match>
-              </Switch>
-            </div>
+                <Show
+                  when={icon()}
+                  fallback={
+                    <view.icon size={22} {...(view.iconClass ? { class: view.iconClass } : {})} />
+                  }
+                >
+                  {(i) => <img src={i().url} alt="" />}
+                </Show>
+              </button>
+              <input
+                ref={iconInput}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                hidden
+                onChange={(e) => {
+                  pickIcon(e.currentTarget.files?.[0])
+                  e.currentTarget.value = ''
+                }}
+              />
+            </Show>
             <div class="square-listing-text">
               <input
                 class="square-listing-name"

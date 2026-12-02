@@ -9,7 +9,7 @@ import { type PortEntry, provide } from '@qywork/agent'
 import { CLOUD_PROVIDER } from '@qywork/core'
 import { type OfficeHost, OfficeStatusPort, type QyConfig } from '@qywork/runtime'
 import type { ContentStore, Store } from '@qywork/store'
-import { CloudSkillPort, LockedSkillsPort, OfficePort, RenderPort } from '@qywork/tools'
+import { CloudSkillPort, LockedSkillsPort, OfficePort, RenderPort, SquarePort } from '@qywork/tools'
 import type { ServerWebSocket } from 'bun'
 import type { BrowserCoordinator } from './browser/coordinator.ts'
 import type { EventBus } from './bus.ts'
@@ -62,6 +62,8 @@ export interface CommandDeps {
   syncCloudPrices?: () => Promise<void>
   /** 内置技能的读取端口；未登录或型号清单中没有内置技能时为 null。未配置云端地址时不传入。 */
   builtinSkills?: () => CloudSkillPort | null
+  /** 工作区 `workspaceRoot` 的创作广场端口；未登录时为 null。未配置云端地址时不传入。 */
+  squarePort?: (workspaceRoot: string) => SquarePort | null
 }
 
 /**
@@ -100,6 +102,15 @@ export function builtinSkillPortOf(
   return provider === CLOUD_PROVIDER
     ? [provide(CloudSkillPort, port)]
     : [provide(LockedSkillsPort, { packages: port.packages })]
+}
+
+/** 会话装配时的创作广场端口：本机已登录云端账号时附带，否则 `square` 不注册。 */
+export function squarePortOf(
+  deps: Pick<CommandDeps, 'squarePort'>,
+  workspaceRoot: string,
+): PortEntry[] {
+  const port = deps.squarePort?.(workspaceRoot)
+  return port ? [provide(SquarePort, port)] : []
 }
 
 /** 每条 WebSocket 连接各自的状态。握手前 `authed` 为 false。 */
