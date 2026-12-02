@@ -128,8 +128,9 @@ jobs:
           done
           cat "$WORK/server.log" || true
           grep -qF "$request" "$WORK/server.log" || { echo "The app did not download the update." >&2; exit 1; }
-          old="$(pgrep -f "$APP/Contents/MacOS/qywork")"
-          sidecar="$(pgrep -f "$APP/Contents/Resources/sidecar/index.js")"
+          # sidecar 有两个进程：服务进程（serve）与其启动的任务进程（runner），外壳只直接启动前者。
+          old="$(pgrep -fx "$APP/Contents/MacOS/qywork")"
+          sidecar="$(pgrep -f "$APP/Contents/Resources/sidecar/index.js serve")"
           echo "OLD_PID=$old" >> "$GITHUB_ENV"
           echo "OLD_SIDECAR=$sidecar" >> "$GITHUB_ENV"
           ps -axo pid,ppid,lstart,command | grep -F QyWork.app | grep -v grep || true
@@ -148,7 +149,7 @@ jobs:
           fail() { echo "$1" >&2; ps -axo pid,ppid,lstart,command | grep -F QyWork.app | grep -v grep; exit 1; }
           new=""
           for _ in $(seq 120); do
-            new="$(pgrep -f "$APP/Contents/MacOS/qywork" | grep -vx "$OLD_PID" | head -1 || true)"
+            new="$(pgrep -fx "$APP/Contents/MacOS/qywork" | grep -vx "$OLD_PID" | head -1 || true)"
             [ -f "$APP/Contents/Resources/update-check-marker" ] && [ -n "$new" ] && break
             sleep 1
           done
@@ -159,7 +160,7 @@ jobs:
           [ "$version" = "$NEXT" ] || fail "The installed bundle reports $version."
           sidecar=""
           for _ in $(seq 60); do
-            sidecar="$(pgrep -P "$new" -f "$APP/Contents/Resources/sidecar/index.js" || true)"
+            sidecar="$(pgrep -P "$new" -f "$APP/Contents/Resources/sidecar/index.js serve" || true)"
             [ -n "$sidecar" ] && break
             sleep 1
           done
@@ -180,19 +181,21 @@ jobs:
           archive="$WORK/previous/QyWork_universal.app.tar.gz"
           [ -f "$archive" ] || archive="$WORK/previous/QyWork_${{ matrix.legacy }}.app.tar.gz"
           tar -xzf "$archive" -C "$WORK/previous"
+          # 通用二进制按本机芯片的部分比较：系统按运行中的部分校验授权，codesign 不指定芯片时检查全部部分。
+          arch="$(uname -m)"
           {
             echo "### Signing on $(uname -m): $PREVIOUS -> $FROM"
             for name in previous from; do
               echo "#### $name"
               echo '```'
-              codesign -dvvv "$WORK/$name/QyWork.app" 2>&1 | grep -E '^(Identifier|Format|CodeDirectory|Signature|CDHash|TeamIdentifier)=|not signed' || true
-              codesign -d -r- "$WORK/$name/QyWork.app" 2>&1 | grep -v '^Executable=' || true
+              codesign -dvvv --arch "$arch" "$WORK/$name/QyWork.app" 2>&1 | grep -E '^(Identifier|Format|CodeDirectory|Signature|CDHash|TeamIdentifier)=|not signed' || true
+              codesign -d -r- --arch "$arch" "$WORK/$name/QyWork.app" 2>&1 | grep -v '^Executable=' || true
               echo '```'
             done
-            requirement="$(codesign -d -r- "$WORK/previous/QyWork.app" 2>/dev/null | sed -n 's/^#* *designated => //p')"
+            requirement="$(codesign -d -r- --arch "$arch" "$WORK/previous/QyWork.app" 2>/dev/null | sed -n 's/^#* *designated => //p')"
             if [ -z "$requirement" ]; then
               echo "$PREVIOUS has no designated requirement on this architecture."
-            elif check="$(codesign -v -R="=$requirement" "$WORK/from/QyWork.app" 2>&1)"; then
+            elif check="$(codesign -v --arch "$arch" -R "=$requirement" "$WORK/from/QyWork.app" 2>&1)"; then
               echo "$FROM satisfies the designated requirement of $PREVIOUS: grants are kept."
             else
               echo "$FROM does not satisfy the designated requirement of $PREVIOUS: grants are lost after the update."
