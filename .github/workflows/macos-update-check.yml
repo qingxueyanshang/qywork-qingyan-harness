@@ -166,8 +166,17 @@ jobs:
           [ -n "$requirement" ] || { echo "The installed app has no designated requirement." >&2; exit 1; }
           printf '%s' "$requirement" | csreq -r- -b "$WORK/csreq.bin"
           hex="$(xxd -p "$WORK/csreq.bin" | tr -d '\n')"
-          sudo sqlite3 "$db" "insert or replace into access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, indirect_object_identifier, flags, last_modified) values ('kTCCServiceAccessibility', 'dev.qywork.desktop', 0, 2, 3, 1, X'$hex', 'UNUSED', 0, $(date +%s));"
-          sudo sqlite3 "$db" "select service, client, auth_value from access where client = 'dev.qywork.desktop';"
+          # 签名的标识符与应用标识相同时，授权服务按应用标识查找（client_type 0）；链接器生成的临时签名以程序名为标识符，
+          # 授权服务改按可执行文件的路径查找（client_type 1，系统日志中为 `IDENTITY_ATTRIBUTION: … type 1`）。
+          identifier="$(codesign -dv --arch "$(uname -m)" "$APP" 2>&1 | sed -n 's/^Identifier=//p')"
+          if [ "$identifier" = "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")" ]; then
+            client="$identifier"; type=0
+          else
+            client="$APP/Contents/MacOS/qywork"; type=1
+          fi
+          echo "Client: $client (type $type)"
+          sudo sqlite3 "$db" "insert or replace into access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, indirect_object_identifier, flags, last_modified) values ('kTCCServiceAccessibility', '$client', $type, 2, 3, 1, X'$hex', 'UNUSED', 0, $(date +%s));"
+          sudo sqlite3 "$db" "select service, client, client_type, auth_value from access where client = '$client';"
           sudo killall tccd || true
 
       - name: Start the app and wait for the download
