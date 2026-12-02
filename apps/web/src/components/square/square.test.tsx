@@ -149,6 +149,21 @@ beforeAll(async () => {
     if (path === '/api/plugins') {
       return { plugins: [{ id: 'weather', name: '天气', version: '1.0.0' }] } as T
     }
+    if (path === '/api/pets') {
+      const frames = (names: string[]) => ({ frames: names, fps: 4 })
+      return {
+        pets: [
+          {
+            id: 'pet-whale',
+            updatedAt: 7,
+            pack: {
+              name: '鲸鱼',
+              states: { idle: frames(['idle-1.png', 'idle-2.png']), run: frames(['run-1.png']) },
+            },
+          },
+        ],
+      } as T
+    }
     if (path === '/api/square/mine') {
       if (mineGate) await mineGate
       return [
@@ -525,6 +540,24 @@ test('发布插件：点击条目左侧的方块选择封面图片，方块显�
   await until(() => published !== null)
   expect(publishedCover).toBeInstanceOf(Blob)
   expect((publishedCover as Blob).size).toBe(4)
+  view.close()
+})
+
+test('发布宠物：选择卡片与上方的条目预览显示待机动画的第一帧，即发布后的封面', async () => {
+  const { default: SquareDialog } = await import('./SquareDialog.tsx')
+  const view = await mount(() => <SquareDialog />)
+  const dialog = await openPublish(view.host, '宠物')
+  const thumb = () => dialog.querySelector('.square-listing-thumb img')
+  expect(thumb()).toBeNull()
+  await until(() => dialog.querySelector('.square-choice') !== null)
+  const choice = dialog.querySelector<HTMLButtonElement>('.square-choice')!
+  expect(choice.querySelector('img')?.getAttribute('src')).toContain(
+    '/api/pets/pet-whale/files/idle-1.png?v=7',
+  )
+  choice.click()
+  await until(() => thumb() !== null)
+  expect(thumb()?.getAttribute('src')).toContain('/api/pets/pet-whale/files/idle-1.png?v=7')
+  expect(dialog.querySelector('.square-listing-thumb')?.classList.contains('contain')).toBe(true)
   view.close()
 })
 

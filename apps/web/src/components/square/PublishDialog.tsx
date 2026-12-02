@@ -1,5 +1,6 @@
 import {
   GRADIENT_ANGLE,
+  type PetEntry,
   SQUARE_ICON_KINDS,
   SQUARE_KIND_LABEL,
   type SquareKind,
@@ -21,7 +22,7 @@ import { frameFileUrl, scaledFileUrl } from '../../lib/client.ts'
 import { createFileSearch } from '../../lib/file-search.ts'
 import { loaded } from '../../lib/resource.ts'
 import { client } from '../../lib/store/client.ts'
-import { explainApiError, paintedPersonalization } from '../../lib/store/index.ts'
+import { explainApiError, paintedPersonalization, petFrameUrl } from '../../lib/store/index.ts'
 import { publishSquare } from '../../lib/store/square.ts'
 import { captureVideoFrame } from '../canvas/frame.ts'
 import { IconCheck, IconFile, IconSearch, IconX } from '../Icons.tsx'
@@ -29,11 +30,15 @@ import { Skeleton } from '../settings/LoadState.tsx'
 import { EmptyBox } from '../settings/Page.tsx'
 import { KIND_VIEW } from './kinds.tsx'
 
-/** 可选的一项本机内容：`value` 为发布来源中的标识，`detail` 为名称下方的次要信息。 */
+/**
+ * 可选的一项本机内容：`value` 为发布来源中的标识，`detail` 为名称下方的次要信息。
+ * `cover` 为发布后在创作广场中的封面图，与云端校验确定的封面是同一个文件；没有封面的类型不给出。
+ */
 interface Option {
   value: string
   label: string
   detail?: string
+  cover?: string
 }
 
 /** 文件按文件名列出，所在目录作为次要信息。 */
@@ -91,10 +96,16 @@ const FORMS: Record<SquareKind, { label: string; source: (() => Promise<Option[]
   },
   pet: {
     label: '宠物',
+    // 封面取待机动画的第一帧，与 `checkSquareSnapshot` 对宠物封面的取法相同。
     source: async () =>
-      (await client.api<{ pets: { id: string; pack: { name: string } }[] }>('/api/pets')).pets.map(
-        (p) => ({ value: p.id, label: p.pack.name }),
-      ),
+      (await client.api<{ pets: PetEntry[] }>('/api/pets')).pets.map((p) => {
+        const frame = p.pack.states.idle.frames[0]
+        return {
+          value: p.id,
+          label: p.pack.name,
+          ...(frame ? { cover: petFrameUrl(p, frame) } : {}),
+        }
+      }),
   },
   skin: { label: '皮肤', source: null },
 }
@@ -190,6 +201,7 @@ export function PublishDialog(props: {
   const [busy, setBusy] = createSignal(false)
   const [error, setError] = createSignal('')
   const [options] = createResource(() => spec.source?.() ?? Promise.resolve([] as Option[]))
+  const pickedCover = () => loaded(options)?.find((o) => o.value === form.picked)?.cover
   /** 选择的图标与其预览地址；只有可上传图标的类型（`SQUARE_ICON_KINDS`）可以选择。 */
   const [icon, setIcon] = createSignal<{ file: File; url: string } | null>(null)
   const pickIcon = (file: File | undefined) => {
@@ -278,7 +290,7 @@ export function PublishDialog(props: {
             <Show
               when={SQUARE_ICON_KINDS.includes(props.kind)}
               fallback={
-                <div class="square-listing-thumb">
+                <div class="square-listing-thumb" classList={{ contain: view.contain === true }}>
                   <Switch
                     fallback={
                       <view.icon size={22} {...(view.iconClass ? { class: view.iconClass } : {})} />
@@ -290,6 +302,7 @@ export function PublishDialog(props: {
                     <Match when={props.kind === 'work' && form.picked}>
                       {(path) => <FileThumb path={path()} width={112} />}
                     </Match>
+                    <Match when={pickedCover()}>{(src) => <img src={src()} alt="" />}</Match>
                   </Switch>
                 </div>
               }
@@ -459,8 +472,18 @@ function Choices(props: {
                   aria-selected={props.picked === o.value}
                   onClick={() => props.onPick(o.value)}
                 >
-                  <span class="square-icon">
-                    <view.icon size={16} {...(view.iconClass ? { class: view.iconClass } : {})} />
+                  <span class="square-icon" classList={{ contain: view.contain === true }}>
+                    <Show
+                      when={o.cover}
+                      fallback={
+                        <view.icon
+                          size={16}
+                          {...(view.iconClass ? { class: view.iconClass } : {})}
+                        />
+                      }
+                    >
+                      {(src) => <img src={src()} alt="" loading="lazy" />}
+                    </Show>
                   </span>
                   <span class="square-row-text">
                     <span class="square-name">{o.label}</span>

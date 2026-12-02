@@ -567,6 +567,11 @@ button.square-listing-thumb:hover {
   object-fit: cover;
   display: block;
 }
+/* 宠物帧带透明边距，按原比例完整显示，与广场中的封面一致。 */
+.square-listing-thumb.contain img,
+.square-choice .square-icon.contain img {
+  object-fit: contain;
+}
 .square-listing-text {
   flex: 1;
   min-width: 0;
