@@ -8,9 +8,10 @@ name: macOS Update Check
 #    按发布的格式打包，以同一更新密钥签名。
 # 3. 以自签证书在本机提供 https://qywork.io/download/ 下的更新清单与更新包：根证书加入系统钥匙串并信任，/etc/hosts 把 qywork.io
 #    指向本机。更新组件按系统的信任设置校验证书（rustls-platform-verifier），不需要修改发布代码。
-# 4. 启动应用，等待其自动检查并下载更新。在设置页「权限」读取电脑控制的状态：授权之前须为「系统未授权」；
-#    在系统的授权数据库中写入与用户在系统设置中允许时相同的记录（应用标识与已安装应用的指定要求）后须为「已就绪」。
-#    GitHub 的 macOS 映像关闭了 SIP，该数据库可写。两次读取确认状态反映的是这条记录。
+# 4. 启动应用，等待其自动检查并下载更新，在设置页「权限」读取电脑控制的状态，须为「系统未授权」。退出应用，在系统的授权数据库中
+#    写入与用户在系统设置中允许时相同的记录（应用标识与已安装应用的指定要求），再次启动并等待下载，状态须为「已就绪」。
+#    两次读取确认状态反映的是这条记录。GitHub 的 macOS 映像关闭了 SIP，该数据库可写；直接写入的记录不通知运行中的应用，
+#    因此写入前退出应用。
 # 5. 在「通用」按下「重启并更新」，检查应用包已替换（标记文件存在）、旧版本的全部进程已退出、新进程启动了 sidecar。
 # 6. 在「权限」再次读取状态，须仍为「已就绪」：授权在更新后保留。
 # 7. 输出上一个版本（previous）与 from 的签名信息与指定要求，并以前者校验后者。该步只报告，不判定任务失败。
@@ -138,37 +139,25 @@ jobs:
           for _ in $(seq 20); do nc -z 127.0.0.1 443 && break; sleep 1; done
           curl --fail --silent --show-error --cacert "$tls/ca.pem" https://qywork.io/download/latest.json | jq -r .version
 
-      - name: Start the app and wait for the download
-        shell: bash
-        run: |
-          open "$APP"
-          request="\"GET /download/v$NEXT/QyWork_universal.app.tar.gz HTTP/1.1\" 200"
-          for _ in $(seq 300); do
-            grep -qF "$request" "$WORK/server.log" 2>/dev/null && break
-            sleep 1
-          done
-          cat "$WORK/server.log" || true
-          grep -qF "$request" "$WORK/server.log" || { echo "The app did not download the update." >&2; exit 1; }
-          # sidecar 有两个进程：服务进程（serve）与其启动的任务进程（runner），外壳只直接启动前者。
-          old="$(pgrep -fx "$APP/Contents/MacOS/qywork")"
-          sidecar="$(pgrep -f "$APP/Contents/Resources/sidecar/index.js serve")"
-          echo "OLD_PID=$old" >> "$GITHUB_ENV"
-          echo "OLD_SIDECAR=$sidecar" >> "$GITHUB_ENV"
-          # 旧版本的全部进程（外壳、sidecar 的两个进程、电脑控制的 worker），更新后都应已退出。
-          echo "OLD_ALL=$(pgrep -f "$APP/Contents/MacOS/" | tr '\n' ' ')" >> "$GITHUB_ENV"
-          ps -axo pid,ppid,lstart,command | grep -F QyWork.app | grep -v grep || true
-
-      # 系统设置中允许一个应用时，授权数据库记录其标识与授权时的指定要求；之后应用每次请求时按该要求校验运行中的程序。
-      # 签名的标识符与应用标识相同（以证书签名的应用包）时，授权服务按应用标识查找，记录的 client_type 为 0。
-      - name: Grant accessibility and press restart and update
+      - name: Check the status without the grant
         shell: bash
         run: |
           swiftc -O -o "$WORK/ax" scripts/macos-update-check/ax.swift
-          "$WORK/ax" press 系统设置 60
+          open "$APP"
+          "$WORK/ax" press 系统设置 120
           "$WORK/ax" press 权限 30
           status="$("$WORK/ax" read 电脑控制 状态 90 已就绪,系统未授权)"
           echo "Without the grant: $status" | tee -a "$GITHUB_STEP_SUMMARY"
           [ "$status" = 系统未授权 ] || { echo "The app is trusted before the grant is written." >&2; exit 1; }
+          pkill -f "$APP/Contents/MacOS/" || true
+          for _ in $(seq 30); do pgrep -f "$APP/Contents/MacOS/" > /dev/null || break; sleep 1; done
+          ! pgrep -f "$APP/Contents/MacOS/" > /dev/null || { echo "The app did not quit." >&2; exit 1; }
+
+      # 系统设置中允许一个应用时，授权数据库记录其标识与授权时的指定要求；之后应用每次请求时按该要求校验运行中的程序。
+      # 签名的标识符与应用标识相同（以证书签名的应用包）时，授权服务按应用标识查找，记录的 client_type 为 0。
+      - name: Grant accessibility
+        shell: bash
+        run: |
           requirement="$(codesign -d -r- --arch "$(uname -m)" "$APP" 2>&1 | sed -n 's/^#* *designated => //p')"
           identifier="$(codesign -dv --arch "$(uname -m)" "$APP" 2>&1 | sed -n 's/^Identifier=//p')"
           echo "Client: $identifier; designated requirement: $requirement"
@@ -180,10 +169,40 @@ jobs:
           hex="$(xxd -p "$WORK/csreq.bin" | tr -d '\n')"
           db="/Library/Application Support/com.apple.TCC/TCC.db"
           sudo sqlite3 "$db" "insert or replace into access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, indirect_object_identifier, flags, last_modified) values ('kTCCServiceAccessibility', '$identifier', 0, 2, 3, 1, X'$hex', 'UNUSED', 0, $(date +%s));"
-          sudo killall tccd || true
-          status="$("$WORK/ax" read 电脑控制 状态 90 已就绪)"
+          sudo sqlite3 "$db" "select service, client, client_type, auth_value from access where client = '$identifier';"
+
+      - name: Start the app with the grant and wait for the download
+        shell: bash
+        run: |
+          # 第一次启动可能已下载过更新包，等待本次启动的下载：完成的下载数多于启动前。
+          request="\"GET /download/v$NEXT/QyWork_universal.app.tar.gz HTTP/1.1\" 200"
+          count() { grep -cF "$request" "$WORK/server.log" 2>/dev/null || true; }
+          before="$(count)"
+          open "$APP"
+          for _ in $(seq 300); do
+            [ "$(count)" -gt "$before" ] && break
+            sleep 1
+          done
+          cat "$WORK/server.log" || true
+          [ "$(count)" -gt "$before" ] || { echo "The app did not download the update." >&2; exit 1; }
+          # sidecar 有两个进程：服务进程（serve）与其启动的任务进程（runner），外壳只直接启动前者。
+          old="$(pgrep -fx "$APP/Contents/MacOS/qywork")"
+          sidecar="$(pgrep -f "$APP/Contents/Resources/sidecar/index.js serve")"
+          echo "OLD_PID=$old" >> "$GITHUB_ENV"
+          echo "OLD_SIDECAR=$sidecar" >> "$GITHUB_ENV"
+          # 旧版本的全部进程（外壳、sidecar 的两个进程、电脑控制的 worker），更新后都应已退出。
+          echo "OLD_ALL=$(pgrep -f "$APP/Contents/MacOS/" | tr '\n' ' ')" >> "$GITHUB_ENV"
+          ps -axo pid,ppid,lstart,command | grep -F QyWork.app | grep -v grep || true
+
+      - name: Check the grant and press restart and update
+        shell: bash
+        run: |
+          "$WORK/ax" press 系统设置 60
+          "$WORK/ax" press 权限 30
+          status="$("$WORK/ax" read 电脑控制 状态 90 已就绪,系统未授权)"
           screencapture -x "$WORK/before.png" || true
           echo "With the grant: $status" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$status" = 已就绪 ] || { echo "The accessibility grant did not take effect." >&2; exit 1; }
           "$WORK/ax" press 通用 30
           "$WORK/ax" press 重启并更新 120
 
