@@ -265,7 +265,7 @@ test('安装窗口打开期间不提供安装按钮，窗口关闭后自动显�
     if (p === '/api/host/install') {
       installs.push(JSON.parse(String(init?.body)).id)
       open = true
-      return { started: true, note: '安装窗口已打开，完成后重启 QyWork 生效。' }
+      return { started: true, note: '安装窗口已打开。安装完成后重新打开本页即显示结果。' }
     }
     if (p !== '/api/host/environment') return api(p, init)
     const row = { id: 'ripgrep', label: 'ripgrep', path, required: false, hint: '较慢。' }

@@ -18,6 +18,7 @@
 
 import { readFile, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { currentEnv, whichCurrent } from '@qywork/agent'
 import type { EffortLevel } from '@qywork/core'
 import {
   collectProcess,
@@ -44,7 +45,7 @@ async function commandFor(command: string, args: string[]): Promise<string[]> {
   const localNode = join(base, 'node.exe')
   const node = (await stat(localNode).catch(() => null))?.isFile()
     ? localNode
-    : Bun.which('node.exe')
+    : whichCurrent('node.exe')
   if (!node) throw new Error('该外部 CLI 需要 Node.js，请先安装 Node.js')
   return [node, join(base, entry), ...args]
 }
@@ -152,7 +153,7 @@ export async function runCli(
       // ANTHROPIC_API_KEY / OPENAI_API_KEY 一并剥离，使后端无法执行，
       // 因此下方将整个环境放入 allow。
       ...scrubEnv(
-        process.env,
+        currentEnv(),
         { values: input.secrets?.values ?? [] },
         {
           // 名称模式匹配同样会剥离后端需要的 key，此处只需按值匹配。

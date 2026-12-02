@@ -98,6 +98,8 @@ export type { CompactionPort, CompactionRunInput, LoopPersistence } from './loop
 export { mediaDurationOfFile } from './media-duration.ts'
 // 凭证文件的判定：命令裁决按命令全文、tools 的路径解析按真实路径调用同一个函数
 export { CREDENTIAL_FILES, mentionsCredentialFile } from './paths/credentials.ts'
+// 查找与启动外部程序所用的 PATH：tools、plugins、mcp、team、runtime 与 server 共用，含本进程启动后安装的程序
+export { currentEnv, currentPath, whichCurrent } from './paths/env-path.ts'
 // 全局数据目录：tools 的三层作用域、runtime 的配置目录与本包的凭证、位置判定共用这一个定义；
 // 其中的 Python 环境目录由 runtime 的 Office 安装与 tools 的沙箱共用
 export { globalPythonDir, globalScopeRoot } from './paths/global-root.ts'

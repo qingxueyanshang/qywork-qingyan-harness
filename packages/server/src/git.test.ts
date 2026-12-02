@@ -6,14 +6,19 @@
  * 其余行为由 git 自身保证，无需在此重复验证。
  */
 
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, mock, test } from 'bun:test'
 import { chmodSync } from 'node:fs'
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import * as agent from '@qywork/agent'
 import type { QyConfig } from '@qywork/runtime'
 import { setCommandRunner, startCommandRunner } from '@qywork/tools'
 import { branches, currentBranch, gitDir, switchTo } from './git.ts'
+
+// git 子进程的 PATH 取自 `currentEnv`，Windows 上它同时读取注册表中的 `Path`，只修改 `process.env.PATH` 时仍能找到 git。
+// 本文件中 `currentEnv` 只取 `process.env`，未安装 git 的状态由 PATH 指向空目录构造。
+mock.module('@qywork/agent', () => ({ ...agent, currentEnv: () => ({ ...process.env }) }))
 
 const CONFIG: QyConfig = { providers: {} }
 

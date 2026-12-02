@@ -11,6 +11,7 @@ import { existsSync } from 'node:fs'
 import { readdir, readFile, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { whichCurrent } from '@qywork/agent'
 import type { PermissionMode } from '@qywork/core'
 import { displayPath, workspacePythonBin, workspacePythonDir } from '@qywork/tools'
 import { type OfficeStatus, officeDir, officeInstallCommand } from './office.ts'
@@ -185,6 +186,9 @@ function capped(items: string[], max: number): string {
  * Office 文档库一行。不可用时写明原因与安装方式，模型据此处理，不推测解释器或设置项。
  * 安装命令与设置页的「安装」是同一条（`officeInstallCommand`）；它写入用户目录（Windows 的 `--user` 目录
  * 或 QyWork 的虚拟环境），「自动审批」模式下这类写入被拒绝，由用户在设置页安装。
+ *
+ * 未找到 Python 时同样给出安装命令，解释器写为命令名：`findPython` 每次调用重新查找
+ * （Windows 上含注册表中的 `Path`），本轮中安装的 Python 在后续命令中即为 `python`（`commandEnv`）。
  */
 export function officeLine(office: OfficeStatus, mode: PermissionMode): string {
   if (!office.enabled)
@@ -194,19 +198,26 @@ export function officeLine(office: OfficeStatus, mode: PermissionMode): string {
   const head = `- Office 文档库：不可用（${office.reason}），本轮没有 office 工具。`
   const settings = '「设置 › 通用 › 运行环境」'
   const dir = officeDir()
-  if (!office.python || office.pythonTooOld || !dir) {
+  if (office.pythonTooOld || !dir) {
     return `${head}需要用户安装更高版本的 Python 后，在${settings}中安装文档库。`
   }
   const arch = office.archMismatch
-  const command = officeInstallCommand(office.python, process.platform, arch !== null).display
-  const cause = arch
-    ? '- Office 文档库：不可用，本轮没有 office 工具。' +
-      `Python 环境的处理器架构（${arch.have}）与 QyWork 不一致（${arch.need}），环境中的包无法加载。` +
-      `执行以下命令重建环境（在 ${dir} 中执行）：${command}`
-    : office.missing.length
+  const command = officeInstallCommand(
+    office.python ?? (process.platform === 'win32' ? 'python' : 'python3'),
+    process.platform,
+    arch !== null,
+  ).display
+  const cause = !office.python
+    ? `${head}安装 Python 后，本轮后续命令中的 python 即指向它（Windows 上安装时须加入 PATH）；` +
+      `随后执行以下命令安装文档库（在 ${dir} 中执行）：${command}`
+    : arch
       ? '- Office 文档库：不可用，本轮没有 office 工具。' +
-        `Python 环境缺少必需的包：${office.missing.join('、')}。执行以下命令安装（在 ${dir} 中执行）：${command}`
-      : `${head}安装命令（在 ${dir} 中执行）：${command}`
+        `Python 环境的处理器架构（${arch.have}）与 QyWork 不一致（${arch.need}），环境中的包无法加载。` +
+        `执行以下命令重建环境（在 ${dir} 中执行）：${command}`
+      : office.missing.length
+        ? '- Office 文档库：不可用，本轮没有 office 工具。' +
+          `Python 环境缺少必需的包：${office.missing.join('、')}。执行以下命令安装（在 ${dir} 中执行）：${command}`
+        : `${head}安装命令（在 ${dir} 中执行）：${command}`
   return (
     `${cause}；也可由用户在${settings}中点击「安装」。安装完成后下一轮起提供 office 工具。` +
     (mode === 'auto'
@@ -308,7 +319,7 @@ export async function describeEnvironment(
       `- 工作区其他目录中的包（不在导入路径上，需加入 PYTHONPATH）：${capped(targets, MAX_DIRS)}`,
     )
 
-  const onPath = Bun.which('ffmpeg')
+  const onPath = whichCurrent('ffmpeg')
   const bundled = onPath ? null : await bundledFfmpeg(sites)
   lines.push(
     onPath

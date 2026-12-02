@@ -232,7 +232,7 @@ describe('运行环境', () => {
       }
     })
 
-    test('Python 版本过低或未找到时不给出必然失败的安装命令', () => {
+    test('Python 版本过低时不给出必然失败的安装命令', () => {
       const old = status({
         reason: 'Python 3.8.20 版本过低，需要 3.9 及以上',
         version: '3.8.20',
@@ -242,9 +242,29 @@ describe('运行环境', () => {
       expect(line).toContain('不可用（Python 3.8.20 版本过低，需要 3.9 及以上）')
       expect(line).toContain('需要用户安装更高版本的 Python')
       expect(line).not.toContain('install.py')
-      expect(officeLine(status({ python: null, reason: '未找到 Python' }), 'full')).not.toContain(
-        'install.py',
-      )
+    })
+
+    /**
+     * 原始失败形状：未找到 Python 时只写由用户安装，不给出文档库的安装命令；模型自行安装 Python 后
+     * 以自拟的 pip 命令安装依赖，不经 `install.py`。
+     */
+    test('未找到 Python 时写明安装 Python 后的安装命令，解释器写为命令名', () => {
+      const dir = join(import.meta.dir, '..', 'office')
+      const prev = process.env.QYWORK_OFFICE_DIR
+      process.env.QYWORK_OFFICE_DIR = dir
+      try {
+        const line = officeLine(status({ python: null, reason: '未找到 Python' }), 'full')
+        expect(line).toStartWith(
+          '- Office 文档库：不可用（未找到 Python），本轮没有 office 工具。' +
+            '安装 Python 后，本轮后续命令中的 python 即指向它（Windows 上安装时须加入 PATH）；' +
+            `随后执行以下命令安装文档库（在 ${dir} 中执行）：`,
+        )
+        expect(line).toContain(WIN ? 'python install.py --user；' : 'python3 -m venv ')
+        expect(line).toContain('安装完成后下一轮起提供 office 工具。')
+      } finally {
+        if (prev === undefined) delete process.env.QYWORK_OFFICE_DIR
+        else process.env.QYWORK_OFFICE_DIR = prev
+      }
     })
   })
 

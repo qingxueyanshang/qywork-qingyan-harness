@@ -167,12 +167,14 @@ describe('运行时解析', () => {
     expect(rt.args).toContain('--allow-fs-read=/ws')
   })
 
+  /** 查找结果以替换 `Bun.which` 模拟：Windows 上查找同时读取注册表中的 `Path`，清空子进程的 PATH 不能模拟未安装。 */
   test('PATH 中没有 node 时报错，不以其他运行时代替', () => {
     const child = Bun.spawnSync(
       [
         process.execPath,
         '-e',
         `
+        Bun.which = () => null
         const { resolvePluginRuntime } = await import(${JSON.stringify(join(import.meta.dir, 'runtime.ts'))})
         try { resolvePluginRuntime({ workspaceRoot: '/ws', pluginDir: '/p', permissions: [] }); console.log('resolved') }
         catch (e) { console.log(String(e.message)) }

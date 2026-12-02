@@ -9,8 +9,8 @@
 
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { delimiter, dirname, join } from 'node:path'
-import { definePort, globalPythonDir } from '@qywork/agent'
+import { delimiter, dirname, isAbsolute, join } from 'node:path'
+import { currentPath, definePort, globalPythonDir } from '@qywork/agent'
 import { collectProcess, type OfficePort, scrubbedEnv } from '@qywork/tools'
 import { collectSecrets, configDir, type QyConfig } from './config.ts'
 
@@ -66,7 +66,8 @@ export function officeDir(): string | null {
 }
 
 /**
- * Python 解释器：配置中指定时使用指定值，其次是 QyWork 的虚拟环境（`globalPythonDir`），最后在 PATH 中查找。
+ * Python 解释器：配置中指定时使用指定值，其次是 QyWork 的虚拟环境（`globalPythonDir`），最后在 `currentPath()` 中查找。
+ * 每次调用重新查找，安装 Python 后无需重启即可找到。
  *
  * Windows 上排除 `WindowsApps` 目录：该目录中的 `python.exe` 是商店别名，未安装 Python 时
  * 运行它会打开商店页面而不是报错。
@@ -79,7 +80,7 @@ export function findPython(config: QyConfig): string | null {
   )
   if (existsSync(venv)) return venv
   const names = process.platform === 'win32' ? ['python.exe'] : ['python3', 'python']
-  for (const dir of (process.env.PATH ?? '').split(delimiter)) {
+  for (const dir of currentPath().split(delimiter)) {
     if (!dir || /[\\/]WindowsApps[\\/]?$/i.test(dir)) continue
     for (const name of names) {
       const full = join(dir, name)
@@ -108,6 +109,7 @@ export const OfficeStatusPort = definePort<{ status(): OfficeStatus }>('office-s
  * - `rebuild`（环境中的包按另一种处理器架构编译，`OfficeStatus.archMismatch`）：macOS 与 Linux 上以 `--clear`
  *   重建解释器所在的虚拟环境（解释器不在虚拟环境中时为 `globalPythonDir`）再安装。不要省略 `--clear`：
  *   原有的包仍在时 pip 认为已安装，不更换。
+ * - `python` 为命令名（尚未安装 Python 时写给模型的命令）时按不在虚拟环境中处理：相对路径按当前目录判定，结果不确定。
  */
 export function officeInstallCommand(
   python: string,
@@ -115,7 +117,9 @@ export function officeInstallCommand(
   rebuild = false,
 ): { argv: string[]; display: string } {
   const dir = dirname(python)
-  const venvRoot = [dir, dirname(dir)].find((d) => existsSync(join(d, 'pyvenv.cfg'))) ?? null
+  const venvRoot = isAbsolute(python)
+    ? ([dir, dirname(dir)].find((d) => existsSync(join(d, 'pyvenv.cfg'))) ?? null)
+    : null
   const shown = (s: string) => (/[\s'"]/.test(s) ? `"${s}"` : s)
   if (platform === 'win32' || (venvRoot && !rebuild)) {
     const argv = [python, 'install.py', ...(platform === 'win32' && !venvRoot ? ['--user'] : [])]

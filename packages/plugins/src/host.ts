@@ -45,6 +45,7 @@
 
 import type { ChildProcess } from 'node:child_process'
 import { spawn } from 'node:child_process'
+import { currentPath } from '@qywork/agent'
 import type { PluginManifest, PluginPermission } from '@qywork/core'
 import { createLineFramer } from '@qywork/core'
 import { type PluginRuntime, resolvePluginRuntime } from './runtime.ts'
@@ -173,7 +174,7 @@ export class PluginHost {
         // 不透传宿主环境变量。process.env 中有 API Key、令牌与代理配置，
         // 插件进程不需要它们，透传等同于泄露凭证。
         // 只传入必需的几项。
-        PATH: process.env.PATH ?? '',
+        PATH: currentPath(),
         ...(process.platform === 'win32'
           ? { SYSTEMROOT: process.env.SYSTEMROOT ?? '', TEMP: process.env.TEMP ?? '' }
           : { HOME: '/nonexistent' }),

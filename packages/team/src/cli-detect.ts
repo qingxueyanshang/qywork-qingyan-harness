@@ -18,6 +18,7 @@ import { constants } from 'node:fs'
 import { access, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
+import { currentEnv } from '@qywork/agent'
 import type { CliAgent } from './types.ts'
 
 interface KnownCli extends Omit<CliAgent, 'command'> {
@@ -216,15 +217,15 @@ export interface DetectedCli extends CliAgent {
  * 安装或卸载 CLI 是机器级操作，半分钟内无法识别新安装的 CLI 是可接受的边界。
  */
 const DETECT_CACHE_MS = 30_000
-/** 缓存按 PATH 的内容判定，不按 env 对象判定：`process.env` 始终是同一个对象，PATH 修改后也必须重新扫描。 */
+/** 缓存按 PATH 的内容判定，不按 env 对象判定：`currentEnv()` 每次返回新对象；PATH 改变（安装了新程序）后重新扫描。 */
 let detected: { path: string; at: number; value: DetectedCli[] } | null = null
 
 /**
  * 扫描 PATH，返回已安装的 CLI。未安装的**不出现在结果中**。
  *
- * `env` 可注入用于测试；生产环境中即为 `process.env`。
+ * `env` 可注入用于测试；生产环境中为 `currentEnv()`，本进程启动后安装的 CLI 同样可识别。
  */
-export async function detectClis(env: NodeJS.ProcessEnv = process.env): Promise<DetectedCli[]> {
+export async function detectClis(env: NodeJS.ProcessEnv = currentEnv()): Promise<DetectedCli[]> {
   const path = env.PATH ?? env.Path ?? ''
   if (detected && detected.path === path && Date.now() - detected.at < DETECT_CACHE_MS) {
     return detected.value
@@ -265,7 +266,7 @@ async function scanClis(env: NodeJS.ProcessEnv): Promise<DetectedCli[]> {
 /** 按 id 取一条识别结果，供编排与工具使用。未安装或未知的 id 返回 undefined。 */
 export async function findCli(
   id: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = currentEnv(),
 ): Promise<DetectedCli | undefined> {
   return (await detectClis(env)).find((c) => c.id === id)
 }

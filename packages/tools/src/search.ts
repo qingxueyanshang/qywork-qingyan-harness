@@ -8,7 +8,7 @@
 
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, resolve } from 'node:path'
-import type { ToolContext, ToolOutcome, ToolSpec } from '@qywork/agent'
+import { type ToolContext, type ToolOutcome, type ToolSpec, whichCurrent } from '@qywork/agent'
 import {
   type CloudTarget,
   cloudFailure,
@@ -631,10 +631,12 @@ async function runRipgrep(
   opts: { ci: boolean; glob?: string },
   scan: Scan,
 ): Promise<{ lines: string[]; truncated: boolean } | null> {
+  const rg = whichCurrent('rg')
+  if (!rg) return null
   // 不能省略 `--with-filename`：以单个文件作为搜索起点时 rg 默认不输出文件名，
   // 输出退化为 `行号:内容`，无法重新计算路径，模型收到的命中不含位置。
   const argv = [
-    'rg',
+    rg,
     '--line-number',
     '--with-filename',
     '--no-heading',

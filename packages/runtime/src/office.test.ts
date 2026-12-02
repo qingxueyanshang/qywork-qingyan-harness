@@ -1,11 +1,12 @@
 /**
- * `office.ts` 的 Office 宿主（开关关闭与缺少 Python 时不提供端口），以及 `session.ts` 与 `session/tool-context.ts` 中与 `office`
+ * `office.ts` 的 Office 宿主（开关关闭与缺少 Python 时不提供端口）与 `findPython`（Windows 上读取注册表中的 `Path`），以及 `session.ts` 与 `session/tool-context.ts` 中与 `office`
  * 相关的装配：有端口时才注册 Office 工具；本轮技能索引中的目录成为工具的只读根。
  *
  * 真实探测（启动 Python、导入文档库、识别办公软件）由 `bun run test:office` 与真机验收覆盖。
  */
 
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
+import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -14,7 +15,7 @@ import type { AgentEvent } from '@qywork/core'
 import { ContentStore, Store } from '@qywork/store'
 import { OfficePort } from '@qywork/tools'
 import type { QyConfig } from './config.ts'
-import { createOfficeHost } from './office.ts'
+import { createOfficeHost, findPython } from './office.ts'
 import { Session } from './session.ts'
 
 const blobs = new ContentStore(':memory:')
@@ -90,6 +91,39 @@ writeFileSync(join(req.call_dir, 'response.json'), JSON.stringify({ probe: { pyt
       delete process.env.QYWORK_PROBE_SECRET
     }
   })
+
+  /**
+   * 原始失败形状：QyWork 启动后安装的 Python 只出现在注册表的 `Path` 中，启动时缓存的 PATH 没有它，
+   * 重启之前 `findPython` 一直返回 null。以不含解释器的 PATH 代替启动时的 PATH；期望值由 PowerShell 读取注册表得出。
+   */
+  test.if(process.platform === 'win32')(
+    'Windows 上找到注册表 Path 中有、启动时的 PATH 中没有的 Python',
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), 'qywork-find-python-'))
+      const script =
+        '[Console]::OutputEncoding = [Text.Encoding]::UTF8; ' +
+        "[Environment]::GetEnvironmentVariable('Path', 'Machine'); " +
+        "[Environment]::GetEnvironmentVariable('Path', 'User')"
+      const out = Bun.spawnSync(['powershell.exe', '-NoProfile', '-Command', script], {
+        stdout: 'pipe',
+      }).stdout.toString()
+      const expected =
+        out
+          .split(/\r?\n/)
+          .flatMap((line) => line.split(';'))
+          .filter((dir) => dir.trim() && !/[\\/]WindowsApps[\\/]?$/i.test(dir))
+          .map((dir) => join(dir, 'python.exe'))
+          .find((path) => existsSync(path)) ?? null
+      const path = process.env.PATH
+      process.env.PATH = join(root, 'empty-bin')
+      process.env.QYWORK_HOME = join(root, 'home')
+      try {
+        expect(findPython({ providers: {} } as QyConfig)).toBe(expected)
+      } finally {
+        process.env.PATH = path
+      }
+    },
+  )
 
   test('开关按读取状态时的配置实时判定', () => {
     let config = { providers: {} } as QyConfig

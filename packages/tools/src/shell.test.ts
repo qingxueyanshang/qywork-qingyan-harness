@@ -183,6 +183,38 @@ describe('run_command 的子进程环境', () => {
     }
   })
 
+  /**
+   * 原始失败形状：模型以命令安装程序后，后续命令仍报告未找到该程序：命令的 PATH 取自本进程启动时，
+   * 安装程序写入注册表 `Path` 的目录不在其中。以只含一个空目录的 PATH 代替启动时的 PATH，System32 此时只在注册表中。
+   */
+  test.if(process.platform === 'win32')(
+    '本进程启动后加入注册表 Path 的程序，在命令中可以直接运行',
+    async () => {
+      const found = commandShell()
+      if (!found) throw new Error('本机未找到 bash、pwsh 或 powershell，无法执行本测试')
+      const root = await mkdtemp(join(tmpdir(), 'qywork-shell-path-'))
+      const saved = process.env.PATH
+      process.env.PATH = await mkdtemp(join(tmpdir(), 'qywork-shell-empty-'))
+      try {
+        const outcome = await makeShellTool(found).fn({ command: 'whoami' }, {
+          workspaceRoot: root,
+          signal: new AbortController().signal,
+          conversationId: 'cv_shell',
+          emit: () => {},
+          sink: null,
+          port: () => null,
+          density: DEFAULT_DENSITY,
+          contextWindow: 200_000,
+          state: openBatchBudget(new Map(), Number.POSITIVE_INFINITY, 0),
+        } as unknown as ToolContext)
+        expect(outcome.status).toBe('success')
+        expect(String(outcome.data?.stdout).trim()).not.toBe('')
+      } finally {
+        process.env.PATH = saved
+      }
+    },
+  )
+
   /** 工作区 Python 环境由 runtime 创建；此处直接用 venv 创建同样的目录，验证命令中的 python 取自它。 */
   const python = Bun.which(process.platform === 'win32' ? 'python.exe' : 'python3')
   test.skipIf(!python || /WindowsApps/i.test(python))(

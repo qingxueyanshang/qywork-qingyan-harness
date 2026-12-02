@@ -172,83 +172,6 @@ fn resource_paths(resources: &Path) -> (PathBuf, PathBuf) {
     (root.join("sidecar").join("index.js"), root.join("office"))
 }
 
-/// sidecar 的 PATH：继承值之后追加 `registry` 中有而继承值中没有的目录，继承值中的目录与顺序不变。
-///
-/// 外壳的环境取自启动它的进程，此后安装的程序写入系统与用户环境变量的目录不在其中。sidecar 探测与调用外部程序
-/// 都只读取启动时的 PATH（Bun 在启动时缓存环境），不追加时从旧终端启动的 QyWork 重启后仍无法找到这些程序。
-/// 目录按不区分大小写、忽略末尾分隔符比较。
-fn merged_path(inherited: &str, registry: &[String]) -> String {
-    let key = |dir: &str| dir.trim_end_matches(['\\', '/']).to_lowercase();
-    let mut seen: std::collections::HashSet<String> = inherited
-        .split(';')
-        .filter(|d| !d.is_empty())
-        .map(key)
-        .collect();
-    let mut out = inherited.trim_end_matches(';').to_string();
-    for dir in registry.iter().flat_map(|v| v.split(';')) {
-        if dir.trim().is_empty() || !seen.insert(key(dir)) {
-            continue;
-        }
-        if !out.is_empty() {
-            out.push(';');
-        }
-        out.push_str(dir);
-    }
-    out
-}
-
-/// 注册表中系统与用户环境变量的 `Path`，按新登录进程的顺序（系统在前）。`REG_EXPAND_SZ` 中的变量
-/// 由 `RegGetValueW` 展开；读取失败的一项跳过。
-#[cfg(windows)]
-fn registry_path() -> Vec<String> {
-    use windows::core::{w, PCWSTR};
-    use windows::Win32::System::Registry::{
-        RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
-    };
-    let read = |root: HKEY, key: PCWSTR| -> Option<String> {
-        let mut size = 0u32;
-        unsafe {
-            RegGetValueW(
-                root,
-                key,
-                w!("Path"),
-                RRF_RT_REG_SZ,
-                None,
-                None,
-                Some(&mut size),
-            )
-        }
-        .ok()
-        .ok()?;
-        let mut buf = vec![0u16; (size as usize).div_ceil(2)];
-        unsafe {
-            RegGetValueW(
-                root,
-                key,
-                w!("Path"),
-                RRF_RT_REG_SZ,
-                None,
-                Some(buf.as_mut_ptr().cast()),
-                Some(&mut size),
-            )
-        }
-        .ok()
-        .ok()?;
-        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-        Some(String::from_utf16_lossy(&buf[..len]))
-    };
-    [
-        (
-            HKEY_LOCAL_MACHINE,
-            w!(r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
-        ),
-        (HKEY_CURRENT_USER, w!("Environment")),
-    ]
-    .into_iter()
-    .filter_map(|(root, key)| read(root, key))
-    .collect()
-}
-
 /**
  * 启动一个 qy serve。首次启动时端口与令牌不预先指定；异常恢复时固定复用原值，
  * 使已加载的 WebView 与手机端都无需另一套端点更新协议。
@@ -276,14 +199,6 @@ fn spawn_process(
         .map_err(|e| anyhow!("未找到 qy sidecar：{e}"))?
         .args(serve_args(&script, port, workspace))
         .env("QYWORK_OFFICE_DIR", office);
-    #[cfg(windows)]
-    let command = {
-        let inherited = std::env::var_os("PATH").unwrap_or_default();
-        command.env(
-            "PATH",
-            merged_path(&inherited.to_string_lossy(), &registry_path()),
-        )
-    };
     let (rx, mut process) = command.spawn().map_err(|source| -> anyhow::Error {
         // 使用 shell 插件解析实际路径，诊断不另行推导安装目录。
         let executable = app.shell().sidecar("qy").ok().map(|command| {
@@ -793,7 +708,7 @@ pub fn write_last_workspace(path: &str) {
 #[cfg(test)]
 mod tests {
     use super::{
-        append_stderr_tail, await_handshake, credentials_line, init_script, merged_path, origin_of,
+        append_stderr_tail, await_handshake, credentials_line, init_script, origin_of,
         resource_paths, take_dev_launch, serve_args, shutdown_handle, stop_or_kill, watch_exit,
         PreviousExit, SidecarHandle, SidecarInfo, STDERR_TAIL_BYTES, STOP_GRACE, STOP_LINE,
     };
@@ -830,27 +745,6 @@ mod tests {
             String::from_utf8_lossy(&out.stderr)
         );
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "pip");
-    }
-
-    /// 注册表中新增的目录追加在继承值之后；已有的目录不重复，比较不区分大小写与末尾分隔符。
-    #[test]
-    fn registry_directories_missing_from_the_inherited_path_are_appended() {
-        let registry = [r"C:\b;C:\Tools\rg;".to_string(), r"c:\a\;D:\Bin".to_string()];
-        assert_eq!(
-            merged_path(r"C:\A;C:\B\;", &registry),
-            r"C:\A;C:\B\;C:\Tools\rg;D:\Bin"
-        );
-        assert_eq!(merged_path("", &registry), r"C:\b;C:\Tools\rg;c:\a\;D:\Bin");
-        assert_eq!(merged_path(r"C:\A", &[]), r"C:\A");
-    }
-
-    /// 读取的是展开后的值：系统 `Path` 以 `%SystemRoot%` 书写 System32，进程无法按未展开的目录查找程序。
-    #[cfg(windows)]
-    #[test]
-    fn registry_path_is_read_with_variables_expanded() {
-        let dirs = super::registry_path().join(";").to_lowercase();
-        assert!(dirs.contains(r"\system32"), "{dirs}");
-        assert!(!dirs.contains("%systemroot%"), "{dirs}");
     }
 
     /// 测试用进程：记录收到的停止指令与终止。

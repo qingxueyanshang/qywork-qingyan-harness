@@ -37,6 +37,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { isIP } from 'node:net'
 import { delimiter, dirname, join } from 'node:path'
 import {
+  currentEnv,
   deliveredTokens,
   recordBatchSpent,
   type ToolContext,
@@ -184,11 +185,12 @@ function trackReported(reported: Set<string>, changes: FileChange[]): void {
  * 剥离凭证后的本进程环境。会执行模型可写内容的子进程共用此判据：`run_command` 与 `office`（经 `commandEnv`），
  * 以及 git（仓库中的钩子与 `core.fsmonitor` 等配置项可由模型写入，git 执行它们时传入的即为这份环境）。
  * 缺少 `secrets` 时按没有已知凭证处理，缺少 `envAllowList` 时放行 `DEFAULT_ENV_ALLOW`。
+ * PATH 取 `currentEnv()` 中的值：本进程启动后安装的程序在子进程中同样可用，子进程按它解析命令名。
  */
 export function scrubbedEnv(
   opts: Pick<ToolContext, 'secrets' | 'envAllowList'>,
 ): Record<string, string> {
-  return scrubEnv(process.env, opts.secrets ?? { values: [] }, {
+  return scrubEnv(currentEnv(), opts.secrets ?? { values: [] }, {
     allow: opts.envAllowList ?? DEFAULT_ENV_ALLOW,
   })
 }

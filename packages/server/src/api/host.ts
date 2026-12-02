@@ -35,6 +35,7 @@
  * 应用内安装依赖本身是一条额外的执行入口，因用户明确要求而存在；不要在此追加其他软件。
  */
 
+import { whichCurrent } from '@qywork/agent'
 import type { EnvDependency } from '@qywork/core'
 import {
   findPython,
@@ -103,15 +104,13 @@ interface DepSpec {
 }
 
 /**
- * PATH 上的可执行文件。`Bun.which` 在编译出的单文件二进制中同样可用
- * （`plugins/runtime.ts` 已实测）。
+ * PATH 上的可执行文件。
  *
- * 探测方式必须与调用方式一致。git / rg / node 的调用方均使用
- * `Bun.spawn(['git', …])`，由 Bun 解析 PATH，因此用 `Bun.which` 探测的结果与调用一致：
- * Bun 未找到的程序，这些调用点同样无法启动，报告「未安装」是正确的。
+ * 探测方式必须与调用方式一致：git、rg、node 的调用方都按 `currentPath()` 解析（子进程的 `env` 或 `whichCurrent`），
+ * 此处同样使用 `whichCurrent`。安装完成后无需重启 QyWork 即可检测到，调用方随即可以启动该程序。
  */
 function onPath(cmd: string): string | null {
-  return Bun.which(cmd)
+  return whichCurrent(cmd)
 }
 
 /**
@@ -455,7 +454,6 @@ export const handleHostApi: ApiHandler = async (url, req, d) => {
   return json({
     started: true,
     command: command.display,
-    // 必须提示重启：本进程的 PATH 取自启动时，不重启则无法探测到新安装的程序。
-    note: '安装窗口已打开，完成后重启 QyWork 生效。',
+    note: '安装窗口已打开。安装完成后重新打开本页即显示结果。',
   })
 }

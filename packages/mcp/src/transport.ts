@@ -12,6 +12,7 @@
  */
 
 import { type ChildProcess, spawn } from 'node:child_process'
+import { currentPath } from '@qywork/agent'
 import { createLineFramer, type HttpServerSpec, type StdioServerSpec } from '@qywork/core'
 
 /**
@@ -73,7 +74,7 @@ export class StdioTransport implements McpTransport {
       // 用户的 API Key。MCP server 需要自身的凭证时由用户在 mcp.json 中显式配置，
       // 使该 server 能取得的凭证均列在配置中，可供查看。
       env: {
-        PATH: process.env.PATH ?? '',
+        PATH: currentPath(),
         ...(process.platform === 'win32'
           ? {
               SYSTEMROOT: process.env.SYSTEMROOT ?? '',

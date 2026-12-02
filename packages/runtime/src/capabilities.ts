@@ -21,6 +21,7 @@
 
 import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { currentPath } from '@qywork/agent'
 import type { HostCallContext } from '@qywork/plugins'
 import {
   collectProcess,
@@ -265,7 +266,7 @@ async function runScrubbed(
     cwd,
     policy: { workspaceRoot, readOnlySubdirs: PROTECTED_DIRS },
     env: {
-      PATH: process.env.PATH ?? '',
+      PATH: currentPath(),
       ...(isWindows
         ? { SYSTEMROOT: process.env.SYSTEMROOT ?? '', TEMP: process.env.TEMP ?? '' }
         : { HOME: '/nonexistent' }),

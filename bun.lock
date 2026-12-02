@@ -169,6 +169,7 @@
       "name": "@qywork/team",
       "version": "0.4.1",
       "dependencies": {
+        "@qywork/agent": "workspace:*",
         "@qywork/core": "workspace:*",
         "@qywork/tools": "workspace:*",
       },

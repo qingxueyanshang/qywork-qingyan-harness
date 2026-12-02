@@ -5,12 +5,12 @@
  */
 
 import { existsSync } from 'node:fs'
-import { join as joinNative } from 'node:path'
+import { delimiter, join as joinNative } from 'node:path'
+import { currentPath } from '@qywork/agent'
 
-/** 在 PATH 中查找一个可执行文件。未找到时返回 null。 */
+/** 在 `currentPath()` 中查找一个可执行文件（名称须带扩展名）。未找到时返回 null。 */
 export function whichSync(name: string): string | null {
-  const paths = (process.env.PATH ?? '').split(process.platform === 'win32' ? ';' : ':')
-  for (const dir of paths) {
+  for (const dir of currentPath().split(delimiter)) {
     if (!dir) continue
     const full = joinNative(dir, name)
     if (existsSync(full)) return full

@@ -23,6 +23,7 @@
  */
 
 import { pathToFileURL } from 'node:url'
+import { whichCurrent } from '@qywork/agent'
 import type { PluginPermission } from '@qywork/core'
 import { ensureNetGuardScript, netGuardDir, supportsNetGuard } from './netguard.ts'
 
@@ -45,31 +46,26 @@ export interface RuntimeRequest {
   permissions: PluginPermission[]
 }
 
-/** `node --version` 只探测一次：每个插件各探测一次会额外耗费数十毫秒。 */
-let nodeProbe: { path: string; major: number; minor: number } | null | undefined
-
-function which(cmd: string): string | null {
-  const found = (globalThis as { Bun?: { which(c: string): string | null } }).Bun?.which(cmd)
-  return found ?? null
-}
+/**
+ * `node --version` 的结果按 node 的路径缓存：每个插件各探测一次会额外耗费数十毫秒。路径每次重新查找（`whichCurrent`），
+ * 本进程启动后安装或更换的 Node.js 无需重启即可使用。
+ */
+let nodeProbe: { path: string; major: number; minor: number } | null = null
 
 function probeNode(): { path: string; major: number; minor: number } | null {
-  if (nodeProbe !== undefined) return nodeProbe
-  const path = which('node')
-  if (!path) {
-    nodeProbe = null
-    return null
-  }
+  const path = whichCurrent('node')
+  if (!path) return null
+  if (nodeProbe?.path === path) return nodeProbe
   try {
     const out = Bun.spawnSync([path, '--version']).stdout.toString().trim()
     // 必须同时读取次版本号：`module.registerHooks` 自 22.15 / 23.5 起提供，
     // 只检查主版本会在 22.0 上安装不完整的网络访问限制，比不安装更糟。
     const m = /^v(\d+)\.(\d+)/.exec(out)
     nodeProbe = { path, major: Number(m?.[1] ?? 0), minor: Number(m?.[2] ?? 0) }
+    return nodeProbe
   } catch {
-    nodeProbe = null
+    return null
   }
-  return nodeProbe
 }
 
 /** 权限标志名在 Node 23 有变化。使用与版本不符的标志会使进程无法启动。 */
