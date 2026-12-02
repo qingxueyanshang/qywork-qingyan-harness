@@ -363,16 +363,22 @@ pub fn error_name(value: i32) -> String {
 
 /// 辅助功能授权缺失时全部读取与动作的拒绝原因。原因码取 `ACCESSIBILITY_NOT_TRUSTED`：
 /// 服务循环按该原因码即时查询授权事实，原因码写错会使运行中撤销的授权无法报告。
+/// 系统按授权时应用的签名识别应用，签名改变后原授权不再有效，而系统设置中仍显示为允许，因此写明删除后重新添加。
 pub fn not_trusted() -> String {
     format!(
-        "{ACCESSIBILITY_NOT_TRUSTED}: 系统设置的「隐私与安全性 › 辅助功能」中未允许 QyWork，无法读取控件树，也无法执行控件动作"
+        "{ACCESSIBILITY_NOT_TRUSTED}: QyWork 没有辅助功能授权，无法读取控件树，也无法执行控件动作。\
+         在系统设置的「隐私与安全性 › 辅助功能」中允许 QyWork；列表中 QyWork 已显示为允许时，原授权已失效，\
+         选中 QyWork 点击「−」删除，再点击「+」从「应用程序」文件夹重新添加并允许"
     )
 }
 
 /// 屏幕录制授权缺失时截图的拒绝原因。原因码取 `SCREEN_RECORDING_NOT_GRANTED`，理由同上。
+/// 屏幕录制的授权在进程启动时读取，授权后须重新打开应用。
 pub fn no_screen_recording() -> String {
     format!(
-        "{SCREEN_RECORDING_NOT_GRANTED}: 系统设置的「隐私与安全性」中未授予 QyWork 屏幕录制权限，无法截图"
+        "{SCREEN_RECORDING_NOT_GRANTED}: QyWork 没有屏幕录制授权，无法截图。\
+         在系统设置的「隐私与安全性」中打开屏幕录制一项并允许 QyWork，随后退出并重新打开 QyWork；\
+         列表中 QyWork 已显示为允许时，原授权已失效，删除后重新添加"
     )
 }
 

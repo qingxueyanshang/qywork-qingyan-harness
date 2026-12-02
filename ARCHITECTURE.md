@@ -1426,3 +1426,11 @@ sidecar 运行时是构建机上 Bun 可执行文件的副本，编译后在本�
   两种情况下安装无法替换应用，下载之前即答复「QyWork 未位于「应用程序」文件夹……」（同一份会话导出中 Office 工具的路径即为
   `/private/var/folders/…/AppTranslocation/…`）。不可写而非只读的目录（标准用户的「应用程序」文件夹）由更新插件请求管理员授权。
 - 安装之前结束终端与电脑控制的 worker：macOS 与 Linux 上安装后的重启不经过退出收尾，此时才结束会留下孤儿进程。
+- 没有 Apple 证书时以 QyWork 的自签证书签名（`.github/actions/macos-signing`），使辅助功能与屏幕录制的授权在更新后保留。
+  系统记录授权时应用的指定要求，此后按它校验运行中的程序。只有链接器生成的临时签名时，指定要求是程序文件的 cdhash
+  （Apple 芯片部分：0.3.40 为 `cdhash H"ebf365d0…"`，0.4.0 为 `c1446343…`），每个版本都不同，更新后授权失效，而系统设置中仍显示为允许；
+  x86_64 部分没有签名。以同一证书签名时指定要求为 `identifier "dev.qywork.desktop" and certificate root = H"…"`，各版本相同。
+  实测（2026-12-01，`macos-update-check.yml`，Intel 与 Apple 芯片各一次）：在授权数据库中写入与系统设置相同的记录后，
+  设置页的电脑控制状态为「已就绪」；经应用内更新换成重新签名的新版本（cdhash 改变）后仍为「已就绪」。
+  自签证书不改变 Gatekeeper 对首次打开的处理。签名时不启用 hardened runtime（只在公证时必需）：打包时外部程序一并重新签名，
+  hardened runtime 下 Bun 需要 JIT 的授权项。
