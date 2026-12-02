@@ -123,7 +123,7 @@ export default function SquareDialog() {
                   aria-label="返回"
                   onClick={() => setView({ type: 'list' })}
                 >
-                  <IconChevron dir="left" size={16} />
+                  <IconChevron dir="left" size={16} stroke={1.8} />
                 </button>
               </Show>
               <h2 class="page-title">
@@ -147,8 +147,8 @@ export default function SquareDialog() {
                     />
                   </label>
                 </Show>
-                {/* 发布当前类型；发布记录页没有当前类型，各条记录另有「发布新版本」。 */}
-                <Show when={view().type !== 'mine'}>
+                {/* 发布当前类型，只在列表中显示：详情页的操作是安装，发布记录的各条记录另有「发布新版本」。 */}
+                <Show when={view().type === 'list'}>
                   <button
                     class="btn-primary square-publish-button"
                     type="button"

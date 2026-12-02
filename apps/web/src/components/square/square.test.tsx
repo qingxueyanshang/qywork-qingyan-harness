@@ -307,13 +307,15 @@ test('技能行上的「安装」不读取详情，结果显示在本行', async
   view.close()
 })
 
-test('技能详情显示文件并可安装；标题行的返回回到列表', async () => {
+test('技能详情显示文件并可安装，标题行没有「发布」；标题行的返回回到列表', async () => {
   const { default: SquareDialog } = await import('./SquareDialog.tsx')
   const view = await mount(() => <SquareDialog />)
   navItem(view.host, '技能').click()
   await until(() => view.host.querySelector('.square-row-main') !== null)
+  expect(view.host.querySelector('.square-publish-button')).not.toBeNull()
   view.host.querySelector<HTMLButtonElement>('.square-row-main')!.click()
   await until(() => view.host.querySelector('.square-detail') !== null)
+  expect(view.host.querySelector('.square-publish-button')).toBeNull()
   expect(view.text()).toContain('按步骤发布版本')
   expect(view.text()).toContain('SKILL.md')
   view.button('安装')!.click()
@@ -322,6 +324,7 @@ test('技能详情显示文件并可安装；标题行的返回回到列表', as
   view.host.querySelector<HTMLButtonElement>('[aria-label="返回"]')!.click()
   await until(() => view.host.querySelector('.square-row') !== null)
   expect(view.host.querySelector('.square-detail')).toBeNull()
+  expect(view.host.querySelector('.square-publish-button')).not.toBeNull()
   view.close()
 })
 
