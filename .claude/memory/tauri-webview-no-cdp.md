@@ -20,7 +20,10 @@ metadata:
 - 外壳另行构建到单独的 target 目录（如 `.tmp/cargo-target-verify`）：用户实例正在占用 `.tmp/cargo-target` 中的 exe；
 - 自行启动服务端（`QYWORK_HOME` 指向 .tmp、`--cwd` 测试工作区、`--print-token`），外壳通过 `QYWORK_TOKEN` / `QYWORK_PORT` 连接它；
 - `WEBVIEW2_USER_DATA_FOLDER` 指向 .tmp 下的独立目录（这个环境变量生效），否则会与用户实例争用同一个数据目录；
-- 不设置 `QYWORK_HOST_KEY`，浏览器宿主与桌面宿主不启动；
+  **需要内置浏览器时不要设置它**：它对外壳中的全部 WebView2 环境生效，浏览器页被迫与主窗口共用数据目录，建页失败
+  （日志 `failed to create webview ... 0x8007139F`）。此时改为编译时用 `TAURI_CONFIG` 替换 `identifier`，主窗口的数据目录随之与用户实例分开
+  （2026-12-02 实测，脚本 `.tmp/scratch/shell-search-verify.ts`）；
+- 不设置 `QYWORK_HOST_KEY`，浏览器宿主与桌面宿主不启动；需要内置浏览器时设置它，并在服务端传入同一个 `hostKey`；
 - Playwright `chromium.connectOverCDP('http://127.0.0.1:<端口>')`，页面源是 `http://localhost:5180`（用户的 Vite）；
 - 结束时按进程号用 `taskkill /T /F` 只关闭自行启动的外壳。
 现成脚本：`.tmp/canvas-check/shell.mjs`（时间线全流程，2026-10-01 通过）。

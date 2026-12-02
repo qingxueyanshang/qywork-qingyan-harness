@@ -14,9 +14,12 @@ metadata:
   结果与汇总在 `.tmp/browser-live/results/<名称>/summary.md`，两次评测的对照表：`bun run .tmp/browser-live/compare.ts <前标签[,补测]> <后标签>`。
   基线 worktree 按需创建：`git worktree add --detach .tmp/browser-live/base <基线提交>`，用完以「先解除链接再删除」的方式移除。不调用模型的检查：加 `--probe`（打开、观察、点击、每页截图）。
   并行运行时无头 Edge 偶发 `Page.captureScreenshot` 超时，用户账本中 317 次截图为 0 次超时，属于环境现象，两侧同样出现时不作为结论。
-- **真实外壳验证**：`.tmp/popup-window-verify/verify.ts`。开发外壳编译时替换 identifier 与 devUrl，WebView2 数据目录与用户正在运行的 qywork 分开，
-  不影响用户窗口；用于验证只在 WebView2 中出现的行为（`verify.ts` 新窗口，`verify-dialog.ts` 对话框与选择文件）。
-  Tauri 插件的初始化脚本注入每个 WebView（包括内置浏览器的页），无头 Edge 中不存在这一来源，新窗口与 `confirm()` 的缺陷都只在真实外壳中出现。
+- **真实外壳验证**：开发外壳编译时替换 identifier 与 devUrl，WebView2 数据目录与用户正在运行的 qywork 分开，
+  不影响用户窗口；用于验证只在 WebView2 中出现的行为。Tauri 插件的初始化脚本注入每个 WebView（包括内置浏览器的页），
+  无头 Edge 中不存在这一来源，新窗口与 `confirm()` 的缺陷都只在真实外壳中出现。
+  原脚本目录 `.tmp/popup-window-verify/` 已不存在；现有脚本 `.tmp/scratch/shell-search-verify.ts`（2026-12-02，联网搜索）：
+  服务端在脚本进程内，外壳以 `QYWORK_TOKEN`、`QYWORK_PORT`、`QYWORK_HOST_KEY` 连接，环境变量的注意事项见 [[tauri-webview-no-cdp]]。
+  macOS 的宿主代码（`chromium/`）在 WSL 中编译 Linux 外壳验证，脚本 `.tmp/scratch/shell-search-verify-linux.ts`，做法见 [[linux-e2e-via-wsl]]。
 
 **How to apply:** 改动浏览器工具、协调器或外壳的浏览器宿主之后，用评测对照改动前后（同一参数），用真实外壳验证 WebView2 专有的行为，再汇报。
 评测消耗用户配置的模型额度。相关：[[diagnose-from-the-local-db]]、[[browser-click-lands-on-ancestor]]。
