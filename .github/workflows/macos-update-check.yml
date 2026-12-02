@@ -7,7 +7,7 @@ name: macOS Update Check
 # 3. 以自签证书在本机提供 https://qywork.io/download/ 下的更新清单与更新包：根证书加入系统钥匙串并信任，/etc/hosts 把 qywork.io
 #    指向本机。更新组件按系统的信任设置校验证书（rustls-platform-verifier），不需要修改发布代码。
 # 4. 启动应用，等待其自动检查并下载更新，经辅助功能接口在设置页按下「重启并更新」。
-# 5. 检查应用包已替换（标记文件存在）、原进程与原 sidecar 已退出、新进程由「应用程序」文件夹中的应用包启动，并启动了 sidecar。
+# 5. 检查应用包已替换（标记文件存在）、旧版本的全部进程已退出、新进程由「应用程序」文件夹中的应用包启动，并启动了 sidecar。
 # 6. 辅助功能与屏幕录制的授权记录授权时应用的指定要求，之后按它校验应用。输出上一个版本（previous）与 from 的签名信息与指定要求，
 #    并以前者校验后者：不满足表示从上一个版本更新后授权失效。该步只报告，不判定任务失败。
 #
@@ -133,6 +133,8 @@ jobs:
           sidecar="$(pgrep -f "$APP/Contents/Resources/sidecar/index.js serve")"
           echo "OLD_PID=$old" >> "$GITHUB_ENV"
           echo "OLD_SIDECAR=$sidecar" >> "$GITHUB_ENV"
+          # 旧版本的全部进程（外壳、sidecar 的两个进程、电脑控制的 worker），更新后都应已退出。
+          echo "OLD_ALL=$(pgrep -f "$APP/Contents/MacOS/" | tr '\n' ' ')" >> "$GITHUB_ENV"
           ps -axo pid,ppid,lstart,command | grep -F QyWork.app | grep -v grep || true
 
       - name: Press restart and update
@@ -166,6 +168,9 @@ jobs:
           done
           [ -n "$sidecar" ] || fail "The restarted app did not start its sidecar."
           ! kill -0 "$OLD_SIDECAR" 2>/dev/null || fail "The previous sidecar is still running."
+          for pid in $OLD_ALL; do
+            ! kill -0 "$pid" 2>/dev/null || fail "Process $pid of the previous version is still running."
+          done
           sleep 20
           kill -0 "$new" 2>/dev/null || fail "The restarted app exited."
           screencapture -x "$WORK/after.png" || true
@@ -192,7 +197,8 @@ jobs:
               codesign -d -r- --arch "$arch" "$WORK/$name/QyWork.app" 2>&1 | grep -v '^Executable=' || true
               echo '```'
             done
-            requirement="$(codesign -d -r- --arch "$arch" "$WORK/previous/QyWork.app" 2>/dev/null | sed -n 's/^#* *designated => //p')"
+            # 没有签名时 codesign 以非零状态退出，此处按没有指定要求报告，不终止该步。
+            requirement="$({ codesign -d -r- --arch "$arch" "$WORK/previous/QyWork.app" 2>/dev/null || true; } | sed -n 's/^#* *designated => //p')"
             if [ -z "$requirement" ]; then
               echo "$PREVIOUS has no designated requirement on this architecture."
             elif check="$(codesign -v --arch "$arch" -R "=$requirement" "$WORK/from/QyWork.app" 2>&1)"; then
