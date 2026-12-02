@@ -1,15 +1,19 @@
 name: macOS Update Check
 
-# 在两种芯片的 macOS 机器上检查应用内更新的安装与重启，以及更新前后代码签名的指定要求是否一致。手动触发，不参与发布。
+# 在两种芯片的 macOS 机器上检查应用内更新的安装与重启，以及辅助功能授权在更新后是否保留。手动触发，不参与发布。
 #
 # 1. 把已公开的版本（from）的应用包放入「应用程序」文件夹。取更新包而不取 dmg：dmg 带许可协议，挂载时等待输入；两者中的应用包相同。
-# 2. 在该应用包中加入标记文件、版本号改为高一个补丁号，按发布的格式打包，以同一更新密钥签名。
+#    signing 为 certificate 时先以发布所用的自签证书重新签名，与此后的发布版本相同。
+# 2. 在该应用包中加入标记文件、版本号改为高一个补丁号并重新签名（certificate 以同一证书，adhoc 以临时签名，两者都使 cdhash 改变，
+#    与一次新的构建相同），按发布的格式打包，以同一更新密钥签名。
 # 3. 以自签证书在本机提供 https://qywork.io/download/ 下的更新清单与更新包：根证书加入系统钥匙串并信任，/etc/hosts 把 qywork.io
 #    指向本机。更新组件按系统的信任设置校验证书（rustls-platform-verifier），不需要修改发布代码。
-# 4. 启动应用，等待其自动检查并下载更新，经辅助功能接口在设置页按下「重启并更新」。
-# 5. 检查应用包已替换（标记文件存在）、旧版本的全部进程已退出、新进程由「应用程序」文件夹中的应用包启动，并启动了 sidecar。
-# 6. 辅助功能与屏幕录制的授权记录授权时应用的指定要求，之后按它校验应用。输出上一个版本（previous）与 from 的签名信息与指定要求，
-#    并以前者校验后者：不满足表示从上一个版本更新后授权失效。该步只报告，不判定任务失败。
+# 4. 授予辅助功能：在系统的授权数据库中写入与用户在系统设置中允许时相同的记录（应用标识与已安装应用的指定要求）。
+#    GitHub 的 macOS 映像关闭了 SIP，该数据库可写。
+# 5. 启动应用，等待其自动检查并下载更新；在设置页「权限」读取电脑控制的状态，须为「已就绪」；在「通用」按下「重启并更新」。
+# 6. 检查应用包已替换（标记文件存在）、旧版本的全部进程已退出、新进程启动了 sidecar。
+# 7. 在「权限」再次读取状态：certificate 须仍为「已就绪」（授权保留）；adhoc 须为「系统未授权」（授权失效，对照组）。
+# 8. 输出上一个版本（previous）与 from 的签名信息与指定要求，并以前者校验后者。该步只报告，不判定任务失败。
 #
 # 第 2 步的更新包以正式密钥签名，不作为制品上传。
 
@@ -30,7 +34,7 @@ permissions:
 
 jobs:
   update:
-    name: Update on macOS ${{ matrix.arch }}
+    name: Update on macOS ${{ matrix.arch }} (${{ matrix.signing }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     strategy:
@@ -40,12 +44,22 @@ jobs:
           - runner: macos-15-intel
             arch: x86_64
             legacy: x64
+            signing: certificate
+            expect: 已就绪
           - runner: macos-latest
             arch: arm64
             legacy: aarch64
+            signing: certificate
+            expect: 已就绪
+          - runner: macos-latest
+            arch: arm64
+            legacy: aarch64
+            signing: adhoc
+            expect: 系统未授权
     env:
       FROM: ${{ inputs.from }}
       PREVIOUS: ${{ inputs.previous }}
+      SIGNING: ${{ matrix.signing }}
       GH_TOKEN: ${{ github.token }}
       APP: /Applications/QyWork.app
 
@@ -55,20 +69,37 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Import signing certificate
+        id: signing
+        if: matrix.signing == 'certificate'
+        uses: ./.github/actions/macos-signing
+        with:
+          certificate: ${{ secrets.MACOS_SIGNING_CERTIFICATE }}
+          password: ${{ secrets.MACOS_SIGNING_CERTIFICATE_PASSWORD }}
+
       - name: Install the published version
         shell: bash
+        env:
+          IDENTITY: ${{ steps.signing.outputs.identity }}
         run: |
           work="$PWD/.tmp/update-check"
           echo "WORK=$work" >> "$GITHUB_ENV"
           mkdir -p "$work/from"
           gh release download "v$FROM" -R "$GITHUB_REPOSITORY" -p QyWork_universal.app.tar.gz -D "$work/from"
           tar -xzf "$work/from/QyWork_universal.app.tar.gz" -C "$work/from"
+          if [ "$SIGNING" = certificate ]; then
+            # 由内向外签名：应用包的签名记录其中各程序的签名。
+            for file in qy qy-computer-host; do codesign --force -s "$IDENTITY" "$work/from/QyWork.app/Contents/MacOS/$file"; done
+            codesign --force -s "$IDENTITY" "$work/from/QyWork.app"
+          fi
           cp -R "$work/from/QyWork.app" /Applications/
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist"
+          codesign -dvv "$APP" 2>&1 | grep -E '^(Identifier|Authority|Signature|CDHash)=' || true
 
       - name: Package a higher version
         shell: bash
         env:
+          IDENTITY: ${{ steps.signing.outputs.identity }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
@@ -78,9 +109,16 @@ jobs:
           dir="$WORK/site/download/v$next"
           mkdir -p "$WORK/next" "$dir"
           cp -R "$APP" "$WORK/next/"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $next" -c "Set :CFBundleVersion $next" \
-            "$WORK/next/QyWork.app/Contents/Info.plist"
-          echo "$GITHUB_RUN_ID" > "$WORK/next/QyWork.app/Contents/Resources/update-check-marker"
+          bundle="$WORK/next/QyWork.app"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $next" -c "Set :CFBundleVersion $next" "$bundle/Contents/Info.plist"
+          echo "$GITHUB_RUN_ID" > "$bundle/Contents/Resources/update-check-marker"
+          if [ "$SIGNING" = certificate ]; then
+            for file in qy qy-computer-host; do codesign --force -s "$IDENTITY" "$bundle/Contents/MacOS/$file"; done
+            codesign --force -s "$IDENTITY" "$bundle"
+          else
+            codesign --force --deep -s - "$bundle"
+          fi
+          codesign -dvv "$bundle" 2>&1 | grep -E '^(Identifier|Authority|Signature|CDHash)=' || true
           # COPYFILE_DISABLE：不写入扩展属性的 ._ 文件，否则解包后应用包中多出这些文件。
           COPYFILE_DISABLE=1 tar -czf "$dir/QyWork_universal.app.tar.gz" -C "$WORK/next" QyWork.app
           npx --yes @tauri-apps/cli@2.11.4 signer sign "$dir/QyWork_universal.app.tar.gz"
@@ -117,6 +155,21 @@ jobs:
           for _ in $(seq 20); do nc -z 127.0.0.1 443 && break; sleep 1; done
           curl --fail --silent --show-error --cacert "$tls/ca.pem" https://qywork.io/download/latest.json | jq -r .version
 
+      # 系统设置中允许一个应用时，授权数据库记录其标识与授权时的指定要求；之后应用每次请求时按该要求校验运行中的程序。
+      - name: Grant accessibility
+        shell: bash
+        run: |
+          csrutil status || true
+          db="/Library/Application Support/com.apple.TCC/TCC.db"
+          requirement="$(codesign -d -r- --arch "$(uname -m)" "$APP" 2>&1 | sed -n 's/^#* *designated => //p')"
+          echo "Designated requirement: $requirement"
+          [ -n "$requirement" ] || { echo "The installed app has no designated requirement." >&2; exit 1; }
+          printf '%s' "$requirement" | csreq -r- -b "$WORK/csreq.bin"
+          hex="$(xxd -p "$WORK/csreq.bin" | tr -d '\n')"
+          sudo sqlite3 "$db" "insert or replace into access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, indirect_object_identifier, flags, last_modified) values ('kTCCServiceAccessibility', 'dev.qywork.desktop', 0, 2, 3, 1, X'$hex', 'UNUSED', 0, $(date +%s));"
+          sudo sqlite3 "$db" "select service, client, auth_value from access where client = 'dev.qywork.desktop';"
+          sudo killall tccd || true
+
       - name: Start the app and wait for the download
         shell: bash
         run: |
@@ -137,13 +190,18 @@ jobs:
           echo "OLD_ALL=$(pgrep -f "$APP/Contents/MacOS/" | tr '\n' ' ')" >> "$GITHUB_ENV"
           ps -axo pid,ppid,lstart,command | grep -F QyWork.app | grep -v grep || true
 
-      - name: Press restart and update
+      - name: Check the grant and press restart and update
         shell: bash
         run: |
-          swiftc -O -o "$WORK/press" scripts/macos-update-check/press.swift
+          swiftc -O -o "$WORK/ax" scripts/macos-update-check/ax.swift
+          "$WORK/ax" press 系统设置 60
+          "$WORK/ax" press 权限 30
+          status="$("$WORK/ax" read 电脑控制 状态 90 已就绪,系统未授权)"
           screencapture -x "$WORK/before.png" || true
-          "$WORK/press" 系统设置 60
-          "$WORK/press" 重启并更新 120
+          echo "Before the update: $status" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$status" = 已就绪 ] || { echo "The accessibility grant did not take effect before the update." >&2; exit 1; }
+          "$WORK/ax" press 通用 30
+          "$WORK/ax" press 重启并更新 120
 
       - name: Check the replaced app and the restart
         shell: bash
@@ -173,27 +231,38 @@ jobs:
           done
           sleep 20
           kill -0 "$new" 2>/dev/null || fail "The restarted app exited."
-          screencapture -x "$WORK/after.png" || true
           ps -axo pid,ppid,lstart,command | grep -F QyWork.app | grep -v grep
           echo "Updated $FROM to $NEXT; app $OLD_PID -> $new, sidecar $OLD_SIDECAR -> $sidecar." | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Check the grant after the update
+        shell: bash
+        run: |
+          "$WORK/ax" press 系统设置 60
+          "$WORK/ax" press 权限 30
+          status="$("$WORK/ax" read 电脑控制 状态 90 已就绪,系统未授权)"
+          screencapture -x "$WORK/after.png" || true
+          echo "After the update ($SIGNING): $status, expected ${{ matrix.expect }}" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$status" = "${{ matrix.expect }}" ]
 
       - name: Compare signing requirements across releases
         if: always()
         shell: bash
         run: |
-          mkdir -p "$WORK/previous"
+          mkdir -p "$WORK/previous" "$WORK/published"
           gh release download "v$PREVIOUS" -R "$GITHUB_REPOSITORY" -p 'QyWork_*.app.tar.gz' -D "$WORK/previous"
           archive="$WORK/previous/QyWork_universal.app.tar.gz"
           [ -f "$archive" ] || archive="$WORK/previous/QyWork_${{ matrix.legacy }}.app.tar.gz"
           tar -xzf "$archive" -C "$WORK/previous"
+          gh release download "v$FROM" -R "$GITHUB_REPOSITORY" -p QyWork_universal.app.tar.gz -D "$WORK/published"
+          tar -xzf "$WORK/published/QyWork_universal.app.tar.gz" -C "$WORK/published"
           # 通用二进制按本机芯片的部分比较：系统按运行中的部分校验授权，codesign 不指定芯片时检查全部部分。
           arch="$(uname -m)"
           {
-            echo "### Signing on $(uname -m): $PREVIOUS -> $FROM"
-            for name in previous from; do
+            echo "### Published releases on $arch: $PREVIOUS -> $FROM"
+            for name in previous published; do
               echo "#### $name"
               echo '```'
-              codesign -dvvv --arch "$arch" "$WORK/$name/QyWork.app" 2>&1 | grep -E '^(Identifier|Format|CodeDirectory|Signature|CDHash|TeamIdentifier)=|not signed' || true
+              codesign -dvvv --arch "$arch" "$WORK/$name/QyWork.app" 2>&1 | grep -E '^(Identifier|Format|CodeDirectory|Signature|CDHash|TeamIdentifier|Authority)=|not signed' || true
               codesign -d -r- --arch "$arch" "$WORK/$name/QyWork.app" 2>&1 | grep -v '^Executable=' || true
               echo '```'
             done
@@ -201,7 +270,7 @@ jobs:
             requirement="$({ codesign -d -r- --arch "$arch" "$WORK/previous/QyWork.app" 2>/dev/null || true; } | sed -n 's/^#* *designated => //p')"
             if [ -z "$requirement" ]; then
               echo "$PREVIOUS has no designated requirement on this architecture."
-            elif check="$(codesign -v --arch "$arch" -R "=$requirement" "$WORK/from/QyWork.app" 2>&1)"; then
+            elif check="$(codesign -v --arch "$arch" -R "=$requirement" "$WORK/published/QyWork.app" 2>&1)"; then
               echo "$FROM satisfies the designated requirement of $PREVIOUS: grants are kept."
             else
               echo "$FROM does not satisfy the designated requirement of $PREVIOUS: grants are lost after the update."
@@ -223,7 +292,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: update-check-${{ matrix.arch }}
+          name: update-check-${{ matrix.arch }}-${{ matrix.signing }}
           path: .tmp/update-check/report
           if-no-files-found: warn
           retention-days: 7

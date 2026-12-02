@@ -1,0 +1,61 @@
+name: Import macOS signing certificate
+description: 把 QyWork 的自签代码签名证书导入临时钥匙串并信任其用于代码签名，输出签名身份（证书的 SHA-1 指纹）。发布与更新检查两条工作流共用此 action。
+
+# 自签证书的用途是使授权在更新后保留：辅助功能与屏幕录制的授权记录授权时应用的指定要求。没有证书时指定要求是程序文件的 cdhash，
+# 每个版本都不同，更新后授权失效；以同一证书签名时指定要求为「标识符 + 证书」，各版本相同。它不能代替 Apple 的签名与公证，
+# Gatekeeper 对首次打开的处理与未签名时相同。
+#
+# 证书只用于代码签名：Tauri 按 APPLE_CERTIFICATE 导入证书时只查找 Apple 颁发的证书名称，自签证书无法以该方式使用，
+# 因此由本 action 导入，签名身份经打包配置的 signingIdentity 传入。
+
+inputs:
+  certificate:
+    description: base64 编码的 p12，取自仓库机密 MACOS_SIGNING_CERTIFICATE。
+    required: true
+  password:
+    description: p12 的密码，取自仓库机密 MACOS_SIGNING_CERTIFICATE_PASSWORD。
+    required: true
+
+outputs:
+  identity:
+    description: 签名身份，即证书的 SHA-1 指纹（大写十六进制）。codesign -s 按它在钥匙串搜索列表中查找证书与私钥。
+    value: ${{ steps.import.outputs.identity }}
+
+runs:
+  using: composite
+  steps:
+    - name: Import certificate
+      id: import
+      shell: bash
+      env:
+        CERTIFICATE: ${{ inputs.certificate }}
+        PASSWORD: ${{ inputs.password }}
+      run: |
+        if [ -z "$CERTIFICATE" ] || [ -z "$PASSWORD" ]; then
+          echo "Configure MACOS_SIGNING_CERTIFICATE and MACOS_SIGNING_CERTIFICATE_PASSWORD." >&2
+          exit 1
+        fi
+        dir="$RUNNER_TEMP/macos-signing"
+        mkdir -p "$dir"
+        printf '%s' "$CERTIFICATE" | base64 --decode > "$dir/cert.p12"
+        keychain="$dir/signing.keychain-db"
+        keychain_password="$(openssl rand -hex 16)"
+        security create-keychain -p "$keychain_password" "$keychain"
+        security set-keychain-settings -t 3600 -u "$keychain"
+        security unlock-keychain -p "$keychain_password" "$keychain"
+        security import "$dir/cert.p12" -P "$PASSWORD" -k "$keychain" -T /usr/bin/codesign
+        # 不设置时 codesign 读取私钥需要用户在弹窗中允许，无人值守时签名失败。
+        security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
+        security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+        security find-certificate -c "QyWork Code Signing" -p "$keychain" > "$dir/cert.pem"
+        # 自签证书不被信任时 find-identity -v 不列出它，codesign 拒绝以它签名；信任设置只针对代码签名。
+        sudo security add-trusted-cert -d -r trustRoot -p codeSign -k "$keychain" "$dir/cert.pem"
+        identity="$(openssl x509 -in "$dir/cert.pem" -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')"
+        security find-identity -v -p codesigning "$keychain" | grep -q "$identity" || {
+          echo "The signing identity is not valid for code signing." >&2
+          security find-identity -p codesigning "$keychain" >&2
+          exit 1
+        }
+        rm -f "$dir/cert.p12"
+        echo "identity=$identity" >> "$GITHUB_OUTPUT"
+        echo "Signing identity: $identity"
