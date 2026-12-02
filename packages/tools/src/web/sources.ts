@@ -1,5 +1,5 @@
 /**
- * 联网搜索的三个来源，每个来源一个处理器，以来源名为键。
+ * 联网搜索的四个来源，每个来源一个处理器，以来源名为键。
  *
  * 云端与 DeepSeek 两个来源的地址固定，不来自模型，因此直接使用 `fetch`，不经 `safeFetch`：
  * 后者拒绝回环地址，本机开发时云端地址是 `http://localhost:<端口>`。DuckDuckGo 沿用 `safeFetch`。
@@ -9,13 +9,19 @@ import { DEEPSEEK_SEARCH_PRICE, httpStatusName, transportFailureKind } from '@qy
 import type { CloudSearchRequest, CloudSearchResponse, Currency } from '@qywork/core'
 import { safeFetch } from '../net-safety.ts'
 import { htmlToText } from '../web.ts'
-import { DEEPSEEK_QUERY_MAX, type SearchHit, type SearchSourceName } from './port.ts'
+import {
+  type BrowserSearchPort,
+  DEEPSEEK_QUERY_MAX,
+  type SearchHit,
+  type SearchSourceName,
+} from './port.ts'
 
 /** 一次调用可用的来源。`provider` 是该来源在配置中的接口名，记账时写入花费。 */
 export type SearchSource =
   | { name: 'cloud'; provider: string; origin: string; key: string }
   | { name: 'deepseek'; provider: string; key: string }
   | { name: 'duckduckgo' }
+  | { name: 'browser'; page: BrowserSearchPort }
 
 /**
  * 一个来源的一次搜索。`down` 为真表示来源本身不可用（连接失败、超时、服务端错误、限流、凭证或余额），
@@ -97,6 +103,14 @@ export const SEARCH_HANDLERS: { [N in SearchSourceName]: Handler<N> } = {
       return { ok: false, reason: '结果页面无法解析', down: true, timeout: false }
     }
     return { ok: true, hits, charge: null }
+  },
+
+  // 页面的加载、等待与读取由实现方完成（服务端的浏览器协调器），时限也由它控制。
+  browser: async (source, query, count, signal) => {
+    const result = await source.page.search(query, count, signal)
+    if (result.ok) return { ok: true, hits: result.hits, charge: null }
+    if (signal.aborted) return { ok: false, reason: '已停止', down: false, timeout: false }
+    return { ok: false, reason: result.reason, down: true, timeout: result.timeout }
   },
 }
 

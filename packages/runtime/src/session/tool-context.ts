@@ -17,6 +17,7 @@ import {
   updateGoal,
 } from '@qywork/store'
 import {
+  BrowserSearchPort,
   CanvasPort,
   FileReadPort,
   GoalPort,
@@ -146,10 +147,13 @@ export function makeToolContext(
           ]
         : []),
       // 联网搜索的花费与生成花费记入同一份账本，逐请求表中显示为「联网搜索」行。
+      // 内置浏览器的搜索端口由装配方按浏览器是否可用提供，与浏览器端口同样实时判定。
       provide(
         SearchPort,
-        makeSearchPort(session.opts.config, (spend) =>
-          recordMediaSpend(session, runId, conversationId, spend, emit),
+        makeSearchPort(
+          session.opts.config,
+          (spend) => recordMediaSpend(session, runId, conversationId, spend, emit),
+          session.ports.get(BrowserSearchPort) ?? undefined,
         ),
       ),
       /*

@@ -1,6 +1,6 @@
 /**
- * 覆盖 `web/router.ts`（来源的顺序、切换与暂停）、`web/sources.ts`（三个来源的请求与响应解析）
- * 与 `web.ts` 中的 `web_search`（结果与失败说明）。
+ * 覆盖 `web/router.ts`（来源的顺序、切换与暂停）、`web/sources.ts`（四个来源的请求与响应解析）
+ * 与 `web.ts` 中的 `web_search`（结果与失败说明）。内置浏览器来源的页面读取见 server 的 `browser/search.test.ts`。
  */
 
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from 'bun:test'
@@ -8,7 +8,7 @@ import { openBatchBudget, type ToolContext } from '@qywork/agent'
 import { DEFAULT_DENSITY } from '@qywork/ai'
 import * as netSafety from '../net-safety.ts'
 import { webSearchTool } from '../web.ts'
-import { type SearchOutcome, SearchPort } from './port.ts'
+import { type BrowserSearchResult, type SearchOutcome, SearchPort } from './port.ts'
 import { type SearchHandlers, SearchRouter } from './router.ts'
 import {
   parseDuckDuckGo,
@@ -28,7 +28,12 @@ mock.module('../net-safety.ts', () => ({
 const CLOUD: SearchSource = { name: 'cloud', provider: 'qywork', origin: 'http://x', key: 'k' }
 const DEEPSEEK: SearchSource = { name: 'deepseek', provider: 'ds', key: 'sk-test' }
 const DDG: SearchSource = { name: 'duckduckgo' }
-const ALL = [CLOUD, DEEPSEEK, DDG]
+/** 内置浏览器来源的端口不经选择器调用：选择器用例中处理器按来源名预设结果。 */
+const BROWSER: SearchSource = {
+  name: 'browser',
+  page: { search: () => Promise.reject(new Error('选择器用例不调用端口')) },
+}
+const ALL = [CLOUD, DEEPSEEK, DDG, BROWSER]
 const HIT = { title: '示例', url: 'https://example.com', snippet: '摘要' }
 
 const ok = (hits = [HIT]): SourceResult => ({ ok: true, hits, charge: null })
@@ -54,7 +59,12 @@ function scripted(plan: Partial<Record<SearchSource['name'], SourceResult[]>>) {
     if (!next) throw new Error(`${source.name} 没有预设结果`)
     return Promise.resolve(next)
   }
-  const handlers: SearchHandlers = { cloud: handler, deepseek: handler, duckduckgo: handler }
+  const handlers: SearchHandlers = {
+    cloud: handler,
+    deepseek: handler,
+    duckduckgo: handler,
+    browser: handler,
+  }
   return { handlers, tried }
 }
 
@@ -161,6 +171,7 @@ describe('来源选择器', () => {
       cloud: [down('积分不足，请充值')],
       deepseek: [down('API Key 无效')],
       duckduckgo: [down('无法连接')],
+      browser: [down('浏览器控制已关闭')],
     })
     const r = await new SearchRouter(() => 0, handlers).search(ALL, 'q', 5, signal())
     expect(r).toEqual({
@@ -169,8 +180,28 @@ describe('来源选择器', () => {
         { source: 'cloud', reason: '积分不足，请充值', timeout: false },
         { source: 'deepseek', reason: 'API Key 无效', timeout: false },
         { source: 'duckduckgo', reason: '无法连接', timeout: false },
+        { source: 'browser', reason: '浏览器控制已关闭', timeout: false },
       ],
     })
+  })
+
+  test('未登录且没有 Key、DuckDuckGo 无法访问时由内置浏览器取得结果；DuckDuckGo 暂停期间内置浏览器先尝试', async () => {
+    const { handlers, tried } = scripted({
+      duckduckgo: [down('请求超时', true)],
+      browser: [ok(), ok()],
+    })
+    const router = new SearchRouter(() => 0, handlers)
+    expect(await router.search([DDG, BROWSER], 'q', 5, signal())).toMatchObject({
+      ok: true,
+      source: BROWSER,
+      failures: [{ source: 'duckduckgo', reason: '请求超时', timeout: true }],
+    })
+    expect(await router.search([DDG, BROWSER], 'q', 5, signal())).toMatchObject({
+      ok: true,
+      source: BROWSER,
+      failures: [],
+    })
+    expect(tried).toEqual(['duckduckgo', 'browser', 'browser'])
   })
 
   test('处理器抛出异常时按来源不可用处理，继续尝试下一个', async () => {
@@ -178,6 +209,7 @@ describe('来源选择器', () => {
       cloud: () => Promise.reject(new SyntaxError('Unexpected token')),
       deepseek: () => Promise.resolve(ok()),
       duckduckgo: () => Promise.resolve(ok()),
+      browser: () => Promise.resolve(ok()),
     }
     const router = new SearchRouter(() => 0, handlers)
     const r = await router.search(ALL, 'q', 5, signal())
@@ -200,6 +232,7 @@ describe('来源选择器', () => {
       },
       deepseek: () => Promise.resolve(ok()),
       duckduckgo: () => Promise.resolve(ok()),
+      browser: () => Promise.resolve(ok()),
     }
     const router = new SearchRouter(() => 0, handlers)
     const r = await router.search(ALL, 'q', 5, ac.signal)
@@ -458,6 +491,57 @@ describe('DuckDuckGo 来源', () => {
   })
 })
 
+describe('内置浏览器来源', () => {
+  const source = (result: BrowserSearchResult, onCall?: (count: number) => void) =>
+    ({
+      name: 'browser',
+      page: {
+        search: (_q: string, count: number) => {
+          onCall?.(count)
+          return Promise.resolve(result)
+        },
+      },
+    }) as Extract<SearchSource, { name: 'browser' }>
+
+  test('结果原样取回，不记账', async () => {
+    let asked = 0
+    const r = await SEARCH_HANDLERS.browser(
+      source({ ok: true, hits: [{ ...HIT, site: '示例站' }] }, (n) => {
+        asked = n
+      }),
+      'q',
+      7,
+      signal(),
+    )
+    expect(r).toEqual({ ok: true, hits: [{ ...HIT, site: '示例站' }], charge: null })
+    expect(asked).toBe(7)
+  })
+
+  test('失败时来源记为不可用，超时如实标记', async () => {
+    expect(
+      await SEARCH_HANDLERS.browser(
+        source({ ok: false, reason: '请求超时', timeout: true }),
+        'q',
+        5,
+        signal(),
+      ),
+    ).toEqual({ ok: false, reason: '请求超时', down: true, timeout: true })
+  })
+
+  test('停止时不暂停该来源', async () => {
+    const ac = new AbortController()
+    ac.abort()
+    expect(
+      await SEARCH_HANDLERS.browser(
+        source({ ok: false, reason: '已停止', timeout: false }),
+        'q',
+        5,
+        ac.signal,
+      ),
+    ).toEqual({ ok: false, reason: '已停止', down: false, timeout: false })
+  })
+})
+
 describe('DuckDuckGo 结果页解析', () => {
   const page = `
     <a class="result__a" href="/l/?uddg=https%3A%2F%2Fexample.com%2Fdocs&rut=x">示例 <b>文档</b></a>
@@ -572,6 +656,42 @@ describe('web_search 的结果说明', () => {
         '联网搜索失败。DuckDuckGo：无法连接。' +
         '登录账号，或在模型库中添加 DeepSeek 官方接口的 API Key 后，可使用 DeepSeek 搜索。',
     })
+  })
+
+  test('DuckDuckGo 与内置浏览器都失败时同样说明 DeepSeek 搜索的启用方式', async () => {
+    const r = await webSearchTool.fn(
+      { query: 'q' },
+      ctx({
+        ok: false,
+        failures: [
+          { source: 'duckduckgo', reason: '请求超时', timeout: true },
+          { source: 'browser', reason: '必应返回空白页面', timeout: false },
+        ],
+      }),
+    )
+    expect(r).toMatchObject({
+      status: 'failure',
+      errorKind: 'network_error',
+      message:
+        '联网搜索失败。DuckDuckGo：请求超时；必应（内置浏览器）：必应返回空白页面。' +
+        '登录账号，或在模型库中添加 DeepSeek 官方接口的 API Key 后，可使用 DeepSeek 搜索。',
+    })
+  })
+
+  test('内置浏览器取得结果时写明来源与之前失败的来源', async () => {
+    const r = await webSearchTool.fn(
+      { query: 'q' },
+      ctx({
+        ok: true,
+        source: 'browser',
+        hits: [{ ...HIT, site: 'example.com' }],
+        failures: [{ source: 'duckduckgo', reason: '请求超时', timeout: true }],
+      }),
+    )
+    expect(r.message).toBe(
+      '找到 1 条。来源：必应（内置浏览器）（DuckDuckGo失败：请求超时）\n' +
+        '1. 示例\n   https://example.com\n   example.com',
+    )
   })
 
   test('多个来源失败时逐个列出，不附带启用说明；全部超时记为 timeout', async () => {

@@ -2,6 +2,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import type { MediaSpend } from '@qywork/core'
+import type { BrowserSearchPort } from '@qywork/tools'
 import type { QyConfig } from '../config.ts'
 import { makeSearchPort, searchSources } from './port.ts'
 
@@ -87,6 +88,14 @@ describe('可用来源', () => {
       },
     }
     expect(searchSources(config).map((s) => s.name)).toEqual(['cloud', 'deepseek', 'duckduckgo'])
+  })
+
+  test('内置浏览器可用时列在最后，使用装配方提供的端口', () => {
+    const page: BrowserSearchPort = { search: () => Promise.resolve({ ok: true, hits: [] }) }
+    expect(searchSources({ providers: {} }, page)).toEqual([
+      { name: 'duckduckgo' },
+      { name: 'browser', page },
+    ])
   })
 })
 

@@ -34,6 +34,8 @@ import {
   type BrowserOptionsPage,
   type BrowserPort,
   type BrowserRefusal,
+  type BrowserSearchPort,
+  type BrowserSearchResult,
   type BrowserTabInfo,
   type BrowserWaitResult,
   type BrowserWaitState,
@@ -65,6 +67,7 @@ import {
   waitOnPage,
 } from './page.ts'
 import { type ArtRenderResult, renderArtPage } from './render.ts'
+import { searchBing } from './search.ts'
 
 /**
  * 浏览器控制的最低 Chromium 主版本。WebView2 Runtime 与 Chrome / Edge / Chromium 均按此版本判定。
@@ -184,6 +187,8 @@ const NAVIGATE_TIMEOUT_MS = 30_000
 const RELEASE_BUDGET_MS = 5_000
 /** 一次设计稿渲染（建页、加载引导页与页面、等待入场、截图）的总时限。 */
 const RENDER_BUDGET_MS = 20_000
+/** 一次搜索（加载结果页并读取）的时限，与电脑端等待云端搜索的时限相同。必应的结果页正常在 1 秒内加载完成。 */
+const SEARCH_BUDGET_MS = 15_000
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 /** 距截止时间的剩余毫秒数。 */
@@ -308,6 +313,20 @@ interface Lease {
   files: LocalFileCheck | null
 }
 
+/** 搜索失败的说明。超时、停止与浏览器不可用各有说明；其余失败（建页、附加会话、页面脚本）记日志，说明为「页面无法加载」。 */
+function searchFailure(err: unknown, signal: AbortSignal): BrowserSearchResult {
+  if (signal.aborted) return { ok: false, reason: '已停止', timeout: false }
+  if (err instanceof CdpTimeoutError) return { ok: false, reason: '请求超时', timeout: true }
+  if (err instanceof BrowserUnavailableError) {
+    return { ok: false, reason: '浏览器控制已关闭', timeout: false }
+  }
+  if (err instanceof BrowserBridgeError) {
+    return { ok: false, reason: '内置浏览器不可用', timeout: false }
+  }
+  log.warn('browser', `内置浏览器搜索失败：${err instanceof Error ? err.message : String(err)}`)
+  return { ok: false, reason: '页面无法加载', timeout: false }
+}
+
 /**
  * 只比较第一段主版本。不要改成逐段比较：后三段是 Chrome、Edge、WebView2 各自的构建号，
  * 彼此不可比较，同一主版本上较早的 Edge 构建会因 WebView2 的构建号而被拒绝。无法读取主版本时一律判为不达标。
@@ -360,8 +379,8 @@ export class BrowserCoordinator {
   #numbering = new Map<string, RefNumbering>()
   #nextOwner = 0
   #nextDownload = 0
-  /** 内部渲染页（`renderArt`）。不列入模型的页清单。 */
-  #rendering = new Set<string>()
+  /** 内部使用的隐藏页（`#withHiddenPage`）。不列入模型的页清单。 */
+  #internal = new Set<string>()
   #offHostChange: () => void
   #offClosed: () => void
   /** 见 `NETWORK_IDLE_MS`。只有回归测试传入其他值，以免按真实时间等待 5 秒。 */
@@ -464,9 +483,6 @@ export class BrowserCoordinator {
 
   /**
    * 按设计稿页面的显示尺寸渲染并截图（`render.ts`），供画布核对设计稿版面。
-   *
-   * 使用一页 hidden 页：宿主不把它列入界面的页签条，面板中显示的页不受影响；渲染结束即关闭，
-   * 也不列入模型的页清单。该页归发起的会话所有，占用规则与该会话的其他页相同。
    * `pagePath` 为页面文件的绝对路径，页面中按相对路径引用的工作区图片据此内嵌。
    */
   async renderArt(
@@ -474,6 +490,49 @@ export class BrowserCoordinator {
     workspaceId: string,
     input: { html: string; pagePath: string; workspaceRoot: string; width: number; height: number },
   ): Promise<ArtRenderResult> {
+    const base = this.#sidecar()
+    const html = await prepareArtForRender(
+      input.html,
+      input.pagePath,
+      input.workspaceRoot,
+      `${base}${ART_LIB_PATH}`,
+    )
+    return this.#withHiddenPage(conversationId, workspaceId, (page) =>
+      renderArtPage(page, {
+        hostUrl: `${base}${ART_HOST_PATH}`,
+        html,
+        width: input.width,
+        height: input.height,
+        settleMs: ART_POSTER_MS,
+        deadline: Date.now() + RENDER_BUDGET_MS,
+      }),
+    )
+  }
+
+  /**
+   * 联网搜索的内置浏览器来源：在隐藏页中读取必应的结果页（`search.ts`）。
+   * 端口不抛出：浏览器控制已关闭、宿主不可用与页面失败都写为一句说明。
+   */
+  searchPortFor(conversationId: string, workspaceId: string): BrowserSearchPort {
+    return {
+      search: (query, count, signal) =>
+        this.#withHiddenPage(conversationId, workspaceId, (page) =>
+          searchBing(page, { query, count, signal, deadline: Date.now() + SEARCH_BUDGET_MS }),
+        ).catch((err: unknown) => searchFailure(err, signal)),
+    }
+  }
+
+  /**
+   * 在一页隐藏页中执行 `fn`，结束即关闭该页。
+   *
+   * 宿主不把隐藏页列入界面的页签条，面板中显示的页不受影响；它也不列入模型的页清单。
+   * 该页归发起的会话所有，占用规则与该会话的其他页相同。
+   */
+  async #withHiddenPage<T>(
+    conversationId: string,
+    workspaceId: string,
+    fn: (page: PageHandle) => Promise<T>,
+  ): Promise<T> {
     this.#nextOwner += 1
     const lease: Lease = {
       owner: this.#nextOwner,
@@ -485,13 +544,6 @@ export class BrowserCoordinator {
     let tabId: string | undefined
     try {
       await this.#acquire(lease)
-      const base = this.#sidecar()
-      const html = await prepareArtForRender(
-        input.html,
-        input.pagePath,
-        input.workspaceRoot,
-        `${base}${ART_LIB_PATH}`,
-      )
       const data = await this.#bridge.request('create', {
         url: 'about:blank',
         workspaceId,
@@ -500,22 +552,15 @@ export class BrowserCoordinator {
       })
       tabId = data?.tabId
       if (!tabId) throw new BrowserBridgeError('宿主未返回 tabId')
-      this.#rendering.add(tabId)
+      this.#internal.add(tabId)
       const { page } = await this.#pageOf(lease, tabId)
-      return await renderArtPage(page, {
-        hostUrl: `${base}${ART_HOST_PATH}`,
-        html,
-        width: input.width,
-        height: input.height,
-        settleMs: ART_POSTER_MS,
-        deadline: Date.now() + RENDER_BUDGET_MS,
-      })
+      return await fn(page)
     } finally {
       if (tabId) {
         await this.#close(lease, tabId).catch((err: unknown) => {
-          log.warn('browser', `渲染页关闭失败：${err instanceof Error ? err.message : String(err)}`)
+          log.warn('browser', `隐藏页关闭失败：${err instanceof Error ? err.message : String(err)}`)
         })
-        this.#rendering.delete(tabId)
+        this.#internal.delete(tabId)
       }
       await this.#release(lease)
     }
@@ -547,7 +592,7 @@ export class BrowserCoordinator {
         (tab) =>
           tab.workspaceId === lease.workspaceId &&
           (tab.conversationId === lease.conversationId || tab.conversationId === null) &&
-          !this.#rendering.has(tab.tabId),
+          !this.#internal.has(tab.tabId),
       )
       .map((tab) => ({
         tabId: tab.tabId,

@@ -2,7 +2,7 @@
 
 import { definePort } from '@qywork/agent'
 
-/** 一条搜索结果。`date`（RFC 3339）与 `site`（站点名称）只有 DeepSeek 搜索提供。 */
+/** 一条搜索结果。`date`（RFC 3339）只有 DeepSeek 搜索提供；`site`（站点名称）由 DeepSeek 搜索与必应提供。 */
 export interface SearchHit {
   title: string
   url: string
@@ -11,8 +11,8 @@ export interface SearchHit {
   site?: string
 }
 
-/** 搜索来源：云端（DeepSeek 搜索接口，按积分计费）、DeepSeek 官方接口（用户自己的 Key）、DuckDuckGo。 */
-export type SearchSourceName = 'cloud' | 'deepseek' | 'duckduckgo'
+/** 搜索来源：云端（DeepSeek 搜索接口，按积分计费）、DeepSeek 官方接口（用户自己的 Key）、DuckDuckGo、内置浏览器中的必应。 */
+export type SearchSourceName = 'cloud' | 'deepseek' | 'duckduckgo' | 'browser'
 
 /** DeepSeek 搜索接口对搜索词的上限：128 个字符。云端与 DeepSeek 两个来源超过时不发请求。 */
 export const DEEPSEEK_QUERY_MAX = 128
@@ -22,6 +22,7 @@ export const SEARCH_SOURCE_LABEL: Record<SearchSourceName, string> = {
   cloud: '云端搜索',
   deepseek: 'DeepSeek 搜索',
   duckduckgo: 'DuckDuckGo',
+  browser: '必应（内置浏览器）',
 }
 
 /** 一个来源的一次失败。`reason` 是一句书面中文，直接写入工具结果。 */
@@ -45,3 +46,18 @@ export interface SearchPort {
 }
 
 export const SearchPort = definePort<SearchPort>('search')
+
+/** 内置浏览器的一次搜索。失败时 `reason` 是一句书面中文。 */
+export type BrowserSearchResult =
+  | { ok: true; hits: SearchHit[] }
+  | { ok: false; reason: string; timeout: boolean }
+
+/**
+ * 在内置浏览器的隐藏页中搜索，作为联网搜索的最后一个来源。由装配方在内置浏览器可用时提供；
+ * 未提供时没有该来源。实现不抛出，失败写入结果。
+ */
+export interface BrowserSearchPort {
+  search(query: string, count: number, signal: AbortSignal): Promise<BrowserSearchResult>
+}
+
+export const BrowserSearchPort = definePort<BrowserSearchPort>('browser-search')

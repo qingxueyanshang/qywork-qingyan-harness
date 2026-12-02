@@ -7,7 +7,8 @@
  * 选项页读取不分配新编号、多事件动作未完成时仍返回观察，
  * 下载的身份登记与终态认领，以及它经 `bridge.ts` 发出的
  * `create` / `bind` / `close.conversation` / `download.arm` / `download.disarm` 帧格式，
- * 以及设计稿渲染（`renderArt`、`render.ts`，经由 `canvas/port.ts` 的画布端口）。
+ * 以及设计稿渲染（`renderArt`、`render.ts`，经由 `canvas/port.ts` 的画布端口）与联网搜索的隐藏页（`searchPortFor`，
+ * 结果页的读取见 `search.test.ts`）。
  *
  * 对端是自动应答的假宿主，以及只覆盖基本流程的假调试端点。本文件测试页面归属、
  * 两条会话能否同时操作各自的页、删除会话能否关闭页面，
@@ -173,6 +174,8 @@ interface Devtools {
   emit: (method: string, params: Record<string, unknown>) => void
   /** `Page.getResourceTree` 返回的帧树：各帧的文档地址与已加载的资源。缺省为一个 http 文档。 */
   resourceTree: Record<string, unknown>
+  /** 读取必应结果页（`search.ts`）时返回的页面状态。 */
+  searchPage: Record<string, unknown>
 }
 
 /** 假调试端点对 `Page.captureScreenshot` 返回的截图。 */
@@ -223,6 +226,7 @@ function fakeDevtools(marker: string): Devtools {
     request: null,
     emit: send,
     resourceTree: { frame: { id: 'frame-1', url: 'http://127.0.0.1:1/page' }, resources: [] },
+    searchPage: { ready: 'complete', host: 'cn.bing.com', items: [], none: true, blank: false },
   }
   const server = Bun.serve({
     port: 0,
@@ -411,6 +415,8 @@ function fakeDevtools(marker: string): Devtools {
             result = { result: { value: { id: 7, immediate: false } } }
           } else if (expr.includes('__qyworkAwait(')) {
             result = { result: { value: { met: true, id: 7 } } }
+          } else if (expr.includes('li.b_algo')) {
+            result = { result: { value: state.searchPage } }
           } else if (expr.includes("document.readyState === 'complete'")) {
             result = { result: { value: true } }
           } else result = { result: { value: { waiters: 0, observers: 0, timers: 0 } } }
@@ -1237,6 +1243,55 @@ test('设计稿渲染：隐藏页按页面尺寸设定视口，经引导页写�
   )
   expect(posted).toContain('src=\\"data:image/png;base64,AQID\\"')
   expect(posted).toContain('/art/lib/three.module.js')
+})
+
+/**
+ * 联网搜索的内置浏览器来源：原始失败形状是国内网络下 DuckDuckGo 无法访问，未登录且没有 DeepSeek Key 的用户没有可用的搜索。
+ * 搜索使用隐藏页（不列入界面页签条与模型的页清单），结束后关闭该页；浏览器控制关闭时不建页，失败写为一句说明。
+ */
+test('联网搜索：隐藏页打开必应的结果页并读取结果，结束后关闭；浏览器控制关闭时写明原因', async () => {
+  const { handle, host, devtools } = await ready()
+  const browser = handle.browser!
+  devtools.searchPage = {
+    ready: 'complete',
+    host: 'cn.bing.com',
+    items: [{ title: '示例', url: 'https://example.com', site: 'example.com', snippet: '摘要' }],
+    none: false,
+    blank: false,
+  }
+  const during: { tabs?: Promise<unknown> } = {}
+  devtools.onCommand = (method, expression) => {
+    if (method === 'Runtime.evaluate' && expression.includes('li.b_algo') && !during.tabs)
+      during.tabs = browser.portFor('cv_a', WS).tabs()
+  }
+  const port = browser.searchPortFor('cv_a', WS)
+  expect(await port.search('北京 天气', 5, new AbortController().signal)).toEqual({
+    ok: true,
+    hits: [{ title: '示例', url: 'https://example.com', snippet: '摘要', site: 'example.com' }],
+  })
+  expect(host.received.find((f) => f.op === 'create')).toMatchObject({
+    conversationId: 'cv_a',
+    url: 'about:blank',
+    hidden: true,
+  })
+  expect(host.ops().at(-1)).toBe('close')
+  expect(await during.tabs).toEqual([])
+  expect(
+    devtools.calls.filter((c) => c.method === 'Page.navigate').map((c) => c.params.url),
+  ).toEqual(['https://cn.bing.com/search?q=%E5%8C%97%E4%BA%AC%20%E5%A4%A9%E6%B0%94'])
+
+  config.browserEnabled = false
+  try {
+    const frames = host.received.length
+    expect(await port.search('q', 5, new AbortController().signal)).toEqual({
+      ok: false,
+      reason: '浏览器控制已关闭',
+      timeout: false,
+    })
+    expect(host.received).toHaveLength(frames)
+  } finally {
+    delete config.browserEnabled
+  }
 })
 
 test('两条会话各自建页、观察、执行动作，互不影响', async () => {

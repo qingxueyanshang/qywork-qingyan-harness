@@ -33,7 +33,7 @@ import {
 } from '@qywork/runtime'
 import { getConversation, settledToolEvents } from '@qywork/store'
 import type { Role } from '@qywork/team'
-import { BrowserPort, CanvasPort, CommandPort, DesktopPort } from '@qywork/tools'
+import { BrowserPort, BrowserSearchPort, CanvasPort, CommandPort, DesktopPort } from '@qywork/tools'
 import { artRenderOf, canvasPort } from './canvas/port.ts'
 import { commandPortOf, settleAfterRound } from './command-tasks/table.ts'
 import { builtinSkillPortOf, type CommandDeps, officePortsOf } from './deps.ts'
@@ -293,7 +293,13 @@ export async function runBuiltinMember(
          * 记录成员会话 id 时，该按钮无法停止任何一轮。
          */
         ...(deps.browser?.available() && workspaceId
-          ? [provide(BrowserPort, deps.browser.portFor(ownerConversation, workspaceId))]
+          ? [
+              provide(BrowserPort, deps.browser.portFor(ownerConversation, workspaceId)),
+              provide(
+                BrowserSearchPort,
+                deps.browser.searchPortFor(ownerConversation, workspaceId),
+              ),
+            ]
           : []),
         /*
          * 成员会话与顶层会话使用同一判定，并各自取得一份执行者身份：撤销按执行者记录，

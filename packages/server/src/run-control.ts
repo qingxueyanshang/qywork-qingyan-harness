@@ -66,6 +66,7 @@ import {
 } from '@qywork/store'
 import {
   BrowserPort,
+  BrowserSearchPort,
   CanvasPort,
   CommandPort,
   ConversationPort,
@@ -347,9 +348,13 @@ export async function startRun(
            *
            * 宿主未连接或运行时版本不满足要求时不提供端口，本轮不注册浏览器工具；
            * 若先提供端口、调用时再报错，模型会得到一个必然失败的能力。
+           * 联网搜索的内置浏览器来源同一判定：不提供时该来源不列出。
            */
           ...(deps.browser?.available()
-            ? [provide(BrowserPort, deps.browser.portFor(conversationId, ws.id))]
+            ? [
+                provide(BrowserPort, deps.browser.portFor(conversationId, ws.id)),
+                provide(BrowserSearchPort, deps.browser.searchPortFor(conversationId, ws.id)),
+              ]
             : []),
           /*
            * 电脑控制同样**实时判定**：用户的启用开关、宿主连接、worker 就绪与系统授权四项

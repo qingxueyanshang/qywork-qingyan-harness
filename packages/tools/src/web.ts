@@ -271,13 +271,13 @@ function triedBefore(failures: readonly SearchFailure[]): string {
 }
 
 /**
- * 全部来源失败时的说明：逐个列出来源与原因。只尝试了 DuckDuckGo 时说明另外两个来源的启用条件：
- * 此时用户既未登录，也没有 DeepSeek 官方接口的 Key，国内网络下 DuckDuckGo 无法访问。
+ * 全部来源失败时的说明：逐个列出来源与原因。未尝试云端与 DeepSeek 搜索时说明这两个来源的启用条件：
+ * 此时用户既未登录，也没有 DeepSeek 官方接口的 Key，只有不需要凭证的来源可用。
  */
 function failureMessage(failures: readonly SearchFailure[], aborted: boolean): string {
   if (aborted) return '联网搜索已停止'
   const detail = failures.map((f) => `${SEARCH_SOURCE_LABEL[f.source]}：${f.reason}`).join('；')
-  const onlyKeyless = failures.every((f) => f.source === 'duckduckgo')
+  const onlyKeyless = failures.every((f) => f.source === 'duckduckgo' || f.source === 'browser')
   return (
     `联网搜索失败。${detail}。` +
     (onlyKeyless
