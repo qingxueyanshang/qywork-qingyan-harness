@@ -17,7 +17,7 @@
  * 覆盖范围（B6：一个 test 覆盖多个源文件时须在此列明）：`store/ui.ts` 的面板宽度、
  * 页签与刷新及应用重启后的恢复、`store/browser.ts` 的内置浏览器归属、`store/connection.ts` 的 `applyEvent`
  * 归属过滤、`store/events/` 的事件处理器（含能力投影替换）、`store/views/` 的会话投影与变更分页、
- * `store/actions.ts` 切换会话时的队列重置、`store/settings.ts` 的 API 错误解释与模型目录的重新读取。
+ * `store/actions.ts` 切换会话时的队列重置与手动压缩的发出条件、`store/settings.ts` 的 API 错误解释与模型目录的重新读取。
  *
  * 不要在此断言模块加载时读取的宽度：`bun test` 一次执行多个文件时共用一份
  * 模块表，`client.test.ts` 先行 import 了 `client.ts`，`store/ui.ts` 在此处
@@ -76,6 +76,7 @@ const {
   applyRejected,
   discardPace,
   client,
+  compactContext,
   dropView,
   modelCatalog,
   observeModelCatalog,
@@ -1906,6 +1907,7 @@ describe('事件按会话归属过滤', () => {
     }
     return {
       requestId: () => sent.find((c) => c.type === 'message.send')?.clientRequestId ?? '',
+      types: () => sent.map((c) => c.type),
       restore: () => {
         ;(client as unknown as { send: typeof before }).send = before
       },
@@ -1954,6 +1956,22 @@ describe('事件按会话归属过滤', () => {
     }
     expect(typeof crypto.randomUUID).toBe('function')
     expect(sent.requestId()).toMatch(/^[0-9a-f]{32}$/)
+  })
+
+  /**
+   * 原始失败形状：主会话的一轮已结束，只有派发的子 agent 在运行（忙态为真），
+   * 输入 `/compact` 后没有发出指令，也没有任何提示。服务端此时允许压缩。
+   */
+  test('只有子 agent 在运行时手动压缩照常发出', () => {
+    reset('cv_now')
+    setState('busyConversations', ['cv_now'])
+    const sent = captureSend()
+    try {
+      compactContext()
+    } finally {
+      sent.restore()
+    }
+    expect(sent.types()).toEqual(['conversation.compact'])
   })
 
   test('会话已在运行时后发的指令被拒绝，状态仍为忙', () => {

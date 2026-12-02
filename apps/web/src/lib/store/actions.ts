@@ -310,10 +310,13 @@ export async function setEffort(
  *
  * 结果通过 compaction 事件返回（done 与 failed 都会返回）；接口、模型或压缩比例的配置不合法时没有发生压缩，
  * 经 run.error 返回。因此此处不做乐观更新。
+ *
+ * 不要按 `isRunning()` 提前返回：忙态包含运行中的子 agent，而服务端只在有一轮运行时拒绝压缩（`runs.reserve`），
+ * 并以 `command.rejected` 显示原因。按忙态返回时，等待子任务期间的压缩既不执行也没有任何提示。
  */
 export function compactContext(): void {
   const id = state.activeConversation
-  if (!id || isRunning()) return
+  if (!id) return
   client.send({ type: 'conversation.compact', conversationId: id as never })
 }
 
