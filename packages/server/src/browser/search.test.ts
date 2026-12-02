@@ -1,6 +1,7 @@
 /**
  * 覆盖 `browser/search.ts`：必应结果页的等待、读取与失败说明。
- * 页会话是假对象：`Page.navigate` 按用例返回 errorText，`Runtime.evaluate` 依次返回用例给出的页面状态。
+ * 页会话是假对象：`Page.navigate` 按用例返回 errorText，`Runtime.evaluate` 依次返回用例给出的页面状态，
+ * 其余方法记录后返回空结果。
  * 隐藏页的建页、关闭与浏览器不可用时的说明见 `coordinator.test.ts`。
  */
 
@@ -28,25 +29,21 @@ const loaded = (over: Partial<State> = {}): State => ({
   ...over,
 })
 
-/**
- * 依次返回 `reads` 中的状态，读完后重复最后一项；`Error` 项表示该次读取失败。
- * `onRead` 在每次读取之前调用。
- */
-function fakePage(
-  reads: (State | Error)[],
-  opts: { navigateError?: string; onRead?: () => void } = {},
-) {
+/** 依次返回 `reads` 中的状态，读完后重复最后一项；`Error` 项表示该次读取失败。 */
+function fakePage(reads: (State | Error)[], opts: { navigateError?: string } = {}) {
   const navigations: string[] = []
+  const methods: string[] = []
   let i = 0
   const client = {
     send: (method: string, params: Record<string, unknown>) => {
+      methods.push(method)
+      if (method === 'Emulation.setScriptExecutionDisabled') return Promise.resolve({})
       if (method === 'Page.navigate') {
         navigations.push(String(params.url))
         return Promise.resolve(
           opts.navigateError ? { errorText: opts.navigateError } : { frameId: 'f' },
         )
       }
-      opts.onRead?.()
       const next = reads[Math.min(i, reads.length - 1)]
       i += 1
       return next instanceof Error
@@ -55,7 +52,7 @@ function fakePage(
     },
   }
   const page = { client, sessionId: 's', tabId: 't' } as unknown as PageHandle
-  return { page, navigations }
+  return { page, navigations, methods }
 }
 
 const input = (over: Partial<Parameters<typeof searchBing>[1]> = {}) => ({
@@ -66,21 +63,20 @@ const input = (over: Partial<Parameters<typeof searchBing>[1]> = {}) => ({
   ...over,
 })
 
-const realNow = Date.now
 const realSleep = Bun.sleep
 afterEach(() => {
-  Date.now = realNow
   Bun.sleep = realSleep
 })
 
-test('导航到必应的结果页；文档解析完成之前与导航提交之前的页面不采用', async () => {
-  const { page, navigations } = fakePage([
+test('停止页面脚本后导航到必应的结果页；文档解析完成之前与导航提交之前的页面不采用', async () => {
+  const { page, navigations, methods } = fakePage([
     loaded({ host: '', ready: 'complete' }),
     loaded({ ready: 'loading', items: [ITEM] }),
     loaded({ ready: 'interactive', items: [ITEM, { ...ITEM, url: 'https://example.com/b' }] }),
   ])
   const r = await searchBing(page, input())
   expect(navigations).toEqual([`${BING_SEARCH_URL}%E5%8C%97%E4%BA%AC%20%E5%A4%A9%E6%B0%94`])
+  expect(methods.slice(0, 2)).toEqual(['Emulation.setScriptExecutionDisabled', 'Page.navigate'])
   expect(r).toEqual({
     ok: true,
     hits: [
@@ -153,21 +149,14 @@ test('导航失败（errorText）时为无法连接', async () => {
   })
 })
 
-test('既无结果也无「没有结果」标记的页面等待 2 秒后失败；其间页面重新加载时重新计时', async () => {
-  // 时钟由读取推进：每次读取前进 500 毫秒，用例不按真实时间等待。
-  let now = realNow()
-  Date.now = () => now
-  let count = 0
-  const { page } = fakePage([loaded(), loaded(), loaded({ ready: 'loading' }), loaded()], {
-    onRead: () => {
-      now += 500
-      count += 1
-    },
+test('解析完成后既无结果也无「没有结果」标记时即判定为无法解析，不再等待', async () => {
+  const { page, navigations } = fakePage([loaded({ ready: 'loading' }), loaded()])
+  expect(await searchBing(page, input())).toEqual({
+    ok: false,
+    reason: '结果页面无法解析',
+    timeout: false,
   })
-  const r = await searchBing(page, input({ deadline: now + 60_000 }))
-  expect(r).toEqual({ ok: false, reason: '结果页面无法解析', timeout: false })
-  // 第 3 次读取时页面重新加载，计时从第 4 次读取重新开始，第 8 次读取时满 2 秒。
-  expect(count).toBe(8)
+  expect(navigations).toHaveLength(1)
 })
 
 test('截止时刻之前未取得结果时为请求超时', async () => {

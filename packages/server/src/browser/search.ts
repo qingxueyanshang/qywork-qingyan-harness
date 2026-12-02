@@ -4,9 +4,10 @@
  *
  * 约束：
  * - 使用 cn.bing.com：国内网络可直接访问。不要改用百度：连续搜索时第二次起即返回安全验证页。
- * - 文档解析完成（`readyState` 不为 `loading`）后才采用读取结果：解析期间结果列表可能不完整。
- * - 首次访问时必应以脚本重新加载一次结果页（地址带 `rdr=1`）以写入 Cookie。重新加载之前的页面已有完整结果，直接采用；
- *   既无结果也无「没有结果」标记的页面再等待 `SETTLE_MS`，其间的重新加载使读取重新开始。
+ * - 页面脚本不执行：结果列表在 HTML 中。执行脚本时，首次访问需先下载约两百个脚本与样式表，文档解析被脚本阻塞，
+ *   网络较慢时超过时限；首次访问时脚本还会重新加载一次结果页（地址带 `rdr=1`）。
+ * - 文档解析完成（`readyState` 不为 `loading`）后才采用读取结果：解析期间结果列表可能不完整。脚本不执行，
+ *   解析完成后页面不再变化，此时既无结果也无「没有结果」标记即判定为无法解析。
  * - 请求频繁时必应返回空白页面（状态 200、正文为空），此时按 `BLANK_RELOAD_WAITS` 等待后重新加载。
  */
 
@@ -18,8 +19,6 @@ export const BING_SEARCH_URL = 'https://cn.bing.com/search?q='
 
 /** 读取页面状态的间隔。 */
 const POLL_MS = 100
-/** 文档解析完成后既无结果也无「没有结果」标记时，再等待的时长。 */
-const SETTLE_MS = 2_000
 /**
  * 空白页面时每次重新加载之前等待的毫秒数，项数即重新加载的次数上限。
  * 连续搜索的实测中空白页面在三次重新加载以内全部恢复，多数在第一次即恢复。
@@ -81,8 +80,12 @@ export async function searchBing(
   const url = `${BING_SEARCH_URL}${encodeURIComponent(input.query)}`
   const left = () => Math.max(1, input.deadline - Date.now())
   let reloads = 0
+  await page.client.send(
+    'Emulation.setScriptExecutionDisabled',
+    { value: true },
+    { sessionId: page.sessionId, timeoutMs: left() },
+  )
   if (!(await navigate(page, url, left()))) return { ok: false, reason: '无法连接', timeout: false }
-  let settledAt: number | null = null
   for (;;) {
     input.signal.throwIfAborted()
     if (Date.now() >= input.deadline) return { ok: false, reason: '请求超时', timeout: true }
@@ -94,19 +97,15 @@ export async function searchBing(
       const wait = state.blank ? BLANK_RELOAD_WAITS[reloads] : undefined
       if (wait !== undefined) {
         reloads += 1
-        settledAt = null
         await Bun.sleep(Math.min(wait, left()))
         if (!(await navigate(page, url, left()))) {
           return { ok: false, reason: '无法连接', timeout: false }
         }
         continue
       }
-      if (state.blank) return { ok: false, reason: '必应返回空白页面', timeout: false }
-      settledAt ??= Date.now()
-      if (Date.now() - settledAt >= SETTLE_MS) {
-        return { ok: false, reason: '结果页面无法解析', timeout: false }
-      }
-    } else settledAt = null
+      const reason = state.blank ? '必应返回空白页面' : '结果页面无法解析'
+      return { ok: false, reason, timeout: false }
+    }
     await Bun.sleep(POLL_MS)
   }
 }
