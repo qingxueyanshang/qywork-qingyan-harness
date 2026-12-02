@@ -1,0 +1,220 @@
+name: macOS Update Check
+
+# 在两种芯片的 macOS 机器上检查应用内更新的安装与重启，以及更新前后代码签名的指定要求是否一致。手动触发，不参与发布。
+#
+# 1. 把已公开的版本（from）的应用包放入「应用程序」文件夹。取更新包而不取 dmg：dmg 带许可协议，挂载时等待输入；两者中的应用包相同。
+# 2. 在该应用包中加入标记文件、版本号改为高一个补丁号，按发布的格式打包，以同一更新密钥签名。
+# 3. 以自签证书在本机提供 https://qywork.io/download/ 下的更新清单与更新包：根证书加入系统钥匙串并信任，/etc/hosts 把 qywork.io
+#    指向本机。更新组件按系统的信任设置校验证书（rustls-platform-verifier），不需要修改发布代码。
+# 4. 启动应用，等待其自动检查并下载更新，经辅助功能接口在设置页按下「重启并更新」。
+# 5. 检查应用包已替换（标记文件存在）、原进程与原 sidecar 已退出、新进程由「应用程序」文件夹中的应用包启动，并启动了 sidecar。
+# 6. 辅助功能与屏幕录制的授权记录授权时应用的指定要求，之后按它校验应用。输出上一个版本（previous）与 from 的签名信息与指定要求，
+#    并以前者校验后者：不满足表示从上一个版本更新后授权失效。该步只报告，不判定任务失败。
+#
+# 第 2 步的更新包以正式密钥签名，不作为制品上传。
+
+on:
+  workflow_dispatch:
+    inputs:
+      from:
+        description: 更新前安装的已公开版本（不带 v，0.4.0 或更高）
+        required: true
+        default: '0.4.0'
+      previous:
+        description: 核对授权时与 from 比较的上一个已公开版本（不带 v）
+        required: true
+        default: '0.3.40'
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    name: Update on macOS ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: x86_64
+            legacy: x64
+          - runner: macos-latest
+            arch: arm64
+            legacy: aarch64
+    env:
+      FROM: ${{ inputs.from }}
+      PREVIOUS: ${{ inputs.previous }}
+      GH_TOKEN: ${{ github.token }}
+      APP: /Applications/QyWork.app
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install the published version
+        shell: bash
+        run: |
+          work="$PWD/.tmp/update-check"
+          echo "WORK=$work" >> "$GITHUB_ENV"
+          mkdir -p "$work/from"
+          gh release download "v$FROM" -R "$GITHUB_REPOSITORY" -p QyWork_universal.app.tar.gz -D "$work/from"
+          tar -xzf "$work/from/QyWork_universal.app.tar.gz" -C "$work/from"
+          cp -R "$work/from/QyWork.app" /Applications/
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist"
+
+      - name: Package a higher version
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          IFS=. read -r major minor patch <<< "$FROM"
+          next="$major.$minor.$((patch + 1))"
+          echo "NEXT=$next" >> "$GITHUB_ENV"
+          dir="$WORK/site/download/v$next"
+          mkdir -p "$WORK/next" "$dir"
+          cp -R "$APP" "$WORK/next/"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $next" -c "Set :CFBundleVersion $next" \
+            "$WORK/next/QyWork.app/Contents/Info.plist"
+          echo "$GITHUB_RUN_ID" > "$WORK/next/QyWork.app/Contents/Resources/update-check-marker"
+          # COPYFILE_DISABLE：不写入扩展属性的 ._ 文件，否则解包后应用包中多出这些文件。
+          COPYFILE_DISABLE=1 tar -czf "$dir/QyWork_universal.app.tar.gz" -C "$WORK/next" QyWork.app
+          npx --yes @tauri-apps/cli@2.11.4 signer sign "$dir/QyWork_universal.app.tar.gz"
+          url="https://qywork.io/download/v$next/QyWork_universal.app.tar.gz"
+          jq -n --arg version "$next" --arg signature "$(cat "$dir/QyWork_universal.app.tar.gz.sig")" --arg url "$url" \
+            --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{version: $version, notes: "update check", pub_date: $date,
+              platforms: {"darwin-aarch64": {signature: $signature, url: $url},
+                          "darwin-x86_64": {signature: $signature, url: $url}}}' \
+            > "$WORK/site/download/latest.json"
+
+      - name: Serve the update as qywork.io
+        shell: bash
+        run: |
+          tls="$WORK/tls"
+          mkdir -p "$tls"
+          printf '[req]\ndistinguished_name=dn\n[dn]\n[ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n' \
+            > "$tls/ca.cnf"
+          printf 'basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:qywork.io\n' \
+            > "$tls/leaf.cnf"
+          openssl req -x509 -new -newkey rsa:2048 -nodes -sha256 -days 3 -subj "/CN=QyWork Update Check CA" \
+            -config "$tls/ca.cnf" -extensions ca -keyout "$tls/ca.key" -out "$tls/ca.pem"
+          openssl req -new -newkey rsa:2048 -nodes -subj "/CN=qywork.io" -keyout "$tls/leaf.key" -out "$tls/leaf.csr"
+          openssl x509 -req -sha256 -days 3 -in "$tls/leaf.csr" -CA "$tls/ca.pem" -CAkey "$tls/ca.key" -CAcreateserial \
+            -extfile "$tls/leaf.cnf" -out "$tls/leaf.pem"
+          cat "$tls/leaf.pem" "$tls/ca.pem" > "$tls/chain.pem"
+          sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$tls/ca.pem"
+          security verify-cert -c "$tls/leaf.pem" -p ssl -s qywork.io
+          printf '127.0.0.1 qywork.io\n::1 qywork.io\n' | sudo tee -a /etc/hosts
+          sudo dscacheutil -flushcache
+          sudo killall -HUP mDNSResponder || true
+          sudo nohup "$(command -v python3)" scripts/macos-update-check/serve.py \
+            "$tls/chain.pem" "$tls/leaf.key" "$WORK/site" "$WORK/server.log" > "$WORK/serve.out" 2>&1 &
+          for _ in $(seq 20); do nc -z 127.0.0.1 443 && break; sleep 1; done
+          curl --fail --silent --show-error --cacert "$tls/ca.pem" https://qywork.io/download/latest.json | jq -r .version
+
+      - name: Start the app and wait for the download
+        shell: bash
+        run: |
+          open "$APP"
+          request="\"GET /download/v$NEXT/QyWork_universal.app.tar.gz HTTP/1.1\" 200"
+          for _ in $(seq 300); do
+            grep -qF "$request" "$WORK/server.log" 2>/dev/null && break
+            sleep 1
+          done
+          cat "$WORK/server.log" || true
+          grep -qF "$request" "$WORK/server.log" || { echo "The app did not download the update." >&2; exit 1; }
+          old="$(pgrep -f "$APP/Contents/MacOS/qywork")"
+          sidecar="$(pgrep -f "$APP/Contents/Resources/sidecar/index.js")"
+          echo "OLD_PID=$old" >> "$GITHUB_ENV"
+          echo "OLD_SIDECAR=$sidecar" >> "$GITHUB_ENV"
+          ps -axo pid,ppid,lstart,command | grep -F QyWork.app | grep -v grep || true
+
+      - name: Press restart and update
+        shell: bash
+        run: |
+          swiftc -O -o "$WORK/press" scripts/macos-update-check/press.swift
+          screencapture -x "$WORK/before.png" || true
+          "$WORK/press" 系统设置 60
+          "$WORK/press" 重启并更新 120
+
+      - name: Check the replaced app and the restart
+        shell: bash
+        run: |
+          fail() { echo "$1" >&2; ps -axo pid,ppid,lstart,command | grep -F QyWork.app | grep -v grep; exit 1; }
+          new=""
+          for _ in $(seq 120); do
+            new="$(pgrep -f "$APP/Contents/MacOS/qywork" | grep -vx "$OLD_PID" | head -1 || true)"
+            [ -f "$APP/Contents/Resources/update-check-marker" ] && [ -n "$new" ] && break
+            sleep 1
+          done
+          [ -f "$APP/Contents/Resources/update-check-marker" ] || fail "The app bundle was not replaced."
+          [ -n "$new" ] || fail "The app did not restart."
+          ! kill -0 "$OLD_PID" 2>/dev/null || fail "The previous app process is still running."
+          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
+          [ "$version" = "$NEXT" ] || fail "The installed bundle reports $version."
+          sidecar=""
+          for _ in $(seq 60); do
+            sidecar="$(pgrep -P "$new" -f "$APP/Contents/Resources/sidecar/index.js" || true)"
+            [ -n "$sidecar" ] && break
+            sleep 1
+          done
+          [ -n "$sidecar" ] || fail "The restarted app did not start its sidecar."
+          ! kill -0 "$OLD_SIDECAR" 2>/dev/null || fail "The previous sidecar is still running."
+          sleep 20
+          kill -0 "$new" 2>/dev/null || fail "The restarted app exited."
+          screencapture -x "$WORK/after.png" || true
+          ps -axo pid,ppid,lstart,command | grep -F QyWork.app | grep -v grep
+          echo "Updated $FROM to $NEXT; app $OLD_PID -> $new, sidecar $OLD_SIDECAR -> $sidecar." | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Compare signing requirements across releases
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p "$WORK/previous"
+          gh release download "v$PREVIOUS" -R "$GITHUB_REPOSITORY" -p 'QyWork_*.app.tar.gz' -D "$WORK/previous"
+          archive="$WORK/previous/QyWork_universal.app.tar.gz"
+          [ -f "$archive" ] || archive="$WORK/previous/QyWork_${{ matrix.legacy }}.app.tar.gz"
+          tar -xzf "$archive" -C "$WORK/previous"
+          {
+            echo "### Signing on $(uname -m): $PREVIOUS -> $FROM"
+            for name in previous from; do
+              echo "#### $name"
+              echo '```'
+              codesign -dvvv "$WORK/$name/QyWork.app" 2>&1 | grep -E '^(Identifier|Format|CodeDirectory|Signature|CDHash|TeamIdentifier)=|not signed' || true
+              codesign -d -r- "$WORK/$name/QyWork.app" 2>&1 | grep -v '^Executable=' || true
+              echo '```'
+            done
+            requirement="$(codesign -d -r- "$WORK/previous/QyWork.app" 2>/dev/null | sed -n 's/^#* *designated => //p')"
+            if [ -z "$requirement" ]; then
+              echo "$PREVIOUS has no designated requirement on this architecture."
+            elif check="$(codesign -v -R="=$requirement" "$WORK/from/QyWork.app" 2>&1)"; then
+              echo "$FROM satisfies the designated requirement of $PREVIOUS: grants are kept."
+            else
+              echo "$FROM does not satisfy the designated requirement of $PREVIOUS: grants are lost after the update."
+              echo '```'
+              echo "$check"
+              echo '```'
+            fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Collect logs
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p "$WORK/report"
+          cp "$WORK"/*.png "$WORK/server.log" "$WORK/serve.out" "$WORK/report/" 2>/dev/null || true
+          cp -R "$HOME/.qywork/logs" "$WORK/report/qywork-logs" 2>/dev/null || true
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: update-check-${{ matrix.arch }}
+          path: .tmp/update-check/report
+          if-no-files-found: warn
+          retention-days: 7
