@@ -34,7 +34,7 @@ import type {
   StopReason,
   Workspace,
 } from '@qywork/core'
-import { log } from '@qywork/core'
+import { CLOUD_PROVIDER, log } from '@qywork/core'
 import {
   collectSecrets,
   compactPercentFor,
@@ -77,7 +77,6 @@ import {
 } from '@qywork/tools'
 import { personalizationPort, petPort } from './appearance.ts'
 import { artRenderOf, canvasPort } from './canvas/port.ts'
-import { CLOUD_PROVIDER } from './cloud/account.ts'
 import { commandPortOf } from './command-tasks/table.ts'
 import { conversationPortOf } from './conversations/open.ts'
 import { makeDelegate } from './delegate.ts'

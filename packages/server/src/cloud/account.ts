@@ -29,6 +29,7 @@ import {
   type Announcement,
   CLOUD_MEDIA_KIND,
   CLOUD_PROTOCOLS_HEADER,
+  CLOUD_PROVIDER,
   type CloudAccountOverview,
   type CloudModel,
   type CloudModelSpec,
@@ -58,8 +59,6 @@ import {
 import { writeConfig } from '../api/config.ts'
 import { hostLabel } from '../http-util.ts'
 
-/** 云端接口在配置中的名称。 */
-export const CLOUD_PROVIDER = 'qywork'
 /** 读取型号清单的请求（`/v1/catalog`、`/v1/account`）声明本机支持的对话协议，云端只下发其中协议的型号。 */
 const PROTOCOLS_DECLARED = { [CLOUD_PROTOCOLS_HEADER]: PROVIDER_KINDS.join(',') }
 /** 云端接口的默认协议；网关上协议不同的型号带各自的 `kind`。 */

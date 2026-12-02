@@ -376,6 +376,29 @@ export interface CloudRequest {
 }
 
 /**
+ * 云端联网搜索 `POST /v1/tools/search` 的请求体。`query` 为 1–128 个字符（DeepSeek 搜索接口的上限），`count` 为 1–50。
+ */
+export interface CloudSearchRequest {
+  query: string
+  count: number
+}
+
+/** 云端联网搜索的一条结果。`date` 为 RFC 3339 时间，`site` 为站点名称；来源未提供时为 null。 */
+export interface CloudSearchHit {
+  title: string
+  url: string
+  snippet: string
+  date: string | null
+  site: string | null
+}
+
+/** 云端联网搜索的响应：结果与本次扣除的积分。没有结果时不扣费，`credits` 为 0。 */
+export interface CloudSearchResponse {
+  results: CloudSearchHit[]
+  credits: number
+}
+
+/**
  * `GET /api/cloud/account`：账号窗口的全部内容，在一次云端请求中取得。拆成多个并行请求时，
  * 每个请求各自新建到云端的连接，经代理的 TLS 握手每次需数秒。
  */

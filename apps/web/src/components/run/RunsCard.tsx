@@ -1,4 +1,4 @@
-import type { Currency, GenerateOutput, ProviderRequest, Run, UsageLedgerRow } from '@qywork/core'
+import type { Currency, ProviderRequest, Run, SpendOutput, UsageLedgerRow } from '@qywork/core'
 import { formatMoney, MEDIA_OUTPUT_UNIT, runCosts } from '@qywork/core'
 import { createMemo, createResource, For, Show } from 'solid-js'
 import { loaded } from '../../lib/resource.ts'
@@ -302,13 +302,14 @@ function runCost(r: Run): string {
   return r.usage ? money(runCosts(r.usage)) : NA
 }
 
-/** 逐请求表中生成行的请求列：显示类别，名称与模型库页签、画布的新建菜单一致。 */
-const MEDIA_REQUEST: Record<GenerateOutput, string> = {
+/** 逐请求表中生成行与联网搜索行的请求列：生成显示类别，名称与模型库页签、画布的新建菜单一致。 */
+const MEDIA_REQUEST: Record<SpendOutput, string> = {
   image: '图像',
   video: '视频',
   audio: '音频',
   art: 'Art',
   text: '文本',
+  search: '联网搜索',
 }
 
 /** 账本中非轮次条目的中文名称。键取自 `UsageKind`。 */

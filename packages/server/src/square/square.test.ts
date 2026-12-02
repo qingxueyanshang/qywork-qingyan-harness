@@ -10,6 +10,7 @@ import { mkdir, mkdtemp, readdir, readFile, stat, writeFile } from 'node:fs/prom
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  CLOUD_PROVIDER,
   checkSquareSnapshotBytes,
   parseCanvas,
   type SquareDetail,
@@ -19,7 +20,7 @@ import { globalPluginsDir, listPets, type QyConfig, readPersonalization } from '
 import { handleSquareApi } from '../api/square.ts'
 import type { ApiRequestDeps } from '../api/types.ts'
 import { CanvasService } from '../canvas/service.ts'
-import { CLOUD_PROVIDER, CloudAccount } from '../cloud/account.ts'
+import { CloudAccount } from '../cloud/account.ts'
 import { squareDir } from './files.ts'
 
 const enc = (s: string) => new TextEncoder().encode(s)

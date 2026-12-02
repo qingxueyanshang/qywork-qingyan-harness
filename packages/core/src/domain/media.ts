@@ -199,31 +199,38 @@ export const MEDIA_INPUT_ROLES = [
 ] as const
 export type MediaInputRole = (typeof MEDIA_INPUT_ROLES)[number]
 
+/** 花费的类别：生成的各类别与联网搜索。联网搜索不是生成类别，不加入 `GENERATE_OUTPUTS`。 */
+export type SpendOutput = GenerateOutput | 'search'
+
+/** 联网搜索花费的协议：DeepSeek 搜索接口，云端与自有 Key 两个来源使用同一格式。 */
+export const SEARCH_SPEND_KIND = 'web_search'
+
 /**
- * 生成花费中数量字段的单位：图片按张、视频按秒、语音按字符，与各厂商的计费口径一致；
- * 使用对话模型的类别是输出 token。
+ * 花费中数量字段的单位：图片按张、视频按秒、语音按字符，与各厂商的计费口径一致；
+ * 使用对话模型的类别是输出 token；联网搜索按次。
  */
-export const MEDIA_OUTPUT_UNIT: Record<GenerateOutput, '张' | '秒' | '字符' | 'token'> = {
+export const MEDIA_OUTPUT_UNIT: Record<SpendOutput, '张' | '秒' | '字符' | 'token' | '次'> = {
   image: '张',
   video: '秒',
   audio: '字符',
   art: 'token',
   text: 'token',
+  search: '次',
 }
 
 /**
- * 一轮中的一次生成花费。保存在所属轮次的 `runs.media_usage` 中，到达时即记入账本（可晚于轮次结束）。
+ * 一轮中的一次生成或联网搜索的花费。保存在所属轮次的 `runs.media_usage` 中，到达时即记入账本（可晚于轮次结束）。
  *
  * `cost` 为 0 表示金额不明：模型没有价目、接口没有回报计价所需的量，或从资源包扣费（没有金额）。
- * 界面按既有约定将 0 显示为 N/A，不显示为免费。
+ * 界面按既有约定将 0 显示为 N/A，不显示为免费。没有结果的搜索不计费，不产生花费条目。
  */
 export interface MediaSpend {
-  /** 请求所用的协议：生成模型为生成协议，使用对话模型的类别为对话协议。 */
-  kind: MediaKind | ProviderKind
+  /** 请求所用的协议：生成模型为生成协议，使用对话模型的类别为对话协议，联网搜索为 `SEARCH_SPEND_KIND`。 */
+  kind: MediaKind | ProviderKind | typeof SEARCH_SPEND_KIND
   /** 接口名。 */
   provider: string
   model: string
-  output: GenerateOutput
+  output: SpendOutput
   /** 接口回报的数量，单位见 `MEDIA_OUTPUT_UNIT`；接口未回报时为 null。 */
   quantity: number | null
   cost: number

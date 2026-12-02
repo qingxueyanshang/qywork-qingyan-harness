@@ -226,6 +226,10 @@ export {
   EXTERNAL_SCHEMA_BUDGET_TOKENS,
   externalSchemaTokens,
 } from './tool-pool.ts'
+// 联网搜索：runtime 按配置列出可用来源，经同一个选择器搜索并记账
+export { SEARCH_SOURCE_LABEL, type SearchOutcome, SearchPort } from './web/port.ts'
+export { type RoutedSearch, SearchRouter } from './web/router.ts'
+export type { SearchSource } from './web/sources.ts'
 export { type ChangeWindow, openChangeWindow, settleEvents } from './workspace-watch.ts'
 
 import type { MediaOutput } from '@qywork/core'

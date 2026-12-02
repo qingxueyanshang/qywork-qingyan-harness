@@ -31,7 +31,9 @@ export {
   type CostUsage,
   computeCost,
   costTerms,
+  DEEPSEEK_SEARCH_PRICE,
   effortIsTransmittable,
+  isDeepSeekOfficial,
   type LongContextTier,
   lookupModel,
   type ModelSpec,
@@ -45,6 +47,7 @@ export {
   transmittableEffortLevels,
   unknownModel,
   VENDORS,
+  WEB_SEARCH_PRICED_AS,
 } from './catalog.ts'
 // 错误归类：agent 据此判定能否重试，server 据此决定前端引导动作；云端网关按同一判定识别并改写流内错误事件
 export {

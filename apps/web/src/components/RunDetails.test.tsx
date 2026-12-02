@@ -3,7 +3,7 @@
  *
  * 锁定的失败形状：四个子 agent 运行数十分钟、产生数元费用，而运行页只查询当前会话，
  * 这些费用均未显示。子会话的轮次必须以与本会话轮次相同的行格式出现在清单中，
- * 并计入合计；行上须标明该轮派发给哪个角色。另覆盖逐请求表结果列的悬停全文，以及轮次行与生成行按模型目录显示的模型名称。
+ * 并计入合计；行上须标明该轮派发给哪个角色。另覆盖逐请求表结果列的悬停全文、联网搜索行，以及轮次行与生成行按模型目录显示的模型名称。
  * 刷新期间保持原有内容覆盖 `run/controller.ts` 与 `run/RunsCard.tsx`。
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
@@ -339,6 +339,66 @@ describe('运行页', () => {
     const cells = [...host.querySelectorAll('.run-req tbody tr td')].map((td) => td.textContent)
     expect(cells).toEqual(['图像', 'N/A', '1 张', 'N/A', 'N/A', '¥0.18', '已完成'])
     expect(host.querySelector('.run-req tbody tr')?.getAttribute('data-tip')).toBe('qwen-image-3.0')
+  })
+
+  /** 联网搜索的花费与生成花费同一路径记账：逐请求表中占一行，请求列为「联网搜索」，悬停提示为来源。 */
+  test('联网搜索的花费在逐请求表中占一行', async () => {
+    const store = await import('../lib/store/index.ts')
+    const originalApi = store.client.api
+    const withSearch = {
+      ...run('rn_s', 0.01, 'USD'),
+      usage: {
+        cost: 0.01,
+        currency: 'USD',
+        turns: [],
+        media: [
+          {
+            kind: 'web_search',
+            provider: 'qywork',
+            model: '云端搜索',
+            output: 'search',
+            quantity: 1,
+            cost: 0.00215,
+            currency: 'CREDIT',
+            at: 1_700_000_001_000,
+          },
+        ],
+      },
+    }
+    ;(store.client as unknown as { api: (path: string) => Promise<unknown> }).api = async (
+      path: string,
+    ) => {
+      if (path.endsWith('/runs')) return { runs: [withSearch], childRuns: [] }
+      if (path.endsWith('/requests')) return { requests: [] }
+      if (path.endsWith('/usage')) return { totals: { cost: {} }, entries: [] }
+      if (path.startsWith('/api/usage')) return { totals: { cost: { USD: 9 } } }
+      return {}
+    }
+    restoreApi = () => {
+      ;(store.client as unknown as { api: unknown }).api = originalApi
+    }
+    store.setState({ activeConversation: 'cv_parent', connection: 'ready' })
+
+    const { render } = await import('solid-js/web')
+    const { default: RunDetails } = await import('./RunDetails.tsx')
+    const host = document.createElement('div')
+    document.body.append(host)
+    dispose = render(() => <RunDetails />, host as unknown as HTMLElement)
+
+    await waitFor(
+      () => host.querySelectorAll('.run-row').length === 1,
+      () => `清单中有 ${host.querySelectorAll('.run-row').length} 行`,
+    )
+    const row = host.querySelector<HTMLButtonElement>('.run-row')!
+    expect(row.querySelector('.run-money')?.textContent).toBe('0.0022 积分 + $0.01')
+    row.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await waitFor(
+      () => host.querySelectorAll('.run-req tbody tr').length === 1,
+      () => `逐请求表有 ${host.querySelectorAll('.run-req tbody tr').length} 行`,
+    )
+    const cells = [...host.querySelectorAll('.run-req tbody tr td')].map((td) => td.textContent)
+    expect(cells).toEqual(['联网搜索', 'N/A', '1 次', 'N/A', 'N/A', '0.0022 积分', '已完成'])
+    expect(host.querySelector('.run-req tbody tr')?.getAttribute('data-tip')).toBe('云端搜索')
   })
 
   /**

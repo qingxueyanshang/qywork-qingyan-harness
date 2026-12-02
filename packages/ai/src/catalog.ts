@@ -1172,6 +1172,25 @@ export function claudeCatalog(): ModelSpec[] {
   ]
 }
 
+/**
+ * DeepSeek 单独搜索接口（`/v1/tools/search`）的官方价：每 1,000 次成功请求 5 元，即每次 0.005 元；
+ * 没有结果、失败与超时不计费。电脑端以自有 Key 搜索时按它记账，云端按它乘以 `WEB_SEARCH_PRICED_AS` 型号的售价倍率计价。
+ */
+export const DEEPSEEK_SEARCH_PRICE = { perRequest: 0.005, currency: 'CNY' } as const
+
+/** 云端联网搜索的售价倍率与上游取自该型号：搜索接口与该型号由同一个 DeepSeek 账户提供。 */
+export const WEB_SEARCH_PRICED_AS = 'deepseek-flash'
+
+/**
+ * 接口地址是否为 DeepSeek 官方端点。单独搜索接口只有官方端点提供；按地址的主机判定，
+ * 不按接口名称推测：用户可以把任意名称的接口指向官方端点，也可以把名为 deepseek 的接口指向第三方接口。
+ */
+export function isDeepSeekOfficial(baseUrl: string | undefined): boolean {
+  const official = VENDORS.find((v) => v.id === 'deepseek')?.baseUrls.openai_chat_completions
+  if (!baseUrl || !official) return false
+  return URL.parse(baseUrl)?.host === URL.parse(official)?.host
+}
+
 /** DeepSeek 当前模型规格。价格为人民币高峰价，空闲时段五折。 */
 function deepseekCatalog(): ModelSpec[] {
   const flash: ModelSpec = {

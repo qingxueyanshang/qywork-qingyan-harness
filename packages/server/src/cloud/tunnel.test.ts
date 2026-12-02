@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import {
+  CLOUD_PROVIDER,
   decodeData,
   encodeData,
   type LogRecord,
@@ -26,7 +27,6 @@ import { loadConfig, type QyConfig, saveConfig } from '@qywork/runtime'
 import { ContentStore, contentPathFor, Store } from '@qywork/store'
 import type { ServerWebSocket } from 'bun'
 import { serve } from '../server.ts'
-import { CLOUD_PROVIDER } from './account.ts'
 import { RemoteAccess } from './remote.ts'
 import { TunnelClient, type TunnelStatus } from './tunnel.ts'
 

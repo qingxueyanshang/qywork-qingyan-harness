@@ -15,6 +15,12 @@ import type { IntermediateResourceRef } from '@qywork/core'
 import { badIntMessage, intArg } from './args.ts'
 import { safeFetch } from './net-safety.ts'
 import { deliver, excerptBytes } from './sink.ts'
+import {
+  DEEPSEEK_QUERY_MAX,
+  SEARCH_SOURCE_LABEL,
+  type SearchFailure,
+  SearchPort,
+} from './web/port.ts'
 
 export const webFetchTool: ToolSpec = {
   name: 'web_fetch',
@@ -177,9 +183,8 @@ export function htmlToText(html: string): string {
 /**
  * 网页搜索。
  *
- * 使用 DuckDuckGo 的 HTML 端点：不需要 API Key，用户无需先申请即可使用。
- * 代价是解析的是 HTML 而不是结构化响应，站点改版后会失效；因此解析失败时
- * 明确报告解析失败，而不是返回空结果：模型会将空结果视为没有搜索结果。
+ * 来源的选择与切换由 `SearchPort` 的实现方负责（云端、DeepSeek 官方接口、DuckDuckGo），本工具只校验参数并写出结果。
+ * 说明写明结果取自哪个来源，以及在它之前失败的来源与原因：会话流的工具行据此显示完整的搜索过程。
  */
 export const webSearchTool: ToolSpec = {
   name: 'web_search',
@@ -189,7 +194,7 @@ export const webSearchTool: ToolSpec = {
   parameters: {
     type: 'object',
     properties: {
-      query: { type: 'string', description: '搜索词' },
+      query: { type: 'string', description: `搜索词，不超过 ${DEEPSEEK_QUERY_MAX} 个字符` },
       limit: { type: 'integer', description: '返回条数，默认 8，最大 20' },
     },
     required: ['query'],
@@ -219,100 +224,74 @@ export const webSearchTool: ToolSpec = {
     }
     const limit = Math.min(20, Math.max(1, rawLimit))
 
-    const endpoint = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`
-    let res: Awaited<ReturnType<typeof safeFetch>>
-    try {
-      res = await safeFetch(endpoint, {
-        signal: ctx.signal,
-        maxBytes: 2 * 1024 * 1024,
-      })
-    } catch (err) {
+    const port = ctx.port(SearchPort)
+    if (!port) return { status: 'failure', message: '联网搜索不可用', errorKind: 'network_error' }
+    const outcome = await port.search(query, limit, ctx.signal)
+
+    if (!outcome.ok) {
       return {
         status: 'failure',
-        message: `搜索请求失败：${err instanceof Error ? err.message : String(err)}`,
-        errorKind: fetchErrorKind(err),
+        message: failureMessage(outcome.failures, ctx.signal.aborted),
+        // 全部来源都超时时记为 timeout，工具行显示「超时」；其余为 network_error。
+        errorKind:
+          outcome.failures.length > 0 && outcome.failures.every((f) => f.timeout)
+            ? 'timeout'
+            : 'network_error',
+        data: {
+          query,
+          failures: outcome.failures.map(({ source, reason }) => ({ source, reason })),
+        },
       }
     }
-    if (res.blocked || !res.ok) {
+
+    const via = `来源：${SEARCH_SOURCE_LABEL[outcome.source]}${triedBefore(outcome.failures)}`
+    if (outcome.hits.length === 0) {
       return {
-        status: 'failure',
-        message:
-          res.blocked?.message ?? `搜索服务返回 HTTP ${res.status} ${httpStatusName(res.status)}`,
-        errorKind: res.blocked ? 'blocked_by_policy' : 'http_error',
+        status: 'success',
+        message: `未找到「${query}」的结果。${via}`,
+        data: { results: [], query, source: outcome.source },
       }
     }
-
-    const html = new TextDecoder('utf-8').decode(res.body)
-    const results = parseDuckDuckGo(html, limit)
-
-    if (results.length === 0) {
-      // 区分「搜索引擎改版导致无法解析」与「确实没有结果」：
-      // 页面中有结果容器却一条也未解析出 = 前者。
-      const looksLikeResults = html.includes('result__a') || html.includes('result__url')
-      return {
-        status: looksLikeResults ? 'failure' : 'success',
-        message: looksLikeResults
-          ? '搜索结果解析失败（搜索引擎页面结构可能已变），请改用 web_fetch 直接访问已知地址'
-          : `未找到「${query}」的结果`,
-        ...(looksLikeResults ? { errorKind: 'parse_failed' } : {}),
-        data: { results: [], query },
-      }
-    }
-
+    const lines = outcome.hits.map((h, i) => {
+      const meta = [h.site, h.date ? localDate(h.date) : undefined].filter(Boolean).join(' · ')
+      return `${i + 1}. ${h.title}\n   ${h.url}${meta ? `\n   ${meta}` : ''}`
+    })
     return {
       status: 'success',
-      message: `找到 ${results.length} 条：\n${results.map((r, i) => `${i + 1}. ${r.title}\n   ${r.url}`).join('\n')}`,
-      data: { results, query },
+      message: `找到 ${outcome.hits.length} 条。${via}\n${lines.join('\n')}`,
+      data: { results: outcome.hits, query, source: outcome.source },
     }
   },
 }
 
-export interface SearchHit {
-  title: string
-  url: string
-  snippet: string
+/** 成功之前失败的来源，写在来源名称之后的括号中；没有时为空串。 */
+function triedBefore(failures: readonly SearchFailure[]): string {
+  if (!failures.length) return ''
+  return `（${failures.map((f) => `${SEARCH_SOURCE_LABEL[f.source]}失败：${f.reason}`).join('；')}）`
 }
 
 /**
- * 解析 DuckDuckGo 的 HTML 结果页。
- *
- * 它的链接包了一层跳转（`/l/?uddg=<编码后的真实地址>`），必须解码：
- * 把跳转链接交给模型，它下一步 web_fetch 获取的会是跳转页而不是目标页。
+ * 全部来源失败时的说明：逐个列出来源与原因。只尝试了 DuckDuckGo 时说明另外两个来源的启用条件：
+ * 此时用户既未登录，也没有 DeepSeek 官方接口的 Key，国内网络下 DuckDuckGo 无法访问。
  */
-export function parseDuckDuckGo(html: string, limit: number): SearchHit[] {
-  const out: SearchHit[] = []
-  const blockRe = /<a[^>]+class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi
-
-  for (;;) {
-    if (out.length >= limit) break
-    const m = blockRe.exec(html)
-    if (!m) break
-    const href = decodeRedirect(m[1]!)
-    const title = htmlToText(m[2]!).replace(/\s+/g, ' ').trim()
-    if (!href || !title) continue
-
-    // 摘要位于结果块之后，尽量提取，未提取到不视为失败。
-    const tail = html.slice(m.index, m.index + 2000)
-    const snipMatch = /class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/a>/i.exec(tail)
-    const snippet = snipMatch ? htmlToText(snipMatch[1]!).replace(/\s+/g, ' ').trim() : ''
-
-    out.push({ title, url: href, snippet: snippet.slice(0, 300) })
-  }
-  return out
+function failureMessage(failures: readonly SearchFailure[], aborted: boolean): string {
+  if (aborted) return '联网搜索已停止'
+  const detail = failures.map((f) => `${SEARCH_SOURCE_LABEL[f.source]}：${f.reason}`).join('；')
+  const onlyKeyless = failures.every((f) => f.source === 'duckduckgo')
+  return (
+    `联网搜索失败。${detail}。` +
+    (onlyKeyless
+      ? '登录账号，或在模型库中添加 DeepSeek 官方接口的 API Key 后，可使用 DeepSeek 搜索。'
+      : '')
+  )
 }
 
-function decodeRedirect(href: string): string {
-  const decoded = href.replace(/&amp;/g, '&')
-  const m = /[?&]uddg=([^&]+)/.exec(decoded)
-  if (m) {
-    try {
-      return decodeURIComponent(m[1]!)
-    } catch {
-      return ''
-    }
-  }
-  if (decoded.startsWith('//')) return `https:${decoded}`
-  return decoded.startsWith('http') ? decoded : ''
+/** RFC 3339 时间按本机时区写为年月日：DeepSeek 以 UTC 零点前后的时刻表示日期，直接截取前十位会差一天。 */
+function localDate(iso: string): string | undefined {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return undefined
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 
 /** `safeFetch` 的请求超时（`AbortSignal.timeout`）以 `TimeoutError` 拒绝，记为 `timeout`；其余网络错误为 `network_error`。 */

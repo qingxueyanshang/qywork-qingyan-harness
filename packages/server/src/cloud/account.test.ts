@@ -10,6 +10,7 @@ import { cloudModelSpec, lookupMediaModel, lookupModel, quoteMedia } from '@qywo
 import {
   type Announcement,
   CLOUD_PROTOCOLS_HEADER,
+  CLOUD_PROVIDER,
   type CloudModelSpec,
   PROVIDER_KINDS,
 } from '@qywork/core'
@@ -20,7 +21,7 @@ import { writeConfig } from '../api/config.ts'
 import { handleConversationsApi, type ModelsResponse } from '../api/conversations.ts'
 import type { ApiRequestDeps } from '../api/types.ts'
 import type { EventBus } from '../bus.ts'
-import { CLOUD_PROVIDER, CloudAccount, CloudAccountError } from './account.ts'
+import { CloudAccount, CloudAccountError } from './account.ts'
 import { cloudOrigin } from './origin.ts'
 import { renameCloudConversations } from './rename.ts'
 

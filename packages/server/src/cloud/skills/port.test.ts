@@ -6,8 +6,8 @@
 
 import { afterEach, describe, expect, test } from 'bun:test'
 import { parseSkillMarker, textFeatures } from '@qywork/ai'
+import { CLOUD_PROVIDER } from '@qywork/core'
 import type { QyConfig } from '@qywork/runtime'
-import { CLOUD_PROVIDER } from '../account.ts'
 import { type FakeCloud, startFakeCloud } from './fake-cloud.test-helper.ts'
 import { cloudSkillPort } from './port.ts'
 

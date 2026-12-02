@@ -1,6 +1,6 @@
+import { CLOUD_PROVIDER } from '@qywork/core'
 import { renameConversationModel, type Store } from '@qywork/store'
 import type { EventBus } from '../bus.ts'
-import { CLOUD_PROVIDER } from './account.ts'
 
 /**
  * 记录旧型号 id 的云端会话改为对外编号并逐一广播（`CloudAccountOptions.onModelsRenamed`）。

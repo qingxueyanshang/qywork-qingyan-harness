@@ -78,6 +78,9 @@ export type ProviderKind = (typeof PROVIDER_KINDS)[number]
  */
 export const CLOUD_PROTOCOLS_HEADER = 'x-qywork-protocols'
 
+/** 云端接口在配置中的名称。已登录以配置中存在该接口为准，其 `baseUrl` 为云端的站点根地址。 */
+export const CLOUD_PROVIDER = 'qywork'
+
 /** 工具定义的发送策略；兼容同一 API 不代表支持相同的 JSON Schema 子集。 */
 export const TOOL_SCHEMA_MODES = ['native', 'openai_strict'] as const
 export type ToolSchemaMode = (typeof TOOL_SCHEMA_MODES)[number]

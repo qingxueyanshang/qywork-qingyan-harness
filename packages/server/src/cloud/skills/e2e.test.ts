@@ -19,11 +19,10 @@ import { join } from 'node:path'
 import { Ports, provide } from '@qywork/agent'
 import { parseSkillMarker, SKILL_MARKER_PREFIX } from '@qywork/ai'
 import type { AgentEvent, ConversationId } from '@qywork/core'
-import { formatLogLine, setLogSink } from '@qywork/core'
+import { CLOUD_PROVIDER, formatLogLine, setLogSink } from '@qywork/core'
 import { type QyConfig, Session } from '@qywork/runtime'
 import { ContentStore, listProviderRequests, listRuns, Store } from '@qywork/store'
 import { CloudSkillPort } from '@qywork/tools'
-import { CLOUD_PROVIDER } from '../account.ts'
 import {
   type FakeCloud,
   lastToolResult,

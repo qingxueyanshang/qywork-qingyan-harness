@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import { Ports } from '@qywork/agent'
+import { CLOUD_PROVIDER } from '@qywork/core'
 import { type OfficeHost, type OfficeStatus, OfficeStatusPort } from '@qywork/runtime'
 import { CloudSkillPort, LockedSkillsPort, OfficePort } from '@qywork/tools'
-import { CLOUD_PROVIDER } from './cloud/account.ts'
 import { builtinSkillPortOf, officePortsOf } from './deps.ts'
 
 const port: CloudSkillPort = {

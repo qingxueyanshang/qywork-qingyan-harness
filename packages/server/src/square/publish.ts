@@ -18,6 +18,7 @@ import {
   artMediaRefs,
   type CanvasDoc,
   type CanvasGenerateNode,
+  CLOUD_PROVIDER,
   canvasFilePaths,
   checkSquareSnapshot,
   isSquareKind,
@@ -52,7 +53,7 @@ import {
   scanAllSkills,
   scopeRoots,
 } from '@qywork/tools'
-import { CLOUD_PROVIDER, type CloudAccount } from '../cloud/account.ts'
+import type { CloudAccount } from '../cloud/account.ts'
 
 export interface PublishInput {
   title: string

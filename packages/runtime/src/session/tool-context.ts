@@ -25,12 +25,14 @@ import {
   OfficePort,
   PythonPort,
   SchedulePort,
+  SearchPort,
   SkillSourcePaths,
   TodoBroadcast,
 } from '@qywork/tools'
 import { collectSecrets, listMediaModels, type ModelRef } from '../config.ts'
 import { makeMediaPort } from '../media.ts'
 import { findPython, officeRebuildCommand } from '../office.ts'
+import { makeSearchPort } from '../search/port.ts'
 import { RuntimeSink } from '../sink.ts'
 import { historyPortFor } from './history-port.ts'
 import { recordMediaSpend } from './media-spend.ts'
@@ -143,6 +145,13 @@ export function makeToolContext(
             ),
           ]
         : []),
+      // 联网搜索的花费与生成花费记入同一份账本，逐请求表中显示为「联网搜索」行。
+      provide(
+        SearchPort,
+        makeSearchPort(session.opts.config, (spend) =>
+          recordMediaSpend(session, runId, conversationId, spend, emit),
+        ),
+      ),
       /*
        * 已折叠历史的读取通道。压缩是投影而不是删除，原文始终保留在账本中，
        * 该通道负责将原文提供给模型；缺少该通道时，摘要中的 `[message:…]` 标记指向

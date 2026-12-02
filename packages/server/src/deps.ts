@@ -6,6 +6,7 @@
  */
 
 import { type PortEntry, provide } from '@qywork/agent'
+import { CLOUD_PROVIDER } from '@qywork/core'
 import { type OfficeHost, OfficeStatusPort, type QyConfig } from '@qywork/runtime'
 import type { ContentStore, Store } from '@qywork/store'
 import { CloudSkillPort, LockedSkillsPort, OfficePort, RenderPort } from '@qywork/tools'
@@ -13,7 +14,6 @@ import type { ServerWebSocket } from 'bun'
 import type { BrowserCoordinator } from './browser/coordinator.ts'
 import type { EventBus } from './bus.ts'
 import type { CanvasService } from './canvas/service.ts'
-import { CLOUD_PROVIDER } from './cloud/account.ts'
 import type { CommandTaskTable } from './command-tasks/table.ts'
 import type { DesktopCoordinator } from './desktop/coordinator.ts'
 import type { RenderQueue } from './render/queue.ts'

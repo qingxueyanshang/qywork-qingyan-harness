@@ -2,7 +2,7 @@ import { describe, expect, mock, test } from 'bun:test'
 import { batchRemaining, chargeBatchBudget, openBatchBudget, type ToolContext } from '@qywork/agent'
 import { DEFAULT_DENSITY } from '@qywork/ai'
 import * as netSafety from './net-safety.ts'
-import { htmlToText, parseDuckDuckGo, webFetchTool } from './web.ts'
+import { htmlToText, webFetchTool } from './web.ts'
 
 /**
  * 访问本文件启动的回环服务时放行 127.0.0.1：SSRF 防护默认拒绝回环地址，web 工具使用默认策略。
@@ -80,39 +80,6 @@ describe('HTML 转纯文本', () => {
 
   test('多余空行压缩为两个', () => {
     expect(htmlToText('<p>a</p><br><br><br><br><p>b</p>')).toBe('a\n\nb')
-  })
-})
-
-describe('搜索结果解析', () => {
-  const page = `
-    <a class="result__a" href="/l/?uddg=https%3A%2F%2Fexample.com%2Fdocs&rut=x">示例 <b>文档</b></a>
-    <a class="result__snippet" href="#">这是一段摘要</a>
-    <a class="result__a" href="/l/?uddg=https%3A%2F%2Fother.dev%2Fapi">另一个结果</a>
-  `
-
-  test('解码出跳转链接中的真实地址', () => {
-    const hits = parseDuckDuckGo(page, 10)
-    expect(hits).toHaveLength(2)
-    // 把跳转链接交给模型，它下一步获取的会是跳转页而不是目标页。
-    expect(hits[0]!.url).toBe('https://example.com/docs')
-    expect(hits[1]!.url).toBe('https://other.dev/api')
-  })
-
-  test('标题中的标签被去除', () => {
-    expect(parseDuckDuckGo(page, 10)[0]!.title).toBe('示例 文档')
-  })
-
-  test('摘要尽量提取，未提取到不视为失败', () => {
-    expect(parseDuckDuckGo(page, 10)[0]!.snippet).toBe('这是一段摘要')
-    expect(parseDuckDuckGo(page, 10)[1]!.snippet).toBe('')
-  })
-
-  test('limit 生效', () => {
-    expect(parseDuckDuckGo(page, 1)).toHaveLength(1)
-  })
-
-  test('空页面返回空数组而不是抛错', () => {
-    expect(parseDuckDuckGo('<html></html>', 10)).toEqual([])
   })
 })
 
