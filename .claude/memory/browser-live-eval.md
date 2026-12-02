@@ -20,6 +20,11 @@ metadata:
   原脚本目录 `.tmp/popup-window-verify/` 已不存在；现有脚本 `.tmp/scratch/shell-search-verify.ts`（2026-12-02，联网搜索）：
   服务端在脚本进程内，外壳以 `QYWORK_TOKEN`、`QYWORK_PORT`、`QYWORK_HOST_KEY` 连接，环境变量的注意事项见 [[tauri-webview-no-cdp]]。
   macOS 的宿主代码（`chromium/`）在 WSL 中编译 Linux 外壳验证，脚本 `.tmp/scratch/shell-search-verify-linux.ts`，做法见 [[linux-e2e-via-wsl]]。
+- **macOS 真机验证**（2026-12-02，用户同意推送后）：从本地提交建临时分支，加只在该分支触发的工作流（macos-latest 与 macos-15-intel），
+  开发外壳的 cargo 构建约 1.5–3.5 分钟；完成后删除远端分支。脚本副本在 `.tmp/scratch/mac-verify/`。
+  任务日志须登录才能下载：脚本以 Actions 注释（`::notice::`，换行写作 `%0A`）输出结果，注释接口不需要登录。
+  runner 位于美国机房：cn.bing.com 重定向到 www.bing.com，中文查询多为「没有结果」或无关结果，只能验证宿主路径，不能判断结果相关性。
+  Intel runner 的 Google Chrome 低于 `MIN_CHROMIUM_MAJOR`，该方式下不发布浏览器控制能力。
 
 **How to apply:** 改动浏览器工具、协调器或外壳的浏览器宿主之后，用评测对照改动前后（同一参数），用真实外壳验证 WebView2 专有的行为，再汇报。
 评测消耗用户配置的模型额度。相关：[[diagnose-from-the-local-db]]、[[browser-click-lands-on-ancestor]]。
