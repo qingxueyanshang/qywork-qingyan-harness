@@ -847,7 +847,16 @@ fn run_worker(host: &Arc<DesktopHost>) -> Result<(), String> {
         let _ = child.kill();
     }
     // 无论成败都等待该进程实际退出：确认其已退出后才允许分配下一个 hostEpoch。
-    let _ = child.wait();
+    match child.wait() {
+        Ok(status) if status.success() => {
+            log::info!("computer-host worker pid={pid} 已退出：{status}")
+        }
+        Ok(status) => log::warn!(
+            "computer-host worker pid={pid} 已退出：{}",
+            worker::describe_exit(status)
+        ),
+        Err(e) => log::warn!("等待 computer-host worker pid={pid} 退出失败：{e}"),
+    }
     let _ = reader.join();
     outcome
 }

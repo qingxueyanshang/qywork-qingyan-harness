@@ -28,6 +28,8 @@ mod restart;
 mod sidecar;
 mod skill_source;
 mod startup;
+#[cfg(target_os = "macos")]
+mod tcc;
 mod terminal;
 mod updater;
 mod ws;
@@ -506,21 +508,34 @@ fn reveal_file(app: AppHandle, path: String) -> Result<(), String> {
 ///
 /// 页面地址由此处按名称查表，不接受前端提供的地址：允许 WebView 使本进程打开任意 URL，等于
 /// 允许它启动任意 URL scheme 的处理程序。只有 macOS 有对应的设置页，其他平台一律报错。
+///
+/// 先清除 QyWork 在该项下的授权记录（`tcc::reset`），再重新登记（`tcc::request`）：界面只在该项缺失时
+/// 提供本命令，此时系统设置中的 QyWork 若显示为允许，即是旧版本留下的失效记录。登记后 QyWork 以关闭状态
+/// 出现在列表中，用户只需打开开关。辅助功能的登记不弹窗，由本命令打开设置页；屏幕录制的登记必然
+/// 弹出系统的授权提示，其中的「打开系统设置」通往同一页面，本命令不再另外打开，以免两个窗口叠在一起。
 #[tauri::command]
 fn desktop_open_settings(app: AppHandle, grant: String) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
-    let pane = match grant.as_str() {
-        "accessibility" if cfg!(target_os = "macos") => {
-            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-        }
-        "screen_recording" if cfg!(target_os = "macos") => {
-            "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
-        }
+    let (pane, _service) = match grant.as_str() {
+        "accessibility" if cfg!(target_os = "macos") => (
+            Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"),
+            "Accessibility",
+        ),
+        "screen_recording" if cfg!(target_os = "macos") => (None, "ScreenCapture"),
         _ => return Err(format!("{grant} 没有对应的系统设置页")),
     };
-    app.opener()
-        .open_url(pane, None::<&str>)
-        .map_err(|e| e.to_string())
+    #[cfg(target_os = "macos")]
+    {
+        tcc::reset(&app.config().identifier, _service);
+        tcc::request(_service);
+    }
+    match pane {
+        Some(pane) => app
+            .opener()
+            .open_url(pane, None::<&str>)
+            .map_err(|e| e.to_string()),
+        None => Ok(()),
+    }
 }
 
 /// 记录最后打开的项目。
@@ -608,6 +623,14 @@ pub fn run() {
     if log::set_logger(&LOGGER).is_ok() {
         log::set_max_level(log::LevelFilter::Info);
     }
+    // release 下 `panic = "abort"` 且没有控制台：panic 的位置与原文只写入 stderr，随进程一起丢失，
+    // 界面上表现为应用无提示地退出（闪退）。写入日志后再交给默认处理。
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        log::error!("panic thread={} {info}", thread.name().unwrap_or("<unnamed>"));
+        default_hook(info);
+    }));
     log::info!("QyWork 启动 version={} pid={}", env!("CARGO_PKG_VERSION"), std::process::id());
     // 在启动任何线程之前读取，读取时从环境中移除凭据，见 `take_dev_launch`。
     let dev = tauri::is_dev().then(sidecar::take_dev_launch);

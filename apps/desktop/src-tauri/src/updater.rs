@@ -368,6 +368,9 @@ async fn execute(app: &AppHandle, owner: &UpdateOwner, action: &str) -> Result<(
         // 安装替换 qy 的可执行文件。sidecar 在此之前自行停止，运行中的命令进程树、MCP 与插件随之结束；
         // 安装态期间监督器不恢复它。
         crate::sidecar::stop_for_update(app).await;
+        // 在替换应用包之前判定：按当前运行的版本是否经 Apple 签名决定其授权是否随更新失效。
+        #[cfg(target_os = "macos")]
+        let grants_lost = crate::tcc::grants_lost_on_update();
         // 桌面 worker 是独立进程，安装会替换其可执行文件，必须先结算进行中的请求再终止它。
         // 边界：安装失败时电脑控制不再恢复，能力发布为不可用，由用户重启应用恢复。
         // 不要移到安装之后：macOS 与 Linux 上随后的重启不等待退出收尾（`exit.rs`），终端与 worker 会成为孤儿进程。
@@ -383,6 +386,14 @@ async fn execute(app: &AppHandle, owner: &UpdateOwner, action: &str) -> Result<(
             owner.inner.lock().snapshot.stage = "error";
             let _ = claim(owner, "cancel").await;
             return Err(error.to_string());
+        }
+        // 新版本的签名与原授权记录不符，原授权失效而系统设置中仍显示为允许；在此清除，
+        // 用户重新授权时不必先删除旧项。安装成功之后才清除：安装失败时当前版本的授权仍然有效。
+        #[cfg(target_os = "macos")]
+        if grants_lost {
+            for service in crate::tcc::SERVICES {
+                crate::tcc::reset(&app.config().identifier, service);
+            }
         }
         // Windows 上插件启动安装程序后即结束本进程，不执行到此处；macOS 与 Linux 上安装只替换应用文件，由此重启进入新版本。
         app.request_restart();

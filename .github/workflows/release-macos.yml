@@ -9,8 +9,10 @@ name: macOS Release
 #    Tauri 只合并外壳本身，不合并 externalBin。
 # 3. verify：在两种 runner 上各检查一次安装包：每个可执行文件含两种芯片，sidecar 以本机芯片运行并通过自检，应用能够启动。
 #
-# 没有 Apple 证书时以 QyWork 的自签证书签名（`.github/actions/macos-signing`）：辅助功能与屏幕录制的授权按签名的指定要求识别应用，
-# 以同一证书签名的各版本指定要求相同，更新后授权保留。
+# 没有 Apple 证书时整个应用包以临时签名（ad-hoc）签名，不使用自签证书（0.4.1、0.4.2 的做法，用户的 macOS 15 上
+# 放行后闪退；同一安装包在没有隔离标记时经 LaunchServices 启动正常，放行之后的情形无法在 runner 上复现，原因未确认）。
+# 临时签名的指定要求是 cdhash，辅助功能与屏幕录制的授权在每次更新后失效，外壳以 tccutil 清除失效的记录（`src/tcc.rs`），
+# 用户只需重新打开开关。
 
 on:
   workflow_dispatch:
@@ -93,7 +95,7 @@ jobs:
           updater-private-key: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
 
       # 更新包签名与 Apple 签名相互独立：前者由 release-prepare 强制要求，缺少时直接终止；
-      # 后者缺少时以自签证书签名并生成安装包，但产物必须标明未经 Apple 签名，否则下载者无从得知它无法通过 Gatekeeper。
+      # 后者缺少时仍生成安装包，但产物必须标明未签名，否则下载者无从得知它无法通过 Gatekeeper。
       - name: Detect Apple signing secrets
         id: apple
         shell: bash
@@ -115,26 +117,18 @@ jobs:
             echo "本次 macOS 包由 Apple 证书签名并公证。"
           else
             echo "suffix=-unsigned" >> "$GITHUB_OUTPUT"
-            echo "::warning title=macOS 包未经 Apple 签名与公证::Apple 签名或公证配置不完整，本次产物以自签证书签名、未经公证，Gatekeeper 会拦截；校验和文件名带 -unsigned 后缀。"
+            echo "::warning title=macOS 包未经 Apple 签名与公证::Apple 签名或公证配置不完整，本次产物只有临时签名、未经公证，Gatekeeper 会拦截；校验和文件名带 -unsigned 后缀。"
           fi
 
-      - name: Import signing certificate
-        id: signing
-        if: steps.apple.outputs.suffix == '-unsigned'
-        uses: ./.github/actions/macos-signing
-        with:
-          certificate: ${{ secrets.MACOS_SIGNING_CERTIFICATE }}
-          password: ${{ secrets.MACOS_SIGNING_CERTIFICATE_PASSWORD }}
-
-      # 以自签证书签名时不启用 hardened runtime：打包时外部程序一并重新签名，sidecar 的 Bun 在 hardened runtime 下
-      # 缺少 JIT 的授权项时无法运行。hardened runtime 只在公证时必需。
-      - name: Configure signing
+      # 整包签名使签名标识符为应用标识，系统按应用标识记录授权，`tccutil reset <服务> dev.qywork.desktop` 才能清除。
+      # 只有链接器生成的签名时（0.4.0 及更早）系统按可执行文件的路径记录，该命令返回成功却不删除任何记录
+      #（2026-12-03 在 macOS 26 arm64 与 macOS 15 x86_64 的 runner 上实测）。
+      # 不启用 hardened runtime：打包时外部程序一并重新签名，sidecar 的 Bun 在其下缺少 JIT 的授权项时无法运行。
+      - name: Configure ad-hoc signing
         if: steps.apple.outputs.suffix == '-unsigned'
         shell: bash
-        env:
-          IDENTITY: ${{ steps.signing.outputs.identity }}
         run: |
-          jq --arg identity "$IDENTITY" '.bundle.macOS = {signingIdentity: $identity, hardenedRuntime: false}' \
+          jq '.bundle.macOS = {signingIdentity: "-", hardenedRuntime: false}' \
             .tmp/updater-config.json > .tmp/updater-config.signed.json
           mv .tmp/updater-config.signed.json .tmp/updater-config.json
 
@@ -204,27 +198,20 @@ jobs:
           [ "$count" -ge 3 ] || { echo "Expected the shell, qy and qy-computer-host." >&2; exit 1; }
           exit "$status"
 
-      # 外壳、sidecar 与 computer-host 的两种芯片部分都以自签证书签名，应用包的指定要求为「标识符 + 证书」。
-      # 指定要求不含证书时（例如只有链接器生成的临时签名），授权在每次更新后失效。
-      - name: Check code signature
-        if: steps.signing.outputs.identity != ''
+      # 临时签名须覆盖整个应用包与两种芯片，标识符为应用标识：否则授权按路径记录，更新后无法清除（见 Configure ad-hoc signing）。
+      - name: Check ad-hoc signature
+        if: steps.apple.outputs.suffix == '-unsigned'
         shell: bash
         run: |
           app=".tmp/cargo-target/universal-apple-darwin/release/bundle/macos/QyWork.app"
           status=0
+          codesign --verify --strict --verbose=2 "$app" || status=1
+          identifier="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")"
           for arch in x86_64 arm64; do
-            codesign --verify --strict --arch "$arch" "$app" || status=1
-            requirement="$(codesign -d -r- --arch "$arch" "$app" 2>&1 | sed -n 's/^#* *designated => //p')"
-            echo "$arch designated requirement: $requirement"
-            case "$requirement" in
-              'identifier "dev.qywork.desktop" and certificate'*) ;;
-              *) echo "The $arch requirement does not name the certificate." >&2; status=1 ;;
-            esac
-            for file in qywork qy qy-computer-host; do
-              authority="$(codesign -dvv --arch "$arch" "$app/Contents/MacOS/$file" 2>&1 | sed -n 's/^Authority=//p' | head -1)"
-              echo "$arch $file: $authority"
-              [ "$authority" = "QyWork Code Signing" ] || status=1
-            done
+            info="$(codesign -dv --arch "$arch" "$app" 2>&1)"
+            echo "$info" | grep -E '^(Identifier|Signature|TeamIdentifier)='
+            echo "$info" | grep -qx "Identifier=$identifier" || { echo "The $arch identifier is not $identifier." >&2; status=1; }
+            echo "$info" | grep -qx 'Signature=adhoc' || { echo "The $arch part is not ad-hoc signed." >&2; status=1; }
           done
           exit "$status"
 

@@ -301,9 +301,47 @@ pub fn terminate(pid: u32) {
     }
 }
 
+/// worker 退出状态的日志文字。
+///
+/// Windows 加载器未找到依赖的 DLL 等情形下，进程在 `main` 之前以 NTSTATUS 退出，stderr 没有任何输出，
+/// 系统弹出的错误对话框也不进入日志：退出码是日志中唯一的线索，常见的几种附上含义。
+pub fn describe_exit(status: std::process::ExitStatus) -> String {
+    #[cfg(windows)]
+    if let Some(code) = status.code() {
+        let code = code as u32;
+        let meaning = match code {
+            0xC000_0135 => "缺少依赖的 DLL（STATUS_DLL_NOT_FOUND）",
+            0xC000_0139 => "DLL 中缺少所需的函数（STATUS_ENTRYPOINT_NOT_FOUND）",
+            0xC000_007B => "可执行文件或依赖的 DLL 格式不符（STATUS_INVALID_IMAGE_FORMAT）",
+            0xC000_0142 => "DLL 初始化失败（STATUS_DLL_INIT_FAILED）",
+            0xC000_0000.. => "异常终止",
+            _ => return format!("exit code {code}"),
+        };
+        return format!("exit code 0x{code:08X}，{meaning}");
+    }
+    status.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn loader_failures_name_the_cause() {
+        use std::os::windows::process::ExitStatusExt;
+        use std::process::ExitStatus;
+
+        assert_eq!(
+            describe_exit(ExitStatus::from_raw(0xC000_0135)),
+            "exit code 0xC0000135，缺少依赖的 DLL（STATUS_DLL_NOT_FOUND）"
+        );
+        assert_eq!(
+            describe_exit(ExitStatus::from_raw(0xC000_0005)),
+            "exit code 0xC0000005，异常终止"
+        );
+        assert_eq!(describe_exit(ExitStatus::from_raw(1)), "exit code 1");
+    }
 
     fn binding() -> Binding {
         Binding {
