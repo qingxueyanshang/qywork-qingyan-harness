@@ -8,23 +8,28 @@
  * - 画布：文件放入当前项目的新目录，画布文档经 `CanvasDocs.importDoc` 写入。
  *
  * 作品没有安装：作品在线查看，作品的提示词由界面放入输入框。
+ * 插件、技能与 MCP 是否已安装由 `markInstalled` 按同一组同名冲突判定得出。
  */
 
 import { readFile, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import {
   type CanvasDoc,
+  isSquareNamedKind,
   parseCanvas,
   parsePersonalization,
   parsePetPack,
   petFrameFiles,
+  type SquareCard,
   type SquareDetail,
   type SquareKind,
+  type SquareLocal,
   type SquareMetaByKind,
+  type SquareNamedKind,
 } from '@qywork/core'
-import { mergeMcpServers, savePersonalization, savePet } from '@qywork/runtime'
-import { importSkills } from '@qywork/tools'
-import { copyPluginDir, readPluginDir } from '../api/plugins.ts'
+import { mcpServerNames, mergeMcpServers, savePersonalization, savePet } from '@qywork/runtime'
+import { importSkills, skillNamesInLayer } from '@qywork/tools'
+import { copyPluginDir, installedPluginIds, readPluginDir } from '../api/plugins.ts'
 import type { CanvasService } from '../canvas/service.ts'
 import type { CloudAccount } from '../cloud/account.ts'
 import { stageSnapshot } from './files.ts'
@@ -180,4 +185,40 @@ export function installSquareItem(
     return Promise.resolve({ ok: false, status: 422, error: `${detail.kind} 类型的条目不能安装` })
   }
   return INSTALLERS[detail.kind](detail, ctx)
+}
+
+type InstalledNames = (workspaceRoot: string) => Promise<ReadonlySet<string>>
+
+/**
+ * 本机已有的名称，按类型。各项与 `INSTALLERS` 中同名时以 409 拒绝的判定读取同一处：两处读取不同位置时，
+ * 显示为未安装的条目点击安装后可能被拒绝。
+ */
+const INSTALLED: Record<SquareNamedKind, InstalledNames> = {
+  plugin: async () => new Set(await installedPluginIds()),
+  skill: (workspaceRoot) => skillNamesInLayer(workspaceRoot, 'global'),
+  mcp: async (workspaceRoot) => new Set(await mcpServerNames(workspaceRoot, 'global')),
+}
+
+/** 为云端返回的条目标注本机是否已有同名项。每种类型只读取一次。 */
+export async function markInstalled<T extends SquareCard>(
+  cards: readonly T[],
+  workspaceRoot: string,
+): Promise<SquareLocal<T>[]> {
+  const names = new Map<SquareNamedKind, Promise<ReadonlySet<string>>>()
+  const namesOf = (kind: SquareNamedKind) => {
+    let found = names.get(kind)
+    if (!found) {
+      found = INSTALLED[kind](workspaceRoot)
+      names.set(kind, found)
+    }
+    return found
+  }
+  return Promise.all(
+    cards.map(async (card) => {
+      const name = card.installName
+      const installed =
+        name !== null && isSquareNamedKind(card.kind) && (await namesOf(card.kind)).has(name)
+      return { ...card, installed }
+    }),
+  )
 }

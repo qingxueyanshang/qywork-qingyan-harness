@@ -94,7 +94,12 @@ export {
 // 日志文件 sink：`qy serve` 启动时安装，此后各包的 `log.*` 写入 `<configDir>/logs/`
 export { type FileLogSink, fileLogSink, LOG_FILE } from './log-file.ts'
 // MCP 配置：server 的导入接口与会话里的模型工具共用同一份写入实现
-export { makeMcpConfigPort, mergeMcpServers, type WritableMcpScope } from './mcp-config-store.ts'
+export {
+  makeMcpConfigPort,
+  mcpServerNames,
+  mergeMcpServers,
+  type WritableMcpScope,
+} from './mcp-config-store.ts'
 // 生成端口：会话中的生成工具与 server 的画布（界面发起的生成）共用同一份模型选择、校验与计价
 export { cancelMediaTask, makeMediaPort } from './media.ts'
 // 任一主请求的消息条目重建：server 的 `/api/requests/:id/items`

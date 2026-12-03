@@ -10,6 +10,13 @@ import { installSquareItem, setSquareOpen } from '../../lib/store/square.ts'
 
 export interface SquareAction {
   label: string
+  /** 操作进行中按钮显示的文字。 */
+  busy: string
+  /**
+   * 条目已安装在本机时按钮显示的文字，按钮随之不可点击。只有安装后占用名称的类型（`isSquareNamedKind`）有此项：
+   * 其余类型可重复安装。
+   */
+  done?: string
   /** 需要详情才能判定的条件；带条件的操作只在详情页显示。 */
   when?: (d: SquareDetail) => boolean
   /**
@@ -26,20 +33,24 @@ function toComposer(text: string): null {
   return null
 }
 
-const install = (label: string): SquareAction => ({
+const install = (label: string, done?: string): SquareAction => ({
   label,
+  busy: `${label}中…`,
+  ...(done ? { done } : {}),
   run: async (id) => (await installSquareItem(id)).message,
 })
 
 export const ACTIONS: Record<SquareKind, SquareAction> = {
   work: {
     label: '使用提示词',
+    busy: '使用提示词',
     when: (d) => Boolean((d.meta as SquareMetaByKind['work']).prompt),
     run: async (_id, detail) =>
       toComposer(((await detail()).meta as SquareMetaByKind['work']).prompt ?? ''),
   },
   canvas: {
     label: '导入',
+    busy: '导入中…',
     run: async (id) => {
       const done = await installSquareItem(id)
       if (!done.canvas) return done.message
@@ -48,28 +59,59 @@ export const ACTIONS: Record<SquareKind, SquareAction> = {
       return null
     },
   },
-  plugin: install('安装'),
-  skill: install('安装'),
-  mcp: install('添加'),
+  plugin: install('安装', '已安装'),
+  skill: install('安装', '已安装'),
+  mcp: install('添加', '已添加'),
   pet: install('添加'),
   skin: install('应用'),
 }
 
-/** 一次操作的进行状态与结果。结果显示在发起操作的那一行或那一页。 */
-export function createActionRunner() {
-  const [busy, setBusy] = createSignal(false)
-  const [result, setResult] = createSignal<{ ok: boolean; text: string } | null>(null)
-  const run = async (action: SquareAction, id: string, detail: () => Promise<SquareDetail>) => {
-    setBusy(true)
-    setResult(null)
+/** 一个条目上的操作：是否进行中，与最近一次的结果。 */
+interface Operation {
+  busy: boolean
+  result: { ok: boolean; text: string } | null
+}
+
+/**
+ * 各条目的操作，按条目 id。放在组件之外：切换类型、打开详情与返回列表都会重新挂载列表行与详情页，关闭弹窗则全部卸载，
+ * 进行中的操作须在重新挂载的行与页上继续显示。
+ */
+const [operations, setOperations] = createSignal<Readonly<Record<string, Operation>>>({})
+
+const putOperation = (id: string, op: Operation) => setOperations((all) => ({ ...all, [id]: op }))
+
+/**
+ * 弹窗打开时调用：清除已结束的操作，只保留进行中的。之后按本机服务重新标注的 `installed` 显示：
+ * 保留上次打开期间的成功结果时，其间在设置页卸载的条目仍会显示为已安装。
+ */
+export function forgetFinishedActions(): void {
+  setOperations((all) => Object.fromEntries(Object.entries(all).filter(([, op]) => op.busy)))
+}
+
+/**
+ * 一个条目上的操作：进行状态、结果与按钮的文字。同一条目的列表行与详情页显示同一份状态。
+ * `installed` 为本机服务标注的已安装状态；本次打开弹窗后操作成功的条目同样按已安装显示，不重新读取条目。
+ */
+export function createActionRunner(id: string, action: SquareAction, installed: () => boolean) {
+  const op = () => operations()[id]
+  const busy = () => op()?.busy === true
+  const result = () => op()?.result ?? null
+  const done = () => action.done !== undefined && (installed() || result()?.ok === true)
+  const run = async (detail: () => Promise<SquareDetail>) => {
+    putOperation(id, { busy: true, result: null })
+    let outcome: Operation['result'] = null
     try {
       const text = await action.run(id, detail)
-      if (text) setResult({ ok: true, text })
+      if (text) outcome = { ok: true, text }
     } catch (e) {
-      setResult({ ok: false, text: explainApiError(e, `${action.label}失败`) })
-    } finally {
-      setBusy(false)
+      outcome = { ok: false, text: explainApiError(e, `${action.label}失败`) }
     }
+    putOperation(id, { busy: false, result: outcome })
   }
-  return { busy, result, run }
+  return {
+    result,
+    run,
+    label: () => (done() ? action.done : busy() ? action.busy : action.label),
+    disabled: () => busy() || done(),
+  }
 }

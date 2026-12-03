@@ -1,6 +1,6 @@
 /**
  * 覆盖范围：`api/square.ts` 的各路由、`square/files.ts`（查看时按流转发并透传 Range、安装时续传与哈希核对、快照目录）与 `square/install.ts`
- * 的安装表、`square/publish.ts` 的打包与封面，以及 `canvas/docs.ts` 的 `importDoc`。云端由本文件中的模拟服务提供，条目的 `meta` 与 MIME 取自
+ * 的安装表与 `markInstalled`、`square/publish.ts` 的打包与封面，以及 `canvas/docs.ts` 的 `importDoc`。云端由本文件中的模拟服务提供，条目的 `meta` 与 MIME 取自
  * `@qywork/core` 的 `checkSquareSnapshotBytes`，与云端保存时相同。全局数据目录由测试预载按进程分开。
  */
 
@@ -17,6 +17,8 @@ import {
   parseCanvas,
   type SquareDetail,
   type SquareKind,
+  type SquareLocal,
+  squareInstallName,
 } from '@qywork/core'
 import { globalPluginsDir, listPets, type QyConfig, readPersonalization } from '@qywork/runtime'
 import { handleSquareApi } from '../api/square.ts'
@@ -90,6 +92,7 @@ function publish(
     repo: null,
     license: null,
     homepage: null,
+    installName: squareInstallName(kind, checked.meta),
     meta: checked.meta,
     files: list.map((f) => ({
       path: f.path,
@@ -172,7 +175,11 @@ const cloud = Bun.serve({
     }
     if (url.pathname === '/v1/square/items') {
       listQueries.push(url.search)
-      return Response.json({ items: [], next: null })
+      const kind = url.searchParams.get('kind')
+      const cards = [...items.values()]
+        .filter((d) => d.kind === kind)
+        .map(({ meta: _meta, files: _files, mine: _mine, ...card }) => card)
+      return Response.json({ items: cards, next: null })
     }
     return Response.json({ error: { code: 'not_found' } }, { status: 404 })
   },
@@ -339,6 +346,36 @@ describe('安装', () => {
     expect((await install('sq_plugin')).status).toBe(200)
     expect(await stat(join(globalPluginsDir(), 'square.demo', 'qywork.plugin.json'))).toBeTruthy()
     expect((await install('sq_plugin')).status).toBe(409)
+  })
+
+  test('列表与详情按本机的同名项标注是否已安装；可重复安装的类型恒为未安装', async () => {
+    publish(
+      'sq_skill_new',
+      'skill',
+      {},
+      { 'SKILL.md': '---\nname: 未安装技能\ndescription: 尚未安装\n---\n' },
+    )
+    const listed = async (kind: SquareKind) => {
+      const res = await call(`/api/square/items?kind=${kind}`)
+      const page = (await res.json()) as { items: SquareLocal[] }
+      return new Map(page.items.map((c) => [c.id, c.installed]))
+    }
+    const detail = async (id: string) =>
+      ((await (await call(`/api/square/items/${id}`)).json()) as SquareLocal<SquareDetail>)
+        .installed
+
+    const skills = await listed('skill')
+    expect(skills.get('sq_skill')).toBe(true)
+    expect(skills.get('sq_bad')).toBe(false)
+    expect(skills.get('sq_skill_new')).toBe(false)
+    expect((await listed('mcp')).get('sq_mcp')).toBe(true)
+    expect((await listed('plugin')).get('sq_plugin')).toBe(true)
+    expect((await listed('work')).get('sq_work')).toBe(false)
+
+    expect(await detail('sq_skill_new')).toBe(false)
+    expect((await install('sq_skill_new')).status).toBe(200)
+    expect(await detail('sq_skill_new')).toBe(true)
+    expect((await listed('skill')).get('sq_skill_new')).toBe(true)
   })
 
   test('宠物添加到宠物库；皮肤替换当前的个性化；快照中的说明与许可证不作为图片', async () => {

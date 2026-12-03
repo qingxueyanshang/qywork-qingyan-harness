@@ -4,6 +4,7 @@ import { holdOverlay } from '../../lib/store/index.ts'
 import { setSquareOpen } from '../../lib/store/square.ts'
 import { HoldSwitch } from '../HoldSwitch.tsx'
 import { IconChevron, IconSearch, IconUpload, IconX } from '../Icons.tsx'
+import { forgetFinishedActions } from './actions.ts'
 import { KIND_VIEW } from './kinds.tsx'
 import { MineList } from './MineList.tsx'
 import { PublishDialog } from './PublishDialog.tsx'
@@ -39,6 +40,7 @@ const SEARCH_DELAY_MS = 250
  */
 export default function SquareDialog() {
   holdOverlay(() => true)
+  forgetFinishedActions()
   const [kind, setKind] = createSignal<SquareKind>('work')
   const [query, setQuery] = createSignal('')
   const [view, setView] = createSignal<View>({ type: 'list' })

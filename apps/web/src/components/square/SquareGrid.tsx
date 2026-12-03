@@ -1,4 +1,4 @@
-import { SQUARE_KIND_LABEL, type SquareCard, type SquareKind } from '@qywork/core'
+import { SQUARE_KIND_LABEL, type SquareCard, type SquareKind, type SquareLocal } from '@qywork/core'
 import {
   createResource,
   createSignal,
@@ -144,9 +144,9 @@ function SquareTile(props: { card: SquareCard; onOpen: (id: string) => void }) {
  * 双列行中的一项：图标、标题与来源名、至多两行的简介，右侧为该类型的操作。
  * 操作的结果显示在本行，替换简介。需要详情才能判定的操作（`when`）只在详情页显示。
  */
-function SquareRow(props: { card: SquareCard; onOpen: (id: string) => void }) {
+function SquareRow(props: { card: SquareLocal; onOpen: (id: string) => void }) {
   const action = ACTIONS[props.card.kind]
-  const runner = createActionRunner()
+  const runner = createActionRunner(props.card.id, action, () => props.card.installed)
   return (
     <div class="square-row">
       <button type="button" class="square-row-main" onClick={() => props.onOpen(props.card.id)}>
@@ -174,10 +174,10 @@ function SquareRow(props: { card: SquareCard; onOpen: (id: string) => void }) {
         <button
           type="button"
           class="btn-ghost sm"
-          disabled={runner.busy()}
-          onClick={() => void runner.run(action, props.card.id, () => squareDetail(props.card.id))}
+          disabled={runner.disabled()}
+          onClick={() => void runner.run(() => squareDetail(props.card.id))}
         >
-          {action.label}
+          {runner.label()}
         </button>
       </Show>
     </div>

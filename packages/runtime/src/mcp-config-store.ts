@@ -177,6 +177,15 @@ export async function mergeMcpServers(
   })
 }
 
+/** 该层已配置的 server 名称，与 `mergeMcpServers` 的同名冲突判定读取同一文件；文件无法解析时为空数组。 */
+export async function mcpServerNames(
+  workspaceRoot: string,
+  scope: WritableMcpScope,
+): Promise<string[]> {
+  const layer = await loadLayer(workspaceRoot, scope)
+  return layer.ok ? Object.keys(layer.doc.servers) : []
+}
+
 export function makeMcpConfigPort(workspaceRoot: string): McpConfigPort {
   return {
     async writeServer(input) {

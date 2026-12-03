@@ -4,9 +4,9 @@
  */
 
 import type {
-  SquareCard,
   SquareDetail,
   SquareKind,
+  SquareLocal,
   SquareMineItem,
   SquarePublishSource,
 } from '@qywork/core'
@@ -24,7 +24,7 @@ export function squareAvailable(): boolean {
 }
 
 export interface SquarePage {
-  items: SquareCard[]
+  items: SquareLocal[]
   /** 下一页的起点；没有更多时为 null。 */
   next: string | null
 }
@@ -38,8 +38,8 @@ export function listSquare(
   return client.api<SquarePage>(`/api/square/items?${query}`)
 }
 
-export function squareDetail(id: string): Promise<SquareDetail> {
-  return client.api<SquareDetail>(`/api/square/items/${encodeURIComponent(id)}`)
+export function squareDetail(id: string): Promise<SquareLocal<SquareDetail>> {
+  return client.api<SquareLocal<SquareDetail>>(`/api/square/items/${encodeURIComponent(id)}`)
 }
 
 export function mySquareItems(): Promise<SquareMineItem[]> {

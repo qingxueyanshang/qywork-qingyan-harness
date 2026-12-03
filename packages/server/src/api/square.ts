@@ -1,7 +1,8 @@
 /**
  * 创作广场：`/api/square/*`，以本机登录的云端账号调用云端的创作广场接口（`/v1/square/*`）。
  *
- * - `GET items`、`GET items/:id`、`GET mine`、`DELETE items/:id`：原样转交云端，应答的形状见 `@qywork/core` 的 `square.ts`。
+ * - `GET items`、`GET items/:id`：转交云端，条目标注本机是否已有同名项（`SquareLocal`，`square/install.ts` 的 `markInstalled`）。
+ * - `GET mine`、`DELETE items/:id`：原样转交云端。应答的形状见 `@qywork/core` 的 `square.ts`。
  * - `GET files/:hash`：文件内容，按哈希保存在本机后提供（`square/files.ts`）；`content-type` 按文件头判定图片与视频。
  * - `POST install`：正文 `{ id }`，安装该条目的最新已上架版本（`square/install.ts`），返回 `{ message, canvas? }`。
  * - `POST publish`：multipart，`manifest` 为 `{ title, summary, source, itemId? }`（`source` 见 `square/publish.ts`），
@@ -11,11 +12,11 @@
  * 未配置云端地址时 404；云端返回的失败按云端的状态码与说明返回，未取得云端答复时 400；安装失败以 409 或 422 返回原因。
  */
 
-import type { SquareDetail } from '@qywork/core'
+import type { SquareCard, SquareDetail } from '@qywork/core'
 import { CanvasFailure } from '../canvas/docs.ts'
 import { CloudAccountError } from '../cloud/account.ts'
 import { SquareFileError, squareFileResponse } from '../square/files.ts'
-import { installSquareItem } from '../square/install.ts'
+import { installSquareItem, markInstalled } from '../square/install.ts'
 import { parsePublishSource, publishToSquare } from '../square/publish.ts'
 import { type ApiHandler, json } from './types.ts'
 
@@ -45,10 +46,15 @@ export const handleSquareApi: ApiHandler = async (url, req, d) => {
         const value = url.searchParams.get(key)
         if (value) query.set(key, value)
       }
-      return json(await account.call(`/v1/square/items?${query}`))
+      const page = await account.call<{ items: SquareCard[]; next: string | null }>(
+        `/v1/square/items?${query}`,
+      )
+      return json({ ...page, items: await markInstalled(page.items, d.workspaceRoot) })
     }
     if (section === 'items' && id && req.method === 'GET') {
-      return json(await account.call(`/v1/square/items/${encodeURIComponent(id)}`))
+      const detail = await account.call<SquareDetail>(`/v1/square/items/${encodeURIComponent(id)}`)
+      const [marked] = await markInstalled([detail], d.workspaceRoot)
+      return json(marked)
     }
     if (section === 'items' && id && req.method === 'DELETE') {
       await account.call(`/v1/square/items/${encodeURIComponent(id)}`, { method: 'DELETE' })

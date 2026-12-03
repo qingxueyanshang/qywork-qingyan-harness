@@ -15,7 +15,7 @@
  * 只返回成功项时，放入目录后未出现的问题无从排查。
  */
 
-import { cp, mkdir, readFile, rm, stat } from 'node:fs/promises'
+import { cp, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { parseManifest } from '@qywork/core'
 import type { PluginRegistry } from '@qywork/plugins'
@@ -98,6 +98,11 @@ export async function readPluginDir(src: string): Promise<{
   } catch (e) {
     return { ok: false, error: `清单不合法：${(e as Error).message}` }
   }
+}
+
+/** 全局插件目录中已安装的插件 id，与 `readPluginDir` 的 `replacing` 判定读取同一目录。 */
+export async function installedPluginIds(): Promise<string[]> {
+  return readdir(globalPluginsDir()).catch(() => [])
 }
 
 /** 把校验过的目录复制到全局插件目录。调用方负责事先征得用户同意。 */

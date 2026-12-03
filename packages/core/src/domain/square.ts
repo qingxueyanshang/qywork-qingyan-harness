@@ -98,6 +98,32 @@ export interface SquareCard {
   license: string | null
   /** 来源的地址：GitHub 收录为仓库或其中的目录，后台录入为填写的链接、未填写时为仓库；都没有时为 null。 */
   homepage: string | null
+  /** 安装后在本机占用的名称（`squareInstallName`）；可重复安装的类型为 null。 */
+  installName: string | null
+}
+
+/** 电脑端本机服务返回的条目：标注本机是否已有同名项，`installName` 为 null 时恒为 false。 */
+export type SquareLocal<T extends SquareCard = SquareCard> = T & { installed: boolean }
+
+/**
+ * 安装后在本机占用一个名称的类型与该名称：插件 id、技能名、MCP 名称。本机已有同名项时电脑端拒绝再次安装，界面显示为已安装。
+ * 其余类型可重复安装：画布与宠物每次新建一份，皮肤每次替换当前外观，作品没有安装。
+ */
+const INSTALL_NAME = {
+  plugin: (meta: SquareMetaByKind['plugin']) => meta.pluginId,
+  skill: (meta: SquareMetaByKind['skill']) => meta.name,
+  mcp: (meta: SquareMetaByKind['mcp']) => meta.name,
+} satisfies { [K in SquareKind]?: (meta: SquareMetaByKind[K]) => string }
+
+export type SquareNamedKind = keyof typeof INSTALL_NAME
+
+export function isSquareNamedKind(kind: SquareKind): kind is SquareNamedKind {
+  return kind in INSTALL_NAME
+}
+
+/** 条目安装后在本机占用的名称；可重复安装的类型为 null。云端据此填写 `SquareCard.installName`。 */
+export function squareInstallName(kind: SquareKind, meta: SquareMeta): string | null {
+  return isSquareNamedKind(kind) ? INSTALL_NAME[kind](meta as never) : null
 }
 
 export interface SquareDetail extends SquareCard {

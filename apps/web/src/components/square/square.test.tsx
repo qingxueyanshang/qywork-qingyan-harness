@@ -23,6 +23,10 @@ let calls: string[] = []
 let mineGate: Promise<void> | null = null
 /** 大于 0 时插件第二页的读取失败，每失败一次减一。 */
 let pageFailures = 0
+/** 本机已安装的条目：列表与详情据此标注 `installed`，安装成功时加入。 */
+let installedIds = new Set<string>()
+/** 给出时 `/api/square/install` 等它完成后才应答。 */
+let installGate: Promise<void> | null = null
 let cloud: CloudState
 
 class FakeObserver {
@@ -65,6 +69,7 @@ const card = (id: string, kind: SquareCard['kind'], title: string): SquareCard =
   repo: null,
   license: null,
   homepage: null,
+  installName: null,
 })
 
 const SKILL_ICON = 'c'.repeat(64)
@@ -86,12 +91,14 @@ const DETAILS: Record<string, SquareDetail> = {
     repo: 'acme/skills',
     license: 'MIT',
     homepage: SKILL_HOME,
+    installName: '发版流程',
     meta: { name: '发版流程', description: '发布一个版本' },
     files: [{ path: 'SKILL.md', hash: 'a'.repeat(64), size: 10, mime: 'text/markdown' }],
     mine: false,
   },
   sq_mcp: {
     ...card('sq_mcp', 'mcp', '本机记忆'),
+    installName: 'memory',
     meta: { name: 'memory', server: { command: 'npx', args: ['-y', 'memory-server'] } },
     files: [],
     mine: false,
@@ -130,11 +137,16 @@ beforeAll(async () => {
         }
         return { items: [card('sq_p2', 'plugin', '插件二')], next: null } as T
       }
-      const items = Object.values(DETAILS).filter((d) => d.kind === kind)
+      const items = Object.values(DETAILS)
+        .filter((d) => d.kind === kind)
+        .map((d) => ({ ...d, installed: installedIds.has(d.id) }))
       return { items, next: null } as T
     }
     const item = /^\/api\/square\/items\/(.+)$/.exec(path)
-    if (item) return structuredClone(DETAILS[decodeURIComponent(item[1]!)]) as T
+    if (item) {
+      const id = decodeURIComponent(item[1]!)
+      return { ...structuredClone(DETAILS[id]), installed: installedIds.has(id) } as T
+    }
     if (path.startsWith('/api/files/find?')) {
       const p = new URLSearchParams(path.split('?')[1])
       // 空查询只返回浅层的临时文件，与服务端按目录逐层遍历、条数有上限时的结果相同。
@@ -145,7 +157,11 @@ beforeAll(async () => {
       const hit = p.get('office') === 'pptx' && deck.includes(p.get('q') ?? '')
       return { matches: hit ? [{ path: deck, kind: 'file' }] : [], truncated: false } as T
     }
-    if (path === '/api/square/install') return { message: '已安装全局技能 发版流程' } as T
+    if (path === '/api/square/install') {
+      if (installGate) await installGate
+      installedIds.add((JSON.parse(String(init?.body)) as { id: string }).id)
+      return { message: '已安装全局技能 发版流程' } as T
+    }
     if (path === '/api/plugins') {
       return { plugins: [{ id: 'weather', name: '天气', version: '1.0.0' }] } as T
     }
@@ -188,6 +204,8 @@ beforeEach(async () => {
   calls = []
   mineGate = null
   pageFailures = 0
+  installedIds = new Set()
+  installGate = null
   cloud = {
     state: 'signed_in',
     email: 'me@example.com',
@@ -309,23 +327,89 @@ test('类型中没有提示词；作品详情的「使用提示词」把提示�
   view.close()
 })
 
-test('技能行上的「安装」不读取详情，结果显示在本行', async () => {
+test('技能行上的「安装」不读取详情；进行中显示「安装中…」，完成后显示「已安装」且不可点击，结果显示在本行', async () => {
+  let release!: () => void
+  installGate = new Promise((resolve) => {
+    release = resolve
+  })
   const { default: SquareDialog } = await import('./SquareDialog.tsx')
   const view = await mount(() => <SquareDialog />)
   navItem(view.host, '技能').click()
   await until(() => view.host.querySelector('.square-row') !== null)
   view.button('安装')!.click()
+  await until(() => view.button('安装中…') !== undefined)
+  expect(view.button('安装中…')!.disabled).toBe(true)
+  release()
   await until(
     () =>
       view.host.querySelector('.square-row .square-desc')?.textContent ===
       '已安装全局技能 发版流程',
   )
+  expect(view.button('已安装')!.disabled).toBe(true)
+  expect(view.button('安装')).toBeUndefined()
   expect(calls).toContain('POST /api/square/install')
   expect(calls).not.toContain('GET /api/square/items/sq_skill')
   view.close()
 })
 
-test('技能详情显示文件并可安装，标题行没有「发布」；标题行的返回回到列表', async () => {
+test('本机已安装的条目在列表与详情中显示「已安装」「已添加」且不可点击', async () => {
+  installedIds = new Set(['sq_skill', 'sq_mcp'])
+  const { default: SquareDialog } = await import('./SquareDialog.tsx')
+  const view = await mount(() => <SquareDialog />)
+  const skill = await rowOf(view.host, '技能', '发版流程')
+  const action = (el: HTMLElement) => el.querySelector<HTMLButtonElement>('button.btn-ghost')!
+  expect(action(skill).textContent).toBe('已安装')
+  expect(action(skill).disabled).toBe(true)
+  const detail = await openRow(view.host, skill)
+  const primary = detail.querySelector<HTMLButtonElement>('button.btn-primary')!
+  expect(primary.textContent).toBe('已安装')
+  expect(primary.disabled).toBe(true)
+  const mcp = await rowOf(view.host, 'MCP', '本机记忆')
+  expect(action(mcp).textContent).toBe('已添加')
+  expect(action(mcp).disabled).toBe(true)
+  expect(calls).not.toContain('POST /api/square/install')
+  view.close()
+})
+
+test('安装进行中打开详情或关闭再打开弹窗，按钮仍显示「安装中…」；完成后显示「已安装」；再次打开时按本机状态显示', async () => {
+  let release!: () => void
+  installGate = new Promise((resolve) => {
+    release = resolve
+  })
+  const { default: SquareDialog } = await import('./SquareDialog.tsx')
+  const action = (el: HTMLElement) => el.querySelector<HTMLButtonElement>('button.btn-ghost')!
+
+  const first = await mount(() => <SquareDialog />)
+  action(await rowOf(first.host, '技能', '发版流程')).click()
+  await until(() => first.button('安装中…') !== undefined)
+  const detail = await openRow(first.host, first.host.querySelector<HTMLElement>('.square-row')!)
+  const primary = detail.querySelector<HTMLButtonElement>('button.btn-primary')!
+  expect(primary.textContent).toBe('安装中…')
+  expect(primary.disabled).toBe(true)
+  first.close()
+
+  const second = await mount(() => <SquareDialog />)
+  const row = await rowOf(second.host, '技能', '发版流程')
+  expect(action(row).textContent).toBe('安装中…')
+  expect(action(row).disabled).toBe(true)
+  release()
+  await until(() => action(row).textContent === '已安装')
+  expect(action(row).disabled).toBe(true)
+  expect(row.querySelector('.square-desc')?.textContent).toBe('已安装全局技能 发版流程')
+  expect(calls.filter((c) => c === 'POST /api/square/install')).toHaveLength(1)
+  second.close()
+
+  // 弹窗关闭期间在设置页卸载了该技能：再次打开时按本机服务的标注显示，不沿用上次的结果。
+  installedIds.delete('sq_skill')
+  const third = await mount(() => <SquareDialog />)
+  const again = await rowOf(third.host, '技能', '发版流程')
+  expect(action(again).textContent).toBe('安装')
+  expect(action(again).disabled).toBe(false)
+  expect(again.querySelector('.square-desc')?.textContent).toBe('按步骤发布版本')
+  third.close()
+})
+
+test('技能详情显示文件并可安装，标题行没有「发布」；安装后显示「已安装」，标题行的返回回到列表且该行同样显示「已安装」', async () => {
   const { default: SquareDialog } = await import('./SquareDialog.tsx')
   const view = await mount(() => <SquareDialog />)
   navItem(view.host, '技能').click()
@@ -339,10 +423,12 @@ test('技能详情显示文件并可安装，标题行没有「发布」；标�
   view.button('安装')!.click()
   await until(() => view.text().includes('已安装全局技能 发版流程'))
   expect(calls).toContain('POST /api/square/install')
+  expect(view.button('已安装')!.disabled).toBe(true)
   view.host.querySelector<HTMLButtonElement>('[aria-label="返回"]')!.click()
   await until(() => view.host.querySelector('.square-row') !== null)
   expect(view.host.querySelector('.square-detail')).toBeNull()
   expect(view.host.querySelector('.square-publish-button')).not.toBeNull()
+  expect(view.button('已安装')!.disabled).toBe(true)
   view.close()
 })
 

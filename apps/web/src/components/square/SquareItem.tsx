@@ -15,7 +15,6 @@ import { PREVIEWS } from './previews.tsx'
 export function SquareItem(props: { id: string }) {
   const [detail, { refetch }] = createResource(() => squareDetail(props.id))
   suspendUntil(() => !detail.loading)
-  const runner = createActionRunner()
 
   return (
     <Show
@@ -24,6 +23,7 @@ export function SquareItem(props: { id: string }) {
     >
       {(d) => {
         const action = ACTIONS[d().kind]
+        const runner = createActionRunner(d().id, action, () => d().installed)
         return (
           <div class="square-detail">
             <div class="square-detail-head">
@@ -37,10 +37,10 @@ export function SquareItem(props: { id: string }) {
                   <button
                     type="button"
                     class="btn-primary sm"
-                    disabled={runner.busy()}
-                    onClick={() => void runner.run(action, d().id, () => Promise.resolve(d()))}
+                    disabled={runner.disabled()}
+                    onClick={() => void runner.run(() => Promise.resolve(d()))}
                   >
-                    {action.label}
+                    {runner.label()}
                   </button>
                 </Show>
               </div>
