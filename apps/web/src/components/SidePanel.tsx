@@ -113,7 +113,13 @@ const TAB_VIEWS: {
       <RemoteBrowserPanel id={p.tab.id} />
     ),
   preview: (p) => <PreviewPanel id={p.tab.id} />,
-  conversation: (p) => <ConversationPanel id={p.tab.id} />,
+  // 子会话正文只在显示时挂载：隐藏的正文仍逐事件重算投影与 Markdown，看过的子会话页越多主会话越卡。
+  // 它没有需要跨切换保留的进程或页面，重新挂载即读取最新一页历史；展开状态按 step id 记在 `foldOpen` 中。
+  conversation: (p) => (
+    <Show when={p.visible}>
+      <ConversationPanel id={p.tab.id} />
+    </Show>
+  ),
   cli: (p) => <CliPanel id={p.tab.id} />,
   canvas: (p) => <CanvasPanel path={p.tab.path} active={activePanelTab() === p.tab.id} />,
   plugin: (p) => <WorkbenchPanel workbench={p.tab.workbench} />,

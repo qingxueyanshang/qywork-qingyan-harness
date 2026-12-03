@@ -67,6 +67,14 @@ export function createConversationScroll(conversationId: () => string | null) {
    * 记录未经限制的值时，`onScroll` 中「本次滚动由 `writeTop` 写入」的判定永远不成立。
    */
   let followTop = -1
+  /**
+   * 用户最近一次实际发生的滚动是否向上。向上离开底部时置位，向下滚动或恢复跟随时复位。
+   *
+   * ResizeObserver 中「高度变化前视口已在底部」的恢复条件（`knownMax`）在置位期间不生效：
+   * 从底部向上滚动不足 2px 时（精确触控板一次手势的开头常见），位置仍在该容差内，
+   * 下一次内容增高会把视口写回底部；内容持续增长时每次手势都被拉回，表现为滚不动。
+   */
+  let retreated = false
 
   /** 写入 scrollTop 并记录浏览器实际采用的值。 */
   const writeTop = (top: number) => {
@@ -124,9 +132,18 @@ export function createConversationScroll(conversationId: () => string | null) {
     const mine = Math.abs(top - followTop) < 1
     const gap = scroller.scrollHeight - top - scroller.clientHeight
     const upward = scrollIntent < 0 || scrollbarDrag || touchScroll < 0
-    if (gap <= 2) {
-      if (upward || scrollIntent > 0 || touchScroll > 0 || !mine) setPinned(true)
-    } else if (upward && !mine && top < lastTop) setPinned(false)
+    // 有向上手势且确实上移时先于 2px 贴底容差判定，理由见 `retreated`。距底部不足 1px 时仍视为在底部：
+    // 内容变矮后浏览器把位置收紧到新的上限，这次上移不是用户离开底部。
+    if (upward && !mine && top < lastTop && gap >= 1) {
+      setPinned(false)
+      retreated = true
+    } else {
+      if (!mine && top > lastTop) retreated = false
+      if (gap <= 2 && (upward || scrollIntent > 0 || touchScroll > 0 || !mine)) {
+        setPinned(true)
+        retreated = false
+      }
+    }
     if (!mine) scrollIntent = 0
     lastTop = top
     const id = conversationId()
@@ -270,8 +287,9 @@ export function createConversationScroll(conversationId: () => string | null) {
   onMount(() => {
     let knownMax = Number.POSITIVE_INFINITY
     const ro = new ResizeObserver(() => {
-      if (pinned() || scroller.scrollTop >= knownMax - 2) {
+      if (pinned() || (!retreated && scroller.scrollTop >= knownMax - 2)) {
         setPinned(true)
+        retreated = false
         stickToBottom()
       }
       knownMax = scroller.scrollHeight - scroller.clientHeight

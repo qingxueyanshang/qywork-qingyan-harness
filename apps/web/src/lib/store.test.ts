@@ -83,6 +83,7 @@ const {
   closePanel,
   closePanelTab,
   explainApiError,
+  holdConversationView,
   holdPanelTab,
   interrupt,
   isRunning,
@@ -1563,6 +1564,37 @@ describe('事件按会话归属过滤', () => {
     expect(state.todos).toHaveLength(0)
     closePanelTab('conversation-cv_child_done')
     syncViews()
+  })
+
+  /** 子会话页只在显示期间订阅。原始失败形状：看过的子会话页切走后仍逐事件写入投影，主会话卡顿。 */
+  test('子会话页切到别的页后不再接收事件，正文仍挂载时保持订阅，切回时重新建表', () => {
+    reset('cv_now')
+    openConversationTab('cv_child', '子 agent')
+    syncViews()
+    try {
+      expect(state.views.cv_child).toBeDefined()
+      setSidePanel('files')
+      syncViews()
+      expect(state.views.cv_child).toBeUndefined()
+      applyEvent(deltaFrame('cv_child', '隐藏期间的话'))
+      expect(viewOf('cv_child').transcript).toHaveLength(0)
+      expect(transcript()).toHaveLength(0)
+
+      // 切到固定页时新页就绪之前仍显示原页：正文挂载期间不撤表。
+      const release = holdConversationView('cv_child')
+      syncViews()
+      expect(state.views.cv_child).toBeDefined()
+      release()
+      syncViews()
+      expect(state.views.cv_child).toBeUndefined()
+
+      openConversationTab('cv_child', '子 agent')
+      syncViews()
+      expect(state.views.cv_child).toBeDefined()
+    } finally {
+      closePanelTab('conversation-cv_child')
+      syncViews()
+    }
   })
 
   /** 子会话页关闭后到达的帧没有写入目标，整帧丢弃，不得写入当前会话。 */

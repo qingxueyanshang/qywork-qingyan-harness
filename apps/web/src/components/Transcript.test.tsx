@@ -2269,6 +2269,25 @@ describe('子会话与主会话共用流式外壳', () => {
       height = 1200
       resize(inner)
       expect(scroller.scrollTop).toBe(1200)
+
+      // 原始失败形状：从底部向上滚动不足 2px（精确触控板一次手势的开头）后内容增高，视口被写回底部；
+      // 内容持续增长时每次手势都被拉回，表现为滚不动。
+      scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: -2 }))
+      scroller.scrollTop = 1099
+      scroller.dispatchEvent(new Event('scroll'))
+      height = 1260
+      resize(inner)
+      expect(scroller.scrollTop).toBe(1099)
+      height = 1300
+      resize(inner)
+      expect(scroller.scrollTop).toBe(1099)
+      // 向下滚回底部后恢复跟随。
+      scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: 120 }))
+      scroller.scrollTop = 1200
+      scroller.dispatchEvent(new Event('scroll'))
+      height = 1360
+      resize(inner)
+      expect(scroller.scrollTop).toBe(1360)
     } finally {
       dispose()
       host.remove()
@@ -3614,6 +3633,37 @@ test('收尾读数条的金额包含本轮的生成费用', async () => {
   try {
     expect(host.querySelector('.run-cost')?.textContent).toBe('¥0.18 + $0.01')
   } finally {
+    dispose()
+    host.remove()
+  }
+})
+
+/** 原始失败形状：上千个成员的工具组展开后再收起，数千个元素仍留在 DOM 中参与布局。 */
+test('折叠条目收起后卸载正文，再次展开重新挂载', async () => {
+  const store = await import('../lib/store/index.ts')
+  const { render } = await import('solid-js/web')
+  const { Fold } = await import('./transcript/Fold.tsx')
+  const key = 'tool:st_fold_unmount'
+  const host = document.createElement('div')
+  document.body.append(host)
+  const dispose = render(
+    () => (
+      <Fold id={key} label="读取">
+        <p class="fold-probe">正文</p>
+      </Fold>
+    ),
+    host as unknown as HTMLElement,
+  )
+  try {
+    expect(host.querySelector('.fold-probe')).toBeNull()
+    store.setFoldOpen(key, true)
+    expect(host.querySelector('.fold-probe')).not.toBeNull()
+    store.setFoldOpen(key, false)
+    expect(host.querySelector('.fold-probe')).toBeNull()
+    store.setFoldOpen(key, true)
+    expect(host.querySelector('.fold-probe')).not.toBeNull()
+  } finally {
+    store.setFoldOpen(key, false)
     dispose()
     host.remove()
   }

@@ -1,5 +1,5 @@
 import type { JSX } from 'solid-js'
-import { createEffect, createMemo, Show } from 'solid-js'
+import { createEffect, Show } from 'solid-js'
 import { sanitizeTarget } from '../../lib/step-view.ts'
 import { foldOpen, setFoldOpen } from '../../lib/store/index.ts'
 
@@ -55,14 +55,16 @@ export function Fold(props: {
    *
    * 展开状态的权威是 `foldOpen(id)`：`open` 绑定它，`toggle` 写回它。不要改为不绑定、
    * 由 `<details>` 自行记录：节点的生命周期由渲染投影决定，单条工具合并进分组卡片时
-   * 节点被替换，记录在节点上的展开状态随之丢失。`mounted` 只记录正文是否展开过，
-   * 首次展开后保持为 true，收起后再次展开不重建正文。
+   * 节点被替换，记录在节点上的展开状态随之丢失。
+   *
+   * 正文只在展开期间挂载，收起即卸载。不要改为「展开过一次就一直保留」：上千个成员的工具组展开后创建
+   * 数千个元素，收起后仍留在 DOM 中参与每次布局，用户收起也无法恢复流畅。内层条目的展开状态记在
+   * `foldOpen` 中，重新展开时按原状恢复。
    */
   const open = () => foldOpen(props.id)
-  const mounted = createMemo<boolean>((was) => was || open(), false)
   createEffect(() => {
     if (!open()) return
-    // 正文由 mounted 在本次更新中挂载；等待 Solid 完成 DOM 更新后再交给调用方定位。
+    // 正文在本次更新中挂载；等待 Solid 完成 DOM 更新后再交给调用方定位。
     queueMicrotask(() => props.onOpen?.())
   })
   return (
@@ -105,7 +107,7 @@ export function Fold(props: {
           </Show>
         </span>
       </summary>
-      <Show when={mounted()}>
+      <Show when={open()}>
         <div class="fold-body">{props.children}</div>
       </Show>
     </details>

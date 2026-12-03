@@ -310,7 +310,7 @@ export {
   reloadActiveConversation,
   retryConversationHistory,
 } from './views/history.ts'
-export { syncViews } from './views/subscription.ts'
+export { holdConversationView, syncViews } from './views/subscription.ts'
 export {
   callWorkbenchTool,
   refreshWorkbenches,
