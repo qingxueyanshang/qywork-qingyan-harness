@@ -46,8 +46,8 @@ fn builder<'a>(
     // 与主窗口共用用户数据目录，环境参数必须完全相同，见 `shell_browser_args`。
     #[cfg(windows)]
     let builder = builder.additional_browser_args(&crate::shell_browser_args());
-    #[cfg(all(windows, not(feature = "custom-protocol")))]
-    let builder = match crate::dev_webview_dir(app) {
+    #[cfg(windows)]
+    let builder = match crate::shell_webview_dir(app) {
         Some(dir) => builder.data_directory(dir),
         None => builder,
     };

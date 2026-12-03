@@ -49,9 +49,9 @@ impl Drop for ProfileLock {
 }
 
 /// 互斥体名称中不能出现路径分隔符，因此按规范化路径计算稳定摘要。
-/// 使用 FNV-1a：此处只要求同一目录得到同一名称，不要求抗碰撞。
+/// 使用 FNV-1a：此处只要求同一目录得到同一名称，不要求抗碰撞。单实例（`single_instance.rs`）也用它命名。
 #[cfg(windows)]
-fn digest(path: &Path) -> String {
+pub(crate) fn digest(path: &Path) -> String {
     let text = path.to_string_lossy().to_lowercase().replace('/', "\\");
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in text.as_bytes() {
@@ -62,6 +62,7 @@ fn digest(path: &Path) -> String {
 }
 
 /// 占用一份 profile 目录。已被另一个进程占用时返回 `Ok(None)`，其余失败返回原因。
+/// 外壳窗口的 WebView2 目录也经此加锁（`lib.rs` 的 `claim_shell_webview_dir`）。
 #[cfg(windows)]
 pub fn lock(dir: &Path) -> Result<Option<ProfileLock>, String> {
     use windows::core::HSTRING;

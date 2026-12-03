@@ -128,24 +128,34 @@ async function waitFor(what: (e: AgentEvent) => boolean, ms = 10_000): Promise<A
   return null
 }
 
-test('模型库中修改过的单价直接写入账本', async () => {
-  events = []
-  const cv = createConversation(store, {
-    workspaceId: workspaceId as never,
-    provider: 'fake',
-    model: '第三方接口上的某个模型',
-  }).id as ConversationId
+/**
+ * 用例上限须大于 `waitFor` 的 10 秒：未等到 `run.finished` 时应当报出下方的断言，而不是被默认的 5 秒上限截断。
+ * 全量并行运行时，本文件第一轮的冷启动实测超过 5 秒（单独运行约 0.2 秒）。
+ */
+const RUN_TIMEOUT_MS = 30_000
 
-  await startRun(cv, '说点什么', undefined, { store, content, config, bus, runs, subagents })
-  const finished = await waitFor((e) => e.type === 'run.finished')
-  expect(finished).not.toBeNull()
+test(
+  '模型库中修改过的单价直接写入账本',
+  async () => {
+    events = []
+    const cv = createConversation(store, {
+      workspaceId: workspaceId as never,
+      provider: 'fake',
+      model: '第三方接口上的某个模型',
+    }).id as ConversationId
 
-  // (10 × 1000 + 5 × 2000) / 1e6 = 0.02。未收录模型的内置价格是 0，账本会记为 $0，
-  // 任何一环未接通都不可能得到 0.02。
-  const expected = (IN_TOKENS * 1000 + OUT_TOKENS * 2000) / 1e6
-  const totals = usageTotals(store, {})
-  expect(totals.cost.USD).toBeCloseTo(expected, 9)
-})
+    await startRun(cv, '说点什么', undefined, { store, content, config, bus, runs, subagents })
+    const finished = await waitFor((e) => e.type === 'run.finished')
+    expect(finished).not.toBeNull()
+
+    // (10 × 1000 + 5 × 2000) / 1e6 = 0.02。未收录模型的内置价格是 0，账本会记为 $0，
+    // 任何一环未接通都不可能得到 0.02。
+    const expected = (IN_TOKENS * 1000 + OUT_TOKENS * 2000) / 1e6
+    const totals = usageTotals(store, {})
+    expect(totals.cost.USD).toBeCloseTo(expected, 9)
+  },
+  RUN_TIMEOUT_MS,
+)
 
 /**
  * 分时段定价的价格同样写入账本。
@@ -158,22 +168,26 @@ test('模型库中修改过的单价直接写入账本', async () => {
  * 折扣本身的档位判定由 `ai/src/catalog.test.ts`「分时段定价」以固定时间戳锁定，
  * 此处只证明 loop 使用同一条计价路径，且币种未丢失。
  */
-test('人民币计价的模型记入 CNY，金额与计价函数同源', async () => {
-  events = []
-  const cv = createConversation(store, {
-    workspaceId: workspaceId as never,
-    provider: 'fake',
-    model: 'deepseek-flash',
-  }).id as ConversationId
+test(
+  '人民币计价的模型记入 CNY，金额与计价函数同源',
+  async () => {
+    events = []
+    const cv = createConversation(store, {
+      workspaceId: workspaceId as never,
+      provider: 'fake',
+      model: 'deepseek-flash',
+    }).id as ConversationId
 
-  const before = usageTotals(store, {}).cost.CNY ?? 0
-  await startRun(cv, '说点什么', undefined, { store, content, config, bus, runs, subagents })
-  expect(await waitFor((e) => e.type === 'run.finished')).not.toBeNull()
+    const before = usageTotals(store, {}).cost.CNY ?? 0
+    await startRun(cv, '说点什么', undefined, { store, content, config, bus, runs, subagents })
+    expect(await waitFor((e) => e.type === 'run.finished')).not.toBeNull()
 
-  const spec = lookupModel('deepseek-flash', 'openai_responses')
-  const expected = computeCost(spec, { inputTokens: IN_TOKENS, outputTokens: OUT_TOKENS })
-  const totals = usageTotals(store, {})
-  expect(totals.cost.CNY).toBeCloseTo(before + expected, 9)
-  // 美元一栏只有前一个用例的金额，人民币金额不得计入其中。
-  expect(totals.cost.USD).toBeCloseTo((IN_TOKENS * 1000 + OUT_TOKENS * 2000) / 1e6, 9)
-})
+    const spec = lookupModel('deepseek-flash', 'openai_responses')
+    const expected = computeCost(spec, { inputTokens: IN_TOKENS, outputTokens: OUT_TOKENS })
+    const totals = usageTotals(store, {})
+    expect(totals.cost.CNY).toBeCloseTo(before + expected, 9)
+    // 美元一栏只有前一个用例的金额，人民币金额不得计入其中。
+    expect(totals.cost.USD).toBeCloseTo((IN_TOKENS * 1000 + OUT_TOKENS * 2000) / 1e6, 9)
+  },
+  RUN_TIMEOUT_MS,
+)

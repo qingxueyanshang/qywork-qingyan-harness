@@ -26,6 +26,8 @@ mod pet;
 mod render;
 mod restart;
 mod sidecar;
+#[cfg(windows)]
+mod single_instance;
 mod skill_source;
 mod startup;
 #[cfg(target_os = "macos")]
@@ -237,8 +239,8 @@ fn build_main_window(app: &AppHandle, script: &str) -> tauri::Result<()> {
 
     #[cfg(windows)]
     let window = window.additional_browser_args(&shell_browser_args());
-    #[cfg(all(windows, not(feature = "custom-protocol")))]
-    let window = match dev_webview_dir(app) {
+    #[cfg(windows)]
+    let window = match shell_webview_dir(app) {
         Some(dir) => window.data_directory(dir),
         None => window,
     };
@@ -276,31 +278,88 @@ pub(crate) fn shell_browser_args() -> String {
     let args = String::from(
         "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,msSpeechRecognitionServiceUseCetoService",
     );
-    // 只在开发构建中开启 CDP；发布构建不包含调试端口。
-    #[cfg(not(feature = "custom-protocol"))]
-    let args = match std::env::var("QYWORK_WEBVIEW_DEBUG_PORT")
+    // 只在开发构建中开启 CDP；安装版不读取该变量，不包含调试端口。
+    let port = std::env::var("QYWORK_WEBVIEW_DEBUG_PORT")
         .ok()
-        .and_then(|p| p.parse::<u16>().ok())
-    {
+        .filter(|_| tauri::is_dev())
+        .and_then(|p| p.parse::<u16>().ok());
+    match port {
         Some(port) => format!("{args} --remote-debugging-port={port}"),
         None => args,
-    };
-    args
+    }
 }
 
-/// 开发构建的外壳窗口使用单独的 WebView2 用户数据目录。启动窗口、主窗口与宠物窗口都经此取得，
-/// 三者须使用同一个目录。
+/// 外壳窗口的 WebView2 用户数据目录。启动窗口、主窗口、宠物窗口与渲染窗口都经此取得，须使用同一个目录，
+/// 因此进程内只选择一次。
 ///
-/// 开发构建与安装版的应用标识相同，默认目录都是 `%LOCALAPPDATA%\dev.qywork.desktop\EBWebView`。
-/// 安装版运行时，开发构建在该目录上创建第一个 WebView 即失败（日志记录为 0x80010108 与 0x8007139F），
-/// 启动窗口无法打开。不要改用环境变量 `WEBVIEW2_USER_DATA_FOLDER`：它覆盖进程内全部 WebView 的目录，
+/// 同时运行的 QyWork 进程不能共用目录。共用时，后启动的一方的外壳页面运行在先启动的一方的 WebView2
+/// 浏览器进程中：先启动的一方退出（重启开发外壳、关掉先打开的安装版），另一方的窗口随即失去页面而显示为
+/// 透明，最小化与还原时日志记录 `failed to autoresize webview`（0x8007139F），只能重启恢复；启动参数不同时
+/// 后启动的一方创建 WebView 即失败（0x80010108 与 0x8007139F）。因此开发构建与安装版使用不同的目录，
+/// 同一种构建的第二个进程改用备用目录（`claim_shell_webview_dir`）。外壳目录只保存界面的本机设置，
+/// 改用备用目录只使这些设置与第一个进程分开，不像内置浏览器那样把登录状态留在另一份目录中。
+///
+/// 安装版使用 `EBWebView-dev`：此前的安装版都使用这个目录，用户的主题、字号、宠物位置与面板记录保存在其中，
+/// 改用其他目录会把这些设置重置。开发构建由 `tauri::is_dev()` 判断，不要改用本 crate 的 `custom-protocol`
+/// 特性：`tauri build` 打开的是 `tauri/custom-protocol`，不打开该特性，按该特性判断时安装版被当作开发构建。
+///
+/// 不要改用环境变量 `WEBVIEW2_USER_DATA_FOLDER`：它覆盖进程内全部 WebView 的目录，
 /// 包括内置浏览器单独指定的配置目录（`browser/webview2.rs`），而内置浏览器的启动参数与外壳不同。
-#[cfg(all(windows, not(feature = "custom-protocol")))]
-pub(crate) fn dev_webview_dir(app: &AppHandle) -> Option<PathBuf> {
-    app.path()
-        .app_local_data_dir()
-        .ok()
-        .map(|dir| dir.join("EBWebView-dev"))
+#[cfg(windows)]
+pub(crate) fn shell_webview_dir(app: &AppHandle) -> Option<PathBuf> {
+    // 占用锁随进程存续一直持有，进程退出时由系统释放。
+    static CLAIMED: std::sync::OnceLock<Option<(PathBuf, Option<browser::profile::ProfileLock>)>> =
+        std::sync::OnceLock::new();
+    CLAIMED
+        .get_or_init(|| {
+            let name = if tauri::is_dev() {
+                "EBWebView-source"
+            } else {
+                "EBWebView-dev"
+            };
+            let base = app.path().app_local_data_dir().ok()?;
+            Some(claim_shell_webview_dir(&base.join(name), SHELL_WEBVIEW_SLOTS))
+        })
+        .as_ref()
+        .map(|(dir, _)| dir.clone())
+}
+
+/// 同一种构建中各用一个外壳目录的进程数上限，超出该数量的进程退回第一个目录。
+#[cfg(windows)]
+const SHELL_WEBVIEW_SLOTS: usize = 8;
+
+/// 依次尝试 `primary`、`primary-2`、`primary-3`……，取得第一个未被其他 QyWork 进程占用的目录及其占用锁。
+/// 调用方须在使用该目录期间一直持有返回的锁。全部被占用或无法加锁时退回 `primary` 且不持有锁：
+/// 与占用者共用浏览器进程，窗口照常创建。
+#[cfg(windows)]
+fn claim_shell_webview_dir(
+    primary: &std::path::Path,
+    slots: usize,
+) -> (PathBuf, Option<browser::profile::ProfileLock>) {
+    for slot in 1..=slots {
+        let dir = if slot == 1 {
+            primary.to_path_buf()
+        } else {
+            let mut name = primary.file_name().unwrap_or_default().to_owned();
+            name.push(format!("-{slot}"));
+            primary.with_file_name(name)
+        };
+        match browser::profile::lock(&dir) {
+            Ok(Some(lock)) => {
+                if slot > 1 {
+                    log::info!("外壳 WebView 目录已被另一个 QyWork 进程占用，本进程使用 {}", dir.display());
+                }
+                return (dir, Some(lock));
+            }
+            Ok(None) => continue,
+            Err(e) => {
+                log::warn!("外壳 WebView 目录无法加锁，使用 {}：{e}", primary.display());
+                return (primary.to_path_buf(), None);
+            }
+        }
+    }
+    log::warn!("{slots} 个外壳 WebView 目录都已被占用，与其他进程共用 {}", primary.display());
+    (primary.to_path_buf(), None)
 }
 
 /// 先给出可取消的等待窗口。业务页面仍只在取得后台就绪回执后加载。
@@ -313,8 +372,8 @@ fn build_startup_window(app: &AppHandle) -> tauri::Result<()> {
         .center();
     #[cfg(windows)]
     let window = window.additional_browser_args(&shell_browser_args());
-    #[cfg(all(windows, not(feature = "custom-protocol")))]
-    let window = match dev_webview_dir(app) {
+    #[cfg(windows)]
+    let window = match shell_webview_dir(app) {
         Some(dir) => window.data_directory(dir),
         None => window,
     };
@@ -383,7 +442,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
-            "open" => show_main_window(app),
+            "open" => show_main_window(app, "从托盘打开"),
             "quit" => app.exit(0),
             _ => {}
         })
@@ -394,27 +453,42 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 ..
             } = event
             {
-                show_main_window(tray.app_handle());
+                show_main_window(tray.app_handle(), "从托盘打开");
             }
         })
         .build(app)?;
     Ok(())
 }
 
+/// 显示主窗口：从托盘隐藏、最小化中恢复并设为前台。`how` 只用于日志，记为「主窗口{how}」。
 #[cfg(desktop)]
-fn show_main_window(app: &AppHandle) {
+fn show_main_window(app: &AppHandle, how: &str) {
     // 必须按窗口获取，不能按 webview window 获取：浏览器宿主为主窗口添加子 webview 后，
     // 同一窗口下的 webview label 不再唯一，`get_webview_window` 恒返回 None。
     let Some(window) = app.get_window("main") else {
         return;
     };
-    log::info!("主窗口从托盘打开");
+    log::info!("主窗口{how}");
     let shown = window
         .show()
         .and_then(|()| window.unminimize())
         .and_then(|()| window.set_focus());
     if let Err(e) = shown {
         log::error!("主窗口显示失败：{e}");
+    }
+}
+
+/// 再次启动 QyWork 时显示已在运行的窗口（`single_instance`）。主窗口尚未创建（仍在启动）时显示启动窗口。
+#[cfg(windows)]
+fn show_existing_window(app: &AppHandle) {
+    if app.get_window("main").is_some() {
+        show_main_window(app, "因再次启动而打开");
+        return;
+    }
+    if let Some(window) = app.get_window("startup") {
+        if let Err(e) = window.unminimize().and_then(|()| window.set_focus()) {
+            log::error!("启动窗口显示失败：{e}");
+        }
     }
 }
 
@@ -464,6 +538,9 @@ fn extend_frame_for_shadow(window: &tauri::WebviewWindow) {
 /// 而 sidecar 缺失、被安全软件删除、在输出令牌前退出正是最常见的
 /// 一类启动故障。对话框不依赖 WebView，覆盖窗口创建之前的阶段。
 fn fatal_exit(error: &(dyn std::error::Error + 'static)) -> ! {
+    // 失败对话框显示期间再次启动的进程照常启动，不等待用户关闭对话框。
+    #[cfg(windows)]
+    single_instance::give_up();
     startup::report_and_show(error);
     std::process::exit(1);
 }
@@ -634,6 +711,11 @@ pub fn run() {
     log::info!("QyWork 启动 version={} pid={}", env!("CARGO_PKG_VERSION"), std::process::id());
     // 在启动任何线程之前读取，读取时从环境中移除凭据，见 `take_dev_launch`。
     let dev = tauri::is_dev().then(sidecar::take_dev_launch);
+    // 安装版的单实例，见 `single_instance.rs`。必须在创建任何窗口与后台进程之前：交给已在运行的进程时本进程直接退出。
+    #[cfg(windows)]
+    if !tauri::is_dev() {
+        single_instance::claim_or_hand_over();
+    }
 
     /*
      * 这三个插件供 **Rust 侧**使用，不供 WebView 中的 JS 使用。
@@ -697,6 +779,9 @@ pub fn run() {
             if let Err(error) = build_startup_window(&handle) {
                 fatal_exit(&error);
             }
+            // 从此开始再次启动可以交给本进程：至少有启动窗口可以显示。
+            #[cfg(windows)]
+            single_instance::serve(&handle, show_existing_window);
             // setup 必须返回，使启动窗口可以重绘、关闭。后台创建进程或等待回执耗时再长，
             // 也不占用 UI 线程；关闭窗口通过 SidecarHandle 的 stopping 终态取消启动。
             tauri::async_runtime::spawn(async move {
@@ -829,4 +914,42 @@ fn resolve_workspace() -> Option<PathBuf> {
     }
     // 上次在应用中选择的工作区。排在环境变量之后：环境变量是显式指定，优先级更高。
     sidecar::read_last_workspace()
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::claim_shell_webview_dir;
+    use std::path::PathBuf;
+
+    /// 第一个目录被占用时改用备用目录，而不是与占用者共用浏览器进程；释放后第一个目录可以再次取得。
+    /// 命名互斥体在同一进程内同样互斥，因此单进程即可测试。
+    #[test]
+    fn a_held_shell_webview_dir_is_not_shared() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../.tmp/cargo-tests")
+            .join(format!("shell-webview-{}", std::process::id()));
+        let primary = root.join("EBWebView-dev");
+
+        let (first, first_lock) = claim_shell_webview_dir(&primary, 2);
+        assert_eq!(first, primary);
+        assert!(first_lock.is_some());
+
+        let (second, second_lock) = claim_shell_webview_dir(&primary, 2);
+        assert_eq!(second, root.join("EBWebView-dev-2"));
+        assert!(second_lock.is_some());
+
+        // 全部被占用时退回第一个目录，不持有锁。
+        let (third, third_lock) = claim_shell_webview_dir(&primary, 2);
+        assert_eq!(third, primary);
+        assert!(third_lock.is_none());
+
+        drop(first_lock);
+        let (again, again_lock) = claim_shell_webview_dir(&primary, 2);
+        assert_eq!(again, primary);
+        assert!(again_lock.is_some());
+
+        drop(again_lock);
+        drop(second_lock);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

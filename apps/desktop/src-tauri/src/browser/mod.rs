@@ -28,7 +28,7 @@ mod downloads;
 #[cfg(desktop)]
 mod frames;
 #[cfg(desktop)]
-mod profile;
+pub(crate) mod profile;
 
 #[cfg(all(desktop, not(windows)))]
 mod chromium;

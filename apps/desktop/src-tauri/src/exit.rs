@@ -48,6 +48,12 @@ impl Gate {
     fn finish(&self) {
         self.0.store(DONE, Ordering::Release);
     }
+
+    /// 已经开始退出（收尾中或已完成）。此后不再接管再次启动，见 `single_instance.rs`。
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn started(&self) -> bool {
+        self.0.load(Ordering::Acquire) != IDLE
+    }
 }
 
 pub static GATE: Gate = Gate::new();
@@ -74,10 +80,13 @@ mod tests {
     #[test]
     fn the_first_request_begins_later_ones_wait_until_finished_then_proceed() {
         let gate = Gate::new();
+        assert!(!gate.started());
         assert_eq!(gate.request(), Step::Begin);
+        assert!(gate.started());
         assert_eq!(gate.request(), Step::Wait);
         assert_eq!(gate.request(), Step::Wait);
         gate.finish();
+        assert!(gate.started());
         assert_eq!(gate.request(), Step::Proceed);
         assert_eq!(gate.request(), Step::Proceed);
     }
