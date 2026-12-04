@@ -52,6 +52,10 @@ export function PetWindow() {
   let dragging = false
   const onDown = (e: PointerEvent) => {
     if (e.button !== 0) return
+    // 必须捕获指针：窗口只比宠物大一圈留白，快速拖动时超过阈值的那次移动已在窗口之外，不捕获时它和之后的松开
+    // 都不派发给本元素：这次不移动窗口，`down` 也不清除，下一次按下时才按旧的起点开始拖动（Linux 实测）。
+    const el = e.currentTarget as HTMLElement
+    el.setPointerCapture(e.pointerId)
     down = { x: e.screenX, y: e.screenY }
     dragging = false
   }

@@ -427,6 +427,28 @@ describe('宠物组件', () => {
       ])
       expect(resizes()).toHaveLength(1)
 
+      // 按下时捕获指针：快速拖动时超过阈值的移动已在窗口之外，不捕获则不派发给宠物，窗口不移动。
+      pet.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          bubbles: true,
+          button: 0,
+          pointerId: 1,
+          screenX: 5,
+          screenY: 5,
+        }),
+      )
+      expect(pet.hasPointerCapture(1)).toBe(true)
+      pet.dispatchEvent(
+        new PointerEvent('pointermove', {
+          bubbles: true,
+          button: -1,
+          pointerId: 1,
+          screenX: 40,
+          screenY: 5,
+        }),
+      )
+      await until(() => shell.calls.some((c) => c.cmd === 'plugin:window|start_dragging'))
+      expect(shell.emitted('pet://box-toggle')).toHaveLength(1)
       shell.emit('pet://window-moved', { x: 640, y: 500 })
       expect(shell.emitted('pet://moved').at(-1)?.payload).toEqual({ left: 640, bottom: 592 })
     } finally {
@@ -443,8 +465,12 @@ describe('宠物组件', () => {
     const host = document.createElement('div')
     document.body.append(host)
     const dispose = render(() => <PetBox />, host)
-    const placeCalls = () => shell.calls.filter((c) => c.cmd === 'pet_box_place').map((c) => c.args)
+    const placeAll = () => shell.calls.filter((c) => c.cmd === 'pet_box_place').map((c) => c.args)
+    // 不含加载时的第一次收起。
+    const placeCalls = () => placeAll().slice(1)
     try {
+      // 加载后先收起一次：Windows 上新建的窗口显示时被系统放大为 136 × 39。
+      expect(placeAll()).toEqual([{ width: 0, height: 0 }])
       await until(() => shell.emitted('pet://ready').length > 0)
       expect(shell.emitted('pet://ready')).toHaveLength(1)
       const bubble = { conversationId: 'cv_done', title: '写好的报告', outcome: 'done' }

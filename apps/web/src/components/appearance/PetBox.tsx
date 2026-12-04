@@ -5,6 +5,8 @@
  * 不变量：
  * - 窗口始终处于显示状态，没有内容时由外壳缩为 1 × 1。不要改为隐藏后再 `show()`：
  *   外壳只在第一次显示时不激活窗口，之后每次 `show()` 都会把它激活为前台窗口。
+ * - 页面加载后先收起一次：Windows 上外壳以 1 × 1 创建的窗口显示时被系统放大为 136 × 39，在第一次收起之前
+ *   是一块盖在宠物上方、接受点击的透明区域；显示之后的收起可以缩为 1 × 1。
  * - 改变尺寸前先清空内容并缩小，等待空白画面显示后再展开：展开的那一帧 WebView 仍显示上一帧画面，
  *   上一帧为空白时这一帧不可见；直接从气泡改为列表时，这一帧显示的是错位的气泡。
  * - 列表的高度随条目数变化（打开期间新增或减少条目同样调整），最多 `MENU_MAX_ROWS` 行，更多的行在框内滚动。
@@ -104,7 +106,9 @@ export function PetBox() {
     placed = next
     setShown(next)
   }
-  let queue = Promise.resolve()
+  let queue: Promise<unknown> = tauriInvoke('pet_box_place', { width: 0, height: 0 }).catch(
+    () => undefined,
+  )
   createEffect(() => {
     const next = wanted()
     queue = queue.then(() => place(next))

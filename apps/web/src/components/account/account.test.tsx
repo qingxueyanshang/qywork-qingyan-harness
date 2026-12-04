@@ -710,6 +710,30 @@ test('首次启动且没有任何接口时显示登录页；已有接口时不�
   later.close()
 })
 
+/** 原始失败形状：登录页覆盖整个窗口，顶栏的拖动区与窗口按钮一并被遮住，无装饰的窗口无法移动、最小化与关闭。 */
+test('桌面端的登录页自带拖动区与窗口按钮', async () => {
+  await (await import('../../lib/store/settings.ts')).reloadModelCatalog()
+  const { LoginGate } = await import('../LoginGate.tsx')
+  const g = globalThis as Record<string, unknown>
+  g.__TAURI_INTERNALS__ = {
+    metadata: { currentWebview: { label: 'main' } },
+    transformCallback: () => 1,
+    invoke: async () => false,
+  }
+  try {
+    const view = await mount(() => <LoginGate />)
+    await until(() => view.host.querySelector('.login-gate .account-form') !== null)
+    const bar = view.host.querySelector('.login-gate-bar')
+    expect(bar?.hasAttribute('data-tauri-drag-region')).toBe(true)
+    expect(
+      [...(bar?.querySelectorAll('button') ?? [])].map((b) => b.getAttribute('aria-label')),
+    ).toEqual(['最小化', '最大化', '关闭'])
+    view.close()
+  } finally {
+    delete g.__TAURI_INTERNALS__
+  }
+})
+
 test('Token 活动：53 列 × 7 行，今天之后不绘制，按有请求各天中的名次分档，月初所在列带月份', async () => {
   const { activityCells } = await import('./ActivityGrid.tsx')
   const today = new Date(2026, 10, 4, 15) // 2026-11-04，周三

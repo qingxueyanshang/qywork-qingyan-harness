@@ -709,7 +709,7 @@ pub fn write_last_workspace(path: &str) {
 mod tests {
     use super::{
         append_stderr_tail, await_handshake, credentials_line, init_script, origin_of,
-        resource_paths, take_dev_launch, serve_args, shutdown_handle, stop_or_kill, watch_exit,
+        take_dev_launch, serve_args, shutdown_handle, stop_or_kill, watch_exit,
         PreviousExit, SidecarHandle, SidecarInfo, STDERR_TAIL_BYTES, STOP_GRACE, STOP_LINE,
     };
     use std::time::Duration;
@@ -730,7 +730,7 @@ mod tests {
         let resources = root.canonicalize().expect("临时目录必须存在");
         assert!(resources.to_string_lossy().starts_with(r"\\?\"));
 
-        let (script, office) = resource_paths(&resources);
+        let (script, office) = super::resource_paths(&resources);
         assert!(!office.to_string_lossy().starts_with(r"\\?\"));
         assert!(script.ends_with("sidecar/index.js"));
         let out = std::process::Command::new("cmd.exe")

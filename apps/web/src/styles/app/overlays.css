@@ -449,12 +449,24 @@
   background: var(--bg-app);
 }
 
+/* 登录页的顶部拖动区，高度与内边距和顶栏相同：窗口按钮的负外边距按顶栏的内边距抵消，按钮因此贴合窗口右上角。 */
+.login-gate-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  justify-content: flex-end;
+  height: calc(var(--header-h) + var(--safe-top));
+  padding: var(--safe-top) var(--s-3) 0;
+}
+
 /* 高度由表单决定；上缘固定在注册表单垂直居中时的位置（251px 为注册时卡片高度的一半），
-   切换登录与注册时切换控件位置不变。 */
+   切换登录与注册时切换控件位置不变。不高于顶部拖动区的下缘：拖动区绝对定位，重叠时位于卡片之上。 */
 .login-gate-card {
   width: min(360px, calc(100vw - 32px));
   align-self: start;
-  margin-top: max(16px, calc(50vh - 251px));
+  margin-top: max(calc(var(--header-h) + var(--safe-top)), calc(50vh - 251px));
   display: flex;
   flex-direction: column;
   align-items: center;

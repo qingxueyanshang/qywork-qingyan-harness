@@ -8,8 +8,8 @@
 //! 不要把两者合并为一个窗口：窗口位置改变的那一帧中 WebView 仍以左上角为基准显示上一帧画面，宠物会跳动一次。
 
 use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder,
+    AppHandle, Emitter, LogicalPosition, Manager, PhysicalPosition, PhysicalSize, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder,
 };
 
 pub const LABEL: &str = "pet";
@@ -38,6 +38,7 @@ fn builder<'a>(
         .shadow(false)
         .always_on_top(true)
         .skip_taskbar(true)
+        // Linux 上的尺寸见 `request_size`。
         .resizable(false)
         .focused(false);
     // macOS 上透明窗口需要私有接口特性，本项目未开启；该平台以不透明窗口显示。
@@ -58,6 +59,10 @@ fn builder<'a>(
 /// 缺省或已不在任何显示器上时放在主窗口右下角的内侧，主窗口不可见时放在主显示器工作区的右下角。
 /// 新窗口为紧凑尺寸，页面随后调整尺寸时固定左下角，宠物因此回到保存的位置。
 ///
+/// 位置在创建窗口时给出，不要改为创建之后 `set_position`：Linux 上窗口先由窗口管理器放在别处再移动，
+/// 移动是异步的，紧接着读取的 `outer_position` 仍是旧位置；移动完成的事件可能在任务框窗口创建期间到达，
+/// 此时 `follow_box` 无法读取该窗口，任务框留在旧位置。
+///
 /// 任务框窗口创建后一直处于显示状态，没有内容时为 1 × 1（`pet_box_place`）：
 /// 只有第一次显示不激活窗口，之后隐藏再显示会把它激活为前台窗口。
 ///
@@ -71,30 +76,62 @@ pub async fn pet_window_show(
     if let Some(window) = app.get_webview_window(LABEL) {
         return window.show().map_err(|e| e.to_string());
     }
-    let window = builder(&app, LABEL, "pet.html")
-        .inner_size(INITIAL, INITIAL)
-        .build()
-        .map_err(|e| e.to_string())?;
-    match (left, bottom.map(|b| b - INITIAL)) {
-        (Some(x), Some(y)) if on_screen(&window, x, y) => {
-            let scale = window.scale_factor().map_err(|e| e.to_string())?;
-            window
-                .set_position(PhysicalPosition::new(
-                    (x * scale).round() as i32,
-                    (y * scale).round() as i32,
-                ))
-                .map_err(|e| e.to_string())?;
-        }
-        _ => place_default(&window)?,
+    let at = match (left, bottom.map(|b| b - INITIAL)) {
+        (Some(x), Some(y)) if on_screen(&app, x, y) => Some(LogicalPosition::new(x, y)),
+        _ => default_position(&app)?,
+    };
+    let mut created = Vec::new();
+    for (label, url, side) in [(LABEL, "pet.html", INITIAL), (BOX_LABEL, "pet.html#box", 1.0)] {
+        let window = builder(&app, label, url).inner_size(side, side);
+        // Linux 上先隐藏创建，设置请求尺寸之后再显示，见 `request_size`。
+        #[cfg(target_os = "linux")]
+        let window = window.visible(false);
+        let window = match at {
+            Some(at) => window.position(at.x, at.y),
+            None => window,
+        };
+        created.push((window.build().map_err(|e| e.to_string())?, side));
     }
-    let pos = window.outer_position().map_err(|e| e.to_string())?;
-    let scale = window.scale_factor().map_err(|e| e.to_string())?;
-    builder(&app, BOX_LABEL, "pet.html#box")
-        .inner_size(1.0, 1.0)
-        .position(f64::from(pos.x) / scale, f64::from(pos.y) / scale)
-        .build()
-        .map_err(|e| e.to_string())?;
+    // 任务框先显示：Linux 上缓存的窗口尺寸在显示之后才更新为请求尺寸，宠物窗口显示后的移动事件经 `follow_box`
+    // 读取任务框的尺寸，先显示宠物时读取到的是 GTK 的缺省尺寸，任务框被放到偏离宠物的位置。
+    #[cfg(target_os = "linux")]
+    for (window, side) in created.iter().rev() {
+        let scale = window.scale_factor().map_err(|e| e.to_string())?;
+        request_size(window, tauri::LogicalSize::new(*side, *side).to_physical(scale))?;
+        window.show().map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = created;
     Ok(())
+}
+
+/// 设置窗口的内部尺寸。Linux 上同时设置 GTK 的请求尺寸，见 `request_size`。
+fn set_size(window: &WebviewWindow, size: PhysicalSize<u32>) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    request_size(window, size)?;
+    window.set_size(size).map_err(|e| e.to_string())
+}
+
+/// GTK 3 的不可缩放窗口按内容的请求尺寸显示，忽略 `set_size`；WebView 的请求尺寸为 0，窗口因此固定为 GTK 的
+/// 缺省尺寸 200 × 200：宠物窗口大于宠物，任务框无法收为 1 × 1，透明部分接受点击。尺寸因此以请求尺寸给出。
+/// 创建时须在显示之前设置：窗口按 200 × 200 显示时，窗口管理器把超出屏幕的窗口推回屏幕内，位置随之改变。
+/// 不要改为可缩放窗口：无装饰的可缩放窗口在边缘显示缩放光标，从边缘按下时不再拖动宠物或点击任务框。
+/// 几何提示（`min_inner_size` / `max_inner_size`）对不可缩放窗口同样不起作用。
+#[cfg(target_os = "linux")]
+fn request_size(window: &WebviewWindow, size: PhysicalSize<u32>) -> Result<(), String> {
+    use gtk::prelude::WidgetExt;
+    let scale = window.scale_factor().map_err(|e| e.to_string())?;
+    // 向上取整：请求尺寸为 0 时 GTK 同样改用缺省尺寸。
+    let logical = |px: u32| (f64::from(px) / scale).ceil() as i32;
+    let (width, height) = (logical(size.width), logical(size.height));
+    let target = window.clone();
+    // GTK 对象只能在主线程访问；创建窗口的 `pet_window_show` 是异步命令，不在主线程上执行。
+    window
+        .run_on_main_thread(move || match target.gtk_window() {
+            Ok(w) => w.set_size_request(width, height),
+            Err(e) => log::warn!("宠物窗口的尺寸未设置：{e}"),
+        })
+        .map_err(|e| e.to_string())
 }
 
 /// 关闭宠物窗口与任务框窗口。销毁而不是隐藏：不显示宠物时不应保留 WebView 进程。
@@ -118,7 +155,7 @@ pub fn pet_window_resize(window: WebviewWindow, width: f64, height: f64) -> Resu
         return Err(format!("尺寸超出范围：{width}×{height}"));
     }
     let scale = window.scale_factor().map_err(|e| e.to_string())?;
-    let pos = window.outer_position().map_err(|e| e.to_string())?;
+    let pos = pet_origin(&window)?;
     let size = window.inner_size().map_err(|e| e.to_string())?;
     let next = PhysicalSize::new(
         (width * scale).round() as u32,
@@ -128,7 +165,7 @@ pub fn pet_window_resize(window: WebviewWindow, width: f64, height: f64) -> Resu
         return Ok(());
     }
     let bottom = pos.y + size.height as i32;
-    window.set_size(next).map_err(|e| e.to_string())?;
+    set_size(&window, next)?;
     window
         .set_position(PhysicalPosition::new(pos.x, bottom - next.height as i32))
         .map_err(|e| e.to_string())?;
@@ -160,7 +197,7 @@ pub fn pet_box_place(window: WebviewWindow, width: f64, height: f64) -> Result<(
             (height * scale).round() as u32,
         )
     };
-    window.set_size(size).map_err(|e| e.to_string())?;
+    set_size(&window, size)?;
     place_box(&pet, &window, size)
 }
 
@@ -170,7 +207,7 @@ fn place_box(
     b: &WebviewWindow,
     size: PhysicalSize<u32>,
 ) -> Result<(), String> {
-    let pos = pet.outer_position().map_err(|e| e.to_string())?;
+    let pos = pet_origin(pet)?;
     let at = if size.width <= 1 && size.height <= 1 {
         pos
     } else {
@@ -196,6 +233,23 @@ fn place_box(
         PhysicalPosition::new(x, y)
     };
     b.set_position(at).map_err(|e| e.to_string())
+}
+
+/// 宠物窗口左上角的物理坐标。须在主线程调用（同步命令与窗口事件都在主线程上）。
+/// Linux 上不用 `outer_position`：它缓存的是窗口管理器框架的位置，宠物窗口在创建时给出位置、显示后未再移动时
+/// 一直是 (0, 0)（openbox 实测），任务框因此被放到屏幕左上角，改变尺寸时宠物也跳到那里。改为与移动事件相同，
+/// 直接读取 GDK 窗口的 root origin。
+fn pet_origin(pet: &WebviewWindow) -> Result<PhysicalPosition<i32>, String> {
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::WidgetExt;
+        if let Some(w) = pet.gtk_window().map_err(|e| e.to_string())?.window() {
+            let (x, y) = w.root_origin();
+            let scale = pet.scale_factor().map_err(|e| e.to_string())?;
+            return Ok(LogicalPosition::new(x, y).to_physical(scale));
+        }
+    }
+    pet.outer_position().map_err(|e| e.to_string())
 }
 
 /// 任务框窗口的左上角（物理像素）：位于宠物窗口上方，左边内缩 `inset`，底边与宠物窗口顶边相距 `gap`；
@@ -285,11 +339,11 @@ pub fn moved(window: &tauri::Window, pos: PhysicalPosition<i32>) {
     follow_box(window.app_handle());
 }
 
-/// 首次显示的位置：主窗口右下角的内侧，与输入框右侧的空白对齐；之后的位置由用户拖动决定。
+/// 首次显示的位置（左上角，逻辑坐标）：主窗口右下角的内侧，与输入框右侧的空白对齐；之后的位置由用户拖动决定。
 /// 主窗口隐藏或最小化时取主显示器工作区的右下角：此时主窗口的坐标不在可见区域内。
-fn place_default(window: &WebviewWindow) -> Result<(), String> {
-    let main = window
-        .app_handle()
+/// 没有主显示器时返回 `None`，由系统决定位置。
+fn default_position(app: &AppHandle) -> Result<Option<LogicalPosition<f64>>, String> {
+    let main = app
         .get_window(MAIN)
         .filter(|m| m.is_visible().unwrap_or(false) && !m.is_minimized().unwrap_or(true));
     let (origin, size, scale) = match main {
@@ -299,25 +353,26 @@ fn place_default(window: &WebviewWindow) -> Result<(), String> {
             m.scale_factor().map_err(|e| e.to_string())?,
         ),
         None => {
-            let Some(monitor) = window.primary_monitor().map_err(|e| e.to_string())? else {
-                return Ok(());
+            let Some(monitor) = app.primary_monitor().map_err(|e| e.to_string())? else {
+                return Ok(None);
             };
             let area = monitor.work_area();
             (area.position, area.size, monitor.scale_factor())
         }
     };
     let offset = ((INITIAL + MARGIN) * scale).round() as i32;
-    window
-        .set_position(PhysicalPosition::new(
+    Ok(Some(
+        PhysicalPosition::new(
             origin.x + size.width as i32 - offset,
             origin.y + size.height as i32 - offset,
-        ))
-        .map_err(|e| e.to_string())
+        )
+        .to_logical(scale),
+    ))
 }
 
 /// 逻辑坐标是否落在某个显示器内。显示器拔除后保存的位置可能已不可见。
-fn on_screen(window: &WebviewWindow, x: f64, y: f64) -> bool {
-    let Ok(monitors) = window.available_monitors() else {
+fn on_screen(app: &AppHandle, x: f64, y: f64) -> bool {
+    let Ok(monitors) = app.available_monitors() else {
         return false;
     };
     monitors.iter().any(|m| {

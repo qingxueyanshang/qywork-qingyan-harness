@@ -19,6 +19,8 @@ mod browser;
 /// 对外可见：端到端夹具（`examples/desktop-host.rs`）必须链接本宿主实现。
 /// 测试一份副本等于测试另一段代码。
 pub mod desktop;
+#[cfg(target_os = "linux")]
+mod edge_resize;
 mod exit;
 mod hostkey;
 mod logfile;
@@ -257,12 +259,15 @@ fn build_main_window(app: &AppHandle, script: &str) -> tauri::Result<()> {
     }
 
     // 无装饰窗口四边的缩放边框由 Tauri 在创建主 WebView 时添加，但 `unstable` 特性下主
-    // WebView 按子视图创建，该分支不添加。`set_resizable` 的处理对无装饰窗口会补加，
-    // 已添加时直接返回。不要删除这一行：删除后窗口四边无法拖动，且不报任何错误。
+    // WebView 按子视图创建，该分支不添加。Windows 上 `set_resizable` 的处理对无装饰窗口会补加，
+    // 已添加时直接返回；Linux 上运行时没有补加的入口，由 `edge_resize` 处理。
+    // 不要删除这两处：删除后窗口四边无法拖动，且不报任何错误。
     #[cfg(windows)]
     if let Err(e) = window.set_resizable(true) {
         log::warn!("窗口缩放边框未添加：{e}");
     }
+    #[cfg(target_os = "linux")]
+    edge_resize::attach(&window);
 
     #[cfg(windows)]
     extend_frame_for_shadow(&window);

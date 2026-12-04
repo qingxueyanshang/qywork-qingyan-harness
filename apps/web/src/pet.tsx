@@ -9,6 +9,10 @@ import './styles/icons.css'
 import './styles/pet-window.css'
 import { PetBox } from './components/appearance/PetBox.tsx'
 import { PetWindow } from './components/appearance/PetWindow.tsx'
+import { installStrandedPressFix } from './lib/input/stranded-press.ts'
+
+// 宠物窗口以 `start_dragging` 移动，移动之后的第一次按下需要补发，见 stranded-press.ts。
+installStrandedPressFix(window)
 
 const root = document.getElementById('pet-root')
 if (!root) throw new Error('#pet-root 缺失')
