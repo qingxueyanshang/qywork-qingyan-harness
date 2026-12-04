@@ -175,8 +175,8 @@ export const squareTool: ToolSpec = {
     'target 按 kind 填写：work 与 canvas 为工作区中的文件路径（作品为图片、mp4 或 webm 视频、PPTX），' +
     'plugin 为已安装插件的 id，skill 为项目技能或全局技能的名称，mcp 为 MCP 服务的名称，pet 为宠物 id，' +
     'skin 不填写（发布当前皮肤）。' +
-    'cover 为封面图片的工作区路径：plugin、skill 与 mcp 的封面是创作广场列表中的图标；' +
-    '视频作品的封面不填写时截取首帧；其余类型的封面取自内容，不使用 cover。' +
+    'cover 为封面图片的工作区路径：work 与 canvas 可用于设置自定义封面（视频作品不填写时截取首帧）；' +
+    'plugin、skill 与 mcp 的封面是创作广场列表中的图标；pet 与 skin 的封面取自内容，不使用 cover。' +
     'item_id 给出时发布该条目的新版本，类型须与条目相同；条目有待审核的版本时，新版本在该版本审核通过或驳回之后才能发布，' +
     '审核由创作广场的管理员进行，没有固定时间。' +
     'action=list 列出本人发布的条目：id、类型、标题、最新版本与审核状态，与发布记录相同。' +

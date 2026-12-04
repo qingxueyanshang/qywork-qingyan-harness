@@ -8,8 +8,8 @@ import type { SquareMineItem, SquarePublishSource } from '@qywork/core'
  */
 export interface SquarePort {
   /**
-   * `cover` 为封面图片：视频作品的封面，或插件、技能与 MCP 的图标；其余类型给出时拒绝。
-   * 校验不通过时返回 `error`。
+   * `cover` 为封面图片：作品与画布的自定义封面（视频作品必填，其余可选），或插件、技能与 MCP 的图标；
+   * 宠物与皮肤的封面取自内容，给出时拒绝。校验不通过时返回 `error`。
    */
   publish(input: {
     title: string

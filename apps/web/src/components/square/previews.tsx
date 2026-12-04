@@ -3,7 +3,13 @@
  * 文件地址取自 `squareFileUrl`：只作 `<img>` 与 `<video>` 的 `src`。
  */
 
-import type { SquareDetail, SquareFile, SquareKind, SquareMetaByKind } from '@qywork/core'
+import {
+  isSquareCoverFile,
+  type SquareDetail,
+  type SquareFile,
+  type SquareKind,
+  type SquareMetaByKind,
+} from '@qywork/core'
 import { For, type JSX, Show } from 'solid-js'
 import { squareFileUrl } from '../../lib/store/square.ts'
 import { IconFile } from '../Icons.tsx'
@@ -86,14 +92,19 @@ function WorkPreview(props: { detail: SquareDetail }) {
 
 export const PREVIEWS: Record<SquareKind, (d: SquareDetail) => JSX.Element> = {
   work: (d) => <WorkPreview detail={d} />,
-  canvas: (d) => (
-    <>
-      <Show when={d.cover}>
-        {(c) => <img class="square-media" src={squareFileUrl(c())} alt="" />}
-      </Show>
-      <FileList files={d.files.filter((f) => f.path !== 'canvas.json')} />
-    </>
-  ),
+  canvas: (d) => {
+    const files = d.files.filter((f) => f.path !== 'canvas.json' && !isSquareCoverFile(f.path))
+    return (
+      <>
+        <Show when={d.cover}>
+          {(c) => <img class="square-media" src={squareFileUrl(c())} alt="" />}
+        </Show>
+        <Show when={files.length > 0}>
+          <FileList files={files} />
+        </Show>
+      </>
+    )
+  },
   plugin: (d) => <FileList files={d.files} />,
   skill: (d) => <FileList files={d.files} />,
   mcp: (d) => (

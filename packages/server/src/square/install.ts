@@ -22,6 +22,7 @@ import {
   petFrameFiles,
   type SquareCard,
   type SquareDetail,
+  type SquareInstallEvent,
   type SquareKind,
   type SquareLocal,
   type SquareMetaByKind,
@@ -46,17 +47,37 @@ export interface InstallContext {
   workspaceRoot: string
 }
 
-type Installer = (detail: SquareDetail, ctx: InstallContext) => Promise<InstallResult>
+export interface InstallOptions {
+  signal?: AbortSignal
+  onEvent?: (event: SquareInstallEvent) => void
+}
+
+type Installer = (
+  detail: SquareDetail,
+  ctx: InstallContext,
+  opts?: InstallOptions,
+) => Promise<InstallResult>
 
 /** 把快照放入临时目录交给 `use`，结束后删除临时目录。 */
 async function withSnapshot<T>(
   detail: SquareDetail,
   ctx: InstallContext,
   name: string,
+  opts: InstallOptions | undefined,
   use: (dir: string) => Promise<T>,
 ): Promise<T> {
-  const dir = await stageSnapshot(ctx.account, detail.files, name)
+  const dir = await stageSnapshot(ctx.account, detail.files, name, {
+    ...(opts?.signal ? { signal: opts.signal } : {}),
+    ...(opts?.onEvent
+      ? {
+          onStage: (stage) => opts.onEvent?.({ type: 'stage', stage }),
+          onProgress: (p) => opts.onEvent?.({ type: 'progress', ...p }),
+        }
+      : {}),
+  })
   try {
+    opts?.signal?.throwIfAborted()
+    opts?.onEvent?.({ type: 'stage', stage: 'apply' })
     return await use(dir)
   } finally {
     await rm(dirname(dir), { recursive: true, force: true })
@@ -91,8 +112,8 @@ function relocate(doc: CanvasDoc, folder: string): CanvasDoc {
 }
 
 const INSTALLERS: Record<InstallableKind, Installer> = {
-  plugin: (detail, ctx) =>
-    withSnapshot(detail, ctx, 'plugin', async (dir) => {
+  plugin: (detail, ctx, opts) =>
+    withSnapshot(detail, ctx, 'plugin', opts, async (dir) => {
       const found = await readPluginDir(dir)
       if (!found.ok || !found.id)
         return { ok: false, status: 422, error: found.error ?? '清单不合法' }
@@ -105,9 +126,9 @@ const INSTALLERS: Record<InstallableKind, Installer> = {
         : { ok: false, status: 422, error: done.error ?? '安装失败' }
     }),
 
-  skill: (detail, ctx) => {
+  skill: (detail, ctx, opts) => {
     const meta = detail.meta as SquareMetaByKind['skill']
-    return withSnapshot(detail, ctx, meta.name, async (dir) => {
+    return withSnapshot(detail, ctx, meta.name, opts, async (dir) => {
       const result = await importSkills(ctx.workspaceRoot, 'global', dir)
       if (result.ok) return { ok: true, message: `已安装全局技能 ${meta.name}` }
       const conflict = result.failures.some((f) => f.kind === 'conflict')
@@ -119,7 +140,8 @@ const INSTALLERS: Record<InstallableKind, Installer> = {
     })
   },
 
-  async mcp(detail, ctx) {
+  async mcp(detail, ctx, opts) {
+    opts?.onEvent?.({ type: 'stage', stage: 'apply' })
     const { name, server } = detail.meta as SquareMetaByKind['mcp']
     const result = await mergeMcpServers(ctx.workspaceRoot, 'global', { [name]: server })
     if (result.ok) return { ok: true, message: `已添加全局 MCP ${name}` }
@@ -127,8 +149,8 @@ const INSTALLERS: Record<InstallableKind, Installer> = {
   },
 
   // 快照可以带其他文件（仓库中的说明与许可证），只取宠物包与皮肤引用的图片。
-  pet: (detail, ctx) =>
-    withSnapshot(detail, ctx, 'pet', async (dir) => {
+  pet: (detail, ctx, opts) =>
+    withSnapshot(detail, ctx, 'pet', opts, async (dir) => {
       const parsed = parsePetPack(JSON.parse(await readFile(join(dir, 'pet.json'), 'utf8')))
       if (!parsed.ok) return { ok: false, status: 422, error: parsed.error }
       const frames = petFrameFiles(parsed.value)
@@ -138,8 +160,8 @@ const INSTALLERS: Record<InstallableKind, Installer> = {
         : { ok: false, status: 422, error: saved.error }
     }),
 
-  skin: (detail, ctx) =>
-    withSnapshot(detail, ctx, 'skin', async (dir) => {
+  skin: (detail, ctx, opts) =>
+    withSnapshot(detail, ctx, 'skin', opts, async (dir) => {
       const parsed = parsePersonalization(
         JSON.parse(await readFile(join(dir, 'skin.json'), 'utf8')),
       )
@@ -152,8 +174,8 @@ const INSTALLERS: Record<InstallableKind, Installer> = {
         : { ok: false, status: 422, error: saved.error }
     }),
 
-  canvas: (detail, ctx) =>
-    withSnapshot(detail, ctx, 'canvas', async (dir) => {
+  canvas: (detail, ctx, opts) =>
+    withSnapshot(detail, ctx, 'canvas', opts, async (dir) => {
       const parsed = parseCanvas(await readFile(join(dir, 'canvas.json'), 'utf8'))
       if (!parsed.ok) return { ok: false, status: 422, error: parsed.error }
       const files = detail.files
@@ -180,11 +202,12 @@ export function isInstallable(kind: SquareKind): kind is InstallableKind {
 export function installSquareItem(
   detail: SquareDetail,
   ctx: InstallContext,
+  opts?: InstallOptions,
 ): Promise<InstallResult> {
   if (!isInstallable(detail.kind)) {
     return Promise.resolve({ ok: false, status: 422, error: `${detail.kind} 类型的条目不能安装` })
   }
-  return INSTALLERS[detail.kind](detail, ctx)
+  return INSTALLERS[detail.kind](detail, ctx, opts)
 }
 
 type InstalledNames = (workspaceRoot: string) => Promise<ReadonlySet<string>>

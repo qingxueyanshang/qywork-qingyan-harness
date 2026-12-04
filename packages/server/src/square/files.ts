@@ -64,32 +64,60 @@ export async function squareFileResponse(
 const interrupted = (err: unknown) =>
   err instanceof TransferStalled || !(err instanceof CloudAccountError) || !err.reply
 
+export interface StageOptions {
+  signal?: AbortSignal
+  onStage?: (stage: 'download' | 'verify') => void
+  onProgress?: (progress: {
+    done: number
+    total: number
+    bytes: number
+    totalBytes: number
+  }) => void
+}
+
+/** 进度回调的最短间隔（毫秒）。 */
+const PROGRESS_INTERVAL_MS = 40
+
 /** 把文件下载到 `dest` 并核对哈希；连接中断时按 Range 续传，至多 `DOWNLOAD_ATTEMPTS` 次。 */
-async function download(account: CloudAccount, hash: string, dest: string): Promise<void> {
+async function download(
+  account: CloudAccount,
+  hash: string,
+  dest: string,
+  signal?: AbortSignal,
+  onBytes?: (received: number) => void,
+): Promise<void> {
   const path = filePath(hash)
   const out = await open(dest, 'w')
   let received = 0
   try {
     for (let attempt = 1; ; attempt++) {
+      signal?.throwIfAborted()
       try {
         const res = await account.request(
           path,
-          received ? { headers: { range: `bytes=${received}-` } } : {},
+          {
+            ...(received ? { headers: { range: `bytes=${received}-` } } : {}),
+            ...(signal ? { signal } : {}),
+          },
           DOWNLOAD_IDLE_MS,
         )
         // 云端未按 Range 答复时从头写入。
         if (received && res.status !== 206) {
           await truncate(dest, 0)
           received = 0
+          onBytes?.(0)
         }
         if (res.body) {
           for await (const chunk of res.body) {
+            signal?.throwIfAborted()
             await out.write(chunk, 0, chunk.byteLength, received)
             received += chunk.byteLength
+            onBytes?.(received)
           }
         }
         break
       } catch (err) {
+        if (signal?.aborted) throw err
         if (attempt >= DOWNLOAD_ATTEMPTS || !interrupted(err)) {
           if (err instanceof TransferStalled) {
             throw new CloudAccountError(`${err.message}，请检查网络后重试`)
@@ -101,6 +129,7 @@ async function download(account: CloudAccount, hash: string, dest: string): Prom
   } finally {
     await out.close()
   }
+  signal?.throwIfAborted()
   const hasher = createHash('sha256')
   for await (const chunk of Bun.file(dest).stream()) hasher.update(chunk)
   if (hasher.digest('hex') !== hash) throw new SquareFileError('取得的文件与哈希不一致')
@@ -114,16 +143,36 @@ export async function stageSnapshot(
   account: CloudAccount,
   files: readonly SquareFile[],
   name: string,
+  opts?: StageOptions,
 ): Promise<string> {
   const parent = join(squareDir(), 'stage')
   await mkdir(parent, { recursive: true })
   const root = join(await mkdtemp(join(parent, 'v-')), name)
+  const total = files.length
+  const totalBytes = files.reduce((sum, f) => sum + f.size, 0)
+  let finishedBytes = 0
+  let done = 0
+  let lastAt = 0
+  opts?.onStage?.('download')
+  opts?.onProgress?.({ done: 0, total, bytes: 0, totalBytes })
   try {
     for (const f of files) {
+      opts?.signal?.throwIfAborted()
       const dest = join(root, ...f.path.split('/'))
       await mkdir(dirname(dest), { recursive: true })
-      await download(account, f.hash, dest)
+      await download(account, f.hash, dest, opts?.signal, (received) => {
+        const bytes = finishedBytes + Math.min(received, f.size)
+        const now = Date.now()
+        if (now - lastAt >= PROGRESS_INTERVAL_MS) {
+          lastAt = now
+          opts?.onProgress?.({ done, total, bytes, totalBytes })
+        }
+      })
+      finishedBytes += f.size
+      done += 1
+      opts?.onProgress?.({ done, total, bytes: finishedBytes, totalBytes })
     }
+    opts?.onStage?.('verify')
   } catch (err) {
     await rm(dirname(root), { recursive: true, force: true })
     throw err

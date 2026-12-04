@@ -1,436 +1,289 @@
-import {
-  GRADIENT_ANGLE,
-  type PetEntry,
-  SQUARE_ICON_KINDS,
-  SQUARE_KIND_LABEL,
-  type SquareKind,
-  type SquarePublishSource,
-} from '@qywork/core'
-import {
-  createResource,
-  createSignal,
-  For,
-  type JSX,
-  Match,
-  onCleanup,
-  onMount,
-  Show,
-  Switch,
-} from 'solid-js'
-import { createStore } from 'solid-js/store'
-import { frameFileUrl, scaledFileUrl } from '../../lib/client.ts'
-import { createFileSearch } from '../../lib/file-search.ts'
+import type { SquareKind } from '@qywork/core'
+import { For, type JSX, Match, onCleanup, onMount, Show, Switch } from 'solid-js'
 import { loaded } from '../../lib/resource.ts'
-import { client } from '../../lib/store/client.ts'
-import { explainApiError, paintedPersonalization, petFrameUrl } from '../../lib/store/index.ts'
-import { publishSquare } from '../../lib/store/square.ts'
-import { captureVideoFrame } from '../canvas/frame.ts'
-import { IconCheck, IconFile, IconSearch, IconX } from '../Icons.tsx'
+import { explainApiError } from '../../lib/store/index.ts'
+import {
+  cancelSquarePublish,
+  dismissSquarePublish,
+  enterPublishDialog,
+  minimizeSquarePublish,
+  publishTask,
+  pushSquareNotice,
+} from '../../lib/store/square.ts'
+import { ConfirmDialog } from '../ConfirmDialog.tsx'
+import { IconCheck, IconSearch, IconX } from '../Icons.tsx'
 import { Skeleton } from '../settings/LoadState.tsx'
 import { EmptyBox } from '../settings/Page.tsx'
 import { KIND_VIEW } from './kinds.tsx'
+import { FileThumb, PublishCover, SkinPreview } from './PublishCover.tsx'
+import { PublishDoneView, PublishRunningView } from './PublishProgress.tsx'
+import {
+  createPublishController,
+  FORMS,
+  fileOption,
+  type Option,
+  titleOf,
+} from './publish-state.ts'
 
 /**
- * 可选的一项本机内容：`value` 为发布来源中的标识，`detail` 为名称下方的次要信息。
- * `cover` 为发布后在创作广场中的封面图，与云端校验确定的封面是同一个文件；没有封面的类型不给出。
- */
-interface Option {
-  value: string
-  label: string
-  detail?: string
-  cover?: string
-}
-
-/** 文件按文件名列出，所在目录作为次要信息。 */
-function fileOption(path: string): Option {
-  const i = path.lastIndexOf('/')
-  return { value: path, label: path.slice(i + 1), ...(i > 0 ? { detail: path.slice(0, i) } : {}) }
-}
-
-const SCOPE_LABEL: Record<string, string> = { project: '项目', global: '全局' }
-
-/**
- * 各类型的内容区：名称与本机可发布的条目。`source` 为 null 的类型另有内容区：作品按名称搜索文件
- * （`createFileSearch`），皮肤为当前的皮肤。
- * 作品不要改回一次列出全部文件：服务端的查找有条数上限，按目录逐层遍历，工作区文件多时深层目录中的文件不在结果中。
- */
-const FORMS: Record<SquareKind, { label: string; source: (() => Promise<Option[]>) | null }> = {
-  work: { label: '文件', source: null },
-  canvas: {
-    label: '画布',
-    source: async () =>
-      (
-        await client.api<{ matches: { path: string; kind: string }[] }>(
-          '/api/files/find?q=.canvas.json',
-        )
-      ).matches
-        .filter((m) => m.kind === 'file' && m.path.endsWith('.canvas.json'))
-        .map((m) => fileOption(m.path)),
-  },
-  plugin: {
-    label: '插件',
-    source: async () =>
-      (
-        await client.api<{ plugins: { id: string; name: string; version: string }[] }>(
-          '/api/plugins',
-        )
-      ).plugins.map((p) => ({ value: p.id, label: p.name, detail: p.version })),
-  },
-  skill: {
-    label: '技能',
-    source: async () =>
-      (
-        await client.api<{ skills: { name: string; dir: string; scope: string }[] }>('/api/skills')
-      ).skills
-        .filter((s) => s.scope === 'project' || s.scope === 'global')
-        .map((s) => ({ value: s.dir, label: s.name, detail: SCOPE_LABEL[s.scope] ?? s.scope })),
-  },
-  mcp: {
-    label: 'MCP 服务',
-    source: async () =>
-      (
-        await client.api<{ configured: { name: string; pendingCommand?: string }[] }>('/api/mcp')
-      ).configured
-        .filter((s) => s.pendingCommand === undefined)
-        .map((s) => ({ value: s.name, label: s.name })),
-  },
-  pet: {
-    label: '宠物',
-    // 封面取待机动画的第一帧，与 `checkSquareSnapshot` 对宠物封面的取法相同。
-    source: async () =>
-      (await client.api<{ pets: PetEntry[] }>('/api/pets')).pets.map((p) => {
-        const frame = p.pack.states.idle.frames[0]
-        return {
-          value: p.id,
-          label: p.pack.name,
-          ...(frame ? { cover: petFrameUrl(p, frame) } : {}),
-        }
-      }),
-  },
-  skin: { label: '皮肤', source: null },
-}
-
-const VIDEO = /\.(mp4|webm)$/i
-
-/** 作品文件的缩略图：图片按显示宽度取缩小的位图，视频取首帧，演示文稿为文件图标。 */
-function FileThumb(props: { path: string; width: number }) {
-  const url = () => client.fileUrl(props.path, '')
-  return (
-    <Switch fallback={<img src={scaledFileUrl(url(), props.width)} alt="" loading="lazy" />}>
-      <Match when={props.path.endsWith('.pptx')}>
-        <IconFile size={20} />
-      </Match>
-      <Match when={VIDEO.test(props.path)}>
-        <video src={frameFileUrl(url(), 0)} muted preload="metadata" />
-      </Match>
-    </Switch>
-  )
-}
-
-/**
- * 当前皮肤的缩略界面：背景（图片、渐变或纯色）之上是顶栏与侧栏（外框色）、会话区（内容色）与一个强调色按钮。
- * 外框色、内容色与强调色取界面正在使用的变量：当前皮肤已作用于这些变量，不透明度小于 1 时它们是半透明色。
- */
-function SkinPreview() {
-  const p = () => paintedPersonalization()
-  const backdrop = (): JSX.CSSProperties => {
-    const bg = p()?.personalization.background
-    if (bg?.kind === 'gradient') {
-      return {
-        background: `linear-gradient(${GRADIENT_ANGLE[bg.direction]}deg, ${bg.from}, ${bg.to})`,
-      }
-    }
-    return { background: bg?.kind === 'color' && bg.color ? bg.color : 'var(--bg-app)' }
-  }
-  return (
-    <div class="square-skin" style={backdrop()}>
-      <Show when={p()?.imageUrl}>{(src) => <img class="square-skin-bg" src={src()} alt="" />}</Show>
-      <div class="square-skin-top" />
-      <div class="square-skin-side">
-        <span class="square-skin-line" />
-        <span class="square-skin-line short" />
-        <span class="square-skin-line" />
-      </div>
-      <div class="square-skin-main">
-        <span class="square-skin-line" />
-        <span class="square-skin-line short" />
-        <span class="square-skin-accent" />
-      </div>
-    </div>
-  )
-}
-
-/** 由表单得出发布的来源；内容缺失时为 null。 */
-function sourceOf(
-  kind: SquareKind,
-  f: { picked: string; prompt: string },
-): SquarePublishSource | null {
-  if (kind === 'skin') return { kind }
-  if (!f.picked) return null
-  if (kind === 'work')
-    return { kind, path: f.picked, ...(f.prompt.trim() ? { prompt: f.prompt } : {}) }
-  if (kind === 'canvas') return { kind, path: f.picked }
-  if (kind === 'skill') return { kind, dir: f.picked }
-  if (kind === 'mcp') return { kind, name: f.picked }
-  return { kind, id: f.picked }
-}
-
-/** 类型名称以字母开头时与前面的汉字之间留一个空格（「发布 MCP」）。 */
-const titleOf = (kind: SquareKind) => {
-  const label = SQUARE_KIND_LABEL[kind]
-  return /^[A-Za-z]/.test(label) ? `发布 ${label}` : `发布${label}`
-}
-
-/**
- * 发布窗口，打开在创作广场之上，类型取创作广场当前的类型。上方是条目在创作广场中的样子，标题与简介在其中填写；
- * 下方是该类型的内容：本机的插件、技能等逐项列出供选择，作品按名称搜索文件并可附提示词，皮肤为当前的皮肤。
- * `itemId` 给出时发布该条目的新版本。视频作品的封面在本界面截取首帧；插件、技能与 MCP 的封面（条目的图标）
- * 点击条目左侧的方块选择，不选择时新条目显示类型图标，新版本沿用已有的图标。
- * 尺寸固定（B9）：各类型的内容区高度不同，超出时在窗口内滚动。
+ * 发布窗口，打开在创作广场之上。固定尺寸（B9），依次承接填写、上传进度与提交成功确认三种状态。
+ * - 作品与画布支持自定义封面；视频作品支持拖动选帧或上传自定义封面；插件、技能与 MCP 支持上传图标。
+ * - 上传期间关闭窗口会转入后台继续上传，点击「取消上传」经确认后中止请求并保留表单。
+ * - 校验或云端拒绝时保留表单内容，并在窗口内完整显示多行错误说明。
  */
 export function PublishDialog(props: {
   kind: SquareKind
   itemId?: string
+  initialTitle?: string
   onDone: () => void
   onClose: () => void
 }): JSX.Element {
   let dialog!: HTMLDialogElement
-  const spec = FORMS[props.kind]
-  const view = KIND_VIEW[props.kind]
-  const [form, setForm] = createStore({ title: '', summary: '', picked: '', prompt: '' })
-  const [busy, setBusy] = createSignal(false)
-  const [error, setError] = createSignal('')
-  const [options] = createResource(() => spec.source?.() ?? Promise.resolve([] as Option[]))
-  const pickedCover = () => loaded(options)?.find((o) => o.value === form.picked)?.cover
-  /** 选择的图标与其预览地址；只有可上传图标的类型（`SQUARE_ICON_KINDS`）可以选择。 */
-  const [icon, setIcon] = createSignal<{ file: File; url: string } | null>(null)
-  const pickIcon = (file: File | undefined) => {
-    const prev = icon()
-    if (prev) URL.revokeObjectURL(prev.url)
-    setIcon(file ? { file, url: URL.createObjectURL(file) } : null)
-  }
-  onCleanup(() => pickIcon(undefined))
-  let iconInput!: HTMLInputElement
+  const ctrl = createPublishController({
+    kind: props.kind,
+    ...(props.itemId ? { itemId: props.itemId } : {}),
+    ...(props.initialTitle ? { initialTitle: props.initialTitle } : {}),
+  })
 
-  const media = createFileSearch(() => ({ kinds: ['image', 'video'] }))
-  const decks = createFileSearch(() => ({ office: 'pptx' }))
-  const searchWork = (text: string) => {
-    media.search(text)
-    decks.search(text)
+  const activeTask = () => {
+    const t = publishTask()
+    if (!t || t.minimized) return null
+    return t.phase === 'running' || t.phase === 'done' ? t : null
+  }
+  const isRunning = () => activeTask()?.phase === 'running'
+  const isDone = () => activeTask()?.phase === 'done'
+
+  const heading = () => {
+    if (isRunning()) return `正在${titleOf(activeTask()!.kind)}`
+    if (isDone()) return titleOf(activeTask()!.kind)
+    return props.itemId ? '发布新版本' : titleOf(props.kind)
   }
 
+  const closeSafely = () => {
+    if (isRunning()) {
+      minimizeSquarePublish()
+      props.onClose()
+      return
+    }
+    dismissSquarePublish()
+    props.onClose()
+  }
+
+  const goMine = () => {
+    const t = activeTask()
+    dismissSquarePublish()
+    if (t) {
+      pushSquareNotice({
+        tone: 'accent',
+        title: `「${t.title}」已提交审核`,
+        detail: `版本 ${t.result?.version ?? 1} · 审核通过后自动上架`,
+      })
+    }
+    props.onDone()
+  }
+
+  onCleanup(enterPublishDialog())
   onMount(() => {
     dialog.showModal()
-    if (props.kind === 'work') searchWork('')
+    if (props.kind === 'work') ctrl.searchWork('')
   })
-  onCleanup(() => dialog.close())
+  onCleanup(() => {
+    dismissSquarePublish()
+    dialog.close()
+  })
 
-  const send = async () => {
-    if (!form.title.trim()) throw new Error('请填写标题')
-    const source = sourceOf(props.kind, form)
-    if (!source) throw new Error(`请选择${spec.label}`)
-    const cover =
-      source.kind === 'work' && VIDEO.test(source.path)
-        ? await captureVideoFrame(client.fileUrl(source.path, Date.now()), 0)
-        : icon()?.file
-    await publishSquare(
-      {
-        title: form.title,
-        summary: form.summary,
-        source,
-        ...(props.itemId ? { itemId: props.itemId } : {}),
-      },
-      cover,
-    )
-  }
-
-  const submit = async (e: Event) => {
-    e.preventDefault()
-    if (busy()) return
-    setBusy(true)
-    setError('')
-    try {
-      await send()
-      props.onDone()
-    } catch (err) {
-      setError(explainApiError(err, '发布失败'))
-    } finally {
-      setBusy(false)
-    }
-  }
+  const workHits = () => [...ctrl.media.hits(), ...ctrl.decks.hits()]
 
   return (
     <dialog
       ref={dialog}
       class="square-publish-dialog"
-      aria-label={props.itemId ? '发布新版本' : titleOf(props.kind)}
+      aria-label={heading()}
       onCancel={(e) => {
         e.preventDefault()
-        if (!busy()) props.onClose()
+        if (ctrl.confirmCancel()) {
+          ctrl.setConfirmCancel(false)
+          return
+        }
+        closeSafely()
       }}
       onKeyDown={(e) => {
-        // Escape 只关闭本窗口，不关闭下层的创作广场。
+        // Escape 只关闭本窗口（上传期间转入后台），不关闭下层的创作广场。
         if (e.key === 'Escape') e.stopPropagation()
       }}
     >
       <header class="square-publish-head">
-        <h2 class="square-publish-title">{props.itemId ? '发布新版本' : titleOf(props.kind)}</h2>
+        <h2 class="square-publish-title">{heading()}</h2>
         <button
           class="icon-btn square-publish-close"
           type="button"
-          aria-label="关闭"
-          onClick={() => props.onClose()}
+          aria-label={isRunning() ? '转入后台' : '关闭'}
+          onClick={closeSafely}
         >
           <IconX size={15} />
         </button>
       </header>
-      <form class="square-publish" onSubmit={(e) => void submit(e)}>
-        <div class="square-publish-body">
-          <div class="square-listing">
-            <Show
-              when={SQUARE_ICON_KINDS.includes(props.kind)}
-              fallback={
-                <div class="square-listing-thumb" classList={{ contain: view.contain === true }}>
-                  <Switch
-                    fallback={
-                      <view.icon size={22} {...(view.iconClass ? { class: view.iconClass } : {})} />
-                    }
-                  >
-                    <Match when={props.kind === 'skin' && paintedPersonalization()?.imageUrl}>
-                      {(src) => <img src={src()} alt="" />}
-                    </Match>
-                    <Match when={props.kind === 'work' && form.picked}>
-                      {(path) => <FileThumb path={path()} width={112} />}
-                    </Match>
-                    <Match when={pickedCover()}>{(src) => <img src={src()} alt="" />}</Match>
-                  </Switch>
-                </div>
-              }
-            >
-              <button
-                type="button"
-                class="square-listing-thumb"
-                aria-label="封面"
-                onClick={() => iconInput.click()}
-              >
-                <Show
-                  when={icon()}
+
+      <Switch
+        fallback={
+          <form class="square-publish" onSubmit={(e) => void ctrl.submit(e)}>
+            <div class="square-publish-body">
+              <PublishCover kind={props.kind} ctrl={ctrl} />
+
+              <section class="square-block">
+                <h3 class="square-block-title">{ctrl.spec.label}</h3>
+                <Switch
                   fallback={
-                    <view.icon size={22} {...(view.iconClass ? { class: view.iconClass } : {})} />
+                    <Choices
+                      kind={props.kind}
+                      options={loaded(ctrl.options)}
+                      error={ctrl.options.error}
+                      empty={`暂无${ctrl.spec.label}`}
+                      picked={ctrl.form.picked}
+                      onPick={ctrl.pickSource}
+                    />
                   }
                 >
-                  {(i) => <img src={i().url} alt="" />}
-                </Show>
-              </button>
-              <input
-                ref={iconInput}
-                type="file"
-                accept="image/png,image/jpeg,image/webp,image/gif"
-                hidden
-                onChange={(e) => {
-                  pickIcon(e.currentTarget.files?.[0])
-                  e.currentTarget.value = ''
-                }}
-              />
-            </Show>
-            <div class="square-listing-text">
-              <input
-                class="square-listing-name"
-                aria-label="标题"
-                placeholder="标题"
-                maxLength={60}
-                value={form.title}
-                onInput={(e) => setForm('title', e.currentTarget.value)}
-              />
-              <textarea
-                class="square-listing-desc"
-                aria-label="简介"
-                placeholder="简介"
-                maxLength={500}
-                rows={2}
-                value={form.summary}
-                onInput={(e) => setForm('summary', e.currentTarget.value)}
-              />
-            </div>
-          </div>
+                  <Match when={props.kind === 'skin'}>
+                    <SkinPreview />
+                  </Match>
+                  <Match when={props.kind === 'work'}>
+                    <label class="square-search square-publish-search">
+                      <IconSearch size={14} />
+                      <input
+                        type="search"
+                        aria-label="搜索文件"
+                        placeholder="搜索工作区中的图片、视频或 PPTX"
+                        spellcheck={false}
+                        onInput={(e) => {
+                          ctrl.pickSource('')
+                          ctrl.searchWork(e.currentTarget.value)
+                        }}
+                      />
+                    </label>
+                    <Show
+                      when={workHits().length > 0}
+                      fallback={
+                        <Show when={ctrl.workReady()} fallback={<Skeleton lines={2} />}>
+                          <EmptyBox
+                            label={
+                              ctrl.workQuery().trim()
+                                ? '未找到匹配的作品文件'
+                                : '工作区暂无图片、视频或 PPTX 文件'
+                            }
+                          />
+                        </Show>
+                      }
+                    >
+                      <div class="square-thumbs" role="listbox" aria-label="文件">
+                        <For each={workHits()}>
+                          {(path) => (
+                            <button
+                              type="button"
+                              role="option"
+                              class="square-thumb"
+                              classList={{ selected: ctrl.form.picked === path }}
+                              aria-selected={ctrl.form.picked === path}
+                              onClick={() => ctrl.pickSource(path)}
+                            >
+                              <span class="square-thumb-img">
+                                <FileThumb path={path} width={240} />
+                              </span>
+                              <span class="square-thumb-name">{fileOption(path).label}</span>
+                            </button>
+                          )}
+                        </For>
+                      </div>
+                    </Show>
+                  </Match>
+                </Switch>
+              </section>
 
-          <section class="square-block">
-            <h3 class="square-block-title">{spec.label}</h3>
-            <Switch
-              fallback={
-                <Choices
-                  kind={props.kind}
-                  options={loaded(options)}
-                  error={options.error}
-                  empty={`暂无${spec.label}`}
-                  picked={form.picked}
-                  onPick={(v) => setForm('picked', v)}
-                />
-              }
-            >
-              <Match when={props.kind === 'skin'}>
-                <SkinPreview />
-              </Match>
-              <Match when={props.kind === 'work'}>
-                <label class="square-search square-publish-search">
-                  <IconSearch size={14} />
-                  <input
-                    type="search"
-                    aria-label="搜索文件"
-                    placeholder="搜索文件"
-                    spellcheck={false}
-                    onInput={(e) => {
-                      setForm('picked', '')
-                      searchWork(e.currentTarget.value)
-                    }}
+              <Show when={props.kind === 'work'}>
+                <section class="square-block">
+                  <h3 class="square-block-title">提示词（可选）</h3>
+                  <textarea
+                    class="square-editor"
+                    aria-label="提示词"
+                    placeholder="填写创作该作品使用的提示词，他人可在详情中一键复用"
+                    rows={3}
+                    value={ctrl.form.prompt}
+                    onInput={(e) => ctrl.setForm('prompt', e.currentTarget.value)}
                   />
-                </label>
-                <div class="square-thumbs" role="listbox" aria-label="文件">
-                  <For each={[...media.hits(), ...decks.hits()]}>
-                    {(path) => (
-                      <button
-                        type="button"
-                        role="option"
-                        class="square-thumb"
-                        classList={{ selected: form.picked === path }}
-                        aria-selected={form.picked === path}
-                        onClick={() => setForm('picked', path)}
-                      >
-                        <span class="square-thumb-img">
-                          <FileThumb path={path} width={240} />
-                        </span>
-                        <span class="square-thumb-name">{fileOption(path).label}</span>
-                      </button>
-                    )}
-                  </For>
-                </div>
-              </Match>
-            </Switch>
-          </section>
+                </section>
+              </Show>
 
-          <Show when={props.kind === 'work'}>
-            <section class="square-block">
-              <h3 class="square-block-title">提示词</h3>
-              <textarea
-                class="square-editor"
-                aria-label="提示词"
-                rows={4}
-                value={form.prompt}
-                onInput={(e) => setForm('prompt', e.currentTarget.value)}
-              />
-            </section>
-          </Show>
-        </div>
-        <footer class="square-publish-foot">
-          <p class="square-publish-error">{error()}</p>
-          <button type="button" class="btn-ghost" onClick={() => props.onClose()}>
-            取消
-          </button>
-          <button type="submit" class="btn-primary" disabled={busy()}>
-            发布
-          </button>
-        </footer>
-      </form>
+              <Show when={ctrl.activeError()}>
+                {(err) => (
+                  <p class="square-publish-error" role="alert">
+                    {err()}
+                  </p>
+                )}
+              </Show>
+            </div>
+
+            <footer class="square-publish-foot">
+              <span class="square-publish-meta">{ctrl.uploadSummary() ?? ctrl.missingHint()}</span>
+              <button type="button" class="btn-ghost" onClick={closeSafely}>
+                取消
+              </button>
+              <button
+                type="submit"
+                class="btn-primary"
+                disabled={ctrl.preparingCover() || Boolean(ctrl.inspectError())}
+              >
+                {ctrl.preparingCover() ? '准备中…' : props.itemId ? '发布新版本' : '发布'}
+              </button>
+            </footer>
+          </form>
+        }
+      >
+        <Match when={isRunning()}>
+          <div class="square-publish">
+            <div class="square-publish-body">
+              <PublishRunningView task={activeTask()!} />
+            </div>
+            <footer class="square-publish-foot">
+              <button type="button" class="btn-ghost" onClick={() => ctrl.setConfirmCancel(true)}>
+                取消上传
+              </button>
+              <span class="square-publish-meta" />
+              <button type="button" class="btn-primary" onClick={closeSafely}>
+                转入后台
+              </button>
+            </footer>
+          </div>
+        </Match>
+
+        <Match when={isDone()}>
+          <div class="square-publish">
+            <div class="square-publish-body center">
+              <PublishDoneView task={activeTask()!} />
+            </div>
+            <footer class="square-publish-foot">
+              <span class="square-publish-meta" />
+              <button type="button" class="btn-ghost" onClick={closeSafely}>
+                继续浏览
+              </button>
+              <button type="button" class="btn-primary" onClick={goMine}>
+                查看发布记录
+              </button>
+            </footer>
+          </div>
+        </Match>
+      </Switch>
+      <ConfirmDialog
+        open={ctrl.confirmCancel()}
+        title="取消本次发布？"
+        message="将立即中止上传并丢弃已传输的数据，已填写的表单内容会保留。"
+        confirmLabel="中止上传"
+        danger
+        onConfirm={() => {
+          ctrl.setConfirmCancel(false)
+          cancelSquarePublish()
+        }}
+        onCancel={() => ctrl.setConfirmCancel(false)}
+      />
     </dialog>
   )
 }

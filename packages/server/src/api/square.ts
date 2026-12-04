@@ -4,20 +4,21 @@
  * - `GET items`、`GET items/:id`：转交云端，条目标注本机是否已有同名项（`SquareLocal`，`square/install.ts` 的 `markInstalled`）。
  * - `GET mine`、`DELETE items/:id`：原样转交云端。应答的形状见 `@qywork/core` 的 `square.ts`。
  * - `GET files/:hash`：文件内容，按哈希保存在本机后提供（`square/files.ts`）；`content-type` 按文件头判定图片与视频。
- * - `POST install`：正文 `{ id }`，安装该条目的最新已上架版本（`square/install.ts`），返回 `{ message, canvas? }`。
+ * - `POST install`：正文 `{ id }`，安装该条目的最新已上架版本（`square/install.ts`），
+ *   按 NDJSON 流返回 `SquareInstallEvent`（阶段、下载进度、结果或失败原因）。
  * - `POST publish`：multipart，`manifest` 为 `{ title, summary, source, itemId? }`（`source` 见 `square/publish.ts`），
- *   可另带 `cover`：视频作品的封面，或插件、技能与 MCP 的图标（`PublishInput.cover`）。打包、校验后上传，
- *   返回云端的 `{ id, version, status }`；校验不通过时 422。
+ *   可另带 `cover`：作品与画布的自定义封面，或插件、技能与 MCP 的图标（`PublishInput.cover`）。
+ *   按 NDJSON 流返回 `SquarePublishEvent`（阶段、上传进度、结果或失败原因），客户端断开时中止上传。
  *
  * 未配置云端地址时 404；云端返回的失败按云端的状态码与说明返回，未取得云端答复时 400；安装失败以 409 或 422 返回原因。
  */
 
-import type { SquareCard, SquareDetail } from '@qywork/core'
+import type { SquareCard, SquareDetail, SquareInstallEvent, SquarePublishEvent } from '@qywork/core'
 import { CanvasFailure } from '../canvas/docs.ts'
 import { CloudAccountError } from '../cloud/account.ts'
 import { SquareFileError, squareFileResponse } from '../square/files.ts'
 import { installSquareItem, markInstalled } from '../square/install.ts'
-import { parsePublishSource, publishToSquare } from '../square/publish.ts'
+import { inspectPublishSource, parsePublishSource, publishToSquare } from '../square/publish.ts'
 import { type ApiHandler, json } from './types.ts'
 
 const PREFIX = '/api/square/'
@@ -31,6 +32,80 @@ function parseJson(field: unknown): unknown {
   }
 }
 const LIST_PARAMS = ['kind', 'q', 'before'] as const
+const ENCODER = new TextEncoder()
+
+/** 把已知异常转为流式错误事件中的状态码与说明；其余异常返回 null。 */
+function failureOf(err: unknown): { status: number; message: string } | null {
+  // 创作广场的失败（审核状态、许可证、校验）按云端的状态码与说明返回，不加账号服务的前缀。
+  if (err instanceof CloudAccountError) {
+    return { status: err.reply?.status ?? 400, message: err.reply?.message ?? err.message }
+  }
+  if (err instanceof CanvasFailure) return { status: err.status, message: err.message }
+  if (err instanceof SquareFileError) return { status: 502, message: err.message }
+  return null
+}
+
+/**
+ * 把一次长耗时操作（发布或安装）包装为 `application/x-ndjson` 响应流，每行一个 JSON 事件。
+ * 客户端中断连接或取消读取时中止 `signal`，由内部清理临时文件与网络请求。
+ */
+function eventStream<E>(
+  reqSignal: AbortSignal,
+  run: (emit: (event: E) => void, signal: AbortSignal) => Promise<void>,
+  toError: (status: number, message: string) => E,
+): Response {
+  const abort = new AbortController()
+  const onReqAbort = () => abort.abort(reqSignal.reason)
+  if (reqSignal.aborted) abort.abort(reqSignal.reason)
+  else reqSignal.addEventListener('abort', onReqAbort, { once: true })
+  let closed = false
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const emit = (event: E) => {
+        if (closed || abort.signal.aborted) return
+        try {
+          controller.enqueue(ENCODER.encode(`${JSON.stringify(event)}\n`))
+        } catch {
+          closed = true
+        }
+      }
+      void (async () => {
+        try {
+          await run(emit, abort.signal)
+        } catch (err) {
+          if (!abort.signal.aborted) {
+            const known = failureOf(err)
+            emit(
+              toError(
+                known?.status ?? 500,
+                known?.message ?? (err instanceof Error ? err.message : String(err)),
+              ),
+            )
+          }
+        } finally {
+          reqSignal.removeEventListener('abort', onReqAbort)
+          if (!closed) {
+            closed = true
+            try {
+              controller.close()
+            } catch {}
+          }
+        }
+      })()
+    },
+    cancel() {
+      closed = true
+      abort.abort()
+    },
+  })
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      'content-type': 'application/x-ndjson; charset=utf-8',
+      'cache-control': 'no-cache',
+    },
+  })
+}
 
 export const handleSquareApi: ApiHandler = async (url, req, d) => {
   if (!url.pathname.startsWith(PREFIX)) return null
@@ -66,6 +141,25 @@ export const handleSquareApi: ApiHandler = async (url, req, d) => {
     if (section === 'files' && id && req.method === 'GET') {
       return await squareFileResponse(account, id, req.headers.get('range'))
     }
+    if (section === 'inspect' && !id && req.method === 'POST') {
+      const body = (await req.json().catch(() => null)) as { source?: unknown } | null
+      const source = parsePublishSource(body?.source)
+      if (typeof source === 'string') {
+        return json({ error: 'invalid_request', message: source }, 400)
+      }
+      const inspected = await inspectPublishSource(source, {
+        config: d.config,
+        workspaceRoot: d.workspaceRoot,
+      })
+      return inspected.ok
+        ? json({
+            files: inspected.files,
+            bytes: inspected.bytes,
+            ...(inspected.note ? { note: inspected.note } : {}),
+            ...(inspected.images ? { images: inspected.images } : {}),
+          })
+        : json({ error: 'invalid', message: inspected.error }, 422)
+    }
     if (section === 'publish' && !id && req.method === 'POST') {
       const form = await req.formData().catch(() => null)
       const manifest = parseJson(form?.get('manifest')) as {
@@ -82,51 +176,65 @@ export const handleSquareApi: ApiHandler = async (url, req, d) => {
         )
       }
       const cover = form?.get('cover')
-      const result = await publishToSquare(
-        {
-          title: String(manifest.title ?? ''),
-          summary: String(manifest.summary ?? ''),
-          source,
-          ...(typeof manifest.itemId === 'string' && manifest.itemId
-            ? { itemId: manifest.itemId }
-            : {}),
-          ...(cover instanceof Blob ? { cover: new Uint8Array(await cover.arrayBuffer()) } : {}),
+      const coverBytes = cover instanceof Blob ? new Uint8Array(await cover.arrayBuffer()) : null
+      const input = {
+        title: String(manifest.title ?? ''),
+        summary: String(manifest.summary ?? ''),
+        source,
+        ...(typeof manifest.itemId === 'string' && manifest.itemId
+          ? { itemId: manifest.itemId }
+          : {}),
+        ...(coverBytes ? { cover: coverBytes } : {}),
+      }
+      const ctx = { account, config: d.config, workspaceRoot: d.workspaceRoot, office: d.office }
+      return eventStream<SquarePublishEvent>(
+        req.signal,
+        async (emit, signal) => {
+          const result = await publishToSquare(input, ctx, { signal, onEvent: emit })
+          if (result.ok) {
+            emit({ type: 'done', id: result.id, version: result.version, status: result.status })
+          } else {
+            emit({ type: 'error', status: 422, message: result.error })
+          }
         },
-        { account, config: d.config, workspaceRoot: d.workspaceRoot, office: d.office },
+        (status, message) => ({ type: 'error', status, message }),
       )
-      return result.ok
-        ? json({ id: result.id, version: result.version, status: result.status })
-        : json({ error: 'invalid', message: result.error }, 422)
     }
     if (section === 'install' && !id && req.method === 'POST') {
       const body = (await req.json().catch(() => null)) as { id?: unknown } | null
       if (typeof body?.id !== 'string' || !body.id) {
         return json({ error: 'invalid_request', message: '缺少条目 id' }, 400)
       }
-      const detail = await account.call<SquareDetail>(
-        `/v1/square/items/${encodeURIComponent(body.id)}`,
+      const itemId = body.id
+      return eventStream<SquareInstallEvent>(
+        req.signal,
+        async (emit, signal) => {
+          emit({ type: 'stage', stage: 'fetch' })
+          const detail = await account.call<SquareDetail>(
+            `/v1/square/items/${encodeURIComponent(itemId)}`,
+            { signal },
+          )
+          const result = await installSquareItem(
+            detail,
+            { account, canvas: d.canvas, workspaceRoot: d.workspaceRoot },
+            { signal, onEvent: emit },
+          )
+          if (result.ok) {
+            emit({
+              type: 'done',
+              message: result.message,
+              ...(result.canvas ? { canvas: result.canvas } : {}),
+            })
+          } else {
+            emit({ type: 'error', status: result.status, message: result.error })
+          }
+        },
+        (status, message) => ({ type: 'error', status, message }),
       )
-      const result = await installSquareItem(detail, {
-        account,
-        canvas: d.canvas,
-        workspaceRoot: d.workspaceRoot,
-      })
-      return result.ok
-        ? json({ message: result.message, ...(result.canvas ? { canvas: result.canvas } : {}) })
-        : json({ error: 'install_failed', message: result.error }, result.status)
     }
   } catch (err) {
-    // 创作广场的失败（审核状态、许可证、校验）按云端的状态码与说明返回，不加账号服务的前缀。
-    if (err instanceof CloudAccountError) {
-      return json(
-        { error: 'cloud', message: err.reply?.message ?? err.message },
-        err.reply?.status ?? 400,
-      )
-    }
-    if (err instanceof CanvasFailure) {
-      return json({ error: 'install_failed', message: err.message }, err.status)
-    }
-    if (err instanceof SquareFileError) return json({ error: 'file', message: err.message }, 502)
+    const known = failureOf(err)
+    if (known) return json({ error: 'square_failed', message: known.message }, known.status)
     throw err
   }
   return null

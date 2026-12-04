@@ -13,6 +13,7 @@ import { activePet } from './components/appearance/active-pet.ts'
 import { PersonalBackdrop } from './components/appearance/PersonalBackdrop.tsx'
 import { Composer } from './components/Composer.tsx'
 import { Sidebar } from './components/Sidebar.tsx'
+import { SquareNotices } from './components/square/SquareNotices.tsx'
 import { Tooltip } from './components/Tooltip.tsx'
 import { Transcript } from './components/Transcript.tsx'
 import { closeOnBack } from './lib/back-stack.ts'
@@ -424,6 +425,7 @@ export function App() {
         </Suspense>
       </Show>
       <Tooltip />
+      <SquareNotices />
       {/* 设置以弹窗形式打开：修改一项后即可关闭，无需替换整个会话视图。 */}
       <Show when={settingsPage()}>
         <Suspense>

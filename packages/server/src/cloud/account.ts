@@ -431,16 +431,21 @@ export class CloudAccount {
    * 不重发时账号窗口的每项读取都以该错误结束，须由用户逐次重试。
    * 超时不重发：等待时间会按重发次数成倍增加。不要用于写入请求：连接失败时无法确定云端是否已收到。
    */
-  private async read(path: string, headers: Record<string, string> = {}): Promise<Response> {
+  private async read(
+    path: string,
+    headers: Record<string, string> = {},
+    signal?: AbortSignal,
+  ): Promise<Response> {
+    const sig = () => (signal ? AbortSignal.any([this.timeout(), signal]) : this.timeout())
     for (const delay of this.resendDelaysMs) {
       try {
-        return await fetch(`${this.origin}${path}`, { headers, signal: this.timeout() })
+        return await fetch(`${this.origin}${path}`, { headers, signal: sig() })
       } catch (err) {
-        if ((err as { name?: string } | null)?.name === 'TimeoutError') throw err
+        if (signal?.aborted || (err as { name?: string } | null)?.name === 'TimeoutError') throw err
         await Bun.sleep(delay)
       }
     }
-    return fetch(`${this.origin}${path}`, { headers, signal: this.timeout() })
+    return fetch(`${this.origin}${path}`, { headers, signal: sig() })
   }
 
   async state(): Promise<CloudState> {
@@ -741,22 +746,29 @@ export class CloudAccount {
     let res: Response
     const authorization = `Bearer ${provider.apiKey}`
     const url = `${this.origin}${path}`
+    const { signal, ...rest } = init
     try {
       res =
         idleMs !== undefined
           ? await fetchWithIdle(
               url,
-              { ...init, headers: { ...init.headers, authorization } },
+              { ...rest, headers: { ...rest.headers, authorization } },
               idleMs,
+              signal ?? undefined,
             )
-          : init.method
+          : rest.method
             ? await fetch(url, {
-                ...init,
-                headers: { ...init.headers, authorization },
-                signal: this.timeout(),
+                ...rest,
+                headers: { ...rest.headers, authorization },
+                signal: signal ? AbortSignal.any([this.timeout(), signal]) : this.timeout(),
               })
-            : await this.read(path, { ...(init.headers as Record<string, string>), authorization })
+            : await this.read(
+                path,
+                { ...(rest.headers as Record<string, string>), authorization },
+                signal ?? undefined,
+              )
     } catch (err) {
+      if (signal?.aborted) throw err
       if (err instanceof TransferStalled)
         throw new CloudAccountError(`${err.message}，请检查网络后重试`)
       throw unreachable(err)

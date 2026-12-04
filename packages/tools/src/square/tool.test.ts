@@ -145,6 +145,20 @@ describe('square：发布', () => {
     expect(sent[0]!.cover).toEqual(PNG)
   })
 
+  test('画布与图片作品也可携带 cover 封面路径', async () => {
+    const { sent, run } = setup()
+    const out = await run({
+      action: 'publish',
+      kind: 'canvas',
+      target: 'demo.canvas.json',
+      title: '分镜画布',
+      cover: 'icon.png',
+    })
+    expect(out.status).toBe('success')
+    expect(sent[0]!.source).toEqual({ kind: 'canvas', path: 'demo.canvas.json' })
+    expect(sent[0]!.cover).toEqual(PNG)
+  })
+
   test('端口的拒绝原因原样返回', async () => {
     const { run } = setup({ ok: false, error: '标题不能为空' })
     const out = await run({ action: 'publish', kind: 'skin', title: ' ' })
