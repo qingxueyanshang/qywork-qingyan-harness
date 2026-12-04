@@ -1,9 +1,40 @@
 /* 创作广场：弹窗、条目列表、详情、发布记录、发布窗口与全局轻量通知。
  *
- * 由 `../app.css` 引入；不要单独 import 本文件。 */
+ * 由 `../app.css` 引入；不要单独 import 本文件。
+ *
+ * 版式约定（本文件内各处共同遵守）：
+ * - 按钮只有一种尺寸：`.square-dialog` 与 `.square-publish-dialog` 内（含其中的确认框）的
+ *   `.btn-primary` / `.btn-ghost` 同为 26px 高、12px 字号、6px 圆角，不在各处另设尺寸。
+ * - 不用分隔线划分区域：左栏与右栏、正文与底栏靠底色与间距区分。
+ * - 文字三级灰阶：名称 `--text-primary`，简介与说明 `--text-secondary`，来源与提示 `--text-tertiary`。
+ * - 圆角：按钮、标签与输入框 6px，状态行 8px，卡片 10px；进度条两端为全圆角。 */
+
+/* ── 按钮（广场内统一尺寸） ── */
+.square-dialog :is(.btn-primary, .btn-ghost),
+.square-publish-dialog :is(.btn-primary, .btn-ghost) {
+  flex: none;
+  align-self: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 12px;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+.square-dialog .btn-ghost.danger-text {
+  color: var(--danger);
+}
+.square-dialog .btn-ghost.danger-text:hover:not(:disabled) {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
 
 /* ── 弹窗 ──
- * 左栏为类型与底部锚定的传输任务/发布记录，右栏为标题行与内容，尺寸固定（B9）。 */
+ * 左栏为类型与底部的发布记录，右栏为标题行与内容，尺寸固定（B9）。 */
 .square-dialog {
   width: min(1040px, 100%);
   height: min(700px, 100%);
@@ -24,7 +55,6 @@
   padding: var(--s-4) var(--s-2) var(--s-3);
   overflow-y: auto;
   background: var(--bg-sunken);
-  border-right: 1px solid var(--border-subtle);
 }
 .square-nav svg {
   flex: none;
@@ -40,11 +70,14 @@
 }
 .square-nav-badge {
   margin-left: auto;
+  min-width: 18px;
   padding: 1px 6px;
+  box-sizing: border-box;
   border-radius: var(--r-full);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   line-height: 1.4;
+  text-align: center;
   background: var(--accent-soft);
   color: var(--accent);
 }
@@ -53,13 +86,13 @@
   color: var(--danger);
 }
 
-/* 左栏底锚的进行中传输任务卡。 */
+/* 左栏的后台发布任务卡：进行中显示进度，结束后显示结果，点击进入对应位置。 */
 .square-nav-task {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
   width: 100%;
-  padding: 8px 10px;
+  padding: 9px 10px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--r-md);
   background: var(--bg-raised);
@@ -69,21 +102,21 @@
   transition: border-color var(--t-fast) var(--ease);
 }
 .square-nav-task:hover {
-  border-color: var(--accent);
-}
-.square-nav-task.static {
-  cursor: default;
-}
-.square-nav-task.static:hover {
-  border-color: var(--border-subtle);
+  border-color: var(--border-strong);
 }
 .square-nav-task-top {
   display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
-  font-size: var(--fs-xs);
+  font-size: var(--fs-sm);
   color: var(--text-primary);
+}
+.square-nav-task-top svg {
+  color: var(--accent);
+}
+.square-nav-task.error .square-nav-task-top svg {
+  color: var(--danger);
 }
 .square-nav-task-title {
   flex: 1;
@@ -95,9 +128,16 @@
 }
 .square-nav-task-pct {
   flex: none;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--accent);
   font-variant-numeric: tabular-nums;
+}
+.square-nav-task-note {
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+}
+.square-nav-task.error .square-nav-task-note {
+  color: var(--danger);
 }
 
 .square-pane {
@@ -114,32 +154,28 @@
   z-index: 1;
 }
 
-/* 标题行位于滚动区之外，无底部分隔线。 */
+/* 标题行高度固定：列表、详情与发布记录切换时，下方内容的起点不移动。 */
 .square-head {
   flex: none;
+  height: 56px;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: var(--s-2);
-  min-height: 36px;
-  padding: var(--s-3) var(--s-10) var(--s-3) var(--s-6);
-}
-.square-crumb {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
+  padding: 0 var(--s-10) 0 var(--s-6);
 }
 .square-crumb-back {
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  height: 24px;
-  padding: 0 6px 0 2px;
-  margin-left: -4px;
-  border-radius: var(--r-xs);
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px 0 4px;
+  margin-left: -6px;
+  border-radius: var(--r-sm);
   color: var(--text-secondary);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-md);
+  font-weight: 500;
   cursor: pointer;
   transition:
     background var(--t-fast) var(--ease),
@@ -147,21 +183,6 @@
 }
 .square-crumb-back:hover {
   background: var(--bg-hover);
-  color: var(--text-primary);
-}
-.square-crumb-sep {
-  flex: none;
-  color: var(--text-tertiary);
-  font-size: var(--fs-sm);
-}
-.square-crumb-cur {
-  margin: 0;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--fs-md);
-  font-weight: 600;
   color: var(--text-primary);
 }
 .square-head-actions {
@@ -176,11 +197,13 @@
   gap: 6px;
   width: 200px;
   height: 26px;
+  box-sizing: border-box;
   padding: 0 var(--s-2);
   border: 1px solid var(--border-default);
   border-radius: var(--r-sm);
   background: var(--bg-inset);
   color: var(--text-tertiary);
+  transition: border-color var(--t-fast) var(--ease);
 }
 .square-search:focus-within {
   border-color: var(--border-focus);
@@ -199,13 +222,8 @@
   font-size: var(--fs-sm);
   outline: none;
 }
-.square-publish-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 26px;
-  padding: 0 11px;
-  font-size: var(--fs-xs);
+.square-search input::placeholder {
+  color: var(--text-tertiary);
 }
 .square-scroll {
   flex: 1;
@@ -225,31 +243,122 @@
   word-break: break-word;
 }
 
-/* ── 共用细进度条（匹配系统强调色） ── */
+/* ── 进度条（强调色，两端全圆角） ── */
 .square-bar {
   width: 100%;
-  height: 3px;
+  height: 4px;
+  flex: none;
   border-radius: var(--r-full);
-  background: var(--border-subtle);
+  background: var(--bg-active);
   overflow: hidden;
 }
 .square-bar-fill {
   height: 100%;
   border-radius: var(--r-full);
   background: var(--accent);
-  transition: width 120ms linear;
+  transition: width 160ms ease-out;
 }
 .square-bar-fill.indeterminate {
-  width: 40%;
-  animation: square-slide 1.1s ease-in-out infinite;
+  width: 36%;
+  animation: square-slide 1.2s ease-in-out infinite;
 }
 @keyframes square-slide {
   0% {
     transform: translateX(-100%);
   }
   100% {
-    transform: translateX(260%);
+    transform: translateX(280%);
   }
+}
+
+/* ── 状态行：操作的进度或结果，列表行、详情页共用 ── */
+.square-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 7px 12px;
+  border-radius: var(--r-md);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+.square-status-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.square-status-text {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
+}
+.square-status.accent {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.square-status.warning {
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+  color: var(--warning);
+}
+.square-status.danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.square-status.busy {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 7px;
+  background: var(--bg-inset);
+  color: var(--text-secondary);
+}
+.square-status-link {
+  flex: none;
+  padding: 0;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: inherit;
+  cursor: pointer;
+  transition: opacity var(--t-fast) var(--ease);
+}
+.square-status-link:hover {
+  opacity: 0.75;
+}
+
+/* ── 读取中的占位（与内容同形） ── */
+.square-skeleton {
+  display: block;
+}
+.square-skel {
+  background: var(--bg-active);
+  animation: skeleton-pulse 1.4s ease-in-out infinite;
+}
+.square-skel.line {
+  display: block;
+  width: 72%;
+  height: 10px;
+  border-radius: var(--r-full);
+}
+.square-skel.line.short {
+  width: 40%;
+}
+.square-skel.line.title {
+  width: 46%;
+  height: 16px;
+}
+.square-skel.block {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 7;
+  border-radius: var(--r-lg);
+}
+.square-icon.square-skel,
+.square-cover.square-skel {
+  border-color: transparent;
+}
+.square-mine-skel {
+  gap: 10px;
 }
 
 /* ── 条目列表 ── */
@@ -275,6 +384,7 @@
 .square-tile:hover {
   border-color: var(--border-strong);
 }
+/* 封面区按 16:10 占位，图片绝对定位铺满：图片读取完成前后封面区高度不变。 */
 .square-cover {
   position: relative;
   display: grid;
@@ -285,6 +395,8 @@
   overflow: hidden;
 }
 .square-cover img {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -297,13 +409,15 @@
 }
 .square-tile-badge {
   position: absolute;
-  top: 6px;
-  right: 6px;
-  padding: 1px 6px;
-  border-radius: var(--r-xs);
+  top: 8px;
+  right: 8px;
+  z-index: 1;
+  padding: 2px 7px;
+  border-radius: var(--r-sm);
   background: rgba(0, 0, 0, 0.56);
   color: #fff;
-  font-size: 11px;
+  font-size: var(--fs-xs);
+  font-weight: 500;
   line-height: 1.4;
   backdrop-filter: blur(4px);
 }
@@ -314,24 +428,16 @@
 .square-tile-text {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: var(--s-2) var(--s-3) 10px;
+  gap: 4px;
+  padding: 10px var(--s-3) 12px;
 }
-.square-tile-meta {
+.square-tile-progress {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-.square-tile-status {
-  padding: 4px var(--s-3) 6px;
-  border-top: 1px solid var(--border-subtle);
-  font-size: var(--fs-xs);
-  color: var(--accent);
-  background: var(--accent-soft);
+  flex-direction: column;
+  gap: 5px;
 }
 
-/* 双列行：图标、标题与来源名、简介，右侧为紧凑操作；底缘为独立的进度/结果状态带，不覆盖简介。 */
+/* 双列行：图标、标题与来源、简介，右侧为操作按钮；状态行位于行底，不覆盖简介。 */
 .square-list {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -352,15 +458,10 @@
 }
 .square-row-body {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: var(--s-2);
   min-width: 0;
   padding-right: var(--s-3);
-}
-.square-row-body > .btn-ghost {
-  margin-top: var(--s-3);
-  height: 24px;
-  padding: 0 9px;
 }
 .square-row-main {
   flex: 1;
@@ -372,55 +473,8 @@
   padding: var(--s-3);
   text-align: left;
 }
-.square-row-status {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 6px var(--s-3);
-  border-top: 1px solid var(--border-subtle);
-  font-size: var(--fs-xs);
-  line-height: 1.4;
-}
-.square-row-status-line {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-.square-row-status-text {
-  flex: 1;
-  min-width: 0;
-  word-break: break-word;
-}
-.square-row-status.accent {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-.square-row-status.warning {
-  background: color-mix(in srgb, var(--warning) 12%, transparent);
-  color: var(--warning);
-}
-.square-row-status.danger {
-  background: var(--danger-soft);
-  color: var(--danger);
-}
-.square-row-status.busy {
-  background: var(--bg-raised);
-  color: var(--text-secondary);
-}
-.square-status-link {
-  flex: none;
-  padding: 1px 7px;
-  border: 1px solid currentColor;
-  border-radius: var(--r-xs);
-  font-size: 11px;
-  font-weight: 500;
-  color: inherit;
-  cursor: pointer;
-  transition: opacity var(--t-fast) var(--ease);
-}
-.square-status-link:hover {
-  opacity: 0.8;
+.square-row > .square-status {
+  margin: 0 var(--s-3) var(--s-3);
 }
 
 .square-icon {
@@ -446,7 +500,7 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 .square-row-title {
   display: flex;
@@ -478,7 +532,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: var(--fs-sm);
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
 }
 .square-row .square-desc {
   display: -webkit-box;
@@ -489,7 +543,7 @@
 }
 .square-error {
   margin: 0;
-  padding: 8px 10px;
+  padding: 8px 12px;
   border-radius: var(--r-md);
   background: var(--danger-soft);
   color: var(--danger);
@@ -503,25 +557,12 @@
 .square-detail {
   display: flex;
   flex-direction: column;
-  gap: var(--s-5);
-}
-.square-detail-head {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-3);
+  gap: var(--s-4);
 }
 .square-detail-top {
   display: flex;
-  align-items: flex-start;
-  gap: var(--s-4);
-}
-.square-detail-top > .btn-primary {
-  height: 26px;
-  padding: 0 12px;
-  font-size: var(--fs-xs);
-  display: inline-flex;
   align-items: center;
-  justify-content: center;
+  gap: var(--s-4);
 }
 .square-detail .square-icon {
   width: 48px;
@@ -534,7 +575,7 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--s-1);
+  gap: 6px;
 }
 .square-detail-title {
   margin: 0;
@@ -561,86 +602,27 @@
   color: var(--text-primary);
   text-decoration: underline;
 }
+.square-official,
+.square-meta-chip {
+  padding: 2px 7px;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+}
 .square-official {
-  padding: 1px 6px;
-  border-radius: var(--r-xs);
   background: var(--accent-soft);
   color: var(--accent);
-  font-size: var(--fs-xs);
-  white-space: nowrap;
 }
 .square-meta-chip {
-  padding: 1px 6px;
-  border-radius: var(--r-xs);
-  background: var(--bg-sunken);
-  border: 1px solid var(--border-subtle);
+  background: var(--bg-inset);
   color: var(--text-secondary);
-  font-size: var(--fs-xs);
-  white-space: nowrap;
-}
-.square-detail-status {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px 12px;
-  border-radius: var(--r-md);
-  font-size: var(--fs-sm);
-  line-height: 1.5;
-}
-.square-detail-status.accent {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-.square-detail-status.warning {
-  background: color-mix(in srgb, var(--warning) 12%, transparent);
-  color: var(--warning);
-}
-.square-detail-status.danger {
-  background: var(--danger-soft);
-  color: var(--danger);
-}
-.square-detail-status.busy {
-  background: var(--bg-sunken);
-  border: 1px solid var(--border-subtle);
-  color: var(--text-secondary);
-}
-.square-detail-skeleton {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-4);
-}
-.square-detail-skeleton-head {
-  display: flex;
-  align-items: center;
-  gap: var(--s-4);
-}
-.square-skeleton-avatar {
-  width: 48px;
-  height: 48px;
-  border-radius: var(--r-lg);
-  background: var(--bg-sunken);
-}
-.square-skeleton-lines {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.square-skeleton-media {
-  width: 100%;
-  height: 220px;
-  border-radius: var(--r-lg);
-  background: var(--bg-sunken);
-}
-.square-detail-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-4);
 }
 .square-summary {
   margin: 0;
   font-size: var(--fs-base);
-  line-height: 1.6;
+  line-height: 1.65;
   color: var(--text-secondary);
   white-space: pre-wrap;
 }
@@ -655,14 +637,16 @@
   font-weight: 600;
   color: var(--text-secondary);
 }
+/* 预览媒体按 16:10 占位、内容完整显示：读取完成前后高度不变。 */
 .square-media {
   display: block;
-  align-self: flex-start;
+  width: 100%;
+  aspect-ratio: 16 / 10;
   object-fit: contain;
-  max-width: 100%;
-  max-height: 420px;
-  border-radius: var(--r-md);
+  border-radius: var(--r-lg);
   border: 1px solid var(--border-subtle);
+  background: var(--bg-sunken);
+  box-sizing: border-box;
 }
 .square-pages {
   display: flex;
@@ -670,10 +654,14 @@
   gap: var(--s-3);
 }
 .square-pages img {
-  align-self: flex-start;
-  max-width: 100%;
-  border-radius: var(--r-md);
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+  box-sizing: border-box;
+  border-radius: var(--r-lg);
   border: 1px solid var(--border-subtle);
+  background: var(--bg-sunken);
 }
 .square-frames {
   display: grid;
@@ -713,7 +701,7 @@
   display: flex;
   align-items: center;
   gap: var(--s-2);
-  padding: 5px var(--s-2);
+  padding: 6px var(--s-2);
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
   color: var(--text-secondary);
@@ -729,25 +717,25 @@
   white-space: nowrap;
 }
 
-/* ── 发布记录 ── 语义分层标签与刚提交条目高亮。 */
+/* ── 发布记录 ── 审核状态分层标签与刚提交条目的高亮。 */
 .square-mine-item.highlighted .entry-card {
-  border-color: var(--accent);
-  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg-sunken));
 }
 .square-mine-tags {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   flex-wrap: wrap;
 }
 .square-status-pill {
   display: inline-flex;
   align-items: center;
-  padding: 1px 7px;
-  border-radius: var(--r-xs);
+  padding: 2px 7px;
+  border-radius: var(--r-sm);
   font-size: var(--fs-xs);
   font-weight: 500;
-  line-height: 1.45;
+  line-height: 1.4;
 }
 .square-status-pill.pending {
   background: var(--accent-soft);
@@ -769,13 +757,6 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-}
-.square-mine-actions .btn-ghost {
-  height: 24px;
-  padding: 0 9px;
-}
-.square-mine-actions .danger-text {
-  color: var(--danger);
 }
 
 /* ── 发布窗口 ── */
@@ -826,7 +807,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--s-4);
-  padding: var(--s-2) var(--s-4) var(--s-5) var(--s-6);
+  padding: var(--s-2) var(--s-4) var(--s-4) var(--s-6);
 }
 .square-publish-body.center {
   justify-content: center;
@@ -836,19 +817,7 @@
   display: flex;
   align-items: center;
   gap: var(--s-2);
-  padding: var(--s-3) var(--s-6);
-  border-top: 1px solid var(--border-subtle);
-}
-.square-publish-foot .btn-primary,
-.square-publish-foot .btn-ghost {
-  flex: none;
-  align-self: auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 26px;
-  padding: 0 12px;
-  font-size: var(--fs-xs);
+  padding: var(--s-2) var(--s-6) var(--s-4);
 }
 .square-publish-meta {
   flex: 1;
@@ -856,13 +825,13 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--fs-xs);
+  font-size: var(--fs-sm);
   color: var(--text-tertiary);
 }
 /* 完整多行报错，不截断。 */
 .square-publish-error {
   margin: 0;
-  padding: 8px 10px;
+  padding: 8px 12px;
   border-radius: var(--r-md);
   background: var(--danger-soft);
   color: var(--danger);
@@ -872,7 +841,7 @@
   word-break: break-word;
 }
 
-/* 发布窗口顶部：封面/图标与右侧表单齐平，无多余套娃外框。 */
+/* 发布窗口顶部：封面或图标与右侧表单顶端对齐。 */
 .square-cover-section {
   display: flex;
   flex-direction: column;
@@ -892,7 +861,7 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
 }
 .square-listing-thumb {
   position: relative;
@@ -903,7 +872,7 @@
   height: 60px;
   padding: 0;
   border: 1px solid var(--border-default);
-  border-radius: var(--r-md);
+  border-radius: var(--r-lg);
   background: var(--bg-sunken);
   color: var(--text-secondary);
   overflow: hidden;
@@ -926,7 +895,7 @@
   place-items: center;
   background: rgba(0, 0, 0, 0.56);
   color: #fff;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: 500;
   opacity: 0;
   transition: opacity var(--t-fast) var(--ease);
@@ -935,12 +904,13 @@
   opacity: 1;
 }
 .square-icon-caption {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-tertiary);
   white-space: nowrap;
 }
 
-/* 16:10 封面区（画布、作品、宠物、皮肤），与右侧表单顶底齐平。 */
+/* 16:10 封面区（画布、作品、宠物、皮肤）。图片绝对定位铺满，不按自身尺寸撑开封面区：
+   按自身尺寸撑开时，宠物等较高的图片只露出上半部分。 */
 .square-cover-box {
   position: relative;
   flex: none;
@@ -952,9 +922,10 @@
   place-items: center;
   width: 176px;
   aspect-ratio: 16 / 10;
+  box-sizing: border-box;
   padding: 0;
   border: 1px solid var(--border-default);
-  border-radius: var(--r-md);
+  border-radius: var(--r-lg);
   background: var(--bg-sunken);
   color: var(--text-tertiary);
   overflow: hidden;
@@ -965,7 +936,6 @@
   border-color: var(--accent);
 }
 .square-cover-stage.readonly {
-  flex: none;
   cursor: default;
   border-color: var(--border-subtle);
 }
@@ -974,6 +944,8 @@
 }
 .square-cover-stage img,
 .square-cover-stage video {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -991,31 +963,33 @@
   gap: 4px;
   padding: 0 8px;
   text-align: center;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-tertiary);
 }
 .square-cover-badge {
   position: absolute;
   left: 6px;
   bottom: 6px;
-  padding: 1px 6px;
-  border-radius: var(--r-xs);
+  z-index: 1;
+  padding: 2px 6px;
+  border-radius: var(--r-sm);
   background: rgba(0, 0, 0, 0.58);
   color: #fff;
-  font-size: 10px;
+  font-size: var(--fs-xs);
   line-height: 1.4;
   pointer-events: none;
 }
 .square-cover-hover {
   position: absolute;
   inset: 0;
+  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 5px;
   background: rgba(0, 0, 0, 0.52);
   color: #fff;
-  font-size: var(--fs-xs);
+  font-size: var(--fs-sm);
   font-weight: 500;
   opacity: 0;
   transition: opacity var(--t-fast) var(--ease);
@@ -1025,13 +999,13 @@
 }
 .square-cover-clear {
   position: absolute;
-  top: -6px;
-  right: -6px;
-  z-index: 1;
+  top: -7px;
+  right: -7px;
+  z-index: 2;
   display: grid;
   place-items: center;
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   padding: 0;
   border: 1px solid var(--border-default);
   border-radius: 50%;
@@ -1050,7 +1024,7 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 .square-listing-name,
 .square-listing-desc {
@@ -1101,7 +1075,7 @@
   gap: var(--s-2);
 }
 .square-cover-strip-label {
-  font-size: var(--fs-xs);
+  font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--text-secondary);
 }
@@ -1127,7 +1101,7 @@
   border-radius: var(--r-md);
   background: var(--bg-sunken);
   color: var(--text-tertiary);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   overflow: hidden;
   cursor: pointer;
   transition: border-color var(--t-fast) var(--ease);
@@ -1145,6 +1119,8 @@
   box-shadow: inset 0 0 0 1px var(--accent);
 }
 .square-cover-opt img {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -1154,6 +1130,7 @@
   position: absolute;
   top: 4px;
   right: 4px;
+  z-index: 1;
   display: grid;
   place-items: center;
   width: 16px;
@@ -1163,19 +1140,19 @@
   color: var(--accent-fg);
 }
 
-/* 视频 4px 滑块选帧条 */
+/* 视频选帧条 */
 .square-video-scrubber {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 7px 10px;
+  padding: 8px 12px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--r-md);
   background: var(--bg-sunken);
 }
 .square-video-label {
   flex: none;
-  font-size: var(--fs-xs);
+  font-size: var(--fs-sm);
   color: var(--text-secondary);
 }
 .square-video-range {
@@ -1197,7 +1174,7 @@
 .square-progress-view {
   display: flex;
   flex-direction: column;
-  gap: var(--s-4);
+  gap: var(--s-5);
   padding-top: var(--s-2);
 }
 .square-progress-summary {
@@ -1232,7 +1209,7 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
 }
 .square-progress-pct {
   flex: none;
@@ -1247,7 +1224,7 @@
   list-style: none;
   display: flex;
   flex-direction: column;
-  gap: var(--s-3);
+  gap: var(--s-4);
 }
 .square-step {
   display: flex;
@@ -1260,11 +1237,12 @@
   place-items: center;
   width: 22px;
   height: 22px;
+  box-sizing: border-box;
   border-radius: 50%;
-  border: 1px solid var(--border-default);
+  border: 1.5px solid var(--border-default);
   background: var(--bg-sunken);
   color: var(--text-tertiary);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: 600;
 }
 .square-step-dot.active {
@@ -1282,8 +1260,8 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding-top: 1px;
+  gap: 6px;
+  padding-top: 2px;
 }
 .square-step-row {
   display: flex;
@@ -1305,11 +1283,6 @@
   font-size: var(--fs-xs);
   color: var(--text-tertiary);
 }
-.square-progress-note {
-  margin: 0;
-  font-size: var(--fs-xs);
-  color: var(--text-tertiary);
-}
 .square-done-card {
   display: flex;
   flex-direction: column;
@@ -1321,8 +1294,8 @@
 .square-done-badge {
   display: grid;
   place-items: center;
-  width: 44px;
-  height: 44px;
+  width: 48px;
+  height: 48px;
   border-radius: 50%;
   background: var(--accent-soft);
   color: var(--accent);
@@ -1337,15 +1310,8 @@
   margin: 0;
   max-width: 380px;
   font-size: var(--fs-sm);
-  line-height: 1.6;
+  line-height: 1.65;
   color: var(--text-secondary);
-}
-.square-done-hint {
-  padding: 3px 10px;
-  border-radius: var(--r-full);
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: var(--fs-xs);
 }
 
 /* 本机内容的选择卡片：两列，选中的一张以强调色描边。 */
@@ -1359,7 +1325,7 @@
   align-items: center;
   gap: var(--s-3);
   min-width: 0;
-  padding: 9px var(--s-3);
+  padding: 10px var(--s-3);
   border: 1px solid var(--border-subtle);
   border-radius: var(--r-lg);
   background: var(--bg-sunken);
@@ -1388,7 +1354,8 @@
 /* 作品的文件：搜索框与缩略图网格。 */
 .square-publish-search {
   width: auto;
-  height: 30px;
+  height: 32px;
+  border-radius: var(--r-md);
 }
 .square-thumbs {
   display: grid;
@@ -1415,6 +1382,7 @@
   box-shadow: inset 0 0 0 1px var(--accent);
 }
 .square-thumb-img {
+  position: relative;
   display: grid;
   place-items: center;
   aspect-ratio: 4 / 3;
@@ -1424,13 +1392,15 @@
 }
 .square-thumb-img img,
 .square-thumb-img video {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
 }
 .square-thumb-name {
-  padding: 5px var(--s-2);
+  padding: 6px var(--s-2);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1513,11 +1483,11 @@
   height: 20px;
   margin-top: auto;
   margin-left: auto;
-  border-radius: var(--r-xs);
+  border-radius: var(--r-sm);
   background: var(--accent);
 }
 
-/* ── 全局轻量通知（右下角） ── */
+/* ── 全局轻量通知（右下角）：只在创作广场关闭时送达后台完成的结果 ── */
 .square-toast-stack {
   position: fixed;
   right: 16px;
@@ -1533,7 +1503,7 @@
   pointer-events: auto;
   display: flex;
   align-items: flex-start;
-  gap: 9px;
+  gap: 10px;
   padding: 10px 12px;
   border: 1px solid var(--border-default);
   border-radius: var(--r-lg);
@@ -1568,7 +1538,7 @@
   font-size: var(--fs-sm);
   font-weight: 500;
   color: var(--text-primary);
-  line-height: 1.4;
+  line-height: 1.45;
   word-break: break-word;
 }
 .square-toast-detail {
@@ -1585,17 +1555,28 @@
 }
 .square-toast-action {
   padding: 0;
-  font-size: var(--fs-xs);
-  font-weight: 500;
+  font-size: var(--fs-sm);
+  font-weight: 600;
   color: var(--accent);
   cursor: pointer;
 }
 .square-toast-action:hover {
-  text-decoration: underline;
+  opacity: 0.75;
 }
 .square-toast-close {
   flex: none;
   margin: -2px -4px 0 0;
+}
+
+/* 图标线宽比全局的 1.5 略粗一档：广场中的图标多在色块之上，1.5 显得发虚。
+   放在文件末尾：其中的选择器特异性高于上文同一元素的规则。 */
+.square-dialog .nav-item svg,
+.square-dialog .square-icon svg,
+.square-dialog .square-cover svg,
+.square-dialog .square-files svg,
+.square-dialog .square-crumb-back svg,
+.square-dialog .square-search svg {
+  stroke-width: 1.7;
 }
 
 /* 窄屏 */
@@ -1614,8 +1595,6 @@
     overflow-x: auto;
     overflow-y: hidden;
     padding: var(--s-2);
-    border-right: none;
-    border-bottom: 1px solid var(--border-subtle);
   }
   .square-nav .nav-list {
     flex-direction: row;
@@ -1628,17 +1607,17 @@
     margin-top: 0;
     margin-left: var(--s-2);
     padding-top: 0;
-    padding-left: var(--s-2);
     flex-direction: row;
     align-items: center;
-    border-left: 1px solid var(--border-subtle);
   }
   .square-nav-task {
     display: none;
   }
   .square-head {
+    height: auto;
+    min-height: 56px;
     flex-wrap: wrap;
-    padding: var(--s-2) var(--s-10) var(--s-3) var(--s-3);
+    padding: var(--s-2) var(--s-10) var(--s-2) var(--s-3);
   }
   .square-search {
     width: 160px;

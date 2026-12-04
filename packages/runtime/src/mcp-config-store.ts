@@ -177,6 +177,33 @@ export async function mergeMcpServers(
   })
 }
 
+/**
+ * 从该层的 `mcp.json` 中删除一个 server，并刷新同一配置根的连接。该层没有此 server 时返回 `missing`，
+ * 文件无法解析时返回 `invalid`，不改写文件。
+ */
+export async function removeMcpServer(
+  workspaceRoot: string,
+  scope: WritableMcpScope,
+  name: string,
+): Promise<{ ok: true } | { ok: false; kind: 'invalid' | 'missing'; error: string }> {
+  const removed = await withFileLocks([configFile(workspaceRoot, scope)], async () => {
+    const layer = await loadLayer(workspaceRoot, scope)
+    if (!layer.ok) return { ok: false as const, kind: 'invalid' as const, error: layer.error }
+    if (!(name in layer.doc.servers)) {
+      return {
+        ok: false as const,
+        kind: 'missing' as const,
+        error: `该层没有名为 ${name} 的 server`,
+      }
+    }
+    delete layer.doc.servers[name]
+    await saveLayer(layer.doc)
+    return { ok: true as const }
+  })
+  if (removed.ok) await refreshExtensions(workspaceRoot, scope === 'global').catch(() => {})
+  return removed
+}
+
 /** 该层已配置的 server 名称，与 `mergeMcpServers` 的同名冲突判定读取同一文件；文件无法解析时为空数组。 */
 export async function mcpServerNames(
   workspaceRoot: string,

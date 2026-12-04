@@ -1,9 +1,10 @@
 import type { SquareDetail, SquareMetaByKind } from '@qywork/core'
-import { createEffect, createResource, Show } from 'solid-js'
+import { createResource, Show } from 'solid-js'
 import { loaded, suspendUntil } from '../../lib/resource.ts'
 import { openLinkInPanel } from '../../lib/store/index.ts'
 import { formatBytes, setSquareOpen, squareDetail } from '../../lib/store/square.ts'
 import { LoadState } from '../settings/LoadState.tsx'
+import { ActionButton, ActionStatus } from './ActionControls.tsx'
 import { ACTIONS, createActionRunner } from './actions.ts'
 import { SquareIcon } from './kinds.tsx'
 import { PREVIEWS } from './previews.tsx'
@@ -37,34 +38,30 @@ function contentMetaChip(d: SquareDetail): string | null {
   return null
 }
 
-/** 详情骨架屏：包含图标位、标题行与内容区占位。 */
+/** 详情占位：与信息区同形（图标、标题与来源行、简介），读取完成时信息区不发生位移。 */
 function DetailSkeleton() {
   return (
-    <output class="square-detail-skeleton" aria-label="读取详情">
-      <div class="square-detail-skeleton-head">
-        <span class="square-skeleton-avatar" />
-        <div class="square-skeleton-lines">
-          <span class="skeleton-line" />
-          <span class="skeleton-line short" />
+    <output class="square-detail square-skeleton" aria-label="读取中">
+      <div class="square-detail-top">
+        <span class="square-icon square-skel" />
+        <div class="square-detail-id">
+          <span class="square-skel line title" />
+          <span class="square-skel line short" />
         </div>
       </div>
-      <span class="square-skeleton-media" />
+      <span class="square-skel line" />
+      <span class="square-skel block" />
     </output>
   )
 }
 
 /**
- * 条目详情：信息区、操作进度/结果状态带与内容预览。
+ * 条目详情：信息区、操作的状态行与内容预览。条目名称只在信息区显示一次，标题行只有返回。
  * 详情经 `loaded` 读取，避免外层 Suspense 挂起。
  */
-export function SquareItem(props: { id: string; onTitle?: (title: string) => void }) {
+export function SquareItem(props: { id: string }) {
   const [detail, { refetch }] = createResource(() => squareDetail(props.id))
   suspendUntil(() => !detail.loading)
-
-  createEffect(() => {
-    const d = loaded(detail)
-    if (d) props.onTitle?.(d.title)
-  })
 
   return (
     <Show
@@ -80,77 +77,30 @@ export function SquareItem(props: { id: string; onTitle?: (title: string) => voi
       {(d) => {
         const action = ACTIONS[d().kind]
         const runner = createActionRunner(d().id, d().kind, d().title, action, () => d().installed)
+        const run = () => void runner.run(() => Promise.resolve(d()))
         return (
           <div class="square-detail">
-            <div class="square-detail-head">
-              <div class="square-detail-top">
-                <SquareIcon card={d()} size={22} />
-                <div class="square-detail-id">
-                  <h3 class="square-detail-title">{d().title}</h3>
-                  <SourceLine card={d()} />
-                </div>
-                <Show when={!action.when || action.when(d())}>
-                  <button
-                    type="button"
-                    class="btn-primary sm"
-                    disabled={runner.disabled()}
-                    onClick={() => void runner.run(() => Promise.resolve(d()))}
-                  >
-                    {runner.label()}
-                  </button>
-                </Show>
+            <div class="square-detail-top">
+              <SquareIcon card={d()} size={22} />
+              <div class="square-detail-id">
+                <h3 class="square-detail-title">{d().title}</h3>
+                <SourceLine card={d()} />
               </div>
-
-              <Show when={runner.busy()}>
-                <div class="square-detail-status busy">
-                  <span>{runner.progressLabel()}</span>
-                  <div class="square-bar">
-                    <div
-                      class="square-bar-fill"
-                      classList={{ indeterminate: (runner.op()?.totalBytes ?? 0) <= 0 }}
-                      style={
-                        (runner.op()?.totalBytes ?? 0) > 0
-                          ? { width: `${runner.percent()}%` }
-                          : undefined
-                      }
-                    />
-                  </div>
-                </div>
-              </Show>
-
-              <Show when={!runner.busy() && runner.result()}>
-                {(r) => (
-                  <output class={`square-detail-status ${r().tone}`}>
-                    <div class="square-row-status-line">
-                      <span class="square-row-status-text">{r().text}</span>
-                      <Show when={r().actionLabel && r().onAction}>
-                        <button
-                          type="button"
-                          class="square-status-link"
-                          onClick={() => r().onAction?.()}
-                        >
-                          {r().actionLabel}
-                        </button>
-                      </Show>
-                      <Show when={!r().ok}>
-                        <button
-                          type="button"
-                          class="square-status-link"
-                          onClick={() => void runner.run(() => Promise.resolve(d()))}
-                        >
-                          重试
-                        </button>
-                      </Show>
-                    </div>
-                  </output>
-                )}
-              </Show>
-
-              <Show when={d().summary}>
-                <p class="square-summary">{d().summary}</p>
+              <Show when={!action.when || action.when(d())}>
+                <ActionButton
+                  runner={runner}
+                  kind={d().kind}
+                  title={d().title}
+                  primary
+                  onRun={run}
+                />
               </Show>
             </div>
-            <div class="square-detail-body">{PREVIEWS[d().kind](d())}</div>
+            <ActionStatus runner={runner} onRetry={run} />
+            <Show when={d().summary}>
+              <p class="square-summary">{d().summary}</p>
+            </Show>
+            {PREVIEWS[d().kind](d())}
           </div>
         )
       }}

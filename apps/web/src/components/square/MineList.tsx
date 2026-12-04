@@ -10,7 +10,6 @@ import { explainApiError } from '../../lib/store/index.ts'
 import {
   mineHighlight,
   mySquareItems,
-  pushSquareNotice,
   removeSquareItem,
   setMineSummary,
 } from '../../lib/store/square.ts'
@@ -18,13 +17,16 @@ import { ConfirmDialog } from '../ConfirmDialog.tsx'
 import { LoadState } from '../settings/LoadState.tsx'
 import { EmptyBox, EntryCard } from '../settings/Page.tsx'
 
+/** 读取中的占位行数：与常见的记录条数相近，读取完成时不发生位移。 */
+const SKELETON_ROWS = 3
+
 /**
- * 本人发布的条目：按审核状态分层标识（待审核、已上架、双版本并存、已驳回），高亮刚提交的条目。
- * 下架经二次确认并进入禁用「下架中…」态防止连点，完成后刷新并弹全局提示。
+ * 本人发布的条目：按审核状态分层标识（待审核、已上架、已有上架版本、已驳回），高亮刚提交的条目。
+ * 下架经确认后该行进入「下架中…」禁用态，完成后从列表移除；失败原因显示在该行。
+ * 结果只显示在该行，不另发通知；发布入口只有标题行右侧的「发布」一处。
  */
 export function MineList(props: {
   revision: number
-  onPublish: () => void
   onRevise: (id: string, kind: SquareKind, title: string) => void
 }) {
   const [items, { refetch }] = createResource(
@@ -33,8 +35,8 @@ export function MineList(props: {
   )
   suspendUntil(() => !items.loading)
   const [removing, setRemoving] = createSignal<SquareMineItem | null>(null)
-  const [removingIds, setRemovingIds] = createSignal<ReadonlySet<string>>(new Set())
-  const [error, setError] = createSignal('')
+  const [busyIds, setBusyIds] = createSignal<ReadonlySet<string>>(new Set())
+  const [errors, setErrors] = createSignal<Readonly<Record<string, string>>>({})
 
   createEffect(() => {
     const list = loaded(items)
@@ -45,60 +47,47 @@ export function MineList(props: {
     })
   })
 
+  const setBusy = (id: string, on: boolean) =>
+    setBusyIds((prev) => {
+      const next = new Set(prev)
+      if (on) next.add(id)
+      else next.delete(id)
+      return next
+    })
+
   const doRemove = (item: SquareMineItem) => {
-    if (removingIds().has(item.id)) return
-    setError('')
-    setRemovingIds((prev) => new Set([...prev, item.id]))
+    if (busyIds().has(item.id)) return
+    setErrors(({ [item.id]: _, ...rest }) => rest)
+    setBusy(item.id, true)
     void removeSquareItem(item.id)
-      .then(async () => {
-        await refetch()
-        pushSquareNotice({
-          tone: 'accent',
-          title: `已下架「${item.title}」`,
-        })
-      })
-      .catch((e: unknown) => {
-        const msg = explainApiError(e, '下架失败')
-        setError(msg)
-        pushSquareNotice({ tone: 'danger', title: `下架「${item.title}」失败`, detail: msg })
-      })
-      .finally(() => {
-        setRemovingIds((prev) => {
-          const next = new Set(prev)
-          next.delete(item.id)
-          return next
-        })
-      })
+      .then(() => refetch())
+      .catch((e: unknown) =>
+        setErrors((all) => ({ ...all, [item.id]: explainApiError(e, '下架失败') })),
+      )
+      .finally(() => setBusy(item.id, false))
   }
 
   return (
     <>
-      <Show when={error()}>{(m) => <p class="square-error">{m()}</p>}</Show>
       <Show
         when={loaded(items)}
-        fallback={<LoadState error={items.error} onRetry={() => void refetch()} />}
+        fallback={
+          <Show when={items.error} fallback={<MineSkeleton />}>
+            <LoadState error={items.error} onRetry={() => void refetch()} />
+          </Show>
+        }
       >
         {(list) => (
-          <Show
-            when={list().length > 0}
-            fallback={
-              <EmptyBox
-                label="暂无发布记录"
-                actions={
-                  <button type="button" class="btn-primary sm" onClick={props.onPublish}>
-                    去发布
-                  </button>
-                }
-              />
-            }
-          >
+          <Show when={list().length > 0} fallback={<EmptyBox label="暂无发布记录" />}>
             <div class="entry-list">
               <For each={list()}>
                 {(item) => {
-                  const busy = () => removingIds().has(item.id)
-                  const highlighted = () => mineHighlight() === item.id
+                  const busy = () => busyIds().has(item.id)
                   return (
-                    <div class="square-mine-item" classList={{ highlighted: highlighted() }}>
+                    <div
+                      class="square-mine-item"
+                      classList={{ highlighted: mineHighlight() === item.id }}
+                    >
                       <EntryCard
                         name={item.title}
                         badge={
@@ -117,7 +106,7 @@ export function MineList(props: {
                             <Show when={item.status !== 'pending'}>
                               <button
                                 type="button"
-                                class="btn-ghost sm"
+                                class="btn-ghost"
                                 disabled={busy()}
                                 onClick={() => props.onRevise(item.id, item.kind, item.title)}
                               >
@@ -126,7 +115,7 @@ export function MineList(props: {
                             </Show>
                             <button
                               type="button"
-                              class="btn-ghost sm danger-text"
+                              class="btn-ghost danger-text"
                               disabled={busy()}
                               onClick={() => setRemoving(item)}
                             >
@@ -137,6 +126,9 @@ export function MineList(props: {
                       >
                         <Show when={item.note}>
                           {(note) => <div class="entry-extra bad">{note()}</div>}
+                        </Show>
+                        <Show when={errors()[item.id]}>
+                          {(msg) => <div class="entry-extra bad">{msg()}</div>}
                         </Show>
                       </EntryCard>
                     </div>
@@ -152,10 +144,10 @@ export function MineList(props: {
         title={`下架「${removing()?.title ?? ''}」？`}
         message={
           removing()?.listed
-            ? '下架后该条目将从创作广场与发布记录中移除，其他用户将无法继续浏览或安装，此操作不可撤销。'
-            : '下架后该条目及审核记录将被永久移除，此操作不可撤销。'
+            ? '该条目将从创作广场与发布记录中移除，其他用户无法再浏览或安装，此操作不可撤销。'
+            : '该条目及审核记录将被永久移除，此操作不可撤销。'
         }
-        confirmLabel="确认下架"
+        confirmLabel="下架"
         danger
         onConfirm={() => {
           const item = removing()
@@ -165,5 +157,21 @@ export function MineList(props: {
         onCancel={() => setRemoving(null)}
       />
     </>
+  )
+}
+
+/** 与记录行同形的占位。 */
+function MineSkeleton() {
+  return (
+    <output class="entry-list square-skeleton" aria-label="读取中">
+      <For each={Array.from({ length: SKELETON_ROWS })}>
+        {() => (
+          <div class="entry-card square-mine-skel">
+            <span class="square-skel line" />
+            <span class="square-skel line short" />
+          </div>
+        )}
+      </For>
+    </output>
   )
 }

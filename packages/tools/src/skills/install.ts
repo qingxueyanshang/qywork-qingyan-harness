@@ -301,3 +301,15 @@ export async function skillNamesInLayer(
 ): Promise<Set<string>> {
   return new Set((await scanSkillDir(skillLayerRoot(workspace, scope), scope)).map((s) => s.name))
 }
+
+/** 该层中名称为 `name` 的技能目录（绝对路径），与 `skillNamesInLayer` 扫描同一目录；没有时为 null。 */
+export async function skillDirInLayer(
+  workspace: string,
+  scope: WritableScope,
+  name: string,
+): Promise<string | null> {
+  const found = (await scanSkillDir(skillLayerRoot(workspace, scope), scope)).find(
+    (s) => s.name === name,
+  )
+  return found?.dir ?? null
+}

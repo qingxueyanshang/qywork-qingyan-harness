@@ -172,6 +172,14 @@ export async function installSquareItem(
   throw new ApiError(0, path, '')
 }
 
+/** 卸载插件、技能或 MCP 条目在本机的同名项。 */
+export function uninstallSquareItem(id: string): Promise<{ message: string }> {
+  return client.api<{ message: string }>('/api/square/uninstall', {
+    method: 'POST',
+    body: JSON.stringify({ id }),
+  })
+}
+
 export interface SquarePublishRequest {
   title: string
   summary: string
@@ -220,7 +228,10 @@ export async function squareFileText(hash: string): Promise<string> {
   return res.text()
 }
 
-// ── 全局通知（弹窗关闭后仍可送达完成与失败结果） ──
+// ── 全局通知：只用于创作广场弹窗关闭时完成的操作 ──
+//
+// 弹窗打开时，操作结果只显示在发起它的位置（行内状态带、发布窗口、左栏任务卡、发布记录），
+// 不再另弹通知：同一结果在界面上只出现一次。
 
 export type SquareNoticeTone = 'accent' | 'success' | 'warning' | 'danger'
 
@@ -333,7 +344,11 @@ export function enterPublishDialog(): () => void {
   }
 }
 
-/** 发起一次发布并跟踪阶段、字节进度与速率；支持转入后台与中止。 */
+/**
+ * 发起一次发布并跟踪阶段、字节进度与速率；支持转入后台与中止。
+ * 结果送到用户所在的位置：发布窗口打开时显示在窗口内；已转入后台但创作广场打开时显示在左栏任务卡；
+ * 创作广场已关闭时才发全局通知。
+ */
 export function startSquarePublish(params: {
   manifest: SquarePublishRequest
   cover?: Blob
@@ -353,6 +368,13 @@ export function startSquarePublish(params: {
 
   const update = (fn: (cur: SquarePublishTask) => SquarePublishTask) => {
     setPublishTask((cur) => (cur && cur.id === id ? fn(cur) : cur))
+  }
+  /** 结果的显示位置：发布窗口、创作广场左栏，或两者都未打开时的全局通知。 */
+  const shownIn = (): 'publish' | 'square' | 'notice' => {
+    const current = publishTask()
+    if (!current || current.id !== id) return 'notice'
+    if (!current.minimized && publishDialogCount > 0) return 'publish'
+    return squareDialogCount > 0 ? 'square' : 'notice'
   }
 
   setPublishTask({
@@ -408,9 +430,8 @@ export function startSquarePublish(params: {
       setMineSummary((prev) =>
         prev ? { ...prev, pending: prev.pending + 1 } : { pending: 1, rejected: 0 },
       )
-      const current = publishTask()
-      const silent = !current || current.id !== id || current.minimized || publishDialogCount === 0
-      if (silent) {
+      const place = shownIn()
+      if (place === 'notice') {
         setPublishTask((cur) => (cur?.id === id ? null : cur))
         pushSquareNotice({
           tone: 'accent',
@@ -429,21 +450,21 @@ export function startSquarePublish(params: {
           stage: 'finalize',
           loaded: cur.total,
           result: res,
+          minimized: place === 'square',
         }))
       }
       return { ok: true as const, ...res }
     },
     (err: unknown) => {
       if (activePublishAbort === abort) activePublishAbort = null
+      // 取消由用户在发布窗口中确认发起，窗口随即回到表单，不再另发通知。
       if (isAbortError(err) || abort.signal.aborted) {
         setPublishTask((cur) => (cur?.id === id ? null : cur))
-        pushSquareNotice({ tone: 'accent', title: '已取消发布' })
         return { ok: false as const, aborted: true, error: '已取消发布' }
       }
       const message = explainApiError(err, '发布失败')
-      const current = publishTask()
-      const silent = !current || current.id !== id || current.minimized || publishDialogCount === 0
-      if (silent) {
+      const place = shownIn()
+      if (place === 'notice') {
         setPublishTask((cur) => (cur?.id === id ? null : cur))
         pushSquareNotice({
           tone: 'danger',
@@ -451,7 +472,12 @@ export function startSquarePublish(params: {
           detail: message,
         })
       } else {
-        update((cur) => ({ ...cur, phase: 'error', error: message }))
+        update((cur) => ({
+          ...cur,
+          phase: 'error',
+          error: message,
+          minimized: place === 'square',
+        }))
       }
       return { ok: false as const, aborted: false, error: message }
     },

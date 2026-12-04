@@ -1,12 +1,14 @@
 /**
  * 发布窗口的进度流与提交成功确认页。进度条、状态点与成功徽标均使用系统强调色变量
  * （`--accent` / `--accent-soft` / `--accent-fg`），与主题保持一致。
+ * 进入发布记录的入口只有窗口底栏的按钮，确认页中不再重复提示。
  */
 
 import { SQUARE_KIND_LABEL, type SquarePublishStage } from '@qywork/core'
 import { Show } from 'solid-js'
 import { formatBytes, type SquarePublishTask } from '../../lib/store/square.ts'
 import { IconCheck, IconSpinner } from '../Icons.tsx'
+import { ProgressBar } from './ActionControls.tsx'
 import { KIND_VIEW } from './kinds.tsx'
 
 const STAGE_ORDER: Record<SquarePublishStage, number> = {
@@ -94,19 +96,7 @@ export function PublishRunningView(props: { task: SquarePublishTask }) {
               </Show>
             </div>
             <Show when={current() === 1}>
-              <div
-                class="square-bar"
-                role="progressbar"
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={percent()}
-              >
-                <div
-                  class="square-bar-fill"
-                  classList={{ indeterminate: props.task.total <= 0 }}
-                  style={props.task.total > 0 ? { width: `${percent()}%` } : undefined}
-                />
-              </div>
+              <ProgressBar percent={props.task.total > 0 ? percent() : null} />
             </Show>
             <Show when={current() !== 1}>
               <div class="square-step-desc">
@@ -126,8 +116,6 @@ export function PublishRunningView(props: { task: SquarePublishTask }) {
           </div>
         </li>
       </ol>
-
-      <p class="square-progress-note">可点击「转入后台」继续其他操作，完成后将在右下角通知。</p>
     </div>
   )
 }
@@ -144,7 +132,6 @@ export function PublishDoneView(props: { task: SquarePublishTask }) {
         「{props.task.title}」（{SQUARE_KIND_LABEL[props.task.kind]} · 版本{' '}
         {props.task.result?.version ?? 1}）已进入审核队列，审核通过后将自动上架创作广场。
       </p>
-      <span class="square-done-hint">可在「发布记录」随时查看审核进度</span>
     </div>
   )
 }

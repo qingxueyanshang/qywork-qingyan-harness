@@ -411,6 +411,32 @@ describe('安装', () => {
     expect((await listed('skill')).get('sq_skill_new')).toBe(true)
   })
 
+  test('卸载删除本机的同名项，之后标注为未安装且可再次安装；未安装时 404，作品 422', async () => {
+    const uninstall = (id: string) =>
+      call('/api/square/uninstall', { method: 'POST', body: JSON.stringify({ id }) })
+    const installed = async (id: string) =>
+      ((await (await call(`/api/square/items/${id}`)).json()) as SquareLocal<SquareDetail>)
+        .installed
+
+    const skill = await uninstall('sq_skill_new')
+    expect(skill.status).toBe(200)
+    expect(((await skill.json()) as { message: string }).message).toContain('未安装技能')
+    expect(await installed('sq_skill_new')).toBe(false)
+    expect((await uninstall('sq_skill_new')).status).toBe(404)
+    expect((await install('sq_skill_new')).status).toBe(200)
+
+    expect((await uninstall('sq_mcp')).status).toBe(200)
+    const saved = JSON.parse(await readFile(join(process.env.QYWORK_HOME!, 'mcp.json'), 'utf8'))
+    expect(JSON.stringify(saved)).not.toContain('square-demo')
+    expect(await installed('sq_mcp')).toBe(false)
+
+    expect((await uninstall('sq_plugin')).status).toBe(200)
+    expect(await stat(join(globalPluginsDir(), 'square.demo')).catch(() => null)).toBeNull()
+    expect(await installed('sq_plugin')).toBe(false)
+
+    expect((await uninstall('sq_work')).status).toBe(422)
+  })
+
   test('宠物添加到宠物库；皮肤替换当前的个性化；快照中的说明与许可证不作为图片', async () => {
     const anim = { frames: ['a.png'], fps: 4 }
     publish(

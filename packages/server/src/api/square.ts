@@ -6,6 +6,7 @@
  * - `GET files/:hash`：文件内容，按哈希保存在本机后提供（`square/files.ts`）；`content-type` 按文件头判定图片与视频。
  * - `POST install`：正文 `{ id }`，安装该条目的最新已上架版本（`square/install.ts`），
  *   按 NDJSON 流返回 `SquareInstallEvent`（阶段、下载进度、结果或失败原因）。
+ * - `POST uninstall`：正文 `{ id }`，卸载插件、技能或 MCP 条目在本机的同名项，返回 `{ message }`。
  * - `POST publish`：multipart，`manifest` 为 `{ title, summary, source, itemId? }`（`source` 见 `square/publish.ts`），
  *   可另带 `cover`：作品与画布的自定义封面，或插件、技能与 MCP 的图标（`PublishInput.cover`）。
  *   按 NDJSON 流返回 `SquarePublishEvent`（阶段、上传进度、结果或失败原因），客户端断开时中止上传。
@@ -17,7 +18,7 @@ import type { SquareCard, SquareDetail, SquareInstallEvent, SquarePublishEvent }
 import { CanvasFailure } from '../canvas/docs.ts'
 import { CloudAccountError } from '../cloud/account.ts'
 import { SquareFileError, squareFileResponse } from '../square/files.ts'
-import { installSquareItem, markInstalled } from '../square/install.ts'
+import { installSquareItem, markInstalled, uninstallSquareItem } from '../square/install.ts'
 import { inspectPublishSource, parsePublishSource, publishToSquare } from '../square/publish.ts'
 import { type ApiHandler, json } from './types.ts'
 
@@ -199,6 +200,17 @@ export const handleSquareApi: ApiHandler = async (url, req, d) => {
         },
         (status, message) => ({ type: 'error', status, message }),
       )
+    }
+    if (section === 'uninstall' && !id && req.method === 'POST') {
+      const body = (await req.json().catch(() => null)) as { id?: unknown } | null
+      if (typeof body?.id !== 'string' || !body.id) {
+        return json({ error: 'invalid_request', message: '缺少条目 id' }, 400)
+      }
+      const card = await account.call<SquareCard>(`/v1/square/items/${encodeURIComponent(body.id)}`)
+      const result = await uninstallSquareItem(card, d.workspaceRoot)
+      return result.ok
+        ? json({ message: result.message })
+        : json({ error: 'uninstall_failed', message: result.error }, result.status)
     }
     if (section === 'install' && !id && req.method === 'POST') {
       const body = (await req.json().catch(() => null)) as { id?: unknown } | null

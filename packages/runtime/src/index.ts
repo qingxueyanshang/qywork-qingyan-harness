@@ -98,6 +98,7 @@ export {
   makeMcpConfigPort,
   mcpServerNames,
   mergeMcpServers,
+  removeMcpServer,
   type WritableMcpScope,
 } from './mcp-config-store.ts'
 // 生成端口：会话中的生成工具与 server 的画布（界面发起的生成）共用同一份模型选择、校验与计价

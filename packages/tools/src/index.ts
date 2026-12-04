@@ -392,4 +392,4 @@ function builtinCandidates(ports: Ports, opts: BuiltinOptions): ToolSpec[] {
 }
 
 export { withFileLocks } from './file-lock.ts'
-export { importSkills, skillNamesInLayer } from './skills/install.ts'
+export { importSkills, skillDirInLayer, skillNamesInLayer } from './skills/install.ts'

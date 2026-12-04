@@ -8,7 +8,8 @@
  * - 画布：文件放入当前项目的新目录，画布文档经 `CanvasDocs.importDoc` 写入。
  *
  * 作品没有安装：作品在线查看，作品的提示词由界面放入输入框。
- * 插件、技能与 MCP 是否已安装由 `markInstalled` 按同一组同名冲突判定得出。
+ * 插件、技能与 MCP 是否已安装由 `markInstalled` 按同一组同名冲突判定得出；
+ * `uninstallSquareItem` 删除的也是同一处（全局插件目录、全局层技能目录、全局层 `mcp.json`）。
  */
 
 import { readFile, rm } from 'node:fs/promises'
@@ -28,8 +29,15 @@ import {
   type SquareMetaByKind,
   type SquareNamedKind,
 } from '@qywork/core'
-import { mcpServerNames, mergeMcpServers, savePersonalization, savePet } from '@qywork/runtime'
-import { importSkills, skillNamesInLayer } from '@qywork/tools'
+import {
+  globalPluginsDir,
+  mcpServerNames,
+  mergeMcpServers,
+  removeMcpServer,
+  savePersonalization,
+  savePet,
+} from '@qywork/runtime'
+import { importSkills, skillDirInLayer, skillNamesInLayer } from '@qywork/tools'
 import { copyPluginDir, installedPluginIds, readPluginDir } from '../api/plugins.ts'
 import type { CanvasService } from '../canvas/service.ts'
 import type { CloudAccount } from '../cloud/account.ts'
@@ -211,6 +219,49 @@ export function installSquareItem(
 }
 
 type InstalledNames = (workspaceRoot: string) => Promise<ReadonlySet<string>>
+
+export type UninstallResult =
+  | { ok: true; message: string }
+  | { ok: false; status: 404 | 422; error: string }
+
+/**
+ * 本机已有项的删除，按类型。各项与 `INSTALLED` 读取同一处：界面显示为已安装的条目，卸载的就是该项。
+ * `name` 取自条目的 `installName`（云端给出），按本机已有的名称匹配后才删除，不拼接任意路径。
+ */
+const UNINSTALLERS: Record<
+  SquareNamedKind,
+  (name: string, workspaceRoot: string) => Promise<UninstallResult>
+> = {
+  async plugin(name) {
+    if (!(await installedPluginIds()).includes(name)) {
+      return { ok: false, status: 404, error: `未安装插件 ${name}` }
+    }
+    await rm(join(globalPluginsDir(), name), { recursive: true, force: true })
+    return { ok: true, message: `已卸载插件 ${name}，重启后生效` }
+  },
+  async skill(name, workspaceRoot) {
+    const dir = await skillDirInLayer(workspaceRoot, 'global', name)
+    if (!dir) return { ok: false, status: 404, error: `未安装全局技能 ${name}` }
+    await rm(dir, { recursive: true, force: true })
+    return { ok: true, message: `已卸载全局技能 ${name}` }
+  },
+  async mcp(name, workspaceRoot) {
+    const removed = await removeMcpServer(workspaceRoot, 'global', name)
+    if (removed.ok) return { ok: true, message: `已卸载全局 MCP ${name}` }
+    return { ok: false, status: removed.kind === 'missing' ? 404 : 422, error: removed.error }
+  },
+}
+
+/** 卸载插件、技能或 MCP 条目在本机的同名项。其余类型没有卸载，返回 422。 */
+export function uninstallSquareItem(
+  card: SquareCard,
+  workspaceRoot: string,
+): Promise<UninstallResult> {
+  if (!isSquareNamedKind(card.kind) || !card.installName) {
+    return Promise.resolve({ ok: false, status: 422, error: `${card.kind} 类型的条目不能卸载` })
+  }
+  return UNINSTALLERS[card.kind](card.installName, workspaceRoot)
+}
 
 /**
  * 本机已有的名称，按类型。各项与 `INSTALLERS` 中同名时以 409 拒绝的判定读取同一处：两处读取不同位置时，

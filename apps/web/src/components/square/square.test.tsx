@@ -264,6 +264,13 @@ beforeAll(async () => {
       const id = decodeURIComponent(item[1]!)
       return { ...structuredClone(DETAILS[id]), installed: installedIds.has(id) } as T
     }
+    if (path === '/api/square/uninstall') {
+      const { id } = JSON.parse(String(init?.body)) as { id: string }
+      installedIds.delete(id)
+      return {
+        message: id === 'sq_mcp' ? '已移除全局 MCP memory' : '已卸载全局技能 发版流程',
+      } as T
+    }
     if (path === '/api/square/inspect') {
       const { source } = JSON.parse(String(init?.body)) as {
         source: { kind: string; path?: string }
@@ -443,7 +450,7 @@ const submit = (dialog: HTMLElement) =>
     .querySelector<HTMLFormElement>('.square-publish')!
     .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
 
-test('类型中没有提示词；左栏发布记录显示驳回红标；作品详情显示面包屑并可将提示词填入输入框', async () => {
+test('类型中没有提示词；左栏发布记录显示驳回红标；详情标题行只有返回，条目名只在信息区出现一次；可将提示词填入输入框', async () => {
   const { default: SquareDialog } = await import('./SquareDialog.tsx')
   squareStore.setSquareOpen(true)
   const view = await mount(() => <SquareDialog />)
@@ -452,15 +459,27 @@ test('类型中没有提示词；左栏发布记录显示驳回红标；作品�
   await until(() => view.host.querySelector('.square-nav-badge.danger')?.textContent === '1')
   await until(() => view.host.querySelector('.square-tile') !== null)
   view.host.querySelector<HTMLButtonElement>('.square-tile')!.click()
-  await until(() => view.host.querySelector('.square-detail') !== null)
-  expect(view.host.querySelector('.square-crumb-cur')?.textContent).toBe('海边')
+  await until(() => view.host.querySelector('.square-detail-title') !== null)
+  expect(view.host.querySelector('.square-crumb-back')?.textContent).toBe('作品')
+  expect(view.host.querySelector('.square-detail-title')?.textContent).toBe('海边')
+  expect(view.text().split('海边').length).toBe(2)
   view.button('使用提示词')!.click()
   await until(() => store.composerSeed() === '写一首关于海的诗')
   expect(squareStore.squareOpen()).toBe(false)
   view.close()
 })
 
-test('技能行上的「安装」不读取详情；保留简介并在底缘状态带显示进度与完成结果，同时推送全局通知', async () => {
+test('空态只说明没有条目，不放发布或清除搜索按钮：发布入口只有标题行一处', async () => {
+  const { default: SquareDialog } = await import('./SquareDialog.tsx')
+  const view = await mount(() => <SquareDialog />)
+  navItem(view.host, '宠物').click()
+  await until(() => view.text().includes('暂无宠物'))
+  expect(view.host.querySelectorAll('.empty-box button')).toHaveLength(0)
+  expect(view.host.querySelectorAll('.square-publish-button')).toHaveLength(1)
+  view.close()
+})
+
+test('技能行上的「安装」不读取详情；保留简介并在行内状态行显示进度与结果，弹窗打开时不另发通知；完成后按钮为「卸载」', async () => {
   let release!: () => void
   installGate = new Promise((resolve) => {
     release = resolve
@@ -472,36 +491,52 @@ test('技能行上的「安装」不读取详情；保留简介并在底缘状�
   view.button('安装')!.click()
   await until(() => view.button('安装中…') !== undefined)
   expect(view.button('安装中…')!.disabled).toBe(true)
-  expect(view.host.querySelector('.square-row-status.busy')).not.toBeNull()
+  expect(view.host.querySelector('.square-row .square-status.busy .square-bar')).not.toBeNull()
   release()
   await until(
-    () => view.host.querySelector('.square-row-status')?.textContent === '已安装全局技能 发版流程',
+    () => view.host.querySelector('.square-status-text')?.textContent === '已安装全局技能 发版流程',
   )
   // 保留原简介，不被安装结果覆盖。
   expect(view.host.querySelector('.square-row .square-desc')?.textContent).toBe('按步骤发布版本')
-  expect(view.button('已安装')!.disabled).toBe(true)
+  expect(view.button('卸载')!.disabled).toBe(false)
   expect(view.button('安装')).toBeUndefined()
   expect(calls).toContain('POST /api/square/install')
   expect(calls).not.toContain('GET /api/square/items/sq_skill')
-  expect(squareStore.squareNotices().some((n) => n.title.includes('发版流程'))).toBe(true)
+  expect(squareStore.squareNotices()).toHaveLength(0)
   view.close()
 })
 
-test('本机已安装的条目在列表与详情中显示「已安装」「已添加」且不可点击', async () => {
+test('本机已安装的技能与 MCP 显示「卸载」：经确认后卸载，按钮恢复为安装并在状态行显示结果', async () => {
   installedIds = new Set(['sq_skill', 'sq_mcp'])
   const { default: SquareDialog } = await import('./SquareDialog.tsx')
   const view = await mount(() => <SquareDialog />)
-  const skill = await rowOf(view.host, '技能', '发版流程')
   const action = (el: HTMLElement) => el.querySelector<HTMLButtonElement>('button.btn-ghost')!
-  expect(action(skill).textContent).toBe('已安装')
-  expect(action(skill).disabled).toBe(true)
-  const detail = await openRow(view.host, skill)
-  const primary = detail.querySelector<HTMLButtonElement>('button.btn-primary')!
-  expect(primary.textContent).toBe('已安装')
-  expect(primary.disabled).toBe(true)
+  const confirm = () =>
+    view.host.querySelector<HTMLButtonElement>('[role="alertdialog"] .btn-primary')
+
   const mcp = await rowOf(view.host, 'MCP', '本机记忆')
-  expect(action(mcp).textContent).toBe('已添加')
-  expect(action(mcp).disabled).toBe(true)
+  expect(action(mcp).textContent).toBe('卸载')
+  expect(action(mcp).disabled).toBe(false)
+
+  const skill = await rowOf(view.host, '技能', '发版流程')
+  expect(action(skill).textContent).toBe('卸载')
+  const detail = await openRow(view.host, skill)
+  const button = () =>
+    detail.querySelector<HTMLButtonElement>(
+      '.square-detail-top button:is(.btn-ghost, .btn-primary)',
+    )!
+  expect(button().textContent).toBe('卸载')
+  expect(button().classList.contains('btn-ghost')).toBe(true)
+  button().click()
+  await until(() => confirm() !== null)
+  expect(view.host.querySelector('.confirm-message')?.textContent).toContain('全局技能目录')
+  expect(calls).not.toContain('POST /api/square/uninstall')
+  confirm()!.click()
+  await until(() => view.text().includes('已卸载全局技能 发版流程'))
+  expect(calls).toContain('POST /api/square/uninstall')
+  expect(button().textContent).toBe('安装')
+  expect(button().classList.contains('btn-primary')).toBe(true)
+  expect(button().disabled).toBe(false)
   expect(calls).not.toContain('POST /api/square/install')
   view.close()
 })
@@ -528,9 +563,9 @@ test('安装进行中打开详情或关闭再打开弹窗，按钮仍显示「�
   expect(action(row).textContent).toBe('安装中…')
   expect(action(row).disabled).toBe(true)
   release()
-  await until(() => action(row).textContent === '已安装')
-  expect(action(row).disabled).toBe(true)
-  expect(row.querySelector('.square-row-status')?.textContent).toBe('已安装全局技能 发版流程')
+  await until(() => action(row).textContent === '卸载')
+  expect(action(row).disabled).toBe(false)
+  expect(row.querySelector('.square-status-text')?.textContent).toBe('已安装全局技能 发版流程')
   expect(row.querySelector('.square-desc')?.textContent).toBe('按步骤发布版本')
   expect(calls.filter((c) => c === 'POST /api/square/install')).toHaveLength(1)
   second.close()
@@ -542,7 +577,7 @@ test('安装进行中打开详情或关闭再打开弹窗，按钮仍显示「�
   expect(action(again).textContent).toBe('安装')
   expect(action(again).disabled).toBe(false)
   expect(again.querySelector('.square-desc')?.textContent).toBe('按步骤发布版本')
-  expect(again.querySelector('.square-row-status')).toBeNull()
+  expect(again.querySelector('.square-status')).toBeNull()
   third.close()
 })
 
@@ -563,7 +598,7 @@ test('安装进行中关闭弹窗后在后台完成，全局通知送达且重�
   await until(() => notices.text().includes('已安装全局技能 发版流程'))
   const reopened = await mount(() => <SquareDialog />)
   const again = await rowOf(reopened.host, '技能', '发版流程')
-  expect(again.querySelector('.square-row-status')?.textContent).toBe('已安装全局技能 发版流程')
+  expect(again.querySelector('.square-status-text')?.textContent).toBe('已安装全局技能 发版流程')
   reopened.close()
   notices.close()
 })
@@ -576,8 +611,8 @@ test('插件安装给出醒目重启提醒；MCP 安装后可直接前往配置�
 
   const pluginRow = await rowOf(view.host, '插件', '插件一')
   pluginRow.querySelector<HTMLButtonElement>('button.btn-ghost')!.click()
-  await until(() => pluginRow.querySelector('.square-row-status.warning') !== null)
-  expect(pluginRow.querySelector('.square-row-status.warning')?.textContent).toContain('重启后加载')
+  await until(() => pluginRow.querySelector('.square-status.warning') !== null)
+  expect(pluginRow.querySelector('.square-status.warning')?.textContent).toContain('重启后加载')
 
   const mcpRow = await rowOf(view.host, 'MCP', '本机记忆')
   mcpRow.querySelector<HTMLButtonElement>('button.btn-ghost')!.click()
@@ -602,7 +637,7 @@ test('插件安装给出醒目重启提醒；MCP 安装后可直接前往配置�
   store.setWorkspace(null)
 })
 
-test('技能详情显示文件并可安装，标题行没有「发布」；安装后显示「已安装」，面包屑返回后该行同样显示「已安装」', async () => {
+test('技能详情显示文件并可安装，标题行没有「发布」；安装后按钮为「卸载」，返回列表后该行同样为「卸载」', async () => {
   const { default: SquareDialog } = await import('./SquareDialog.tsx')
   const view = await mount(() => <SquareDialog />)
   navItem(view.host, '技能').click()
@@ -616,12 +651,12 @@ test('技能详情显示文件并可安装，标题行没有「发布」；安�
   view.button('安装')!.click()
   await until(() => view.text().includes('已安装全局技能 发版流程'))
   expect(calls).toContain('POST /api/square/install')
-  expect(view.button('已安装')!.disabled).toBe(true)
-  view.host.querySelector<HTMLButtonElement>('[aria-label="返回"]')!.click()
+  expect(view.button('卸载')!.disabled).toBe(false)
+  view.host.querySelector<HTMLButtonElement>('.square-crumb-back')!.click()
   await until(() => view.host.querySelector('.square-row') !== null)
   expect(view.host.querySelector('.square-detail')).toBeNull()
   expect(view.host.querySelector('.square-publish-button')).not.toBeNull()
-  expect(view.button('已安装')!.disabled).toBe(true)
+  expect(view.button('卸载')!.disabled).toBe(false)
   view.close()
 })
 
@@ -728,7 +763,7 @@ test('列表滚动到末尾时读取下一页：读取进行中不重复读取�
   view.close()
 })
 
-test('打开发布记录时弹窗不被移出文档：显示双版本分层标与顶栏发布按钮；下架进入禁用态完成后移除并弹通知', async () => {
+test('打开发布记录时弹窗不被移出文档：显示双版本分层标；下架进入禁用态，完成后移除且不另发通知', async () => {
   const { Suspense } = await import('solid-js')
   const { default: SquareDialog } = await import('./SquareDialog.tsx')
   let release = () => {}
@@ -764,7 +799,7 @@ test('打开发布记录时弹窗不被移出文档：显示双版本分层标�
   pub.querySelector<HTMLButtonElement>('.square-publish-close')!.click()
   await until(() => view.host.querySelector('.square-publish-dialog') === null)
 
-  // 下架：先弹确认说明影响，确认后进入「下架中…」禁用态，完成后移除并弹通知。
+  // 下架：先弹确认说明影响，确认后进入「下架中…」禁用态，完成后从列表移除。
   let finishRemove!: () => void
   removeGate = new Promise((resolve) => {
     finishRemove = resolve
@@ -772,16 +807,17 @@ test('打开发布记录时弹窗不被移出文档：显示双版本分层标�
   view.button('下架')!.click()
   await until(() => view.host.querySelector('[role="alertdialog"]') !== null)
   expect(view.host.querySelector('.confirm-message')?.textContent).toContain('不可撤销')
-  view.button('确认下架')!.click()
+  view.host.querySelector<HTMLButtonElement>('[role="alertdialog"] .btn-primary')!.click()
   await until(() => view.button('下架中…') !== undefined)
   expect(view.button('下架中…')!.disabled).toBe(true)
   finishRemove()
   await until(() => view.text().includes('暂无发布记录'))
-  expect(squareStore.squareNotices().some((n) => n.title.includes('已下架「我的作品」'))).toBe(true)
+  expect(view.host.querySelectorAll('.empty-box button')).toHaveLength(0)
+  expect(squareStore.squareNotices()).toHaveLength(0)
   view.close()
 })
 
-test('发布皮肤：展示提交成功确认页，点击「查看发布记录」转到发布记录并弹通知', async () => {
+test('发布皮肤：确认页只有「查看发布记录」一个按钮，点击后转到发布记录且不另发通知', async () => {
   const { default: SquareDialog } = await import('./SquareDialog.tsx')
   const view = await mount(() => <SquareDialog />)
   const dialog = await openPublish(view.host, '皮肤')
@@ -798,11 +834,17 @@ test('发布皮肤：展示提交成功确认页，点击「查看发布记录�
   submit(dialog)
   await until(() => dialog.querySelector('.square-done-title')?.textContent === '已提交审核')
   expect(published).toMatchObject({ title: '夜色', source: { kind: 'skin' } })
+  const footButtons = [...dialog.querySelectorAll('.square-publish-foot button')].map(
+    (b) => b.textContent,
+  )
+  expect(footButtons).toEqual(['查看发布记录'])
   view.button('查看发布记录')!.click()
   await until(() => view.host.querySelector('.square-publish-dialog') === null)
   await until(() => view.text().includes('内容重复'))
   expect(navItem(view.host, '发布记录').classList.contains('active')).toBe(true)
   expect(view.host.querySelector('.square-publish-button')).not.toBeNull()
+  expect(squareStore.squareNotices()).toHaveLength(0)
+  expect(view.host.querySelector('.square-nav-task')).toBeNull()
   view.close()
 })
 
@@ -882,7 +924,7 @@ test('发布画布：展示 4 格选图并支持上传自定义封面覆盖', as
   view.close()
 })
 
-test('发布上传中支持转入后台、重新打开查看进度，取消上传需确认并保留表单；失败保留表单可重试', async () => {
+test('上传中关闭发布窗口即转入后台，底栏只有「取消上传」；重新打开可查看进度，取消需确认并保留表单；失败保留表单可重试', async () => {
   let releaseStream!: () => void
   publishHandler = (signal) =>
     new Response(
@@ -915,8 +957,12 @@ test('发布上传中支持转入后台、重新打开查看进度，取消上�
   fill(control(dialog, '标题'), '极光皮肤')
   submit(dialog)
   await until(() => dialog.querySelector('.square-progress-pct')?.textContent === '50%')
-  // 点击转入后台后关闭发布窗，左栏底锚出现进行中任务卡。
-  view.button('转入后台')!.click()
+  const footButtons = [...dialog.querySelectorAll('.square-publish-foot button')].map(
+    (b) => b.textContent,
+  )
+  expect(footButtons).toEqual(['取消上传'])
+  // 关闭发布窗口即转入后台，左栏出现进行中任务卡。
+  dialog.querySelector<HTMLButtonElement>('.square-publish-close')!.click()
   await until(() => view.host.querySelector('.square-publish-dialog') === null)
   const navTask = view.host.querySelector<HTMLButtonElement>('.square-nav-task')!
   expect(navTask.textContent).toContain('极光皮肤')
@@ -941,6 +987,46 @@ test('发布上传中支持转入后台、重新打开查看进度，取消上�
       true,
   )
   expect(control(reopened, '标题').value).toBe('极光皮肤重试')
+  view.close()
+})
+
+test('后台发布在创作广场打开期间完成：结果只显示在左栏任务卡，不另发通知；点击进入发布记录后任务卡消失', async () => {
+  let releaseStream!: () => void
+  publishHandler = () =>
+    new Response(
+      new ReadableStream({
+        async start(controller) {
+          const enc = new TextEncoder()
+          controller.enqueue(enc.encode(`${JSON.stringify({ type: 'stage', stage: 'upload' })}\n`))
+          await new Promise<void>((resolve) => {
+            releaseStream = resolve
+          })
+          controller.enqueue(
+            enc.encode(
+              `${JSON.stringify({ type: 'done', id: 'sq_bg', version: 1, status: 'pending' })}\n`,
+            ),
+          )
+          controller.close()
+        },
+      }),
+      { status: 200, headers: { 'content-type': 'application/x-ndjson' } },
+    )
+  const { default: SquareDialog } = await import('./SquareDialog.tsx')
+  const view = await mount(() => <SquareDialog />)
+  const dialog = await openPublish(view.host, '皮肤')
+  fill(control(dialog, '标题'), '晨曦')
+  submit(dialog)
+  await until(() => dialog.querySelector('.square-progress-view') !== null)
+  dialog.querySelector<HTMLButtonElement>('.square-publish-close')!.click()
+  await until(() => view.host.querySelector('.square-publish-dialog') === null)
+  releaseStream()
+  await until(() => view.host.querySelector('.square-nav-task.done') !== null)
+  expect(view.host.querySelector('.square-nav-task')?.textContent).toContain('已提交审核')
+  expect(squareStore.squareNotices()).toHaveLength(0)
+  view.host.querySelector<HTMLButtonElement>('.square-nav-task')!.click()
+  await until(() => navItem(view.host, '发布记录').classList.contains('active'))
+  await until(() => view.host.querySelector('.square-nav-task') === null)
+  expect(view.host.querySelector('.square-publish-dialog')).toBeNull()
   view.close()
 })
 

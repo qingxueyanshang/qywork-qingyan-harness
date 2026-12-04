@@ -8,7 +8,6 @@ import {
   enterPublishDialog,
   minimizeSquarePublish,
   publishTask,
-  pushSquareNotice,
 } from '../../lib/store/square.ts'
 import { ConfirmDialog } from '../ConfirmDialog.tsx'
 import { IconCheck, IconSearch, IconX } from '../Icons.tsx'
@@ -28,7 +27,8 @@ import {
 /**
  * 发布窗口，打开在创作广场之上。固定尺寸（B9），依次承接填写、上传进度与提交成功确认三种状态。
  * - 作品与画布支持自定义封面；视频作品支持拖动选帧或上传自定义封面；插件、技能与 MCP 支持上传图标。
- * - 上传期间关闭窗口会转入后台继续上传，点击「取消上传」经确认后中止请求并保留表单。
+ * - 关闭只有右上角的叉（与 Escape），底栏不再放「取消」「继续浏览」「转入后台」：
+ *   上传期间关闭即转入后台继续上传，底栏只保留不同于关闭的「取消上传」（经确认后中止请求并保留表单）。
  * - 校验或云端拒绝时保留表单内容，并在窗口内完整显示多行错误说明。
  */
 export function PublishDialog(props: {
@@ -69,16 +69,9 @@ export function PublishDialog(props: {
     props.onClose()
   }
 
+  /** 进入发布记录：刚提交的条目在记录中高亮，不再另发通知。 */
   const goMine = () => {
-    const t = activeTask()
     dismissSquarePublish()
-    if (t) {
-      pushSquareNotice({
-        tone: 'accent',
-        title: `「${t.title}」已提交审核`,
-        detail: `版本 ${t.result?.version ?? 1} · 审核通过后自动上架`,
-      })
-    }
     props.onDone()
   }
 
@@ -224,9 +217,6 @@ export function PublishDialog(props: {
 
             <footer class="square-publish-foot">
               <span class="square-publish-meta">{ctrl.uploadSummary() ?? ctrl.missingHint()}</span>
-              <button type="button" class="btn-ghost" onClick={closeSafely}>
-                取消
-              </button>
               <button
                 type="submit"
                 class="btn-primary"
@@ -244,12 +234,9 @@ export function PublishDialog(props: {
               <PublishRunningView task={activeTask()!} />
             </div>
             <footer class="square-publish-foot">
+              <span class="square-publish-meta">关闭窗口后在后台继续上传</span>
               <button type="button" class="btn-ghost" onClick={() => ctrl.setConfirmCancel(true)}>
                 取消上传
-              </button>
-              <span class="square-publish-meta" />
-              <button type="button" class="btn-primary" onClick={closeSafely}>
-                转入后台
               </button>
             </footer>
           </div>
@@ -262,9 +249,6 @@ export function PublishDialog(props: {
             </div>
             <footer class="square-publish-foot">
               <span class="square-publish-meta" />
-              <button type="button" class="btn-ghost" onClick={closeSafely}>
-                继续浏览
-              </button>
               <button type="button" class="btn-primary" onClick={goMine}>
                 查看发布记录
               </button>
