@@ -215,10 +215,43 @@ export const SQUARE_LIMITS = {
 } as const
 
 /**
- * 发布时可上传图标的类型：列表中以图标显示、内容中没有封面的类型。其余类型的封面取自内容（`checkSquareSnapshot`）。
- * 图标随版本审核，通过时成为条目的图标（`SquareCard.icon`）。
+ * 发布时可上传图标的类型：列表中以图标显示、内容中没有封面的类型。图标随版本审核，通过时成为条目的图标（`SquareCard.icon`）。
  */
 export const SQUARE_ICON_KINDS: readonly SquareKind[] = ['plugin', 'skill', 'mcp']
+
+/**
+ * 发布时可在快照根目录附带自定义封面文件（`cover.(png|jpe?g|webp)`）的类型。
+ * 存在自定义封面时优先于自动提取的封面；视频作品必须提供封面，其余类型可选。
+ */
+export const SQUARE_COVER_KINDS: readonly SquareKind[] = ['work', 'canvas']
+
+/** 快照根目录中的自定义封面文件。 */
+const COVER_FILE = /^cover\.(png|jpe?g|webp)$/
+
+/** 路径是否为快照根目录中的自定义封面文件。 */
+export function isSquareCoverFile(path: string): boolean {
+  return COVER_FILE.test(path)
+}
+
+/** 发布流程的阶段。 */
+export type SquarePublishStage = 'prepare' | 'upload' | 'finalize'
+
+/** 发布进度事件（`/api/square/publish` 流式应答中的一行）。 */
+export type SquarePublishEvent =
+  | { type: 'stage'; stage: SquarePublishStage; detail?: string }
+  | { type: 'progress'; loaded: number; total: number }
+  | { type: 'done'; id: string; version: number; status: string }
+  | { type: 'error'; status: number; message: string }
+
+/** 安装流程的阶段。 */
+export type SquareInstallStage = 'fetch' | 'download' | 'verify' | 'apply'
+
+/** 安装进度事件（`/api/square/install` 流式应答中的一行）。 */
+export type SquareInstallEvent =
+  | { type: 'stage'; stage: SquareInstallStage }
+  | { type: 'progress'; done: number; total: number; bytes: number; totalBytes: number }
+  | { type: 'done'; message: string; canvas?: string }
+  | { type: 'error'; status: number; message: string }
 
 /** 快照内的相对路径是否合法（见文件头的不变量）。 */
 export function isSquarePath(path: string): boolean {
@@ -372,14 +405,16 @@ const KIND_CHECKS: Record<SquareKind, KindCheck> = {
     const out = { format, ...(typeof prompt === 'string' && prompt.trim() ? { prompt } : {}) }
     if (format === 'image') {
       const path = [...files.keys()].find((p) => /^image\.(png|jpe?g|webp|gif)$/.test(p))
+      const cover = [...files.keys()].find((p) => COVER_FILE.test(p))
       const bad =
-        layout(files, (p) => p === path, path ? [] : ['image.png']) ??
-        image(files, path ?? '', SQUARE_LIMITS.image)
-      return bad ?? { meta: out, cover: path ?? null }
+        layout(files, (p) => p === path || p === cover, path ? [] : ['image.png']) ??
+        image(files, path ?? '', SQUARE_LIMITS.image) ??
+        (cover ? image(files, cover, SQUARE_LIMITS.image) : null)
+      return bad ?? { meta: out, cover: cover ?? path ?? null }
     }
     if (format === 'video') {
       const video = [...files.keys()].find((p) => /^video\.(mp4|webm)$/.test(p))
-      const cover = [...files.keys()].find((p) => /^cover\.(png|jpe?g|webp)$/.test(p))
+      const cover = [...files.keys()].find((p) => COVER_FILE.test(p))
       const bad = layout(files, (p) => p === video || p === cover, [
         ...(video ? [] : ['video.mp4']),
         ...(cover ? [] : ['cover.png']),
@@ -390,11 +425,13 @@ const KIND_CHECKS: Record<SquareKind, KindCheck> = {
       if (v.size > SQUARE_LIMITS.video) return fail(`${video} 超过 ${MB(SQUARE_LIMITS.video)}`)
       return image(files, cover!, SQUARE_LIMITS.image) ?? { meta: out, cover: cover! }
     }
+    const cover = [...files.keys()].find((p) => COVER_FILE.test(p))
     const pages = [...files.keys()].filter((p) => /^pages\/\d+\.png$/.test(p)).length
-    const bad = layout(files, (p) => p === 'deck.pptx' || /^pages\/[1-9]\d*\.png$/.test(p), [
-      'deck.pptx',
-      'pages/1.png',
-    ])
+    const bad = layout(
+      files,
+      (p) => p === 'deck.pptx' || /^pages\/[1-9]\d*\.png$/.test(p) || p === cover,
+      ['deck.pptx', 'pages/1.png'],
+    )
     if (bad) return bad
     const deck = files.get('deck.pptx')!
     if (!isZip(deck.head)) return fail('deck.pptx 不是 PPTX 文件')
@@ -404,7 +441,11 @@ const KIND_CHECKS: Record<SquareKind, KindCheck> = {
       const problem = image(files, `pages/${n}.png`, SQUARE_LIMITS.image)
       if (problem) return problem
     }
-    return { meta: out, cover: 'pages/1.png' }
+    if (cover) {
+      const coverProblem = image(files, cover, SQUARE_LIMITS.image)
+      if (coverProblem) return coverProblem
+    }
+    return { meta: out, cover: cover ?? 'pages/1.png' }
   },
 
   canvas(_meta, files, definition) {
@@ -429,8 +470,15 @@ const KIND_CHECKS: Record<SquareKind, KindCheck> = {
       const max = videoMime(f.head) ? SQUARE_LIMITS.video : SQUARE_LIMITS.other
       if (f.size > max) return fail(`${path} 超过 ${MB(max)}`)
     }
-    const cover = refs.find((r) => imageMime(files.get(`files/${r}`)!.head) !== null)
-    return { meta: {}, cover: cover ? `files/${cover}` : null }
+    const covers = [...files.keys()].filter((p) => COVER_FILE.test(p))
+    if (covers.length > 1) return fail('快照中只能有一个封面文件')
+    const customCover = covers[0] ?? null
+    if (customCover) {
+      const coverProblem = image(files, customCover, SQUARE_LIMITS.image)
+      if (coverProblem) return coverProblem
+    }
+    const autoCover = refs.find((r) => imageMime(files.get(`files/${r}`)!.head) !== null)
+    return { meta: {}, cover: customCover ?? (autoCover ? `files/${autoCover}` : null) }
   },
 
   plugin(_meta, files, definition) {

@@ -90,12 +90,33 @@ describe('各类型', () => {
       error(checkSquareSnapshotBytes('work', { format: 'video' }, [file('video.mp4', MP4)])),
     ).toContain('缺少 cover.png')
     expect(
+      checkSquareSnapshotBytes('work', { format: 'image' }, [
+        file('image.png', PNG),
+        file('cover.jpg', PNG),
+      ]),
+    ).toMatchObject({ ok: true, cover: 'cover.jpg' })
+    expect(
+      error(
+        checkSquareSnapshotBytes('work', { format: 'image' }, [
+          file('image.png', PNG),
+          file('cover.png', enc('不是图片')),
+        ]),
+      ),
+    ).toContain('不是 PNG')
+    expect(
       checkSquareSnapshotBytes('work', { format: 'pptx' }, [
         file('deck.pptx', ZIP),
         file('pages/1.png', PNG),
         file('pages/2.png', PNG),
       ]),
     ).toMatchObject({ ok: true, cover: 'pages/1.png' })
+    expect(
+      checkSquareSnapshotBytes('work', { format: 'pptx' }, [
+        file('deck.pptx', ZIP),
+        file('pages/1.png', PNG),
+        file('cover.webp', PNG),
+      ]),
+    ).toMatchObject({ ok: true, cover: 'cover.webp' })
     expect(
       error(
         checkSquareSnapshotBytes('work', { format: 'pptx' }, [
@@ -121,6 +142,39 @@ describe('各类型', () => {
         file('files/art/a.png', PNG),
       ]),
     ).toMatchObject({ ok: true, cover: 'files/art/a.png' })
+    expect(
+      checkSquareSnapshotBytes('canvas', {}, [
+        file('canvas.json', doc('art/a.png')),
+        file('files/art/a.png', PNG),
+        file('cover.png', PNG),
+      ]),
+    ).toMatchObject({ ok: true, cover: 'cover.png' })
+    expect(
+      checkSquareSnapshotBytes('canvas', {}, [
+        file('canvas.json', doc('clip.mp4')),
+        file('files/clip.mp4', MP4),
+        file('cover.jpg', PNG),
+      ]),
+    ).toMatchObject({ ok: true, cover: 'cover.jpg' })
+    expect(
+      error(
+        checkSquareSnapshotBytes('canvas', {}, [
+          file('canvas.json', doc('art/a.png')),
+          file('files/art/a.png', PNG),
+          file('cover.png', enc('不是图片')),
+        ]),
+      ),
+    ).toContain('不是 PNG')
+    expect(
+      error(
+        checkSquareSnapshotBytes('canvas', {}, [
+          file('canvas.json', doc('art/a.png')),
+          file('files/art/a.png', PNG),
+          file('cover.png', PNG),
+          file('cover.jpg', PNG),
+        ]),
+      ),
+    ).toContain('只能有一个封面文件')
     expect(
       error(checkSquareSnapshotBytes('canvas', {}, [file('canvas.json', doc('art/a.png'))])),
     ).toContain('缺少 files/art/a.png')
