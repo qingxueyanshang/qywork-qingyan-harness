@@ -1210,9 +1210,9 @@ describe('软阈值只由窗口与比例决定', () => {
       1000000: [300_000, 800_000],
       500000: [150_000, 400_000],
       400000: [150_000, 320_000],
-      262144: [157_286, 209_715],
-      200000: [150_000, 160_000],
-      128000: [102_400, 102_400],
+      262144: [104_857, 209_715],
+      200000: [80_000, 160_000],
+      128000: [51_200, 102_400],
     }
     for (const contextWindow of new Set(builtinCatalog().map((m) => m.contextWindow))) {
       const tier = compactTierOf(contextWindow)
@@ -1234,17 +1234,17 @@ describe('软阈值只由窗口与比例决定', () => {
       )
       expect(softLimit({ contextWindow: 500_000, compactPercent: percent })).toBe(percent * 5_000)
     }
-    for (let percent = 60; percent <= 80; percent += 5) {
+    for (let percent = 40; percent <= 80; percent += 5) {
       expect(softLimit({ contextWindow: 256_000, compactPercent: percent })).toBe(percent * 2_560)
     }
-    // 40 万窗口在 30、35 时为 37.5%；20 万窗口在 60–75 时为 75%；18.75 万及以下固定为 80%。
+    // 40 万窗口在 30、35 时为 37.5%；更小窗口的下限不会超过默认 40%。
     expect(softLimit({ contextWindow: 400_000, compactPercent: 30 })).toBe(150_000)
     expect(softLimit({ contextWindow: 400_000, compactPercent: 35 })).toBe(150_000)
     expect(softLimit({ contextWindow: 400_000, compactPercent: 40 })).toBe(160_000)
-    expect(softLimit({ contextWindow: 200_000, compactPercent: 60 })).toBe(150_000)
+    expect(softLimit({ contextWindow: 200_000, compactPercent: 60 })).toBe(120_000)
     expect(softLimit({ contextWindow: 200_000, compactPercent: 75 })).toBe(150_000)
-    expect(softLimit({ contextWindow: 187_500, compactPercent: 60 })).toBe(150_000)
-    expect(softLimit({ contextWindow: 128_000, compactPercent: 60 })).toBe(102_400)
+    expect(softLimit({ contextWindow: 187_500, compactPercent: 60 })).toBe(112_500)
+    expect(softLimit({ contextWindow: 128_000, compactPercent: 60 })).toBe(76_800)
   })
 })
 

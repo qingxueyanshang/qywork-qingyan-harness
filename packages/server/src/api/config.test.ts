@@ -635,7 +635,7 @@ describe('落盘门禁', () => {
       const d = { config: cfg() } as unknown as ApiDeps
       for (const bad of [
         { large: 90 },
-        { small: 50 },
+        { small: 35 },
         { large: 42 },
         { medium: 42 },
         { small: 42 },
@@ -646,10 +646,10 @@ describe('落盘门禁', () => {
         expect(d.config.compactPercent).toBeUndefined()
         await expect(readFile(join(home, 'config.json'), 'utf8')).rejects.toThrow()
       }
-      const ok = await put(d, body({ large: 50, small: 60 }))
+      const ok = await put(d, body({ large: 80, small: 40 }))
       expect(ok!.status).toBe(200)
       const saved = JSON.parse(await readFile(join(home, 'config.json'), 'utf8')) as QyConfig
-      expect(saved.compactPercent).toEqual({ large: 50, small: 60 })
+      expect(saved.compactPercent).toEqual({ large: 80, small: 40 })
     } finally {
       if (prev === undefined) delete process.env.QYWORK_HOME
       else process.env.QYWORK_HOME = prev

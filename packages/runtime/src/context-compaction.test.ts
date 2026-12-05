@@ -64,6 +64,8 @@ test('压缩后的首次发送、失败重发、无 usage 与会话重建均沿�
   const store = new Store({ path: ':memory:' })
   const config: QyConfig = {
     active: { provider: 'p', model: 'glm-5.3-flashx' },
+    // 在 60 万输入处主动压缩，准备历史的三轮不应提前触发自动压缩。
+    compactPercent: { large: 80 },
     providers: {
       p: {
         kind: 'openai_chat_completions',

@@ -216,6 +216,8 @@ test('未提供云端技能端口时三种协议的请求体与期望值逐字�
     const content = new ContentStore(':memory:')
     const config: QyConfig = {
       active: { provider: p.provider, model: p.model },
+      // 固定生成基准时的设置，以便逐字节检查协议请求内容。
+      compactPercent: { large: 80, medium: 80, small: 80 },
       providers: {
         [p.provider]: {
           kind: p.kind,

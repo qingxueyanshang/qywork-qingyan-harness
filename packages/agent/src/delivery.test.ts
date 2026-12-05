@@ -137,7 +137,7 @@ describe('一次决策一份额度', () => {
     expect(tailRetain({ contextWindow: 400_000, compactPercent: 30 })).toBe(46_875)
     expect(tailRetain({ contextWindow: 400_000, compactPercent: 35 })).toBe(46_875)
     expect(tailRetain({ contextWindow: 262_144, compactPercent: 60 })).toBe(49_152)
-    expect(tailRetain({ contextWindow: 200_000, compactPercent: 60 })).toBe(46_875)
+    expect(tailRetain({ contextWindow: 200_000, compactPercent: 60 })).toBe(37_500)
   })
 })
 

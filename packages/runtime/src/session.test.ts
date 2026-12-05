@@ -1613,7 +1613,7 @@ describe('会话标题', () => {
       .split('\n')
       .find((l) => l.startsWith('上下文：'))
     expect(line).toBe(
-      `上下文：本轮开始时已用不足 1 万 / ${Math.round(window / 1000) / 10} 万 token，约 80% 时自动压缩`,
+      `上下文：本轮开始时已用不足 1 万 / ${Math.round(window / 1000) / 10} 万 token，约 40% 时自动压缩`,
     )
     store.close()
   })

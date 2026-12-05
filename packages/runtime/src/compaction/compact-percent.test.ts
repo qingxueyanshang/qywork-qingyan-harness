@@ -117,10 +117,10 @@ test('1M 档设为 50：状态行、请求行、上下文事件与面板都是 5
     expect(lines).toEqual(lines.map(() => 500_000))
 
     const haiku = await h.ask('第一轮', { model: 'claude-haiku-4-5' })
-    expect(stateLine(h.store, haiku.conversationId)).toContain('约 80% 时自动压缩')
+    expect(stateLine(h.store, haiku.conversationId)).toContain('约 40% 时自动压缩')
     expect(
       mainRequests(h.store, haiku.conversationId).map((r) => r.configuration?.compactAt),
-    ).toEqual([160_000])
+    ).toEqual([80_000])
 
     // 面板取请求行的触发线：设置改为 80 之后，本轮已显示的 50 万不变；下一轮的请求行写入后才显示新值。
     const route = {
@@ -150,17 +150,17 @@ test('父会话与子会话使用不同档的型号时各按自己的档位', as
     expect(
       mainRequests(h.store, parent.conversationId).map((r) => r.configuration?.compactAt),
     ).toEqual([400_000])
-    // 20 万窗口在 65 时为 13 万，低于最低触发线 15 万，取 15 万。
+    // 小窗口显式设置 65%，不使用缺省的 40%。
     expect(
       mainRequests(h.store, child.conversationId).map((r) => r.configuration?.compactAt),
-    ).toEqual([150_000])
+    ).toEqual([130_000])
   } finally {
     await h.close()
   }
 })
 
 test('配置文件中的比例为字符串或小数时，轮次在启动前以配置错误终止，错误码为 invalid_request', async () => {
-  for (const bad of [{ large: '50' }, { large: 52.5 }, { small: 50 }, { large: 90 }]) {
+  for (const bad of [{ large: '50' }, { large: 52.5 }, { small: 35 }, { large: 90 }]) {
     const h = await harness(bad)
     try {
       expect(diagnoseConfig(h.cfg).some((p) => p.startsWith('compactPercent.'))).toBe(true)
