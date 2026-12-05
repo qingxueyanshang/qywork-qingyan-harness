@@ -357,9 +357,6 @@
 .square-cover.square-skel {
   border-color: transparent;
 }
-.square-mine-skel {
-  gap: 10px;
-}
 
 /* ── 条目列表 ── */
 .square-gallery {

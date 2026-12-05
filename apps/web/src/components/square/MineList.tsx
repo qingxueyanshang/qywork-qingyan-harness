@@ -17,9 +17,6 @@ import { ConfirmDialog } from '../ConfirmDialog.tsx'
 import { LoadState } from '../settings/LoadState.tsx'
 import { EmptyBox, EntryCard } from '../settings/Page.tsx'
 
-/** 读取中的占位行数：与常见的记录条数相近，读取完成时不发生位移。 */
-const SKELETON_ROWS = 3
-
 /**
  * 本人发布的条目：按审核状态分层标识（待审核、已上架、已有上架版本、已驳回），高亮刚提交的条目。
  * 下架经确认后该行进入「下架中…」禁用态，完成后从列表移除；失败原因显示在该行。
@@ -71,11 +68,7 @@ export function MineList(props: {
     <>
       <Show
         when={loaded(items)}
-        fallback={
-          <Show when={items.error} fallback={<MineSkeleton />}>
-            <LoadState error={items.error} onRetry={() => void refetch()} />
-          </Show>
-        }
+        fallback={<LoadState error={items.error} onRetry={() => void refetch()} />}
       >
         {(list) => (
           <Show when={list().length > 0} fallback={<EmptyBox label="暂无发布记录" />}>
@@ -157,21 +150,5 @@ export function MineList(props: {
         onCancel={() => setRemoving(null)}
       />
     </>
-  )
-}
-
-/** 与记录行同形的占位。 */
-function MineSkeleton() {
-  return (
-    <output class="entry-list square-skeleton" aria-label="读取中">
-      <For each={Array.from({ length: SKELETON_ROWS })}>
-        {() => (
-          <div class="entry-card square-mine-skel">
-            <span class="square-skel line" />
-            <span class="square-skel line short" />
-          </div>
-        )}
-      </For>
-    </output>
   )
 }

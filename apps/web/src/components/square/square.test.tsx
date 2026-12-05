@@ -783,8 +783,13 @@ test('打开发布记录时弹窗不被移出文档：显示双版本分层标�
     expect(view.host.querySelector('.square-dialog')).toBe(dialog)
     await new Promise((resolve) => setTimeout(resolve, 40))
   }
+  // 读取超过阈值后显示与其他页面一致的通用占位条，不再渲染无间距的自定义骨架卡片。
+  await until(() => view.host.querySelector('.skeleton') !== null)
+  expect(view.host.querySelector('.skeleton')).not.toBeNull()
+  expect(view.host.querySelector('.square-skeleton')).toBeNull()
   release()
   await until(() => view.text().includes('内容重复'))
+  expect(view.host.querySelector('.skeleton')).toBeNull()
   expect(view.host.querySelector('.square-dialog')).toBe(dialog)
   expect(view.host.querySelector('.square-status-pill.rejected')?.textContent).toBe('已驳回')
   expect(view.host.querySelector('.square-status-pill.listed')?.textContent).toBe('已有上架版本')
