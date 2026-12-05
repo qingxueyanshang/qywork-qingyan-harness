@@ -9,6 +9,7 @@
 // CompactionOutcome 没有被任何模块 import，但它出现在 runtime 公开签名的推断类型中：
 // 不导出会使该类型无法命名（TS2742）。这类隐式对外的类型同样是承诺。
 export {
+  advanceCondense,
   type CompactionAction,
   type CompactionInput,
   type CompactionOutcome,
@@ -31,6 +32,9 @@ export {
   batchCapped,
   batchRemaining,
   boundExecutedOutcome,
+  COMPACTION_PROJECTION_FLOOR_TOKENS,
+  COMPACTION_TAIL_TOKENS,
+  COMPACTION_TARGET_TOKENS,
   chargeBatchBudget,
   chargeImage,
   chargeVideo,
@@ -77,6 +81,7 @@ export {
   assembleMessages,
   breakdownOf,
   type DeclaredText,
+  envelopeHashOf,
   envelopeResult,
   imagesOf,
   materialize,

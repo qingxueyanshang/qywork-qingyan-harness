@@ -329,6 +329,119 @@ describe('Gemini 原生协议', () => {
     )
   })
 
+  test('thought 片段与非文本片段上的 thoughtSignature 均被捕获，后续正文签名覆盖更早思考签名', async () => {
+    await serve(
+      (_, index) => {
+        if (index === 0) {
+          return sse([
+            chunk([{ text: '先思考', thought: true, thoughtSignature: 'sig-thought' }]),
+            chunk([{ text: '回答内容' }], 'STOP'),
+          ])
+        }
+        if (index === 1) {
+          return sse([
+            chunk([{ thought: true, thoughtSignature: 'sig-thought-notext' }]),
+            chunk([{ thoughtSignature: 'sig-nontext' }], 'STOP'),
+          ])
+        }
+        return sse([
+          chunk([{ text: '思考', thought: true, thoughtSignature: 'sig-earlier' }]),
+          chunk([{ text: '最终答复', thoughtSignature: 'sig-later' }], 'STOP'),
+        ])
+      },
+      async (base) => {
+        const adapter = adapterAt(base)
+
+        const round1 = await Array.fromAsync(
+          adapter.stream(request([{ role: 'user', content: '一' }])),
+        )
+        expect(round1.find((e) => e.type === 'response_reasoning')).toMatchObject({
+          reasoning: { items: [{ type: 'google_chat_signature', signature: 'sig-thought' }] },
+        })
+        expect(round1.at(-1)).toMatchObject({ type: 'done', thinkingObserved: true })
+
+        const round2 = await Array.fromAsync(
+          adapter.stream(request([{ role: 'user', content: '二' }])),
+        )
+        expect(round2.find((e) => e.type === 'response_reasoning')).toMatchObject({
+          reasoning: { items: [{ type: 'google_chat_signature', signature: 'sig-nontext' }] },
+        })
+        expect(round2.at(-1)).toMatchObject({ type: 'done', thinkingObserved: true })
+
+        const round3 = await Array.fromAsync(
+          adapter.stream(request([{ role: 'user', content: '三' }])),
+        )
+        expect(round3.find((e) => e.type === 'response_reasoning')).toMatchObject({
+          reasoning: { items: [{ type: 'google_chat_signature', signature: 'sig-later' }] },
+        })
+      },
+    )
+  })
+
+  test('无非空正文但有消息级签名时保留空文本片段回放，且不向无签名的并行调用复制签名', async () => {
+    await serve(
+      () => sse([chunk([{ text: '继续完成' }], 'STOP')]),
+      async (base, seen) => {
+        await Array.fromAsync(
+          adapterAt(base).stream(
+            request([
+              { role: 'user', content: '第一步' },
+              {
+                role: 'assistant',
+                content: '',
+                responseReasoning: {
+                  items: [{ type: 'google_chat_signature', signature: 'sig-empty-only' }],
+                  tokens: 12,
+                },
+              },
+              { role: 'user', content: '第二步' },
+              {
+                role: 'assistant',
+                content: '',
+                toolCalls: [
+                  { id: 'fc-1', name: 'read_file', arguments: { path: 'a.ts' } },
+                  { id: 'fc-2', name: 'read_file', arguments: { path: 'b.ts' } },
+                ],
+                responseReasoning: {
+                  items: [
+                    { type: 'google_chat_signature', callId: 'fc-1', signature: 'sig-fc-1' },
+                    { type: 'google_chat_signature', signature: 'sig-msg-with-calls' },
+                  ],
+                  tokens: 15,
+                },
+              },
+              { role: 'tool', toolCallId: 'fc-1', content: 'A' },
+              { role: 'tool', toolCallId: 'fc-2', content: 'B' },
+            ]),
+          ),
+        )
+        expect(seen[0]!.body.contents).toEqual([
+          { role: 'user', parts: [{ text: '第一步' }] },
+          { role: 'model', parts: [{ text: '', thoughtSignature: 'sig-empty-only' }] },
+          { role: 'user', parts: [{ text: '第二步' }] },
+          {
+            role: 'model',
+            parts: [
+              { text: '', thoughtSignature: 'sig-msg-with-calls' },
+              {
+                functionCall: { id: 'fc-1', name: 'read_file', args: { path: 'a.ts' } },
+                thoughtSignature: 'sig-fc-1',
+              },
+              { functionCall: { id: 'fc-2', name: 'read_file', args: { path: 'b.ts' } } },
+            ],
+          },
+          {
+            role: 'user',
+            parts: [
+              { functionResponse: { id: 'fc-1', name: 'read_file', response: { output: 'A' } } },
+              { functionResponse: { id: 'fc-2', name: 'read_file', response: { output: 'B' } } },
+            ],
+          },
+        ])
+      },
+    )
+  })
+
   test('输出上限截断优先于工具调用', async () => {
     await serve(
       () =>

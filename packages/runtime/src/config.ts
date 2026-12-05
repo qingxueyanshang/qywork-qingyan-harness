@@ -19,6 +19,7 @@ import {
   lookupModel,
   type MediaModelSpec,
   type ModelSpec,
+  modelContextPolicy,
   type OffPeakDiscount,
   ProviderError,
   type ProviderProfile,
@@ -33,6 +34,7 @@ import {
   cloudMediaSpecProblem,
   compactPercentOf,
   compactPercentProblems,
+  compactTierOf,
   EFFORT_ORDER,
   type EffortLevel,
   type GenerateOutput,
@@ -204,6 +206,10 @@ export interface QyConfig {
    * 下一轮开始时生效，一轮之内不变。
    */
   compactPercent?: CompactPercentSetting
+  /**
+   * 闲时压缩开关。默认关闭（缺省或 false）。开启后，会话闲置超过缓存有效期且占用较高时在后台自动压缩。
+   */
+  idleCompaction?: boolean
 }
 
 /**
@@ -803,6 +809,16 @@ export function compactPercentFor(
   return compactPercentOf(spec.contextWindow, cfg.compactPercent)
 }
 
+/**
+ * 模型所在档位未由用户显式设置自动压缩比例时，返回阶梯价派生的经济软上限；
+ * 用户已显式设置该档比例或模型无阶梯价时返回 null，不覆盖用户设置。
+ */
+export function defaultEconomicCapFor(cfg: QyConfig, spec: ModelSpec): number | null {
+  const key = compactTierOf(spec.contextWindow).key
+  if (cfg.compactPercent?.[key] !== undefined) return null
+  return modelContextPolicy(spec).economicSoftCapTokens
+}
+
 /** 一次生成请求所需的全部信息。派生值，不落盘。 */
 export interface ResolvedMediaModel {
   /** 接口名，即 `providers` 的键。 */
@@ -1016,6 +1032,9 @@ export function diagnoseConfig(cfg: QyConfig): string[] {
   }
   if (cfg.remote !== undefined && typeof cfg.remote !== 'boolean') {
     problems.push('remote 必须是 true 或 false')
+  }
+  if (cfg.idleCompaction !== undefined && typeof cfg.idleCompaction !== 'boolean') {
+    problems.push('idleCompaction 必须是 true 或 false')
   }
   if (
     cfg.officePython !== undefined &&

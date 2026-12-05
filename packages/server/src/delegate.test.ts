@@ -21,6 +21,7 @@ import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
+import { DelegatePort, Ports, provide } from '@qywork/agent'
 import * as core from '@qywork/core'
 import {
   type AgentEvent,
@@ -34,7 +35,7 @@ import {
   TRANSIENT_RETRY_DELAYS_MS,
   type WorkflowCall,
 } from '@qywork/core'
-import type { QyConfig } from '@qywork/runtime'
+import { type QyConfig, Session } from '@qywork/runtime'
 import * as ledger from '@qywork/store'
 import {
   appendMessage,
@@ -2364,3 +2365,84 @@ test('成员装配抛出时子会话的占位随之释放，再次派发照常�
   expect(receipts[1]?.content).toContain('第二次完成')
   expect(runs.hasRun(child)).toBe(false)
 })
+
+test('顶层会话按需加载 subagent 取得可分配模型目录后按 provider/model 派发子 agent', async () => {
+  const cid = conversation()
+  const seenParentBodies: string[] = []
+  let parentStep = 0
+  const callTurn = (id: string, name: string, args: Record<string, unknown>) =>
+    sse([
+      { type: 'response.created', response: { id: `resp_${id}` } },
+      {
+        type: 'response.output_item.done',
+        output_index: 0,
+        item: {
+          type: 'function_call',
+          id: `fc_${id}`,
+          call_id: id,
+          name,
+          arguments: JSON.stringify(args),
+          status: 'completed',
+        },
+      },
+      {
+        type: 'response.completed',
+        response: {
+          id: `resp_${id}`,
+          status: 'completed',
+          usage: {
+            input_tokens: 100,
+            output_tokens: 20,
+            input_tokens_details: { cached_tokens: 0 },
+          },
+        },
+      },
+    ])
+  router = (body) => {
+    if (body.includes('"model":"qwen/model-3.8"')) {
+      return new Response(textTurn('按需子任务已完成'), { headers: SSE_HEADERS })
+    }
+    seenParentBodies.push(body)
+    parentStep++
+    if (parentStep === 1) {
+      return new Response(callTurn('c_load', 'load_tool', { names: ['subagent'] }), {
+        headers: SSE_HEADERS,
+      })
+    }
+    if (parentStep === 2) {
+      return new Response(
+        callTurn('c_sub', 'subagent', {
+          name: '按需核对',
+          provider: '另/接口',
+          model: 'qwen/model-3.8',
+          task: '核对按需派发',
+        }),
+        { headers: SSE_HEADERS },
+      )
+    }
+    return new Response(textTurn('已派发完成'), { headers: SSE_HEADERS })
+  }
+  const session = new Session({
+    content,
+    store,
+    config,
+    workspaceRoot: dir,
+    signal: new AbortController().signal,
+    ports: new Ports([provide(DelegatePort, delegate(cid))]),
+  })
+  for await (const _ev of session.ask('派给指定模型执行核对', cid)) {
+    // 消费完整事件流
+  }
+  await session.dispose()
+  await until(() => receipts.length === 1, '按需派发子 agent 回执', 10_000)
+
+  expect(seenParentBodies).toHaveLength(3)
+  expect(seenParentBodies[0]).not.toContain('qwen/model-3.8')
+  expect(seenParentBodies[1]).toContain('qwen/model-3.8')
+  expect(seenParentBodies[1]).toContain('另/接口')
+  const children = listChildConversations(store, cid)
+  expect(children).toHaveLength(1)
+  expect(children[0]?.provider).toBe('另/接口')
+  expect(children[0]?.model).toBe('qwen/model-3.8')
+  expect(receipts[0]?.content).toContain('按需子任务已完成')
+}, 15_000)

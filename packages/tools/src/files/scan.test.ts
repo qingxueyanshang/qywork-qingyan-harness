@@ -258,7 +258,10 @@ describe('条数上限', () => {
     if (Bun.which('rg')) expect(viaRg.data?.engine).toBe('ripgrep')
     expect(viaBuiltin.data?.engine).toBe('builtin')
     for (const out of [viaRg, viaBuiltin]) {
-      expect((out.data?.matches as string[]).length).toBe(SCAN_LIMITS.results)
+      // 同一文件的命中合为一项（路径行加逐行 `行号:正文`），上限按命中行计。
+      const rows = (out.data?.matches as string[]).flatMap((m) => m.split('\n').slice(1))
+      expect(rows.filter((r) => /^\d+:/.test(r))).toHaveLength(SCAN_LIMITS.results)
+      expect(out.message).toStartWith(`命中 ${SCAN_LIMITS.results} 行`)
       expect(out.data?.truncated).toBe(true)
       expect(out.message).toContain(`${SCAN_LIMITS.results} 条上限`)
     }

@@ -155,6 +155,7 @@ describe('裁剪', () => {
     const r = clampBody(body, 1000)
     expect(r.truncated).toBe(true)
     expect(r.text).not.toContain('�')
+    expect(r.deliveredBytes).toBe(3 * (r.text.match(/中/g)!.length - 1))
   })
 
   test('四字节字符（emoji）同样不在字符中间切开', () => {

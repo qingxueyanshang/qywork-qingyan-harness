@@ -1087,7 +1087,7 @@ describe('文件工具', () => {
     expect(head.startLine).toBe(1)
     expect(head.nextOffset).toBe(head.endLine + 1)
     expect(opening.message).toContain('先返回开头部分')
-    expect(opening.message).toContain(`offset=${head.endLine + 1}`)
+    expect(opening.data?.nextOffset).toBe(head.endLine + 1)
     expect(100_000 - batchRemaining(first)).toBeLessThanOrEqual(firstPageCap(budget()))
     expect(batchCapped(first.state)).toBe(false)
 
@@ -1131,7 +1131,7 @@ describe('文件工具', () => {
     const capped = await r.execute('read_file', { path: 'novel.txt', offset: 5_000 }, c())
     expect(Math.abs(estimateOf(capped.message) - actual) / actual).toBeLessThan(0.15)
     const limited = await r.execute('read_file', { path: 'novel.txt', limit: 50 }, c())
-    expect(limited.message).toContain('已截断；共 20000 行，全文约')
+    expect(limited.message).toContain('指定范围已完整返回，全文约')
     expect(Math.abs(estimateOf(limited.message) - actual) / actual).toBeLessThan(0.15)
 
     const whole = await r.execute('read_file', { path: 'short.txt' }, c())
@@ -2661,9 +2661,9 @@ describe('grep 的上下文行', () => {
     for (const out of [viaRg, viaBuiltin]) {
       expect(out.status).toBe('success')
       expect(out.message).toStartWith('命中 2 行')
+      // 同一文件的两段合为一项：路径写一次，段间以 -- 分隔，行号、命中标记与顺序不变。
       expect((out.data as { matches: string[] }).matches).toEqual([
-        'ctx.txt-2-b\nctx.txt:3:needle 1\nctx.txt-4-c',
-        'ctx.txt-7-f\nctx.txt:8:needle 2\nctx.txt-9-g',
+        'ctx.txt\n2-b\n3:needle 1\n4-c\n--\n7-f\n8:needle 2\n9-g',
       ])
     }
   })
@@ -2675,7 +2675,9 @@ describe('grep 的上下文行', () => {
     for (const out of [viaRg, viaBuiltin]) {
       const matches = (out.data as { matches: string[] }).matches
       expect(matches).toHaveLength(1)
-      expect(matches[0]!.split('\n')).toHaveLength(9)
+      // 路径行之后 9 行正文，没有分隔行。
+      expect(matches[0]!.split('\n')).toHaveLength(10)
+      expect(matches[0]).not.toContain('--')
       expect(out.message).toStartWith('命中 2 行')
     }
   })
@@ -2686,6 +2688,79 @@ describe('grep 的上下文行', () => {
     const out = await grepTool.fn!({ pattern: 'needle', context: 11 }, ctx(root))
     expect(out.status).toBe('failure')
     expect(out.errorKind).toBe('invalid_args')
+  })
+})
+
+/**
+ * 原始形状：同一文件的多行命中逐行重复路径，路径较长时占去结果的大部分字符，并随工具结果留在上下文中。
+ * 同一文件合为一项：路径写一次，其下逐行 `行号:正文`；只有一行的文件仍为 `路径:行号:正文`。
+ * 两种引擎输出相同，行号、顺序、命中行数、截断标记与按额度裁剪不变。
+ */
+describe('grep 同文件分组', () => {
+  const bothEngines = async (root: string, args: Record<string, unknown>, c = ctx(root)) => {
+    const { grepTool } = await import('./search.ts')
+    return {
+      viaRg: await grepTool.fn!({ ...args, pattern: 'needle' }, c),
+      viaBuiltin: await grepTool.fn!({ ...args, pattern: 'needle(?= )' }, c),
+    }
+  }
+
+  test('多行命中的文件写一次路径，单行命中的文件保持原形状，两种引擎相同', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'qy-grep-group-')))
+    await mkdir(join(root, 'deep', 'dir'), { recursive: true })
+    await writeFile(join(root, 'deep', 'dir', 'a.txt'), 'x\nneedle 1\ny\nneedle 2: a:b\nneedle 3\n')
+    await writeFile(join(root, 'b.txt'), 'needle 9\n')
+    const { viaRg, viaBuiltin } = await bothEngines(root, { path: '.' })
+    const shapes = [viaRg, viaBuiltin].map((out) => {
+      expect(out.status).toBe('success')
+      expect(out.message).toStartWith('命中 4 行')
+      expect((out.data as { truncated: boolean }).truncated).toBe(false)
+      const matches = (out.data as { matches: string[] }).matches
+      expect(matches).toContain('deep/dir/a.txt\n2:needle 1\n4:needle 2: a:b\n5:needle 3')
+      expect(matches).toContain('b.txt:1:needle 9')
+      expect(matches).toHaveLength(2)
+      return [...matches].sort()
+    })
+    expect(shapes[0]).toEqual(shapes[1])
+  })
+
+  test('单文件上限的截断标记与命中行数不变', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'qy-grep-group-')))
+    await writeFile(
+      join(root, 'many.txt'),
+      Array.from({ length: 60 }, (_, i) => `needle ${i}`).join('\n'),
+    )
+    const { viaRg, viaBuiltin } = await bothEngines(root, { path: 'many.txt' })
+    for (const out of [viaRg, viaBuiltin]) {
+      expect(out.message).toStartWith('命中 50 行')
+      expect((out.data as { truncated: boolean }).truncated).toBe(true)
+      const [item] = (out.data as { matches: string[] }).matches
+      const rows = item!.split('\n')
+      expect(rows[0]).toBe('many.txt')
+      expect(rows.slice(1)).toEqual(Array.from({ length: 50 }, (_, i) => `${i + 1}:needle ${i}`))
+    }
+  })
+
+  test('超出额度时按行裁剪，不因合并为一项而整文件越过额度', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'qy-grep-group-')))
+    const line = `needle ${'y'.repeat(500)}`
+    await writeFile(join(root, 'noisy.txt'), Array.from({ length: 40 }, () => line).join('\n'))
+    const tiny = { ...ctx(root), state: openBatchBudget(new Map(), 1000, 25_000) }
+    const { viaRg, viaBuiltin } = await bothEngines(root, { path: '.' }, tiny)
+    for (const out of [viaRg, viaBuiltin]) {
+      const data = out.data as { matches: string[]; truncated: boolean }
+      expect(data.truncated).toBe(true)
+      expect(out.message).toContain('已按上下文剩余空间截断')
+      // 保留一行时为 `路径:行号:正文`，多行时为路径行加逐行 `行号:正文`。
+      expect(data.matches).toHaveLength(1)
+      const [item] = data.matches
+      const kept = item!.includes('\n')
+        ? item!.split('\n').filter((r) => /^\d+:/.test(r)).length
+        : 1
+      expect(item).toStartWith(kept === 1 ? 'noisy.txt:1:' : 'noisy.txt\n1:')
+      expect(kept).toBeLessThan(40)
+      expect(out.message).toStartWith(`命中 ${kept} 行`)
+    }
   })
 })
 
@@ -2725,7 +2800,9 @@ describe('grep 计入投递额度', () => {
     const { grepTool } = await import('./search.ts')
     const out = await grepTool.fn!({ pattern: 'bug', path: '.' }, ctx(root))
     const data = out.data as { matches: string[]; truncated: boolean }
-    expect(data.matches.length).toBe(3)
+    // 同一文件的三行命中合为一项。
+    expect(data.matches).toEqual(['a.txt\n1:bug one\n2:bug two\n3:bug three'])
+    expect(out.message).toStartWith('命中 3 行')
     expect(data.truncated).toBe(false)
     expect(out.message).not.toContain('已按本轮剩余容量截断')
   })

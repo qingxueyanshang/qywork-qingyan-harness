@@ -494,8 +494,14 @@ export const writeOfficeTool: ToolSpec = backgroundable(
           items: { type: 'string' },
           description: '要生成或修改的 Office 文件；脚本用 office.output(路径) 获取工作副本',
         },
-        update_toc: { type: 'boolean', description: 'docx 按页面渲染结果回填目录页码' },
-        export_pdf: { type: 'boolean', description: '同时在每个输出旁导出同名 PDF' },
+        update_toc: {
+          type: 'boolean',
+          description: 'docx 按页面渲染结果回填目录页码；反复调版期间可不传，定稿交付时再开启',
+        },
+        export_pdf: {
+          type: 'boolean',
+          description: '同时在每个输出旁导出同名 PDF；反复调版期间可不传，定稿交付时再开启',
+        },
       },
       required: ['script', 'outputs'],
       additionalProperties: false,

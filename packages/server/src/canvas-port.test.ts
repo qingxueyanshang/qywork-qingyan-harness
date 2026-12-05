@@ -447,7 +447,7 @@ describe('画布端口', () => {
     const add = (name: string, model: string) =>
       port.edit(PATH, [{ op: 'add_generate', output: 'image', name, provider: 'p', model }])
     expect(await skippedOf(add('甲', 'img-x'))).toContain(
-      '「甲」的生成模型 p / img-x 未配置：provider 与 model 取自本轮「可用的生成模型」中的同一行',
+      '「甲」的生成模型 p / img-x 未配置：provider 与 model 取自用 load_tool 读取 generate_image 取得的模型清单中的同一行',
     )
     await add('甲', 'img-1')
     expect(
@@ -509,7 +509,7 @@ describe('画布端口', () => {
       '「乙」只给出 model seedream，缺少 provider：ark、relay 都提供该模型，provider 写明其中一个',
     )
     expect(await add('丙', { model: 'img-x' })).toContain(
-      '「丙」只给出 model img-x，缺少 provider，且本轮「可用的生成模型」中没有该模型',
+      '「丙」只给出 model img-x，缺少 provider，且已配置的模型中没有该模型：provider 与 model 取自用 load_tool 读取 generate_image 取得的模型清单中的同一行',
     )
     expect(await add('丁', { params: { output_format: 'png' } })).toContain(
       '「丁」的参数 output_format 不存在。默认模型的可用参数：aspect_ratio',

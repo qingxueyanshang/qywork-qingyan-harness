@@ -8,6 +8,7 @@ import { readFile, stat } from 'node:fs/promises'
 import type {
   ChatRequest,
   ContentBlock,
+  EstimationSpec,
   ImageSource,
   LlmAdapter,
   ReasoningReplay,
@@ -23,7 +24,9 @@ import {
   diagnosticEndpoint,
   estimateJson,
   estimateMessage,
+  estimateRequestForSpec,
   estimateSchemas,
+  estimateSchemasForSpec,
   estimateText,
   TEXT_FEATURES,
   THUMBNAIL_EDGE,
@@ -63,17 +66,38 @@ export function requestConfiguration(
 export interface CompactThreshold {
   contextWindow: number
   compactPercent: number
+  /** 模型存在阶梯价且用户未显式配置该档比例时传入，用于约束默认触发线与投递预算。 */
+  economicSoftCapTokens?: number | null
+}
+
+/** 协议感知估算所需的模型规格子集：允许调用方覆写本轮动态密度（如禁用视频）。 */
+export type RequestSchemaSpec = Pick<EstimationSpec, 'provider' | 'chatToolSchema'>
+
+/** 按协议实际发送形态估算整份请求，复用动态密度。 */
+export function measureRequest(
+  req: ChatRequest,
+  spec: RequestSchemaSpec,
+  density: TokenDensity,
+): number {
+  return estimateRequestForSpec(req, { ...spec, density })
 }
 
 /**
- * 触发线乘以 100 的值，用整数运算避免浮点误差：窗口乘以比例，不低于最低触发线；
- * 最低触发线不超过窗口乘以缺省比例，窗口不足 18.75 万时触发线固定为窗口的 80%。
+ * 触发线乘以 100 的值，用整数运算避免浮点误差：窗口乘以比例，受可选默认经济软上限约束，
+ * 不低于最低触发线；最低触发线不超过窗口乘以缺省比例，窗口不足 18.75 万时触发线固定为窗口的 80%。
  */
-export function thresholdBasis({ contextWindow, compactPercent }: CompactThreshold): number {
-  return Math.max(
-    contextWindow * compactPercent,
-    Math.min(COMPACT_TRIGGER_FLOOR * 100, contextWindow * COMPACT_PERCENT_DEFAULT),
-  )
+export function thresholdBasis({
+  contextWindow,
+  compactPercent,
+  economicSoftCapTokens,
+}: CompactThreshold): number {
+  const floor = Math.min(COMPACT_TRIGGER_FLOOR * 100, contextWindow * COMPACT_PERCENT_DEFAULT)
+  const raw = contextWindow * compactPercent
+  const capped =
+    economicSoftCapTokens != null && economicSoftCapTokens > 0
+      ? Math.min(raw, economicSoftCapTokens * 100)
+      : raw
+  return Math.max(capped, floor)
 }
 
 /**
@@ -344,7 +368,9 @@ function toolGroupOf(name: string): 'mcpTools' | 'systemTools' {
 export function envelopeItemsOf(
   req: Pick<ChatRequest, 'system' | 'tools'>,
   density: TokenDensity,
+  spec?: RequestSchemaSpec,
 ): EnvelopeItem[] {
+  const estSpec = spec ? { ...spec, density } : null
   return [
     {
       group: 'systemPrompt',
@@ -354,7 +380,7 @@ export function envelopeItemsOf(
     ...req.tools.map((t) => ({
       group: toolGroupOf(t.name),
       name: t.name,
-      tokens: estimateJson(t, density),
+      tokens: estSpec ? estimateSchemasForSpec([t], estSpec) : estimateJson(t, density),
     })),
   ]
 }
@@ -365,14 +391,23 @@ export function envelopeItemsOf(
  * 本函数只负责估算，不负责对账：各组之和等于总数由 `core` 的 `reconcileBreakdown`
  * 保证（固定类目保留实测值，差额归入消息类目）。不要在本函数中使各组之和凑齐总数。
  */
-export function breakdownOf(req: ChatRequest, density: TokenDensity): ContextBreakdown {
+export function breakdownOf(
+  req: ChatRequest,
+  density: TokenDensity,
+  spec?: RequestSchemaSpec,
+): ContextBreakdown {
   const out = emptyBreakdown()
   out.systemPrompt = req.system.reduce((n, b) => n + estimateText(b.text, density), 0)
 
   const mcp = req.tools.filter((t) => toolGroupOf(t.name) === 'mcpTools')
   const builtin = req.tools.filter((t) => toolGroupOf(t.name) === 'systemTools')
-  if (mcp.length) out.mcpTools = estimateSchemas(mcp, density)
-  if (builtin.length) out.systemTools = estimateSchemas(builtin, density)
+  const estSpec = spec ? { ...spec, density } : null
+  if (mcp.length)
+    out.mcpTools = estSpec ? estimateSchemasForSpec(mcp, estSpec) : estimateSchemas(mcp, density)
+  if (builtin.length)
+    out.systemTools = estSpec
+      ? estimateSchemasForSpec(builtin, estSpec)
+      : estimateSchemas(builtin, density)
 
   for (const m of req.messages) {
     // 按整条消息估算：正文 + tool call 参数 + 思考正文 + 协议开销。

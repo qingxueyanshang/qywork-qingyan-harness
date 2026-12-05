@@ -5,7 +5,7 @@
 
 import { expect } from 'bun:test'
 import type { ChatRequest, LlmAdapter, ProviderEvent, WireToolCall } from '@qywork/ai'
-import { DEFAULT_DENSITY, estimateRequest, lookupModel } from '@qywork/ai'
+import { DEFAULT_DENSITY, estimateRequestForSpec, lookupModel } from '@qywork/ai'
 import type { LoopPersistence, ToolContextBase } from '../index.ts'
 
 /**
@@ -35,10 +35,10 @@ export function fakeAdapter(turns: (WireToolCall[] | null)[], model = 'claude-op
     spec,
     async *stream(req: ChatRequest): AsyncGenerator<ProviderEvent, void, unknown> {
       const calls = turns[turn++] ?? null
-      // 三个真实适配器都使用 `estimateRequest(req)`，模拟适配器必须采用同一口径：没有锚点时
+      // 真实适配器均使用 `estimateRequestForSpec(req, this.spec)`，模拟适配器必须采用同一口径：没有锚点时
       // 面板的总数即该值，而分组明细是同一次装配的估算，两者必然相等。
       // 使用与请求无关的常数，会使模拟适配器产生真实适配器不可能产生的状态。
-      yield { type: 'request_prepared', measuredInputTokens: estimateRequest(req, spec.density) }
+      yield { type: 'request_prepared', measuredInputTokens: estimateRequestForSpec(req, spec) }
       yield { type: 'response_started', headersAt: Date.now() }
       if (calls) {
         yield { type: 'tool_calls', calls, at: Date.now() }

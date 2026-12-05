@@ -11,13 +11,41 @@ import { setPetsChange } from '../appearance/pet.ts'
 import { receivePreferences } from '../appearance/preferences.ts'
 import { projectRemoteTabs } from '../browser.ts'
 import { setExportRequests } from '../canvas.ts'
+import { client } from '../client.ts'
 import { openFileInPanel } from '../files.ts'
 import { setConfigChange } from '../settings.ts'
-import { setState, settleBusy } from '../state.ts'
+import { setState, settleBusy, state } from '../state.ts'
 import { supportChanged } from '../support.ts'
 import { syncSharedTabs, workspace } from '../ui.ts'
 import { handlers } from './handler.ts'
 import { flushText } from './pace.ts'
+
+let routeRevision = 0
+
+type Panel = NonNullable<typeof state.context>
+
+/** 换路线后只刷新当前面板；较早路线、已关闭视图或已有实时读数时不再写回。 */
+async function refreshRoutePanel(id: string, provider: string | null, model: string) {
+  const revision = ++routeRevision
+  const view = state.views[id]
+  const current = () =>
+    revision === routeRevision &&
+    state.activeConversation === id &&
+    state.views[id] === view &&
+    state.conversations.some((c) => c.id === id && c.model === model && c.provider === provider)
+  setState({ context: null, contextError: null })
+  try {
+    const { context } = await client.api<{ context: Omit<Panel, 'tokens'> & { total: number } }>(
+      `/api/conversations/${id}/context`,
+    )
+    if (!current() || state.context !== null) return
+    const { total, source, limit, percent, compactAt, breakdown, omitted } = context
+    setState('context', { tokens: total, source, limit, percent, compactAt, breakdown, omitted })
+  } catch (e) {
+    if (current() && state.context === null)
+      setState('contextError', e instanceof Error ? e.message : String(e))
+  }
+}
 
 export const globalEvents = handlers({
   /*
@@ -46,6 +74,11 @@ export const globalEvents = handlers({
   'conversation.updated': {
     process(ev) {
       flushText()
+      const before = state.conversations.find((c) => c.id === ev.conversationId)
+      const refresh =
+        before &&
+        state.activeConversation === ev.conversationId &&
+        (before.model !== ev.model || before.provider !== ev.provider)
       setState(
         produce((s) => {
           const conv = s.conversations.find((c) => c.id === ev.conversationId)
@@ -58,6 +91,7 @@ export const globalEvents = handlers({
           }
         }),
       )
+      if (refresh) void refreshRoutePanel(ev.conversationId, ev.provider, ev.model)
     },
   },
   'conversation.busy': {

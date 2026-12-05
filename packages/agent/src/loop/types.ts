@@ -144,6 +144,8 @@ export interface CompactionRunInput {
   contextWindow: number
   /** 窗口所在档已解析的触发比例，与触发判定使用同一个值（轮内取 `RunInput.compactPercent`）。 */
   compactPercent: number
+  /** 用户未显式配置该档比例时的默认经济软上限，与 `RunInput.economicSoftCapTokens` 同源。 */
+  economicSoftCapTokens?: number | null
   /**
    * 会话主模型的估算密度，与 `estimatedOccupancy` 使用的相同。
    *
@@ -383,6 +385,8 @@ export interface RunInput {
    * 解析一次。触发判定、投递额度、压缩端口、请求行的 `compactAt` 与上下文事件都取这一个值，一轮之内不变。
    */
   compactPercent: number
+  /** 模型存在阶梯价且用户未显式配置该档比例时传入，不覆盖用户显式比例。 */
+  economicSoftCapTokens?: number | null
   /** 压缩后的派生估算。首个有效 usage 到达前，用同口径的请求估算差额推进读数。 */
   contextEstimate?: CompactionManifest['contextAfter']
   /**

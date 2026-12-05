@@ -32,14 +32,9 @@ import {
   ProviderError,
   streamErrorOf,
 } from '../errors.ts'
+import { estimateRequestForSpec, estimateSchemasForSpec } from '../policy.ts'
 import { readSse, sseJson } from '../sse.ts'
-import {
-  estimateMessage,
-  estimateRequest,
-  estimateSchemas,
-  estimateText,
-  type TokenDensity,
-} from '../tokens.ts'
+import { estimateMessage, estimateText, type TokenDensity } from '../tokens.ts'
 import { newTrace, readTransport, traceFetch } from '../transport.ts'
 import type {
   ChatRequest,
@@ -70,6 +65,9 @@ const MIN_TOKENS_WHEN_THINKING = 16_000
  * 仅用于未收录模型。已知确切上限时，在模型库的对应字段填写 `maxOutputTokens`。
  */
 const UNDECLARED_MAX_TOKENS = 64_000
+
+/** Anthropic Messages 协议单次请求允许的 `cache_control` 断点总数上限（tools + system + messages）。 */
+export const MAX_CACHE_BREAKPOINTS = 4
 
 export class AnthropicAdapter implements LlmAdapter {
   readonly kind = 'anthropic_messages' as const
@@ -103,7 +101,7 @@ export class AnthropicAdapter implements LlmAdapter {
 
     // 此数值是字符估算，不是实测：Anthropic 提供 count_tokens，但热路径不调用它，
     // 因为每轮会多一次往返，而上下文读数在首次回报之后即以 provider 的真实值为准。
-    yield { type: 'request_prepared', measuredInputTokens: estimateRequest(req, this.spec.density) }
+    yield { type: 'request_prepared', measuredInputTokens: estimateRequestForSpec(req, this.spec) }
 
     const usage: ProviderUsage = {
       inputTokens: 0,
@@ -323,21 +321,27 @@ export class AnthropicAdapter implements LlmAdapter {
   private buildBody(req: ChatRequest) {
     const thinking = this.resolveThinking()
     const effort = this.resolveEffort(req)
+    const density = this.spec.density
+    const minPrefix = this.spec.minCacheablePrefix
+    const toolsTokens = estimateSchemasForSpec(req.tools, this.spec)
+    const system = buildSystem(req, toolsTokens, density, minPrefix, MAX_CACHE_BREAKPOINTS)
+    const markTools = system.breakpoints === 0 && req.tools.length > 0 && toolsTokens >= minPrefix
+    const prefixBreakpoints = system.breakpoints + (markTools ? 1 : 0)
 
     return {
       model: req.model,
       max_tokens: this.resolveMaxTokens(req, thinking),
-      system: buildSystem(req),
+      system: system.blocks,
       // 断点的前缀长度从工具 schema 与系统提示词算起，二者排在消息之前。
       messages: buildMessages(
         req.messages,
-        this.spec.density,
-        this.spec.minCacheablePrefix,
-        estimateSchemas(req.tools, this.spec.density) +
-          req.system.reduce((n, b) => n + estimateText(b.text, this.spec.density), 0),
+        density,
+        minPrefix,
+        toolsTokens + system.tokens,
         reasoningReplay(this.spec),
+        Math.max(0, MAX_CACHE_BREAKPOINTS - prefixBreakpoints),
       ),
-      tools: buildTools(req.tools),
+      tools: buildTools(req.tools, markTools),
       ...(thinking ? { thinking } : {}),
       ...(effort ? { output_config: { effort } } : {}),
       // 此处不发送 temperature / top_p / top_k：Claude 5 系收到即返回 400，
@@ -387,14 +391,57 @@ export class AnthropicAdapter implements LlmAdapter {
 
 // ───────────────────────── 形状转换 ─────────────────────────
 
-function buildSystem(req: ChatRequest) {
-  return req.system
-    .filter((b) => b.text.trim())
-    .map((b) => ({
-      type: 'text' as const,
-      text: b.text,
-      ...(b.cacheBreakpoint ? { cache_control: { type: 'ephemeral' as const } } : {}),
-    }))
+interface AnthropicSystemBlock {
+  type: 'text'
+  text: string
+  cache_control?: { type: 'ephemeral' }
+}
+
+interface AnthropicToolParam {
+  name: string
+  description: string
+  input_schema: Anthropic.Tool.InputSchema
+  cache_control?: { type: 'ephemeral' }
+}
+
+/**
+ * 将升序去重后的候选断点下标压缩至协议剩余预算内。
+ *
+ * 超出预算时优先保留首条（历史锚点，用于跨轮命中）与末尾若干条（当前轮的滚动断点），
+ * 保持升序且数量不超过 `budget`。
+ */
+function selectBreakpoints(indices: readonly number[], budget: number): number[] {
+  if (budget <= 0 || indices.length === 0) return []
+  if (indices.length <= budget) return [...indices]
+  if (budget === 1) return [indices[indices.length - 1]!]
+  return [indices[0]!, ...indices.slice(-(budget - 1))]
+}
+
+function buildSystem(
+  req: ChatRequest,
+  toolsTokens: number,
+  density: TokenDensity,
+  minPrefix: number,
+  budget: number,
+): { blocks: AnthropicSystemBlock[]; tokens: number; breakpoints: number } {
+  let systemTokens = 0
+  const eligible: number[] = []
+  const blocks: AnthropicSystemBlock[] = []
+  for (const b of req.system) {
+    if (!b.text.trim()) continue
+    systemTokens += estimateText(b.text, density)
+    const index = blocks.length
+    blocks.push({ type: 'text', text: b.text })
+    // Anthropic 按 tools → system → messages 顺序建立缓存前缀，断点阈值须同时计入工具定义与累计系统提示词。
+    if (b.cacheBreakpoint && toolsTokens + systemTokens >= minPrefix) {
+      eligible.push(index)
+    }
+  }
+  const selected = selectBreakpoints(eligible, budget)
+  for (const index of selected) {
+    blocks[index]!.cache_control = { type: 'ephemeral' }
+  }
+  return { blocks, tokens: systemTokens, breakpoints: selected.length }
 }
 
 /**
@@ -411,15 +458,19 @@ function buildSystem(req: ChatRequest) {
  * strict schema 返回 HTTP 500 而非 400。OpenAI 的两条协议发送该字段，因为在那里
  * 实测有收益（见 `openai-compat.ts` 的 `strictify`）。
  */
-function buildTools(tools: ToolSchema[]) {
-  return [...tools]
+function buildTools(tools: ToolSchema[], cacheLast = false): AnthropicToolParam[] {
+  const out: AnthropicToolParam[] = [...tools]
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
     .map((t) => ({
       name: t.name,
       description: t.description,
       input_schema: t.parameters as Anthropic.Tool.InputSchema,
-      ...(t.deferLoading ? { defer_loading: true } : {}),
     }))
+  // 当 system 未产生断点且工具定义本身达到最短可缓存前缀时，回退至最后一个工具定义设置断点。
+  if (cacheLast && out.length > 0) {
+    out[out.length - 1]!.cache_control = { type: 'ephemeral' }
+  }
+  return out
 }
 
 /*
@@ -530,11 +581,15 @@ function buildMessages(
   minPrefix: number,
   prefixTokens: number,
   replay: ReasoningReplay,
+  breakpointBudget: number,
 ): Anthropic.MessageParam[] {
   const out: AnthropicOutMessage[] = []
-  // 设置断点的输出消息下标。工具结果会被合并为同一条 user 消息，
-  // 输入下标与输出下标不是一一对应，因此只能在遍历时记录。
+  // 设置断点的输出消息下标（升序去重）。工具结果会被合并为同一条 user 消息，
+  // 输入下标与输出下标不是一一对应，因此只能在遍历时记录并去重。
   const marks: number[] = []
+  const recordMark = (index: number) => {
+    if (marks.at(-1) !== index) marks.push(index)
+  }
   let running = prefixTokens
   for (const m of mergeContextIntoUsers(messages)) {
     running += estimateMessage(m, density)
@@ -563,7 +618,7 @@ function buildMessages(
       } else {
         out.push({ role: 'user', content: [block], _toolBatch: true, _media: media })
       }
-      if (m.cacheBreakpoint && running >= minPrefix) marks.push(out.length - 1)
+      if (m.cacheBreakpoint && running >= minPrefix) recordMark(out.length - 1)
       continue
     }
 
@@ -575,7 +630,7 @@ function buildMessages(
         role: 'assistant',
         content: plain && typeof m.content === 'string' ? m.content : content,
       })
-      if (m.cacheBreakpoint && running >= minPrefix) marks.push(out.length - 1)
+      if (m.cacheBreakpoint && running >= minPrefix) recordMark(out.length - 1)
       continue
     }
 
@@ -583,15 +638,21 @@ function buildMessages(
       role: m.role,
       content: typeof m.content === 'string' ? m.content : toBlocks(m.content),
     })
-    if (m.cacheBreakpoint && running >= minPrefix) marks.push(out.length - 1)
+    if (m.cacheBreakpoint && running >= minPrefix) recordMark(out.length - 1)
   }
   // 先追加图片再设置断点：断点须位于该消息的最后一个内容块上。
   for (const m of out) {
     if (m._media?.length && Array.isArray(m.content)) m.content.push(...m._media)
   }
-  for (const at of marks) {
+  // 思考块不接受 `cache_control`，只将实际包含可标注块的消息纳入断点预算。
+  const cacheableMarks = marks.filter((at) => {
     const entry = out[at]
-    if (!entry) continue
+    if (!entry) return false
+    if (typeof entry.content === 'string') return true
+    return entry.content.some((b) => b.type !== 'thinking' && b.type !== 'redacted_thinking')
+  })
+  for (const at of selectBreakpoints(cacheableMarks, breakpointBudget)) {
+    const entry = out[at]!
     // `cache_control` 只能设置在内容块上，字符串正文须先转换为块。
     if (typeof entry.content === 'string') {
       entry.content = [{ type: 'text', text: entry.content }]

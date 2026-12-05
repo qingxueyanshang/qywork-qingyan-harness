@@ -186,6 +186,14 @@ function placedKey(path: string, excerpt: CanvasExcerpt | undefined): string {
  * 只给出 model 时确定 provider：已配置该模型的接口恰有一个时使用它，没有或有多个时不成立。
  * 不要改为不填：卡片没有 provider 时参数按默认模型的参数表核对，报错列出的是另一个模型的参数。
  */
+/** 报错中指明选型目录的来源：图像/视频/音频卡用对应生成工具的参数表，art/text 卡用对话模型清单。 */
+function modelCatalogHint(output: GenerateOutput): string {
+  if (output === 'image' || output === 'video' || output === 'audio') {
+    return `用 load_tool 读取 generate_${output} 取得的模型清单`
+  }
+  return '用 load_tool 读取 subagent 或 workflow 取得的已配置对话模型清单'
+}
+
 function providerFor(
   label: string,
   output: GenerateOutput,
@@ -194,10 +202,11 @@ function providerFor(
 ): string {
   const owners = providersOf?.(output, model) ?? []
   if (owners.length === 1) return owners[0]!
+  const hint = modelCatalogHint(output)
   throw new Error(
     owners.length
       ? `「${label}」只给出 model ${model}，缺少 provider：${owners.join('、')} 都提供该模型，provider 写明其中一个`
-      : `「${label}」只给出 model ${model}，缺少 provider，且本轮「可用的生成模型」中没有该模型：provider 与 model 取自其中的同一行`,
+      : `「${label}」只给出 model ${model}，缺少 provider，且已配置的模型中没有该模型：provider 与 model 取自${hint}中的同一行`,
   )
 }
 
@@ -239,10 +248,11 @@ export function checkActiveParams(
     const specs = specsOf(node.output, pick)
     if (!specs) {
       if (!written.length && !repicked) continue
+      const hint = modelCatalogHint(node.output)
       throw new Error(
         pick
-          ? `「${displayNameOf(node)}」的生成模型 ${pick.provider} / ${pick.model} 未配置：provider 与 model 取自本轮「可用的生成模型」中的同一行`
-          : `「${displayNameOf(node)}」未指定生成模型，且没有默认的生成模型：provider 与 model 取自本轮「可用的生成模型」`,
+          ? `「${displayNameOf(node)}」的生成模型 ${pick.provider} / ${pick.model} 未配置：provider 与 model 取自${hint}中的同一行`
+          : `「${displayNameOf(node)}」未指定生成模型，且没有默认的生成模型：provider 与 model 取自${hint}`,
       )
     }
     const kept =

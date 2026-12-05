@@ -1,28 +1,35 @@
 /** 模型在本轮已知的上下文，以及跟进消息注入时与之比较的变化。 */
 
+import { MEDIA_OUTPUTS } from '@qywork/core'
 import { MEDIA_TOOLS } from '@qywork/tools'
-import { listMediaModels, type MediaModelEntry } from '../../config.ts'
-import { mediaModelsNote, viewingLine } from '../../prompt.ts'
+import { listMediaModels } from '../../config.ts'
+import { mediaCatalog, viewingLine } from '../../prompt.ts'
 import type { SessionState } from '../types.ts'
 
 /**
- * 模型在本轮已知的上下文：生成模型清单（以 `MEDIA_CHANGED_HEADING` 为标题的全文，便于直接比较）与面板文件。
+ * 模型在本轮已知的上下文：生成模型目录的内容版本与面板文件。
  * 轮次开始时取自快照，跟进消息告知变化后随之更新。
  */
 export interface KnownContext {
-  media: string
+  mediaVersion: string | undefined
   viewing?: string
 }
 
 export const MEDIA_CHANGED_HEADING = '可用的生成模型（本轮进行中配置已更改，以下为当前配置）'
 
-/** 本会话可用的生成模型：只列出已注册生成工具的类别，与轮次快照使用同一判据。 */
-export function registeredMediaModels(
-  session: Pick<SessionState, 'opts' | 'registry'>,
-): MediaModelEntry[] {
-  return listMediaModels(session.opts.config).filter((m) =>
-    session.registry.has(MEDIA_TOOLS[m.output].name),
+/** 画布编辑可选择各类别的模型；只有对应生成工具确实能加载时，才用入口代替参数表。 */
+export function registeredMediaCatalog(
+  { opts, registry }: Pick<SessionState, 'opts' | 'registry'>,
+  changedHeading?: string,
+) {
+  const models = listMediaModels(opts.config).filter(
+    (m) => registry.has(MEDIA_TOOLS[m.output].name) || registry.has('edit_canvas'),
   )
+  if (!models.length) return undefined
+  const loadable = MEDIA_OUTPUTS.filter(
+    (output) => registry.has('load_tool') && registry.get(MEDIA_TOOLS[output].name)?.deferred,
+  )
+  return mediaCatalog(models, new Set(loadable), changedHeading)
 }
 
 /**
@@ -36,10 +43,10 @@ export function changedContext(
   viewing: string | undefined,
 ): string | null {
   const out: string[] = []
-  const media = mediaModelsNote(registeredMediaModels(session), MEDIA_CHANGED_HEADING)
-  if (media !== known.media) {
-    known.media = media
-    out.push(media)
+  const media = registeredMediaCatalog(session, MEDIA_CHANGED_HEADING)
+  if (media?.version !== known.mediaVersion) {
+    known.mediaVersion = media?.version
+    out.push(media?.note ?? `## ${MEDIA_CHANGED_HEADING}\n当前没有可用的生成模型。`)
   }
   if (viewing && viewing !== known.viewing) {
     known.viewing = viewing

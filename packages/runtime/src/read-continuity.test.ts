@@ -544,7 +544,7 @@ describe('压缩阈值附近的收纳必须释放空间', () => {
 describe('占用在 55% 至 80% 之间执行普通工具，历史不被替换', () => {
   test('逐个读完一组整份投递的文件，占用进入该区间，不发生压缩', async () => {
     const window = 200_000
-    const files = Array.from({ length: 8 }, (_, i) => ({ name: `f${i}.txt`, tokens: 10_000 }))
+    const files = Array.from({ length: 14 }, (_, i) => ({ name: `f${i}.txt`, tokens: 5_000 }))
     const { stop, steps, recoveries, sizes } = await readScript(window, files)
     expect(stop).toBe('completed')
     const reads = steps.filter((s) => s.kind === 'tool_action')

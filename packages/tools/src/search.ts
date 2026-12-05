@@ -75,22 +75,14 @@ const RG_ENOUGH_LINES = Math.ceil(((SCAN_LIMITS.results + 1) * (MAX_PER_FILE + 1
 
 /**
  * rg 每行输出的最大字节数，超出部分只保留开头（`--max-columns-preview`）。压缩文件的一行可达数百 MB，
- * 不设上限时读取一行即可耗尽内存。取值须大于 `clipMatch` 保留的正文：400 个字符至多 1600 字节，
+ * 不设上限时读取一行即可耗尽内存。取值须大于 `clipBody` 保留的正文：400 个字符至多 1600 字节，
  * 其余留给行首缩进，保留的开头因此与内置遍历截取的结果相同。
  */
 const RG_MAX_COLUMNS = 4096
 
 /**
- * 把 `路径:行号:正文` 中的正文截断到上限，路径与行号原样保留。
- *
- * 不能对整个字符串截断：路径较长时行号会先被截去，该命中将无法定位。
+ * 命中行的正文截断到上限。只截断正文，路径与行号另行写出：对整行截断时，路径较长的命中会先失去行号，无法定位。
  */
-function clipMatch(line: string): string {
-  const m = /^(.*?):(\d+):(.*)$/s.exec(line)
-  if (!m) return line.length > MAX_MATCH_CHARS ? `${line.slice(0, MAX_MATCH_CHARS)}…` : line
-  return `${m[1]}:${m[2]}:${clipBody(m[3]!)}`
-}
-
 function clipBody(body: string): string {
   const trimmed = body.trim()
   return trimmed.length > MAX_MATCH_CHARS ? `${trimmed.slice(0, MAX_MATCH_CHARS)}…` : trimmed
@@ -106,15 +98,25 @@ function contextArg(raw: unknown): number | null {
   return Number.isInteger(n) && n >= 0 && n <= MAX_CONTEXT ? n : null
 }
 
-/** 结果中的一项与其中的命中行数。不带上下文时一项即一行命中；带上下文时一项是合并后的一段。 */
-interface GrepItem {
-  text: string
+/**
+ * 结果中的一个单元：一行命中，或带上下文合并后的一段。`lines` 不含路径：命中行写作 `行号:正文`，
+ * 上下文行写作 `行号-正文`，云端技能只有位置，写作 `行号`。`hits` 为其中的命中行数。
+ * 同一文件的单元由 `deliverUnits` 合并为结果中的一项。
+ */
+interface GrepUnit {
+  path: string
+  lines: string[]
   hits: number
 }
 
+/** 一行命中的单元。正文先脱敏再截断，与 read_file 的正文一样经过脱敏。 */
+function hitUnit(path: string, line: number, body: string, secrets: SecretSet): GrepUnit {
+  return { path, lines: [`${line}:${clipBody(redactSecrets(body, secrets))}`], hits: 1 }
+}
+
 /**
- * 同一文件的命中按行号补上前后 `context` 行，重叠或相邻的范围合并为一段，每段是结果中的一项。
- * 命中行写作 `路径:行号:正文`，上下文行写作 `路径-行号-正文`，与 ripgrep `-C` 的输出相同。
+ * 同一文件的命中按行号补上前后 `context` 行，重叠或相邻的范围合并为一段，每段是一个单元。
+ * 命中行写作 `行号:正文`，上下文行写作 `行号-正文`，与 ripgrep `-C --heading` 的输出相同。
  *
  * 两种引擎共用：ripgrep 只给出命中行，上下文由调用方读取同一文件后交给本函数，结果不随是否安装 ripgrep 而不同。
  */
@@ -124,9 +126,9 @@ function contextBlocks(
   hits: readonly number[],
   context: number,
   secrets: SecretSet,
-): GrepItem[] {
+): GrepUnit[] {
   const hitSet = new Set(hits)
-  const blocks: GrepItem[] = []
+  const blocks: GrepUnit[] = []
   let start = 0
   let end = -1
   let count = 0
@@ -135,9 +137,9 @@ function contextBlocks(
     const lines: string[] = []
     for (let n = start; n <= end; n++) {
       const sep = hitSet.has(n) ? ':' : '-'
-      lines.push(redactSecrets(`${path}${sep}${n}${sep}${clipBody(rows[n - 1] ?? '')}`, secrets))
+      lines.push(redactSecrets(`${n}${sep}${clipBody(rows[n - 1] ?? '')}`, secrets))
     }
-    blocks.push({ text: lines.join('\n'), hits: count })
+    blocks.push({ path, lines, hits: count })
   }
   for (const hit of [...hitSet].sort((a, b) => a - b)) {
     const from = Math.max(1, hit - context)
@@ -156,51 +158,100 @@ function contextBlocks(
   return blocks
 }
 
-/** 结果的命中行数：只计按额度保留下来的各项。 */
-function keptHits(items: readonly GrepItem[], kept: number): number {
-  return items.slice(0, kept).reduce((sum, item) => sum + item.hits, 0)
+/**
+ * 按额度保留单元的前缀，再把同一文件的单元合并为结果中的一项；文件按首次出现的顺序排列，单元保持原顺序。
+ *
+ * 一个文件只有一行时写作 `路径:行号:正文`（云端为 `路径:行号`）；多于一行时先写一行路径，其下逐行写出各单元，
+ * 带上下文时（`separated`）各段之间以 `--` 分隔，与 `rg --heading` 的输出相同。路径只写一次：
+ * 逐行重复路径时，同一文件的多行命中中路径占去大部分字符。
+ *
+ * 额度按单元计，不按合并后的项计：一个文件的全部命中合为一项后，第一项即可超出余量，而 `fitBudget` 总是保留第一项。
+ * 每个单元按合并后的写法计量（文件的第一个单元带路径行，其余带分隔行），保留的前缀与写出的结果一致。
+ */
+function deliverUnits(
+  ctx: ToolContext,
+  units: readonly GrepUnit[],
+  separated: boolean,
+  secrets: SecretSet,
+): { matches: string[]; hits: number; trimmed: boolean } {
+  const seen = new Set<string>()
+  const texts = units.map((u) => {
+    const lead = seen.has(u.path) ? (separated ? '--\n' : '') : `${u.path}\n`
+    seen.add(u.path)
+    return lead + u.lines.join('\n')
+  })
+  const fit = fitBudget(ctx, texts)
+  const kept = units.slice(0, fit.items.length)
+  const byFile = new Map<string, GrepUnit[]>()
+  for (const u of kept) byFile.set(u.path, [...(byFile.get(u.path) ?? []), u])
+  const matches = [...byFile].map(([path, group]) => {
+    const shown = redactSecrets(path, secrets)
+    if (group.length === 1 && group[0]!.lines.length === 1) return `${shown}:${group[0]!.lines[0]}`
+    return `${shown}\n${group.map((u) => u.lines.join('\n')).join(separated ? '\n--\n' : '\n')}`
+  })
+  return { matches, hits: kept.reduce((sum, u) => sum + u.hits, 0), trimmed: fit.trimmed }
+}
+
+/** ripgrep 的一行输出 `路径:行号:正文`，路径相对搜索起点。 */
+function parseRgLine(line: string): { file: string; line: number; body: string } | null {
+  const m = /^(.*?):(\d+):(.*)$/s.exec(line)
+  return m ? { file: m[1]!, line: Number(m[2]), body: m[3]! } : null
 }
 
 /**
- * 为 ripgrep 的命中补上下文：按文件分组，读取该文件后交给 `contextBlocks`。文件按首次出现的顺序输出。
- * 文件无法读取或超过 2 MB 时只输出该文件的命中行，与内置遍历跳过大文件的界限相同。
+ * 将 ripgrep 的匹配行转换为单元。路径改为展示路径（`displayPath`：工作区内为相对路径，工作区外为绝对路径）。
+ *
+ * rg 输出的路径相对于搜索起点，而不是相对于工作区：`path="js"` 搜索得到的 `game.js` 原样交给模型时，
+ * 模型据此调用 `read_file` 只会得到「文件不存在」，实际路径是 `js/game.js`。内置遍历使用同一展示路径，
+ * 两种引擎必须给出同一形式的路径，否则同一工具的行为会随是否安装 rg 而变化。
+ *
+ * `context` 大于 0 时按文件读取原文补上下文（`contextBlocks`）。文件无法读取或超过 2 MB 时只输出该文件的命中行，
+ * 与内置遍历跳过大文件的界限相同。
  */
-async function ripgrepContext(
+async function ripgrepUnits(
   lines: readonly string[],
   cwd: string,
   workspaceRoot: string,
   context: number,
   secrets: SecretSet,
-): Promise<GrepItem[]> {
-  const byFile = new Map<string, { hits: number[]; lines: string[] }>()
-  for (const line of lines) {
-    const m = /^(.*?):(\d+):/s.exec(line)
+): Promise<GrepUnit[]> {
+  const byFile = new Map<string, { path: string; hits: { line: number; body: string }[] }>()
+  for (const raw of lines) {
+    const m = parseRgLine(raw)
     if (!m) continue
-    const entry = byFile.get(m[1]!) ?? { hits: [], lines: [] }
-    entry.hits.push(Number(m[2]))
-    entry.lines.push(line)
-    byFile.set(m[1]!, entry)
+    const entry = byFile.get(m.file) ?? {
+      path: displayPath(workspaceRoot, resolve(cwd, m.file)),
+      hits: [],
+    }
+    entry.hits.push({ line: m.line, body: m.body })
+    byFile.set(m.file, entry)
   }
-  const items: GrepItem[] = []
+  const units: GrepUnit[] = []
   for (const [file, entry] of byFile) {
+    const plain = () => entry.hits.map((h) => hitUnit(entry.path, h.line, h.body, secrets))
+    if (context === 0) {
+      units.push(...plain())
+      continue
+    }
     const abs = resolve(cwd, file)
     const size = (await stat(abs).catch(() => null))?.size ?? Number.POSITIVE_INFINITY
     const text = size <= 2 * 1024 * 1024 ? await readFile(abs, 'utf8').catch(() => null) : null
     if (text === null) {
-      for (const line of entry.lines) {
-        items.push({
-          text: clipMatch(redactSecrets(rebaseLine(line, cwd, workspaceRoot), secrets)),
-          hits: 1,
-        })
-      }
+      units.push(...plain())
       continue
     }
     const rows = toLf(text).split('\n')
-    items.push(
-      ...contextBlocks(displayPath(workspaceRoot, abs), rows, entry.hits, context, secrets),
+    units.push(
+      ...contextBlocks(
+        entry.path,
+        rows,
+        entry.hits.map((h) => h.line),
+        context,
+        secrets,
+      ),
     )
   }
-  return items
+  return units
 }
 
 export const globTool: ToolSpec = {
@@ -332,7 +383,7 @@ function globPlan(pattern: string): GlobPlan {
 export const grepTool: ToolSpec = {
   name: 'grep',
   description:
-    '按正则搜索文件内容，返回命中的 文件:行号:内容。' +
+    '按正则搜索文件内容，返回命中的 文件:行号:内容；同一文件有多行时先写一行文件路径，其下每行写 行号:内容。' +
     '这是定位代码的首选方式，开销低于读取整个文件。' +
     '可用 glob 参数限定文件类型，如 "*.ts"。',
   parameters: {
@@ -344,7 +395,7 @@ export const grepTool: ToolSpec = {
       case_insensitive: { type: 'boolean', description: '忽略大小写' },
       context: {
         type: 'integer',
-        description: `命中行前后各返回的行数，0–${MAX_CONTEXT}，缺省 0。上下文行写作 文件-行号-内容`,
+        description: `命中行前后各返回的行数，0–${MAX_CONTEXT}，缺省 0。上下文行写作 行号-内容，不相邻的段之间以 -- 分隔`,
       },
     },
     required: ['pattern'],
@@ -404,29 +455,20 @@ export const grepTool: ToolSpec = {
       // rg 不跟随符号链接，输出的路径即真实路径。
       const visible: string[] = []
       for (const line of viaRg.lines) {
-        const file = /^(.*?):\d+:/s.exec(line)?.[1]
+        const file = parseRgLine(line)?.file
         if (file !== undefined && (await hiddenInScan(roots, resolve(cwd, file)))) continue
         visible.push(line)
       }
-      const items =
-        context > 0
-          ? await ripgrepContext(visible, cwd, ctx.workspaceRoot, context, secrets)
-          : visible.map((line) => ({
-              text: clipMatch(redactSecrets(rebaseLine(line, cwd, ctx.workspaceRoot), secrets)),
-              hits: 1,
-            }))
-      const fit = fitBudget(
-        ctx,
-        items.map((item) => item.text),
-      )
+      const units = await ripgrepUnits(visible, cwd, ctx.workspaceRoot, context, secrets)
+      const out = deliverUnits(ctx, units, context > 0, secrets)
       return {
         status: 'success',
         message:
-          `命中 ${keptHits(items, fit.items.length)} 行（ripgrep）` +
-          truncationNote(scan.stopped, fit.trimmed, SCAN_LIMITS.results, NARROW),
+          `命中 ${out.hits} 行` +
+          truncationNote(scan.stopped, out.trimmed, SCAN_LIMITS.results, NARROW),
         data: {
-          matches: fit.items,
-          truncated: viaRg.truncated || fit.trimmed,
+          matches: out.matches,
+          truncated: viaRg.truncated || out.trimmed,
           engine: 'ripgrep',
         },
       }
@@ -447,7 +489,7 @@ export const grepTool: ToolSpec = {
       }
     }
     const globMatcher = fileGlob ? new Bun.Glob(fileGlob) : null
-    const items: GrepItem[] = []
+    const units: GrepUnit[] = []
     let total = 0
     // 已有 `SCAN_LIMITS.results` 条命中时又遇到一条：结果超过上限，与 rg 一侧多取一条的判据相同。
     let overflow = false
@@ -482,15 +524,10 @@ export const grepTool: ToolSpec = {
         total++
       }
       if (context > 0) {
-        items.push(...contextBlocks(rel, rows, hits, context, secrets))
+        units.push(...contextBlocks(rel, rows, hits, context, secrets))
         return
       }
-      for (const n of hits) {
-        items.push({
-          text: clipMatch(redactSecrets(`${rel}:${n}:${rows[n - 1]}`, secrets)),
-          hits: 1,
-        })
-      }
+      for (const n of hits) units.push(hitUnit(rel, n, rows[n - 1]!, secrets))
     }
 
     if (isDir) {
@@ -504,18 +541,15 @@ export const grepTool: ToolSpec = {
     }
     if (overflow) scan.stop('limit')
 
-    const fit = fitBudget(
-      ctx,
-      items.map((item) => item.text),
-    )
+    const out = deliverUnits(ctx, units, context > 0, secrets)
     return {
       status: 'success',
       message:
-        `命中 ${keptHits(items, fit.items.length)} 行（内置遍历，未找到 ripgrep）` +
-        truncationNote(scan.stopped, fit.trimmed, SCAN_LIMITS.results, NARROW),
+        `命中 ${out.hits} 行` +
+        truncationNote(scan.stopped, out.trimmed, SCAN_LIMITS.results, NARROW),
       data: {
-        matches: fit.items,
-        truncated: perFileCapped || scan.stopped !== null || fit.trimmed,
+        matches: out.matches,
+        truncated: perFileCapped || scan.stopped !== null || out.trimmed,
         engine: 'builtin',
       },
     }
@@ -562,7 +596,8 @@ function literalOf(pattern: string): string | null {
 }
 
 /**
- * `grep` 在云端技能目录中检索：云端只返回位置，命中写作 `路径:行号`，不含正文，内容按行号用 `read_file` 读取。
+ * `grep` 在云端技能目录中检索：云端只返回位置，命中写作 `路径:行号`，不含正文，内容按行号用 `read_file` 读取；
+ * 同一文件有多行时与本地两种引擎相同，先写一行路径，其下每行一个行号。
  * 条数上限、单文件上限与按额度裁剪与本地两种引擎相同。
  */
 async function grepCloud(
@@ -596,27 +631,27 @@ async function grepCloud(
   const found = await target.port.search(target.pkg, literal, target.path)
   if (!found.ok) return cloudFailure(found, target)
   const nameGlob = typeof args.glob === 'string' ? new Bun.Glob(args.glob) : null
-  const lines: string[] = []
+  const units: GrepUnit[] = []
   let truncated = found.value.truncated
   for (const m of found.value.matches) {
     if (target.path && m.path !== target.path && !m.path.startsWith(`${target.path}/`)) continue
     if (nameGlob && !nameGlob.match(basename(m.path))) continue
     if (m.lines.length > MAX_PER_FILE) truncated = true
     for (const line of m.lines.slice(0, MAX_PER_FILE)) {
-      if (lines.length >= SCAN_LIMITS.results) {
+      if (units.length >= SCAN_LIMITS.results) {
         truncated = true
         break
       }
-      lines.push(`${cloudSkillDir(target.pkg)}/${m.path}:${line}`)
+      units.push({ path: `${cloudSkillDir(target.pkg)}/${m.path}`, lines: [String(line)], hits: 1 })
     }
   }
-  const fit = fitBudget(ctx, lines)
+  const out = deliverUnits(ctx, units, false, { values: [] })
   return {
     status: 'success',
     message:
-      `命中 ${fit.items.length} 行（云端技能，只返回位置，内容用 read_file 按行号读取）` +
-      truncationNote(null, fit.trimmed, SCAN_LIMITS.results, NARROW),
-    data: { matches: fit.items, truncated: truncated || fit.trimmed, engine: 'cloud' },
+      `命中 ${out.hits} 行（云端技能，只返回位置，内容用 read_file 按行号读取）` +
+      truncationNote(null, out.trimmed, SCAN_LIMITS.results, NARROW),
+    data: { matches: out.matches, truncated: truncated || out.trimmed, engine: 'cloud' },
   }
 }
 
@@ -704,19 +739,4 @@ async function runRipgrep(
   } catch {
     return null
   }
-}
-
-/**
- * 将 `路径:行号:内容` 中的路径改为展示路径（`displayPath`：工作区内为相对路径，工作区外为绝对路径），
- * 只修改路径段，不涉及内容中的冒号。
- *
- * rg 输出的路径相对于搜索起点，而不是相对于工作区。只去除 `./` 前缀时，
- * `path="js"` 搜索得到的 `game.js:486` 会原样交给模型，模型据此调用 `read_file`
- * 只会得到「文件不存在」，实际路径是 `js/game.js`。降级遍历使用同一展示路径，
- * 两种引擎必须给出同一形式的路径，否则同一工具的行为会随是否安装 rg 而变化。
- */
-function rebaseLine(line: string, cwd: string, workspaceRoot: string): string {
-  const m = /^(.*?):(\d+):(.*)$/s.exec(line)
-  if (!m) return line
-  return `${displayPath(workspaceRoot, resolve(cwd, m[1]!))}:${m[2]}:${m[3]}`
 }

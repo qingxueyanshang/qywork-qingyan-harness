@@ -338,7 +338,7 @@ export const readCanvasTool: ToolSpec = {
     '读取画布。' +
     CANVAS_NOTE +
     '提供 path 时返回概况：每张卡一行（名称、组、模型、版本、状态即正常、文件缺失、未生成、生成中、待取回或失败、参数、输入与提示词字数）、全部连线与按列的布局' +
-    '（各列的横坐标范围、各栏的横坐标、与左侧一列的间距、重叠的卡；edit_canvas 的回执同样附上）；' +
+    '（各列的横坐标范围、各栏的横坐标、与左侧一列的间距、重叠的卡）；' +
     '同时提供 node 时返回这些卡的全文（提示词、参数、输入、已提交的任务）。省略 path 时列出工作区里的画布。' +
     'render 列出设计稿卡（art 生成卡或 .html 文件卡）时，在内置浏览器的隐藏页中按页面声明的尺寸渲染，' +
     '附上截图并列出页面脚本报错；界面不受影响。',
@@ -379,7 +379,7 @@ export const readCanvasTool: ToolSpec = {
         const list = await canvas.list()
         return {
           status: 'success',
-          message: list.length ? `工作区里的画布：\n${list.join('\n')}` : '工作区里尚无画布',
+          message: list.length ? `工作区有 ${list.length} 张画布` : '工作区里尚无画布',
           data: { canvases: list },
         }
       }
@@ -392,14 +392,17 @@ export const readCanvasTool: ToolSpec = {
         ids.push(found.id)
       }
       const read = describe(view, ctx.port(MediaPort), ids.length ? ids : undefined)
+      // 结构化结果只写路径与所读的卡：结果随回执进入模型上下文，写入完整的 view 时，一次读取带上整个画布文件
+      // （全部提示词、历次版本与生成记录，实测可达数十万字），概况只写字数的约定因此失效。各卡的内容以 message 为准。
+      const data = { path: view.path, ...(ids.length ? { nodes: ids } : {}) }
       const wanted = Array.isArray(args.render) ? args.render.map((r) => String(r)) : []
-      if (!wanted.length) return { status: 'success', message: read, data: { view } }
+      if (!wanted.length) return { status: 'success', message: read, data }
       if (!canvas.render) return failure('内置浏览器不可用，无法渲染设计稿')
       const rendered = await rendersOf(await canvas.render(path, wanted))
       return {
         status: 'success',
         message: `${read}\n${rendered.lines.join('\n')}`,
-        data: { view, ...(rendered.images.length ? { images: rendered.images } : {}) },
+        data: { ...data, ...(rendered.images.length ? { images: rendered.images } : {}) },
       }
     } catch (err) {
       return { status: 'failure', executed: false, message: (err as Error).message }
@@ -475,17 +478,12 @@ async function targetsOf(
   return names.length ? { names, key: 'group' } : { error: `组「${group}」中没有生成卡` }
 }
 
-/**
- * 修改回执：执行与跳过的条目、新建的批内名称、每条 replace_text 替换的处数、改动的卡的全文、移动的卡与删除的卡。
- * 未改动的卡不写入，只改变了位置或尺寸的卡只写名称：每次回执都列出整张画布时，二十张卡的回执达数万字，
- * 模型因此改用脚本读写画布文件。
- */
+/** 修改回执仅列出已执行操作、变更字段、替换处数与跳过原因；提示词全文由 read_canvas 按节点读取。 */
 function editReceipt(
   planned: readonly PlannedOp[],
   rejected: readonly { label: string; error: string }[],
   result: CanvasEditResult | null,
-  view: CanvasView | null,
-  media: MediaPort | null,
+  before: CanvasView | null,
 ): string {
   const skipped = [
     ...rejected,
@@ -499,21 +497,24 @@ function editReceipt(
   if (skipped.length)
     lines.push('跳过的操作（其余照常执行）：', ...skipped.map((s) => `- ${s.label}：${s.error}`))
   if (result) {
-    const named = Object.entries(result.refs).map(([ref, id]) => `${ref} = ${id}`)
-    if (named.length) lines.push(`新建：${named.join('、')}`)
+    const view = result.view
+    const byId = new Map(before?.doc.nodes.map((n) => [n.id, n]))
+    for (const id of result.changed) {
+      const n = view.doc.nodes.find((x) => x.id === id)
+      if (!n) continue
+      const previous = new Map(Object.entries(byId.get(id) ?? {}))
+      const current = new Map(Object.entries(n))
+      const fields = [...new Set([...previous.keys(), ...current.keys()])].filter(
+        (k) => JSON.stringify(previous.get(k)) !== JSON.stringify(current.get(k)),
+      )
+      lines.push(`「${displayNameOf(n)}」 ${id}${fields.length ? `：${fields.join('、')}` : ''}`)
+      const broken = view.references?.[id]
+      if (broken?.length) lines.push(`运行前须修正：${broken.join('；')}`)
+    }
     if (result.replaced.length)
       lines.push(
         `替换：${result.replaced.map((r) => `${planned[r.at]!.label} ${r.count} 处`).join('、')}`,
       )
-  }
-  if (view && result) {
-    if (result.changed.length) {
-      lines.push('改动的卡：')
-      for (const id of result.changed) {
-        const n = view.doc.nodes.find((x) => x.id === id)
-        if (n) lines.push(...nodeLines(view, n, media))
-      }
-    }
     const moved = result.moved.flatMap((id) => {
       const n = view.doc.nodes.find((x) => x.id === id)
       return n ? [`「${displayNameOf(n)}」`] : []
@@ -521,8 +522,15 @@ function editReceipt(
     if (moved.length) lines.push(`位置或尺寸改变：${moved.join('、')}`)
     if (result.removed.length)
       lines.push(`删除：${result.removed.map((n) => `「${n}」`).join('、')}`)
-    lines.push(...layoutLines(view))
-    lines.push(`${countsLine(view)}；未改动的卡用 read_canvas 的 node 按名称读取全文。`)
+    if (
+      planned.some(
+        ({ op }, i) =>
+          !result.skipped.some((s) => s.at === i) &&
+          (op.op === 'arrange' ||
+            (op.op === 'update' && ['x', 'y', 'w', 'h', 'group'].some((k) => k in op))),
+      )
+    )
+      lines.push(...layoutLines(view))
   }
   return lines.join('\n')
 }
@@ -586,7 +594,7 @@ export const editCanvasTool: ToolSpec = {
     '先用 read_canvas 查看画布；画布尚不存在时先用 create_canvas 创建。' +
     '操作已由脚本写成 .json 文件时，用 ops_path 给出该文件的工作区路径，不要把文件内容复制到 ops_json；二者只能提供一个。' +
     'ops_json 是一批操作的 JSON 数组，逐条生效：某条不成立时跳过并在回执中写明原因，其余照常执行；' +
-    '引用了被跳过操作的批内名称的操作同样跳过。回执只列出本批执行与跳过的操作、改动的卡的全文、位置或尺寸改变的卡的名称与删除的卡。操作：' +
+    '引用了被跳过操作的批内名称的操作同样跳过。回执只列出本批执行与跳过的操作、改动字段、位置或尺寸改变的卡的名称与删除的卡。操作：' +
     '{"op":"add_file","path":"工作区路径","name":"卡片名称","group":"组"}（摘录卡另加 "excerpt"）、' +
     '{"op":"add_generate","output":"image|video|audio|art|text","name":"卡片名称","group":"组","prompt":"…","params":{…}}、' +
     '{"op":"update","id":"卡片名称",…待修改的字段}（可改 name、group、prompt、provider、model、params、current、path、excerpt、clips、muted 与位置尺寸 x、y、w、h；' +
@@ -620,7 +628,7 @@ export const editCanvasTool: ToolSpec = {
     '要按顺序成行排列（如逐页的幻灯片）时用 perRow 的 arrange；移动单张已有的卡用 update 的 x、y。' +
     '整理已有画布的布局时每一列写一条 perColumn 的 arrange：视频列为每栏行数，其他列不小于该列的行数，不换栏；' +
     '整理之后各行按对象名的数字顺序排列。不要用脚本计算并改写坐标。' +
-    'add_generate 的 provider、model 取自本轮「可用的生成模型」，该类别有标为（默认）的模型时可省略；params 可选，参数用 load_tool 读取对应生成工具（generate_image、generate_video、generate_audio）时随参数表返回；只写 model 时按提供该模型的接口补上 provider，有多个接口提供时须写明 provider；' +
+    'add_generate 的 provider、model 与 params 用 load_tool 读取对应生成工具（generate_image、generate_video、generate_audio）的型号与参数表；该类别有默认模型时可省略 provider 与 model；只写 model 时按提供该模型的接口补上 provider，有多个接口提供时须写明 provider；' +
     '参数名与取值按所用模型与卡片的输入核对，不合法或在当前输入下不可用时该条不执行并说明原因；' +
     'update 的 params 整体替换卡片参数，未写出的参数恢复缺省；read_canvas 列出的参数即实际发送的参数，与参数面板一致。' +
     '宽高比或尺寸参数同时决定卡片形状；未给出时卡片为方形，出图后按结果的比例改变形状，相邻的卡随之移开。' +
@@ -679,19 +687,22 @@ export const editCanvasTool: ToolSpec = {
           'invalid_tool_arguments',
         )
       }
-      const { planned, rejected } = await planOps(raws, () => canvas.read(path))
-      if (!planned.length) {
-        return failure(
-          editReceipt(planned, rejected, null, null, ctx.port(MediaPort)),
-          'invalid_tool_arguments',
-        )
+      let initial: Promise<CanvasView> | undefined
+      const read = () => {
+        initial ??= canvas.read(path)
+        return initial
       }
+      const { planned, rejected } = await planOps(raws, read)
+      if (!planned.length) {
+        return failure(editReceipt(planned, rejected, null, null), 'invalid_tool_arguments')
+      }
+      const before = await read()
       const result = await canvas.edit(
         path,
         planned.map((p) => p.op),
       )
       const done = planned.length - result.skipped.length
-      const message = editReceipt(planned, rejected, result, result.view, ctx.port(MediaPort))
+      const message = editReceipt(planned, rejected, result, before)
       return done > 0
         ? {
             status: 'success',
@@ -810,7 +821,7 @@ function batchReceipt(results: CanvasBatchRunResult): ToolOutcome {
         .join('\n') +
       '\n成功节点已保存结果，不要整批重新运行；只处理失败或未运行的节点。' +
       viewStep(paths),
-    data: { results, paths },
+    data: { results },
     fileChanges: paths.map((path) => ({ path, changeType: 'created' as const })),
   }
 }

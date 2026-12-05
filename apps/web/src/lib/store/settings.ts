@@ -146,6 +146,8 @@ export interface RedactedConfig {
   mediaEnabled?: boolean
   /** 自动压缩的触发比例，按窗口分三档（`COMPACT_TIERS`），缺少的档取 80。 */
   compactPercent?: CompactPercentSetting
+  /** 是否在会话闲置超过缓存有效期且占用较高时后台自动压缩。默认关闭。 */
+  idleCompaction?: boolean
 }
 export interface ConfigPayload {
   path: string

@@ -220,12 +220,14 @@ export {
   scanSkills,
 } from './skills.ts'
 export { SquarePort } from './square/port.ts'
+export { AssignableModelsPort } from './subagent.ts'
 export { TodoBroadcast } from './todos/port.ts'
 // 外部工具按总量分档：runtime/session/extension-tools.ts 计量一次，决定全部常驻还是全部按需
 export {
   deferExternal,
   EXTERNAL_SCHEMA_BUDGET_TOKENS,
   externalSchemaTokens,
+  makeLoadToolTool,
 } from './tool-pool.ts'
 // 联网搜索：runtime 按配置列出可用来源，经同一个选择器搜索并记账
 export {
@@ -323,6 +325,12 @@ export function registerToolCatalog(
   registerBuiltinTools(registry, ports, { media })
 }
 
+/** 控制工具的完整操作说明与参数按需读取；名称、端口、权限与执行实现保持不变。 */
+function withDeferredControl(spec: ToolSpec): ToolSpec {
+  const [first] = spec.description.split('。', 1)
+  return { ...spec, deferred: { brief: first || spec.summary } }
+}
+
 /** 内置工具的候选：已按会话事实与本机能力筛选，尚未按 `requires` 筛选。 */
 function builtinCandidates(ports: Ports, opts: BuiltinOptions): ToolSpec[] {
   const shell = commandShell()
@@ -346,8 +354,8 @@ function builtinCandidates(ports: Ports, opts: BuiltinOptions): ToolSpec[] {
     updateGoalTool,
     webFetchTool,
     webSearchTool,
-    ...browserTools,
-    ...desktopTools,
+    ...browserTools.map(withDeferredControl),
+    ...desktopTools.map(withDeferredControl),
     ...officeTools,
     readMemoryTool,
     ...(user ? [writeMemoryTool, deleteMemoryTool, moveMemoryTool] : []),

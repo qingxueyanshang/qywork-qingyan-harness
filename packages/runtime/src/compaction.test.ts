@@ -9,6 +9,9 @@ import { describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import type { CompactionRunInput, Summarizer } from '@qywork/agent'
 import {
+  COMPACTION_PROJECTION_FLOOR_TOKENS,
+  COMPACTION_TAIL_TOKENS,
+  COMPACTION_TARGET_TOKENS,
   compactionRecordOf,
   deliveryCap,
   openBatchBudget,
@@ -28,6 +31,7 @@ import {
   listSteps,
   recordCompactionStep,
   Store,
+  setCompactionManifest,
   settleToolStep,
   upsertWorkspace,
 } from '@qywork/store'
@@ -835,7 +839,9 @@ describe('投影三区', () => {
         .flatMap((m) => (m.content as { type: string }[]).filter((b) => b.type === 'image')).length
 
     expect(imagesIn(before)).toBe(12)
-    await p.run(await pressure(store, conv.id))
+    // 软阈值以下触发自动收纳：检验收纳区丢弃图片并保留信封、保留区图片仍在。
+    const load = await pressure(store, conv.id)
+    await p.run({ ...load, contextWindow: Math.round(load.occupancy * 1.3) })
     const projected = p.project(before)
 
     // 收纳段中的图片已移除，保留区的图片仍在。
@@ -975,6 +981,54 @@ describe('切分边界不会分开 tool_call 与 tool_result', () => {
 })
 
 describe('仅收纳段即足够时不调用模型', () => {
+  test('收纳仅裁剪已结束用户轮次的思考，不改活动轮、尾部与原记录', () => {
+    const { store, conv, ids } = fresh(4)
+    const [old, active] = ids as [MessageId, MessageId]
+    setCompactionManifest(store, conv.id, {
+      revision: 1,
+      createdAt: 1,
+      summaries: [],
+      compactedMessageCount: 0,
+      facts: { filesTouched: [], openItems: [], userConstraints: [] },
+      condensedThrough: { messageId: active, step: 'b' },
+    })
+    const thought = {
+      role: 'assistant' as const,
+      content: '答案',
+      reasoningContent: '原文',
+      responseReasoning: {
+        tokens: 70,
+        items: [{ type: 'reasoning', encrypted_content: 'cipher' }],
+      },
+    }
+    const raw: WireMessage[] = [
+      { role: 'user', content: '旧问题', _messageId: old },
+      { ...thought, _messageId: old, _step: 'a' },
+      { role: 'user', content: '当前问题', _messageId: active },
+      { ...thought, _messageId: active, _step: 'a' },
+      { ...thought, _messageId: active, _step: 'z' },
+    ]
+    const p = new RuntimeCompaction({
+      store,
+      conversationId: conv.id,
+      workspaceRoot: '.',
+      messageIdUpperBound: active,
+      summarize: summary,
+      pruneOldTurnReasoning: true,
+    })
+    const projected = p.project(raw)
+    expect(projected[1]!.reasoningContent).toBeUndefined()
+    expect(projected[1]!.responseReasoning).toBeUndefined()
+    expect(raw[1]).toMatchObject(thought)
+    expect(projected.slice(2)).toEqual(raw.slice(2))
+    // 新的一轮不会使同一份 manifest 在普通请求之间继续裁剪旧前缀。
+    expect(
+      p.project([...raw, { role: 'user', content: '后续', _messageId: 'zz' }]).slice(0, raw.length),
+    ).toEqual(projected)
+    expect(port(store, conv.id).project(raw)).toEqual(raw)
+    store.close()
+  })
+
   test('工具正文占多数：不调用摘要器，占用同样下降', async () => {
     const { store, ws, conv, ids } = fresh(4)
     const run = createRun(store, {
@@ -987,7 +1041,7 @@ describe('仅收纳段即足够时不调用模型', () => {
       messageIdUpperBound: ids[0]!,
       contextSnapshot: [],
     })
-    addToolWaves(store, run.id, 30, 6000)
+    addToolWaves(store, run.id, 10, 18_000)
 
     let calls = 0
     const p = port(store, conv.id, async () => {
@@ -1072,8 +1126,13 @@ describe('事实提取', () => {
     // 正文较小，仅依靠收纳段不足以回收，摘要段必定执行，事实包因此有产出。
     addToolWaves(store, run.id, 4, 100, 2)
 
-    const r = await port(store, conv.id).run(await pressure(store, conv.id))
-    if (r.status !== 'compacted') throw new Error('应当压缩成功')
+    const input = await pressure(store, conv.id)
+    const r = await port(store, conv.id).run({
+      ...input,
+      contextWindow: 256_000,
+      trigger: 'manual',
+    })
+    if (r.status !== 'compacted' || !r.summarized) throw new Error(JSON.stringify(r))
     expect(r.manifest.facts.filesTouched).toContain('src/auth/token.ts')
     expect(r.manifest.facts.filesTouched.join('')).not.toContain('npm test')
     store.close()
@@ -1544,13 +1603,12 @@ describe('两种计量口径不得直接相减', () => {
 })
 
 /**
- * 最低触发线的最差情形：触发线 15 万（50 万窗口、比例 30）、信封（系统提示词与工具定义）5.5 万、
- * 跨过保留预算的单元恰为尾部保留量 T，最后一个单元略小于 T，整段保留时尾部接近 2T。
- * 此时 L − 信封 − 2T 约 1250，扣除事实清单与投影的固定部分后新块只剩 884 token，低于新块空间的下限，
- * 跨过保留预算的单元一并折叠；信封为 5.3 万时新块空间不低于下限，该单元照常保留。
+ * 最低触发线的最差情形：触发线 15 万（50 万窗口、比例 30）、固定开销 5.5 万或 5.3 万、
+ * 倒数第二个已查看单元达到正常投递预留量（46,875 token），最后一个未查看单元略小于该值。
  *
- * 摘要器分别写入 500 token、真实模型在小预算下的常见长度与恰好写满所给预算。最后一项检查预算是否扣除了
- * 投影的固定部分（摘要消息的标题与说明、两条消息的协议开销）：未扣除时压缩之后的占用越过触发线。
+ * 压后尾部保留上限（`COMPACTION_TAIL_TOKENS`）与正常投递预留量（`tailRetain`）分离后，
+ * 倒数第二个已查看大单元始终折叠，仅保留尚未查看的最后一个单元；不可压缩下限超支时
+ * 如实记录 `target` 与 `floor`，并按最低可行投影预算保住摘要与后续投递额度。
  */
 describe('最低触发线的最差情形', () => {
   const threshold = { contextWindow: 500_000, compactPercent: 30 }
@@ -1579,7 +1637,7 @@ describe('最低触发线的最差情形', () => {
     const ws = upsertWorkspace(store, '/tmp/ws', 'ws')
     const conv = createConversation(store, { workspaceId: ws.id, provider: 'p', model: 'm' })
     for (let i = 0; i < 8; i++) turn(store, ws.id, conv.id, `第 ${i} 个问题`, textOf(2500))
-    turn(store, ws.id, conv.id, '跨过保留预算的问题', textOf(retain))
+    turn(store, ws.id, conv.id, '跨过压后尾部上限的问题', textOf(retain))
     turn(store, ws.id, conv.id, textOf(retain - 1), null)
 
     const all = await history(store, conv.id)
@@ -1604,35 +1662,43 @@ describe('最低触发线的最差情形', () => {
     return { all, p, outcome, granted, manifest }
   }
 
-  test('新块空间低于下限时跨过保留预算的单元一并折叠，压缩之后不越线，投递额度大于 0', async () => {
+  test('已查看的超大前序单元折叠，未查看的最后单元完整保留，压缩之后不越线且投递额度大于 0', async () => {
     expect([limit, retain]).toEqual([150_000, 46_875])
-    // 1,000 token 是真实模型在数百 token 的预算下写出的常见长度，整段保留尾部时超出预算而作废。
     const { all, p, outcome, granted, manifest } = await compactWorstCase(55_000, () =>
       textOf(1_000, (text) => estimateText(text, DEFAULT_DENSITY)),
     )
 
     expect(outcome.status === 'compacted' && outcome.summarized).toBe(true)
     expect(granted).toBeGreaterThan(2_000)
-    // 保留的尾部只剩最后一个单元。
+    // 保留的尾部只剩最后一个未查看单元，不再把已查看的 46,875 token 单元留在压后上下文中。
     const kept = p.project(all).filter((m) => m._group !== 'summary')
     expect(estimateMessages(kept, DEFAULT_DENSITY)).toBe(retain - 1)
 
     const after = manifest!.contextAfter!.total
+    expect(manifest!.contextAfter!.target).toBe(55_000 + retain - 1 + Math.floor(500_000 / 64))
+    expect(manifest!.contextAfter!.floor).toBe(55_000 + retain - 1)
     expect(after).toBeLessThanOrEqual(limit)
     const reserve = Math.floor(retain / 2)
     const cap = deliveryCap({ state: openBatchBudget(new Map(), limit - after, reserve) })
     expect(cap).toBeGreaterThan(0)
   })
 
-  test('新块空间不低于下限时跨过保留预算的单元照常保留', async () => {
+  test('固定开销略低时同样按压后绝对尾部上限折叠已查看大单元，不再保留近两倍投递预留量', async () => {
     const { all, p, outcome, granted, manifest } = await compactWorstCase(53_000, () => textOf(500))
 
     expect(outcome.status === 'compacted' && outcome.summarized).toBe(true)
     expect(granted).toBeGreaterThanOrEqual(2_000)
-    // 保留的尾部是最后两个单元：恰为 T 的单元与略小于 T 的单元。
     const kept = p.project(all).filter((m) => m._group !== 'summary')
-    expect(estimateMessages(kept, DEFAULT_DENSITY)).toBe(2 * retain - 1)
+    expect(estimateMessages(kept, DEFAULT_DENSITY)).toBe(retain - 1)
     expect(manifest!.contextAfter!.total).toBeLessThanOrEqual(limit)
+  })
+
+  test('固定头增加 2000 token 不挤占交接预算', async () => {
+    const a = await compactWorstCase(53_000, () => '交接')
+    const b = await compactWorstCase(55_000, () => '交接')
+    expect(a.granted).toBeGreaterThan(0)
+    expect(a.granted).toBe(b.granted)
+    expect(b.manifest!.contextAfter!.total - a.manifest!.contextAfter!.total).toBe(2000)
   })
 
   test('摘要恰好写满所给预算时压缩之后不越线', async () => {
@@ -1643,5 +1709,607 @@ describe('最低触发线的最差情形', () => {
     expect(outcome.status === 'compacted' && outcome.summarized).toBe(true)
     expect(estimateText(manifest!.summaries.at(-1)!.text, DEFAULT_DENSITY)).toBe(granted)
     expect(manifest!.contextAfter!.total).toBeLessThanOrEqual(limit)
+  })
+})
+
+describe('完整首请求约 10k 目标、投递预算分离与超支保底', () => {
+  /** 生成估算值恰不超过目标 token 的纯文本。 */
+  function fillTokens(target: number): string {
+    let lo = 0
+    let hi = target * 8
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2)
+      if (estimateText('a '.repeat(mid), DEFAULT_DENSITY) <= target) lo = mid
+      else hi = mid - 1
+    }
+    return 'a '.repeat(lo)
+  }
+
+  test('三档窗口的已读历史和交接共用预算，不包含固定开销与须补回的环境', async () => {
+    const fixedOverhead = 4_000
+    const dynamicEnv = '工作区状态与技能索引：'.repeat(30)
+    for (const [contextWindow, compactPercent] of [
+      [256_000, 80],
+      [500_000, 50],
+      [1_048_576, 40],
+    ] as const) {
+      const store = new Store({ path: ':memory:' })
+      const ws = upsertWorkspace(store, '/tmp/ws', 'ws')
+      const conv = createConversation(store, { workspaceId: ws.id, provider: 'p', model: 'm' })
+      const m0 = appendMessage(store, {
+        conversationId: conv.id,
+        role: 'user',
+        content: '排查鉴权链路，不要修改公开接口',
+      })
+      const run0 = createRun(store, {
+        conversationId: conv.id,
+        workspaceId: ws.id,
+        provider: 'p',
+        model: 'm',
+        clientRequestId: `ctx-${contextWindow}`,
+        userMessageId: m0.id,
+        messageIdUpperBound: m0.id,
+        contextSnapshot: [{ group: 'workspaceState', content: dynamicEnv }],
+      })
+      appendStep(store, {
+        runId: run0.id,
+        seq: 1,
+        kind: 'text',
+        content: fillTokens(2_500),
+        providerBatchId: 'bt_0',
+      })
+      for (let i = 1; i <= 10; i++) {
+        turn(store, ws.id, conv.id, `第 ${i} 轮讨论`, fillTokens(2_500))
+      }
+      turn(store, ws.id, conv.id, '请继续下一步处理', null)
+
+      const limit = softLimit({ contextWindow, compactPercent })
+      const bigMsg = appendMessage(store, {
+        conversationId: conv.id,
+        role: 'user',
+        content: '补充大型日志分析',
+      })
+      const bigRun = createRun(store, {
+        conversationId: conv.id,
+        workspaceId: ws.id,
+        provider: 'p',
+        model: 'm',
+        clientRequestId: `big-${contextWindow}`,
+        userMessageId: bigMsg.id,
+        messageIdUpperBound: bigMsg.id,
+        contextSnapshot: [{ group: 'workspaceState', content: dynamicEnv }],
+      })
+      appendStep(store, {
+        runId: bigRun.id,
+        seq: 1,
+        kind: 'text',
+        content: fillTokens(limit),
+        providerBatchId: `bt_big_${contextWindow}`,
+      })
+      turn(store, ws.id, conv.id, '基于日志继续修复', null)
+      const p = port(store, conv.id, async () => '已完成阶段排查并确认下一步修改方案。')
+      const fullHistory = await history(store, conv.id)
+      const fullEstimated = fixedOverhead + estimateMessages(fullHistory, DEFAULT_DENSITY)
+      expect(fullEstimated).toBeGreaterThan(limit)
+
+      const outcome = await p.run({
+        trigger: 'automatic',
+        model: 'm',
+        latestUnitSeen: false,
+        occupancy: fullEstimated,
+        estimatedOccupancy: fullEstimated,
+        measure: measureOf(fullHistory),
+        contextWindow,
+        compactPercent,
+        density: DEFAULT_DENSITY,
+      })
+      expect(outcome.status === 'compacted' && outcome.summarized).toBe(true)
+      const manifest = getConversation(store, conv.id)!.compactionManifest!
+      const projected = p.project(fullHistory)
+      // 动态环境段随投影完整补回，不因折叠丢失。
+      expect(projected.some((m) => m.role === 'context' && m.content === dynamicEnv)).toBe(true)
+      // 完整首请求（固定开销 + 动态环境 + 摘要与事实投影 + 保留尾部）收敛在 10k 以内。
+      const completeFirstRequest = fixedOverhead + estimateMessages(projected, DEFAULT_DENSITY)
+      expect(manifest.contextAfter!.total).toBe(completeFirstRequest)
+      const ctxAfter = manifest.contextAfter as typeof manifest.contextAfter & {
+        historyMeasured: number
+        fixedHead: number
+        protectedMessages: number
+        historyTarget: number
+      }
+      expect(ctxAfter.fixedHead).toBe(fixedOverhead)
+      expect(ctxAfter.historyMeasured).toBeLessThanOrEqual(ctxAfter.historyTarget)
+      expect(ctxAfter.fixedHead + ctxAfter.protectedMessages + ctxAfter.historyMeasured).toBe(
+        completeFirstRequest,
+      )
+      expect(ctxAfter.historyTarget).toBe(Math.min(10_000, Math.floor(contextWindow / 64)))
+      expect(manifest.contextAfter!.target).toBeGreaterThanOrEqual(completeFirstRequest)
+      // 压后保留尾部受绝对上限约束，而正常投递预算 `tailRetain` 仍随档位缩放，远大于 10k。
+      const keptTail = projected.filter((m) => m._group !== 'summary' && m.role !== 'context')
+      expect(estimateMessages(keptTail, DEFAULT_DENSITY)).toBeLessThanOrEqual(
+        COMPACTION_TAIL_TOKENS,
+      )
+      expect(tailRetain({ contextWindow, compactPercent })).toBeGreaterThan(
+        COMPACTION_TARGET_TOKENS * 4,
+      )
+      store.close()
+    }
+  })
+
+  test('固定开销或未消费大批次超过 10k 时如实报告下限超支，保住摘要能力、不拆工具配对且不重复压缩', async () => {
+    const fixedOverhead = 25_000
+    const contextWindow = 1_048_576
+    const compactPercent = 40
+    const store = new Store({ path: ':memory:' })
+    const ws = upsertWorkspace(store, '/tmp/ws', 'ws')
+    const conv = createConversation(store, { workspaceId: ws.id, provider: 'p', model: 'm' })
+    for (let i = 0; i < 8; i++) {
+      turn(store, ws.id, conv.id, `第 ${i} 轮排查`, fillTokens(2_000))
+    }
+    // 最新一轮带有尚未被模型消费的大工具批次（约 12,000 token），必须保持调用与结果成对完整。
+    const lastMsg = appendMessage(store, {
+      conversationId: conv.id,
+      role: 'user',
+      content: '检查最新测试报告',
+    })
+    const run = createRun(store, {
+      conversationId: conv.id,
+      workspaceId: ws.id,
+      provider: 'p',
+      model: 'm',
+      clientRequestId: 'unconsumed-batch',
+      userMessageId: lastMsg.id,
+      messageIdUpperBound: lastMsg.id,
+      contextSnapshot: [],
+    })
+    addToolWaves(store, run.id, 1, 48_000)
+
+    const all = await history(store, conv.id)
+    const fullEstimated = fixedOverhead + estimateMessages(all, DEFAULT_DENSITY)
+    const limit = softLimit({ contextWindow, compactPercent })
+    // 使本次触发越过软阈值（模拟完整历史曾超出 40% 软阈值；固定开销按真实 25k 计入）。
+    const bigEarlier = turn(store, ws.id, conv.id, '补充旧材料', fillTokens(2_000))
+    expect(bigEarlier).toBeDefined()
+    // 在一个干净会话上精确构造越过 256K 触发线且固定开销 25k + 未消费工具批次 12k 的场景。
+    store.close()
+
+    const s2 = new Store({ path: ':memory:' })
+    const ws2 = upsertWorkspace(s2, '/tmp/ws2', 'ws2')
+    const conv2 = createConversation(s2, { workspaceId: ws2.id, provider: 'p', model: 'm' })
+    for (let i = 0; i < 6; i++) {
+      turn(s2, ws2.id, conv2.id, `前序第 ${i} 轮`, fillTokens(35_000))
+    }
+    const latest = appendMessage(s2, {
+      conversationId: conv2.id,
+      role: 'user',
+      content: '读取最新未消费批次',
+    })
+    const run2 = createRun(s2, {
+      conversationId: conv2.id,
+      workspaceId: ws2.id,
+      provider: 'p',
+      model: 'm',
+      clientRequestId: 'unconsumed-batch-2',
+      userMessageId: latest.id,
+      messageIdUpperBound: latest.id,
+      contextSnapshot: [],
+    })
+    addToolWaves(s2, run2.id, 1, 56_000)
+
+    const h2 = await history(s2, conv2.id)
+    const occ2 = fixedOverhead + estimateMessages(h2, DEFAULT_DENSITY)
+    const smallWin = 256_000
+    const smallLimit = softLimit({ contextWindow: smallWin, compactPercent: 80 })
+    expect(occ2).toBeGreaterThan(smallLimit)
+    expect(fullEstimated).toBeGreaterThan(0)
+    expect(limit).toBeGreaterThan(0)
+
+    let grantedBudget = 0
+    const p2 = port(s2, conv2.id, async (_prompt, budget) => {
+      grantedBudget = budget
+      return '前序排查结论摘要。'
+    })
+    const outcome = await p2.run({
+      trigger: 'automatic',
+      model: 'm',
+      latestUnitSeen: false,
+      occupancy: occ2,
+      estimatedOccupancy: occ2,
+      measure: measureOf(h2),
+      contextWindow: smallWin,
+      compactPercent: 80,
+      density: DEFAULT_DENSITY,
+    })
+    expect(outcome.status === 'compacted' && outcome.summarized).toBe(true)
+    expect(grantedBudget).toBeGreaterThan(1_000)
+    expect(grantedBudget).toBeLessThanOrEqual(Math.floor(smallWin / 64))
+
+    const manifest = getConversation(s2, conv2.id)!.compactionManifest!
+    const projected = p2.project(h2)
+    const completeAfter = fixedOverhead + estimateMessages(projected, DEFAULT_DENSITY)
+    // 如实报告目标与超支下限，不剥离固定开销与未消费批次。
+    expect(manifest.contextAfter!.target).toBeGreaterThan(fixedOverhead + 10_000)
+    expect(manifest.contextAfter!.floor).toBeGreaterThan(fixedOverhead + 10_000)
+    expect(manifest.contextAfter!.total).toBe(completeAfter)
+    expect(completeAfter).toBeLessThan(
+      manifest.contextAfter!.floor! + COMPACTION_PROJECTION_FLOOR_TOKENS,
+    )
+
+    // 最新未消费工具批次保持完整且 assistant toolCalls 与 tool result 严格配对。
+    const calls = projected.flatMap((m) => (m.role === 'assistant' ? (m.toolCalls ?? []) : []))
+    const results = projected.filter((m) => m.role === 'tool')
+    expect(calls.map((c) => c.id)).toEqual(['call_0'])
+    expect(results.map((r) => r.toolCallId)).toEqual(['call_0'])
+    expect(String(results[0]!.content)).toContain('y'.repeat(1000))
+
+    // 立即再次触发压缩必须跳过，避免陷入重复压缩循环。
+    const second = await p2.run({
+      trigger: 'automatic',
+      model: 'm',
+      latestUnitSeen: false,
+      occupancy: completeAfter,
+      estimatedOccupancy: completeAfter,
+      measure: measureOf(h2),
+      contextWindow: smallWin,
+      compactPercent: 80,
+      density: DEFAULT_DENSITY,
+    })
+    expect(second).toEqual({ status: 'skipped', reasonCode: 'nothing_to_fold' })
+    s2.close()
+  })
+
+  test('本地收纳不足以落入可行目标时升级调用摘要，手动触发始终尝试摘要', async () => {
+    const fixedOverhead = 4_000
+    const contextWindow = 256_000
+    const compactPercent = 80
+    const limit = softLimit({ contextWindow, compactPercent })
+    const store = new Store({ path: ':memory:' })
+    const ws = upsertWorkspace(store, '/tmp/ws', 'ws')
+    const conv = createConversation(store, { workspaceId: ws.id, provider: 'p', model: 'm' })
+    // 前序包含大量助手正文（约 60k）与工具输出（约 160k）：仅收纳后仍剩约 64k，低于软阈值 204.8k，
+    // 但远高于 10k 目标，必须升级调用摘要而非停在 64k。
+    const m0 = turn(store, ws.id, conv.id, '开始分析系统', fillTokens(30_000))
+    const run = createRun(store, {
+      conversationId: conv.id,
+      workspaceId: ws.id,
+      provider: 'p',
+      model: 'm',
+      clientRequestId: 'escalate-summary',
+      userMessageId: m0,
+      messageIdUpperBound: m0,
+      contextSnapshot: [],
+    })
+    addToolWaves(store, run.id, 10, 80_000)
+    turn(store, ws.id, conv.id, '补充结论', fillTokens(30_000))
+    turn(store, ws.id, conv.id, '继续执行', null)
+
+    const all = await history(store, conv.id)
+    const occ = fixedOverhead + estimateMessages(all, DEFAULT_DENSITY)
+    expect(occ).toBeGreaterThan(limit)
+
+    let calls = 0
+    const p = port(store, conv.id, async () => {
+      calls++
+      return '升级摘要正文。'
+    })
+    const outcome = await p.run({
+      trigger: 'automatic',
+      model: 'm',
+      latestUnitSeen: false,
+      occupancy: occ,
+      estimatedOccupancy: occ,
+      measure: measureOf(all),
+      contextWindow,
+      compactPercent,
+      density: DEFAULT_DENSITY,
+    })
+    expect(outcome.status === 'compacted' && outcome.summarized).toBe(true)
+    expect(calls).toBe(1)
+    const completeAfter = fixedOverhead + estimateMessages(p.project(all), DEFAULT_DENSITY)
+    expect(completeAfter).toBeLessThanOrEqual(COMPACTION_TARGET_TOKENS)
+    store.close()
+  })
+
+  test('连续三次压缩后仍保留更正条件、活动任务编号与已完成文件改动，结束回执抵达后自动核销', async () => {
+    const store = new Store({ path: ':memory:' })
+    const ws = upsertWorkspace(store, '/tmp/ws', 'ws')
+    const conv = createConversation(store, { workspaceId: ws.id, provider: 'p', model: 'm' })
+    const m0 = appendMessage(store, {
+      conversationId: conv.id,
+      role: 'user',
+      content: '只改 src/a.ts，不要提交',
+    })
+    const run0 = createRun(store, {
+      conversationId: conv.id,
+      workspaceId: ws.id,
+      provider: 'p',
+      model: 'm',
+      clientRequestId: 'task-cont-0',
+      userMessageId: m0.id,
+      messageIdUpperBound: m0.id,
+      contextSnapshot: [],
+    })
+    const editStep = appendStep(store, {
+      runId: run0.id,
+      seq: 1,
+      kind: 'tool_action',
+      toolName: 'edit_file',
+      toolCallId: 'c_edit_a',
+      providerBatchId: 'bt_edit_a',
+      callIndex: 0,
+      status: 'running',
+    })
+    settleToolStep(store, editStep.id, 'success', {
+      kind: 'tool_result',
+      args: { path: 'src/a.ts' },
+      outcome: { status: 'success', executed: true, message: '已修改 src/a.ts' },
+      action: {
+        kind: 'edit',
+        head: '文件读写',
+        verb: '修改',
+        object: 'src/a.ts',
+        target: 'src/a.ts',
+      },
+    })
+    const cmdStep = appendStep(store, {
+      runId: run0.id,
+      seq: 2,
+      kind: 'tool_action',
+      toolName: 'run_command',
+      toolCallId: 'c_cmd_t1',
+      providerBatchId: 'bt_cmd_t1',
+      callIndex: 0,
+      status: 'running',
+    })
+    settleToolStep(store, cmdStep.id, 'success', {
+      kind: 'tool_result',
+      args: { command: 'bun test src/a.test.ts' },
+      outcome: {
+        status: 'success',
+        executed: true,
+        message: '命令已转入后台运行（任务编号 cmd_t1）',
+        data: { taskId: 'cmd_t1' },
+      },
+      action: {
+        kind: 'run',
+        head: '命令执行',
+        verb: '运行',
+        object: 'bun test src/a.test.ts',
+        target: 'bun test src/a.test.ts',
+      },
+    })
+    turn(store, ws.id, conv.id, '改为：测试通过后提交', fillTokens(3_000))
+    turn(store, ws.id, conv.id, '继续等待测试并排查下一处', fillTokens(3_000))
+    turn(store, ws.id, conv.id, '核对当前状态', null)
+
+    const prompts: string[] = []
+    let seq = 0
+    const p = port(store, conv.id, async (prompt) => {
+      prompts.push(prompt)
+      return `第 ${++seq} 次摘要：已改 src/a.ts，cmd_t1 运行中，改为测试通过后提交。`
+    })
+
+    // 连续三次压缩。
+    for (let round = 1; round <= 3; round++) {
+      if (round > 1) {
+        turn(store, ws.id, conv.id, `第 ${round} 阶段补充检查`, fillTokens(3_000))
+        turn(store, ws.id, conv.id, `第 ${round} 阶段确认`, null)
+      }
+      const h = await history(store, conv.id)
+      const occ = 4_000 + estimateMessages(h, DEFAULT_DENSITY)
+      const outcome = await p.run({
+        trigger: 'manual',
+        model: 'm',
+        latestUnitSeen: true,
+        occupancy: occ,
+        estimatedOccupancy: occ,
+        measure: measureOf(h),
+        contextWindow: 256_000,
+        compactPercent: 80,
+        density: DEFAULT_DENSITY,
+      })
+      expect(outcome.status === 'compacted' && outcome.summarized).toBe(true)
+    }
+
+    const afterThree = getConversation(store, conv.id)!.compactionManifest!
+    expect(afterThree.facts.filesTouched).toContain('src/a.ts')
+    expect(afterThree.facts.activeTasks).toEqual(['cmd_t1（run_command）'])
+    expect(afterThree.facts.userConstraints).toContain('改为：测试通过后提交')
+    expect(afterThree.facts.userConstraints.indexOf('只改 src/a.ts，不要提交')).toBeLessThan(
+      afterThree.facts.userConstraints.indexOf('改为：测试通过后提交'),
+    )
+    expect(prompts[0]).toContain(`[action:${run0.id}:${editStep.id}]`)
+    expect(prompts[0]).toContain(`[action:${run0.id}:${cmdStep.id}]`)
+    expect(prompts[0]).toContain('后台任务=cmd_t1（进行中，尚未结束）')
+
+    // 后台测试回执抵达并进入下一轮压缩后，活动任务核销。
+    appendMessage(store, {
+      conversationId: conv.id,
+      role: 'user',
+      content: '[后台任务回执] 任务 cmd_t1 已结束：命令执行成功',
+    })
+    turn(store, ws.id, conv.id, '测试已通过，准备按约定提交', fillTokens(3_000))
+    const h4 = await history(store, conv.id)
+    const occ4 = 4_000 + estimateMessages(h4, DEFAULT_DENSITY)
+    const fourth = await p.run({
+      trigger: 'manual',
+      model: 'm',
+      latestUnitSeen: true,
+      occupancy: occ4,
+      estimatedOccupancy: occ4,
+      measure: measureOf(h4),
+      contextWindow: 256_000,
+      compactPercent: 80,
+      density: DEFAULT_DENSITY,
+    })
+    expect(fourth.status === 'compacted' && fourth.summarized).toBe(true)
+    const afterFour = getConversation(store, conv.id)!.compactionManifest!
+    expect(afterFour.facts.activeTasks).toBeUndefined()
+    store.close()
+  })
+
+  test('全部已完成的旧待办跨摘要不再置顶，且压后新增 write_todos 不改写已发送前缀', async () => {
+    const { store, ws, conv, ids } = fresh(2)
+    const run = createRun(store, {
+      conversationId: conv.id,
+      workspaceId: ws.id,
+      provider: 'p',
+      model: 'm',
+      clientRequestId: 'todo-done-no-pin',
+      userMessageId: ids[0]!,
+      messageIdUpperBound: ids[0]!,
+      contextSnapshot: [],
+    })
+    const doneTodo = appendStep(store, {
+      runId: run.id,
+      seq: 1,
+      kind: 'tool_action',
+      toolName: 'write_todos',
+      toolCallId: 'todo_done',
+      providerBatchId: 'todo_done_batch',
+      callIndex: 0,
+      status: 'running',
+    })
+    settleToolStep(store, doneTodo.id, 'success', {
+      kind: 'tool_result',
+      args: {
+        todos: [
+          { content: '审阅账号页', status: 'completed' },
+          { content: '审阅充值页', status: 'completed' },
+        ],
+      },
+      outcome: { status: 'success', executed: true, message: '2 步全部完成' },
+    })
+    addToolWaves(store, run.id, 24, 3000, 2)
+
+    let prompt = ''
+    const p = port(store, conv.id, async (text) => {
+      prompt = text
+      return '已归档旧审阅'
+    })
+    const r = await p.run({ ...(await pressure(store, conv.id)), trigger: 'manual' })
+    expect(r.status === 'compacted' && r.summarized).toBe(true)
+    expect(prompt).toContain('当前待办清单：无。')
+
+    const msg2 = appendMessage(store, {
+      conversationId: conv.id,
+      role: 'user',
+      content: '继续更新画布',
+    })
+    const proj1 = p.project(await history(store, conv.id))
+    expect(proj1.some((m) => m.toolCalls?.some((c) => c.id === 'todo_done'))).toBe(false)
+
+    const run2 = createRun(store, {
+      conversationId: conv.id,
+      workspaceId: ws.id,
+      provider: 'p',
+      model: 'm',
+      clientRequestId: 'todo-after-compact',
+      userMessageId: msg2.id,
+      messageIdUpperBound: msg2.id,
+      contextSnapshot: [],
+    })
+    const newTodo = appendStep(store, {
+      runId: run2.id,
+      seq: 1,
+      kind: 'tool_action',
+      toolName: 'write_todos',
+      toolCallId: 'todo_new',
+      providerBatchId: 'todo_new_batch',
+      callIndex: 0,
+      status: 'running',
+    })
+    settleToolStep(store, newTodo.id, 'success', {
+      kind: 'tool_result',
+      args: { todos: [{ content: '更新画布', status: 'in_progress' }] },
+      outcome: { status: 'success', executed: true, message: '第 1/1 步' },
+    })
+    const proj2 = p.project(await history(store, conv.id))
+    expect(proj2.slice(0, proj1.length)).toEqual(proj1)
+    expect(proj2.some((m) => m.toolCalls?.some((c) => c.id === 'todo_new'))).toBe(true)
+    store.close()
+  })
+
+  test('摘要内置顶的未完成待办在压后追加新 write_todos 时保持前缀只追加', async () => {
+    const { store, ws, conv, ids } = fresh(2)
+    const run = createRun(store, {
+      conversationId: conv.id,
+      workspaceId: ws.id,
+      provider: 'p',
+      model: 'm',
+      clientRequestId: 'todo-open-stable',
+      userMessageId: ids[0]!,
+      messageIdUpperBound: ids[0]!,
+      contextSnapshot: [],
+    })
+    const openTodo = appendStep(store, {
+      runId: run.id,
+      seq: 1,
+      kind: 'tool_action',
+      toolName: 'write_todos',
+      toolCallId: 'todo_open',
+      providerBatchId: 'todo_open_batch',
+      callIndex: 0,
+      status: 'running',
+    })
+    settleToolStep(store, openTodo.id, 'success', {
+      kind: 'tool_result',
+      args: {
+        todos: [
+          { content: '检查缓存', status: 'completed' },
+          { content: '验证重启', status: 'in_progress' },
+        ],
+      },
+      outcome: { status: 'success', executed: true, message: '第 2/2 步' },
+    })
+    addToolWaves(store, run.id, 24, 3000, 2)
+
+    const p = port(store, conv.id)
+    const r = await p.run({ ...(await pressure(store, conv.id)), trigger: 'manual' })
+    expect(r.status === 'compacted' && r.summarized).toBe(true)
+
+    const msg2 = appendMessage(store, {
+      conversationId: conv.id,
+      role: 'user',
+      content: '继续验证重启',
+    })
+    const proj1 = p.project(await history(store, conv.id))
+    expect(proj1.some((m) => m.toolCalls?.some((c) => c.id === 'todo_open'))).toBe(true)
+
+    // 压后模型推进新待办：先前已置顶的旧待办单元留在原位，不改写已发送前缀
+    const run2 = createRun(store, {
+      conversationId: conv.id,
+      workspaceId: ws.id,
+      provider: 'p',
+      model: 'm',
+      clientRequestId: 'todo-next-step',
+      userMessageId: msg2.id,
+      messageIdUpperBound: msg2.id,
+      contextSnapshot: [],
+    })
+    const nextTodo = appendStep(store, {
+      runId: run2.id,
+      seq: 1,
+      kind: 'tool_action',
+      toolName: 'write_todos',
+      toolCallId: 'todo_next',
+      providerBatchId: 'todo_next_batch',
+      callIndex: 0,
+      status: 'running',
+    })
+    settleToolStep(store, nextTodo.id, 'success', {
+      kind: 'tool_result',
+      args: {
+        todos: [
+          { content: '检查缓存', status: 'completed' },
+          { content: '验证重启', status: 'completed' },
+        ],
+      },
+      outcome: { status: 'success', executed: true, message: '2 步全部完成' },
+    })
+    const proj2 = p.project(await history(store, conv.id))
+    expect(proj2.slice(0, proj1.length)).toEqual(proj1)
+    expect(proj2.some((m) => m.toolCalls?.some((c) => c.id === 'todo_next'))).toBe(true)
+    store.close()
   })
 })

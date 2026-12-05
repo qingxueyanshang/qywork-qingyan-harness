@@ -89,16 +89,38 @@ export function batchRemaining(ctx: Pick<ToolContext, 'state'>): number {
 }
 
 /**
- * 自动压缩保留的尾部原文量（token）：触发线的 5/16，触发线与 `softLimit` 出自同一算式（`thresholdBasis`）。
- * 比例为 80 时等于窗口的 1/4。
+ * 正常投递额度的预留基准与软阈值以下自动收纳的尾部保留量（token）：触发线的 5/16，
+ * 触发线与 `softLimit` 出自同一算式（`thresholdBasis`），比例为 80 时等于窗口的 1/4。
  *
- * 压缩边界选择（`runtime/compaction.ts`）与单次投递上限（`deliveryCap` 的预留量）共用该值，
- * 两处分别定义会导致不一致。不要改为按窗口计算：触发线调低后，保留的尾部加上信封即可超过触发线，
- * 每次请求都触发压缩且没有可折叠的内容。也不要设固定上限：上限设为 60K 时，1M 窗口压缩后只剩 6% 原文。
+ * 仅用于正常工具投递分页（`openBatchBudget` / `deliveryCap`）及软阈值以下的收纳检查点，
+ * 与越线或手动压缩后的绝对尾部保留上限（`COMPACTION_TAIL_TOKENS`）分开：正常大文件读取
+ * 不得受限于压后首请求目标。
  */
 export function tailRetain(threshold: CompactThreshold): number {
   return Math.floor((thresholdBasis(threshold) * 5) / 1600)
 }
+
+/**
+ * 已读历史和交接内容共用的最大预算（本地估算 token）。
+ * 固定头、动态环境、置顶待办和未消费单元另行计量。
+ */
+export const COMPACTION_TARGET_TOKENS = 10_000
+
+/**
+ * 越过软阈值或手动触发压缩时，压后逐字保留的尾部历史上限（token）。
+ *
+ * 按绝对 token 控制，与 `tailRetain` 的窗口比例投递预算分离；模型尚未查看的最后一个单元
+ * （含最新未消费工具批次与附件）即便超出该值也完整保留，不拆散工具调用配对。
+ */
+export const COMPACTION_TAIL_TOKENS = 2_000
+
+/**
+ * 受保护内容已越过软线时，在物理窗口余量内给摘要保留的预算（token）。
+ *
+ * 投影固定开销约 200 token，事实清单最多占其余部分的一半，剩余空间用于已有摘要块与新摘要块；
+ * 低于该预算时，事实清单与摘要互相挤压，摘要器容易因输出空间不足而失败。
+ */
+export const COMPACTION_PROJECTION_FLOOR_TOKENS = 3_000
 
 /**
  * 单次投递可用的额度上限（token）：为下一次决策留出开账时写入的预留量（半份尾部保留量）；
@@ -117,14 +139,10 @@ export function deliveryCap(ctx: Pick<ToolContext, 'state'>): number {
   return Math.max(remaining - reserve, Math.min(remaining, reserve))
 }
 
-/**
- * 未指定范围、文件又无法整份读取时，第一次读取的上限（token）：预留量的一半。
- * 预留量等于自动收纳的回收下限（半份尾部保留量），取其一半时这一段不会触发收纳，留在上下文中；
- * 续读时调用方改用 `deliveryCap` 读满余量。余额不足时等于 `deliveryCap`。
- */
-export function firstPageCap(ctx: Pick<ToolContext, 'state'>): number {
-  const { reserve } = account(ctx.state)
-  return Math.min(deliveryCap(ctx), Math.floor(reserve / 2))
+/** 未指定读取范围时使用窗口的 1/16（2k–12k token），不超过本次决策的安全余量。 */
+export function firstPageCap(ctx: Pick<ToolContext, 'state' | 'contextWindow'>): number {
+  const defaultInlineCap = Math.min(12_000, Math.max(2_000, Math.floor(ctx.contextWindow / 16)))
+  return Math.min(deliveryCap(ctx), defaultInlineCap)
 }
 
 /**
@@ -314,7 +332,7 @@ export function headBytesWithin(body: Uint8Array, tokens: number, density: Token
 export function decodeUtf8Boundary(slice: Uint8Array, side: 'head' | 'tail'): string {
   const strict = new TextDecoder('utf-8', { fatal: true })
   // 最多回退 3 字节：UTF-8 单字符最长 4 字节。
-  for (let back = 0; back <= 3 && back < slice.byteLength; back++) {
+  for (let back = 0; back <= 3 && back <= slice.byteLength; back++) {
     const candidate =
       side === 'head' ? slice.subarray(0, slice.byteLength - back) : slice.subarray(back)
     try {

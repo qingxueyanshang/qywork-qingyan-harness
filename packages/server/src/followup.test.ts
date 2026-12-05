@@ -667,7 +667,9 @@ describe('注入时告知已变化的上下文', () => {
       await idle(cv)
 
       const first = JSON.stringify(sentMessages(bodies[0] ?? ''))
-      expect(first).toContain('bb-2.5-old')
+      expect(first).toContain('视频：1 个')
+      expect(first).toContain('generate_video')
+      expect(first).not.toContain('bb-2.5-old')
       expect(first).not.toContain('HC-Seedance-2.5-720p')
       const after = sentMessages(bodies[1] ?? '')
       const at = after.findIndex((m) => text(m).includes('换这个模型'))

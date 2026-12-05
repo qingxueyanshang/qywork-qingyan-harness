@@ -897,8 +897,8 @@ function callFields(ctx: ToolContext, tool: string): Record<string, string> {
 
 /** 三个生成工具共用的参数说明。 */
 const PARAMS_NOTE =
-  'params_json 仅使用下方参数表中该模型列出的参数，取值依据用户要求或自行判断，无需设置的参数省略。' +
-  'provider 与 model 须取自参数表或本轮「可用的生成模型」的同一行；两者均省略时使用标为（默认）的模型；该类别没有标为（默认）的模型时须写明 provider 与 model。'
+  'params_json 仅使用该类别模型参数表中所选模型列出的参数，取值依据用户要求或自行判断，无需设置的参数省略。' +
+  'provider 与 model 须取自该表的同一行；两者均省略时使用标为（默认）的模型；该类别没有标为（默认）的模型时须写明 provider 与 model。'
 
 /**
  * 生成工具的按需声明：工具表中只放一句用途，完整定义与当前配置的模型参数表由 `load_tool` 一并读取
@@ -1071,6 +1071,7 @@ export const generateVideoTool: ToolSpec = backgroundable(
 export const retrieveMediaTool: ToolSpec = backgroundable(
   {
     name: 'retrieve_media',
+    deferred: { brief: '查询或取回已提交的远端生成任务，不重新提交、不重复计费' },
     description:
       '取回已提交生成任务的原结果，只查询与下载，不重新提交、不重复计费。' +
       `两种用法二选一：path 为 generate_image、generate_video 或 generate_audio 返回的 ${TASK_SUFFIX} 记录；` +

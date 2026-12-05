@@ -146,6 +146,14 @@ export {
   unitAmount,
   unitProblem,
 } from './media/units.ts'
+// 模型上下文策略与协议感知估算：按 ModelSpec 派生阶梯价阈值、缓存与推理裁剪规则
+export {
+  type EstimationSpec,
+  estimateRequestForSpec,
+  estimateSchemasForSpec,
+  type ModelContextPolicy,
+  modelContextPolicy,
+} from './policy.ts'
 // 能力探测：cli 的 probe 子命令与设置页的「检测」按钮
 export {
   describeProbe,

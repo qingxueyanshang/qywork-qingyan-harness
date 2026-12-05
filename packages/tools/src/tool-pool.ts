@@ -63,7 +63,7 @@ export function makeLoadToolTool(registry: ToolRegistry): ToolSpec {
   return {
     name: 'load_tool',
     description:
-      '读取按需工具的完整说明与参数定义。工具表中说明写有「调用前先用 load_tool 读取完整定义」的工具，' +
+      '读取按需工具的完整说明与参数定义。工具表中说明写有「调用前先用 load_tool 读取完整定义。」的工具，' +
       '调用前用本工具读取，之后以原名直接调用，参数按读取到的定义填写。一次可以读取多个。' +
       '读取结果在对话中保留；上下文压缩后不再能看到定义时，再读取一次。',
     parameters: {
@@ -96,21 +96,22 @@ export function makeLoadToolTool(registry: ToolRegistry): ToolSpec {
         return { status: 'failure', message: '缺少 names', errorKind: 'invalid_args' }
       }
       const definitions: string[] = []
+      const details = new Set<string>()
       const resident: string[] = []
       const missing: string[] = []
       for (const name of names) {
         const spec = registry.get(name)
         if (!spec) missing.push(name)
         else if (spec.deferred) {
-          const detail = spec.deferred.detail?.(ctx) ?? null
-          definitions.push(
-            detail ? `${deferredDefinition(spec)}\n${detail}` : deferredDefinition(spec),
-          )
+          definitions.push(deferredDefinition(spec))
+          const detail = spec.deferred.detail?.(ctx)
+          if (detail) details.add(detail)
         } else resident.push(name)
       }
       const parts: string[] = []
       if (definitions.length)
         parts.push(`以下工具现在可以按定义直接调用：${definitions.join('\n')}`)
+      parts.push(...details)
       if (resident.length) parts.push(`${resident.join('、')} 的完整定义已在工具表中，直接调用。`)
       if (missing.length) {
         // 列出按需工具的名称而不是只返回「未找到」：模型给出的名称通常只与实际名称相差一个字，给出候选后即可自行修正。

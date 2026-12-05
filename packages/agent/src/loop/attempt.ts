@@ -3,7 +3,7 @@
  */
 
 import type { ProviderEvent, WireMessage } from '@qywork/ai'
-import { estimateRequest, failureDiagnostics, ProviderError, providerContentKind } from '@qywork/ai'
+import { failureDiagnostics, ProviderError, providerContentKind } from '@qywork/ai'
 import type { AgentEvent, ProviderRetryDecision, StepId } from '@qywork/core'
 import {
   log,
@@ -21,6 +21,7 @@ import {
   breakdownOf,
   envelopeHashOf,
   envelopeItemsOf,
+  measureRequest,
   mergeUsage,
   payloadSnapshotOf,
   reasoningPrefix,
@@ -231,7 +232,7 @@ export async function* sendTurn(
     // 与「未发出」在账本上才可区分。
     const payload = payloadSnapshotOf(turn.req)
     // 读取 `run.density` 而不是循环外的副本：接口拒绝视频后本轮密度随之改变（`removeVideos`）。
-    const measured = estimateRequest(turn.req, run.density)
+    const measured = measureRequest(turn.req, adapter.spec, run.density)
     turn.measured = measured
     turn.requestId = persist.openRequest({
       runId: input.runId,
@@ -254,7 +255,7 @@ export async function* sendTurn(
       payloadHash: payload.hash,
       requestBytes: payload.bytes,
       cacheRouteFingerprint: envelopeHashOf(turn.req),
-      envelopeItems: () => envelopeItemsOf(turn.req, run.density),
+      envelopeItems: () => envelopeItemsOf(turn.req, run.density, adapter.spec),
     })
 
     const probe: StreamProbe = {
@@ -602,7 +603,7 @@ function removeVideos(host: LoopHost, run: RunState, turn: TurnState, pe: Provid
   run.pushNotice(text, seq)
   run.pendingVideosNotice = { seq, text }
   turn.req = host.buildRequest(run)
-  turn.breakdown = breakdownOf(turn.req, run.density)
+  turn.breakdown = breakdownOf(turn.req, run.density, run.adapter.spec)
 }
 
 /**
@@ -658,7 +659,7 @@ function removeImages(host: LoopHost, run: RunState, turn: TurnState, pe: Provid
   run.pushNotice(text, seq)
   run.pendingImagesNotice = { seq, text, toolCallIds }
   turn.req = host.buildRequest(run)
-  turn.breakdown = breakdownOf(turn.req, run.density)
+  turn.breakdown = breakdownOf(turn.req, run.density, run.adapter.spec)
 }
 
 /**

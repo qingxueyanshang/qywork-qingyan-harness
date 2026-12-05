@@ -5,14 +5,14 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import type { ChatRequest, LlmAdapter, ProviderEvent, WireToolCall } from '@qywork/ai'
+import type { ChatRequest, LlmAdapter, ProviderEvent, WireMessage, WireToolCall } from '@qywork/ai'
 import { buildAdapter, estimateRequest, lookupModel } from '@qywork/ai'
 import {
   FAULT_PROTOCOLS,
   faultBaseUrl,
   startFaultServer,
 } from '@qywork/ai/fault-server.test-helper'
-import type { AgentEvent, TodoItem } from '@qywork/core'
+import type { AgentEvent, RunId, TodoItem } from '@qywork/core'
 import { AgentLoop } from '../index.ts'
 import { DelegatePort } from '../ports/delegate.ts'
 import { Ports, provide } from '../ports/key.ts'
@@ -1047,5 +1047,200 @@ describe('模型服务计入的输入量低于锚点请求', () => {
     })
     expect(r.executed).toEqual(['edit', 'edit'])
     expect(r.message).toBeNull()
+  })
+
+  test('计入输入骤降且可压缩时：丢弃残缺响应，自动压缩一次并重发成功', async () => {
+    let compacted = false
+    let compactCalls = 0
+    const seenMessages: number[] = []
+    const executed: string[] = []
+    let turn = 0
+    const adapter: LlmAdapter = {
+      kind: 'openai_responses',
+      spec: { ...fakeAdapter([]).spec, contextWindow: 1_000_000 },
+      transmits: { effort: false },
+      async *stream(req): AsyncGenerator<ProviderEvent, void, unknown> {
+        turn++
+        seenMessages.push(req.messages.length)
+        const est = estimateRequest(req, adapter.spec.density)
+        yield { type: 'request_prepared', measuredInputTokens: est }
+        if (turn === 1) {
+          // 模拟上游截断历史：只计入 6%，并给出残缺文本与工具调用
+          yield { type: 'text_delta', delta: '残缺回复', at: Date.now() }
+          yield {
+            type: 'tool_calls',
+            calls: [{ id: 'c_bad', name: 'edit', arguments: {} }],
+            at: Date.now(),
+          }
+          yield {
+            type: 'usage',
+            usage: {
+              inputTokens: Math.round(est * 0.06),
+              outputTokens: 20,
+              cachedTokens: 0,
+              cacheWriteTokens: 0,
+              reasoningTokens: 0,
+              source: 'provider',
+            },
+          }
+          yield { type: 'done', stopReason: 'tool_use', rawStopReason: 'tool_use' }
+          return
+        }
+        // 压缩后重发：正常计入并完成
+        expect(req.messages.some((m) => String(m.content).includes('残缺回复'))).toBe(false)
+        yield { type: 'text_delta', delta: '恢复完成', at: Date.now() }
+        yield {
+          type: 'usage',
+          usage: {
+            inputTokens: est,
+            outputTokens: 15,
+            cachedTokens: 0,
+            cacheWriteTokens: 0,
+            reasoningTokens: 0,
+            source: 'provider',
+          },
+        }
+        yield { type: 'done', stopReason: 'end_turn', rawStopReason: 'stop' }
+      },
+    }
+    const registry = new ToolRegistry()
+    registry.register({
+      name: 'edit',
+      description: '编辑',
+      category: 'files',
+      facet: '文件',
+      summary: '编辑',
+      verb: '修改',
+      permissionEffect: 'write',
+      parameters: { type: 'object', properties: {} },
+      fn: async () => {
+        executed.push('edit')
+        return { status: 'success', executed: true, message: 'ok' }
+      },
+    })
+    const longHistory: WireMessage[] = [
+      { role: 'user', content: '甲'.repeat(400_000), _group: 'historyMessages' },
+      { role: 'assistant', content: '乙'.repeat(200_000), _group: 'historyMessages' },
+      { role: 'user', content: '继续处理', _group: 'historyMessages' },
+    ]
+    const loop = new AgentLoop({
+      adapter,
+      registry,
+      systemPrompt: 'sys',
+      makeToolContext: baseCtx,
+      persist: noopPersistence(),
+      compaction: {
+        project: (messages) =>
+          compacted
+            ? [{ role: 'user', content: '压缩后的简要历史', _group: 'historyMessages' }]
+            : messages,
+        run: async () => {
+          compactCalls++
+          compacted = true
+          return {
+            status: 'compacted',
+            summarized: true,
+            manifest: {
+              revision: 1,
+              createdAt: Date.now(),
+              compactedMessageCount: 2,
+              summaries: [],
+              facts: {
+                filesTouched: [],
+                openItems: [],
+                userConstraints: [],
+              },
+            },
+          }
+        },
+      },
+    })
+    const events: AgentEvent[] = []
+    for await (const ev of loop.run({
+      runId: 'rn_drop_recover' as RunId,
+      history: longHistory,
+      compactPercent: 80,
+      signal: new AbortController().signal,
+    })) {
+      events.push(ev)
+    }
+    expect(compactCalls).toBe(1)
+    expect(executed).toEqual([])
+    expect(seenMessages).toEqual([3, 1])
+    expect(events.some((e) => e.type === 'compaction' && e.phase === 'done')).toBe(true)
+    const finished = events.find((e) => e.type === 'run.finished')
+    expect(finished && 'stopReason' in finished && finished.stopReason).toBe('completed')
+  })
+
+  test('计入输入骤降压缩重发后再次骤降：只恢复一次，不无限循环并报 provider_error', async () => {
+    let compacted = false
+    let compactCalls = 0
+    const adapter: LlmAdapter = {
+      kind: 'openai_responses',
+      spec: { ...fakeAdapter([]).spec, contextWindow: 1_000_000 },
+      transmits: { effort: false },
+      async *stream(req) {
+        const est = estimateRequest(req, adapter.spec.density)
+        yield { type: 'request_prepared', measuredInputTokens: est }
+        yield {
+          type: 'usage',
+          usage: {
+            inputTokens: Math.round(est * 0.05),
+            outputTokens: 10,
+            cachedTokens: 0,
+            cacheWriteTokens: 0,
+            reasoningTokens: 0,
+            source: 'provider',
+          },
+        }
+        yield { type: 'done', stopReason: 'end_turn', rawStopReason: 'stop' }
+      },
+    }
+    const loop = new AgentLoop({
+      adapter,
+      registry: new ToolRegistry(),
+      systemPrompt: 'sys',
+      makeToolContext: baseCtx,
+      persist: noopPersistence(),
+      compaction: {
+        project: (messages) =>
+          compacted
+            ? [{ role: 'user', content: '甲'.repeat(200_000), _group: 'historyMessages' }]
+            : messages,
+        run: async () => {
+          compactCalls++
+          compacted = true
+          return {
+            status: 'compacted',
+            summarized: true,
+            manifest: {
+              revision: 1,
+              createdAt: Date.now(),
+              compactedMessageCount: 2,
+              summaries: [],
+              facts: {
+                filesTouched: [],
+                openItems: [],
+                userConstraints: [],
+              },
+            },
+          }
+        },
+      },
+    })
+    const events: AgentEvent[] = []
+    for await (const ev of loop.run({
+      runId: 'rn_drop_once' as RunId,
+      history: [{ role: 'user', content: '甲'.repeat(500_000), _group: 'historyMessages' }],
+      compactPercent: 80,
+      signal: new AbortController().signal,
+    })) {
+      events.push(ev)
+    }
+    expect(compactCalls).toBe(1)
+    const error = events.find((e) => e.type === 'run.error')
+    expect(error && 'message' in error && error.message).toContain('会话历史未完整送达模型')
+    const finished = events.find((e) => e.type === 'run.finished')
+    expect(finished && 'stopReason' in finished && finished.stopReason).toBe('provider_error')
   })
 })

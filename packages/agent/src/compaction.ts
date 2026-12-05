@@ -146,7 +146,15 @@ export function compactionRecordOf(m: CompactionManifest): {
  * 产物必须是纯函数结果、逐字稳定：每次构造请求都会执行投影，混入时间戳或随机量会使
  * 缓存断点之前的字节每次变化，前缀缓存始终无法命中。
  */
-export function condenseMessage(m: WireMessage): WireMessage {
+export function condenseMessage(m: WireMessage, pruneReasoning = false): WireMessage {
+  if (
+    pruneReasoning === true &&
+    m.role === 'assistant' &&
+    (m.responseReasoning || m.reasoningContent !== undefined)
+  ) {
+    const { responseReasoning: _native, reasoningContent: _text, ...rest } = m
+    m = rest
+  }
   if (m.role === 'tool') {
     const content = condenseToolResult(m.content, m._record)
     return content === m.content ? m : { ...m, content }
@@ -211,7 +219,14 @@ function condenseToolResult(
     tool: env.tool,
     status: env.status,
     executed: env.executed,
-    summary: env.summary,
+    summary:
+      record &&
+      env.status === 'success' &&
+      env.tool === 'read_canvas' &&
+      typeof env.summary === 'string' &&
+      env.summary.length > EXCERPT
+        ? env.summary.split('\n', 1)[0]
+        : env.summary,
     ...(env.resources ? { resources: env.resources } : {}),
     ...(env.images_omitted ? { images_omitted: IMAGES_OMITTED } : {}),
     // 已收纳的内容再次收纳必须逐字相同：每次构造请求都执行投影，产物一旦变化，缓存全部失效。
@@ -238,33 +253,66 @@ function parseEnvelope(content: string): Record<string, unknown> | null {
 }
 
 function foldCallArguments(call: WireToolCall): WireToolCall {
-  const folded = foldValue(call.arguments)
+  const folded = foldValue(call.arguments, '', 1024)
   return folded === call.arguments
     ? call
     : { ...call, arguments: folded as Record<string, unknown> }
 }
 
-/**
- * 把任意深度的长字符串折叠为摘录与标记，对象与数组的结构原样保留。没有可折叠内容时返回原引用。
- *
- * 不要只折叠顶层：批量写入类工具把正文放在 `files[].content` 等嵌套位置，只折叠顶层时
- * 这些参数永远无法收纳。
- */
-function foldValue(value: unknown): unknown {
+/** 路径是取回地址，不占正文摘录预算；批量参数即使折叠成计数，也要保留所有路径。 */
+const pathField =
+  /(?:path|paths|directory|directories|cwd|root|files|reference_images|reference_videos|reference_audios)$/i
+
+function arrayFacts(value: unknown[], key: string) {
+  const paths = new Set<string>()
+  const ops = new Set<string>()
+  const visit = (v: unknown, k: string) => {
+    if (typeof v === 'string') {
+      if (pathField.test(k)) paths.add(v)
+      if (k === 'op') ops.add(v)
+    } else if (Array.isArray(v)) {
+      for (const item of v) visit(item, k)
+    } else if (v && typeof v === 'object') {
+      for (const [field, item] of Object.entries(v)) visit(item, field)
+    }
+  }
+  visit(value, key)
+  return {
+    foldedItems: value.length,
+    ...(paths.size ? { paths: [...paths] } : {}),
+    ...(ops.size ? { ops: [...ops] } : {}),
+  }
+}
+
+function foldValue(value: unknown, key: string, budget: number): unknown {
   if (typeof value === 'string') {
-    return value.length > EXCERPT
-      ? `${value.slice(0, EXCERPT)}…[已折叠 ${value.length - EXCERPT} 字符]`
-      : value
+    if (pathField.test(key)) return value
+    if (key === 'ops_json' && value.length > budget) {
+      try {
+        const ops: unknown = JSON.parse(value)
+        if (Array.isArray(ops)) return JSON.stringify(arrayFacts(ops, key))
+        if (ops && typeof ops === 'object' && 'foldedItems' in ops) return value
+      } catch {
+        /* 非 JSON 的原文仍可按步骤地址取回。 */
+      }
+    }
+    const size = Math.min(EXCERPT, Math.max(24, budget))
+    return value.length <= size
+      ? value
+      : `${value.slice(0, size - 24)}…[已折叠 ${value.length} 字符]`
   }
   if (Array.isArray(value)) {
-    const items = value.map(foldValue)
+    if (value.every((item) => typeof item === 'string') && pathField.test(key)) return value
+    if (value.length > Math.max(4, Math.floor(budget / 16))) return arrayFacts(value, key)
+    const items = value.map((item) => foldValue(item, key, Math.floor(budget / value.length)))
     return items.some((item, i) => item !== value[i]) ? items : value
   }
   if (value && typeof value === 'object') {
-    const entries = Object.entries(value).map(([k, v]) => [k, foldValue(v)] as const)
-    return entries.some(([k, v]) => v !== (value as Record<string, unknown>)[k])
-      ? Object.fromEntries(entries)
-      : value
+    const entries = Object.entries(value)
+    const folded = entries.map(
+      ([k, v]) => [k, foldValue(v, k, Math.floor(budget / entries.length))] as const,
+    )
+    return folded.some(([, v], i) => v !== entries[i]![1]) ? Object.fromEntries(folded) : value
   }
   return value
 }
@@ -278,10 +326,22 @@ function foldValue(value: unknown): unknown {
  */
 function looksLikeConstraint(text: string): boolean {
   return (
-    /不要|不能|不得|不用|禁止|必须|务必|一定要|只能|只准|别|避免|千万/.test(text) ||
-    /记住|注意|保持|优先|默认|统一|约定|定为|设为|采用|改用|先不|暂不|等.{0,6}再/.test(text) ||
+    /不要|不能|不得|不用|禁止|必须|务必|一定要|只能|只准|只改|只做|别|避免|千万/.test(text) ||
+    /记住|注意|保持|优先|默认|统一|约定|定为|设为|采用|改用|改为|改成|换成|改回|取消|解除|放开|允许|批准|不再|先不|暂不|等.{0,6}再|通过后|完成后|之后再/.test(
+      text,
+    ) ||
     /\d+\s*(分钟|小时|天|周|秒|毫秒|次|条|个|行|MB|KB|GB|%|万|千)/.test(text)
   )
+}
+
+/** 后台任务结束回执的前缀与编号匹配，写法与 `command-tasks/table.ts` 一致。 */
+const TASK_RECEIPT_PREFIX = '[后台任务回执]'
+const TASK_RECEIPT_SETTLED = /\[后台任务回执\]\s*任务\s+([^\s：:，,]+)\s+已结束/g
+
+/** 从活动任务条目中提取任务编号（首个空白或左括号之前的部分）。 */
+function taskIdOfEntry(entry: string): string {
+  const match = /^[^\s（(]+/.exec(entry.trim())
+  return match ? match[0] : entry.trim()
 }
 
 /** target 视为文件路径的动作类别。`run` / `call` / `query` 的 target 是命令串与查询串，不进入文件清单。 */
@@ -304,9 +364,11 @@ export interface CompactionAction {
   summary: string
   errorCode?: string | null
   /** 本次调用落盘的正文 id。压缩后依靠它从内容库读取原文。 */
-  resourceId?: string | null
+  resourceIds?: readonly string[]
   /** 按行读取时本次读取的行段与文件总行数；其余调用为 null 或缺省。 */
   lines?: { from: number; to: number; total: number } | null
+  /** 后台任务状态：`active` 表示仍在运行，`settled` 表示已结束或已停止。 */
+  task?: { id: string; state: 'active' | 'settled'; label?: string } | null
 }
 
 export interface CompactionInput {
@@ -486,7 +548,13 @@ export async function compact(
   let summary: string | null
   try {
     summary = await summarize(
-      buildSummaryPrompt(buildSegments(input.messages, input.actions), kept, input.todos, budget),
+      buildSummaryPrompt(
+        buildSegments(input.messages, input.actions),
+        kept,
+        input.todos,
+        budget,
+        facts,
+      ),
       budget,
       input.trace,
     )
@@ -577,7 +645,7 @@ export function summaryHeadroom(input: SpaceInput): number {
 }
 
 /** 只前移收纳线：摘要线、事实包、消息计数原样沿用；摘要块取调用方给出的列表。 */
-function advanceCondense(
+export function advanceCondense(
   previous: CompactionManifest | null,
   summaries: CompactionSummaryBlock[],
   fold: CompactionCut,
@@ -652,7 +720,15 @@ function buildSegments(
   }
   for (const a of actions) {
     const parts = [`工具=${a.tool}`, `状态=${a.status}`]
-    if (a.target) parts.push(`目标=${a.target}`)
+    if (a.target && !(a.tool === 'run_command' && a.target.length > EXCERPT))
+      parts.push(`目标=${a.target}`)
+    if (a.task) {
+      parts.push(
+        a.task.state === 'active'
+          ? `后台任务=${a.task.id}（进行中，尚未结束）`
+          : `后台任务=${a.task.id}（已结束）`,
+      )
+    }
     if (a.errorCode) parts.push(`错误=${a.errorCode}`)
     if (a.summary) parts.push(`结果=${excerpt(a.summary, EXCERPT)}`)
     out.push(`[action:${a.stepId}] ${parts.join('；')}`)
@@ -692,7 +768,10 @@ function extractFacts(
   // 落盘产物的定位符。合并而不是替换：较早落盘的正文在压缩后仍须可以读取。
   const resources = new Set(previous?.resources ?? [])
   for (const a of actions) {
-    if (a.resourceId) resources.add(`${actionLabel(a)} → ${a.resourceId}`)
+    for (const id of a.resourceIds ?? [])
+      resources.add(
+        `${a.tool === 'run_command' ? `${a.tool} [action:${a.stepId}]` : actionLabel(a)} → ${id}`,
+      )
   }
   /*
    * 未解决项按时间顺序核销：同一工具对同一目标先失败后成功时，该失败不再列为未解决。
@@ -719,21 +798,44 @@ function extractFacts(
    * 位于后部的「不要…」既不被判定为约束，也不进入事实包。
    * 带附件的消息标注附件：摘要不复述用户消息，事实包不标注时这一信息在投影中不再出现。
    */
+  // 活动任务按编号增量维护：启动或仍在运行时登记，收到停止结果或结束回执时核销。
+  const activeTaskMap = new Map<string, string>()
+  for (const entry of previous?.activeTasks ?? []) {
+    const id = taskIdOfEntry(entry)
+    if (id) activeTaskMap.set(id, entry)
+  }
+  for (const a of actions) {
+    if (!a.task) continue
+    if (a.task.state === 'settled') {
+      activeTaskMap.delete(a.task.id)
+      continue
+    }
+    const existing = activeTaskMap.get(a.task.id)
+    const label = a.task.label ?? existing ?? a.task.id
+    activeTaskMap.delete(a.task.id)
+    activeTaskMap.set(a.task.id, label)
+  }
+
   const fresh: string[] = []
   for (const m of messages) {
     const text = (m.content ?? '').trim()
     if (!text || m.role !== 'user') continue
+    for (const match of text.matchAll(TASK_RECEIPT_SETTLED)) {
+      const id = match[1]
+      if (id) activeTaskMap.delete(id)
+    }
+    // 后台任务回执是系统投递的执行事实，不作为用户约束收录。
+    if (text.startsWith(TASK_RECEIPT_PREFIX)) continue
     fresh.push(userFact(m.id, text) + (m.hasAttachments ? ATTACHED : ''))
   }
+  const combined = [...(previous?.userConstraints ?? []), ...fresh]
   const userConstraints = [
-    ...new Set([
-      ...(previous?.userConstraints ?? []),
-      ...fresh.filter(looksLikeConstraint),
-      ...fresh.filter((t) => !looksLikeConstraint(t)),
-    ]),
+    ...dedupeKeepLatest(combined.filter(looksLikeConstraint)),
+    ...dedupeKeepLatest(combined.filter((t) => !looksLikeConstraint(t))),
   ]
 
   const filesRead = mergeReads(previous?.filesRead ?? [], actions)
+  const activeTasks = [...activeTaskMap.values()]
 
   return {
     filesTouched: [...filesTouched],
@@ -741,6 +843,7 @@ function extractFacts(
     userConstraints,
     ...(resources.size ? { resources: [...resources] } : {}),
     ...(filesRead.length ? { filesRead } : {}),
+    ...(activeTasks.length ? { activeTasks } : {}),
   }
 }
 
@@ -779,6 +882,8 @@ function readProgressLine(p: FileReadProgress): string {
 
 /** 动作在事实清单中的名称：工具名加目标。未解决项按该名称逐字匹配核销。 */
 function actionLabel(a: CompactionAction): string {
+  if (a.tool === 'run_command' && a.target && a.target.length > EXCERPT)
+    return `${a.tool} #${new Bun.CryptoHasher('sha256').update(a.target).digest('hex')}`
   return `${a.tool}${a.target ? ` ${a.target}` : ''}`
 }
 
@@ -799,10 +904,22 @@ function excerptedInFacts(text: string): boolean {
  * 未超出长度上限时写原文；超出时摘录带约束的句子，没有则取头部；截断过的附上 `[message:…]`，
  * 模型需要全文时据此用 `read_history` 取回。
  */
+function isReference(text: string): boolean {
+  return (
+    /旧稿|评审稿|原稿|基线|参照|参考|对照|模板|baseline|reference/i.test(text) &&
+    /[\\/]|[\w-]+\.[\w-]+/.test(text)
+  )
+}
+
 function userFact(id: string, text: string): string {
-  if (!excerptedInFacts(text)) return excerpt(text, EXCERPT)
-  const hits = text.split(/(?<=[。！？!?；;\n])/).filter(looksLikeConstraint)
-  return `${excerpt(hits.length ? hits.join(' ') : text, EXCERPT)}（原文 [message:${id}]）`
+  const source = `（原文 [message:${id}]）`
+  if (!excerptedInFacts(text)) return text + (isReference(text) ? source : '')
+  const sentences = text.split(/(?<=[。！？!?；;\n])/)
+  const refs = sentences.filter(isReference)
+  const hits = sentences.filter((s) => !isReference(s) && looksLikeConstraint(s))
+  if (refs.length)
+    return [...refs, ...(hits.length ? [excerpt(hits.join(' '), EXCERPT)] : [])].join(' ') + source
+  return `${excerpt(hits.length ? hits.join(' ') : text, EXCERPT)}${source}`
 }
 
 function dedupeKeepLatest(list: string[]): string[] {
@@ -836,22 +953,26 @@ function fitFacts(facts: CompactionFacts, budget: number, density: TokenDensity)
     const kept: string[] = []
     for (let i = list.length - 1; i >= 0; i--) {
       const cost = estimateText(`- ${list[i]!}\n`, density)
-      if (spent + cost > budget) break
+      if (spent + cost > budget) continue
       spent += cost
       kept.push(list[i]!)
     }
     return kept.reverse()
   }
   const binding = take(facts.userConstraints.filter(looksLikeConstraint))
+  // 进行中的后台任务编号紧随用户硬约束收录，优先于普通对话消息与文件清单，避免丢失活动编号。
+  const activeTasks = take(facts.activeTasks ?? [])
+  const refs = take(facts.userConstraints.filter((t) => !looksLikeConstraint(t) && isReference(t)))
+  const openItems = take(facts.openItems)
+  const resources = take(facts.resources ?? [])
   const userConstraints = [
     ...binding,
-    ...take(facts.userConstraints.filter((t) => !looksLikeConstraint(t))),
+    ...refs,
+    ...take(facts.userConstraints.filter((t) => !looksLikeConstraint(t) && !isReference(t))),
   ]
-  const openItems = take(facts.openItems)
   // 读取进度排在文件清单之前：缺少读取进度时模型无法得知读取位置，会从头重新读取。
   const readLines = new Set(take((facts.filesRead ?? []).map(readProgressLine)))
   const filesRead = (facts.filesRead ?? []).filter((p) => readLines.has(readProgressLine(p)))
-  const resources = take(facts.resources ?? [])
   const filesTouched = take(facts.filesTouched)
   return {
     filesTouched,
@@ -859,6 +980,7 @@ function fitFacts(facts: CompactionFacts, budget: number, density: TokenDensity)
     userConstraints,
     ...(resources.length ? { resources } : {}),
     ...(filesRead.length ? { filesRead } : {}),
+    ...(activeTasks.length ? { activeTasks } : {}),
   }
 }
 
@@ -884,12 +1006,13 @@ const CHARS_PER_TOKEN_ZH = 0.6
 const SUMMARY_SECTIONS =
   `## 用户要求的更改与补充\n用户消息另行保存在事实清单中，标注「事实清单只保存摘录」的长消息只保存其中一部分。` +
   `本节写事实清单不能体现的内容，每条附该消息的 \`[message:…]\` 地址：` +
-  `用户对此前的要求、目标或做法所作的更改与选定，写明更改后的内容；长消息中用户提出的要求与约束，含其中的具体数值。` +
-  `没有时写「无」。\n\n` +
-  `## 已完成与产出\n修改了哪些文件、完成了什么。注明文件路径。\n\n` +
+  `用户对此前的要求、目标或做法所作的更改与选定，写明更改后的内容与生效条件；生效中的条件与授权优先于已作废的旧禁令，不得恢复已被更正替代的旧限制；` +
+  `长消息中用户提出的要求与约束，含其中的具体数值。没有时写「无」。\n\n` +
+  `## 已完成与产出\n注明产出路径及不可重复的编辑、提交、任务编号。已验收事项写明检查范围、结果与证据地址，对应的版本或修改记录，以及此后影响该结论的变化。` +
+  `记录不足就注明未知，不推定已通过或版本未变；写明尚需验证的部分和重验条件。\n\n` +
   `## 关键发现与结论\n查明了什么、确定了什么、为何如此确定。保留判断理由；` +
   `缺少理由会导致下一轮重复讨论。\n\n` +
-  `## 当前状态与未解决\n正在进行什么、在何处受阻、有哪些已知失败。\n\n` +
+  `## 当前状态与未解决\n正在进行什么、尚在运行的后台任务编号及其状态、在何处受阻、有哪些已知失败。未结束的任务不得记为已完成，也不得重复启动。\n\n` +
   `## 未完成的目标\n待办清单中没有的、尚未完成的目标，每条附原文地址。\n\n`
 
 /**
@@ -901,6 +1024,7 @@ function buildSummaryPrompt(
   previous: readonly CompactionSummaryBlock[],
   todos: string | null,
   budgetTokens: number,
+  facts: CompactionFacts,
 ): string {
   /*
    * 旧块原样保留在投影中，新块只覆盖本次折叠的区段，提示词因此写明新块的范围。
@@ -938,6 +1062,7 @@ function buildSummaryPrompt(
     `**原样写入**（例如「按 [message:ms_x] 的要求…」）。标记是原文的地址，` +
     `缺失后无法回溯原文。不要生成不存在的标记。\n\n` +
     `当前待办清单：${todos ? `\n${todos}` : '无。'}\n\n` +
+    `实际保留的事实清单：\n${factsContent(facts)}\n不要重复清单；补充已核实的关系，将相关参考文件的用途、精确路径与来源地址写在一起。\n\n` +
     `执行记录：\n${segments.join('\n')}`
   )
 }
@@ -990,15 +1115,15 @@ const SUMMARY_HEAD = '[此处是被压缩的早期对话摘要]\n\n'
  *
  * 括号中的定义是能力边界而不是解释。该消息以 user 角色出现，没有时态说明时其中的任务状态与当前指令
  * 无法区分；旧块不改写，其中的目标可能已过期，因此写明以待办清单与最后一段为准；摘要不复述用户消息，
- * 因此写明用户消息在事实清单中、更改以摘要的第一节为准：事实清单中约束类排在前面，较早的要求可能排在
- * 更改之后；缺少地址说明时，模型无法得知折叠的原文仍可取回，会将其视为已丢失，或重新执行一遍工作。
+ * 因此指明约束所在的位置；摘录不全或更改互相冲突时，应按时间核对用户原文，而非由摘要覆盖原话。
+ * 保留地址说明，使模型可回查原始证据而不必重做。
  * 不要写入 `revision`：只推进收纳线也会使其递增，而该消息紧跟 system，内容一变，
  * 整段历史的缓存前缀全部失效。
  */
 const SUMMARY_NOTE =
   `\n\n（摘要是历史记录，其中的任务状态是被压缩的那一段结束时的状态；摘要分为多段时按时间先后排列，` +
   `同一事项以最后一段为准；当前要做的事项以待办清单为准。用户消息保存在其后的事实清单中，长消息为摘录；` +
-  `「用户要求的更改与补充」记录用户的更改与长消息中的要求，与事实清单中的要求不一致时以该节为准；` +
+  `「用户要求的更改与补充」记录更改与摘录未含的要求；发生冲突时以较新的用户原文为准，先后不明时按地址回查；` +
   `「未完成的目标」是待办清单之外尚未完成的目标。` +
   `摘要中的 [message:…] / [action:…] 是原文地址，需要原文时用 read_history 取回。）`
 
@@ -1043,12 +1168,20 @@ function factsContent(f: CompactionFacts): string {
   const lines: string[] = []
   if (f.userConstraints.length)
     lines.push(`用户约束：\n${f.userConstraints.map((s) => `- ${s}`).join('\n')}`)
+  if (f.activeTasks?.length) {
+    lines.push(
+      `进行中的任务（尚未结束，不得记为已完成，不得重复启动）：\n${f.activeTasks.map((s) => `- ${s}`).join('\n')}`,
+    )
+  }
   if (f.filesRead?.length) {
     lines.push(
       `读取进度（续读从未读的行开始）：\n${f.filesRead.map((p) => `- ${readProgressLine(p)}`).join('\n')}`,
     )
   }
-  if (f.filesTouched.length) lines.push(`涉及文件：${f.filesTouched.join('、')}`)
+  // 读取进度中已经逐字写出的路径不在下一行重列。只比较完整路径，不合并同名文件。
+  const listedReads = new Set(f.filesRead?.map((entry) => entry.path))
+  const otherFiles = f.filesTouched.filter((path) => !listedReads.has(path))
+  if (otherFiles.length) lines.push(`涉及文件：${otherFiles.join('、')}`)
   if (f.resources?.length) {
     lines.push(
       `落盘产物（需要正文时用 read_resource 取回）：\n${f.resources.map((s) => `- ${s}`).join('\n')}`,

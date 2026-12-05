@@ -179,10 +179,17 @@ describe.each(['openai_responses', 'openai_chat_completions'] as const)(
 )
 
 /** 注册全部内置工具，包括只在提供端口时注册的工具与按需工具的读取入口。 */
-function builtinSchemas(): ToolSchema[] {
+function builtinSchemas(fullDefinitions = false): ToolSchema[] {
   const registry = new ToolRegistry()
   registerToolCatalog(registry, Object.keys(MEDIA_TOOLS) as MediaOutput[])
-  return registry.schemas()
+  if (!fullDefinitions) return registry.schemas()
+  // 角色白名单以完整定义注册工具；两种公开形状均须验证。
+  const full = new ToolRegistry()
+  for (const spec of registry.list()) {
+    const { deferred: _deferred, ...rest } = spec
+    full.register(rest)
+  }
+  return full.schemas()
 }
 
 /** schema 中每个可选属性的位置（键名序列，`[]` 表示数组元素）与该属性的 schema。 */
@@ -258,40 +265,44 @@ describe('全部内置工具的可选参数', () => {
    * 新增工具的可选属性若写成 strict 形状无法表示「不提供」的类型（没有 `type`、或 `type` 为数组），
    * 模型在 strict 形状下只能为它填写实际值，本用例列出该属性。类型已含 null 的属性按其声明保留 null，不在检查范围内。
    */
-  test('strict 形状下填写 null 与省略该键，经适配器还原后的参数相同', async () => {
-    const schemas = builtinSchemas()
-    expect(schemas.length).toBeGreaterThan(50)
-    const cases: { label: string; name: string; withNull: unknown; omitted: unknown }[] = []
-    for (const tool of schemas) {
-      // 按需工具在请求中只有桩定义，不以 strict 发送；完整定义由 load_tool 以文本返回，参数不经 strict 还原。
-      if (tool.parameters.additionalProperties === true) {
-        expect(tool.strict).toBe(false)
-        continue
+  test.each([false, true])(
+    '白名单完整定义 %p：strict 可选参数中的 null 等同于未提供',
+    async (full) => {
+      const schemas = builtinSchemas(full)
+      expect(schemas.length).toBeGreaterThan(50)
+      const cases: { label: string; name: string; withNull: unknown; omitted: unknown }[] = []
+      for (const tool of schemas) {
+        // 按需工具在请求中只有桩定义，不以 strict 发送；完整定义由 load_tool 以文本返回，参数不经 strict 还原。
+        if (tool.strict === false) {
+          expect(tool.parameters).toEqual({ type: 'object', properties: {} })
+          continue
+        }
+        expect(tool.strict).toBe(true)
+        for (const { at, schema } of optionalProperties(tool.parameters)) {
+          const type = schema.type
+          if (Array.isArray(type) && type.includes('null')) continue
+          cases.push({
+            label: `${tool.name}.${at.join('.')}`,
+            name: tool.name,
+            withNull: argsAt(at, null),
+            omitted: argsAt(at, undefined),
+          })
+        }
       }
-      expect(tool.strict).toBe(true)
-      for (const { at, schema } of optionalProperties(tool.parameters)) {
-        const type = schema.type
-        if (Array.isArray(type) && type.includes('null')) continue
-        cases.push({
-          label: `${tool.name}.${at.join('.')}`,
-          name: tool.name,
-          withNull: argsAt(at, null),
-          omitted: argsAt(at, undefined),
-        })
-      }
-    }
-    expect(cases.length).toBeGreaterThan(100)
-    const restored = await restoredArguments(
-      schemas,
-      cases.flatMap((c) => [
-        { name: c.name, args: c.withNull },
-        { name: c.name, args: c.omitted },
-      ]),
-    )
-    expect(restored).toHaveLength(cases.length * 2)
-    const differing = cases
-      .filter((_, i) => !Bun.deepEquals(restored[2 * i], restored[2 * i + 1]))
-      .map((c) => c.label)
-    expect(differing).toEqual([])
-  })
+      if (full) expect(cases.length).toBeGreaterThan(100)
+      expect(cases.some((c) => c.name === 'background_command')).toBe(true)
+      const restored = await restoredArguments(
+        schemas,
+        cases.flatMap((c) => [
+          { name: c.name, args: c.withNull },
+          { name: c.name, args: c.omitted },
+        ]),
+      )
+      expect(restored).toHaveLength(cases.length * 2)
+      const differing = cases
+        .filter((_, i) => !Bun.deepEquals(restored[2 * i], restored[2 * i + 1]))
+        .map((c) => c.label)
+      expect(differing).toEqual([])
+    },
+  )
 })

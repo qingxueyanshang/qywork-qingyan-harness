@@ -39,6 +39,7 @@ async function workbenchTitle(key: string): Promise<string | null> {
 
 export const openInPanelTool: ToolSpec = {
   name: 'open_in_panel',
+  deferred: { brief: '应用户要求在右侧面板打开工作区文件或已安装的工作台，不读取内容' },
   description:
     '在界面右侧面板打开工作区中的一个文件或一个已安装的工作台，与用户在界面上点击相同。' +
     'path：*.canvas.json 打开为画布页签，.html 在内置浏览器中打开，图片、视频、文档等进入文件预览。' +

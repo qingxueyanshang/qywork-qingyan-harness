@@ -1272,7 +1272,7 @@ describe('越过收纳阈值之后在同一轮内继续', () => {
     const counters = { userSteps: 0 }
     let folded = false
     const compaction: CompactionPort = {
-      project: (messages) => (folded ? messages.map(condenseMessage) : messages),
+      project: (messages) => (folded ? messages.map((m) => condenseMessage(m)) : messages),
       run: async () => {
         folded = true
         return okOutcome

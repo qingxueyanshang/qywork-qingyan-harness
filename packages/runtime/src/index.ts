@@ -49,6 +49,7 @@ export {
   configNotices,
   configPath,
   dataPath,
+  defaultEconomicCapFor,
   diagnoseConfig,
   diagnoseRunnable,
   listMediaModels,
@@ -72,7 +73,13 @@ export {
   savedDisplayName,
 } from './config.ts'
 // 上下文面板：按会话实时计算，切换会话或刷新后仍可查询
-export { type ContextPanel, contextPanel } from './context-panel.ts'
+export {
+  type ContextPanel,
+  type CurrentEnvelope,
+  contextPanel,
+  envelopeFromRegistry,
+  panelEnvelopeFor,
+} from './context-panel.ts'
 // 扩展装配：插件、MCP 与 team。
 // `toolNamePrefix` / `pluginToolPrefix` 由此转出：CLI 不直接依赖 mcp / plugins 两个包，
 // 而 `qy mcp` / `qy doctor` / `qy plugins` 需要按前缀统计工具；

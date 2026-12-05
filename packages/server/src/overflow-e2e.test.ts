@@ -13,15 +13,12 @@
  * 不经由 WebSocket：该层负责订阅与鉴权，与恢复链路无关，加入后只会使失败
  * 无法区分来自哪一侧。
  *
- * **本测试的验证范围。** 验证**从真实 HTTP 响应到恢复被触发**这一段：provider 返回一个真实形状的
- * 容量拒绝 → 适配器抛出 → `classifyProviderError` 识别出 `context_overflow`
- * 并带上 `capacity` → loop 以其为凭证发起一次压缩。
- *
- * **不验证「压缩之后重发成功」**：该段要求压缩确实缩小请求，而缩小多少取决于
- * 夹具累积的历史量与保留预算大小，调整的是夹具而不是被测代码。它由
- * `agent/loop/compact.test.ts` 的「容量拒绝：压缩一次使请求变小后重发成功」覆盖，
- * 该用例用假压缩精确控制请求的缩小。两条测试各验证一半，此处写明边界，
- * 避免把本测试当作端到端覆盖。
+ * **本测试的验证范围。** 验证真实 HTTP 容量拒绝到恢复终态的完整链路：provider 返回真实形状的
+ * 容量拒绝 → 适配器抛出 → `classifyProviderError` 识别出 `context_overflow` 并带上 `capacity`
+ * → loop 以其为凭证触发一次真实压缩：
+ * 1. 可折叠历史经绝对压后尾部上限与保底投影预算完成摘要并缩小请求后，重发一次即成功；
+ * 2. 无可折叠内容时压缩返回跳过、不重发，如实上报 `context_overflow`；
+ * 3. 固定下限过大导致压缩后重发仍被容量拒绝时，不重复压缩或重复恢复，如实上报 `context_overflow`。
  */
 
 import { afterAll, beforeAll, expect, test } from 'bun:test'
@@ -88,6 +85,8 @@ function textTurn(id: string, text: string): Response {
 }
 
 let rejected = 0
+let summaryCalls = 0
+let rejectLimit = 1
 /**
  * 摘要请求按**请求体中是否含摘要提示词**识别，不按调用序号：压缩步骤的次序
  * 取决于 loop 内部顺序，按序号编写时顺序一旦改变，测试会在无提示的情况下检查另一个请求。
@@ -97,9 +96,10 @@ const provider = Bun.serve({
   async fetch(req) {
     const body = await req.text()
     if (body.includes('交接摘要')) {
+      summaryCalls++
       return textTurn('resp_sum', '## 用户要求\n- 先前的若干轮。\n## 下一步\n继续。')
     }
-    if (rejected === 0) {
+    if (rejected < rejectLimit) {
       rejected++
       return capacityRejection()
     }
@@ -124,29 +124,24 @@ afterAll(async () => {
   content?.close()
 })
 
-/**
- * 超出窗口后以容量拒绝为凭证触发一次压缩。
- *
- * 断言的是**分类识别出容量拒绝并触发恢复**：仅断言以 `context_overflow` 结束不够，
- * 分类无法识别时压缩一次都不会执行，而结束状态相同。
- */
-test('容量拒绝 → 识别凭证 → 压缩一次 → 无法缩小时以 context_overflow 结束', async () => {
+async function runOverflowCase(opts: {
+  messageCount: number
+  rejectTimes: number
+  systemPrompt?: string
+  runId: string
+}) {
+  rejected = 0
+  summaryCalls = 0
+  rejectLimit = opts.rejectTimes
+
   const ws = upsertWorkspace(store, dir, 'overflow')
   const conv = createConversation(store, {
     workspaceId: ws.id,
     provider: 'fake',
     model: 'deepseek-v4-flash',
-    title: '溢出恢复',
+    title: `溢出恢复-${opts.runId}`,
   })
-
-  /*
-   * 历史必须**超过保留预算**才能被压缩。
-   *
-   * 保留预算是 `tailRetain`（`@qywork/agent`）：触发线的 5/16，比例为 80 时为窗口的 1/4。
-   * 历史不足时整段历史都位于保留区内，压缩返回「无可压缩内容」，
-   * 测试结果为「恢复未触发」，而真正的原因是夹具过小。
-   */
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < opts.messageCount; i++) {
     appendMessage(store, {
       conversationId: conv.id,
       role: 'user',
@@ -185,7 +180,7 @@ test('容量拒绝 → 识别凭证 → 压缩一次 → 无法缩小时以 cont
   const loop = new AgentLoop({
     adapter,
     registry: new ToolRegistry(),
-    systemPrompt: 'sys',
+    systemPrompt: opts.systemPrompt ?? 'sys',
     persist: {
       nextSeq: () => 1,
       markImagesUndelivered: () => [],
@@ -210,7 +205,7 @@ test('容量拒绝 → 识别凭证 → 压缩一次 → 无法缩小时以 cont
     makeToolContext: () => ({
       workspaceRoot: dir,
       conversationId: conv.id,
-      runId: 'rn_1',
+      runId: opts.runId,
       model: 'deepseek-v4-flash',
       contextWindow: adapter.spec.contextWindow,
       density: adapter.spec.density,
@@ -240,20 +235,92 @@ test('容量拒绝 → 识别凭证 → 压缩一次 → 无法缩小时以 cont
   const events: AgentEvent[] = []
   for await (const ev of loop.run({
     compactPercent: 80,
-    runId: 'rn_1' as RunId,
+    runId: opts.runId as RunId,
     history,
     signal: new AbortController().signal,
   })) {
     events.push(ev)
   }
+  return { events, compactionRuns, rejected, summaryCalls }
+}
 
-  // provider 确实拒绝了一次，且使用的是真实形状的错误体。
-  expect(rejected).toBe(1)
-  // 凭证成立 → 恢复被触发：压缩确实执行了一次。**这是本测试的核心断言**：
-  // 分类无法识别时，`compaction.run()` 一次都不会被调用。
+/**
+ * 存在可折叠历史时：容量拒绝 → 识别凭证 → 压缩一次并缩小请求 → 重发一次成功。
+ *
+ * 压后尾部上限与正常投递预留量分离，且超支时保底授予投影预算后，40 轮历史折叠前 39 轮、
+ * 仅保留尚未查看的最后一轮，真实 HTTP 摘要与重发全链路恢复成功，不发生重复压缩。
+ */
+test('容量拒绝 → 识别凭证 → 压缩一次缩小请求 → 重发成功', async () => {
+  const {
+    events,
+    compactionRuns,
+    rejected: rej,
+    summaryCalls: sums,
+  } = await runOverflowCase({
+    messageCount: 40,
+    rejectTimes: 1,
+    runId: 'rn_recover_ok',
+  })
+
+  expect(rej).toBe(1)
   expect(compactionRuns).toBe(1)
-  // 超出窗口仍以 `context_overflow` 收尾（本次夹具中压缩无法缩小请求，不重发是正确的）：
-  // 恢复失败时**不得丢弃错误**，界面必须显示超出窗口这一事件。
+  expect(sums).toBe(1)
+  const done = events.find((e) => e.type === 'compaction' && e.phase === 'done')
+  expect(done?.type === 'compaction' && done.summarized).toBe(true)
+  expect(events.some((e) => e.type === 'run.error')).toBe(false)
+  const finished = events.find((e) => e.type === 'run.finished')
+  expect(finished?.type === 'run.finished' && finished.status).toBe('done')
+  const text = events
+    .filter((e) => e.type === 'text.delta')
+    .map((e) => e.delta)
+    .join('')
+  expect(text).toContain('压缩之后重发成功。')
+}, 30_000)
+
+/**
+ * 无可折叠历史（仅一条尚未查看的消息）时：压缩跳过、不重发，如实以 `context_overflow` 收尾。
+ */
+test('容量拒绝 → 无可折叠内容时不重发，如实以 context_overflow 结束', async () => {
+  const {
+    events,
+    compactionRuns,
+    rejected: rej,
+    summaryCalls: sums,
+  } = await runOverflowCase({
+    messageCount: 1,
+    rejectTimes: 1,
+    runId: 'rn_nothing_to_fold',
+  })
+
+  expect(rej).toBe(1)
+  expect(compactionRuns).toBe(1)
+  expect(sums).toBe(0)
+  const skipped = events.find((e) => e.type === 'compaction' && e.phase === 'skipped')
+  expect(skipped?.type === 'compaction' && skipped.reasonCode).toBe('nothing_to_fold')
+  const err = events.find((e) => e.type === 'run.error')
+  expect(err?.type === 'run.error' && err.code).toBe('context_overflow')
+}, 30_000)
+
+/**
+ * 固定下限过大导致压缩后重发仍被容量拒绝时：只压缩一次、不进入重复压缩/恢复循环，
+ * 如实上报 `context_overflow`。
+ */
+test('容量拒绝 → 压缩后重发仍超限时只恢复一次，以 context_overflow 结束', async () => {
+  const {
+    events,
+    compactionRuns,
+    rejected: rej,
+    summaryCalls: sums,
+  } = await runOverflowCase({
+    messageCount: 40,
+    rejectTimes: 10,
+    systemPrompt: `sys ${'固定系统提示词占位。'.repeat(2000)}`,
+    runId: 'rn_persistent_overflow',
+  })
+
+  expect(compactionRuns).toBe(1)
+  expect(sums).toBe(1)
+  expect(rej).toBe(2)
   const err = events.find((e) => e.type === 'run.error')
   expect(err?.type === 'run.error' && err.code).toBe('context_overflow')
 }, 30_000)

@@ -25,8 +25,8 @@ import {
   ProviderError,
   streamErrorOf,
 } from '../errors.ts'
+import { estimateRequestForSpec } from '../policy.ts'
 import { readSse, SSE_DONE, sseJson } from '../sse.ts'
-import { estimateRequest } from '../tokens.ts'
 import { newTrace, readTransport, traceFetch } from '../transport.ts'
 import type {
   ChatRequest,
@@ -103,7 +103,7 @@ export class GeminiAdapter implements LlmAdapter {
   async *stream(req: ChatRequest): AsyncGenerator<ProviderEvent, void, unknown> {
     const body = this.buildBody(req)
 
-    yield { type: 'request_prepared', measuredInputTokens: estimateRequest(req, this.spec.density) }
+    yield { type: 'request_prepared', measuredInputTokens: estimateRequestForSpec(req, this.spec) }
 
     const usage: ProviderUsage = {
       inputTokens: 0,
@@ -225,15 +225,21 @@ export class GeminiAdapter implements LlmAdapter {
             yield { type: 'tool_call_progress', at }
             continue
           }
-          if (typeof part.text !== 'string') continue
           if (part.thought === true) {
             thought = true
-            if (part.text) yield { type: 'thinking_delta', delta: part.text, at }
+            // 思考片段携带签名时保留为消息级签名，避免因提前继续而丢失；
+            // 后续正文片段携带签名时，以后到的消息级签名为准。
+            if (signature) messageSignature = signature
+            if (typeof part.text === 'string' && part.text) {
+              yield { type: 'thinking_delta', delta: part.text, at }
+            }
             continue
           }
-          // 正文的签名可能位于一个空文本片段中，因此先记录签名再判断文本是否为空。
+          // 签名可能位于空文本片段或非文本片段中，先记录签名再处理正文。
           if (signature) messageSignature = signature
-          if (part.text) yield { type: 'text_delta', delta: part.text, at }
+          if (typeof part.text === 'string' && part.text) {
+            yield { type: 'text_delta', delta: part.text, at }
+          }
         }
 
         // 不在终态帧处停止读取：用量可能在其后的帧中到达，接口发送终态帧后即关闭连接。
@@ -332,7 +338,7 @@ export class GeminiAdapter implements LlmAdapter {
  *
  * 连续的 tool 消息合并为一个 user 轮，`functionResponse` 的 id 与名称取自对应的调用；工具结果中的图片
  * 放在同一轮的全部 `functionResponse` 之后，前加来源说明（`TOOL_MEDIA_NOTE`），模型据此区分
- * 工具输出与用户指令。空文本片段不发送：接口拒绝空的 `text`。
+ * 工具输出与用户指令。无签名的空文本片段不发送：接口拒绝普通空的 `text`。
  */
 export function buildContents(messages: readonly WireMessage[]): GeminiContent[] {
   const out: GeminiContent[] = []
@@ -388,7 +394,10 @@ function modelParts(m: WireMessage): GeminiPart[] {
     typeof m.content === 'string'
       ? m.content
       : m.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('')
-  const parts: GeminiPart[] = text ? [{ text, ...signature() }] : []
+  const messageSignature = signature()
+  // 无非空正文但存在消息级签名时保留空文本片段承载签名，避免丢弃原签名。
+  const parts: GeminiPart[] =
+    text || messageSignature.thoughtSignature ? [{ text, ...messageSignature }] : []
   for (const call of m.toolCalls ?? []) {
     parts.push({
       functionCall: { id: call.id, name: call.name, args: call.arguments },

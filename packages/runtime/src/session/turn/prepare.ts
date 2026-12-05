@@ -31,21 +31,41 @@ import {
 } from '@qywork/tools'
 import {
   compactPercentFor,
+  defaultEconomicCapFor,
   type ModelRef,
   modelLabel,
   modelSpecOf,
   NO_MODEL_MESSAGE,
   profileOf,
+  type QyConfig,
   resolveModel,
 } from '../../config.ts'
-import { contextPanel } from '../../context-panel.ts'
+import { contextPanel, envelopeFromRegistry } from '../../context-panel.ts'
 import { describeEnvironment, ensureWorkspacePython } from '../../environment.ts'
 import { findPython, OfficeStatusPort } from '../../office.ts'
-import { buildTailNotes, mediaModelsNote } from '../../prompt.ts'
+import { type AssignableModel, assignmentCatalog, buildTailNotes } from '../../prompt.ts'
 import { loadExtensionTools } from '../extension-tools.ts'
 import type { AskOptions, SessionState } from '../types.ts'
-import { type KnownContext, MEDIA_CHANGED_HEADING, registeredMediaModels } from './known-context.ts'
+import { type KnownContext, registeredMediaCatalog } from './known-context.ts'
 import type { TurnPlan } from './state.ts'
+
+/** 只从本轮配置中提取可分配的型号；端点、凭证与已下架的旧编号不属于模型清单。 */
+function assignableModels(config: QyConfig, current: ModelRef): AssignableModel[] {
+  return Object.entries(config.providers).flatMap(([provider, stored]) =>
+    Object.entries(stored.models)
+      .filter(([, m]) => !m.delisted)
+      .map(([model]) => {
+        const ref = { provider, model }
+        const contextWindow = modelSpecOf(config, ref)?.contextWindow
+        return {
+          ...ref,
+          label: modelLabel(config, ref),
+          current: current.provider === provider && current.model === model,
+          ...(contextWindow ? { contextWindow } : {}),
+        }
+      }),
+  )
+}
 
 export async function prepareTurn(
   session: SessionState,
@@ -120,6 +140,7 @@ export async function prepareTurn(
    * 配置不合法时在写入轮次之前抛出配置错误，不改用缺省值。
    */
   const compactPercent = compactPercentFor(config, adapter.spec)
+  const economicSoftCapTokens = defaultEconomicCapFor(config, adapter.spec)
   if (!session.extensions) {
     await loadExtensionTools(session, adapter.spec.density)
   }
@@ -132,14 +153,22 @@ export async function prepareTurn(
   session.skillDirs = skills.filter((s) => !isCloudSkillDir(s.dir)).map((s) => s.dir)
   const memories = await listScopedEntries(roots).catch(() => [])
   const projectInstructions = await projectInstructionFiles(session.opts.workspaceRoot)
-  const canAssignModels = ['define_role', 'subagent', 'workflow'].some((name) =>
+  const assignmentTools = ['subagent', 'workflow', 'define_role'].filter((name) =>
     session.registry.has(name),
   )
-  // 只列出本会话实际拥有工具的类别：角色只指定了视频工具时，不提供图像模型的参数表。
-  const mediaModels = registeredMediaModels(session)
+  const canAssignModels = assignmentTools.length > 0
+  const assignment = canAssignModels
+    ? assignmentCatalog(
+        assignableModels(config, ref),
+        assignmentTools.filter(
+          (name) => session.registry.has('load_tool') && session.registry.get(name)?.deferred,
+        ),
+      )
+    : undefined
+  const media = registeredMediaCatalog(session)
   // 跟进消息注入时的比较基准：本轮快照中的生成模型与面板文件（`changedContext`）。
   const known: KnownContext = {
-    media: mediaModelsNote(mediaModels, MEDIA_CHANGED_HEADING),
+    mediaVersion: media?.version,
     ...(options?.viewing ? { viewing: options.viewing } : {}),
   }
   // 角色、外部 CLI、本会话已有的子 agent：模型据此按 id 引用，不推测名称。
@@ -180,7 +209,7 @@ export async function prepareTurn(
     session.ports.get(OfficeStatusPort)?.status(),
   )
   // 本轮开始时的上下文占用：与面板、运行中读数和压缩触发同一口径，不另行估算。
-  const context = contextPanel(
+  const context = await contextPanel(
     store,
     conversationId,
     {
@@ -188,8 +217,16 @@ export async function prepareTurn(
       contextWindow: adapter.spec.contextWindow,
       providerName: resolvedTarget?.provider ?? '',
       providerKind: adapter.kind,
+      economicSoftCapTokens,
     },
     compactPercent,
+    () =>
+      envelopeFromRegistry(
+        session.registry,
+        adapter,
+        resolvedTarget?.provider ?? '',
+        session.opts.extraSystem,
+      ),
   )
   const contextSnapshot = buildTailNotes({
     workspaceRoot: session.opts.workspaceRoot,
@@ -198,7 +235,11 @@ export async function prepareTurn(
     context: {
       used: context.total,
       window: context.limit,
-      compactAt: softLimit({ contextWindow: adapter.spec.contextWindow, compactPercent }),
+      compactAt: softLimit({
+        contextWindow: adapter.spec.contextWindow,
+        compactPercent,
+        economicSoftCapTokens,
+      }),
     },
     tempDir: displayPath(
       session.opts.workspaceRoot,
@@ -212,29 +253,9 @@ export async function prepareTurn(
       ? { lockedSkills: lockedSkills.map(({ name, description }) => ({ name, description })) }
       : {}),
     memories,
-    // 派发工具存在时才提供；成员会话没有 delegate，既无法取得清单，也无法递归派发任务。
-    // 已下架的型号不列出，与界面的模型选择一致：请求必然被拒绝，且云端型号换用新编号后旧编号保留同一名称，列出时出现两行同名。
-    ...(canAssignModels
-      ? {
-          models: Object.entries(config.providers).flatMap(([provider, stored]) =>
-            Object.entries(stored.models)
-              .filter(([, declared]) => !declared.delisted)
-              .map(([model]) => {
-                const window = modelSpecOf(config, { provider, model })?.contextWindow
-                return {
-                  provider,
-                  model,
-                  label: modelLabel(config, { provider, model }),
-                  current: resolvedTarget?.provider === provider && resolvedTarget.model === model,
-                  ...(window ? { contextWindow: window } : {}),
-                }
-              }),
-          ),
-        }
-      : {}),
+    ...(assignment ? { assignmentNote: assignment.note } : {}),
     ...delegateFacts,
-    // 参数表随生成工具提供：工具未注册（未配置模型、角色未指定）时不提供。
-    ...(mediaModels.length ? { mediaModels } : {}),
+    ...(media ? { mediaNote: media.note } : {}),
     ...(options?.viewing ? { viewing: options.viewing } : {}),
     pendingMcp: session.extensions?.mcpConfig.pending ?? [],
     todos: latestTodos(store, conversationId),
@@ -252,7 +273,9 @@ export async function prepareTurn(
     profile,
     adapter,
     compactPercent,
+    economicSoftCapTokens,
     known,
+    assignmentTable: assignment?.detail,
     contextSnapshot,
   }
 }

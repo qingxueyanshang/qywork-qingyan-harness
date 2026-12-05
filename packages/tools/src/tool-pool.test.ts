@@ -73,10 +73,12 @@ describe('桩定义', () => {
   test('按需工具在请求中只有名称、一句用途与任意对象参数，不以 strict 发送', () => {
     const { registry } = setup()
     const stub = registry.schemas().find((s) => s.name === 'mcp__demo__a')
-    expect(stub?.description).toStartWith('查询甲。')
-    expect(stub?.description).toContain('load_tool')
+    expect(stub?.description).toBe('查询甲。调用前先用 load_tool 读取完整定义。')
+    expect(registry.get('load_tool')?.description).toContain(
+      '「调用前先用 load_tool 读取完整定义。」',
+    )
     expect(stub?.description).not.toContain('第二行说明')
-    expect(stub?.parameters).toEqual({ type: 'object', properties: {}, additionalProperties: true })
+    expect(stub?.parameters).toEqual({ type: 'object', properties: {} })
     expect(stub?.strict).toBe(false)
     // 常驻工具照常携带完整定义。
     const resident = registry.schemas().find((s) => s.name === 'mcp__demo__resident')
@@ -285,8 +287,21 @@ describe('内置工具分档', () => {
       .filter((s) => s.deferred)
       .map((s) => s.name)
       .sort()
+    expect(registry.schemas()).toHaveLength(69)
     expect(deferred).toEqual(
       [
+        'browser_act',
+        'browser_download',
+        'browser_navigate',
+        'browser_observe',
+        'browser_tabs',
+        'browser_upload',
+        'browser_wait',
+        'desktop_act',
+        'desktop_act_sequence',
+        'desktop_observe',
+        'desktop_wait',
+        'desktop_windows',
         'cancel_canvas',
         'capture_canvas_frame',
         'create_canvas',
@@ -312,6 +327,11 @@ describe('内置工具分档', () => {
         'read_office',
         'read_office_guide',
         'retrieve_canvas',
+        'retrieve_media',
+        'open_in_panel',
+        'new_conversation',
+        'write_memory',
+        'subagent',
         'run_canvas',
         'square',
         'view_office',
@@ -325,15 +345,92 @@ describe('内置工具分档', () => {
       'read_goal',
       'update_goal',
       'stop_subagent',
-      'subagent',
-      'browser_act',
-      'desktop_act',
-      'run_command',
+      'wait_subagents',
+      'read_memory',
+      'read_skill',
       'read_file',
+      'write_file',
+      'edit_file',
+      'list_dir',
+      'glob',
+      'grep',
+      'run_command',
+      'background_command',
+      'read_resource',
+      'read_history',
+      'write_todos',
+      'web_search',
+      'web_fetch',
       'load_tool',
     ]) {
-      expect(registry.get(name)?.deferred).toBeUndefined()
+      const spec = registry.get(name)!
+      expect(spec.deferred).toBeUndefined()
+      expect(registry.schemas().find((s) => s.name === name)).toMatchObject({
+        description: spec.description,
+        parameters: spec.parameters,
+        strict: true,
+      })
     }
+  })
+
+  test('新增按需项按原名加载与校验，非法参数不执行，合法参数仍须经权限裁决', async () => {
+    const registry = new ToolRegistry()
+    registerToolCatalog(registry, ['image'])
+    const names = [
+      'retrieve_media',
+      'open_in_panel',
+      'new_conversation',
+      'write_memory',
+      'subagent',
+    ]
+    const before = JSON.stringify(registry.schemas())
+    const result = await registry.execute('load_tool', { names }, ctx())
+    for (const name of names)
+      expect(result.message).toContain(JSON.stringify(registry.get(name)!.parameters))
+    for (const [name, args] of [
+      ['open_in_panel', {}],
+      ['open_in_panel', { path: 'a', workbench: 'p/w' }],
+      ['write_memory', {}],
+      ['new_conversation', { title: 't' }],
+      ['retrieve_media', { type: 'other' }],
+      ['subagent', { model: 1 }],
+    ] as const) {
+      expect(await registry.execute(name, args, ctx())).toMatchObject({
+        status: 'failure',
+        executed: false,
+      })
+    }
+    const asked: string[] = []
+    const denied = await registry.execute(
+      'subagent',
+      { name: 'helper', task: '核对', model: null },
+      {
+        ...ctx(),
+        requestPermission: async (call) => {
+          asked.push(call.toolName)
+          return { allowed: false, reason: '拒绝' }
+        },
+      },
+    )
+    expect(asked).toEqual(['subagent'])
+    expect(denied.executed).toBe(false)
+    expect(JSON.stringify(registry.schemas())).toBe(before)
+  })
+
+  test('同批加载浏览器与桌面动作后，工具表不变，完整参数及权限仍可用', async () => {
+    const registry = new ToolRegistry()
+    registerToolCatalog(registry, null)
+    const names = ['browser_act', 'desktop_act']
+    const before = JSON.stringify(registry.schemas())
+    const r = await registry.execute('load_tool', { names }, ctx())
+    expect(r.status).toBe('success')
+    for (const name of names) {
+      const tool = registry.get(name)!
+      expect(r.message).toContain(name)
+      expect(r.message).toContain(JSON.stringify(tool.parameters))
+      expect(tool.permissionEffect).toBeDefined()
+    }
+    expect(JSON.stringify(registry.schemas())).toBe(before)
   })
 
   test('画布与生成关闭时，按需的画布工具与常驻的画布工具一样不注册', () => {

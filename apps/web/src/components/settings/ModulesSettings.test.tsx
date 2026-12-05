@@ -261,6 +261,16 @@ test('自动压缩比例：三档滑块的范围取自分档定义，拖动中�
     expect(await until(() => puts === 1)).toBe(true)
     expect(stored.compactPercent).toEqual({ small: 70, large: 50 })
     expect(readout()).toBe('50%')
+
+    const idleSwitch = host.querySelector(
+      'input[role="switch"][aria-label="闲时压缩"]',
+    ) as HTMLInputElement | null
+    expect(idleSwitch).not.toBeNull()
+    expect(idleSwitch!.checked).toBe(false)
+    idleSwitch!.checked = true
+    idleSwitch!.dispatchEvent(new Event('change', { bubbles: true }))
+    expect(await until(() => puts === 2)).toBe(true)
+    expect(stored.idleCompaction).toBe(true)
   } finally {
     dispose()
     host.remove()

@@ -77,18 +77,24 @@ const contentOf = (r: { data?: Record<string, unknown> }) => (r.data as { conten
 
 describe('整份优先', () => {
   /** 原始失败形状：三万余 token 的整份读取被 30,000 token 的单次上限拒绝。 */
-  test('1M 窗口下超过 2000 行、三万余 token 的文件一次完整读取', async () => {
+  test('1M 窗口下中型文件默认分页；显式指定 offset 或 limit 后完整读取', async () => {
     const root = await workspace()
     const c = ctx(
       root,
       softLimit({ contextWindow: flash.contextWindow, compactPercent: 80 }) - 20_000,
     )
-    const r = await registry().execute('read_file', { path: 'big.ts' }, c)
-    expect(r.status).toBe('success')
-    expect(outcomeTokens(r, flash.density)).toBeGreaterThan(30_000)
-    expect(contentOf(r).endsWith(`2401\t${MARKER}`)).toBe(true)
-    expect(r.data?.nextOffset).toBeUndefined()
-    expect(r.message).toContain('2401 行')
+    const reg = registry()
+    const page = await reg.execute('read_file', { path: 'big.ts' }, c)
+    expect(outcomeTokens(page, flash.density)).toBeLessThanOrEqual(12_000)
+    expect(page.data?.nextOffset).toBe(Number(page.data?.endLine) + 1)
+    expect(batchCapped(c.state)).toBe(false)
+    for (const range of [{ offset: 1 }, { limit: 2401 }]) {
+      const r = await reg.execute('read_file', { path: 'big.ts', ...range }, c)
+      expect(r.status).toBe('success')
+      expect(outcomeTokens(r, flash.density)).toBeGreaterThan(30_000)
+      expect(contentOf(r).endsWith(`2401\t${MARKER}`)).toBe(true)
+      expect(r.data?.nextOffset).toBeUndefined()
+    }
   })
 
   test('显式范围不被扩大为整份', async () => {
@@ -113,7 +119,7 @@ describe('无法容纳时部分投递并给出续读位置', () => {
     expect(outcomeTokens(first, flash.density)).toBeLessThanOrEqual(10_000)
     const next = first.data?.nextOffset as number
     expect(next).toBeGreaterThan(1)
-    expect(first.message).toContain(`offset=${next}`)
+    expect(next).toBe(Number(first.data?.endLine) + 1)
 
     // 下一次决策重新计算额度。
     const rest = await r.execute(
@@ -121,7 +127,7 @@ describe('无法容纳时部分投递并给出续读位置', () => {
       { path: 'big.ts', offset: next },
       ctx(root, 1_000_000),
     )
-    const whole = await r.execute('read_file', { path: 'big.ts' }, ctx(root, 1_000_000))
+    const whole = await r.execute('read_file', { path: 'big.ts', offset: 1 }, ctx(root, 1_000_000))
     expect(`${contentOf(first)}\n${contentOf(rest)}`).toBe(contentOf(whole))
   })
 

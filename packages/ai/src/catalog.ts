@@ -247,8 +247,7 @@ const CLAUDE_OPUS_5_5_DENSITY: TokenDensity = {
 }
 
 /**
- * gpt-6-astra 与 gpt-6.1-sol 实测。两者分属 6 与 6.1 两代而系数相同，gpt-6.2-astra 与 gpt-6.2-sol 未实测，沿用此档；
- * 实测后与此档不同时另建一档。
+ * gpt-6-astra 与 gpt-6.1-sol 实测。6、6.1、6.2 同系共用此档；实测发现某型号偏离此档时另建一档。
  */
 const GPT_6_DENSITY: TokenDensity = {
   cjk: 0.778,
@@ -267,7 +266,7 @@ const GPT_6_DENSITY: TokenDensity = {
 }
 
 /**
- * gemini-4-argon、gemini-4-carbon 与 gemini-4-neon：三者 tokenizer 相同。2026-11-28 经同一接口实测 35 项，三个型号逐项读数相差不超过 0.4%。
+ * gemini-4-argon、gemini-4-carbon、gemini-4-neon 与 gemini-4-hydrogen：同系共用此档。2026-11-28 经同一接口实测 35 项，Argon / Carbon / Neon 逐项读数相差不超过 0.4%。
  */
 const GEMINI_4_ARGON_DENSITY: TokenDensity = {
   cjk: 0.715,
@@ -285,7 +284,7 @@ const GEMINI_4_ARGON_DENSITY: TokenDensity = {
   video: null,
 }
 
-/** grok-4.6 与 grok-4.7。 */
+/** grok-4.5、grok-4.6 与 grok-4.7。 */
 const GROK_4_DENSITY: TokenDensity = {
   cjk: 0.728,
   rareCjk: 1.651,
@@ -1387,9 +1386,9 @@ export function unknownModel(id: string, provider: ProviderKind): ModelSpec {
  *
  * `rejectsSamplingParams` / `maxCacheBreakpoints`：两者均没有消费方。
  *
- * `maxCacheBreakpoints` 只有两个取值：Anthropic 恒为 4，兼容协议恒为 0。
- * 它是**协议常量**而不是模型能力，且本仓库只使用 2 个断点；不随模型变化的字段
- * 放在逐模型的目录中会造成误导。断点数写在使用它的适配器中。
+ * `maxCacheBreakpoints` 只有两个取值：Anthropic 恒为 4，其余协议恒为 0。
+ * 它是**协议常量**而不是模型能力，不随模型变化的字段放在逐模型的目录中会造成误导。
+ * 上限由适配器执行（`providers/anthropic.ts` 的 `MAX_CACHE_BREAKPOINTS`）。
  *
  * `vision` 不在此列：它有三个消费方，取值为三态而不是布尔值，
  * 约定写在 `ModelSpec.vision` 上。
@@ -1403,14 +1402,17 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
   const OPENAI_RESPONSES = {
     provider: 'openai_responses' as const,
     reasoningEcho: 'encrypted_content' as const,
+    chatToolSchema: 'openai_strict' as const,
+    cacheRouting: 'prompt_cache_key' as const,
   }
   const base = {
     provider: 'openai_chat_completions' as const,
     minCacheablePrefix: 1024,
-    cacheRouting: 'prompt_cache_key' as const,
+    // 保守默认值与 `unknownModel` 一致：非 OpenAI 型号不隐式继承 strict 转换或 `prompt_cache_key`。
+    cacheRouting: 'none' as const,
     reasoningEcho: 'none' as const,
     chatReasoningProtocol: 'standard' as const,
-    chatToolSchema: 'openai_strict' as const,
+    chatToolSchema: 'native' as const,
     // 未标定的模型一律使用上界档，已标定的模型在各自条目中覆盖。
     density: DEFAULT_DENSITY,
     // 逐条按厂商规格页覆盖。`null` 表示没有出处，不裁决。
@@ -1524,6 +1526,7 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
       ...effort(['low', 'medium', 'high', 'xhigh', 'max']),
       id: 'gpt-6.1-terra',
       displayName: 'GPT-6.1 Terra',
+      density: GPT_6_DENSITY,
       vendor: 'openai',
       // 2026-10-27 核对：https://developers.openai.com/api/docs/models/gpt-6.1-terra
       // 工具调用要求 Responses；官方另支持 none，产品只提供正向思考档位。
@@ -1539,6 +1542,7 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
       ...effort(['low', 'medium', 'high', 'xhigh', 'max']),
       id: 'gpt-6-sol',
       displayName: 'GPT-6 Sol',
+      density: GPT_6_DENSITY,
       vendor: 'openai',
       // 思考档位下的工具调用要求 Responses API。
       ...OPENAI_RESPONSES,
@@ -1553,6 +1557,7 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
       ...effort(['low', 'medium', 'high', 'xhigh', 'max']),
       id: 'gpt-6-luna',
       displayName: 'GPT-6 Luna',
+      density: GPT_6_DENSITY,
       vendor: 'openai',
       // 2026-10-02 核对：https://developers.openai.com/api/docs/models/gpt-6-luna
       // 官方另支持 none；产品只提供正向思考档位，未选择时沿用默认 medium。
@@ -1570,6 +1575,7 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
       ...thinksNoDial,
       id: 'gpt-6-cyber',
       displayName: 'GPT-6 Cyber',
+      density: GPT_6_DENSITY,
       vendor: 'openai',
       // 2026-11-11 核对：https://developers.openai.com/api/docs/models/gpt-6-cyber
       // 须经 Trusted Access 批准后才能调用。
@@ -1689,6 +1695,7 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
         contextWindow: 1_048_576,
         maxOutputTokens: null,
         chatToolSchema: 'native',
+        cacheRouting: 'prompt_cache_key',
         pricing,
         ...extra,
       }
@@ -1731,111 +1738,122 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
      * Carbon 的型号页：思考档位 low / medium / high，只提供隐式缓存。
      * Hydrogen（2026-11-12 核对型号页与兼容接口页）与 Neon（2026-11-26 核对型号页、迁移说明与价格页）：
      * 思考档位 low 至 xhigh，默认 high，`xhigh` 只有这两个型号接受；只提供隐式缓存，最小前缀 4,096。
-     * Neon 与 Carbon 的 tokenizer 与 Argon 相同（见 `GEMINI_4_ARGON_DENSITY`）；Hydrogen 未标定，使用上界档。
+     * Gemini 4 四款共用 `GEMINI_4_ARGON_DENSITY`；各型号同时登记兼容与原生两条协议条目。
      */
-    {
-      ...base,
-      ...effort(['low', 'medium', 'high', 'xhigh']),
-      id: 'gemini-4-neon',
-      displayName: 'Gemini 4 Neon',
-      density: GEMINI_4_ARGON_DENSITY,
-      vendor: 'google',
-      vision: true,
-      contextWindow: 1_048_576,
-      maxOutputTokens: 65_536,
-      chatReasoningProtocol: 'google_signatures',
-      chatToolSchema: 'native',
-      cacheRouting: 'none',
-      minCacheablePrefix: 4096,
-      pricing: usd(3, 15, 0.15),
-    },
-    {
-      ...base,
-      ...effort(['low', 'medium', 'high']),
-      id: 'gemini-4-carbon',
-      displayName: 'Gemini 4 Carbon',
-      density: GEMINI_4_ARGON_DENSITY,
-      vendor: 'google',
-      vision: true,
-      contextWindow: 1_048_576,
-      maxOutputTokens: 65_536,
-      chatReasoningProtocol: 'google_signatures',
-      chatToolSchema: 'native',
-      cacheRouting: 'none',
-      minCacheablePrefix: 4096,
-      pricing: gemini4Promo(now),
-    },
-    {
-      ...base,
-      ...effort(['low', 'medium', 'high']),
-      id: 'gemini-4-argon',
-      displayName: 'Gemini 4 Argon',
-      density: GEMINI_4_ARGON_DENSITY,
-      vendor: 'google',
-      vision: true,
-      contextWindow: 1_048_576,
-      maxOutputTokens: 65_536,
-      chatReasoningProtocol: 'google_signatures',
-      chatToolSchema: 'native',
-      cacheRouting: 'none',
-      minCacheablePrefix: 4096,
-      pricing: gemini4Promo(now),
-    },
-    {
-      ...base,
-      ...effort(['low', 'medium', 'high', 'xhigh']),
-      id: 'gemini-4-hydrogen',
-      displayName: 'Gemini 4 Hydrogen',
-      vendor: 'google',
-      vision: true,
-      contextWindow: 1_048_576,
-      maxOutputTokens: 65_536,
-      chatReasoningProtocol: 'google_signatures',
-      chatToolSchema: 'native',
-      cacheRouting: 'none',
-      minCacheablePrefix: 4096,
-      pricing: usd(1.5, 7.5, 0.075),
-    },
-    {
-      ...base,
-      ...effort(['low', 'medium', 'high']),
-      id: 'gemini-3.1-pro-preview',
-      displayName: 'Gemini 3.1 Pro Preview',
-      vendor: 'google',
-      vision: true,
-      density: DEFAULT_DENSITY,
-      contextWindow: 1_048_576,
-      maxOutputTokens: 65_536,
-      chatReasoningProtocol: 'google_signatures',
-      pricing: usd(2, 12, 0.2),
-      longContext: [GEMINI_31_PRO_LONG],
-    },
-    {
-      ...base,
-      ...effort(['low', 'medium', 'high']),
-      id: 'gemini-3.8-flash',
-      displayName: 'Gemini 3.8 Flash',
-      vendor: 'google',
-      vision: true,
-      density: DEFAULT_DENSITY,
-      contextWindow: 1_048_576,
-      maxOutputTokens: 65_536,
-      chatReasoningProtocol: 'google_signatures',
-      pricing: geminiFlashPromo(now),
-    },
-    {
-      ...base,
-      ...effort(['minimal', 'low', 'medium', 'high']),
-      id: 'gemini-3.6-flash',
-      displayName: 'Gemini 3.6 Flash',
-      vendor: 'google',
-      vision: true,
-      density: DEFAULT_DENSITY,
-      contextWindow: 1_048_576,
-      maxOutputTokens: 65_536,
-      chatReasoningProtocol: 'google_signatures',
-      pricing: geminiFlashPromo(now),
-    },
+    ...(
+      [
+        {
+          ...base,
+          ...effort(['low', 'medium', 'high', 'xhigh']),
+          id: 'gemini-4-neon',
+          displayName: 'Gemini 4 Neon',
+          density: GEMINI_4_ARGON_DENSITY,
+          vendor: 'google',
+          vision: true,
+          contextWindow: 1_048_576,
+          maxOutputTokens: 65_536,
+          chatReasoningProtocol: 'google_signatures' as const,
+          chatToolSchema: 'native' as const,
+          cacheRouting: 'none' as const,
+          minCacheablePrefix: 4096,
+          pricing: usd(3, 15, 0.15),
+        },
+        {
+          ...base,
+          ...effort(['low', 'medium', 'high']),
+          id: 'gemini-4-carbon',
+          displayName: 'Gemini 4 Carbon',
+          density: GEMINI_4_ARGON_DENSITY,
+          vendor: 'google',
+          vision: true,
+          contextWindow: 1_048_576,
+          maxOutputTokens: 65_536,
+          chatReasoningProtocol: 'google_signatures' as const,
+          chatToolSchema: 'native' as const,
+          cacheRouting: 'none' as const,
+          minCacheablePrefix: 4096,
+          pricing: gemini4Promo(now),
+        },
+        {
+          ...base,
+          ...effort(['low', 'medium', 'high']),
+          id: 'gemini-4-argon',
+          displayName: 'Gemini 4 Argon',
+          density: GEMINI_4_ARGON_DENSITY,
+          vendor: 'google',
+          vision: true,
+          contextWindow: 1_048_576,
+          maxOutputTokens: 65_536,
+          chatReasoningProtocol: 'google_signatures' as const,
+          chatToolSchema: 'native' as const,
+          cacheRouting: 'none' as const,
+          minCacheablePrefix: 4096,
+          pricing: gemini4Promo(now),
+        },
+        {
+          ...base,
+          ...effort(['low', 'medium', 'high', 'xhigh']),
+          id: 'gemini-4-hydrogen',
+          displayName: 'Gemini 4 Hydrogen',
+          density: GEMINI_4_ARGON_DENSITY,
+          vendor: 'google',
+          vision: true,
+          contextWindow: 1_048_576,
+          maxOutputTokens: 65_536,
+          chatReasoningProtocol: 'google_signatures' as const,
+          chatToolSchema: 'native' as const,
+          cacheRouting: 'none' as const,
+          minCacheablePrefix: 4096,
+          pricing: usd(1.5, 7.5, 0.075),
+        },
+        {
+          ...base,
+          ...effort(['low', 'medium', 'high']),
+          id: 'gemini-3.1-pro-preview',
+          displayName: 'Gemini 3.1 Pro Preview',
+          vendor: 'google',
+          vision: true,
+          density: DEFAULT_DENSITY,
+          contextWindow: 1_048_576,
+          maxOutputTokens: 65_536,
+          chatReasoningProtocol: 'google_signatures' as const,
+          chatToolSchema: 'native' as const,
+          cacheRouting: 'none' as const,
+          pricing: usd(2, 12, 0.2),
+          longContext: [GEMINI_31_PRO_LONG],
+        },
+        {
+          ...base,
+          ...effort(['low', 'medium', 'high']),
+          id: 'gemini-3.8-flash',
+          displayName: 'Gemini 3.8 Flash',
+          vendor: 'google',
+          vision: true,
+          density: DEFAULT_DENSITY,
+          contextWindow: 1_048_576,
+          maxOutputTokens: 65_536,
+          chatReasoningProtocol: 'google_signatures' as const,
+          chatToolSchema: 'native' as const,
+          cacheRouting: 'none' as const,
+          pricing: geminiFlashPromo(now),
+        },
+        {
+          ...base,
+          ...effort(['minimal', 'low', 'medium', 'high']),
+          id: 'gemini-3.6-flash',
+          displayName: 'Gemini 3.6 Flash',
+          vendor: 'google',
+          vision: true,
+          density: DEFAULT_DENSITY,
+          contextWindow: 1_048_576,
+          maxOutputTokens: 65_536,
+          chatReasoningProtocol: 'google_signatures' as const,
+          chatToolSchema: 'native' as const,
+          cacheRouting: 'none' as const,
+          pricing: geminiFlashPromo(now),
+        },
+      ] satisfies ModelSpec[]
+    ).flatMap((chat): ModelSpec[] => [chat, { ...chat, provider: 'gemini_generate_content' }]),
 
     // ── xAI ──
     // 2026-09-21 核对官方 4.7 文档：两种协议的缓存与历史回传方式不同；Fast 未开放公共 API。
@@ -1870,38 +1888,47 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
      *
      * 4.6 明确不设文本输出上限；4.5 页面也未声明独立输出上限，均不推测数值。
      */
-    {
-      ...base,
-      ...effort(['low', 'medium', 'high', 'xhigh']),
-      id: 'grok-4.6',
-      displayName: 'Grok 4.6',
-      density: GROK_4_DENSITY,
-      vendor: 'xai',
-      // xAI 的工具 schema 原生按 required/optional 严格采样；不要套用 OpenAI 的
-      // 「全部 required + nullable」，否则模型会被迫为 probe_url 等可选参数臆造取值。
-      chatToolSchema: 'native',
-      // xAI Chat Completions 的缓存路由字段是请求头，不是请求体 prompt_cache_key。
-      cacheRouting: 'x_grok_conv_id',
-      vision: true,
-      contextWindow: 500_000,
-      maxOutputTokens: null,
-      pricing: usd(2, 6, 0.5),
-      longContext: [GROK_46_47_LONG],
-    },
-    {
-      ...base,
-      ...effort(['low', 'medium', 'high']),
-      id: 'grok-4.5',
-      displayName: 'Grok 4.5',
-      vendor: 'xai',
-      chatToolSchema: 'native',
-      cacheRouting: 'x_grok_conv_id',
-      vision: true,
-      contextWindow: 500_000,
-      maxOutputTokens: null,
-      pricing: usd(2, 6, 0.3),
-      longContext: [GROK_45_LONG],
-    },
+    // xAI 的工具 schema 原生按 required/optional 严格采样；不要套用 OpenAI 的
+    // 「全部 required + nullable」，否则模型会被迫为 probe_url 等可选参数臆造取值。
+    // Chat Completions 使用 `x-grok-conv-id` 请求头，Responses 使用 `prompt_cache_key` 与加密推理回放。
+    ...(['openai_chat_completions', 'openai_responses'] as const).map(
+      (provider): ModelSpec => ({
+        ...base,
+        ...effort(['low', 'medium', 'high', 'xhigh']),
+        id: 'grok-4.6',
+        displayName: 'Grok 4.6',
+        density: GROK_4_DENSITY,
+        provider,
+        vendor: 'xai',
+        chatToolSchema: 'native',
+        cacheRouting: provider === 'openai_responses' ? 'prompt_cache_key' : 'x_grok_conv_id',
+        reasoningEcho: provider === 'openai_responses' ? 'encrypted_content' : 'none',
+        vision: true,
+        contextWindow: 500_000,
+        maxOutputTokens: null,
+        pricing: usd(2, 6, 0.5),
+        longContext: [GROK_46_47_LONG],
+      }),
+    ),
+    ...(['openai_chat_completions', 'openai_responses'] as const).map(
+      (provider): ModelSpec => ({
+        ...base,
+        ...effort(['low', 'medium', 'high']),
+        id: 'grok-4.5',
+        displayName: 'Grok 4.5',
+        density: GROK_4_DENSITY,
+        provider,
+        vendor: 'xai',
+        chatToolSchema: 'native',
+        cacheRouting: provider === 'openai_responses' ? 'prompt_cache_key' : 'x_grok_conv_id',
+        reasoningEcho: provider === 'openai_responses' ? 'encrypted_content' : 'none',
+        vision: true,
+        contextWindow: 500_000,
+        maxOutputTokens: null,
+        pricing: usd(2, 6, 0.3),
+        longContext: [GROK_45_LONG],
+      }),
+    ),
 
     // ── 阿里云百炼 Qwen（人民币标价）──
     /*
@@ -1955,6 +1982,7 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
       maxOutputTokens: 262_144,
       pricing: cny(10, 30, 0.5),
       chatReasoningProtocol: 'qwen_preserved',
+      chatToolSchema: 'openai_strict',
       cacheRouting: 'none',
     },
     {
@@ -1972,6 +2000,7 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
       maxOutputTokens: 131_072,
       pricing: cny(12, 36, 1.5),
       chatReasoningProtocol: 'qwen_preserved',
+      chatToolSchema: 'openai_strict',
       // 百炼是隐式前缀缓存，不接收 OpenAI 的 prompt_cache_key 路由提示。
       cacheRouting: 'none',
     },
@@ -1989,6 +2018,7 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
       maxOutputTokens: 131_072,
       pricing: cny(0.8, 2.7, 0.1),
       chatReasoningProtocol: 'qwen_preserved',
+      chatToolSchema: 'openai_strict',
       cacheRouting: 'none',
     },
     {
@@ -2007,6 +2037,7 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
       maxOutputTokens: 131_072,
       pricing: cny(0.8, 2.7, 0.1),
       chatReasoningProtocol: 'qwen_preserved',
+      chatToolSchema: 'openai_strict',
       cacheRouting: 'none',
     },
     {

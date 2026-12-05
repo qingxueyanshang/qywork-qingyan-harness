@@ -12,10 +12,11 @@ import {
   parseWorkflowCall,
   type WorkflowTransition,
 } from '@qywork/core'
+import { deferredAssignment } from './subagent.ts'
 
 export const workflowTool: ToolSpec = {
   name: 'workflow',
-  deferred: { brief: '把两个及以上子 agent 的任务按依赖关系一次提交并编排执行' },
+  deferred: deferredAssignment('把两个及以上子 agent 的任务按依赖关系一次提交并编排执行'),
   description:
     '把两个及以上子 agent 的任务按任务图一次提交。子 agent 节点按 needs 并行或串行执行，' +
     'checkpoint 节点把上一批回执返回当前会话。' +
@@ -74,12 +75,12 @@ export const workflowTool: ToolSpec = {
             provider: {
               type: 'string',
               description:
-                '与 model 同一行的 provider 参数，逐字取自运行上下文「已配置模型」清单；填写 model 时必须同时填写',
+                '与 model 同一行的 provider 参数，逐字取自可分配模型清单；填写 model 时必须同时填写',
             },
             model: {
               type: 'string',
               description:
-                '仅在用户指定模型时填写：按名称在运行上下文「已配置模型」清单中确定对应的一行，逐字使用该行的 model 参数，并同时填写 provider。' +
+                '仅在用户指定模型时填写：按名称在可分配模型清单中确定对应的一行，逐字使用该行的 model 参数，并同时填写 provider。' +
                 '写在 task 正文中不生效，子 agent 不会自行切换模型。' +
                 '不填时使用当前会话的模型（角色指定了模型时使用角色的模型）；指向已有子 agent 或外部 CLI 的节点不接受',
             },

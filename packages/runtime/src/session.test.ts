@@ -55,6 +55,7 @@ import { loadExtensionTools } from './session/extension-tools.ts'
 import * as permission from './session/permission.ts'
 import { makeToolContext } from './session/tool-context.ts'
 import * as drive from './session/turn/drive.ts'
+import { prepareTurn } from './session/turn/prepare.ts'
 import type { AskOptions, SessionState } from './session/types.ts'
 import { Session } from './session.ts'
 
@@ -639,9 +640,12 @@ function systemPromptFor(
 ) {
   const loop = (
     drive as unknown as {
-      makeLoop(st: SessionState, m: string, adapter: unknown): { deps: { systemPrompt: string } }
+      makeLoop(
+        st: SessionState,
+        plan: { target: string; adapter: unknown },
+      ): { deps: { systemPrompt: string } }
     }
-  ).makeLoop(stateOf(s), model, { spec: lookupModel(model, kind) })
+  ).makeLoop(stateOf(s), { target: model, adapter: { spec: lookupModel(model, kind) } })
   return loop.deps.systemPrompt
 }
 
@@ -680,7 +684,27 @@ describe('顶层会话的可分配模型快照', () => {
     return null
   }
 
-  test('从当前配置只提取接口与模型，随 run 写入数据库供规划模型选择', async () => {
+  /** 使用准备阶段与 loop 装配出的实际工具上下文读取清单，不启动模型请求。 */
+  async function loaderFor(s: Session, conv: ConversationId) {
+    const state = stateOf(s)
+    const plan = await prepareTurn(state, conv, undefined)
+    const loop = drive.makeLoop(state, plan) as unknown as {
+      deps: { makeToolContext(run: string, emit: () => void): ToolContext }
+    }
+    const ctx = loop.deps.makeToolContext('rn_catalog', () => {})
+    const names = ['subagent', 'workflow', 'define_role']
+    const before = JSON.stringify(state.registry.schemas())
+    return async () => {
+      const result = await state.registry.execute('load_tool', { names }, ctx)
+      expect(result.status).toBe('success')
+      for (const name of names) expect(result.message).toContain(`## ${name}\n`)
+      expect(result.message.match(/## 可分配给子 agent/g)).toHaveLength(1)
+      expect(JSON.stringify(state.registry.schemas())).toBe(before)
+      return result.message
+    }
+  }
+
+  test('首包保存目录入口与委派状态，按需加载完整模型表', async () => {
     const liveConfig: QyConfig = {
       active: { provider: '智谱接口', model: 'glm-5.3-flash' },
       providers: {
@@ -709,10 +733,12 @@ describe('顶层会话的可分配模型快照', () => {
     const snapshot = listRunContextSnapshots(store, conv.id)[0]!
       .segments.map((segment) => segment.content)
       .join('\n')
-    // 本轮使用的模型标为（当前会话）。
-    expect(snapshot).toContain('；provider 参数 `智谱接口`；model 参数 `glm-5.3-flash`（当前会话）')
+    expect(snapshot).toContain('用 load_tool 读取 subagent、workflow、define_role')
+    expect(snapshot).not.toContain('qwen/model-3.8')
+    const detail = await (await loaderFor(s, conv.id))()
+    expect(detail).toContain('；provider 参数 `智谱接口`；model 参数 `glm-5.3-flash`（当前会话）')
     // 每一行写出该模型的上下文上限：委派时按子 agent 的上限决定每个子 agent 分到的材料量。
-    expect(snapshot).toContain(
+    expect(detail).toContain(
       '名称「qwen/model-3.8」；provider 参数 `千问接口`；model 参数 `qwen/model-3.8`；上下文上限 50 万 token\n',
     )
     // 角色、外部 CLI、本会话已有的子 agent 在同一份快照中给出，模型按名称写出；模型库未收录且没有显示名称时名称即型号 id。
@@ -722,9 +748,16 @@ describe('顶层会话的可分配模型快照', () => {
     expect(snapshot).toContain(
       'subagentId `cv_cli`：OpenAI codex，外部 CLI，使用该 CLI 自身的模型，空闲，不可续接：缺少会话号，再次派发时不保留上一轮上下文',
     )
-    expect(snapshot).not.toContain('sk-never-send-this')
-    expect(snapshot).not.toContain('private-relay.example')
-    expect(snapshot).not.toContain('also-secret')
+    for (const text of [snapshot, detail]) {
+      for (const secret of [
+        'sk-never-send-this',
+        'private-relay.example',
+        'also-secret',
+        'sk-qwen-secret',
+      ]) {
+        expect(text).not.toContain(secret)
+      }
+    }
     store.close()
   })
 
@@ -783,20 +816,42 @@ describe('顶层会话的可分配模型快照', () => {
     const snapshot = listRunContextSnapshots(store, conv.id)[0]!
       .segments.map((segment) => segment.content)
       .join('\n')
-    expect(snapshot).toContain(
+    expect(snapshot).not.toContain(opus)
+    const detail = await (await loaderFor(s, conv.id))()
+    expect(detail).toContain(
       `名称「Claude Opus 5.5」；provider 参数 \`qywork\`；model 参数 \`${opus}\`（当前会话）`,
     )
-    expect(snapshot).toContain(
+    expect(detail).toContain(
       `名称「Claude Sonnet 5.5」；provider 参数 \`qywork\`；model 参数 \`${sonnet}\`；上下文上限 50 万 token\n`,
     )
     // 已下架的同名型号不列出：列出时清单中有两行「Claude Opus 5.5」，模型无法按名称确定填写哪一行。
-    expect(snapshot).not.toContain(retired)
-    expect(snapshot.match(/名称「Claude Opus 5\.5」/g)).toHaveLength(1)
+    expect(detail).not.toContain(retired)
+    expect(detail.match(/名称「Claude Opus 5\.5」/g)).toHaveLength(1)
     expect(snapshot).toContain('角色 id `writer`：撰稿，写稿；模型「Claude Sonnet 5.5」')
     expect(snapshot).toContain(
       'subagentId `cv_render`：渲染管线，临时，模型「Claude Opus 5.5」，进行中',
     )
     expect(snapshot).not.toContain('qyd_device_key')
+    store.close()
+  })
+
+  test('白名单的派发工具直接看到本轮的明细，不要求加载目录', async () => {
+    const { s, store } = await session({
+      allowedTools: ['workflow'],
+      ports: new Ports([provide(DelegatePort, delegate)]),
+    })
+    await firstEvent(s)
+    const conv = listRecentConversations(store)[0]!
+    const text = listRunContextSnapshots(store, conv.id)[0]!
+      .segments.map((s) => s.content)
+      .join('\n')
+    expect(text).toContain('provider 参数 `p`；model 参数 `deepseek-v4-flash`（当前会话）')
+    expect(text).not.toContain('load_tool')
+    expect(
+      stateOf(s)
+        .registry.schemas()
+        .map((s) => s.name),
+    ).toEqual(['workflow'])
     store.close()
   })
 
@@ -832,6 +887,8 @@ describe('顶层会话的可分配模型快照', () => {
     })
     await firstEvent(s)
 
+    const first = listRecentConversations(store)[0]!
+    const priorLoad = await loaderFor(s, first.id)
     liveConfig.providers.新增接口 = {
       kind: 'openai_chat_completions',
       apiKey: 'sk-test-only',
@@ -843,7 +900,11 @@ describe('顶层会话的可分配模型快照', () => {
     const latest = listRunContextSnapshots(store, second.id)[0]!
       .segments.map((segment) => segment.content)
       .join('\n')
-    expect(latest).toContain('provider 参数 `新增接口`；model 参数 `qwen/model-3.8`')
+    expect(latest).not.toContain('qwen/model-3.8')
+    expect(latest).toContain('共 2 个')
+    expect(await priorLoad()).not.toContain('qwen/model-3.8')
+    const detail = await (await loaderFor(s, second.id))()
+    expect(detail).toContain('provider 参数 `新增接口`；model 参数 `qwen/model-3.8`')
     store.close()
   })
 })
@@ -1262,6 +1323,20 @@ describe('allowedTools 与按需工具', () => {
       Object.keys((schema?.parameters as { properties: object }).properties).length,
     ).toBeGreaterThan(0)
     expect(registry.has('load_tool')).toBe(false)
+    await s.dispose()
+    store.close()
+  })
+
+  test('白名单包含 load_tool 时，只能查询本角色自己的工具表', async () => {
+    const { s, store } = await session({ allowedTools: ['load_tool', 'write_memory'] })
+    const registry = stateOf(s).registry
+    const ctx = toolContext(s, 'rn_x', 'deepseek-v4-flash', 'cv_x')
+    const missing = await registry.execute('load_tool', { names: ['create_schedule'] }, ctx)
+    expect(missing.status).toBe('failure')
+    expect(missing.message).not.toContain('## create_schedule')
+    expect(registry.get('write_memory')?.deferred).toBeUndefined()
+    const ok = await registry.execute('load_tool', { names: ['write_memory'] }, ctx)
+    expect(ok.message).toContain('完整定义已在工具表中')
     await s.dispose()
     store.close()
   })

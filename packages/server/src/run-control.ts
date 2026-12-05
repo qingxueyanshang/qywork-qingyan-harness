@@ -21,7 +21,13 @@ import {
   provide,
   runDensity,
 } from '@qywork/agent'
-import { buildAdapter, type LlmAdapter, ProviderError, type ProviderProfile } from '@qywork/ai'
+import {
+  buildAdapter,
+  type LlmAdapter,
+  modelContextPolicy,
+  ProviderError,
+  type ProviderProfile,
+} from '@qywork/ai'
 import type {
   AgentEvent,
   Attachment,
@@ -40,9 +46,11 @@ import {
   compactPercentFor,
   configPath,
   contextPanel,
+  defaultEconomicCapFor,
   makeSummarizer,
   NO_MODEL_MESSAGE,
   nextRequestMeasure,
+  panelEnvelopeFor,
   profileOf,
   RuntimeCompaction,
   requestPersistence,
@@ -891,15 +899,17 @@ function runErrorOf(err: unknown): { code: ErrorCode; message: string } {
  */
 export async function compactConversation(
   conversationId: ConversationId,
-  deps: CommandDeps,
+  deps: Omit<CommandDeps, 'ws'> & { ws?: CommandDeps['ws'] },
+  options?: { trigger?: 'manual' | 'automatic' },
 ): Promise<{ ok: true } | { ok: false; message: string }> {
   const controller = new AbortController()
   if (!deps.runs.reserve(conversationId, controller)) {
     return { ok: false, message: '该会话正在执行，请先中断再压缩' }
   }
+  const recordTrigger = options?.trigger ?? 'manual'
   let stopReason: StopReason | null = null
   try {
-    stopReason = await compactReserved(conversationId, deps, controller.signal)
+    stopReason = await compactReserved(conversationId, deps, controller.signal, recordTrigger)
   } finally {
     deps.runs.release(conversationId)
     deps.runs.resetSteer(conversationId)
@@ -929,8 +939,9 @@ export async function compactConversation(
  */
 async function compactReserved(
   conversationId: ConversationId,
-  deps: CommandDeps,
+  deps: Omit<CommandDeps, 'ws'>,
   signal: AbortSignal,
+  recordTrigger: 'manual' | 'automatic',
 ): Promise<StopReason | null> {
   const emit = (ev: AgentEvent) => deps.bus.publish(ev, conversationId)
   const conversation = getConversation(deps.store, conversationId)
@@ -989,18 +1000,37 @@ async function compactReserved(
       stage,
       manifestRevision: 0,
       compactedMessages: 0,
-      trigger: 'manual',
+      trigger: recordTrigger,
     })
     emit({ type: 'compaction', runId, stepSeq, phase: 'started', stage })
   }
 
   try {
     onProgress('preparing')
+    const spec = adapter.spec
+    const economicSoftCapTokens = defaultEconomicCapFor(deps.config, spec)
+    const route = {
+      ...spec,
+      providerName,
+      providerKind: adapter.kind,
+      economicSoftCapTokens,
+    }
+    const prepareEnvelope = () =>
+      panelEnvelopeFor({
+        config: deps.config,
+        spec,
+        kind: adapter.kind,
+        providerName,
+        member: conversation.parentConversationId !== null,
+      })
     const compaction = new RuntimeCompaction({
       store: deps.store,
       conversationId,
       workspaceRoot: ws.rootPath,
       messageIdUpperBound: null,
+      preserveAssistantReasoning: spec.chatReasoningProtocol !== 'standard',
+      pruneOldTurnReasoning: modelContextPolicy(spec).reasoning.prunableOnRebuild,
+      route: { providerName, providerKind: adapter.kind },
       summarize: makeSummarizer({
         profile: () => summaryProfile(deps, conversationId),
         effort: () =>
@@ -1011,11 +1041,15 @@ async function compactReserved(
     })
     // 占用与窗口从会话实时计算：维护操作没有主请求回执，没有实时计量。
     // 面板与触发判定使用同一计量口径（`contextPanel` 的锚点口径），不另建一份账。
-    const spec = adapter.spec
     usageProvider = adapter.kind
     run.usage.currency = spec.pricing.currency ?? 'USD'
-    const route = { ...spec, providerName, providerKind: adapter.kind }
-    const panel = contextPanel(deps.store, conversationId, route, compactPercent)
+    const panel = await contextPanel(
+      deps.store,
+      conversationId,
+      route,
+      compactPercent,
+      prepareEnvelope,
+    )
     const measure = await nextRequestMeasure(
       deps.store,
       ws.rootPath,
@@ -1043,6 +1077,7 @@ async function compactReserved(
       measure,
       contextWindow: spec.contextWindow,
       compactPercent,
+      economicSoftCapTokens,
       // 与对话循环的压缩相同使用本轮密度：附件中不原生发送的视频不计入。
       density: runDensity(adapter),
       signal,
@@ -1059,7 +1094,7 @@ async function compactReserved(
       // 与下方广播的事件取同一原因码：刷新后从记录重建的条目与实时条目一致。
       ...(outcome.status === 'aborted' ? { reasonCode: 'aborted' } : {}),
       ...('message' in outcome && outcome.message ? { message: clean(outcome.message) } : {}),
-      trigger: 'manual',
+      trigger: recordTrigger,
       occupancy: panel.total,
       estimatedOccupancy: panel.measured,
       contextWindow: spec.contextWindow,
@@ -1094,7 +1129,13 @@ async function compactReserved(
       })
       // 手动压缩后没有下一次 request_prepared 事件，必须从刚落库的同一份 manifest
       // 重算并广播；否则模型下一轮已收到压缩投影，面板仍显示压缩前的数值。
-      const updated = contextPanel(deps.store, conversationId, route, compactPercent)
+      const updated = await contextPanel(
+        deps.store,
+        conversationId,
+        route,
+        compactPercent,
+        prepareEnvelope,
+      )
       emit({
         type: 'context',
         runId,
@@ -1127,7 +1168,7 @@ async function compactReserved(
       phase: 'failed',
       manifestRevision: 0,
       compactedMessages: 0,
-      trigger: 'manual',
+      trigger: recordTrigger,
       reasonCode,
       message,
     })
@@ -1172,7 +1213,10 @@ async function compactReserved(
  * 手动压缩使用会话绑定的接口与模型，同名模型不能借用全局默认接口。
  * 画像与轮次同一个函数（`profileOf`）：两条入口的请求使用同一组字段，已下架的模型同样拒绝。
  */
-function summaryProfile(deps: CommandDeps, conversationId: ConversationId): ProviderProfile {
+function summaryProfile(
+  deps: Pick<CommandDeps, 'store' | 'config'>,
+  conversationId: ConversationId,
+): ProviderProfile {
   const conversation = getConversation(deps.store, conversationId)
   if (!conversation?.provider) throw new Error(NO_MODEL_MESSAGE)
   return profileOf(deps.config, { provider: conversation.provider, model: conversation.model })

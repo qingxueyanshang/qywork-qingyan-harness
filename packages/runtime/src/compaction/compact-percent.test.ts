@@ -98,7 +98,10 @@ function mainRequests(store: Store, conversationId: ConversationId) {
 
 function stateLine(store: Store, conversationId: ConversationId): string {
   const segments = latestContextSnapshot(store, conversationId)?.segments ?? []
-  return segments.find((s) => s.group === 'workspaceState')?.content ?? ''
+  return segments
+    .filter((s) => s.group === 'workspaceState')
+    .map((s) => s.content)
+    .join('\n')
 }
 
 test('1M 档设为 50：状态行、请求行、上下文事件与面板都是 50 万；256K 档的型号不受影响', async () => {

@@ -172,12 +172,14 @@ export function clampBody(
   const tailBytes = budget - headBytes
   const head = decodeUtf8Boundary(body.subarray(0, headBytes), 'head')
   const tail = decodeUtf8Boundary(body.subarray(body.byteLength - tailBytes), 'tail')
-  const omitted = body.byteLength - headBytes - tailBytes
+  const deliveredBytes =
+    Math.min(headBytes, Buffer.byteLength(head)) + Math.min(tailBytes, Buffer.byteLength(tail))
+  const omitted = body.byteLength - deliveredBytes
 
   return {
     text: `${head}\n\n… 中间省略 ${omitted.toLocaleString()} 字节 …\n\n${tail}`,
     truncated: true,
-    deliveredBytes: headBytes + tailBytes,
+    deliveredBytes,
   }
 }
 
@@ -329,17 +331,23 @@ export function deliverReadable(
     sourceType: string
     whole: { message: string; data?: Record<string, unknown> }
     body: string
+    defaultInlineCap?: number
     partial: (head: string, note: string) => { message: string; data?: Record<string, unknown> }
   },
 ): ToolOutcome {
-  const charged = chargeBatchBudget(ctx, outcomeTokens(input.whole, ctx.density))
-  if (charged.ok) return { status: 'success', ...input.whole }
+  const cap = input.defaultInlineCap ?? deliveryCap(ctx)
+  const tokens = outcomeTokens(input.whole, ctx.density)
+  if (tokens <= cap) {
+    recordBatchSpent(ctx, tokens)
+    return { status: 'success', ...input.whole }
+  }
+  if (input.defaultInlineCap === undefined) chargeBatchBudget(ctx, tokens)
 
   const frame = outcomeTokens(input.partial('', ''), ctx.density)
   const body = new TextEncoder().encode(input.body)
   const budgetBytes = Math.max(
-    headBytesWithin(body, Math.max(0, charged.cap - frame), ctx.density),
-    MIN_DELIVERY_BYTES,
+    headBytesWithin(body, Math.max(0, cap - frame), ctx.density),
+    input.defaultInlineCap === undefined ? MIN_DELIVERY_BYTES : 4,
   )
   if (budgetBytes >= body.byteLength) {
     recordBatchSpent(ctx, outcomeTokens(input.whole, ctx.density))

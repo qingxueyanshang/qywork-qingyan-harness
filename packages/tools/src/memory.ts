@@ -162,6 +162,9 @@ export const readMemoryTool: ToolSpec = {
 
 export const writeMemoryTool: ToolSpec = {
   name: 'write_memory',
+  deferred: {
+    brief: '将用户纠正或认可的做法、工作习惯保存为跨任务复用且无法从文件取得的规则，默认写入项目层',
+  },
   description:
     '写入或覆盖一条长期记忆。项目层记忆的首行列入本工作区后续每个会话的上下文，全局层列入所有工作区。' +
     '写入条件有两项：该信息在后续会话执行其他任务时仍然适用；该信息无法从工作区的文件、代码、文档或技能中读取。' +

@@ -1,5 +1,10 @@
 /** 自动与手动压缩共用的摘要请求记账。 */
-import { type ChatRequest, estimateRequest, type LlmAdapter, type ProviderUsage } from '@qywork/ai'
+import {
+  type ChatRequest,
+  estimateRequestForSpec,
+  type LlmAdapter,
+  type ProviderUsage,
+} from '@qywork/ai'
 import {
   emptyBreakdown,
   emptyOmitted,
@@ -42,7 +47,6 @@ export function createSummaryTrace(
     merged: false,
     open: (req: ChatRequest, actualAdapter = adapter, retryIndex = 0): string => {
       requestAdapter = actualAdapter
-      const density = actualAdapter.spec.density
       // 重发沿用上一次登记的编号：同一份摘要请求的各次尝试是同一个 turnIndex 下的不同 retryIndex。
       if (retryIndex === 0) trace.opened++
       const index = turnIndex + trace.opened - 1
@@ -56,7 +60,7 @@ export function createSummaryTrace(
         providerKind: actualAdapter.kind,
         model: req.model,
         configuration: requestConfiguration(req, actualAdapter),
-        measuredInputTokens: estimateRequest(req, density),
+        measuredInputTokens: estimateRequestForSpec(req, actualAdapter.spec),
         sentCategories: emptyBreakdown(),
         omittedCategories: emptyOmitted(),
         payloadHash: payload.hash,

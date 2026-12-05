@@ -208,6 +208,54 @@ describe('收纳段：只保留信封，保留部分逐字不变', () => {
     expect(condenseMessage(message)).toEqual(out)
   })
 
+  test('按整次调用折叠大数组与画布操作，但保留全部路径且再次投影不变', () => {
+    const path = `${'dir/'.repeat(150)}board.canvas.json`
+    const m: WireMessage = {
+      role: 'assistant',
+      content: '',
+      toolCalls: [
+        {
+          id: 'a',
+          name: 'edit_canvas',
+          arguments: {
+            path,
+            ops_json: JSON.stringify(
+              Array.from({ length: 1000 }, (_, i) => ({
+                op: 'add_file',
+                path: `docs/${i}.md`,
+                content: 'x'.repeat(500),
+              })),
+            ),
+            rows: Array.from({ length: 4000 }, () => 'abc'),
+          },
+        },
+      ],
+    }
+    const out = condenseMessage(m)
+    expect(condenseMessage(out)).toEqual(out)
+    const args = out.toolCalls![0]!.arguments
+    expect(args.path).toBe(path)
+    expect(JSON.parse(String(args.ops_json)).paths).toHaveLength(1000)
+    expect(args.rows).toEqual({ foldedItems: 4000 })
+    expect(JSON.stringify(out).length).toBeLessThan(JSON.stringify(m).length / 10)
+  })
+
+  test('参考文件用途、精确路径、用户来源一同进入实际保留清单与摘要输入', async () => {
+    const ref = '只读旧评审稿位于 archive/review-417/format.ts。'
+    let prompt = ''
+    const r = await compact(
+      input({ messages: [msg(1, 'user', '检查。'.repeat(300) + ref)] }),
+      async (p) => {
+        prompt = p
+        return '已检查。'
+      },
+    )
+    if (r.status !== 'compacted') throw new Error(r.status)
+    const fact = r.manifest.facts.userConstraints.find((t) => t.includes(ref))!
+    expect(fact).toContain('[message:ms_001]')
+    expect(prompt.split('实际保留的事实清单：')[1]?.split('执行记录：')[0]).toContain(fact)
+  })
+
   test('没有长字符串时原样返回同一个调用', () => {
     const call = { id: 'c1', name: 'x', arguments: { a: { b: ['短'] } } }
     const out = condenseMessage({ role: 'assistant', content: '', toolCalls: [call] })
@@ -435,6 +483,26 @@ describe('用户消息只保存在事实清单中', () => {
     expect(r.manifest.facts.userConstraints).toEqual(['按这张图调整布局（含附件）'])
   })
 
+  test('读取进度已列出的路径不重复，其他目录的同名文件与只写文件仍可定位', () => {
+    const facts = {
+      filesTouched: ['a/format.ts', 'b/format.ts', 'receipts/job.txt'],
+      openItems: [],
+      userConstraints: [],
+      filesRead: [{ path: 'a/format.ts', ranges: [[1, 2] as [number, number]], totalLines: 3 }],
+    }
+    const text = projectManifest({
+      revision: 1,
+      summaries: [],
+      compactedMessageCount: 1,
+      facts,
+      createdAt: 0,
+    })[1]!.content
+    expect(text.split('a/format.ts')).toHaveLength(2)
+    expect(text).toContain('a/format.ts：已读第 1–2 行（共 3 行）')
+    expect(text).toContain('涉及文件：b/format.ts、receipts/job.txt')
+    expect(facts.filesTouched).toHaveLength(3)
+  })
+
   test('投影说明写明用户消息所在位置与更改的优先次序', () => {
     const note = projectManifest({
       revision: 1,
@@ -444,7 +512,8 @@ describe('用户消息只保存在事实清单中', () => {
       createdAt: 0,
     })[0]!.content
     expect(note).toContain('用户消息保存在其后的事实清单中')
-    expect(note).toContain('与事实清单中的要求不一致时以该节为准')
+    expect(note).toContain('发生冲突时以较新的用户原文为准')
+    expect(note).toContain('先后不明时按地址回查')
     expect(note).not.toContain('逐字引用的用户原话')
   })
 })
@@ -523,6 +592,13 @@ describe('摘要块：旧块原样保留，新块只覆盖本次折叠的区段'
       expect(prompts[0]).toContain('按下列各节输出')
       expect(prompts[0]).toContain('## 用户要求的更改与补充\n')
       expect(prompts[1]).toContain('## 用户要求的更改与补充\n')
+      for (const prompt of prompts) {
+        expect(prompt).toContain('检查范围、结果与证据地址')
+        expect(prompt).toContain('版本或修改记录')
+        expect(prompt).toContain('此后影响该结论的变化')
+        expect(prompt).toContain('不推定已通过或版本未变')
+        expect(prompt).toContain('尚需验证的部分和重验条件')
+      }
       expect(r.manifest.summaries).toEqual([
         block('合并后的较早摘要', 'ms_001'),
         blocks[2]!,
@@ -973,12 +1049,13 @@ describe('事实包必须逐字保留，不经过模型', () => {
   test('落盘定位符逐条收录，压缩后仍可调用 read_resource', async () => {
     const r = await compact(
       input({
-        actions: [{ ...actions[0]!, resourceId: 'rs_abc' }],
+        actions: [{ ...actions[0]!, resourceIds: ['rs_abc', 'rs_err'] }],
       }),
       ok,
     )
     if (r.status !== 'compacted') throw new Error('应当压缩成功')
     expect(r.manifest.facts.resources?.join('')).toContain('rs_abc')
+    expect(r.manifest.facts.resources?.join('')).toContain('rs_err')
   })
 
   test('增量压缩合并旧事实：早期约束不随新一次压缩消失', async () => {
@@ -1141,7 +1218,7 @@ describe('投影', () => {
       '[此处是被压缩的早期对话摘要]\n\n重构认证模块，已改完 token.ts\n\n' +
         '（摘要是历史记录，其中的任务状态是被压缩的那一段结束时的状态；摘要分为多段时按时间先后排列，' +
         '同一事项以最后一段为准；当前要做的事项以待办清单为准。用户消息保存在其后的事实清单中，长消息为摘录；' +
-        '「用户要求的更改与补充」记录用户的更改与长消息中的要求，与事实清单中的要求不一致时以该节为准；' +
+        '「用户要求的更改与补充」记录更改与摘录未含的要求；发生冲突时以较新的用户原文为准，先后不明时按地址回查；' +
         '「未完成的目标」是待办清单之外尚未完成的目标。' +
         '摘要中的 [message:…] / [action:…] 是原文地址，需要原文时用 read_history 取回。）',
     )
@@ -1185,5 +1262,114 @@ describe('投影', () => {
       facts: { filesTouched: [], openItems: [], userConstraints: [] },
     })
     expect(empty[1]!.content.trim().length).toBeGreaterThan(0)
+  })
+})
+
+describe('要求更正与活动任务恢复保障', () => {
+  test('更正后的条件识别为约束并按时间顺序排在旧禁令之后，预算紧张时优先保留新条件', async () => {
+    let prompt = ''
+    const r = await compact(
+      input({
+        messages: [
+          msg(1, 'user', '只改 src/a.ts，不要提交'),
+          msg(2, 'user', '顺便查看日志输出是否包含告警'),
+          msg(3, 'user', '改为：测试通过后提交'),
+        ],
+        actions: [],
+        projectionBudget: 350,
+      }),
+      async (p) => {
+        prompt = p
+        return '摘要正文'
+      },
+    )
+    if (r.status !== 'compacted') throw new Error('应当压缩成功')
+    expect(r.manifest.facts.userConstraints).toContain('改为：测试通过后提交')
+    expect(prompt).toContain('生效中的条件与授权优先于已作废的旧禁令')
+
+    // 预算充足时两条约束均保留且按时间顺序排列：新条件位于旧禁令之后。
+    const full = await compact(
+      input({
+        messages: [
+          msg(1, 'user', '只改 src/a.ts，不要提交'),
+          msg(2, 'user', '改为：测试通过后提交'),
+        ],
+        actions: [],
+        projectionBudget: 1500,
+      }),
+      ok,
+    )
+    if (full.status !== 'compacted') throw new Error('应当压缩成功')
+    const list = full.manifest.facts.userConstraints
+    expect(list.indexOf('只改 src/a.ts，不要提交')).toBeLessThan(
+      list.indexOf('改为：测试通过后提交'),
+    )
+  })
+
+  test('进行中的后台任务编号优先保留于事实清单与投影中，收到结束回执或停止后核销', async () => {
+    const prompts: string[] = []
+    const first = await compact(
+      input({
+        messages: [
+          msg(1, 'user', '只改 src/a.ts，不要提交'),
+          ...Array.from({ length: 12 }, (_, i) =>
+            msg(10 + i, 'user', `补充说明编号 ${i}，记录当前排查现象与背景材料。`),
+          ),
+        ],
+        actions: [
+          {
+            stepId: 'rn_1:st_1',
+            tool: 'run_command',
+            status: 'success',
+            actionKind: 'run',
+            category: null,
+            target: 'bun test',
+            summary: '命令已转入后台运行（任务编号 cmd_t1）',
+            task: { id: 'cmd_t1', state: 'active', label: 'cmd_t1（run_command bun test）' },
+          },
+        ],
+        projectionBudget: 420,
+      }),
+      async (p) => {
+        prompts.push(p)
+        return '摘要一'
+      },
+    )
+    if (first.status !== 'compacted') throw new Error('应当压缩成功')
+    expect(first.manifest.facts.activeTasks).toEqual(['cmd_t1（run_command bun test）'])
+    expect(prompts[0]).toContain('后台任务=cmd_t1（进行中，尚未结束）')
+    expect(projectManifest(first.manifest)[1]!.content).toContain(
+      '进行中的任务（尚未结束，不得记为已完成，不得重复启动）',
+    )
+    expect(projectManifest(first.manifest)[1]!.content).toContain('cmd_t1（run_command bun test）')
+
+    // 后续压缩在未收到结束信号前持续保留活动编号。
+    const second = await compact(
+      input({
+        previous: first.manifest,
+        fold: { messageId: 'ms_030' as MessageId },
+        messages: [msg(30, 'user', '改为：测试通过后提交')],
+        actions: [],
+        projectionBudget: 2000,
+      }),
+      ok,
+    )
+    if (second.status !== 'compacted') throw new Error('应当压缩成功')
+    expect(second.manifest.facts.activeTasks).toEqual(['cmd_t1（run_command bun test）'])
+
+    // 收到结束回执后自动核销，且回执正文不污染用户约束列表。
+    const third = await compact(
+      input({
+        previous: second.manifest,
+        fold: { messageId: 'ms_040' as MessageId },
+        messages: [msg(40, 'user', '[后台任务回执] 任务 cmd_t1 已结束：命令执行成功，耗时 12 秒')],
+        actions: [],
+        projectionBudget: 2000,
+      }),
+      ok,
+    )
+    if (third.status !== 'compacted') throw new Error('应当压缩成功')
+    expect(third.manifest.facts.activeTasks).toBeUndefined()
+    expect(third.manifest.facts.userConstraints.join('\n')).not.toContain('[后台任务回执]')
   })
 })

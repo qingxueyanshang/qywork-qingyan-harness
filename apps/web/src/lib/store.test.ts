@@ -2283,6 +2283,68 @@ describe('事件按会话归属过滤', () => {
    * 另一方面：`conversation.updated` 修改的是左栏列表，不是 transcript，
    * 对后台会话同样有意义。一律按当前会话丢弃时，后台会话的标题会一直停留在「新对话」。
    */
+  test('当前会话快速切换接口或型号，只写入最后一条路线的面板且不覆盖实时读数', async () => {
+    reset('cv_now')
+    setState('conversations', [{ id: 'cv_now', provider: 'a', model: 'm' } as never])
+    const original = client.api
+    const reads: ((total: number) => void)[] = []
+    client.api = <T>(path: string) =>
+      new Promise<T>((resolve) => {
+        expect(path).toBe('/api/conversations/cv_now/context')
+        reads.push((total) =>
+          resolve({
+            context: {
+              total,
+              limit: 200_000,
+              percent: 1,
+              source: 'estimated',
+              compactAt: 160_000,
+              breakdown: {},
+              omitted: {},
+            },
+          } as T),
+        )
+      })
+    const change = (provider: string, model: string, seq: number) =>
+      applyEvent({
+        seq,
+        at: 0,
+        conversationId: 'cv_now',
+        event: {
+          type: 'conversation.updated',
+          conversationId: 'cv_now',
+          provider,
+          model,
+          title: '标题',
+        },
+      } as never)
+    try {
+      change('a', 'm', 1)
+      expect(reads).toHaveLength(0)
+      change('b', 'm', 2)
+      change('a', 'm', 3)
+      expect(reads).toHaveLength(2)
+      reads[0]!(999)
+      await Promise.resolve()
+      expect(state.context).toBeNull()
+      reads[1]!(4000)
+      await Promise.resolve()
+      expect(state.context?.tokens).toBe(4000)
+      change('a', 'n', 4)
+      setState('context', { tokens: 8000, source: 'actual' } as never)
+      reads[2]!(5000)
+      await Promise.resolve()
+      expect(state.context?.tokens).toBe(8000)
+      change('b', 'n', 5)
+      setState('activeConversation', 'cv_other')
+      reads[3]!(6000)
+      await Promise.resolve()
+      expect(state.context).toBeNull()
+    } finally {
+      client.api = original
+    }
+  })
+
   test('后台会话的属性变更仍写入列表', () => {
     reset('cv_now')
     setState('conversations', [

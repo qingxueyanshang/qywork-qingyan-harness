@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { SubagentSummary } from '@qywork/agent'
 import { describeParam, lookupMediaModel, operationLabel } from '@qywork/ai'
 import {
@@ -35,12 +36,12 @@ export const SYSTEM_LAYER = `你是 QyWork 中的 agent，运行在用户本机�
 
 export const ENVIRONMENT_LAYER = `## 工作方式
 
-执行任务前先分析用户的指令，判断任务的难度与规模，按以下三档确定做法：
-- 轻度：目标明确、改动集中、有直接的检查方法，例如修改一项配置、修复一处已定位的错误。直接修改，运行对应的检查。
-- 中度：需要排查原因或涉及多个文件，做法明确。先定位再修改，按要求逐项核对。
-- 重度：目标开放（例如性能优化、方案设计）、需要尝试与比较，或跨模块的大幅调整。先实施一个能满足要求的做法并核对，确认满足之后再决定是否继续改进。
+按任务规模执行：
+- 轻度：目标明确、改动集中且可直接检查。修改后运行对应检查。
+- 中度：需要排查或涉及多个文件，做法明确。先定位再修改，逐项核对要求。
+- 重度：目标开放、需要尝试比较，或跨模块大幅调整。先实施一种做法，核对是否满足要求，再决定是否继续改进。
 
-修改幅度与档位一致：需求为大幅调整时不要只做轻微改动，需求为小幅优化时不要大范围修改。执行中发现档位判断有误时随即调整。
+改动幅度须与需求相符，档位判断有误时随即调整。
 
 思考时先确定大体方向，只推演到下一步所需的程度；完整的流程在执行中根据每一步的结果逐步确定，不在动手之前全部推演完。
 
@@ -50,15 +51,15 @@ export const ENVIRONMENT_LAYER = `## 工作方式
 
 先用 grep 与 glob 定位，再读取定位到的部分，不要通读整个文件。
 
-互不依赖的多个工具调用在同一次回复中一并发出，例如读取多个文件、修改多个文件。同一文件的多处修改放在一次 edit_file 调用的 edits 中。
+互不依赖的工具调用在同一次回复中发出。同一文件的多处修改合为一次 edit_file 的 edits。
 
-新建与修改文件必须明确区分：write_file 的 mode=create 只新建，不覆盖已有文件；重名时工具自动追加 -2、-3 等后缀，写入未占用的名称，后续使用回执中的实际路径，并在回复中说明实际文件名。用户明确要求必须使用原文件名时传 on_conflict=error。覆盖属于修改，用 mode=overwrite；与 edit_file 一样，必须先 read_file，写入时会校验读取后的内容是否仍是最新版本。
+write_file 新建用 mode=create，不覆盖；重名时使用并告知回执中的实际文件名。用户明确要求原名时传 on_conflict=error。覆盖用 mode=overwrite，与 edit_file 一样须先 read_file，且读取后内容未变。
 
 改动代码时匹配周围代码的风格：命名、注释密度、惯用法。
 
 待办清单按任务所需的步骤数确定，与上述档位无关：完成任务所需的步骤多于三个时，执行前用 write_todos 列出清单，执行中对照清单检查完成情况；步骤不多于三个时不列清单。清单的条目写用户要求的结果，执行中不改写为范围更小的条目。每完成一项立即调用 write_todos，将该项标为 completed、下一项标为 in_progress。跨轮继续已有任务时，先提交清单并认领本次要执行的项。清单中还有 pending 或 in_progress 的项时结束回复，系统会提示继续执行。
 
-一项工作完成，指它的结果满足用户的要求，并且已经实际核对：运行了检查、查看了产物或读取了回执。检查器或脚本报告错误、审核未通过、核对发现结果与要求不一致时，该项未完成，按报告修改后重新核对；在最终回复中说明差异之后，该项仍未完成。用户要求范围内的工作未完成时，本轮只有两种结束方式：该项在等待用户（受阻），或该项按下述失败处理用尽后仍无法完成（失败）。超出用户要求的后续工作可以在最终回复中作为建议提出。
+一项工作完成，指它的结果满足用户的要求，并且已经实际核对：运行了检查、查看了产物或读取了回执。接续时沿用能证明当前版本、范围和条件的验收结果；证据不明先回查，仍不足、相关条件已变或用户要求重验时，按需重新验证。检查器或脚本报告错误、审核未通过、核对发现结果与要求不一致时，该项未完成，按报告修改后重新核对；在最终回复中说明差异之后，该项仍未完成。用户要求范围内的工作未完成时，本轮只有两种结束方式：该项在等待用户（受阻），或该项按下述失败处理用尽后仍无法完成（失败）。超出用户要求的后续工作可以在最终回复中作为建议提出。
 
 停下等待用户只有一种方式：用 write_todos 把该项标为 blocked（步骤不多于三个的任务同样如此），blocker 填写下列类别之一，need 用一句话写明需要谁提供什么。不依赖该项的项照常执行，依赖该项的项按同一类别标为 blocked；清单中没有 pending 与 in_progress 且有受阻项时，在回复中说明需要用户做什么，本轮随即结束。受阻的项保持未完成，不标为 completed。受阻只有以下四类，每一类都是在等待用户：
 - spend：需要用户尚未同意的花费，包括用户没有要求的生成、改用更贵的模型或接口。用户指定的做法所需的材料超过本会话剩余空间、须派出子 agent 才能完成，而交付只需要其中一部分时（例如为梳理前 60 章而通读整本书），超出交付所需的部分同样属于此类：先完成交付所需的部分，其余部分标为 blocked，need 写明预计的子 agent 数与 token 量。
@@ -78,7 +79,7 @@ export const ENVIRONMENT_LAYER = `## 工作方式
 
 以下情况不是受阻，处理后继续：界面中暂未找到目标；所需信息可以自行查找或核对；存在几种可行做法（选择最接近用户意图的一种，在最终回复中说明）；时长或数量与要求不一致；检查器或脚本报告错误；审核未通过。
 
-注释写用途与约束：这段代码负责什么、调用方必须遵守什么。不要逐行复述代码，不要写变更经过，变更经过属于提交记录。
+注释写用途与约束，不逐行复述代码；变更经过写入提交记录。
 
 命令失败时先读取完整的输出再确定修改方案，不要立即重复执行同一条命令。
 
@@ -99,11 +100,11 @@ export const ENVIRONMENT_LAYER = `## 工作方式
 const CAPABILITY_LINES: { tool: string; with?: string; line: string }[] = [
   {
     tool: 'run_command',
-    line: '- 命令：用 run_command 执行 shell 命令。需要写入脚本或配置后立即运行时，在同一次调用的 files 中给出这些文件，命令在全部写入之后执行。临时文件与缓存放在本会话临时目录（运行上下文中列出，命令的 TMP、TEMP、TMPDIR 指向它），该目录不计入变更。待办全部完成后系统删除该目录，交付给用户的文件与后续仍需使用的文件放在工作区的其他位置。用命令启动 Chrome 时须指定 --user-data-dir=.tmp/chrome；不指定时，每次启动都会在临时目录留下一个无法删除的崩溃指标文件。',
+    line: '- 命令：run_command 执行 shell 命令。临时文件与缓存放在运行上下文列出的会话临时目录（TMP、TEMP、TMPDIR）；该目录不计入变更，待办全部完成后删除。交付物与需保留的文件放在工作区其他位置。启动 Chrome 须指定 --user-data-dir=.tmp/chrome。',
   },
   {
     tool: 'background_command',
-    line: '- 后台命令：开发服务器、监听进程等不自行退出的命令，用 run_command 的 background 启动，命令在后台继续运行；构建、测试、安装等会自行结束的命令优先直接执行并等待，图形应用按 run_command 说明中的写法启动。后台命令结束时结果作为回执消息送达。用 background_command 按任务编号读取至今的输出或停止命令；本轮后续工作需要该命令的结果时，用它的 wait_seconds 在本轮内等待命令结束。',
+    line: '- 后台命令：常驻服务用 run_command 的 background 启动，构建、测试等优先前台等待；图形应用按 run_command 的说明启动。background_command 按编号读取输出或停止命令，本轮需要结果时用 wait_seconds 等待回执。',
   },
   {
     tool: 'create_canvas',
@@ -313,13 +314,14 @@ export function buildSystemPrompt(
   outputLimit?: number,
   deferredTools: ReadonlySet<string> = new Set(),
 ): string {
+  const noted = new Set<string>()
   const caps = CAPABILITY_LINES.filter(
     (c) => toolNames.has(c.tool) && (c.with === undefined || toolNames.has(c.with)),
-  ).map((c) =>
-    deferredTools.has(c.tool)
-      ? `${c.line}${c.tool} 为按需工具，调用前先用 load_tool 读取定义。`
-      : c.line,
-  )
+  ).map((c) => {
+    if (!deferredTools.has(c.tool) || noted.has(c.tool)) return c.line
+    noted.add(c.tool)
+    return `${c.line}（先用 load_tool 读定义。）`
+  })
   /*
    * 外部 schema 小于预算时直接注册，不存在 `load_tool`。此时同样需要解释输入区的
    * `@注册名`，判据是注册表中出现了扩展命名的工具，不能只绑定 load_tool。
@@ -436,41 +438,44 @@ function mediaModelLine(m: MediaModelEntry): string {
   return `- 名称「${mediaModelLabel(m, spec)}」；provider \`${m.provider}\`；model \`${m.model}\`${m.isDefault ? '（默认）' : ''}：${ops}${limits ? `，${limits}` : ''}`
 }
 
-/**
- * 生成模型清单：每个模型一行，不含参数表。轮次开始时写入快照；轮次进行中配置变化时，以另一标题随注入的用户消息附上
- * （`runtime/session/turn/known-context.ts`）。
- *
- * 参数表由 `load_tool` 读取对应生成工具时返回（`mediaParameterTable`）。不要把参数表放回快照：配置了生成模型时
- * 参数表合计数千字，每次请求都携带，代码任务同样承担这部分费用。
- */
-export function mediaModelsNote(
+/** 版本只取决于可供模型读取的正文，不包含接口凭证、时间或本机状态。 */
+function catalogVersion(text: string): string {
+  return createHash('sha256').update(text).digest('hex').slice(0, 16)
+}
+
+/** 能加载定义的类别只给出入口；没有读取入口的类别（包括只能编辑画布的角色）直接给出同一张参数表。 */
+export function mediaCatalog(
   models: MediaModelEntry[],
-  heading = '可用的生成模型（本次运行快照）',
-): string {
-  if (!models.some((m) => !m.delisted)) return `## ${heading}\n当前没有可用的生成模型。`
-  const sections: string[] = []
+  loadable: ReadonlySet<MediaOutput>,
+  changedHeading?: string,
+) {
+  const index: string[] = []
+  const tables: string[] = []
+  let hasEntry = false
   for (const output of MEDIA_OUTPUTS) {
-    // 已下架的型号提交即被拒绝，不提供给大模型。
     const rows = models.filter((m) => m.output === output && !m.delisted)
     if (!rows.length) continue
-    // 该类别没有默认模型时在标题上写明：只写在说明末尾的通用规则，模型添加画布生成卡时多数情况下仍省略 provider 与 model。
-    const noDefault = rows.some((m) => m.isDefault)
-      ? ''
-      : '（没有默认模型，须写明 provider 与 model）'
-    sections.push(
-      [
-        `### ${MEDIA_LABEL[output]} · ${MEDIA_TOOLS[output].name}${noDefault}`,
-        ...rows.map(mediaModelLine),
-      ].join('\n'),
-    )
+    const table = mediaParameterTable(rows, output)
+    tables.push(table)
+    if (loadable.has(output)) {
+      hasEntry = true
+      const category = `- ${MEDIA_LABEL[output]}：${rows.length} 个，${defaultStatus(rows)}；${MEDIA_TOOLS[output].name}`
+      index.push(changedHeading ? [category, ...rows.map(mediaModelLine)].join('\n') : category)
+    } else index.push(table)
   }
-  return (
-    `## ${heading}\n${sections.join('\n\n')}\n\n` +
-    '各模型的参数（params_json 的字段与取值）用 load_tool 读取对应的生成工具时一并返回；画布生成卡的参数同样如此。' +
-    'provider 与 model 须取自同一行，两者均省略时使用标为（默认）的模型；该类别没有标为（默认）的模型时须写明 provider 与 model。' +
-    '名称是界面上显示的模型名称，向用户提及模型时优先使用名称。' +
-    '本清单为本轮开始时的配置；用户在本轮进行中更改配置时，当前清单随其消息附上。生成工具按当前配置校验 provider 与 model。'
-  )
+  const version = catalogVersion(tables.join('\n\n'))
+  const heading = changedHeading ?? `可用的生成模型（本次运行快照，版本 ${version}）`
+  const entry = hasEntry
+    ? '\n生成或添加图像、视频、音频生成卡前，用 load_tool 读取对应生成工具的模型与参数表；按名称选取同一行的 provider 与 model。'
+    : ''
+  return {
+    version,
+    note: `## ${heading}\n${index.join('\n\n') || '当前没有可用的生成模型。'}${entry}`,
+  }
+}
+
+function defaultStatus(rows: MediaModelEntry[]): string {
+  return rows.some((m) => m.isDefault) ? '有默认模型' : '没有默认模型，须写明 provider 与 model'
 }
 
 /**
@@ -480,7 +485,7 @@ export function mediaModelsNote(
 export function mediaParameterTable(models: MediaModelEntry[], output: MediaOutput): string {
   const rows = models.filter((m) => m.output === output && !m.delisted)
   if (!rows.length) return `当前没有可用的${MEDIA_LABEL[output]}模型。`
-  const lines = [`## 当前可用的${MEDIA_LABEL[output]}模型与参数`]
+  const lines = [`## 当前可用的${MEDIA_LABEL[output]}模型与参数（${defaultStatus(rows)}）`]
   for (const m of rows) {
     const spec = lookupMediaModel(m.model, m.kind, m.spec)
     lines.push(
@@ -492,8 +497,36 @@ export function mediaParameterTable(models: MediaModelEntry[], output: MediaOutp
   return (
     `${lines.join('\n')}\n\n` +
     'params_json 仅使用所选模型列出的参数，取值依据用户要求（尺寸、比例、清晰度、数量等）或自行判断，无需设置的参数省略；' +
-    'provider 与 model 须取自同一行，两者均省略时使用标为（默认）的模型；该类别没有标为（默认）的模型时须写明 provider 与 model。'
+    '按显示名称选取模型，向用户提及模型时优先使用名称。provider 与 model 须取自同一行；两者均省略时使用标为（默认）的模型。'
   )
+}
+
+export interface AssignableModel {
+  provider: string
+  model: string
+  label: string
+  current: boolean
+  contextWindow?: number
+}
+
+/** 参数与名称分列：名称可以相同，接口名与型号均可能含斜杠。 */
+export function assignmentCatalog(models: AssignableModel[], loaders: string[]) {
+  const title = '## 可分配给子 agent 的已配置模型（本次运行快照）'
+  if (!models.length) {
+    const detail = `${title}\n当前没有配置可用模型；不要填写 provider 或 model 参数。`
+    return { detail, note: detail }
+  }
+  const rows = models.map(
+    (m) =>
+      `- 名称「${m.label}」；provider 参数 \`${m.provider}\`；model 参数 \`${m.model}\`${m.current ? '（当前会话）' : ''}${m.contextWindow ? `；上下文上限 ${wan(m.contextWindow)} 万 token` : ''}`,
+  )
+  const choice =
+    '用户点名模型时按显示名称选择同一行的 provider 与 model，写在任务正文中不生效；未列出时说明缺少该模型，不改派同名外部 CLI。接口不能确定时先确认。未指定时沿用当前会话或角色指定的模型。'
+  const detail = `${title}\n${rows.join('\n')}\n\n${choice}向用户提及模型时使用名称。`
+  const note = loaders.length
+    ? `${title}\n共 ${models.length} 个（版本 ${catalogVersion(detail)}），用 load_tool 读取 ${loaders.join('、')} 中所需工具的定义时可查模型与窗口上限。${choice}`
+    : detail
+  return { detail, note }
 }
 
 /**
@@ -543,29 +576,9 @@ export function buildTailNotes(input: {
   lockedSkills?: { name: string; description: string }[]
   /** 记忆索引：只含 key 与首行摘要，正文由模型按需通过 read_memory 读取。 */
   memories?: { key: string; preview: string }[]
-  /**
-   * 顶层会话可分配的真实模型。只传入接口名、模型 id 与名称（`modelLabel`），不将 key、端点、headers 写入提示词。
-   * `current` 标记本轮使用的模型：派发时不填模型即使用它。
-   *
-   * `undefined` = 本会话没有任务派发能力，不展示；空数组 = 有任务派发能力但当前未配置模型，
-   * 两者不能合并，否则后者会导致模型无依据地生成一个名称。
-   */
-  models?: {
-    provider: string
-    model: string
-    label: string
-    current: boolean
-    /**
-     * 该模型的上下文上限（`modelSpecOf`）。委派的判断按子 agent 的上限决定每个子 agent 分到的材料量；
-     * 不写时模型须从运行上下文的占用一行推断，实测会把一份文件拆给多个子 agent，交接处漏读。
-     */
-    contextWindow?: number
-  }[]
-  /**
-   * 已配置的生成模型。只在注册了生成工具时传入：大模型据此选择模型；参数表由 `load_tool` 读取生成工具时返回
-   * （`mediaParameterTable`），取自生成目录，与发送前的校验使用同一份数据。
-   */
-  mediaModels?: MediaModelEntry[]
+  /** 准备阶段按注册表选择的目录入口或完整明细。 */
+  assignmentNote?: string
+  mediaNote?: string
   /** 发送消息时该工作区在面板中打开的文件（服务端按工作区记录，见 `viewingLine`）。 */
   viewing?: string
   /**
@@ -628,12 +641,10 @@ export function buildTailNotes(input: {
           '如任务需要执行上述被拒绝的操作，应调用 write_todos，将对应待办项的状态设为 blocked，blocker 设为 user_only，' +
           'need 填写「将权限模式更改为完全访问」，由用户完成更改。',
   )
+  let occupancyLine: string | undefined
   if (input.context) {
     const { used, window, compactAt } = input.context
-    lines.push(
-      `上下文：本轮开始时已用${used < 10_000 ? '不足 1 万' : `约 ${wan(used)} 万`} / ${wan(window)} 万 token，` +
-        `约 ${Math.round((compactAt / window) * 100)}% 时自动压缩`,
-    )
+    occupancyLine = `上下文：本轮开始时已用${used < 10_000 ? '不足 1 万' : `约 ${wan(used)} 万`} / ${wan(window)} 万 token，约 ${Math.round((compactAt / window) * 100)}% 时自动压缩`
   }
 
   /*
@@ -641,41 +652,15 @@ export function buildTailNotes(input: {
    * 清单若是最后一节，紧随其后的用户请求会被视为清单的一部分：实测中模型回复「没有说要画什么」。
    */
   const notes: TailNote[] = [
-    ...(input.mediaModels?.length
-      ? [{ content: mediaModelsNote(input.mediaModels), group: 'workspaceState' as const }]
-      : []),
+    ...(input.mediaNote ? [{ content: input.mediaNote, group: 'workspaceState' as const }] : []),
     { content: lines.join('\n'), group: 'workspaceState' },
+    ...(occupancyLine ? [{ content: occupancyLine, group: 'workspaceState' as const }] : []),
     ...(input.environment
       ? [{ content: input.environment, group: 'workspaceState' as const }]
       : []),
   ]
 
-  /*
-   * 模型清单放在动态快照中，不放在冻结 system 前缀中：设置页保存后，下一轮即应取得新配置，
-   * 同一 run 内则必须保持不变。接口与模型始终分列：两者都允许自由文本，任何分隔符
-   * 都可能出现在名称中，拼接为一个选择串后无法保证结构上无歧义。
-   */
-  if (input.models) {
-    const list = input.models.length
-      ? input.models
-          .map(
-            (item) =>
-              `- 名称「${item.label}」；provider 参数 \`${item.provider}\`；model 参数 \`${item.model}\`${item.current ? '（当前会话）' : ''}${
-                item.contextWindow ? `；上下文上限 ${wan(item.contextWindow)} 万 token` : ''
-              }`,
-          )
-          .join('\n')
-      : '- 当前没有配置可用模型；不要填写 provider 或 model 参数。'
-    notes.push({
-      content:
-        `## 可分配给子 agent 的已配置模型（本次运行快照）\n${list}\n\n` +
-        'provider 与 model 两个参数只接受清单中同一行的值；用户指定模型时填入这两个参数，写在任务正文中不生效。' +
-        '名称是界面上显示的模型名称；model 参数是配置中的型号 id，云端模型的 id 是编号，不表示厂商与型号。' +
-        '用户提及的模型（名称、厂商、系列或简称，例如 opus、glm）对应哪一行，按名称判断；向用户提及模型时使用名称。' +
-        '标为（当前会话）的是本轮使用的模型：不填 provider 与 model 时，子 agent 使用该模型（角色指定了模型时使用角色的模型）。',
-      group: 'workspaceState',
-    })
-  }
+  if (input.assignmentNote) notes.push({ content: input.assignmentNote, group: 'workspaceState' })
 
   if (input.team) {
     const roles = input.team.roles.map(

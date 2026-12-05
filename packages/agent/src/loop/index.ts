@@ -16,20 +16,14 @@
  */
 
 import type { ChatRequest, ProviderEvent, WireMessage } from '@qywork/ai'
-import {
-  estimateMessage,
-  estimateMessages,
-  estimateRequest,
-  ProviderError,
-  reasoningReplay,
-} from '@qywork/ai'
+import { estimateMessage, estimateMessages, ProviderError, reasoningReplay } from '@qywork/ai'
 import type { AgentEvent, ContextOmitted } from '@qywork/core'
 import { emptyOmitted, log, waitOrAbort } from '@qywork/core'
 import { stepStamp } from '../compaction.ts'
 import { foldsBeforeNextDecision } from '../delivery.ts'
 import { describeDrift, PrefixAudit } from '../prefix-audit.ts'
 import { sendTurn } from './attempt.ts'
-import { compactBeforeSend } from './compact.ts'
+import { compactBeforeSend, recoverFromDroppedInput } from './compact.ts'
 import { contextEvent } from './context.ts'
 import {
   assembleMessages,
@@ -37,6 +31,7 @@ import {
   declaredMaxOutput,
   envelopeHashOf,
   materialize,
+  measureRequest,
   mediaCapabilitiesOf,
 } from './request.ts'
 import { type LoopHost, RunState, TurnState } from './run-state.ts'
@@ -138,7 +133,7 @@ export class AgentLoop {
 
         // 每轮装配一次请求体，携带本轮的中断信号 `input.signal`；同一轮的重发复用这份请求体。
         const req = this.buildRequest(run)
-        const turn = new TurnState(run, req, breakdownOf(req, run.density))
+        const turn = new TurnState(run, req, breakdownOf(req, run.density, this.deps.adapter.spec))
         run.rebaseAnchor(turn.req, turn.breakdown)
 
         if ((yield* compactBeforeSend(host, run, turn)) === 'interrupted') break
@@ -150,7 +145,18 @@ export class AgentLoop {
 
         if ((yield* sendTurn(host, run, turn)) === 'continued') continue
         if (!settleResponse(run, turn)) break
-        yield contextEvent(host, run, turn, estimateRequest(turn.req, run.density))
+        yield contextEvent(
+          host,
+          run,
+          turn,
+          measureRequest(turn.req, this.deps.adapter.spec, run.density),
+        )
+
+        if (turn.droppedInput && !run.droppedInputRecovered) {
+          const recovered = yield* recoverFromDroppedInput(host, run, turn)
+          if (recovered === 'interrupted') break
+          if (recovered === 'recovered') continue
+        }
 
         const next =
           turn.unusableNote || !turn.calls.length

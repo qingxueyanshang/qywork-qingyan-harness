@@ -1843,8 +1843,15 @@ describe('压缩记录带压缩后占用与边界', () => {
         const reported = first
         first = false
         for await (const ev of base.stream(req)) {
-          if (reported && ev.type === 'usage') {
-            yield { ...ev, usage: { ...ev.usage, inputTokens: 850_000, outputTokens: 0 } }
+          if (ev.type === 'usage') {
+            yield {
+              ...ev,
+              usage: {
+                ...ev.usage,
+                inputTokens: reported ? 850_000 : estimateRequest(req, base.spec.density),
+                outputTokens: 0,
+              },
+            }
           } else yield ev
         }
       },

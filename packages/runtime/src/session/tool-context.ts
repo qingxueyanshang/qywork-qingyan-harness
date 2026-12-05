@@ -17,6 +17,7 @@ import {
   updateGoal,
 } from '@qywork/store'
 import {
+  AssignableModelsPort,
   BrowserSearchPort,
   CanvasPort,
   FileReadPort,
@@ -47,6 +48,7 @@ export function makeToolContext(
   target: string | ModelRef,
   adapter: LlmAdapter,
   conversationId: ConversationId,
+  assignmentTable?: string,
 ): ToolContextBase {
   const model = typeof target === 'string' ? target : target.model
   const secrets = collectSecrets(session.opts.config, session.extensions?.mcpConfig.servers)
@@ -79,6 +81,7 @@ export function makeToolContext(
     sink: new RuntimeSink(session.opts.store, session.opts.content, runId),
     // 装配方的端口加上本会话按会话与本轮绑定的端口，合为本轮的同一份集合。
     port: session.ports.with([
+      ...(assignmentTable ? [provide(AssignableModelsPort, assignmentTable)] : []),
       /*
        * 读取记录绑定到会话，而不是 run。
        *

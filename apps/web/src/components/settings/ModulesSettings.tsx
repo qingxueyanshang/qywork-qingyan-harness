@@ -151,7 +151,7 @@ function CompactPercentRow(props: { tier: CompactTier }) {
   )
 }
 
-/** 「会话读取」组的自动压缩比例：标签行之后每档一行滑块。配置加载完成后才渲染滑块，理由同分组开关。 */
+/** 「会话读取」组的自动压缩比例与闲时压缩开关。配置加载完成后才渲染控件，理由同分组开关。 */
 function CompactPercentRows() {
   return (
     <>
@@ -160,6 +160,16 @@ function CompactPercentRows() {
       </div>
       <Show when={config()}>
         <For each={COMPACT_TIERS}>{(tier) => <CompactPercentRow tier={tier} />}</For>
+        <Row
+          label="闲时压缩"
+          hint="会话闲置超过缓存有效期且上下文占用较高时，在后台自动压缩（默认关闭）。"
+        >
+          <OnOff
+            label="闲时压缩"
+            on={config()?.idleCompaction === true}
+            onPick={(on) => void patchConfig({ idleCompaction: on })}
+          />
+        </Row>
       </Show>
     </>
   )

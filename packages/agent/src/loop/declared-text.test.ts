@@ -12,7 +12,7 @@
 
 import { describe, expect, test } from 'bun:test'
 import type { ChatRequest, ContentBlock, LlmAdapter, ProviderEvent, WireMessage } from '@qywork/ai'
-import { estimateMessage, estimateRequest, estimateText, textFeatures } from '@qywork/ai'
+import { estimateMessage, estimateRequestForSpec, estimateText, textFeatures } from '@qywork/ai'
 import { condenseMessage } from '../compaction.ts'
 import { batchRemaining, chargeBatchBudget, outcomeTokens } from '../delivery.ts'
 import { AgentLoop } from '../index.ts'
@@ -152,7 +152,7 @@ describe('经 AgentLoop 的占用读数、锚点准入与投递额度', () => {
       ...base,
       async *stream(req: ChatRequest): AsyncGenerator<ProviderEvent, void, unknown> {
         sent.push(req)
-        const real = estimateRequest(replaced(req), d)
+        const real = estimateRequestForSpec(replaced(req), base.spec)
         for await (const ev of base.stream(req)) {
           yield ev.type === 'usage'
             ? { ...ev, usage: { ...ev.usage, inputTokens: real, outputTokens: 0 } }
@@ -229,7 +229,7 @@ describe('经 AgentLoop 的占用读数、锚点准入与投递额度', () => {
     expect(JSON.stringify(sent[1]!.messages)).toContain(MARKER)
     const body = estimateText(BODY, d)
     // 本地估算等于上游收到的、标记替换为正文之后的请求的估算。
-    expect(opened[1]!.measured).toBe(estimateRequest(replaced(sent[1]!), d))
+    expect(opened[1]!.measured).toBe(estimateRequestForSpec(replaced(sent[1]!), base.spec))
     expect(opened[1]!.occupancy!).toBeGreaterThan(body)
     // 上游回报在准入上限之内，作为锚点。
     expect(anchored).toEqual([true, true])

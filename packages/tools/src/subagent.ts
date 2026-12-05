@@ -14,6 +14,7 @@
 
 import {
   DelegatePort,
+  definePort,
   type SubagentSummary,
   TodoPort,
   type ToolContext,
@@ -53,8 +54,18 @@ export async function resolveSubagentRef(
   }
 }
 
+/** 可分配模型的本轮只读清单，含显示名称、接口、型号与窗口。 */
+export const AssignableModelsPort = definePort<string>('assignableModels')
+
+export function deferredAssignment(brief: string): NonNullable<ToolSpec['deferred']> {
+  return { brief, detail: (ctx) => ctx.port(AssignableModelsPort) ?? null }
+}
+
 export const subagentTool: ToolSpec = {
   name: 'subagent',
+  deferred: deferredAssignment(
+    '委派单项任务或续接已有子 agent，两个及以上用 workflow；点名模型时按可分配模型清单选取接口与型号',
+  ),
   description:
     '把一项任务委派给一个子 agent。派发后立即返回，子 agent 完成后回执会作为一条消息送到本会话，不要为了等待回执反复调用。' +
     '目标由填写的字段决定：填 role 按角色新建，填 cli 派给外部 CLI，只填 name 新建临时子 agent，填 subagent 续接本会话已有的子 agent；' +
@@ -99,13 +110,12 @@ export const subagentTool: ToolSpec = {
       },
       provider: {
         type: 'string',
-        description:
-          '仅在填写 model 时填写：逐字使用运行上下文「已配置模型」清单中同一行的 provider 参数。',
+        description: '仅在填写 model 时填写：逐字使用可分配模型清单中同一行的 provider 参数。',
       },
       model: {
         type: 'string',
         description:
-          '用户指定模型时填写：按名称在运行上下文「已配置模型」清单中确定对应的一行，逐字使用该行的 model 参数，并同时填写对应 provider。' +
+          '用户指定模型时填写：按名称在可分配模型清单中确定对应的一行，逐字使用该行的 model 参数，并同时填写对应 provider。' +
           '写在 task 正文中不生效，子 agent 不会自行切换模型。' +
           '不填时使用当前会话的模型（角色指定了模型时使用角色的模型）。只在新建时生效；外部 CLI 使用其自身的模型，填写会被拒绝。',
       },

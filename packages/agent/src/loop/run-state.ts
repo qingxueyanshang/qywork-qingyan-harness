@@ -14,7 +14,7 @@ import type {
   WireMessage,
   WireToolCall,
 } from '@qywork/ai'
-import { estimateMessages, estimateRequest } from '@qywork/ai'
+import { estimateMessages } from '@qywork/ai'
 import type {
   ContextBreakdown,
   ContextOmitted,
@@ -29,7 +29,7 @@ import { type SummaryTrace, stepStamp } from '../compaction.ts'
 import { EventQueue } from '../event-queue.ts'
 import { MAX_CYCLE_WIDTH, type ProgressEvidence, repeatsNoProgress } from '../progress.ts'
 import type { ToolContextBase, ToolRegistry } from '../registry.ts'
-import { type CompactThreshold, envelopeHashOf, runDensity } from './request.ts'
+import { type CompactThreshold, envelopeHashOf, measureRequest, runDensity } from './request.ts'
 import type { CompactionPort, LoopDeps, LoopPersistence, RunInput } from './types.ts'
 
 /** 相同轮次第二次出现时提供给模型的事实，文本陈述的是第三次即停止的规则。 */
@@ -114,6 +114,12 @@ export class RunState {
    */
   overflowRecovered = false
   /**
+   * 本 run 是否已因「上游计入输入骤降（会话历史未完整送达）」尝试过一次自动压缩恢复。
+   * 约束与 `overflowRecovered` 相同：同一情形只自动压缩一次，避免压缩后上游仍丢历史时无限循环；
+   * 收到一次正常可信的带用量回执后复位。
+   */
+  droppedInputRecovered = false
+  /**
    * 上次尝试压缩时的 transcript 长度高水位。这是进展判据，不是次数限制。
    *
    * run 内 `input.history` 不变，新的可折叠单元只可能来自 transcript 追加，
@@ -174,6 +180,9 @@ export class RunState {
     this.threshold = {
       contextWindow: deps.adapter.spec.contextWindow,
       compactPercent: input.compactPercent,
+      ...(input.economicSoftCapTokens !== undefined
+        ? { economicSoftCapTokens: input.economicSoftCapTokens }
+        : {}),
     }
     this.contextEstimate = input.contextEstimate
     this.imagesRejected = input.imagesRejected === true
@@ -264,7 +273,7 @@ export class RunState {
    * 两个结论都会写入请求。
    */
   occupancyOf(req: ChatRequest): number {
-    return this.meter(this.anchor ? 0 : estimateRequest(req, this.density)).tokens
+    return this.meter(this.anchor ? 0 : measureRequest(req, this.adapter.spec, this.density)).tokens
   }
 
   /** 无进展判据：重复满三次即停止；满两次时先将重复的事实提供给模型。 */
@@ -385,6 +394,8 @@ export class TurnState {
    * 非 null 时本轮的工具调用不执行，本轮以 provider_error 停止（`concludeWithoutTools`）。
    */
   unusableNote: string | null = null
+  /** 本轮响应是否因上游回报的输入量低于下限（会话历史未完整送达）而不可用，与模型拒答区分。 */
+  droppedInput = false
   /** 本次请求 provider 回报的 usage。null 表示未回报，不要用累计值代替。 */
   turnUsage: ProviderUsage | null = null
   /** 本次尝试写入请求账的本地估算（`measuredInputTokens`）。收尾时据此判定 usage 能否作为占用锚点。 */

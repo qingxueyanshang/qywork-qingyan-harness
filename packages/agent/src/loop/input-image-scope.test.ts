@@ -262,7 +262,7 @@ test('模型不接受图片时替换为文字注记，切换回支持图片的�
 test('压缩收纳带图片的结果后请求中没有图片，信封带标记', async () => {
   const adapter = capturingAdapter()
   await askOnce(adapter, persistence(), [USER, ...wave('pr_gen', 'shot')], 'rn_condensed', {
-    project: (messages) => messages.map(condenseMessage),
+    project: (messages) => messages.map((m) => condenseMessage(m)),
   })
   expect(imagesIn(adapter.seen[0])).toEqual([])
   const tools = (adapter.seen[0]?.messages ?? []).filter((m) => m.role === 'tool')

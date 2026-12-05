@@ -431,4 +431,61 @@ describe('GLM 5.3 与 Grok 4.7 官方协议映射', () => {
     )
     expect(buildInput(messages, 'none').some((i) => i.type === 'reasoning')).toBe(false)
   })
+
+  test('Grok 4.6 与 4.5 在 Responses 上发送 prompt_cache_key、encrypted_content 与原生 schema', async () => {
+    for (const model of ['grok-4.6', 'grok-4.5']) {
+      const { body } = await exchange(
+        model,
+        'openai_responses',
+        [{ type: 'response.completed', response: { status: 'completed', output: [] } }],
+        {
+          messages: [
+            {
+              role: 'assistant',
+              content: '已读',
+              responseReasoning: reasoning,
+              toolCalls: [{ id: 'c1', name: 'read_file', arguments: { path: 'a.ts' } }],
+            },
+            { role: 'tool', toolCallId: 'c1', content: '内容' },
+          ],
+        },
+      )
+      expect(body.prompt_cache_key).toBe('stable-conversation')
+      expect(body.include).toEqual(['reasoning.encrypted_content'])
+      expect((body.input as unknown[])[0]).toEqual(reasoning.items[0])
+      expect(body.tools).toEqual([
+        {
+          type: 'function',
+          name: tools[0]!.name,
+          description: tools[0]!.description,
+          parameters: tools[0]!.parameters,
+        },
+      ])
+    }
+  })
+
+  test('收敛默认契约后，Gemini 3.x、Kimi、GLM 5.2 与 MiniMax M3 在 Chat 上发送原生 schema 且不发送 prompt_cache_key', async () => {
+    const frames = [{ choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }] }]
+    for (const model of [
+      'gemini-3.8-flash',
+      'gemini-3.1-pro-preview',
+      'kimi-k3.1-pro',
+      'glm-5.2',
+      'MiniMax-M3',
+      'qwen3.7-flash',
+    ]) {
+      const { body } = await exchange(model, 'openai_chat_completions', frames)
+      expect(body.prompt_cache_key).toBeUndefined()
+      expect(body.tools).toEqual([
+        {
+          type: 'function',
+          function: {
+            name: tools[0]!.name,
+            description: tools[0]!.description,
+            parameters: tools[0]!.parameters,
+          },
+        },
+      ])
+    }
+  })
 })

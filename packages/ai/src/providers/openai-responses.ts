@@ -58,8 +58,8 @@ import {
   ProviderError,
   streamErrorOf,
 } from '../errors.ts'
+import { estimateRequestForSpec } from '../policy.ts'
 import { readSse, SSE_DONE, sseJson } from '../sse.ts'
-import { estimateRequest } from '../tokens.ts'
 import { newTrace, readTransport, traceFetch } from '../transport.ts'
 import type {
   ChatRequest,
@@ -108,7 +108,7 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
   async *stream(req: ChatRequest): AsyncGenerator<ProviderEvent, void, unknown> {
     const body = this.buildBody(req)
 
-    yield { type: 'request_prepared', measuredInputTokens: estimateRequest(req, this.spec.density) }
+    yield { type: 'request_prepared', measuredInputTokens: estimateRequestForSpec(req, this.spec) }
 
     const usage: ProviderUsage = {
       inputTokens: 0,

@@ -17,6 +17,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { DelegatePort, type ToolContext, type ToolSpec } from '@qywork/agent'
 import { EFFORT_ORDER, isEffortLevel } from '@qywork/core'
+import { deferredAssignment } from './subagent.ts'
 
 /** 角色配置文件的路径。与 `runtime` 的 `TEAM_CONFIG` 取值相同：`runtime` 负责加载，本文件负责写入。 */
 const TEAM_CONFIG = '.qy/team.json'
@@ -26,7 +27,9 @@ const ID_OK = /^[a-zA-Z0-9_-]{1,40}$/
 
 export const defineRoleTool: ToolSpec = {
   name: 'define_role',
-  deferred: { brief: '用户明确要求创建或修改角色时（含 /role 命令），把角色定义写入工作区' },
+  deferred: deferredAssignment(
+    '用户明确要求创建或修改角色时（含 /role 命令），把角色定义写入工作区',
+  ),
   description:
     '用户明确要求创建或修改角色时（/role 命令或明确的文字要求），把角色写入工作区的 .qy/team.json；' +
     '用户未要求时不创建。角色是持久定义：有自己的系统提示词、可选的模型、思考强度与工具范围，' +
@@ -46,12 +49,12 @@ export const defineRoleTool: ToolSpec = {
       systemPrompt: { type: 'string', description: '角色的系统提示词：身份、纪律、产出要求' },
       provider: {
         type: 'string',
-        description: '指定模型时，同时逐字填写运行上下文「已配置模型」清单中的 provider 参数',
+        description: '指定模型时，同时逐字填写可分配模型清单中的 provider 参数',
       },
       model: {
         type: 'string',
         description:
-          '指定模型：按名称在运行上下文「已配置模型」清单中确定对应的一行，逐字填写该行的 model 参数，并同时填写 provider。留空时使用当前会话的模型',
+          '指定模型：按名称在可分配模型清单中确定对应的一行，逐字填写该行的 model 参数，并同时填写 provider。留空时使用当前会话的模型',
       },
       effort: {
         type: 'string',

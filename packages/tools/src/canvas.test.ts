@@ -293,6 +293,7 @@ describe('canvas 工具', () => {
     expect(out.message.match(/核对画面：用 read_file/g)).toHaveLength(1)
     expect(out.fileChanges).toEqual([{ path: 'generated/a.png', changeType: 'created' }])
     expect(out.data?.results).toHaveLength(3)
+    expect(out.data?.paths).toBeUndefined()
   })
 
   /**
@@ -302,7 +303,8 @@ describe('canvas 工具', () => {
   test('read 不提供路径时列出画布；提供路径时为概况，提示词只写字数；node 给出时为这些卡的全文', async () => {
     const { port } = fakePort(DONE)
     const list = await readCanvasTool.fn({}, ctx(port))
-    expect(list.message).toContain('分镜/第二集.canvas.json')
+    expect(list.data?.canvases).toContain('分镜/第二集.canvas.json')
+    expect(list.message).not.toContain('分镜/第二集.canvas.json')
     const one = await readCanvasTool.fn({ path: 'board.canvas.json' }, ctx(port))
     expect(one.message).toContain('- id1 文件「小满」（组：图片）角色/小满.png（正常）')
     expect(one.message).toContain(
@@ -319,6 +321,10 @@ describe('canvas 工具', () => {
       ctx(port),
     )
     expect(missing.status).toBe('failure')
+    // 结构化结果随回执进入模型上下文：只写路径与所读的卡，不含画布正文，概况不写提示词的约定因此成立。
+    expect(one.data).toEqual({ path: 'board.canvas.json' })
+    expect(full.data).toEqual({ path: 'board.canvas.json', nodes: ['id2'] })
+    expect(JSON.stringify(one.data)).not.toContain('走出校门')
     port.read = async () => {
       const v = view()
       return { ...v, doc: { ...v.doc, edges: [] } }
@@ -533,7 +539,7 @@ describe('canvas 工具', () => {
       ctx(port),
     )
     expect(ok.status).toBe('success')
-    expect(ok.message).toContain('$x = id9')
+    expect(ok.data?.refs).toEqual({ $x: 'id9' })
     expect(seen.edits).toEqual([[{ op: 'add_generate', ref: '$x', output: 'image' }]])
     const bad = await editCanvasTool.fn(
       { path: 'board.canvas.json', ops_json: '{"op":"remove"}' },
@@ -611,8 +617,12 @@ describe('canvas 工具', () => {
 
   test('edit 回执只列改动的卡与端口跳过的条目，未改动的卡不写入，移动的卡只写名称', async () => {
     const { port } = fakePort(DONE)
+    const changed = view()
+    const card = changed.doc.nodes.find((n) => n.id === 'id2')!
+    if (card.type !== 'generate') throw new Error('缺少生成卡')
+    card.prompt = '操场'.repeat(20_000)
     port.edit = async () => ({
-      view: view(),
+      view: changed,
       refs: {},
       skipped: [{ at: 1, error: '「镜头9」不存在' }],
       changed: ['id2'],
@@ -632,11 +642,12 @@ describe('canvas 工具', () => {
     )
     expect(out.message).toContain('- 第 2 条（remove「镜头9」）：「镜头9」不存在')
     expect(out.message).toContain('替换：第 1 条（replace_text「视频1」） 2 处')
-    expect(out.message).toContain('提示词：@[id1] 走出校门')
+    expect(out.message).toContain('id2：prompt')
+    expect(out.message).not.toContain('操场')
     expect(out.message).not.toContain('文件「小满」')
     expect(out.message).toContain('位置或尺寸改变：「小满」')
     expect(out.message).toContain('删除：「旧卡」')
-    expect(out.message).toContain('未改动的卡用 read_canvas 的 node 按名称读取全文')
+    expect(out.message).not.toContain('布局')
     port.edit = async () => ({
       view: view(),
       refs: {},

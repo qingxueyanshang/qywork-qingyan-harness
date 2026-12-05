@@ -86,12 +86,13 @@ import { DesktopCoordinator } from './desktop/coordinator.ts'
 import { createGitWatch } from './git-watch.ts'
 import { handleHello } from './handshake.ts'
 import { CORS_HEADERS, hostLabel, type WebSource, withCors } from './http-util.ts'
+import { startIdleCompaction } from './idle-compaction.ts'
 import { extractToken, Pairing, timingSafeEqual } from './pairing.ts'
 import { servePluginUi } from './plugin-ui.ts'
 import { type PowerPort, startPowerGuard } from './power.ts'
 import { sanitizeProcessExitObservation } from './process-exit.ts'
 import { RenderQueue } from './render/queue.ts'
-import { submitMessage } from './run-control.ts'
+import { compactConversation, submitMessage } from './run-control.ts'
 import { RunManager } from './runs.ts'
 import { startScheduler } from './scheduler.ts'
 import { squarePort } from './square/port.ts'
@@ -141,6 +142,8 @@ export interface ServeOptions {
    * 不要用它调节生产精度：到期判定以分钟为单位，修改此值只会增加无效的 tick。
    */
   schedulerTickMs?: number
+  /** 后台闲时压缩的扫描间隔，毫秒。仅用于回归测试。 */
+  idleCompactionTickMs?: number
   /**
    * 系统电源接口。传入时任务运行期间阻止系统睡眠，并按下一次定时任务唤醒系统，见 `power.ts`。
    * 未传入时不调整系统电源状态：回归测试创建的服务不应向本机登记请求与唤醒定时器。
@@ -498,6 +501,37 @@ export function serve(opts: ServeOptions) {
       submit: submitSchedule,
     },
     opts.schedulerTickMs,
+  )
+
+  /* 后台闲时压缩调度。开关默认关闭，开启后经由同一个 `compactConversation` 执行并向前台广播。 */
+  const idleCompaction = startIdleCompaction(
+    {
+      store: opts.store,
+      config: opts.config,
+      canStart: () => !runs.updating,
+      isBusy: (id) => runs.isBusy(id),
+      compact: (id) =>
+        compactConversation(
+          id,
+          {
+            store: opts.store,
+            content,
+            config: opts.config,
+            bus,
+            runs,
+            subagents,
+            commands,
+            canvas,
+            office,
+            renders,
+            ...(browser ? { browser } : {}),
+            ...(desktop ? { desktop } : {}),
+            ...cloudDeps,
+          },
+          { trigger: 'automatic' },
+        ),
+    },
+    opts.idleCompactionTickMs,
   )
 
   /* 运行中的会话与画布生成都计入忙碌：更新占位与阻止睡眠使用同一判据。 */
@@ -969,6 +1003,7 @@ export function serve(opts: ServeOptions) {
       log.info('server', '停止服务', { port: boundPort })
       extensionsLoading.abort()
       scheduler.stop()
+      idleCompaction.stop()
       power?.stop()
       gitWatch.stop()
       offBrowserHost?.()

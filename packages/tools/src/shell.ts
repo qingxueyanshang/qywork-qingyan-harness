@@ -530,32 +530,16 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
       // 三档各写一遍必然出现偏差。bash 直接执行 `.ps1`、PowerShell 直接执行 `.sh`、
       // 两者直接执行 `.py`，都会失败并报告命令未找到。
       '执行其他解释器的脚本需显式调用对应解释器。' +
-      '在工作区中执行一条命令并返回 stdout/stderr 与退出码。' +
-      '用于构建、测试、包管理、git 等操作。命令会流式回传输出。' +
-      '需要写入脚本或配置文件后立即运行时，在同一次调用的 files 中给出这些文件：执行命令前依次写入，全部写入成功后才执行命令。' +
+      '在工作区执行构建、测试等命令，流式返回 stdout/stderr 和退出码。脚本或配置需写入后立即执行时使用 files；仅在全部写入成功后执行。' +
       (opts.background
-        ? `未指定 background 时等待命令结束；等待超过 wait_seconds（缺省 ${FOREGROUND_WAIT_SECONDS} 秒）、等待期间用户发来消息，` +
-          '或命令连续 timeout_ms 没有输出且进程树空闲时，命令转入后台继续运行，本次结果给出任务编号与已产生的输出。' +
-          '已在后台的命令出现同样的情况时，以一条消息告知。' +
-          '转入后台之后按已产生的输出与已用时长判断：需要结果时用 background_command 的 wait_seconds 继续等待，' +
-          '判断无法在合理时间内完成时停止该命令并调整做法。' +
-          '后台命令结束时结果作为回执消息送达；用 background_command 按任务编号读取至今的输出、等待命令结束或停止命令。'
+        ? '默认在前台等待；超过 wait_seconds、用户发来消息或连续 timeout_ms 无输出且进程树空闲时转入后台，返回任务编号与已有输出。' +
+          '转入后台后无输出且空闲时通知，结束时发送回执。按编号用 background_command 读取输出；本轮需要结果时优先用 wait_seconds 等待。' +
+          '根据输出与用时判断，无法在合理时间内完成时停止并调整做法。'
         : '') +
-      `启动图形应用（带窗口、不自行退出的程序）用 ${LAUNCH_APP}：启动后立即返回，应用继续运行，不使用 background。` +
-      '读取文件用 read_file，查找文件用 glob/grep：二者更快且更节省上下文，不要用 cat/find/grep 代替。' +
-      // 输出限长已由本工具完成，这一句用于消除模型自行追加 `| tail` 的理由：
-      // 这类命令要等输入 EOF，而后台进程持有管道时 EOF 永不到达，
-      // 顶层 shell 随之不退出，整条命令挂起直至超时，且无法取得任何输出。
-      '输出会自动限长，超出部分保存到磁盘并在结果中给出 resource id（用 read_resource 取回），' +
-      '因此不要为限长在末尾追加 `| tail` / `| head`：这类命令需读取到 EOF 才输出，' +
-      '而命令派生的后台进程会持续持有管道，EOF 不到达则命令挂起至超时，且没有任何输出返回。' +
-      // 固定时长的 `sleep` 不感知任务是否完成：`sleep 580; ls …` 在任务一分钟内完成时仍阻塞 580 秒。
-      // 带退出条件的循环在任务结束时返回。
-      '等待后台任务时不要 sleep 固定的长时间，用带退出条件的循环' +
-      '（如 `for i in $(seq 60); do [ -f 完成标志 ] && break; sleep 10; done`），任务结束即返回。' +
-      (opts.background
-        ? '等待本工具转入后台的命令时优先用 background_command 的 wait_seconds，命令结束即返回。'
-        : ''),
+      `启动图形应用用 ${LAUNCH_APP}，不使用 background；命令立即返回，应用继续运行。` +
+      '读文件用 read_file，查找用 glob/grep，不用 cat/find/grep 代替。' +
+      '输出自动限长，超出部分按 resource id 用 read_resource 取回。不要为限长追加 `| tail` / `| head`，后台进程持有管道时可能无法等到 EOF。' +
+      '轮询其他后台任务用带退出条件的循环，不要固定长时间 sleep。',
     parameters: {
       type: 'object',
       properties: {
@@ -817,7 +801,7 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
         ctx.signal.removeEventListener('abort', haltWithRun)
         await pipe?.read()
         const watched = await closeWindow()
-        const delivered = deliverStreams(ctx, command, got.stdout, got.stderr)
+        const delivered = deliverStreams(ctx, got.stdout, got.stderr)
         return {
           status: probe.ok ? 'success' : 'failure',
           message:
@@ -865,7 +849,7 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
             const summary = settledSummary(kept, statuses, failureContext(ctx, sandbox.active))
             const notes = droppedNote(out.dropped) + (late.incomplete ? WATCH_INCOMPLETE : '')
             return {
-              receipt: receiptBody(ctx, command, summary.message + notes, kept),
+              receipt: receiptBody(ctx, summary.message + notes, kept, summary.exitCode),
               fileChanges: late.changes,
             }
           }),
@@ -874,7 +858,7 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
         notify = () => owner.port.notify(id, stallNote)
         if (stallDue) notify()
         const now = keptOutput()
-        const delivered = deliverStreams(ctx, command, now.stdout, now.stderr)
+        const delivered = deliverStreams(ctx, now.stdout, now.stderr)
         return {
           status: 'success',
           message:
@@ -894,7 +878,7 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
       ctx.signal.removeEventListener('abort', haltWithRun)
       const statuses = (await pipe?.read()) ?? null
       const watched = await closeWindow()
-      const delivered = deliverStreams(ctx, command, got.stdout, got.stderr)
+      const delivered = deliverStreams(ctx, got.stdout, got.stderr)
       const watchNote = watched.incomplete ? WATCH_INCOMPLETE : ''
       const summary = settledSummary(got, statuses, failureContext(ctx, sandbox.active))
       return {
@@ -986,19 +970,19 @@ function settledSummary(
 }
 
 /**
- * 后台命令结束时的回执正文：判定说明、命令原文与两条输出流的摘录。
+ * 后台命令结束时的回执正文：判定说明、退出码与两条输出流的摘录。
  *
  * 摘录尺寸与前台结果的默认摘录相同，超出部分写入正文库，正文中保留定位符。
  * 不计入投递额度（不调用 `recordBatchSpent`）：回执在任何一次决策之外产生，理由同 `deliverAgentOutput`。
  */
 function receiptBody(
   ctx: ToolContext,
-  command: string,
   summary: string,
   got: CollectedProcess,
+  exitCode: number,
 ): string {
   const encoder = new TextEncoder()
-  const lines = [summary, `命令：${command}`]
+  const lines = [exitCode === 0 ? `${summary}（退出码 0）` : summary]
   for (const [channel, text] of [
     ['stdout', got.stdout],
     ['stderr', got.stderr],
@@ -1009,7 +993,6 @@ function receiptBody(
       sourceType: `shell:${channel}`,
       body: encoder.encode(text),
       mimeType: 'text/plain',
-      query: command,
     })
     lines.push(`${channel}：\n${landed.text}`)
   }
@@ -1206,7 +1189,7 @@ export const backgroundCommandTool: ToolSpec = {
       }
     }
     if (!found) {
-      const running = port.list().map((c) => `${c.id}（${c.command}）`)
+      const running = port.list().map((c) => c.id)
       return {
         status: 'failure',
         message: `本会话没有运行中的后台命令 ${id}；运行中：${running.join('、') || '无'}`,
@@ -1320,13 +1303,12 @@ export const backgroundCommandTool: ToolSpec = {
           : `在等待的 ${seconds} 秒内没有结束，仍在运行，输出为至今的内容`
     }
     if (stopping) port.stop(id)
-    const delivered = deliverStreams(ctx, latest.command, latest.stdout, latest.stderr)
+    const delivered = deliverStreams(ctx, latest.stdout, latest.stderr)
     return {
       status: 'success',
       message:
-        (stopping
-          ? `已停止后台命令 ${id}（${found.command}），输出为停止前的内容`
-          : `后台命令 ${id}（${found.command}）${state}`) + droppedNote(latest.dropped),
+        (stopping ? `已停止后台命令 ${id}，输出为停止前的内容` : `后台命令 ${id}，${state}`) +
+        droppedNote(latest.dropped),
       data: { taskId: id, ...delivered.data },
       ...(delivered.resources.length ? { resources: delivered.resources } : {}),
     }
@@ -1398,7 +1380,6 @@ const NON_INTERACTIVE_ENV: Record<string, string> = {
  */
 function deliverStreams(
   ctx: ToolContext,
-  command: string,
   out: string,
   err: string,
 ): { data: Record<string, unknown>; resources: IntermediateResourceRef[] } {
@@ -1419,7 +1400,6 @@ function deliverStreams(
       sourceType: `shell:${channel}`,
       body: encoder.encode(text),
       mimeType: 'text/plain',
-      query: command,
       budget: excerptBytes(ctx),
     })
 

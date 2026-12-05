@@ -312,8 +312,6 @@ export interface ToolSchema {
    * 形状校验，两者不一致。
    */
   strict?: boolean
-  /** 已声明但暂不载入上下文，待 tool_addition 时再载入。 */
-  deferLoading?: boolean
 }
 
 // ─────────────────────────────── 流式事件 ───────────────────────────────

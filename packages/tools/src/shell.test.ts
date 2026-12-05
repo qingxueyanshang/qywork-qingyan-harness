@@ -679,7 +679,61 @@ describe('后台命令的工具形态', () => {
 
     const missing = await backgroundCommandTool.fn({ task_id: 'cmd_9' }, ctxWith(port))
     expect(missing.status).toBe('failure')
-    expect(missing.message).toContain('cmd_1（npm run dev）')
+    expect(missing.message).toContain('运行中：cmd_1')
+    expect(missing.message).not.toContain('npm run dev')
+    expect(read.message).not.toContain('npm run dev')
+  })
+
+  test('后台命令自然结束时回执保留退出码和输出，不回显脚本', async () => {
+    const actual = commandShell()
+    if (!actual?.scriptArgv && process.platform === 'win32') throw new Error('需要 Git Bash')
+    if (!actual) throw new Error('缺少 shell')
+    const { port } = fakePort({})
+    const receipt = Promise.withResolvers<string | null>()
+    port.adopt = (task) => {
+      task.settled.then((end) => receipt.resolve(end.receipt), receipt.reject)
+      return 'cmd_natural'
+    }
+    const root = await mkdtemp(join(tmpdir(), 'qy-bg-receipt-'))
+    const out = await makeShellTool(actual, { background: true }).fn(
+      {
+        command: `printf '%s' 'output-proof'; # ${'script-sentinel'.repeat(1000)}`,
+        background: true,
+      },
+      { ...ctxWith(port), workspaceRoot: root, emit: () => {} },
+    )
+    expect(out.data?.taskId).toBe('cmd_natural')
+    const text = await receipt.promise
+    expect(text).toContain('退出码 0')
+    expect(text).toContain('stdout：\noutput-proof')
+    expect(text).not.toContain('script-sentinel')
+  })
+
+  test('长脚本不进入双流回执，两条资源分别对应原始输出', async () => {
+    const command = 'command-sentinel'.repeat(1000)
+    const stdout = '输出'.repeat(8000)
+    const stderr = '错误'.repeat(8000)
+    const { port } = fakePort({ cmd_1: { command, stdout, stderr } })
+    const ctx = ctxWith(port)
+    const bodies = new Map<string, string>()
+    ctx.sink = {
+      land(input) {
+        const resourceId = `rs_${bodies.size}`
+        bodies.set(resourceId, new TextDecoder().decode(input.body))
+        return { resourceId, contentHash: 'sha:x' }
+      },
+      stat: () => null,
+      read: () => null,
+    }
+    for (const stop of [false, true]) {
+      const out = await backgroundCommandTool.fn({ task_id: 'cmd_1', stop }, ctx)
+      expect(JSON.stringify(out)).not.toContain('command-sentinel')
+      for (const [i, channel] of ['stdout', 'stderr'].entries()) {
+        const id = out.resources![i]!.resourceId
+        expect(out.data?.[channel!]).toContain(id)
+        expect(bodies.get(id)).toBe(i === 0 ? stdout : stderr)
+      }
+    }
   })
 
   test('已结束、移出任务表的命令：读取、等待与停止都答复已结束或已被停止，不答复没有该命令', async () => {

@@ -1633,7 +1633,8 @@ describe('投递额度按决策计算', () => {
       adapter: {
         ...base,
         async *stream(req: ChatRequest): AsyncGenerator<ProviderEvent, void, unknown> {
-          const input = turn++ === 1 ? reported : estimateRequest(req, base.spec.density)
+          const est = estimateRequest(req, base.spec.density)
+          const input = turn++ >= 1 ? Math.max(reported, est) : est
           for await (const ev of base.stream(req)) {
             if (ev.type === 'usage') {
               yield { ...ev, usage: { ...ev.usage, inputTokens: input, outputTokens: 0 } }

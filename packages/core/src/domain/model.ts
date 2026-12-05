@@ -1789,6 +1789,10 @@ export interface CompactionManifest {
     model: string
     total: number
     measured: number
+    /** 完整压后首请求的目标上限（token）；仅软阈值以上自动压缩与手动压缩记录。 */
+    target?: number
+    /** 折叠线处不可压缩下限（token），含固定开销、动态环境、置顶待办与保留尾部。 */
+    floor?: number
   }
   createdAt: number
 }
@@ -1816,6 +1820,13 @@ export interface CompactionFacts {
    * 会从头重新读取。旧 manifest 没有该键，按空处理。
    */
   filesRead?: FileReadProgress[]
+  /**
+   * 折叠区中尚在进行、尚未收到结束回执的后台任务（任务编号与说明）。
+   *
+   * 摘要线越过启动记录之后，模型只能依据该记录得知任务仍在运行，不得将其记为已完成或重复启动；
+   * 任务经停止调用或结束回执终结后在后续压缩中核销。旧 manifest 没有该键，按空处理。
+   */
+  activeTasks?: string[]
 }
 
 export interface FileReadProgress {

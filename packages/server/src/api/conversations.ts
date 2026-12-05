@@ -42,11 +42,13 @@ import {
   catalogKey,
   compactPercentFor,
   contextPanel,
+  defaultEconomicCapFor,
   exportConversationDiagnostics,
   listMediaModels,
   mediaModelLabel,
   modelLabel,
   modelSpecOf,
+  panelEnvelopeFor,
   type QyConfig,
   removeConversationTemp,
   requestItems,
@@ -773,12 +775,22 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
       // 与轮次启动时的配置错误为同一报错。
       return json({ error: err instanceof Error ? err.message : String(err) }, 409)
     }
+    const providerName = conv.provider
+    const economicSoftCapTokens = defaultEconomicCapFor(d.config, spec)
     return json({
-      context: contextPanel(
+      context: await contextPanel(
         d.store,
         id,
-        { ...spec, providerName: conv.provider, providerKind: stored.kind },
+        { ...spec, providerName, providerKind: stored.kind, economicSoftCapTokens },
         compactPercent,
+        () =>
+          panelEnvelopeFor({
+            config: d.config,
+            spec,
+            kind: stored.kind,
+            providerName,
+            member: conv.parentConversationId !== null,
+          }),
       ),
     })
   }

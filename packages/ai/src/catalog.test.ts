@@ -17,10 +17,12 @@ import {
   costTerms,
   effortIsTransmittable,
   lookupModel,
+  type ModelSpec,
   officialBaseUrl,
   priceAt,
   reasoningReplay,
 } from './catalog.ts'
+import { DEFAULT_DENSITY } from './tokens.ts'
 
 test('MiniMax 与阶跃星辰只收录当前型号，能力按已接通的协议声明', () => {
   const catalog = builtinCatalog()
@@ -1251,6 +1253,8 @@ describe('目录中的价格与档位', () => {
       'grok-4.7',
       'grok-4.7',
       'grok-4.6',
+      'grok-4.6',
+      'grok-4.5',
       'grok-4.5',
     ])
     expect([...new Set(undeclared.filter((m) => m.vendor === 'meta').map((m) => m.id))]).toEqual([
@@ -1417,4 +1421,104 @@ test('思考回放规则与厂商文档的要求一致', () => {
   for (const id of ['glm-5.2', 'glm-4.7', 'glm-5.3']) {
     expect(lookupModel(id, 'openai_chat_completions').chatReasoningProtocol).toBe('glm_preserved')
   }
+})
+
+describe('全目录密度、工具 schema 与缓存路由契约', () => {
+  test('同系型号补齐密度标定，不再回退至 DEFAULT_DENSITY', () => {
+    const gemini4Density = lookupModel('gemini-4-argon', 'openai_chat_completions').density
+    expect(gemini4Density).not.toBe(DEFAULT_DENSITY)
+    for (const kind of ['openai_chat_completions', 'gemini_generate_content'] as const) {
+      expect(lookupModel('gemini-4-hydrogen', kind).density).toEqual(gemini4Density)
+    }
+
+    const gpt6Density = lookupModel('gpt-6.1-sol', 'openai_responses').density
+    expect(gpt6Density).not.toBe(DEFAULT_DENSITY)
+    for (const id of ['gpt-6.1-terra', 'gpt-6-sol', 'gpt-6-luna', 'gpt-6-cyber']) {
+      expect(lookupModel(id, 'openai_responses').density).toEqual(gpt6Density)
+    }
+
+    const grok4Density = lookupModel('grok-4.6', 'openai_chat_completions').density
+    expect(grok4Density).not.toBe(DEFAULT_DENSITY)
+    for (const kind of ['openai_chat_completions', 'openai_responses'] as const) {
+      expect(lookupModel('grok-4.5', kind).density).toEqual(grok4Density)
+    }
+  })
+
+  test('Gemini 4 与 3.x 同时显式登记兼容与原生两条协议条目', () => {
+    for (const id of [
+      'gemini-4-neon',
+      'gemini-4-carbon',
+      'gemini-4-argon',
+      'gemini-4-hydrogen',
+      'gemini-3.1-pro-preview',
+      'gemini-3.8-flash',
+      'gemini-3.6-flash',
+    ]) {
+      const entries = builtinCatalog().filter((m) => m.id === id)
+      expect(entries.map((m) => m.provider).sort()).toEqual([
+        'gemini_generate_content',
+        'openai_chat_completions',
+      ])
+      for (const spec of entries) {
+        expect(spec.chatToolSchema).toBe('native')
+        expect(spec.cacheRouting).toBe('none')
+        expect(spec.chatReasoningProtocol).toBe('google_signatures')
+      }
+      expect(officialBaseUrl(lookupModel(id, 'gemini_generate_content'))).toBe(
+        'https://generativelanguage.googleapis.com/v1beta',
+      )
+    }
+  })
+
+  test('Grok 4.6 与 4.5 补齐 openai_responses 条目并按协议区分缓存路由与加密推理', () => {
+    for (const id of ['grok-4.7', 'grok-4.6', 'grok-4.5']) {
+      const entries = builtinCatalog().filter((m) => m.id === id)
+      expect(entries.map((m) => m.provider).sort()).toEqual([
+        'openai_chat_completions',
+        'openai_responses',
+      ])
+      const chat = lookupModel(id, 'openai_chat_completions')
+      expect(chat).toMatchObject({
+        chatToolSchema: 'native',
+        cacheRouting: 'x_grok_conv_id',
+        reasoningEcho: 'none',
+      })
+      const responses = lookupModel(id, 'openai_responses')
+      expect(responses).toMatchObject({
+        chatToolSchema: 'native',
+        cacheRouting: 'prompt_cache_key',
+        reasoningEcho: 'encrypted_content',
+      })
+    }
+  })
+
+  test('全目录 chatToolSchema 与 cacheRouting 按厂商协议精确收敛，非 OpenAI 型号不泄漏默认配置', () => {
+    const STRICT_QWEN = new Set(['qwen4-max', 'qwen3.8-max', 'qwen3.8-flash', 'qwen3.8-omni-flash'])
+    for (const spec of builtinCatalog()) {
+      const expectedSchema =
+        spec.vendor === 'openai' || STRICT_QWEN.has(spec.id) ? 'openai_strict' : 'native'
+      expect({ id: spec.id, provider: spec.provider, schema: spec.chatToolSchema }).toEqual({
+        id: spec.id,
+        provider: spec.provider,
+        schema: expectedSchema,
+      })
+
+      let expectedRouting: ModelSpec['cacheRouting'] = 'none'
+      if (spec.vendor === 'openai' && spec.provider === 'openai_responses') {
+        expectedRouting = 'prompt_cache_key'
+      } else if (spec.vendor === 'meta' && spec.provider !== 'anthropic_messages') {
+        expectedRouting = 'prompt_cache_key'
+      } else if (spec.vendor === 'xai') {
+        expectedRouting =
+          spec.provider === 'openai_responses' ? 'prompt_cache_key' : 'x_grok_conv_id'
+      } else if (spec.vendor === 'zhipu' && spec.provider === 'openai_responses') {
+        expectedRouting = 'prompt_cache_key'
+      }
+      expect({ id: spec.id, provider: spec.provider, routing: spec.cacheRouting }).toEqual({
+        id: spec.id,
+        provider: spec.provider,
+        routing: expectedRouting,
+      })
+    }
+  })
 })

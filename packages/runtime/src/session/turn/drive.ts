@@ -1,22 +1,22 @@
 /** 驱动阶段：广播会话更新与本轮开始，装配本轮的 AgentLoop 并转发其事件。 */
 
 import { AgentLoop, type CompactionPort } from '@qywork/agent'
-import type { LlmAdapter } from '@qywork/ai'
-import type { AgentEvent, ConversationId } from '@qywork/core'
+import { modelContextPolicy } from '@qywork/ai'
+import type { AgentEvent } from '@qywork/core'
 import { getConversation } from '@qywork/store'
 import { redactSecrets } from '@qywork/tools'
 import { RuntimeCompaction } from '../../compaction.ts'
-import { collectSecrets, type ModelRef, resolveModel } from '../../config.ts'
-import { buildSystemPrompt } from '../../prompt.ts'
+import { collectSecrets, resolveModel } from '../../config.ts'
+import { buildSessionSystemPrompt } from '../../session.ts'
 import { makeSummarizer } from '../../summarizer.ts'
 import { withAttachments } from '../attachments.ts'
 import { loadExtensionTools } from '../extension-tools.ts'
 import { makePersistence } from '../persistence.ts'
 import { makeToolContext } from '../tool-context.ts'
 import type { SessionState } from '../types.ts'
-import { changedContext, type KnownContext } from './known-context.ts'
+import { changedContext } from './known-context.ts'
 import { recordFinished } from './settle.ts'
-import type { AskState, RunHistory } from './state.ts'
+import type { AskState, RunHistory, TurnPlan } from './state.ts'
 
 export async function* driveLoop(
   session: SessionState,
@@ -25,17 +25,14 @@ export async function* driveLoop(
 ): AsyncGenerator<AgentEvent, void, unknown> {
   const { store } = session.opts
   const {
-    adapter,
     compactPercent,
     conversationId,
     effort,
-    known,
     model,
     options,
     profile,
     prompt,
     run,
-    target,
     userMessageId,
   } = ask
   const { anchor, compacted, history, imagesRejected, preserveAssistantReasoning, videosRejected } =
@@ -94,14 +91,18 @@ export async function* driveLoop(
       signal: session.opts.signal,
     }),
     preserveAssistantReasoning,
+    pruneOldTurnReasoning: modelContextPolicy(ask.adapter.spec).reasoning.prunableOnRebuild,
   })
 
   // 准备阶段收到的停止由对话循环在第一次请求之前判定，与轮次中途的停止同样以 user_interrupt 结束。
   // 不要在写入 run 行之前提前返回或抛出：用户消息不落库，界面上已显示的消息刷新后消失。
-  for await (const ev of makeLoop(session, target, adapter, conversationId, known, compaction).run({
+  for await (const ev of makeLoop(session, ask, compaction).run({
     runId: run.id,
     history,
     compactPercent,
+    ...(ask.economicSoftCapTokens !== null
+      ? { economicSoftCapTokens: ask.economicSoftCapTokens }
+      : {}),
     ...(effort ? { effort } : {}),
     cacheKey: conversationId,
     ...(userMessageId ? { userMessageId } : {}),
@@ -139,28 +140,21 @@ export async function* driveLoop(
  */
 export function makeLoop(
   session: SessionState,
-  target: string | ModelRef,
-  adapter: LlmAdapter,
-  conversationId: ConversationId,
-  known: KnownContext,
+  { target, adapter, conversationId, known, assignmentTable }: TurnPlan,
   compaction?: CompactionPort,
 ): AgentLoop {
   // 能力段按已注册的工具名过滤：shell、任务派发、编排、外部工具都按通道注册。
-  const { outputLimitNote, maxOutputTokens } = adapter.spec
-  const tools = session.registry.list()
-  const base = buildSystemPrompt(
-    new Set(tools.map((s) => s.name)),
-    outputLimitNote && maxOutputTokens ? maxOutputTokens : undefined,
-    new Set(tools.filter((s) => s.deferred).map((s) => s.name)),
+  const systemPrompt = buildSessionSystemPrompt(
+    session.registry,
+    adapter.spec,
+    session.opts.extraSystem,
   )
   const providerName = resolveModel(session.opts.config, target)?.provider
   return new AgentLoop({
     adapter,
     ...(providerName ? { providerName } : {}),
     registry: session.registry,
-    systemPrompt: session.opts.extraSystem
-      ? `${base}\n\n## 角色\n\n${session.opts.extraSystem}`
-      : base,
+    systemPrompt,
     ...(session.opts.followUps
       ? {
           followUps: async () => {
@@ -186,7 +180,7 @@ export function makeLoop(
       await loadExtensionTools(session, adapter.spec.density)
     },
     makeToolContext: (runId, emit) =>
-      makeToolContext(session, runId, emit, target, adapter, conversationId as ConversationId),
+      makeToolContext(session, runId, emit, target, adapter, conversationId, assignmentTable),
     persist: makePersistence(session),
     ...(compaction ? { compaction } : {}),
   })

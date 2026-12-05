@@ -496,8 +496,7 @@ describe('前台命令超过等待上限转入后台', () => {
     expect(alive(pid)).toBe(true)
 
     await until(() => bodies.length === 4, '读取与停止之后的请求')
-    expect(bodies[2]).toContain(`后台命令 ${task!.id}（`)
-    expect(bodies[2]).toContain('）仍在运行，输出为至今的内容')
+    expect(bodies[2]).toContain(`后台命令 ${task!.id}，仍在运行，输出为至今的内容`)
     expect(bodies[3]).toContain(`已停止后台命令 ${task!.id}`)
     await idle(cv)
     await until(() => !alive(pid), '命令进程结束')

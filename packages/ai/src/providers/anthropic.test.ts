@@ -9,7 +9,17 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import type { EffortLevel } from '@qywork/core'
 import { lookupModel } from '../catalog.ts'
 import { buildAdapter } from '../factory.ts'
-import type { ProviderEvent, ProviderProfile, WireMessage } from '../types.ts'
+import { estimateRequestForSpec } from '../policy.ts'
+import { REQUEST_FIELDS } from '../request-fields.ts'
+import { estimateJson, estimateRequest } from '../tokens.ts'
+import type {
+  ChatRequest,
+  ProviderEvent,
+  ProviderProfile,
+  ToolSchema,
+  WireMessage,
+} from '../types.ts'
+import { MAX_CACHE_BREAKPOINTS } from './anthropic.ts'
 
 const bodies: Record<string, unknown>[] = []
 const requestHeaders: Headers[] = []
@@ -858,5 +868,146 @@ describe('缓存写入的档位', () => {
     expect(usage.cachedTokens).toBe(800)
     expect(usage.cacheWriteTokens).toBe(1000)
     expect(usage.cacheWrite1hTokens).toBe(700)
+  })
+})
+
+describe('离线报文字节、估算与四断点黄金校验', () => {
+  function countBreakpoints(body: Record<string, unknown>): number {
+    const tools = (body.tools as { cache_control?: unknown }[] | undefined) ?? []
+    const system = (body.system as { cache_control?: unknown }[] | undefined) ?? []
+    const messages = (body.messages as { content?: unknown }[] | undefined) ?? []
+    let count =
+      tools.filter((t) => Boolean(t.cache_control)).length +
+      system.filter((s) => Boolean(s.cache_control)).length
+    for (const m of messages) {
+      if (!Array.isArray(m.content)) continue
+      count += m.content.filter(
+        (b) => typeof b === 'object' && b !== null && 'cache_control' in b,
+      ).length
+    }
+    return count
+  }
+
+  test('离线多轮请求体字节确定、无 defer_loading 或 strict 泄漏、断点总数不超过上限且估算对齐', async () => {
+    const tools: ToolSchema[] = [
+      {
+        name: 'write_file',
+        description: '写入工作区文件',
+        strict: true,
+        parameters: {
+          type: 'object',
+          properties: {
+            path: { type: 'string' },
+            content: { type: 'string' },
+            mode: { type: 'string', enum: ['create', 'overwrite'] },
+          },
+          required: ['path', 'content', 'mode'],
+        },
+      },
+      {
+        name: 'read_file',
+        description: '读取工作区文件',
+        strict: true,
+        parameters: {
+          type: 'object',
+          properties: {
+            path: { type: 'string' },
+            offset: { type: 'integer' },
+            limit: { type: 'integer' },
+          },
+          required: ['path'],
+        },
+      },
+      {
+        name: 'browser_observe',
+        description: '观察内置浏览器页面。调用前先用 load_tool 读取完整定义。',
+        strict: false,
+        parameters: { type: 'object', properties: {} },
+      },
+    ]
+    const reqBase: ChatRequest = {
+      model: 'claude-opus-5-5',
+      system: [{ text: '固定系统指令。'.repeat(240), cacheBreakpoint: true }],
+      messages: [
+        { role: 'user', content: '检查协议与目录实现。'.repeat(80), cacheBreakpoint: true },
+        {
+          role: 'assistant',
+          content: '先读取文件。',
+          responseReasoning: {
+            items: [
+              { type: 'thinking', thinking: '分析需求', signature: 'sig-turn-1', beforeText: true },
+            ],
+            tokens: 18,
+          },
+          toolCalls: [
+            { id: 'toolu_a', name: 'read_file', arguments: { path: 'a.ts' } },
+            { id: 'toolu_b', name: 'read_file', arguments: { path: 'b.ts' } },
+          ],
+          cacheBreakpoint: true,
+        },
+        {
+          role: 'tool',
+          toolCallId: 'toolu_a',
+          content: '文件内容甲'.repeat(40),
+          cacheBreakpoint: true,
+        },
+        {
+          role: 'tool',
+          toolCallId: 'toolu_b',
+          content: '文件内容乙'.repeat(40),
+          cacheBreakpoint: true,
+        },
+        { role: 'assistant', content: '已完成核对。', cacheBreakpoint: true },
+        { role: 'user', content: '继续补充测试。'.repeat(20), cacheBreakpoint: true },
+      ],
+      tools,
+      maxOutputTokens: 16_000,
+      effort: 'high',
+    }
+
+    const sendFull = async (req: ChatRequest) => {
+      bodies.length = 0
+      const adapter = buildAdapter({
+        kind: 'anthropic_messages',
+        apiKey: 'sk-offline-only',
+        model: req.model,
+        baseUrl: base,
+      })
+      const events: ProviderEvent[] = []
+      for await (const ev of adapter.stream(req)) events.push(ev)
+      return { body: bodies[0]!, events }
+    }
+
+    const forward = await sendFull(reqBase)
+    const reversed = await sendFull({ ...reqBase, tools: [...tools].reverse() })
+
+    // 工具顺序打乱后生成的请求体逐字节一致，保证前缀缓存稳定。
+    const forwardJson = JSON.stringify(forward.body)
+    const reversedJson = JSON.stringify(reversed.body)
+    expect(Buffer.byteLength(forwardJson, 'utf8')).toBe(Buffer.byteLength(reversedJson, 'utf8'))
+    expect(forwardJson).toBe(reversedJson)
+
+    for (const key of Object.keys(forward.body)) {
+      expect(REQUEST_FIELDS.anthropic_messages).toContain(key)
+    }
+    const wireTools = forward.body.tools as Record<string, unknown>[]
+    expect(wireTools.map((t) => t.name)).toEqual(['browser_observe', 'read_file', 'write_file'])
+    for (const t of wireTools) {
+      expect('defer_loading' in t).toBe(false)
+      expect('strict' in t).toBe(false)
+      expect('cache_control' in t).toBe(false)
+    }
+    expect(countBreakpoints(forward.body)).toBeLessThanOrEqual(MAX_CACHE_BREAKPOINTS)
+    expect(countBreakpoints(forward.body)).toBe(MAX_CACHE_BREAKPOINTS)
+
+    const spec = lookupModel('claude-opus-5-5', 'anthropic_messages')
+    const prepared = forward.events.find((e) => e.type === 'request_prepared')
+    expect(prepared?.type === 'request_prepared' && prepared.measuredInputTokens).toBe(
+      estimateRequestForSpec(reqBase, spec),
+    )
+    expect(estimateRequestForSpec(reqBase, spec)).toBe(
+      estimateRequest({ ...reqBase, tools: [] }, spec.density) +
+        estimateJson(wireTools, spec.density),
+    )
   })
 })

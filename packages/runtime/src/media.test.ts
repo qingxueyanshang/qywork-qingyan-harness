@@ -30,7 +30,11 @@ import { CanvasPort, generateMedia, type MediaPort, OfficePort, resumeMedia } fr
 import type { QyConfig } from './config.ts'
 import { listMediaModels } from './config.ts'
 import { makeMediaPort, operationOf } from './media.ts'
-import { buildTailNotes, mediaParameterTable } from './prompt.ts'
+import { buildTailNotes, mediaCatalog, mediaParameterTable } from './prompt.ts'
+import { makeToolContext } from './session/tool-context.ts'
+import { changedContext } from './session/turn/known-context.ts'
+import { prepareTurn } from './session/turn/prepare.ts'
+import type { SessionState } from './session/types.ts'
 import { Session } from './session.ts'
 
 const blobs = new ContentStore(':memory:')
@@ -226,14 +230,7 @@ describe('生成端口', () => {
     expect(out).toMatchObject({ ok: false, executed: false })
     expect(!out.ok && out.message).toContain('已下架')
     expect(hits).toEqual([])
-    const text = buildTailNotes({
-      workspaceRoot: '/w',
-      platform: 'win32',
-      mode: 'auto',
-      mediaModels: listMediaModels(cfg),
-    })
-      .map((n) => n.content)
-      .join('\n')
+    const text = makeMediaPort(cfg).parameterTable('image')
     expect(text).not.toContain('qwen-image-3.0')
     expect(text).toContain('wan2.7-image')
     const resumed = await makeMediaPort(cfg).generate(
@@ -845,24 +842,114 @@ describe('画布与生成开关', () => {
 })
 
 describe('生成模型清单与参数表', () => {
+  async function catalogSession(allowedTools?: string[]) {
+    const cfg = config({ active: { provider: 'qwen', model: 'chat' } })
+    cfg.providers.qwen!.models.chat = {}
+    cfg.providers.qwen!.media!['clip/old'] = { kind: 'openai_videos', displayName: '视频模型' }
+    const store = new Store({ path: ':memory:' })
+    const s = new Session({
+      content: blobs,
+      store,
+      config: cfg,
+      signal: signal(),
+      workspaceRoot: await mkdtemp(join(tmpdir(), 'qywork-catalog-')),
+      ports: new Ports([provide(CanvasPort, {} as CanvasPort)]),
+      ...(allowedTools ? { allowedTools, member: true } : {}),
+    })
+    const state = (s as unknown as { state: SessionState }).state
+    const plan = await prepareTurn(state, undefined, undefined)
+    return { state, plan, cfg, store }
+  }
+
+  test('同数量换型号改变内容版本；跟进消息只通知一次，加载定义取得当前表', async () => {
+    const { state, cfg, plan, store } = await catalogSession()
+    try {
+      const snapshot = plan.contextSnapshot[0]!.content
+      const version = plan.known.mediaVersion
+      expect(snapshot).toContain(`版本 ${version}`)
+      expect(snapshot).toContain(
+        '视频：1 个，没有默认模型，须写明 provider 与 model；generate_video',
+      )
+      expect(snapshot).not.toContain('clip/old')
+      expect(changedContext(state, plan.known, undefined)).toBeNull()
+      const rows = cfg.providers.qwen!.media!
+      rows['clip/new'] = rows['clip/old']!
+      delete rows['clip/old']
+      const changed = changedContext(state, plan.known, 'board.canvas.json')
+      expect(plan.known.mediaVersion).not.toBe(version)
+      expect(changed).toContain('clip/new')
+      expect(changed).not.toContain('clip/old')
+      expect(changed).not.toContain('prompt_extend')
+      expect(changed).toContain('board.canvas.json')
+      expect(changedContext(state, plan.known, 'board.canvas.json')).toBeNull()
+      expect(plan.contextSnapshot[0]!.content).toBe(snapshot)
+      const ctx = makeToolContext(
+        state,
+        'rn_load' as never,
+        () => {},
+        plan.target,
+        plan.adapter,
+        plan.conversationId,
+      )
+      const result = await state.registry.execute(
+        'load_tool',
+        { names: ['generate_video'] },
+        { ...ctx, emit: () => {} },
+      )
+      expect(result.status).toBe('success')
+      expect(result.message).toContain('model `clip/new`')
+      expect(result.message).toContain('没有默认模型，须写明 provider 与 model')
+      expect(result.message).not.toContain('qwen-image-3.0')
+      expect(result.message).not.toContain('sk-qwen')
+      expect(result.message).not.toContain('127.0.0.1')
+    } finally {
+      store.close()
+    }
+  })
+
+  test.each(['generate_video', 'edit_canvas', 'read_file'])(
+    '白名单角色 %s 仅收到获准类别的完整参数表',
+    async (tool) => {
+      const { state, plan, cfg, store } = await catalogSession([tool])
+      try {
+        const note = plan.contextSnapshot.find((n) =>
+          n.content.startsWith('## 可用的生成模型'),
+        )?.content
+        expect(state.registry.schemas().map((t) => t.name)).toEqual([tool])
+        if (tool === 'read_file') {
+          expect(note).toBeUndefined()
+        } else {
+          expect(note).toContain(makeMediaPort(cfg).parameterTable('video'))
+          expect(note).not.toContain('load_tool')
+          if (tool === 'edit_canvas')
+            expect(note).toContain(makeMediaPort(cfg).parameterTable('image'))
+          else expect(note).not.toContain('qwen-image-3.0')
+        }
+      } finally {
+        store.close()
+      }
+    },
+  )
+
   /** 原始失败形状：参数表合计数千字写入每一轮的快照，随每次请求携带，代码任务同样承担。 */
   test('快照按类别列出模型与默认标记，不含参数表；参数表由该类别的 mediaParameterTable 给出', () => {
     const notes = buildTailNotes({
       workspaceRoot: '/w',
       platform: 'linux',
       mode: 'auto',
-      mediaModels: listMediaModels(config()),
+      mediaNote: mediaCatalog(listMediaModels(config()), new Set(['image'])).note,
     })
     const text = notes.map((n) => n.content).join('\n')
-    expect(text).toContain('### 图像 · generate_image\n')
-    expect(text).toContain('model `qwen-image-3.0`（默认）：生成、修改，参考图最多 3 张')
-    expect(text).toContain('model `wan2.7-image`：生成、修改，参考图最多 9 张')
+    expect(text).toContain('图像：2 个，有默认模型；generate_image')
+    expect(text).not.toContain('qwen-image-3.0')
+    expect(text).not.toContain('wan2.7-image')
     expect(text).not.toContain('prompt_extend')
-    expect(text).toContain('用 load_tool 读取对应的生成工具时一并返回')
+    expect(text).toContain('用 load_tool 读取对应生成工具的模型与参数表')
     // 清单排在工作区状态行之前：清单排在最后时，紧随其后的用户请求会被模型视为清单的一部分。
     expect(text.indexOf('可用的生成模型')).toBeLessThan(text.indexOf('工作区：'))
 
-    const table = mediaParameterTable(listMediaModels(config()), 'image')
+    const table = makeMediaPort(config()).parameterTable('image')
+    expect(table).toContain('model `wan2.7-image`：生成、修改，参考图最多 9 张')
     expect(table).toContain('model `qwen-image-3.0`（默认）：生成、修改，参考图最多 3 张')
     expect(table).toContain('  - prompt_extend：true | false')
     expect(table).not.toContain('generate_video')
@@ -875,15 +962,12 @@ describe('生成模型清单与参数表', () => {
   test('类别中没有默认模型时，标题写明须写出 provider 与 model', () => {
     const cfg = config()
     cfg.mediaDefaults = {}
-    const text = buildTailNotes({
-      workspaceRoot: '/w',
-      platform: 'linux',
-      mode: 'auto',
-      mediaModels: listMediaModels(cfg),
-    })
-      .map((n) => n.content)
-      .join('\n')
-    expect(text).toContain('### 图像 · generate_image（没有默认模型，须写明 provider 与 model）')
+    const { note } = mediaCatalog(listMediaModels(cfg), new Set(['image']))
+    expect(note).toContain('图像：2 个，没有默认模型，须写明 provider 与 model；generate_image')
+    const text = makeMediaPort(cfg).parameterTable('image')
+    expect(text).toStartWith(
+      '## 当前可用的图像模型与参数（没有默认模型，须写明 provider 与 model）',
+    )
     const rows = text.split('\n').filter((line) => line.startsWith('- 名称'))
     expect(rows).toHaveLength(2)
     expect(rows.some((line) => line.includes('（默认）'))).toBe(false)
@@ -896,14 +980,7 @@ describe('生成模型清单与参数表', () => {
       kind: 'dashscope_images',
       displayName: '云端图像',
     }
-    const text = buildTailNotes({
-      workspaceRoot: '/w',
-      platform: 'linux',
-      mode: 'auto',
-      mediaModels: listMediaModels(named),
-    })
-      .map((n) => n.content)
-      .join('\n')
+    const text = makeMediaPort(named).parameterTable('image')
     expect(text).toContain('- 名称「云端图像」；provider `qwen`；model `qwen-image-3.0`（默认）')
     const wan = lookupMediaModel('wan2.7-image', 'dashscope_images').displayName
     expect(text).toContain(`- 名称「${wan}」；provider \`qwen\`；model \`wan2.7-image\``)

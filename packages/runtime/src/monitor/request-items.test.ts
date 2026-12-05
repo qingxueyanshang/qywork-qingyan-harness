@@ -211,9 +211,9 @@ async function conversation() {
   const store = new Store({ path: join(dir, 'a.sqlite3') })
   const content = new ContentStore(':memory:')
   opened.push({ store, content })
-  const big = ['a.txt', 'b.txt', 'c.txt', 'd.txt']
+  const big = Array.from({ length: 14 }, (_, i) => `b${i}.txt`)
   const small = Array.from({ length: 10 }, (_, i) => `s${i}.txt`)
-  for (const name of big) writeFileSync(join(dir, name), textOf(3_000, name))
+  for (const name of big) writeFileSync(join(dir, name), textOf(1_200, name))
   for (const name of small) writeFileSync(join(dir, name), `${name} 的内容`)
 
   const ws = upsertWorkspace(store, dir, 'ws')

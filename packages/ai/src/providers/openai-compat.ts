@@ -25,8 +25,8 @@ import {
 } from '../errors.ts'
 import { runLogFields } from '../media/http.ts'
 import { MediaError } from '../media/types.ts'
+import { estimateRequestForSpec } from '../policy.ts'
 import { readSse, SSE_DONE, sseJson } from '../sse.ts'
-import { estimateRequest } from '../tokens.ts'
 import { newTrace, readTransport, traceFetch } from '../transport.ts'
 import type {
   ChatRequest,
@@ -133,7 +133,7 @@ export class OpenAICompatAdapter implements LlmAdapter {
       throw classifyProviderError('openai_chat_completions', err)
     }
 
-    yield { type: 'request_prepared', measuredInputTokens: estimateRequest(req, this.spec.density) }
+    yield { type: 'request_prepared', measuredInputTokens: estimateRequestForSpec(req, this.spec) }
 
     const usage: ProviderUsage = {
       inputTokens: 0,

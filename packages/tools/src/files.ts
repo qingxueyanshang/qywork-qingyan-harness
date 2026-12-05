@@ -15,7 +15,6 @@ import { lstat, mkdir, open, readdir, readFile, stat, writeFile } from 'node:fs/
 import { dirname, join, parse } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import {
-  chargeBatchBudget,
   chargeImage,
   chargeVideo,
   deliveryCap,
@@ -445,16 +444,11 @@ export const readFileTool: ToolSpec = withSubject(
   {
     name: 'read_file',
     description:
-      '读取工作区内一个文件。文本返回带行号的正文；PNG/JPG/GIF/WebP 作为图片返回，' +
-      '长边超过 1568 的图片缩小后发送，回执写明原图与发送尺寸；缩小后细线、描边、残影、小字无法看清，' +
-      '要判断这类细节（含用户截图中圈出的位置）时用 region 按比例截取局部，从原图截取并放大发送；' +
-      'MP4/MOV/WebM/MKV 在当前模型支持视频输入时作为视频返回，否则按时间抽取若干帧作为图片返回，' +
-      '回执写明已查看的时间点与未查看的区间，start/end（秒）指定续读区间；' +
-      'PDF 提取正文后作为文本返回（不保留版式，中文可能出现同形异码，不适用于逐字匹配；没有文字层时返回失败）。' +
-      '修改任何已存在的文件前必须先用本工具读取一次：' +
-      'write_file 和 edit_file 会校验已读取的内容是否仍是磁盘上的最新版本。' +
-      '默认读取整个文件；文件无法整份读取时先返回开头部分与续读位置。' +
-      '指定 offset 或 limit 时，超出上下文剩余空间则返回可容纳的部分与续读位置。读取指定范围时用 offset/limit。',
+      '读取工作区文件。文本带行号，默认按页读取，offset/limit 可指定范围；超出可投递范围时返回可容纳的部分和续读位置。' +
+      'PNG/JPG/GIF/WebP 按图片返回，长边超过 1568 时缩小并报告原图与发送尺寸。判断细线、小字或截图圈选处等细节时，用 region 从原图截取并放大。' +
+      'MP4/MOV/WebM/MKV 在模型支持时按视频返回，否则抽帧并列出已查看时间点与未查看区间，按 start/end（秒）续读。' +
+      'PDF 只提取正文，无文字层则失败；不保留版式，中文可能同形异码，不宜逐字匹配。' +
+      '修改已有文件前必须先用本工具读取；write_file 和 edit_file 均校验内容仍为最新。',
     parameters: {
       type: 'object',
       properties: {
@@ -649,7 +643,10 @@ export const readFileTool: ToolSpec = withSubject(
       const limit = Math.max(1, rawLimit)
 
       // 只保留本轮额度能容纳的行：保留量取余量折算为字节后的上界，计量后不超额度的前缀必然在其范围内。
-      const keepBytes = Math.max(MIN_DELIVERY_BYTES, tokensToMaxBytes(deliveryCap(ctx)))
+      const cap = deliveryCap(ctx)
+      const defaultInlineCap =
+        args.offset === undefined && args.limit === undefined ? firstPageCap(ctx) : cap
+      const keepBytes = Math.max(MIN_DELIVERY_BYTES, tokensToMaxBytes(defaultInlineCap))
       const invalid = { found: false }
       let scan = await scanLines(
         pdf === null ? decodeFile(abs, invalid) : oneChunk(pdf),
@@ -705,21 +702,22 @@ export const readFileTool: ToolSpec = withSubject(
           .join('\n')
         const end = offset - 1 + n
         const complete = n === slice.length && scan.complete
+        const range = complete
+          ? end < totalLines
+            ? '指定范围已完整返回'
+            : ''
+          : opening
+            ? '先返回开头部分'
+            : '超出上下文剩余空间'
         return {
-          message: complete
-            ? `读取 ${shown}（${n} 行${encodingNote}${end < totalLines ? `，已截断；共 ${totalLines} 行${sizeNote()}` : ''}）`
-            : opening
-              ? `读取 ${shown} 第 ${offset}–${end} 行（共 ${totalLines} 行${encodingNote}${sizeNote()}）。` +
-                `文件较大，先返回开头部分；从 offset=${end + 1} 续读，或用 offset/limit 读取指定范围。`
-              : `读取 ${shown} 第 ${offset}–${end} 行（共 ${totalLines} 行${encodingNote}${sizeNote()}）。` +
-                `超出上下文剩余空间，从 offset=${end + 1} 续读；已读取的段落在压缩时会被折叠，要点写在回复中。`,
+          message: `读取 ${shown}${encodingNote}${range ? `；${range}${sizeNote()}` : ''}`,
           data: {
             content: redactSecrets(numbered, secrets),
             startLine: offset,
             endLine: end,
             totalLines,
             truncated: end < totalLines,
-            ...(complete ? {} : { nextOffset: end + 1 }),
+            ...(end < totalLines ? { nextOffset: end + 1 } : {}),
           },
         }
       }
@@ -737,25 +735,20 @@ export const readFileTool: ToolSpec = withSubject(
        *
        * 行数用二分法按实际结果计量，不要按平均行长估算：行长不均时估算出的行数会超出额度。
        */
-      const whole = firstLines(slice.length)
-      if (scan.complete && chargeBatchBudget(ctx, outcomeTokens(whole, ctx.density)).ok) {
-        markRead()
-        return { status: 'success', ...whole }
-      }
-      const budget = deliveryCap(ctx)
-      const remaining =
-        args.offset === undefined && args.limit === undefined ? firstPageCap(ctx) : budget
-      const opening = remaining < budget
+      const opening = defaultInlineCap < cap
+      const whole = firstLines(slice.length, opening)
       // 余量连一段都无法容纳时仍返回 `MIN_DELIVERY_BYTES` 以内的整行，不报告失败。
       const fits = (n: number) => {
         const part = firstLines(n, opening)
         return (
-          outcomeTokens(part, ctx.density) <= remaining ||
-          Buffer.byteLength(String(part.data.content)) <= MIN_DELIVERY_BYTES
+          outcomeTokens(part, ctx.density) <= defaultInlineCap ||
+          (!opening && Buffer.byteLength(String(part.data.content)) <= MIN_DELIVERY_BYTES)
         )
       }
-      if (scan.complete && fits(slice.length)) {
-        recordBatchSpent(ctx, outcomeTokens(whole, ctx.density))
+      if (fits(slice.length)) {
+        const tokens = outcomeTokens(whole, ctx.density)
+        if (opening || (scan.complete && tokens <= cap)) recordBatchSpent(ctx, tokens)
+        else recordCappedSpent(ctx, tokens)
         markRead()
         return { status: 'success', ...whole }
       }
@@ -782,6 +775,7 @@ export const readFileTool: ToolSpec = withSubject(
       const result = deliverReadable(ctx, {
         toolName: 'read_file',
         sourceType: 'file:line',
+        ...(opening ? { defaultInlineCap } : {}),
         whole: {
           message,
           data: {

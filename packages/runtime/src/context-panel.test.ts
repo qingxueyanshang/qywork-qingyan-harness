@@ -15,9 +15,11 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import { softLimit } from '@qywork/agent'
+import { breakdownOf, softLimit } from '@qywork/agent'
+import { estimateRequestForSpec, lookupModel } from '@qywork/ai'
 import { emptyBreakdown, emptyOmitted, type ProviderKind } from '@qywork/core'
 import {
+  appendMessage,
   createConversation,
   createRun,
   latestAnchoredProviderRequest,
@@ -41,6 +43,20 @@ const M = (contextWindow: number) => ({
   providerName: 'p',
   providerKind: 'openai_chat_completions' as const,
 })
+
+function prepare(model: ReturnType<typeof M>) {
+  return () => ({
+    providerName: model.providerName,
+    fingerprint: 'new-envelope',
+    system: [{ text: '当前系统提示' }],
+    tools: [{ name: 'read_file', description: '读取文件', parameters: { type: 'object' } }],
+    adapter: {
+      spec: { ...lookupModel(model.id, model.providerKind), contextWindow: model.contextWindow },
+      kind: model.providerKind,
+      transmits: { effort: false },
+    },
+  })
+}
 
 function fixture() {
   const store = new Store({ path: ':memory:' })
@@ -474,7 +490,7 @@ describe('上下文面板', () => {
  * 数值偏低会导致压缩不足。
  */
 describe('锚点按模型判定', () => {
-  test('更换模型后不以上一个模型的回执作为锚点', () => {
+  test('更换模型后不以上一个模型的回执作为锚点', async () => {
     const { store, conversationId, runId } = fixture()
     const first = send(store, runId, { measured: 3000 })
     settleProviderRequest(
@@ -491,15 +507,8 @@ describe('锚点按模型判定', () => {
     expect(contextPanel(store, conversationId, M(1_000_000), 80).source).toBe('actual')
 
     // 会话切换到另一个模型：该回执描述的不是当前模型取得的上下文。
-    const other = contextPanel(
-      store,
-      conversationId,
-      {
-        ...M(200_000),
-        id: 'other',
-      },
-      80,
-    )
+    const otherModel = { ...M(200_000), id: 'other' }
+    const other = await contextPanel(store, conversationId, otherModel, 80, prepare(otherModel))
     expect(other.source).toBe('estimated')
     expect(other.total).not.toBe(33_000)
     expect(other.limit).toBe(200_000)
@@ -509,7 +518,7 @@ describe('锚点按模型判定', () => {
    * 不向前查找同模型的回执。更早的回执描述的是更短的上下文，是另一份内容的
    * 真值；其误差比估算更难察觉，因为标签显示为实测值。
    */
-  test('不回退到更早的同模型回执', () => {
+  test('不回退到更早的同模型回执', async () => {
     const { store, conversationId, runId } = fixture()
     const early = send(store, runId, { measured: 1000 })
     settleProviderRequest(
@@ -546,7 +555,7 @@ describe('锚点按模型判定', () => {
     )
 
     // 会话当前模型为 `m`，而最近一条回执属于 `other`：退回估算，不使用 5100 那条回执。
-    const panel = contextPanel(store, conversationId, M(1_000_000), 80)
+    const panel = await contextPanel(store, conversationId, M(1_000_000), 80, prepare(M(1_000_000)))
     expect(panel.source).toBe('estimated')
     expect(panel.total).not.toBe(5100)
     expect(panel.total).not.toBe(30_500)
@@ -554,7 +563,73 @@ describe('锚点按模型判定', () => {
 })
 
 describe('真值锚点按接口路线判定', () => {
-  test('同名模型更换接口后不复用上一条路线的 usage 真值', () => {
+  test('异路线只读重估采用当前摘要投影；新路线先无 usage 再取得真值', async () => {
+    const { store, conversationId, runId } = fixture()
+    const old = appendMessage(store, {
+      conversationId,
+      role: 'user',
+      content: '旧记录。'.repeat(9000),
+    })
+    const first = send(store, runId, { measured: 177000, categories: { executionRecords: 177000 } })
+    const route = { ...M(256000), providerName: 'relay-b' }
+    const fold = { messageId: old.id }
+    setCompactionManifest(store, conversationId, {
+      revision: 1,
+      createdAt: 1,
+      summaries: [{ text: '旧记录已审查。', through: fold }],
+      condensedThrough: fold,
+      compactedMessageCount: 1,
+      facts: { filesTouched: [], openItems: [], userConstraints: [] },
+      contextAfter: {
+        basedOnProviderRequestId: first,
+        model: 'm',
+        total: 177000,
+        measured: 177000,
+      },
+    })
+    appendMessage(store, { conversationId, role: 'user', content: '请对照旧稿。' })
+    const head = prepare(route)()
+    const estimate = await contextPanel(store, conversationId, route, 80, () => head)
+    expect(estimate.source).toBe('estimated')
+    expect(estimate.total).toBeLessThan(3000)
+    expect(estimate.breakdown.summary).toBeGreaterThan(0)
+    expect(estimate.breakdown.historyMessages).toBeGreaterThan(0)
+    expect(estimate.breakdown.executionRecords).toBe(0)
+    expect(estimate.omitted.historyOriginal).toBeGreaterThan(10000)
+    expect(estimate.measured).toBe(estimate.total)
+    expect(estimate.compactAt).toBe(
+      softLimit({ contextWindow: route.contextWindow, compactPercent: 80 }),
+    )
+    expect(listProviderRequests(store, runId)).toHaveLength(1)
+    const sent = send(store, runId, {
+      providerName: route.providerName,
+      measured: estimate.measured,
+      occupancy: estimate.total,
+    })
+    settleProviderRequest(store, sent, 'received', null, null)
+    expect(contextPanel(store, conversationId, route, 80).source).toBe('estimated')
+    const anchor = send(store, runId, {
+      providerName: route.providerName,
+      measured: estimate.measured,
+    })
+    settleProviderRequest(
+      store,
+      anchor,
+      'received',
+      { inputTokens: 200, outputTokens: 40, cachedTokens: 330, cacheWriteTokens: 20 },
+      null,
+      '',
+      null,
+      true,
+    )
+    expect(contextPanel(store, conversationId, route, 80)).toMatchObject({
+      source: 'actual',
+      total: 590,
+    })
+    store.close()
+  })
+
+  test('同名模型更换接口后不复用上一条路线的 usage 真值', async () => {
     const { store, conversationId, runId } = fixture()
     const id = send(store, runId, {
       measured: 3000,
@@ -572,21 +647,29 @@ describe('真值锚点按接口路线判定', () => {
       true,
     )
 
-    const otherRoute = contextPanel(
-      store,
-      conversationId,
-      {
-        ...M(1_000_000),
-        providerName: 'relay-b',
-        providerKind: 'openai_chat_completions',
-      },
-      80,
-    )
-    expect(otherRoute.source).toBe('estimated')
-    expect(otherRoute.total).toBe(3000)
+    const model = { ...M(1_000_000), providerName: 'relay-b' }
+    const content = '新用户轮次。'.repeat(300)
+    const msg = appendMessage(store, { conversationId, role: 'user', content })
+    const head = prepare(model)()
+    const otherRoute = await contextPanel(store, conversationId, model, 80, () => head)
+    const req = {
+      model: model.id,
+      system: head.system,
+      tools: head.tools,
+      messages: [{ role: 'user' as const, content, _messageId: msg.id }],
+      maxOutputTokens: null,
+    }
+    const expected = estimateRequestForSpec(req, head.adapter.spec)
+    expect(otherRoute).toMatchObject({
+      total: expected,
+      measured: expected,
+      source: 'estimated',
+      breakdown: breakdownOf(req, head.adapter.spec.density, head.adapter.spec),
+    })
+    expect(listProviderRequests(store, runId)).toHaveLength(1)
   })
 
-  test('缺少接口信息的旧请求只保留诊断，不作为当前路线的锚点', () => {
+  test('缺少接口信息的旧请求只保留诊断，不作为当前路线的锚点', async () => {
     const { store, conversationId, runId } = fixture()
     const id = openProviderRequest(store, {
       runId,
@@ -610,9 +693,9 @@ describe('真值锚点按接口路线判定', () => {
       true,
     )
 
-    const panel = contextPanel(store, conversationId, M(1_000_000), 80)
+    const panel = await contextPanel(store, conversationId, M(1_000_000), 80, prepare(M(1_000_000)))
     expect(panel.source).toBe('estimated')
-    expect(panel.total).toBe(3000)
+    expect(panel.total).not.toBe(3000)
     store.close()
   })
 })
@@ -789,7 +872,7 @@ describe('信封变化时只修正头部', () => {
     expect(panel.source).toBe('projected')
   })
 
-  test('更换模型时仍整体退回估算，头部修正不参与', () => {
+  test('更换模型时仍整体退回估算，头部修正不参与', async () => {
     const { store, conversationId, runId } = fixture()
     const anchored = send(store, runId, {
       measured: 3000,
@@ -806,16 +889,11 @@ describe('信封变化时只修正头部', () => {
       null,
       true,
     )
-    const other = contextPanel(
-      store,
-      conversationId,
-      {
-        ...M(200_000),
-        id: 'other',
-      },
-      80,
-    )
+    const otherModel = { ...M(200_000), id: 'other' }
+    const other = await contextPanel(store, conversationId, otherModel, 80, prepare(otherModel))
     expect(other.source).toBe('estimated')
-    expect(other.total).toBe(3000)
+    expect(other.total).not.toBe(3000)
+    expect(other.breakdown.systemTools).toBeGreaterThan(0)
+    expect(other.breakdown.systemTools).not.toBe(9000)
   })
 })

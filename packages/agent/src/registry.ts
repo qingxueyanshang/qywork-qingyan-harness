@@ -650,13 +650,12 @@ export function sanitizeToolName(raw: string): string {
 }
 
 /** 按需工具桩定义的说明后缀。 */
-const DEFERRED_NOTE = '。参数说明未列出：调用前先用 load_tool 读取完整定义，再按定义调用。'
+const DEFERRED_NOTE = '。调用前先用 load_tool 读取完整定义。'
 
 /** 按需工具桩定义的参数：任意对象。不要改为空对象的 strict 形状：strict 下空对象只接受 `{}`，调用将无法传参。 */
 const DEFERRED_PARAMETERS: Record<string, unknown> = {
   type: 'object',
   properties: {},
-  additionalProperties: true,
 }
 
 /**

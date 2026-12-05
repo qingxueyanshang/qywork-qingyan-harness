@@ -15,8 +15,8 @@
 
 import { describe, expect, test } from 'bun:test'
 import { buildAdapter } from './factory.ts'
-import type { AnthropicOutMessage } from './providers/anthropic.ts'
-import type { ChatRequest, WireMessage } from './types.ts'
+import { type AnthropicOutMessage, MAX_CACHE_BREAKPOINTS } from './providers/anthropic.ts'
+import type { ChatRequest, ToolSchema, WireMessage } from './types.ts'
 
 const profile = { kind: 'anthropic_messages' as const, apiKey: 'sk-x', model: 'claude-opus-5' }
 
@@ -40,13 +40,17 @@ function req(messages: WireMessage[]): ChatRequest {
  * `AnthropicOutMessage`：本文件断言的正是该协议的装配结果，另行定义形状时，
  * 装配代码修改字段名后本测试不会失败。
  */
-type BodyShape = { messages: AnthropicOutMessage[] }
+type BodyShape = {
+  system: { type: 'text'; text: string; cache_control?: { type: 'ephemeral' } }[]
+  tools: { name: string; cache_control?: { type: 'ephemeral' } }[]
+  messages: AnthropicOutMessage[]
+}
 
-function bodyOf(r: ChatRequest): BodyShape {
-  const adapter = buildAdapter(profile) as unknown as {
+function bodyOf(r: ChatRequest, model = profile.model): BodyShape {
+  const adapter = buildAdapter({ ...profile, model }) as unknown as {
     buildBody(req: ChatRequest): BodyShape
   }
-  return adapter.buildBody(r)
+  return adapter.buildBody({ ...r, model })
 }
 
 function cacheMarks(body: BodyShape): number[] {
@@ -56,6 +60,17 @@ function cacheMarks(body: BodyShape): number[] {
     if (m.content.some((b) => b.cache_control)) out.push(i)
   })
   return out
+}
+
+function totalCacheBreakpoints(body: BodyShape): number {
+  const tools = body.tools.filter((t) => t.cache_control).length
+  const system = body.system.filter((b) => b.cache_control).length
+  let messages = 0
+  for (const m of body.messages) {
+    if (!Array.isArray(m.content)) continue
+    messages += m.content.filter((b) => b.cache_control).length
+  }
+  return tools + system + messages
 }
 
 describe('Anthropic 缓存断点', () => {
@@ -116,6 +131,141 @@ describe('Anthropic 缓存断点', () => {
   test('字符串正文先展开为内容块再附加 cache_control', () => {
     const body = bodyOf(req([{ role: 'user', content: long(8000), cacheBreakpoint: true }]))
     expect(Array.isArray(body.messages[0]?.content)).toBe(true)
+  })
+
+  test('system 与 tools 合计低于 minCacheablePrefix 时不向 system 写入 cache_control', () => {
+    // claude-haiku-4-5 的 minCacheablePrefix 为 4096；短摘要请求不含工具，不应输出无效断点。
+    const haikuShort = bodyOf(
+      {
+        model: 'claude-haiku-4-5',
+        system: [{ text: '简短摘要指令', cacheBreakpoint: true }],
+        messages: [{ role: 'user', content: '总结' }],
+        tools: [],
+        maxOutputTokens: 1024,
+      },
+      'claude-haiku-4-5',
+    )
+    expect(haikuShort.system[0]?.cache_control).toBeUndefined()
+    expect(totalCacheBreakpoints(haikuShort)).toBe(0)
+
+    // tools + system 合计达到阈值时，即使 system 单块较短也保留 system 断点，且不在 tools 上重复打点。
+    const bigTools: ToolSchema[] = [
+      {
+        name: 'zeta_tool',
+        description: '说明'.repeat(4500),
+        parameters: { type: 'object', properties: {} },
+      },
+    ]
+    const haikuWithTools = bodyOf(
+      {
+        model: 'claude-haiku-4-5',
+        system: [{ text: '简短系统提示', cacheBreakpoint: true }],
+        messages: [{ role: 'user', content: '执行' }],
+        tools: bigTools,
+        maxOutputTokens: 1024,
+      },
+      'claude-haiku-4-5',
+    )
+    expect(haikuWithTools.system[0]?.cache_control).toEqual({ type: 'ephemeral' })
+    expect(haikuWithTools.tools[0]?.cache_control).toBeUndefined()
+    expect(totalCacheBreakpoints(haikuWithTools)).toBe(1)
+  })
+
+  test('system 无断点且工具表达到最短前缀时，回退至排序后最后一个工具定义设置断点', () => {
+    const tools: ToolSchema[] = [
+      {
+        name: 'z_last',
+        description: '工具说明'.repeat(400),
+        parameters: { type: 'object', properties: {} },
+      },
+      {
+        name: 'a_first',
+        description: '工具说明'.repeat(400),
+        parameters: { type: 'object', properties: {} },
+      },
+    ]
+    const body = bodyOf({
+      model: 'claude-opus-5',
+      system: [],
+      messages: [{ role: 'user', content: '开始' }],
+      tools,
+      maxOutputTokens: 1024,
+    })
+    expect(body.tools.map((t) => t.name)).toEqual(['a_first', 'z_last'])
+    expect(body.tools[0]?.cache_control).toBeUndefined()
+    expect(body.tools[1]?.cache_control).toEqual({ type: 'ephemeral' })
+    expect(totalCacheBreakpoints(body)).toBe(1)
+  })
+
+  test('总断点数严格不超过 4：工具批合并去重且超出预算时保留历史锚点与末尾滚动断点', () => {
+    const body = bodyOf({
+      model: 'claude-opus-5',
+      system: [{ text: '系统提示'.repeat(800), cacheBreakpoint: true }],
+      tools: [],
+      maxOutputTokens: 1024,
+      messages: [
+        { role: 'user', content: long(4000), cacheBreakpoint: true },
+        { role: 'assistant', content: long(2000), cacheBreakpoint: true },
+        {
+          role: 'assistant',
+          content: long(2000),
+          toolCalls: [
+            { id: 'c1', name: 't', arguments: {} },
+            { id: 'c2', name: 't', arguments: {} },
+          ],
+          cacheBreakpoint: true,
+        },
+        { role: 'tool', toolCallId: 'c1', content: long(2000), cacheBreakpoint: true },
+        { role: 'tool', toolCallId: 'c2', content: long(2000), cacheBreakpoint: true },
+        { role: 'assistant', content: long(2000) },
+        { role: 'user', content: long(2000), cacheBreakpoint: true },
+      ],
+    })
+    expect(body.system[0]?.cache_control).toEqual({ type: 'ephemeral' })
+    // system 占 1 个断点，messages 剩余预算 3 个：保留首条历史锚点（0）与末尾两条滚动断点（3 合并工具批、5 末条 user）。
+    expect(cacheMarks(body)).toEqual([0, 3, 5])
+    expect(totalCacheBreakpoints(body)).toBe(MAX_CACHE_BREAKPOINTS)
+  })
+
+  test('纯思考块消息不占用断点预算，且 system 多断点时仍受总上限约束', () => {
+    const body = bodyOf({
+      model: 'claude-opus-5-5',
+      system: [
+        { text: '系统一'.repeat(600), cacheBreakpoint: true },
+        { text: '系统二'.repeat(600), cacheBreakpoint: true },
+        { text: '系统三'.repeat(600), cacheBreakpoint: true },
+        { text: '系统四'.repeat(600), cacheBreakpoint: true },
+        { text: '系统五'.repeat(600), cacheBreakpoint: true },
+      ],
+      tools: [],
+      maxOutputTokens: 1024,
+      messages: [{ role: 'user', content: long(4000), cacheBreakpoint: true }],
+    })
+    expect(totalCacheBreakpoints(body)).toBe(MAX_CACHE_BREAKPOINTS)
+    expect(cacheMarks(body)).toEqual([])
+
+    const thinkingSkipped = bodyOf({
+      model: 'claude-opus-5-5',
+      system: [{ text: '系统提示'.repeat(800), cacheBreakpoint: true }],
+      tools: [],
+      maxOutputTokens: 1024,
+      messages: [
+        { role: 'user', content: long(3000), cacheBreakpoint: true },
+        {
+          role: 'assistant',
+          content: '',
+          responseReasoning: {
+            items: [{ type: 'thinking', thinking: '思考', signature: 'sig-1' }],
+            tokens: 10,
+          },
+          cacheBreakpoint: true,
+        },
+        { role: 'user', content: long(3000), cacheBreakpoint: true },
+        { role: 'assistant', content: long(3000), cacheBreakpoint: true },
+      ],
+    })
+    expect(cacheMarks(thinkingSkipped)).toEqual([0, 2, 3])
+    expect(totalCacheBreakpoints(thinkingSkipped)).toBe(MAX_CACHE_BREAKPOINTS)
   })
 })
 

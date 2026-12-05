@@ -10,6 +10,7 @@ import { ConversationPort } from './port.ts'
 
 export const newConversationTool: ToolSpec = {
   name: 'new_conversation',
+  deferred: { brief: '仅在用户要求另开独立会话时使用；产出不送回本会话' },
   description:
     '新建一条会话，显示在左侧会话列表中，并把 message 作为第一条消息发送到新会话，新会话随即开始执行。' +
     '用户要求新开、另开会话（新会话、新对话、分支会话）时使用。' +
