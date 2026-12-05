@@ -4,13 +4,12 @@
  */
 
 import { afterAll, expect, test } from 'bun:test'
-import { fetchWithIdle, formFields, multipartBody, observeBody, TransferStalled } from './idle.ts'
+import { fetchWithIdle, formFields, multipartBody, TransferStalled } from './idle.ts'
 
 const MB = 1024 * 1024
 const SLOW_UP_IDLE_MS = 1800
 const SLOW_UP_TARGET_MS = 2000
 let mode: 'slow-down' | 'stall-down' | 'slow-up' | 'stall-up' | 'echo' = 'echo'
-let uploadBodyDone = false
 
 const server = Bun.serve({
   port: 0,
@@ -38,27 +37,7 @@ const server = Bun.serve({
         }),
       )
     }
-    if (mode === 'slow-up') {
-      const reader = req.body!.getReader()
-      const started = Date.now()
-      // 按字节速率限流（约 4 MB/s），不按单次 read 睡眠，避免并发负载把 TCP 数据拆成小块时放大每块间隔；
-      // 客户端读完请求流或总时长已超过静默上限后立即全速排空剩余缓冲。
-      const rateBytesPerMs = (4 * MB) / 1000
-      let got = 0
-      for (;;) {
-        const { done, value } = await reader.read()
-        if (done) break
-        got += value.byteLength
-        if (!uploadBodyDone) {
-          const elapsed = Date.now() - started
-          if (elapsed < SLOW_UP_TARGET_MS) {
-            const ahead = got / rateBytesPerMs - elapsed
-            if (ahead >= 20) await Bun.sleep(Math.min(ahead, 100))
-          }
-        }
-      }
-      return Response.json({ got })
-    }
+    if (mode === 'slow-up') return Response.json({ got: (await req.arrayBuffer()).byteLength })
     if (mode === 'stall-up') {
       await Bun.sleep(60_000)
       return new Response('late')
@@ -92,30 +71,28 @@ test('下载中途停滞时以 TransferStalled 中止', async () => {
 
 test('上传持续有进展时不中止；服务端不读取时以 TransferStalled 中止', async () => {
   mode = 'slow-up'
-  uploadBodyDone = false
-  const big = new Uint8Array(24 * MB)
-  const form = new FormData()
-  form.append('file', new Blob([big]), 'a.bin')
-  const up = multipartBody(formFields(form))
+  // 在客户端定时提供分块；服务端 socket 缓冲提前读完不会缩短测试中的上传时长。
+  const part = new Uint8Array(64 * 1024)
+  const pieces = 10
+  let sent = 0
+  const paced = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (sent === pieces) return controller.close()
+      await Bun.sleep(SLOW_UP_TARGET_MS / pieces)
+      controller.enqueue(part)
+      sent++
+    },
+  })
   const started = Date.now()
   const res = await fetchWithIdle(
     url,
-    {
-      method: 'POST',
-      headers: { 'content-type': up.contentType, 'content-length': String(up.length) },
-      body: observeBody(
-        up.body,
-        () => {},
-        () => {
-          uploadBodyDone = true
-        },
-      ),
-    },
+    { method: 'POST', headers: { 'content-length': String(part.length * pieces) }, body: paced },
     SLOW_UP_IDLE_MS,
   )
-  expect(((await res.json()) as { got: number }).got).toBe(up.length)
+  expect(((await res.json()) as { got: number }).got).toBe(part.length * pieces)
   expect(Date.now() - started).toBeGreaterThanOrEqual(SLOW_UP_IDLE_MS)
-
+  const form = new FormData()
+  form.append('file', new Blob([new Uint8Array(24 * MB)]), 'a.bin')
   mode = 'stall-up'
   const stalled = multipartBody(formFields(form))
   const err = await fetchWithIdle(
