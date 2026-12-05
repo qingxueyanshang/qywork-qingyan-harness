@@ -125,6 +125,7 @@ export const workflowTool: ToolSpec = {
     },
     required: [],
   },
+  requireOneOf: [['nodes', 'workflowId']],
   verb: '运行',
   category: 'collab',
   facet: '协作',

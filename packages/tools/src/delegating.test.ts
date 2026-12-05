@@ -562,6 +562,29 @@ describe('推进编排图', () => {
     ],
   })
 
+  test('空参数回执给出缺项和参数定义；按定义补传后才派发', async () => {
+    const g = graphPort(GRAPH_DONE)
+    const registry = new ToolRegistry()
+    registry.register(workflowTool)
+    const context = ctx(g.port)
+    const rejected = await registry.execute('workflow', {}, context)
+    expect(rejected).toMatchObject({
+      status: 'failure',
+      executed: false,
+      errorKind: 'invalid_tool_arguments',
+      message: expect.stringContaining('nodes'),
+      data: { definition: expect.stringContaining('workflowId') },
+    })
+    expect(g.seen).toHaveLength(0)
+    const accepted = await registry.execute(
+      'workflow',
+      graph([{ id: 'a', role: 'dev', task: '核对' }]),
+      context,
+    )
+    expect(accepted.status).toBe('success')
+    expect(g.seen).toHaveLength(1)
+  })
+
   test('提交编排图时附带本次调用的 stepId', async () => {
     const g = graphPort(GRAPH_DONE)
     await workflowTool.fn(

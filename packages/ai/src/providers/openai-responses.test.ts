@@ -320,6 +320,16 @@ describe('工具定义是扁平的', () => {
     expect('function' in out[0]!).toBe(false)
   })
 
+  test('按需工具显式退出 Responses 的严格模式，允许按错误回执补传参数', () => {
+    const tool = {
+      name: 'workflow',
+      description: '派发任务图',
+      parameters: { type: 'object', properties: {} },
+      strict: false,
+    }
+    expect(buildTools([tool])[0]).toMatchObject({ strict: false, parameters: tool.parameters })
+  })
+
   /** 工具渲染在前缀的最前面，顺序变化会使整段缓存失效。 */
   test('按名称排序，顺序确定', () => {
     expect(buildTools(tools).map((t) => t.name)).toEqual(['a_tool', 'b_tool'])

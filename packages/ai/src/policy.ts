@@ -169,7 +169,7 @@ function wireVariantOf(spec: Pick<ModelSpec, 'provider' | 'chatToolSchema'>): Wi
   return `${spec.provider}:${mode}`
 }
 
-function wireToolsForVariant(
+export function wireToolsForVariant(
   tools: readonly ToolSchema[],
   variant: WireToolVariant,
 ): Record<string, unknown>[] {
@@ -192,6 +192,7 @@ function wireToolsForVariant(
     ? 'openai_strict'
     : 'native'
   if (variant.startsWith('openai_responses:')) {
+    // Responses 可能将省略 strict 的定义转为严格模式；空属性的按需工具须显式退出，否则可能只允许 {}。
     return sorted.map((t) => {
       const strict = sendsStrict(t, mode)
       return {
@@ -199,7 +200,7 @@ function wireToolsForVariant(
         name: t.name,
         description: t.description,
         parameters: strict ? strictify(t.parameters) : t.parameters,
-        ...(strict ? { strict: true } : {}),
+        ...(strict || t.strict === false ? { strict } : {}),
       }
     })
   }
