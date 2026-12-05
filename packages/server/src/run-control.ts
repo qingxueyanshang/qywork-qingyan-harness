@@ -53,6 +53,7 @@ import {
   panelEnvelopeFor,
   profileOf,
   RuntimeCompaction,
+  RuntimeSink,
   requestPersistence,
   resolveModel,
   Session,
@@ -1031,6 +1032,7 @@ async function compactReserved(
       preserveAssistantReasoning: spec.chatReasoningProtocol !== 'standard',
       pruneOldTurnReasoning: modelContextPolicy(spec).reasoning.prunableOnRebuild,
       route: { providerName, providerKind: adapter.kind },
+      summarySink: new RuntimeSink(deps.store, deps.content, runId),
       summarize: makeSummarizer({
         profile: () => summaryProfile(deps, conversationId),
         effort: () =>
@@ -1067,7 +1069,7 @@ async function compactReserved(
         run.usage,
         providerName,
       ),
-      trigger: 'manual',
+      trigger: recordTrigger === 'manual' ? 'manual' : 'idle',
       model: spec.id,
       // 手动压缩发生在两轮之间，模型已对最后一批结果作出响应。
       latestUnitSeen: true,

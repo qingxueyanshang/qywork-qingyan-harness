@@ -37,7 +37,7 @@ import {
   videoMetaOf,
 } from '@qywork/agent'
 import type { TokenDensity, WireMessage } from '@qywork/ai'
-import { estimateImage, estimateMessages, estimateVideo } from '@qywork/ai'
+import { estimateImage, estimateMessages, estimateText, estimateVideo } from '@qywork/ai'
 import type {
   ActionKind,
   Attachment,
@@ -102,6 +102,7 @@ export interface CompactionDeps {
   messageIdUpperBound: MessageId | null
   /** 摘要生成器。 */
   summarize: Summarizer
+  summarySink?: NonNullable<CompactionInput['summarySink']>
   /** 与当前主模型的历史投影同源；压缩不能使用另一套 wire 形状。 */
   preserveAssistantReasoning?: boolean
   /** 仅在收纳区内移除已结束用户轮次的思考字段。 */
@@ -118,6 +119,7 @@ type ProjectionManifest = CompactionManifest & {
    * 固定在 manifest 中，不随后续新增的 `write_todos` 临时移除或改写收纳区内的旧待办，
    * 以保持两次压缩之间的投影严格只追加、避免破坏压后前缀缓存。
    */
+  recentDialogueKeys?: string[]
   pinnedTodoKeys?: string[]
 }
 
@@ -266,6 +268,21 @@ export class RuntimeCompaction implements CompactionPort {
       }
       if (summaryKey !== null && key <= summaryKey) {
         folded++
+        // 只补回最近问答的普通正文，不补回同一批中的工具、媒体或思考。
+        if (
+          m.recentDialogueKeys?.includes(key) &&
+          (msg.role === 'user' || msg.role === 'assistant') &&
+          typeof msg.content === 'string' &&
+          !msg.toolCalls?.length
+        ) {
+          out.push({
+            role: msg.role,
+            content: msg.content,
+            _group: 'historyMessages',
+            ...(msg._messageId ? { _messageId: msg._messageId } : {}),
+            ...(msg._step ? { _step: msg._step } : {}),
+          })
+        }
         continue
       }
       out.push(
@@ -316,9 +333,6 @@ export class RuntimeCompaction implements CompactionPort {
     const summaryKey = summary ? cutKey(summary) : ''
     const condenseKey = condense ? cutKey(condense) : ''
 
-    // 选界：正常投递的软阈值以下收纳按 `tailRetain` 保留尾部；越线自动压缩与手动压缩
-    // 改为按绝对 token 上限（`COMPACTION_TAIL_TOKENS`）保留尾部，与正常投递预算分离。
-    const units = this.collectUnits(input.density)
     const threshold = {
       contextWindow: input.contextWindow,
       compactPercent: input.compactPercent,
@@ -328,7 +342,13 @@ export class RuntimeCompaction implements CompactionPort {
     }
     const limit = softLimit(threshold)
     const deliveryRetain = tailRetain(threshold)
-    const belowLimitAuto = input.trigger === 'automatic' && input.occupancy <= limit
+    if (
+      (input.trigger === 'automatic' && input.occupancy < limit) ||
+      (input.trigger === 'idle' && input.occupancy <= COMPACTION_TARGET_TOKENS)
+    ) {
+      return { status: 'skipped', reasonCode: 'nothing_to_fold' }
+    }
+    const units = this.collectUnits(input.density)
     const historyTarget = Math.max(
       4000,
       Math.min(COMPACTION_TARGET_TOKENS, Math.floor(input.contextWindow / 64)),
@@ -338,16 +358,47 @@ export class RuntimeCompaction implements CompactionPort {
       Math.floor(historyTarget / 4),
       deliveryRetain,
     )
-    const retain = belowLimitAuto
-      ? deliveryRetain
-      : input.trigger === 'manual'
+    const retain =
+      input.trigger === 'manual'
         ? Math.min(
             fullRetain,
             Math.max(1, Math.floor(units.reduce((total, unit) => total + unit.tokens, 0) / 4)),
           )
         : fullRetain
-    let foldIndex = foldIndexOf(units, retain, input.latestUnitSeen, !belowLimitAuto)
+    let foldIndex = foldIndexOf(units, retain, input.latestUnitSeen)
     if (foldIndex < 0) return { status: 'skipped', reasonCode: 'nothing_to_fold' }
+    // 即使一问一答之间夹着很大的工具批次，也给最近的简短问答保留原文；占用计入同一份历史预算。
+    const replyIndex = units.findLastIndex(
+      (u) =>
+        u.assistantId &&
+        u.messages.some(
+          (m) =>
+            m.role === 'assistant' &&
+            !m.toolCalls?.length &&
+            typeof m.content === 'string' &&
+            m.content.trim(),
+        ),
+    )
+    const reply = units[replyIndex]
+    const question =
+      reply &&
+      units
+        .slice(0, replyIndex)
+        .findLast((u) => u.cut.messageId === reply.cut.messageId && u.row?.role === 'user')
+    const pair = question && reply ? [question, reply] : []
+    const recentDialogueKeys = pair.every(
+      (u) =>
+        !u.row?.hasAttachments &&
+        u.messages.some(
+          (m) =>
+            (m.role === 'user' || m.role === 'assistant') &&
+            !m.toolCalls?.length &&
+            typeof m.content === 'string' &&
+            estimateText(m.content, input.density) <= fullRetain / 2,
+        ),
+    )
+      ? pair.map((u) => u.key)
+      : []
     const rawTodoFacts = currentTodoFacts(units)
     const todoFacts = rawTodoFacts[0] && hasOpenTodos(rawTodoFacts[0]) ? rawTodoFacts : []
     const todoTable = todoFacts[0]
@@ -356,8 +407,6 @@ export class RuntimeCompaction implements CompactionPort {
     const messages: CompactionInput['messages'] = []
     const actions: CompactionAction[] = []
     let foldedMessageCount = 0
-    let originalNew = 0
-    let condensedNew = 0
     let condensedRegion = 0
     const activeUser = units.findLast((u) => u.row?.role === 'user' && !u.cut.step)?.cut.messageId
     const absorb = (u: Unit) => {
@@ -398,22 +447,8 @@ export class RuntimeCompaction implements CompactionPort {
         input.density,
       )
       condensedRegion += condensed
-      if (u.key <= condenseKey) return
-      originalNew += u.tokens
-      condensedNew += condensed
     }
     for (let i = 0; i <= foldIndex; i++) absorb(units[i]!)
-
-    /*
-     * 占用未越过软阈值时只执行回收量足够大的收纳，不摘要。
-     *
-     * 收纳改写的是从第一个被收纳单元起的投影，整段保留尾部需重新计费；只回收数十个 token 的收纳
-     * 无法腾出空间，却在每次决策时使缓存失效一次。下限取半份正常投递预留量：一段续读投递最多
-     * 一份预留量，收纳一段扣去信封后仍须达到下限；取整份时续读在收纳后仍无法容纳下一段。
-     */
-    if (belowLimitAuto && originalNew - condensedNew < deliveryRetain / 2) {
-      return { status: 'skipped', reasonCode: 'nothing_to_fold' }
-    }
 
     /*
      * 回收量先折算再相减。
@@ -433,18 +468,10 @@ export class RuntimeCompaction implements CompactionPort {
     const unconsumed = input.latestUnitSeen ? undefined : units.at(-1)?.key
     // 空摘要骨架保留的内容仍包含可压缩的已读尾部；只有这部分与交接共用历史预算。
     const planFor = (fold: Unit) => {
-      if (belowLimitAuto) {
-        return {
-          condenseOnly: true,
-          projectionBudget: 0,
-          baseTotal: null as number | null,
-          target: 0,
-          protectedMessages: 0,
-        }
-      }
       const pinnedKeys = pinnedTodoKeysFor(todoFacts, maxKey(summaryKey || null, fold.key))
       const condenseCandidate: ProjectionManifest = {
         ...advanceCondense(previous, previous?.summaries ?? [], fold.cut),
+        recentDialogueKeys,
         pinnedTodoKeys: pinnedKeys,
       }
       const afterCondenseMessages = input.measure((history) =>
@@ -460,6 +487,7 @@ export class RuntimeCompaction implements CompactionPort {
         condensedThrough: fold.cut,
         compactedMessageCount: (previous?.compactedMessageCount ?? 0) + foldedMessageCount,
         facts: { filesTouched: [], openItems: [], userConstraints: [] },
+        recentDialogueKeys,
         pinnedTodoKeys: pinnedKeys,
         createdAt: 0,
       }
@@ -488,17 +516,26 @@ export class RuntimeCompaction implements CompactionPort {
         }),
       )
       const seenTail = Math.max(0, baseMessages - protectedMessages)
-      const room = Math.max(0, Math.floor((limit - baseTotal) / scale))
+      // 软阈值决定何时压缩，不是模型窗口上限。摘要投影只受历史目标和压后真实窗口余量约束。
       const physicalRoom = Math.max(0, Math.floor((input.contextWindow - baseTotal) / scale))
+      // 总量目标先扣除真实固定开销和必须保留的尾部。仅当总量目标连摘要骨架都容不下时，退到可行下限。
+      const totalRoom = Math.floor((COMPACTION_TARGET_TOKENS - baseTotal) / scale)
+      const historyRoom = Math.max(COMPACTION_PROJECTION_FLOOR_TOKENS, historyTarget - seenTail)
       const projectionBudget = Math.min(
-        Math.max(0, historyTarget - seenTail),
-        room || Math.min(physicalRoom, COMPACTION_PROJECTION_FLOOR_TOKENS),
+        physicalRoom,
+        totalRoom > skeletonProjection
+          ? Math.min(historyRoom, totalRoom)
+          : Math.min(historyRoom, COMPACTION_PROJECTION_FLOOR_TOKENS),
       )
       const effectiveTargetTotal = baseTotal + Math.floor(projectionBudget * scale)
       return {
         // 手动触发是明确的摘要请求；即使收纳已达可行目标，也必须继续尝试摘要段。
-        // 自动越线触发时，仅收纳已落入可行目标（且在未超限窗口内必不超过软阈值）时不调用模型。
-        condenseOnly: input.trigger === 'automatic' && afterCondenseTotal <= effectiveTargetTotal,
+        // 自动越线时，本地收纳必须同时满足压后目标与触发线；摘要预算充足不代表收纳已足够。
+        condenseOnly:
+          input.trigger !== 'manual' &&
+          afterCondenseMessages - protectedMessages <= historyTarget &&
+          afterCondenseTotal <=
+            Math.min(limit, Math.max(COMPACTION_TARGET_TOKENS, effectiveTargetTotal)),
         projectionBudget,
         baseTotal,
         target: effectiveTargetTotal,
@@ -511,7 +548,6 @@ export class RuntimeCompaction implements CompactionPort {
      * 仅在多折叠能够扩大投影预算（尚未被最低保底值钳位，或受限于小窗口上限）时执行。
      */
     if (
-      !belowLimitAuto &&
       !plan.condenseOnly &&
       units[foldIndex]!.key > summaryKey &&
       foldIndex < units.length - 2 &&
@@ -547,6 +583,8 @@ export class RuntimeCompaction implements CompactionPort {
         condenseOnly,
         density: input.density,
         projectionBudget,
+        contextWindow: input.contextWindow,
+        ...(this.deps.summarySink ? { summarySink: this.deps.summarySink } : {}),
         typicalSummaryTokens: summaryOutputPercentile(store, workspaceId, SUMMARY_PERCENTILE),
         condensedRegionTokens: condensedRegion,
         foldedMessageCount,
@@ -582,6 +620,7 @@ export class RuntimeCompaction implements CompactionPort {
       )
       const next: ProjectionManifest = {
         ...outcome.manifest,
+        recentDialogueKeys,
         ...(activeUser ? { pruneBeforeUser: activeUser } : {}),
         pinnedTodoKeys: pinnedTodoKeysFor(todoFacts, savedBound),
       }
@@ -600,7 +639,7 @@ export class RuntimeCompaction implements CompactionPort {
           },
           total: Math.max(0, input.occupancy - Math.round(recovered * scale)),
           measured: Math.max(0, input.estimatedOccupancy - recovered),
-          ...(!belowLimitAuto && plan.baseTotal !== null
+          ...(plan.baseTotal !== null
             ? {
                 target: plan.target,
                 floor: plan.baseTotal,
@@ -908,25 +947,14 @@ function toolEnvelopeStatus(content: WireMessage['content']): string | null {
 /**
  * 折叠线：最后一个不保留的单元的下标。`-1` 表示尾部尚未累积足够的保留预算，没有可折叠的单元。
  *
- * `strictTail` 为 false 时（软阈值以下收纳），先累加后判定，跨过保留量的单元保留（除非模型已查看且单单元
- * 本身超过保留量）；`strictTail` 为 true 时（越线或手动压缩），任一已查看且使累计尾部超过保留上限的单元
- * 均划入折叠区，使尾部控制在绝对保留上限以内。无论何种模式，模型尚未查看的最后一个单元始终完整保留。
+ * 未读末批逐字保留；已读尾部按预算保留完整单元，不拆分工具调用与结果。
  */
-function foldIndexOf(
-  units: Unit[],
-  retain: number,
-  latestUnitSeen: boolean,
-  strictTail: boolean,
-): number {
+function foldIndexOf(units: Unit[], retain: number, latestUnitSeen: boolean): number {
   let spent = 0
   for (let i = units.length - 1; i >= 0; i--) {
     spent += units[i]!.tokens
-    if (strictTail ? spent <= retain : spent < retain) continue
-    const seen = i < units.length - 1 || latestUnitSeen
-    if (strictTail) {
-      return seen && (i < units.length - 1 || units[i]!.tokens > retain) ? i : i - 1
-    }
-    return seen && units[i]!.tokens > retain ? i : i - 1
+    if (spent <= retain) continue
+    return i === units.length - 1 && !latestUnitSeen ? i - 1 : i
   }
   return -1
 }

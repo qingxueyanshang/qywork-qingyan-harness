@@ -422,7 +422,7 @@ async function readScript(window: number, files: { name: string; tokens: number 
       const outcome = await port.run(input)
       if (outcome.status === 'compacted') {
         recoveries.push({
-          overLine: input.occupancy > softLimit({ contextWindow: window, compactPercent: 80 }),
+          overLine: input.occupancy >= softLimit({ contextWindow: window, compactPercent: 80 }),
           recovered: before - estimateMessages(port.project(lastHistory), flash.density),
         })
       }
@@ -484,10 +484,9 @@ function partialRead(step: { payload: unknown }): boolean {
 }
 
 /**
- * 软阈值以下时，执行工具之前的检查点只在上一次决策的投递触及单次上限后尝试压缩，此时收纳必须至少释放
- * 半份保留量，否则不改写投影、不写入跳过记录。读取全部成功。
+ * 常规执行不得因触及投递上限而提前压缩；到达配置线后的收纳须确实释放空间。
  */
-describe('压缩阈值附近的收纳必须释放空间', () => {
+describe('配置线以下的部分投递不触发压缩', () => {
   const tiny = (i: number) => ({ name: `s${i}.txt`, tokens: 0 })
   for (const [label, files] of [
     [
@@ -518,21 +517,12 @@ describe('压缩阈值附近的收纳必须释放空间', () => {
       for (const s of steps.filter((step) => step.kind === 'compaction')) {
         expect((s.payload as { phase?: string }).phase).toBe('done')
       }
-      // 软阈值以下的收纳只出现在部分投递之后的那次决策。
-      let lastBatchPartial = false
-      for (const s of steps) {
-        if (s.kind === 'tool_action') lastBatchPartial = partialRead(s)
-        if (s.kind !== 'compaction') continue
-        const occupancy = (s.payload as { occupancy?: number }).occupancy ?? 0
-        if (occupancy <= softLimit({ contextWindow: window, compactPercent: 80 }))
-          expect(lastBatchPartial).toBe(true)
-      }
-      const below = recoveries.filter((r) => !r.overLine)
-      expect(below.length).toBeGreaterThan(0)
-      for (const r of below)
-        expect(r.recovered).toBeGreaterThanOrEqual(
-          tailRetain({ contextWindow: window, compactPercent: 80 }) / 2,
+      for (const s of steps.filter((step) => step.kind === 'compaction')) {
+        expect((s.payload as { occupancy: number }).occupancy).toBeGreaterThanOrEqual(
+          softLimit({ contextWindow: window, compactPercent: 80 }),
         )
+      }
+      expect(recoveries.every((r) => r.overLine && r.recovered > 0)).toBe(true)
     }, 120_000)
   }
 })
@@ -566,8 +556,8 @@ describe('占用在 55% 至 80% 之间执行普通工具，历史不被替换', 
  * 模型已查看后，下一次压缩将该段整体收纳，下一段可占满余量。
  * 已查看的超大段整体留在保留尾部时，续读段会大小交替，压缩次数翻倍。
  */
-describe('远大于窗口的文件每段都能占满余量', () => {
-  test('只收纳不摘要，各段按行号首尾相接读取到末尾，开头一段不超过上限，其余各段除最后一段外至少占窗口的 40%', async () => {
+describe('超过窗口的文件可以连续读完', () => {
+  test('各段无遗漏、无重复行；常规续读使用大段，接近压缩线时允许小段而不提前压缩', async () => {
     const window = 200_000
     const { stop, steps } = await readScript(window, [{ name: 'huge.txt', tokens: 3 * window }])
     expect(stop).toBe('completed')
@@ -591,9 +581,12 @@ describe('远大于窗口的文件每段都能占满余量', () => {
     expect(reads.at(-1)!.data.endLine).toBe(reads.at(-1)!.data.totalLines)
     const opening = tailRetain({ contextWindow: window, compactPercent: 80 }) / 4
     expect(estimateText(reads[0]!.data.content, flash.density)).toBeLessThanOrEqual(opening)
-    for (const o of reads.slice(1, -1)) {
-      expect(estimateText(o.data.content, flash.density)).toBeGreaterThan(window * 0.4)
-    }
+    const sizes = reads.slice(1, -1).map((o) => estimateText(o.data.content, flash.density))
+    // 不强制每一页等长，但大部分正文不能退化为大量小页。
+    expect(sizes.filter((size) => size > window * 0.4).reduce((a, b) => a + b, 0)).toBeGreaterThan(
+      window * 1.5,
+    )
+    expect(reads.length).toBeLessThan(32)
     for (const s of steps.filter((step) => step.kind === 'compaction')) {
       expect(s.payload as { phase?: string; summarized?: boolean }).toMatchObject({
         phase: 'done',
@@ -604,11 +597,10 @@ describe('远大于窗口的文件每段都能占满余量', () => {
 })
 
 /**
- * 本地估算高于 provider 真值时（实测 Flash 上读取代码约为 1.7 倍），投递额度按不放大的折算比开立：
- * 每段触及单次上限后，下一次决策开始前先收纳该段，续读段不会被限制为半份保留量的小段。
+ * 估算偏高时仍应连续读取；临近阈值需缩小单页，但不能让绝大多数正文都以小页投递。
  */
-describe('估算偏高时续读段不受限于半份保留量', () => {
-  test('除开头一段与最后一段外，每段都大于半份保留量', async () => {
+describe('估算偏高时仍能使用大页续读', () => {
+  test('大部分内容以超过半份预留量的页面返回', async () => {
     const window = 200_000
     const { stop, steps } = await readScript(
       window,
@@ -624,10 +616,10 @@ describe('估算偏高时续读段不受限于半份保留量', () => {
             .outcome,
       )
     expect(reads.every((o) => o.status === 'success')).toBe(true)
-    for (const o of reads.slice(1, -1)) {
-      expect(estimateText(o.data.content, flash.density)).toBeGreaterThan(
-        tailRetain({ contextWindow: window, compactPercent: 80 }) / 2,
-      )
-    }
+    const bigPages = reads
+      .map((o) => estimateText(o.data.content, flash.density))
+      .filter((size) => size > tailRetain({ contextWindow: window, compactPercent: 80 }) / 2)
+    expect(bigPages.reduce((a, b) => a + b, 0)).toBeGreaterThan(window * 1.5)
+    expect(reads.length).toBeLessThan(48)
   }, 120_000)
 })

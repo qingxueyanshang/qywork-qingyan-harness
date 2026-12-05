@@ -8,6 +8,7 @@ import { redactSecrets } from '@qywork/tools'
 import { RuntimeCompaction } from '../../compaction.ts'
 import { collectSecrets, resolveModel } from '../../config.ts'
 import { buildSessionSystemPrompt } from '../../session.ts'
+import { RuntimeSink } from '../../sink.ts'
 import { makeSummarizer } from '../../summarizer.ts'
 import { withAttachments } from '../attachments.ts'
 import { loadExtensionTools } from '../extension-tools.ts'
@@ -84,6 +85,7 @@ export async function* driveLoop(
     conversationId,
     workspaceRoot: session.opts.workspaceRoot,
     messageIdUpperBound: run.messageIdUpperBound,
+    summarySink: new RuntimeSink(store, session.opts.content, run.id),
     summarize: makeSummarizer({
       // 与本轮请求使用同一份规格与同一档位。
       profile: () => profile,

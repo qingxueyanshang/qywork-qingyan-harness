@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { COMPACTION_TARGET_TOKENS } from '@qywork/agent'
 import { type ConversationId, emptyBreakdown, emptyOmitted } from '@qywork/core'
 import type { QyConfig } from '@qywork/runtime'
 import {
@@ -11,9 +12,9 @@ import {
   upsertWorkspace,
 } from '@qywork/store'
 import {
+  createIdleCompactionState,
   IDLE_1H_TTL_MS,
   IDLE_5M_TTL_MS,
-  IDLE_MIN_OCCUPANCY_TOKENS,
   tickIdleCompaction,
 } from './idle-compaction.ts'
 
@@ -90,13 +91,54 @@ function seedConversation(opts: {
 }
 
 describe('后台闲时压缩调度', () => {
+  test('按最新上下文总量而非新增量判断，等于 10k 也不触发', async () => {
+    for (const total of [9999, 10000, 10001]) {
+      const store = new Store({ path: ':memory:' })
+      const now = 1_700_000_000_000
+      try {
+        const { reqId, conv } = seedConversation({
+          store,
+          inputTokens: total - 100,
+          completedAt: now - IDLE_5M_TTL_MS - 1,
+        })
+        store.db.query('UPDATE provider_requests SET anchored=1 WHERE id=?').run(reqId)
+        // 先前压到 9999，最新一轮只增加几个 token；不能用增量取代最新总量。
+        setCompactionManifest(store, conv.id, {
+          revision: 1,
+          createdAt: now - IDLE_5M_TTL_MS - 1000,
+          compactedMessageCount: 2,
+          summaries: [],
+          facts: { filesTouched: [], openItems: [], userConstraints: [] },
+          contextAfter: { total: 9999, measured: 9999, model: 'm', basedOnProviderRequestId: null },
+        })
+        const state = createIdleCompactionState(true, now - IDLE_5M_TTL_MS - 1000)
+        let calls = 0
+        const deps = {
+          store,
+          config: { ...baseConfig(), idleCompaction: true },
+          now: () => now,
+          isBusy: () => false,
+          compact: async () => {
+            calls++
+            return { ok: true as const }
+          },
+        }
+        await tickIdleCompaction(deps, state)
+        await tickIdleCompaction(deps, state)
+        expect(calls).toBe(total > 10000 ? 1 : 0)
+      } finally {
+        store.close()
+      }
+    }
+  })
+
   test('开关默认关闭时不触发', async () => {
     const store = new Store({ path: ':memory:' })
     const now = 1_700_000_000_000
     seedConversation({
       store,
       completedAt: now - IDLE_5M_TTL_MS - 10_000,
-      inputTokens: IDLE_MIN_OCCUPANCY_TOKENS + 10_000,
+      inputTokens: COMPACTION_TARGET_TOKENS + 10_000,
     })
     const called: ConversationId[] = []
     const fired = await tickIdleCompaction(
@@ -110,38 +152,90 @@ describe('后台闲时压缩调度', () => {
         },
         now: () => now,
       },
-      new Set(),
+      createIdleCompactionState(false, now),
     )
     expect(fired).toBe(false)
     expect(called).toEqual([])
     store.close()
   })
 
-  test('开启后：5 分钟档超闲置阈值且占用达门槛时触发一次，同一请求不重复触发', async () => {
+  test('开启后：开启前已闲置的历史旧会话不回扫，开启后进入闲置状态的会话触发一次且不重复', async () => {
     const store = new Store({ path: ':memory:' })
-    const now = 1_700_000_000_000
-    const { conv } = seedConversation({
+    const enabledAt = 1_700_000_000_000
+    // 开启前 2 小时就已完成的旧会话：开启时早已过 5 分钟有效期，不得被回扫。
+    seedConversation({
       store,
-      completedAt: now - IDLE_5M_TTL_MS - 5_000,
-      inputTokens: IDLE_MIN_OCCUPANCY_TOKENS + 20_000,
+      completedAt: enabledAt - 2 * 60 * 60_000,
+      inputTokens: COMPACTION_TARGET_TOKENS + 50_000,
+    })
+    // 开启前 1 分钟刚完成的会话：开启时仍在缓存期内，5 分钟后进入闲置状态，应当触发。
+    const { conv: warmConv } = seedConversation({
+      store,
+      completedAt: enabledAt - 60_000,
+      inputTokens: COMPACTION_TARGET_TOKENS + 20_000,
     })
     const called: ConversationId[] = []
-    const attempted = new Set<string>()
+    const state = createIdleCompactionState(false, enabledAt)
+    let currentNow = enabledAt
+    const config: QyConfig = { ...baseConfig(), idleCompaction: true }
     const deps = {
       store,
-      config: { ...baseConfig(), idleCompaction: true },
+      config,
       isBusy: () => false,
       compact: async (id: ConversationId) => {
         called.push(id)
         return { ok: true as const }
       },
-      now: () => now,
+      now: () => currentNow,
     }
-    expect(await tickIdleCompaction(deps, attempted)).toBe(true)
-    expect(called).toEqual([conv.id])
-    // 同一请求已被登记，下一个周期不再重复触发
-    expect(await tickIdleCompaction(deps, attempted)).toBe(false)
-    expect(called).toEqual([conv.id])
+    // 刚开启时：旧会话被跳过，热会话尚未到闲置阈值。
+    expect(await tickIdleCompaction(deps, state)).toBe(false)
+    expect(called).toEqual([])
+    expect(state.enabledSince).toBe(enabledAt)
+
+    // 热会话超过 5 分钟档阈值后新进入闲置，触发一次。
+    currentNow = enabledAt + IDLE_5M_TTL_MS
+    expect(await tickIdleCompaction(deps, state)).toBe(true)
+    expect(called).toEqual([warmConv.id])
+    // 同一请求已被登记，下一个周期不再重复触发。
+    expect(await tickIdleCompaction(deps, state)).toBe(false)
+    expect(called).toEqual([warmConv.id])
+    store.close()
+  })
+
+  test('开关关闭后再重新开启，关闭期间已进入闲置状态的旧会话不回扫', async () => {
+    const store = new Store({ path: ':memory:' })
+    const t0 = 1_700_000_000_000
+    const config: QyConfig = { ...baseConfig(), idleCompaction: false }
+    const state = createIdleCompactionState(true, t0)
+    let currentNow = t0 + 10_000
+    const called: ConversationId[] = []
+    const deps = {
+      store,
+      config,
+      isBusy: () => false,
+      compact: async (id: ConversationId) => {
+        called.push(id)
+        return { ok: true as const }
+      },
+      now: () => currentNow,
+    }
+    // 关掉开关，清空起点。
+    expect(await tickIdleCompaction(deps, state)).toBe(false)
+    expect(state.enabledSince).toBeNull()
+
+    // 关闭期间完成并超过闲置阈值的会话。
+    seedConversation({
+      store,
+      completedAt: t0 + 60_000,
+      inputTokens: COMPACTION_TARGET_TOKENS + 30_000,
+    })
+    // 30 分钟后重新打开开关，不回扫关闭期间超过闲置阈值的旧会话。
+    currentNow = t0 + 30 * 60_000
+    config.idleCompaction = true
+    expect(await tickIdleCompaction(deps, state)).toBe(false)
+    expect(called).toEqual([])
+    expect(state.enabledSince).toBe(currentNow)
     store.close()
   })
 
@@ -151,11 +245,11 @@ describe('后台闲时压缩调度', () => {
     const { conv } = seedConversation({
       store,
       completedAt: now - IDLE_5M_TTL_MS - 60_000,
-      inputTokens: IDLE_MIN_OCCUPANCY_TOKENS + 20_000,
+      inputTokens: COMPACTION_TARGET_TOKENS + 20_000,
       cacheWrite1h: 50_000,
     })
     const called: ConversationId[] = []
-    const attempted = new Set<string>()
+    const state = createIdleCompactionState(true, now)
     expect(
       await tickIdleCompaction(
         {
@@ -168,7 +262,7 @@ describe('后台闲时压缩调度', () => {
           },
           now: () => now,
         },
-        attempted,
+        state,
       ),
     ).toBe(false)
     expect(
@@ -183,7 +277,7 @@ describe('后台闲时压缩调度', () => {
           },
           now: () => now + IDLE_1H_TTL_MS,
         },
-        attempted,
+        state,
       ),
     ).toBe(true)
     expect(called).toEqual([conv.id])
@@ -193,20 +287,21 @@ describe('后台闲时压缩调度', () => {
   test('忙碌、低占用或已针对该请求压缩过的会话均跳过', async () => {
     const store = new Store({ path: ':memory:' })
     const now = 1_700_000_000_000
+    const enabledAt = now - IDLE_5M_TTL_MS - 60_000
     const busy = seedConversation({
       store,
       completedAt: now - IDLE_5M_TTL_MS - 10_000,
-      inputTokens: IDLE_MIN_OCCUPANCY_TOKENS + 10_000,
+      inputTokens: COMPACTION_TARGET_TOKENS + 10_000,
     })
     seedConversation({
       store,
       completedAt: now - IDLE_5M_TTL_MS - 10_000,
-      inputTokens: IDLE_MIN_OCCUPANCY_TOKENS - 1,
+      inputTokens: COMPACTION_TARGET_TOKENS - 1,
     })
     seedConversation({
       store,
       completedAt: now - IDLE_5M_TTL_MS - 10_000,
-      inputTokens: IDLE_MIN_OCCUPANCY_TOKENS + 10_000,
+      inputTokens: COMPACTION_TARGET_TOKENS + 10_000,
       compactedSameRequest: true,
     })
     const called: ConversationId[] = []
@@ -221,7 +316,7 @@ describe('后台闲时压缩调度', () => {
         },
         now: () => now,
       },
-      new Set(),
+      createIdleCompactionState(true, enabledAt),
     )
     expect(fired).toBe(false)
     expect(called).toEqual([])

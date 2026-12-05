@@ -43,6 +43,8 @@ import type {
   ToolCategory,
 } from '@qywork/core'
 import { FILE_TARGET_CATEGORIES } from '@qywork/core'
+import { fitSummaryDraft } from './bounded-summary.ts'
+import type { SinkPort } from './registry.ts'
 
 /**
  * 摘录长度上限：segment、事实条目、被折叠的调用参数共用该长度。
@@ -403,6 +405,10 @@ export interface CompactionInput {
    * 固定部分先行扣除，其次是事实清单与保留的旧块，新块使用剩余部分。
    */
   projectionBudget: number
+  /** 超长摘要全文写入本轮的正文库，当前投影只携带有界的节选与取回地址。 */
+  summarySink?: Pick<SinkPort, 'land'>
+  /** 当前模型窗口，用于判断能否将必须改写的单块旧摘要与新增记录一次交接。 */
+  contextWindow?: number
   /** 摘要输出长度的常态观测值（token，p95）。无观测时为 null，此时预算等于 headroom。 */
   typicalSummaryTokens: number | null
   /** 被摘要替换的区段在收纳之后的占用（token），即「必须更小」检查的右侧。 */
@@ -517,13 +523,7 @@ export async function compact(
 
   const { facts, room } = summarySpace(input)
 
-  // 旧块原样保留并占用摘要空间，不计为被释放的空间；超过上限时先合并最早的若干块。
   let kept = previous?.summaries ?? []
-  if (estimateText(summariesText(kept), input.density) > room * KEPT_SUMMARIES_SHARE) {
-    const merged = await mergeEarliest(kept, summarize, input.density, input.trace)
-    if (merged === null || signal?.aborted) return { status: 'aborted' }
-    kept = merged
-  }
 
   /**
    * 摘要段未完成时的终态：收纳线可前移时照常落库，无法前移时本次判定为失败。
@@ -540,7 +540,45 @@ export async function compact(
         }
       : { status: 'failed', reasonCode, message }
 
-  const headroom = headroomAfter(room, kept, fold, input.density)
+  const keptLimit = Math.floor(room * KEPT_SUMMARIES_SHARE)
+  const segments = buildSegments(input.messages, input.actions)
+  // 旧单块已经挤占新块全部空间时，两者都必须改写。合计输入较短则一次写完，避免串行等待两次推理。
+  const prior = kept[0]
+  const combined =
+    prior &&
+    kept.length === 1 &&
+    headroomAfter(room, kept, fold, input.density) <= 0 &&
+    input.contextWindow
+      ? `旧摘要（与以下新增记录合成一段，新事实优先）：\n${prior.text}`
+      : null
+  const combine =
+    !!combined &&
+    estimateText(
+      combined + segments.join('\n') + factsContent(facts) + (input.todos ?? ''),
+      input.density,
+    ) +
+      2048 <
+      (input.contextWindow ?? 0) / 2
+  const retained = () => (combine ? [] : kept)
+  if (!combine && keptLimit > 0 && estimateText(summariesText(kept), input.density) > keptLimit) {
+    const merged = await mergeEarliest(
+      kept,
+      keptLimit,
+      room,
+      summarize,
+      input.density,
+      input.trace,
+      input.summarySink,
+      signal,
+    )
+    if (merged === null || signal?.aborted) return { status: 'aborted' }
+    if (Array.isArray(merged)) kept = merged
+    else if (headroomAfter(room, kept, fold, input.density) <= 0) {
+      // 必须先缩短旧摘要才能追加时，记录这次调用的真实结果，而不是把上游错误记为没有空间。
+      return summaryFailed(merged.reasonCode, merged.message)
+    }
+  }
+  const headroom = headroomAfter(room, retained(), fold, input.density)
   const budget =
     input.typicalSummaryTokens === null ? headroom : Math.min(headroom, input.typicalSummaryTokens)
   if (budget <= 0) return summaryFailed('no_headroom', '折叠后仍没有容纳摘要的空间')
@@ -549,8 +587,8 @@ export async function compact(
   try {
     summary = await summarize(
       buildSummaryPrompt(
-        buildSegments(input.messages, input.actions),
-        kept,
+        combine && combined ? [combined, ...segments] : segments,
+        retained(),
         input.todos,
         budget,
         facts,
@@ -569,18 +607,21 @@ export async function compact(
   // 落库端另有一道检查，两处依据同一个信号。
   if (signal?.aborted) return { status: 'aborted' }
   if (!summary?.trim()) return summaryFailed('summary_empty', '摘要为空或被输出上限截断')
-  /*
-   * 「在预算内」检查：新块超出投影的固定部分、事实清单与旧块之外的剩余预算时作废摘要段，提示词中已写明该限制。
-   * 只有下方的「必须更小」检查不够：被替换的区域很大时，远超预算的摘要同样比它小，
-   * 压缩落库后占用仍在软阈值以上。
-   */
-  if (estimateText(summary.trim(), input.density) > headroom) {
-    return summaryFailed('over_budget', '摘要超出投影预算')
+  const replaced =
+    (previous ? estimateMessages(projectManifest(previous), input.density) : 0) +
+    input.condensedRegionTokens
+  const netRoom = headroom - Math.max(0, input.projectionBudget - replaced + 1)
+  if (netRoom <= 0) return summaryFailed('not_smaller', '新投影不小于被替换的内容')
+  try {
+    summary = fitSummaryDraft(summary, netRoom, input.density, fold, input.summarySink)
+  } catch (err) {
+    return summaryFailed('summary_error', err instanceof Error ? err.message : String(err))
   }
+  if (summary === null) return summaryFailed('no_headroom', '可用空间不足以保留摘要引用')
 
   const candidate: CompactionManifest = {
     revision: (previous?.revision ?? 0) + 1,
-    summaries: [...kept, { text: summary.trim(), through: fold }],
+    summaries: [...retained(), { text: summary.trim(), through: fold }],
     condensedThrough: fold,
     compactedMessageCount: (previous?.compactedMessageCount ?? 0) + input.foldedMessageCount,
     facts,
@@ -594,9 +635,6 @@ export async function compact(
    * 内容时，本次压缩反而增大上下文，且不产生任何错误。
    * 该检查同时约束事实包与摘要块跨多次压缩的累积：每次折叠后，模型取得的总量必须净减少。
    */
-  const replaced =
-    (previous ? estimateMessages(projectManifest(previous), input.density) : 0) +
-    input.condensedRegionTokens
   if (estimateMessages(projectManifest(candidate), input.density) >= replaced) {
     return summaryFailed('not_smaller', '新投影不小于被替换的内容')
   }
@@ -661,38 +699,90 @@ export function advanceCondense(
 }
 
 /**
- * 合并最早的若干块：从第一块起累加到合计量的一半以上，至少两块。不足两块时原样返回。
+ * 合并或重压超标的旧摘要块，为本次新块腾出空间。
  *
+ * 常态下合并最早一半以上（至少两块）；当未合并的尾段本身仍不小于目标空间（例如体积过大的历史摘要块）时，
+ * 扩大范围直至合并全部旧块，单块超标时也支持重压至目标空间以内。
  * 只在一次本身即将落库的压缩中调用。合并产物必须小于被合并各块之和，否则保留原块；
  * 合并失败同样保留原块，不阻止追加新块。中断时返回 null。
  * 合并后的块覆盖到被合并的最后一块的位置，摘要线不变。
  */
 async function mergeEarliest(
   blocks: CompactionSummaryBlock[],
+  targetTokens: number,
+  room: number,
   summarize: Summarizer,
   density: TokenDensity,
   trace: SummaryTrace | undefined,
-): Promise<CompactionSummaryBlock[] | null> {
-  if (blocks.length < 2) return blocks
+  sink: CompactionInput['summarySink'],
+  signal?: AbortSignal,
+): Promise<CompactionSummaryBlock[] | Extract<CompactionOutcome, { status: 'failed' }> | null> {
+  if (blocks.length === 0 || targetTokens <= 0) return blocks
   const sizes = blocks.map((block) => estimateText(block.text, density))
   const total = sizes.reduce((sum, size) => sum + size, 0)
+  if (total <= targetTokens) return blocks
+
   let count = 0
   let merged = 0
-  while (count < blocks.length && (count < 2 || merged * 2 < total)) {
-    merged += sizes[count]!
-    count++
+  if (blocks.length === 1) {
+    count = 1
+    merged = sizes[0]!
+  } else {
+    while (count < blocks.length) {
+      merged += sizes[count]!
+      count++
+      const restTokens =
+        count < blocks.length ? estimateText(summariesText(blocks.slice(count)), density) : 0
+      if (count >= 2 && merged * 2 >= total && restTokens < targetTokens) break
+    }
   }
   const earliest = blocks.slice(0, count)
+  const rest = blocks.slice(count)
+  const restWithSep =
+    rest.length > 0
+      ? estimateText(
+          summariesText([{ text: '', through: earliest.at(-1)!.through }, ...rest]),
+          density,
+        )
+      : 0
+  const slotTokens = Math.max(1, targetTokens - restWithSep)
   let text: string | null
+  const request = buildMergePrompt(earliest, {
+    slotTokens,
+    room,
+    restTokens: restWithSep,
+    mergedTokens: merged,
+  })
   try {
-    // 输出上限取被合并各块之和：不小于它的产物在下方同样弃用，以输出上限截断与弃用的结果相同。
-    text = await summarize(buildMergePrompt(earliest), merged, trace)
+    text = await summarize(request.prompt, request.budget, trace)
+    if (signal?.aborted) return null
+    if (text?.trim()) {
+      text = fitSummaryDraft(
+        text,
+        Math.min(slotTokens, request.budget, merged - 1),
+        density,
+        earliest.at(-1)!.through,
+        sink,
+      )
+      if (text === null)
+        return {
+          status: 'failed',
+          reasonCode: 'no_headroom',
+          message: '可用空间不足以保留摘要引用',
+        }
+    }
   } catch (err) {
     if (isAbortError(err)) return null
-    return blocks
+    return {
+      status: 'failed',
+      reasonCode: 'summary_error',
+      message: err instanceof Error ? err.message : String(err),
+    }
   }
-  if (!text?.trim() || estimateText(text.trim(), density) >= merged) return blocks
-  return [{ text: text.trim(), through: earliest.at(-1)!.through }, ...blocks.slice(count)]
+  if (!text?.trim()) {
+    return { status: 'failed', reasonCode: 'summary_empty', message: '摘要为空或被输出上限截断' }
+  }
+  return [{ text: text.trim(), through: earliest.at(-1)!.through }, ...rest]
 }
 
 /**
@@ -1049,8 +1139,8 @@ function buildSummaryPrompt(
      * 不告知模型预算时，模型按自身习惯输出、超出长度、被截断并作废，摘要段因此始终失败，
      * 压缩只剩收纳段，占用无法下降，下一次预算依然很小。该循环在小窗口模型上必然出现。
      */
-    `**整份摘要控制在 ${Math.max(200, Math.floor(budgetTokens * CHARS_PER_TOKEN_ZH))} 字以内**，` +
-    `超出长度会被截断并整份作废。超长时压缩各节措辞，不得省略章节。\n\n` +
+    `**整份摘要控制在 ${Math.max(1, Math.floor(budgetTokens * CHARS_PER_TOKEN_ZH))} 字以内**，` +
+    `正文超出展示预算时只显示节选；请优先保留生效约束、结论和未完成项。\n\n` +
     /*
      * 定位符必须完整保留在摘要中。
      *
@@ -1071,32 +1161,76 @@ function buildSummaryPrompt(
 const ADDRESS = /\[(?:message|action):[^\]\s]+\]/g
 
 /**
- * 合并最早若干块的提示词。各节取 `SUMMARY_SECTIONS`，与摘要提示词相同，同一事项以较晚一段为准。
+ * 合并或重压旧摘要块的提示词。各节取 `SUMMARY_SECTIONS`，与摘要提示词相同，同一事项以较晚一段为准。
  *
- * 字数上限按被合并各块自身的字数计算：原文地址（去重）全部计入，其余叙述减半。
- * 不要改为把 token 预算按 `CHARS_PER_TOKEN_ZH` 换算成字数：摘要块中地址与编号占比高，
- * 按纯中文的比例换算得到的上限只有原文的 15%–30%，常小于地址本身的总长，模型只能删去地址。
+ * 常态下（保留全部原文地址且叙述减半后仍给新摘要留出充裕空间）沿用被合并各块自身字数计算上限；
+ * 当旧摘要远超当前空间预算（例如历史多轮累积导致去重地址本身已超标，或单块超标需重压）时，
+ * 按实测字/token 比例收敛至 `slotTokens` 对应的字数上限，只强制保留未完成项、生效约束与最终产物的原文地址。
  */
-function buildMergePrompt(blocks: readonly CompactionSummaryBlock[]): string {
+function buildMergePrompt(
+  blocks: readonly CompactionSummaryBlock[],
+  budget: { slotTokens: number; room: number; restTokens: number; mergedTokens: number },
+): { prompt: string; budget: number } {
   const source = blocks.map((block) => block.text).join('\n')
   const occurrences = source.match(ADDRESS) ?? []
   const addressChars = [...new Set(occurrences)].join('').length
   const narrativeChars =
     blocks.reduce((sum, block) => sum + block.text.length, 0) - occurrences.join('').length
-  const limit = addressChars + Math.floor(narrativeChars / 2)
-  return (
-    `以下是按时间先后排列的 ${blocks.length} 段交接摘要。把它们合并为一段，按下列各节输出，不要开场白；` +
-    `同一事项以较晚一段的状态为准。各段中的结论、编号、数值与文件路径原样保留。\n\n` +
-    SUMMARY_SECTIONS +
-    /*
-     * 地址的定义写在合并提示词中：合并产物替换原块之后，模型只能凭这些地址取回原文。
-     * 只写「标记原样保留」时，模型在压缩篇幅时把地址当作可删的格式标记。
-     */
-    `\`[message:…]\` 与 \`[action:…]\` 是原文地址：合并之后，原文只能凭这些地址用 read_history 取回。` +
-    `合并结果中的每个条目附上它在原段中所附的全部地址；几个条目合并为一条时，附上这几条的全部地址。\n\n` +
-    `**整段控制在 ${limit} 字以内**，其中原文地址约 ${addressChars} 字。缩短篇幅时优先精简叙述，地址与编号逐个保留。\n\n` +
-    blocks.map((block, i) => `### 第 ${i + 1} 段\n${block.text}`).join('\n\n')
+  const naturalLimit = addressChars + Math.floor(narrativeChars / 2)
+  const naturalTokens =
+    source.length > 0 && budget.mergedTokens > 0
+      ? Math.ceil(budget.mergedTokens * (naturalLimit / source.length))
+      : 0
+  const minReserve = Math.min(400, Math.floor(budget.room * 0.25))
+  const tight =
+    blocks.length === 1 || budget.room - (naturalTokens + budget.restTokens) < minReserve
+
+  if (!tight) {
+    return {
+      budget: budget.mergedTokens,
+      prompt:
+        `以下是按时间先后排列的 ${blocks.length} 段交接摘要。把它们合并为一段，按下列各节输出，不要开场白；` +
+        `同一事项以较晚一段的状态为准。各段中的结论、编号、数值与文件路径原样保留。\n\n` +
+        SUMMARY_SECTIONS +
+        /*
+         * 地址的定义写在合并提示词中：合并产物替换原块之后，模型只能凭这些地址取回原文。
+         * 只写「标记原样保留」时，模型在压缩篇幅时把地址当作可删的格式标记。
+         */
+        `\`[message:…]\` 与 \`[action:…]\` 是原文地址：合并之后，原文只能凭这些地址用 read_history 取回。` +
+        `合并结果中的每个条目附上它在原段中所附的全部地址；几个条目合并为一条时，附上这几条的全部地址。\n\n` +
+        `**整段控制在 ${naturalLimit} 字以内**，其中原文地址约 ${addressChars} 字。缩短篇幅时优先精简叙述，地址与编号逐个保留。\n\n` +
+        blocks.map((block, i) => `### 第 ${i + 1} 段\n${block.text}`).join('\n\n'),
+    }
+  }
+
+  const slotBudget = Math.min(budget.slotTokens, budget.mergedTokens)
+  const budgetChars = Math.max(
+    1,
+    budget.mergedTokens > 0
+      ? Math.floor(source.length * (budget.slotTokens / budget.mergedTokens))
+      : naturalLimit,
   )
+  const limit = Math.min(naturalLimit, budgetChars)
+  const intro =
+    blocks.length === 1
+      ? `以下是一段超出当前空间预算的历史交接摘要。请将其精简重压为一段，按下列各节输出，不要开场白；` +
+        `生效约束、未完成项与最终产物的结论、编号、数值与文件路径原样保留。\n\n`
+      : `以下是按时间先后排列的 ${blocks.length} 段交接摘要。把它们合并为一段，按下列各节输出，不要开场白；` +
+        `同一事项以较晚一段的状态为准。生效约束、未完成项与最终产物的结论、编号、数值与文件路径原样保留。\n\n`
+  const body =
+    blocks.length === 1
+      ? blocks[0]!.text
+      : blocks.map((block, i) => `### 第 ${i + 1} 段\n${block.text}`).join('\n\n')
+  return {
+    budget: slotBudget,
+    prompt:
+      intro +
+      SUMMARY_SECTIONS +
+      `\`[message:…]\` 与 \`[action:…]\` 是原文地址，用于凭 read_history 取回原文。` +
+      `当前空间紧张，**只必须保留未完成项、生效约束与最终产物的原文地址**；已结束或已被较晚阶段覆盖的早期地址可以省略。\n\n` +
+      `**整段控制在 ${limit} 字以内**（目标约 ${budget.slotTokens} token）。优先保留未完成项、生效约束与最终产物，其余已结束过程高度概括。\n\n` +
+      body,
+  }
 }
 
 /**

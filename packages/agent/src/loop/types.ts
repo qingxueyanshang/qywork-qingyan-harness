@@ -103,7 +103,7 @@ export interface CompactionRunInput {
    * 自动触发允许只收纳、不摘要；手动触发表示用户明确要求生成压缩投影。
    * 两者使用同一个端口与同一份 manifest，只在边界选择与是否必须尝试摘要上不同。
    */
-  trigger: 'automatic' | 'manual'
+  trigger: 'automatic' | 'idle' | 'recovery' | 'manual'
   /** 当前主模型 id；与压缩后的面板快照绑定，更换模型后不得继续沿用。 */
   model: string
   /**
@@ -117,8 +117,7 @@ export interface CompactionRunInput {
   /**
    * 当前占用读数，必须与触发判定使用同一口径：两处分别计算会产生两套数值。
    *
-   * 自动触发且未超过软阈值时，端口只收纳（回收量足够大时）或跳过，不调用摘要器：
-   * loop 据此决定是否发出压缩开始事件。
+   * 闲时与已确认的输入异常不由正常占用阈值触发；三者在选界后按同一历史预算验收。
    */
   occupancy: number
   /**

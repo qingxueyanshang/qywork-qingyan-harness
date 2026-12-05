@@ -8,6 +8,7 @@
  * 既有的压缩状态与完成文案，不新增状态或第二套压缩路径。
  */
 
+import { COMPACTION_TARGET_TOKENS } from '@qywork/agent'
 import { type CompactionManifest, type ConversationId, log } from '@qywork/core'
 import type { QyConfig } from '@qywork/runtime'
 import type { Store } from '@qywork/store'
@@ -18,8 +19,6 @@ export const IDLE_COMPACTION_TICK_MS = 60_000
 export const IDLE_5M_TTL_MS = 6 * 60_000
 /** 1 小时缓存档的闲置判定阈值（60 分钟 + 5 分钟余量）。 */
 export const IDLE_1H_TTL_MS = 65 * 60_000
-/** 仅在上下文占用达到该门槛时才触发后台闲时压缩，避免小对话产生无意义摘要费用。 */
-export const IDLE_MIN_OCCUPANCY_TOKENS = 40_000
 /** 只扫描最近 24 小时内活跃过的会话，避免应用重启后回扫历史陈旧会话。 */
 const RECENT_WINDOW_MS = 24 * 60 * 60_000
 
@@ -38,6 +37,8 @@ interface CandidateRow {
   conversation_id: string
   request_id: string
   completed_at: number
+  anchored: number
+  provider_output_tokens: number | null
   provider_input_tokens: number | null
   provider_cached_tokens: number | null
   provider_cache_write_tokens: number | null
@@ -52,7 +53,7 @@ function requestTokens(row: CandidateRow): number {
     (row.provider_input_tokens ?? 0) +
     (row.provider_cached_tokens ?? 0) +
     (row.provider_cache_write_tokens ?? 0)
-  if (providerTotal > 0) return providerTotal
+  if (row.anchored && providerTotal > 0) return providerTotal + (row.provider_output_tokens ?? 0)
   return row.occupancy_tokens ?? row.measured_input_tokens
 }
 
@@ -66,12 +67,24 @@ function alreadyCompactedFor(manifestJson: string | null, requestId: string): bo
   }
 }
 
+export interface IdleCompactionState {
+  attempted: Set<string>
+  /** 当前开启窗口的起始时刻（服务启动时已开启，或开关从未开启变为开启时记录）；关闭时置为 null。 */
+  enabledSince: number | null
+}
+
+/** 创建后台闲时压缩运行态。启动时若已开启开关，以当前时刻作为起点，不回扫启动前已闲置的旧会话。 */
+export function createIdleCompactionState(enabled = false, now = Date.now()): IdleCompactionState {
+  return { attempted: new Set(), enabledSince: enabled ? now : null }
+}
+
 /** 选出一条满足闲时压缩条件的候选会话，每次最多返回一条，避免并发压缩冲击接口。 */
 export function findIdleCompactionCandidate(
   store: Store,
   now: number,
   isBusy: (id: ConversationId) => boolean,
   attempted: ReadonlySet<string>,
+  enabledSince: number | null = null,
 ): { conversationId: ConversationId; requestId: string } | null {
   const since = now - RECENT_WINDOW_MS
   const rows = store.db
@@ -81,13 +94,6 @@ export function findIdleCompactionCandidate(
            r.conversation_id,
            p.id AS request_id,
            p.completed_at,
-           p.provider_input_tokens,
-           p.provider_cached_tokens,
-           p.provider_cache_write_tokens,
-           p.provider_cache_write_1h_tokens,
-           p.occupancy_tokens,
-           p.measured_input_tokens,
-           c.compaction_manifest,
            ROW_NUMBER() OVER (PARTITION BY r.conversation_id ORDER BY p.completed_at DESC, p.rowid DESC) AS rn
          FROM provider_requests p
          JOIN runs r ON r.id = p.run_id
@@ -99,20 +105,15 @@ export function findIdleCompactionCandidate(
            AND p.completed_at >= ?
        )
        SELECT
-         conversation_id,
-         request_id,
-         completed_at,
-         provider_input_tokens,
-         provider_cached_tokens,
-         provider_cache_write_tokens,
-         provider_cache_write_1h_tokens,
-         occupancy_tokens,
-         measured_input_tokens,
-         compaction_manifest
+         latest.conversation_id, latest.request_id, latest.completed_at,
+         p.anchored, p.provider_input_tokens, p.provider_output_tokens, p.provider_cached_tokens,
+         p.provider_cache_write_tokens, p.provider_cache_write_1h_tokens, p.occupancy_tokens,
+         p.measured_input_tokens, c.compaction_manifest
        FROM latest
-       WHERE rn = 1
-       ORDER BY completed_at DESC
-       LIMIT 20`,
+       JOIN provider_requests p ON p.id = latest.request_id
+       JOIN conversations c ON c.id = latest.conversation_id
+       WHERE latest.rn = 1
+       ORDER BY latest.completed_at DESC`,
     )
     .all(since)
 
@@ -121,10 +122,12 @@ export function findIdleCompactionCandidate(
     if (isBusy(conversationId)) continue
     if (attempted.has(row.request_id)) continue
     if (alreadyCompactedFor(row.compaction_manifest, row.request_id)) continue
-    const idleFor = now - row.completed_at
     const ttl = (row.provider_cache_write_1h_tokens ?? 0) > 0 ? IDLE_1H_TTL_MS : IDLE_5M_TTL_MS
-    if (idleFor < ttl) continue
-    if (requestTokens(row) < IDLE_MIN_OCCUPANCY_TOKENS) continue
+    const idleAt = row.completed_at + ttl
+    if (now < idleAt) continue
+    // 只处理开关开启（或服务启动）之后新进入闲置状态的会话，不回扫此前已经闲置的历史旧会话。
+    if (enabledSince !== null && idleAt < enabledSince) continue
+    if (requestTokens(row) <= COMPACTION_TARGET_TOKENS) continue
     return { conversationId, requestId: row.request_id }
   }
   return null
@@ -133,24 +136,36 @@ export function findIdleCompactionCandidate(
 /** 执行一次闲时压缩扫描。开关关闭或正在更新时直接跳过。 */
 export async function tickIdleCompaction(
   deps: IdleCompactionDeps,
-  attempted: Set<string>,
+  state: IdleCompactionState,
 ): Promise<boolean> {
-  if (deps.config.idleCompaction !== true) return false
-  if (deps.canStart?.() === false) return false
   const now = deps.now ? deps.now() : Date.now()
-  const hit = findIdleCompactionCandidate(deps.store, now, deps.isBusy, attempted)
+  if (deps.config.idleCompaction !== true) {
+    state.enabledSince = null
+    return false
+  }
+  if (state.enabledSince === null) {
+    state.enabledSince = now
+  }
+  if (deps.canStart?.() === false) return false
+  const hit = findIdleCompactionCandidate(
+    deps.store,
+    now,
+    deps.isBusy,
+    state.attempted,
+    state.enabledSince,
+  )
   if (!hit) return false
   // 先登记本次请求号再发起，避免压缩失败或无可折叠内容时每个周期重复尝试同一条会话。
-  attempted.add(hit.requestId)
-  if (attempted.size > 500) {
-    const oldest = attempted.values().next().value
-    if (oldest) attempted.delete(oldest)
+  state.attempted.add(hit.requestId)
+  if (state.attempted.size > 500) {
+    const oldest = state.attempted.values().next().value
+    if (oldest) state.attempted.delete(oldest)
   }
   try {
     const res = await deps.compact(hit.conversationId)
     if (!res.ok) {
       // 会话恰好刚变为忙碌时退回登记，等本次运行结束后再按最新请求重新评估。
-      attempted.delete(hit.requestId)
+      state.attempted.delete(hit.requestId)
       return false
     }
     return true
@@ -169,12 +184,15 @@ export function startIdleCompaction(
   deps: IdleCompactionDeps,
   tickMs = IDLE_COMPACTION_TICK_MS,
 ): { stop(): void } {
-  const attempted = new Set<string>()
+  const state = createIdleCompactionState(
+    deps.config.idleCompaction === true,
+    deps.now ? deps.now() : Date.now(),
+  )
   let running = false
   const timer = setInterval(() => {
     if (running) return
     running = true
-    void tickIdleCompaction(deps, attempted)
+    void tickIdleCompaction(deps, state)
       .catch((err) => {
         log.error(
           'idle-compaction',
