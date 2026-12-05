@@ -1,4 +1,4 @@
-/** 覆盖 start.ps1 的 Bun 原生入口解析与启动失败时保留错误、等待一次按键的行为。 */
+/** 覆盖 start.ps1 的 Bun 原生入口解析、wslrelay 端口清理判定与启动失败时保留错误、等待一次按键的行为。 */
 import { expect, test } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -101,4 +101,132 @@ test.skipIf(!windows)(
     }
   },
   POWERSHELL_START_MS + 10_000,
+)
+
+/** 从 start.ps1 提取指定函数的定义文本并执行附带的 PowerShell 脚本。 */
+async function runPsFunctions(names: string[], body: string) {
+  const list = names.map((n) => quote(n)).join(', ')
+  const proc = Bun.spawn(
+    [
+      powershell,
+      '-NoProfile',
+      '-EncodedCommand',
+      encoded(`
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$tokens = $null
+$errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile(${quote(script)}, [ref]$tokens, [ref]$errors)
+if ($errors.Count) { throw ($errors | Out-String) }
+$wanted = @(${list})
+foreach ($name in $wanted) {
+  $fn = $ast.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name}, $true)
+  if (-not $fn) { throw "未找到函数 $name" }
+  Invoke-Expression $fn.Extent.Text
+}
+${body}
+`),
+    ],
+    { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' },
+  )
+  const [code, stdout, stderr] = await Promise.all([
+    proc.exited,
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ])
+  return { code, stdout, stderr }
+}
+
+test.skipIf(!windows)(
+  'wslrelay 占用端口且 WSL 内为 QyWork 开发进程时，结束该 WSL 进程并等待端口释放',
+  async () => {
+    const res = await runPsFunctions(
+      ['Warn', 'Test-WslQyWorkProcess', 'Clear-WslDevPort', 'Clear-DevPort'],
+      `
+$script:listening = $true
+$script:stopped = @()
+function Warn($msg) { Write-Output "WARN:$msg" }
+function Get-NetTCPConnection {
+  param($State, $LocalPort, $ErrorAction)
+  if ($script:listening) {
+    [pscustomobject]@{ LocalPort = $LocalPort; State = 'Listen'; OwningProcess = 44956 }
+  }
+}
+function Get-Process {
+  param($Id, $ErrorAction)
+  if ($Id -eq 44956) { [pscustomobject]@{ Id = 44956; ProcessName = 'wslrelay' } }
+}
+function Get-WslPortOwners([int]$Port) {
+  @([pscustomobject]@{
+    Distro  = 'Ubuntu'
+    Pid     = 576
+    Package = '@qywork/web'
+    CmdLine = '/mnt/c/Users/Administrator/Desktop/qywork/.tmp/scratch/linux-bun/bun-linux-x64/bun /root/qywork-batch1/apps/web/node_modules/vite/bin/vite.js'
+  })
+}
+function Stop-WslProcess([string]$Distro, [int]$ProcessId) {
+  $script:stopped += "$($Distro):$ProcessId"
+  $script:listening = $false
+}
+Clear-DevPort 5180
+Write-Output "STOPPED:$($script:stopped -join ',')"
+Write-Output "PATH_ONLY:$(Test-WslQyWorkProcess 'bun /root/qywork-batch1/apps/web/node_modules/vite/bin/vite.js' '')"
+Write-Output "CLI:$(Test-WslQyWorkProcess 'bun packages/cli/src/index.ts serve --port 7717' 'qywork')"
+`,
+    )
+    expect(res.stderr).toBe('')
+    expect(res.code).toBe(0)
+    expect(res.stdout).toContain('STOPPED:Ubuntu:576')
+    expect(res.stdout).toContain('PATH_ONLY:True')
+    expect(res.stdout).toContain('CLI:True')
+  },
+  POWERSHELL_START_MS,
+)
+
+test.skipIf(!windows)(
+  'wslrelay 占用端口且 WSL 内非 QyWork 开发进程或未查到进程时，拒绝结束并报告占用者',
+  async () => {
+    const res = await runPsFunctions(
+      ['Warn', 'Test-WslQyWorkProcess', 'Clear-WslDevPort', 'Clear-DevPort'],
+      `
+$script:stopped = @()
+$script:owners = @()
+function Warn($msg) { }
+function Get-NetTCPConnection {
+  param($State, $LocalPort, $ErrorAction)
+  [pscustomobject]@{ LocalPort = $LocalPort; State = 'Listen'; OwningProcess = 44956 }
+}
+function Get-Process {
+  param($Id, $ErrorAction)
+  if ($Id -eq 44956) { [pscustomobject]@{ Id = 44956; ProcessName = 'wslrelay' } }
+}
+function Get-WslPortOwners([int]$Port) { $script:owners }
+function Stop-WslProcess([string]$Distro, [int]$ProcessId) { $script:stopped += "$($Distro):$ProcessId" }
+
+$script:owners = @([pscustomobject]@{ Distro = 'Ubuntu'; Pid = 901; Package = 'other-app'; CmdLine = 'node /srv/other-app/node_modules/vite/bin/vite.js' })
+try { Clear-DevPort 5180; Write-Output 'CASE1:OK' } catch { Write-Output "CASE1:$($_.Exception.Message)" }
+
+$script:owners = @([pscustomobject]@{ Distro = 'Ubuntu'; Pid = 902; Package = 'qywork'; CmdLine = 'python3 -m http.server 5180' })
+try { Clear-DevPort 5180; Write-Output 'CASE2:OK' } catch { Write-Output "CASE2:$($_.Exception.Message)" }
+
+$script:owners = @()
+try { Clear-DevPort 5180; Write-Output 'CASE3:OK' } catch { Write-Output "CASE3:$($_.Exception.Message)" }
+
+Write-Output "STOPPED_COUNT:$($script:stopped.Count)"
+`,
+    )
+    expect(res.stderr).toBe('')
+    expect(res.code).toBe(0)
+    expect(res.stdout).toContain(
+      'CASE1:端口 5180 被 WSL (Ubuntu) 中的 node /srv/other-app/node_modules/vite/bin/vite.js (pid 901) 占用，判定不是 QyWork 的开发进程',
+    )
+    expect(res.stdout).toContain(
+      'CASE2:端口 5180 被 WSL (Ubuntu) 中的 python3 -m http.server 5180 (pid 902) 占用，判定不是 QyWork 的开发进程',
+    )
+    expect(res.stdout).toContain(
+      'CASE3:端口 5180 被 wslrelay (pid 44956) 占用，未能查到对应的 WSL 进程',
+    )
+    expect(res.stdout).toContain('STOPPED_COUNT:0')
+  },
+  POWERSHELL_START_MS,
 )

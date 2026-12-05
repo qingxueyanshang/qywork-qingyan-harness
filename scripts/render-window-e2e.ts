@@ -230,11 +230,38 @@ const server = serve({
 })
 
 const children: ReturnType<typeof Bun.spawn>[] = []
-function finish(code: number, message: string): never {
-  process.stdout.write(`${message}\n`)
-  for (const child of children) child.kill()
+let cleaned = false
+/** 结束全部子进程并停止本地服务；同时登记在进程退出与信号钩子上，避免中断后残留占用 5180 端口的 Vite。 */
+function cleanup(): void {
+  if (cleaned) return
+  cleaned = true
+  for (const child of children) {
+    try {
+      if (process.platform === 'win32') {
+        Bun.spawnSync(['taskkill', '/PID', String(child.pid), '/T', '/F'], {
+          stdout: 'ignore',
+          stderr: 'ignore',
+        })
+      } else {
+        child.kill()
+      }
+    } catch {
+      /* 子进程已退出。 */
+    }
+  }
   server.stop()
   provider.stop(true)
+}
+process.on('exit', cleanup)
+process.on('SIGINT', () => finish(130, '收到 SIGINT，已中断'))
+process.on('SIGTERM', () => finish(143, '收到 SIGTERM，已中断'))
+
+let finishing = false
+function finish(code: number, message: string): never {
+  if (finishing) process.exit(code)
+  finishing = true
+  process.stdout.write(`${message}\n`)
+  cleanup()
   // 失败时输出外壳日志的末尾：CI 中的日志目录只能作为制品下载，体积较大。
   const shellLog = join(work, 'shell.log')
   if (code !== 0 && existsSync(shellLog)) {
