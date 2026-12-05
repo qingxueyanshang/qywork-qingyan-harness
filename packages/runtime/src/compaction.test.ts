@@ -684,9 +684,9 @@ describe('投影三区', () => {
       true,
     )
 
-    // 收纳确实回收了体积，不只是前移收纳线。
-    expect(estimateMessages(projected, DEFAULT_DENSITY)).toBeLessThan(
-      estimateMessages(before, DEFAULT_DENSITY) / 2,
+    // 同批大输出已收纳，保留的后续批次仍在完整请求目标内。
+    expect(estimateMessages(projected, DEFAULT_DENSITY)).toBeLessThanOrEqual(
+      softLimit(await pressure(store, conv.id)),
     )
     store.close()
   })
@@ -893,8 +893,9 @@ describe('投影三区', () => {
     expect(condensed.length).toBeGreaterThan(0)
     // 定位符必须保留，否则 sink 中的正文将无法再取回。
     expect(condensed.some((m) => (m.content as string).includes('rs_'))).toBe(true)
-    expect(estimateMessages(projected, DEFAULT_DENSITY)).toBeLessThan(
-      estimateMessages(before, DEFAULT_DENSITY) / 2,
+    expect(condensed.length).toBeLessThan(tools.length)
+    expect(estimateMessages(projected, DEFAULT_DENSITY)).toBeLessThanOrEqual(
+      softLimit(await pressure(store, conv.id)),
     )
     store.close()
   })
@@ -1065,9 +1066,13 @@ describe('仅收纳段即足够时不调用模型', () => {
     expect(r.status === 'compacted' && r.reasonCode).toBeUndefined()
     expect(calls).toBe(0)
     // 折叠区的工具正文全部替换为信封；其余是保留预算内的尾部。
-    expect(estimateMessages(p.project(before), DEFAULT_DENSITY)).toBeLessThan(
-      estimateMessages(before, DEFAULT_DENSITY) * 0.4,
-    )
+    const target = softLimit(await pressure(store, conv.id))
+    expect(estimateMessages(p.project(before), DEFAULT_DENSITY)).toBeLessThan(target)
+    expect(
+      p
+        .project(before)
+        .some((m) => m.role === 'tool' && String(m.content).includes('y'.repeat(1000))),
+    ).toBe(true)
     store.close()
   })
 
@@ -2253,6 +2258,120 @@ describe('完整首请求的 10 万 token 目标、投递预算分离与超支�
       expect(completeAfter).toBeLessThanOrEqual(COMPACTION_TARGET_TOKENS)
       store.close()
     })
+
+  for (const scenario of ['只收纳旧输出', '摘要旧答复', '摘要旧答复并收纳较新的大输出']) {
+    const needsSummary = scenario !== '只收纳旧输出'
+    const laterOutput = scenario === '摘要旧答复并收纳较新的大输出'
+    test(`预算内保留已加载参数和六轮问答：${scenario}`, async () => {
+      const { store, ws, conv } = fresh(0)
+      try {
+        const first = turn(
+          store,
+          ws.id,
+          conv.id,
+          '先核查旧资料',
+          needsSummary ? fillTokens(110_000) : null,
+        )
+        const options = {
+          conversationId: conv.id,
+          workspaceId: ws.id,
+          provider: 'p',
+          model: 'm',
+          contextSnapshot: [],
+        }
+        if (!needsSummary) {
+          const run = createRun(store, {
+            ...options,
+            clientRequestId: 'old-output',
+            userMessageId: first,
+            messageIdUpperBound: first,
+          })
+          addToolWaves(store, run.id, 1, 580_000)
+        }
+        const id = turn(store, ws.id, conv.id, '加载导出参数', null)
+        const run = createRun(store, {
+          ...options,
+          clientRequestId: 'loaded-parameters',
+          userMessageId: id,
+          messageIdUpperBound: id,
+        })
+        const step = appendStep(store, {
+          runId: run.id,
+          seq: 1,
+          kind: 'tool_action',
+          toolName: 'load_tool',
+          toolCallId: 'load_export',
+          providerBatchId: 'bt_load',
+          callIndex: 0,
+          status: 'running',
+        })
+        settleToolStep(store, step.id, 'success', {
+          kind: 'tool_result',
+          args: { names: ['export_timeline'] },
+          outcome: {
+            status: 'success',
+            executed: true,
+            message: '导出参数：帧率为整数。',
+            data: { loaded: ['export_timeline'] },
+          },
+        })
+        if (laterOutput) addToolWaves(store, run.id, 1, 580_000, 2)
+        const answers = Array.from(
+          { length: 6 },
+          (_, i) => `第 ${i} 份核验结果：${fillTokens(10_000)}`,
+        )
+        for (const [i, answer] of answers.entries())
+          turn(store, ws.id, conv.id, `核验 ${i}`, answer)
+        const raw = await history(store, conv.id)
+        const fixed = 20_000
+        const total = fixed + estimateMessages(raw, DEFAULT_DENSITY)
+        const params = raw.filter(
+          (m) => m.toolCallId === 'load_export' || m.toolCalls?.some((c) => c.id === 'load_export'),
+        )
+        expect(params).toHaveLength(2)
+        expect(total).toBeGreaterThan(100_000)
+        let calls = 0
+        const p = port(store, conv.id, async () => {
+          calls++
+          return '旧资料已经核查。'
+        })
+        const req = {
+          ...(await pressure(store, conv.id)),
+          trigger: 'idle' as const,
+          latestUnitSeen: true,
+          contextWindow: 1_048_576,
+          compactPercent: 40,
+          occupancy: total,
+          estimatedOccupancy: total,
+        }
+        const result = await p.run(req)
+        if (result.status !== 'compacted') throw new Error(JSON.stringify(result))
+        expect(calls).toBe(needsSummary ? 1 : 0)
+        const visible = p.project(raw)
+        const loaded = visible.filter(
+          (m) => m.toolCallId === 'load_export' || m.toolCalls?.some((c) => c.id === 'load_export'),
+        )
+        expect(loaded).toHaveLength(2)
+        expect(loaded[0]?.toolCalls).toEqual(params[0]?.toolCalls)
+        expect(JSON.parse(String(loaded[1]?.content)).summary).toBe('导出参数：帧率为整数。')
+        if (!laterOutput) expect(loaded).toEqual(params)
+        else
+          expect(result.manifest.condensedThrough).not.toEqual(
+            result.manifest.summaries.at(-1)?.through,
+          )
+        expect(answers.filter((a) => visible.some((m) => m.content === a))).toHaveLength(6)
+        const after = fixed + estimateMessages(visible, DEFAULT_DENSITY)
+        expect(result.manifest.contextAfter!.total).toBe(after)
+        expect(after).toBeLessThanOrEqual(100_000)
+        expect(port(store, conv.id).project(raw)).toEqual(visible)
+        expect((await p.run({ ...req, occupancy: after, estimatedOccupancy: after })).status).toBe(
+          'skipped',
+        )
+      } finally {
+        store.close()
+      }
+    })
+  }
 
   test('近期指令接近目标时优先保留本人原文，助手长回复可以摘要', async () => {
     const { store, ws, conv } = fresh(0)

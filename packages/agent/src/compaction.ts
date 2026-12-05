@@ -393,8 +393,10 @@ export interface CompactionInput {
   actions: CompactionAction[]
   /** 上一份 manifest。它的摘要块原样保留，本次的新块追加在其后。 */
   previous: CompactionManifest | null
-  /** 本次的折叠线。收纳线必定推进到此处；摘要线只在摘要段成功时推进到此处。 */
+  /** 摘要成功时覆盖到的最后一个单元。 */
   fold: CompactionCut
+  /** 已读工具正文收纳到的位置；与摘要线一起选定时可省略。摘要失败也能单独推进此线。 */
+  condenseThrough?: CompactionCut
   /** 仅收纳段即可使占用回到软阈值以下：不调用模型，只前移收纳线。 */
   condenseOnly: boolean
   /**
@@ -511,15 +513,15 @@ export async function compact(
   summarize: Summarizer,
   signal?: AbortSignal,
 ): Promise<CompactionOutcome> {
-  const { previous, fold } = input
+  const { previous, fold, condenseThrough = fold } = input
   const condensed = condenseCutOf(previous)
-  const advancesCondense = cutKey(fold) > (condensed ? cutKey(condensed) : '')
+  const advancesCondense = cutKey(condenseThrough) > (condensed ? cutKey(condensed) : '')
 
   if (input.condenseOnly) {
     return {
       status: 'compacted',
       summarized: false,
-      manifest: advanceCondense(previous, previous?.summaries ?? [], fold),
+      manifest: advanceCondense(previous, previous?.summaries ?? [], condenseThrough),
     }
   }
 
@@ -538,7 +540,7 @@ export async function compact(
           summarized: false,
           reasonCode,
           message,
-          manifest: advanceCondense(previous, kept, fold),
+          manifest: advanceCondense(previous, kept, condenseThrough),
         }
       : { status: 'failed', reasonCode, message }
 
@@ -624,7 +626,7 @@ export async function compact(
   const candidate: CompactionManifest = {
     revision: (previous?.revision ?? 0) + 1,
     summaries: [...retained(), { text: summary.trim(), through: fold }],
-    condensedThrough: fold,
+    condensedThrough: condenseThrough,
     compactedMessageCount: (previous?.compactedMessageCount ?? 0) + input.foldedMessageCount,
     facts,
     createdAt: Date.now(),

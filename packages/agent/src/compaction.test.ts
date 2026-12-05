@@ -353,6 +353,15 @@ describe('摘要段失败不回退收纳段', () => {
     const r = await compact(input({ previous }), async () => null)
     expect(r.status).toBe('failed')
     expect(r.status === 'failed' && r.reasonCode).toBe('summary_empty')
+    // 此次摘要仍只覆盖 ms_004，但更晚的工具正文可以单独收纳。
+    const later = { messageId: 'ms_006' as MessageId }
+    const partial = await compact(input({ previous, condenseThrough: later }), async () => null)
+    expect(partial).toMatchObject({
+      status: 'compacted',
+      summarized: false,
+      reasonCode: 'summary_empty',
+      manifest: { summaries: previous.summaries, condensedThrough: later },
+    })
   })
 
   test('没有摘要空间时不发送请求', async () => {

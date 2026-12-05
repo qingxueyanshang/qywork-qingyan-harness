@@ -360,22 +360,24 @@ export class RuntimeCompaction implements CompactionPort {
     const fixedHead = Math.max(0, input.estimatedOccupancy - beforeMessages)
     const targetTotal = Math.min(COMPACTION_TARGET_TOKENS, limit)
     const historyRoom = Math.max(0, Math.floor(targetTotal / scale) - fixedHead)
-    // 预留一半历史空间给较早的对话、当前环境与摘要，其余空间按时间保留完整单元。
-    const fullRetain = Math.min(deliveryRetain, Math.floor(historyRoom / 2))
+    // 手动整理需选出一段旧历史；自动收纳以完整请求余量为初值，最终按投影核算。
+    const manualTail = Math.min(deliveryRetain, Math.floor(historyRoom / 2))
     const retain =
       input.trigger === 'manual'
         ? Math.min(
-            fullRetain,
+            manualTail,
             Math.max(
               1,
               Math.floor(units.reduce((n, u) => n + (u.key > summaryKey ? u.tokens : 0), 0) / 4),
             ),
           )
-        : fullRetain
+        : historyRoom
     let foldIndex = foldIndexOf(units, retain, input.latestUnitSeen)
     const lastFoldable = units.length - (input.latestUnitSeen ? 1 : 2)
-    if (lastFoldable < 0) return { status: 'skipped', reasonCode: 'nothing_to_fold' }
-    if (foldIndex < 0) foldIndex = lastFoldable
+    const firstNew = units.findIndex((u) => u.key > summaryKey)
+    if (firstNew < 0 || firstNew > lastFoldable)
+      return { status: 'skipped', reasonCode: 'nothing_to_fold' }
+    foldIndex = foldIndex < 0 ? lastFoldable : Math.max(firstNew, foldIndex)
     // 最近两条本人发言按对话顺序保护，不设长度门槛。回执、执行通知与助手是否已经答复均不参与选择。
     const recentInstructions = units.filter((u) => u.userAuthored).slice(-2)
     const instructionKeys = new Set(recentInstructions.map((u) => u.key))
@@ -399,7 +401,7 @@ export class RuntimeCompaction implements CompactionPort {
           m.role === 'assistant' &&
           !m.toolCalls?.length &&
           typeof m.content === 'string' &&
-          estimateText(m.content, input.density) <= fullRetain / 2,
+          (input.trigger !== 'manual' || estimateText(m.content, input.density) <= manualTail / 2),
       )
     )
       recentDialogueKeys.push(reply.key)
@@ -455,24 +457,34 @@ export class RuntimeCompaction implements CompactionPort {
 
     const unconsumed = input.latestUnitSeen ? undefined : units.at(-1)?.key
     // 空摘要骨架保留的内容仍包含可压缩的已读尾部；只有这部分与交接共用历史预算。
-    const planFor = (fold: Unit) => {
-      const pinnedKeys = pinnedTodoKeysFor(todoFacts, maxKey(summaryKey || null, fold.key))
+    let condenseIndex = -1
+    const condenseThrough = (fold: Unit, index = condenseIndex) => {
+      const tools = units[index]
+      const cut = tools && tools.key > fold.key ? tools : fold
+      return condense && condenseKey > cut.key ? condense : cut.cut
+    }
+    const localTotal = (fold: Unit) => {
+      const through = condenseThrough(fold)
       const condenseCandidate: ProjectionManifest = {
-        ...advanceCondense(previous, previous?.summaries ?? [], fold.cut),
+        ...advanceCondense(previous, previous?.summaries ?? [], through),
         recentDialogueKeys,
-        pinnedTodoKeys: pinnedKeys,
+        pinnedTodoKeys: pinnedTodoKeysFor(todoFacts, maxKey(summaryKey || null, cutKey(through))),
       }
       const afterCondenseMessages = input.measure((history) =>
         this.projectWith(condenseCandidate, history, activeUser),
       )
-      const afterCondenseTotal = Math.max(
+      return Math.max(
         0,
         input.occupancy - Math.round((beforeMessages - afterCondenseMessages) * scale),
       )
+    }
+    const planFor = (fold: Unit, index = condenseIndex) => {
+      const through = condenseThrough(fold, index)
+      const pinnedKeys = pinnedTodoKeysFor(todoFacts, cutKey(through))
       const skeleton: ProjectionManifest = {
         revision: (previous?.revision ?? 0) + 1,
         summaries: [{ text: '', through: fold.cut }],
-        condensedThrough: fold.cut,
+        condensedThrough: through,
         compactedMessageCount: (previous?.compactedMessageCount ?? 0) + foldedMessageCount,
         facts: { filesTouched: [], openItems: [], userConstraints: [] },
         recentDialogueKeys,
@@ -522,8 +534,6 @@ export class RuntimeCompaction implements CompactionPort {
       )
       const target = Math.max(targetTotal, baseTotal + Math.floor(projectionBudget * scale))
       return {
-        condenseOnly: input.trigger !== 'manual' && afterCondenseTotal <= targetTotal,
-        afterCondenseTotal,
         historyTarget: seenTail + Math.max(0, Math.floor((target - baseTotal) / scale)),
         projectionBudget,
         baseTotal,
@@ -531,35 +541,39 @@ export class RuntimeCompaction implements CompactionPort {
         protectedMessages,
       }
     }
-    let plan = planFor(units[foldIndex]!)
-    // 仅在首选尾部无法达标时检查全部已读单元。优先保留对话原文，不为保留工具输出而调用摘要模型。
-    if (
-      foldIndex < lastFoldable &&
-      ((input.trigger !== 'manual' && !plan.condenseOnly) || plan.target > targetTotal)
-    ) {
-      const broad = planFor(units[lastFoldable]!)
-      if (broad.condenseOnly || (plan.target > targetTotal && broad.baseTotal <= plan.baseTotal)) {
-        // 从最新完整单元起保留仍能容纳的原文；同一候选用完整投影核对一次，不逐条重放历史。
-        const room = broad.condenseOnly
-          ? targetTotal - broad.afterCondenseTotal
-          : targetTotal - broad.baseTotal - COMPACTION_PROJECTION_FLOOR_TOKENS * scale
-        const unread = input.latestUnitSeen ? 0 : units.at(-1)!.tokens
-        const cut = Math.max(
-          foldIndex + 1,
-          foldIndexOf(units, unread + Math.max(0, Math.floor(room / scale)), input.latestUnitSeen),
-        )
-        const candidate = cut < lastFoldable ? planFor(units[cut]!) : broad
-        if (candidate.condenseOnly || (!broad.condenseOnly && candidate.target <= targetTotal)) {
-          foldIndex = cut
-          plan = candidate
-        } else {
-          foldIndex = lastFoldable
-          plan = broad
-        }
+    // 先确定只收纳工具是否足够。需要摘要时，两条线分别选取：较新的大工具结果
+    // 可以收纳，不因此连带摘要它之前仍有空间发送的问答和参数说明。
+    let condenseOnly = false
+    if (input.trigger !== 'manual') {
+      // 已被拒绝的请求即使符合常规目标也不能原样重发。此时用已读工具正文实际可回收的空间恢复，
+      // 不以只缩小一个小回执作为恢复成功的依据；未消费批次仍然完整保留。
+      const belowTargetRecovery = input.trigger === 'recovery' && input.occupancy <= targetTotal
+      const localTarget = belowTargetRecovery ? input.occupancy - 1 : targetTotal
+      const localFits = (i: number) => localTotal(units[i]!) <= localTarget
+      let upper = belowTargetRecovery ? lastFoldable : foldIndex
+      condenseOnly = localFits(upper)
+      if (!condenseOnly && upper < lastFoldable) {
+        upper = lastFoldable
+        condenseOnly = localFits(upper)
       }
+      if (condenseOnly) {
+        const first = units.findIndex((u) => u.key > condenseKey && u.key > summaryKey)
+        if (first < 0 || first > lastFoldable)
+          return { status: 'skipped', reasonCode: 'nothing_to_fold' }
+        foldIndex = belowTargetRecovery ? upper : firstFit(first, Math.max(first, upper), localFits)
+      } else {
+        condenseIndex = lastFoldable
+        foldIndex = lastFoldable
+      }
+    }
+    let plan = planFor(units[foldIndex]!)
+    if (input.trigger === 'manual' && plan.target > targetTotal && foldIndex < lastFoldable) {
+      foldIndex = lastFoldable
+      plan = planFor(units[foldIndex]!)
     }
     // 空间不足时可以折叠助手答复，不能截短最近两条本人指令。
     if (
+      !condenseOnly &&
       plan.target > targetTotal &&
       reply &&
       recentDialogueKeys.includes(reply.key) &&
@@ -568,13 +582,20 @@ export class RuntimeCompaction implements CompactionPort {
       recentDialogueKeys.splice(recentDialogueKeys.indexOf(reply.key), 1)
       plan = planFor(units[foldIndex]!)
     }
+    if (condenseIndex >= 0 && plan.target <= targetTotal) {
+      const reserve = Math.min(plan.projectionBudget, COMPACTION_PROJECTION_FLOOR_TOKENS)
+      const fits = (p: typeof plan) => p.target <= targetTotal && p.projectionBudget >= reserve
+      foldIndex = firstFit(firstNew, lastFoldable, (i) => fits(planFor(units[i]!)))
+      condenseIndex = firstFit(foldIndex, lastFoldable, (i) => fits(planFor(units[foldIndex]!, i)))
+      plan = planFor(units[foldIndex]!)
+    }
     for (let i = 0; i <= foldIndex; i++) absorb(units[i]!)
     /*
      * 本次要写摘要、而新块空间低于下限时，在保留最后一个单元的前提下多折叠一个已查看单元，
      * 仅在多折叠能够扩大投影预算（尚未被最低保底值钳位，或受限于小窗口上限）时执行。
      */
     if (
-      !plan.condenseOnly &&
+      !condenseOnly &&
       units[foldIndex]!.key > summaryKey &&
       foldIndex < units.length - 2 &&
       summaryHeadroom({
@@ -591,7 +612,7 @@ export class RuntimeCompaction implements CompactionPort {
       plan = planFor(units[foldIndex]!)
     }
     const fold = units[foldIndex]!
-    const { condenseOnly, projectionBudget } = plan
+    const { projectionBudget } = plan
 
     // 可行性：本次必须实际推进一条边界线。收纳足够时摘要线不动，此时要求收纳线能够前移。
     if (fold.key <= summaryKey || (condenseOnly && fold.key <= condenseKey)) {
@@ -606,6 +627,7 @@ export class RuntimeCompaction implements CompactionPort {
         actions,
         previous,
         fold: fold.cut,
+        condenseThrough: condenseThrough(fold),
         condenseOnly,
         density: input.density,
         projectionBudget,
@@ -988,6 +1010,16 @@ function foldIndexOf(units: Unit[], retain: number, latestUnitSeen: boolean): nu
     return i === units.length - 1 && !latestUnitSeen ? i - 1 : i
   }
   return -1
+}
+
+/** 上界已核实可行；只在完整单元之间查找更早的可行边界。 */
+function firstFit(lo: number, hi: number, fits: (index: number) => boolean): number {
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2)
+    if (fits(mid)) hi = mid
+    else lo = mid + 1
+  }
+  return hi
 }
 
 function actionOf(runId: string, step: Step): CompactionAction {
