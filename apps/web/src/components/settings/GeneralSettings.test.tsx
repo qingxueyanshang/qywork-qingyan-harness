@@ -1,5 +1,6 @@
 /**
  * 通用设置：新对话默认权限（配置读取、即时保存、连续切换、失败回滚，不修改当前会话）；
+ * 上下文压缩（三档自动压缩比例滑块与闲时自动压缩开关）；
  * 主题三项始终可选，选择后提交到电脑上的界面偏好；「个性化」一行打开个性化弹窗（颜色选择可选空值，修改后保存，恢复默认需确认）；
  * 个性化弹窗中选择图片后界面与服务端一致（`PersonalizationDialog.tsx`）；运行环境一行在安装窗口打开期间与关闭后的显示。
  */
@@ -31,7 +32,7 @@ const payload = (): ConfigPayload => ({
 beforeAll(async () => {
   GlobalRegistrator.register({ url: 'http://localhost/' })
   const { delegateEvents } = await import('solid-js/web')
-  delegateEvents(['click'])
+  delegateEvents(['click', 'input'])
   store = await import('../../lib/store/index.ts')
   configStore = await import('./configStore.ts')
   originalApi = store.client.api
@@ -164,6 +165,76 @@ test('连续切换时保留最后选择，保存失败时回滚并显示错误',
     expect(ui.host.querySelector('.settings-error')).toBeNull()
   } finally {
     ui.close()
+  }
+})
+
+test('上下文压缩：三档自动压缩比例滑块与闲时自动压缩开关位于通用页，拖动中只更新读数，松开后写入', async () => {
+  stored = {
+    ...stored,
+    compactPercent: { small: 70 },
+  }
+  await configStore.reloadConfig()
+  let puts = 0
+  const api = store.client.api
+  store.client.api = (async (path: string, init?: RequestInit) => {
+    if (path === '/api/config' && init?.method === 'PUT') puts++
+    return api(path, init)
+  }) as typeof api
+  const ui = await mount()
+  const sliderOf = (tier: string) =>
+    ui.host.querySelector<HTMLInputElement>(
+      `input[type="range"][aria-label="自动压缩比例 · ${tier}"]`,
+    )
+  const slide = (input: HTMLInputElement, type: 'input' | 'change', value: number) => {
+    input.value = String(value)
+    input.dispatchEvent(new Event(type, { bubbles: true }))
+  }
+  try {
+    const heads = [...ui.host.querySelectorAll('.settings-block-head')].map((el) =>
+      el.textContent?.trim(),
+    )
+    expect(heads.indexOf('上下文压缩')).toBeGreaterThan(heads.indexOf('偏好'))
+    expect(heads.indexOf('上下文压缩')).toBeLessThan(heads.indexOf('运行环境'))
+
+    const ranges = ['1M', '500K', '256K'].map((label) => {
+      const input = sliderOf(label)!
+      return [label, input.min, input.max, input.step, input.value]
+    })
+    expect(ranges).toEqual([
+      ['1M', '30', '80', '5', '80'],
+      ['500K', '30', '80', '5', '80'],
+      ['256K', '60', '80', '5', '70'],
+    ])
+
+    const large = sliderOf('1M')!
+    const readout = () => large.parentElement?.querySelector('.personal-slider-value')?.textContent
+    slide(large, 'input', 60)
+    slide(large, 'input', 50)
+    expect(readout()).toBe('50%')
+    expect(puts).toBe(0)
+
+    slide(large, 'change', 50)
+    expect(configStore.config()?.compactPercent).toEqual({ small: 70, large: 50 })
+    await until(() => puts === 1 && !configStore.configBusy())
+    expect(stored.compactPercent).toEqual({ small: 70, large: 50 })
+    expect(readout()).toBe('50%')
+
+    const idleSwitch = ui.host.querySelector<HTMLInputElement>(
+      'input[role="switch"][aria-label="闲时自动压缩"]',
+    )
+    expect(idleSwitch).not.toBeNull()
+    expect(idleSwitch!.checked).toBe(false)
+    idleSwitch!.checked = true
+    idleSwitch!.dispatchEvent(new Event('change', { bubbles: true }))
+    await until(() => puts === 2 && !configStore.configBusy())
+    expect(stored.idleCompaction).toBe(true)
+    idleSwitch!.checked = false
+    idleSwitch!.dispatchEvent(new Event('change', { bubbles: true }))
+    await until(() => puts === 3 && !configStore.configBusy())
+    expect(stored.idleCompaction).toBe(false)
+  } finally {
+    ui.close()
+    store.client.api = api
   }
 })
 

@@ -2,7 +2,7 @@
  * 「模块」页的网页控制、电脑控制、文档读写、画布控制与媒体生成五组：分组标题中的开关读取并写入
  * `browserEnabled` / `desktopEnabled` / `officeEnabled` / `mediaEnabled`。
  *
- * 覆盖范围：`ModulesSettings.tsx` 的分组标题开关、工具行分组与「会话读取」组的自动压缩比例滑块、
+ * 覆盖范围：`ModulesSettings.tsx` 的分组标题开关、工具行分组、「会话读取」组跳转至通用页而非重复渲染压缩控件、
  * `OnOff.tsx` 的两项开关。
  *
  * 「字段缺失视为启用」由本文件与 `server/src/desktop/assembly.test.ts` 分别锁定一端：
@@ -60,6 +60,15 @@ const TOOLS = {
       facet: '生成',
       summary: '用图像生成模型生成或编辑图片',
       permissionEffect: 'write',
+      params: [],
+      source: 'builtin',
+    },
+    {
+      name: 'read_history',
+      category: 'context',
+      facet: '上下文',
+      summary: '读取被压缩折叠的会话历史原文',
+      permissionEffect: 'read',
       params: [],
       source: 'builtin',
     },
@@ -193,36 +202,18 @@ test('分组标题开关：缺省视为启用，单击后写入 desktopEnabled',
   }
 })
 
-/** 「会话读取」组中某一档的滑块。 */
-function sliderOf(host: HTMLElement, label: string): HTMLInputElement | null {
-  return host.querySelector<HTMLInputElement>(`input[type="range"][aria-label="${label}"]`)
-}
-
-/** 设置滑块的值并发出事件。`input` 冒泡到 Solid 在文档上的委托监听，`change` 直接绑定在元素上。 */
-function slide(input: HTMLInputElement, type: 'input' | 'change', value: number) {
-  input.value = String(value)
-  input.dispatchEvent(new Event(type, { bubbles: true }))
-}
-
-test('自动压缩比例：三档滑块的范围取自分档定义，拖动中只更新读数，松开时写入一次', async () => {
+test('会话读取分组只提供「去配置」跳转通用页，不重复渲染压缩比例与闲时压缩控件', async () => {
   const { render } = await import('solid-js/web')
   const store = await import('../../lib/store/index.ts')
-  const { config, reloadConfig } = await import('./configStore.ts')
+  const { reloadConfig } = await import('./configStore.ts')
   const { ModulesSettings } = await import('./ModulesSettings.tsx')
 
-  let stored: Record<string, unknown> = { providers: {}, compactPercent: { small: 70 } }
-  let puts = 0
-  store.client.api = async <T,>(path: string, init?: RequestInit) => {
+  store.client.api = async <T,>(path: string) => {
     if (path === '/api/tools') return TOOLS as T
-    if (path === '/api/config' && init?.method === 'PUT') {
-      puts++
-      stored = (JSON.parse(String(init.body)) as { config: Record<string, unknown> }).config
-      return { ok: true } as T
-    }
     if (path === '/api/config') {
       return {
         path: 'config.json',
-        config: stored,
+        config: { providers: {}, compactPercent: { small: 70 } },
         notices: [],
         problems: [],
         defaultEnvAllowList: [],
@@ -236,41 +227,18 @@ test('自动压缩比例：三档滑块的范围取自分档定义，拖动中�
   document.body.append(host)
   const dispose = render(() => <ModulesSettings />, host as unknown as HTMLElement)
   try {
-    expect(await until(() => sliderOf(host, '256K') !== null)).toBe(true)
-    expect(host.textContent).toContain('compactPercent')
-    expect(host.textContent).not.toContain('TRIGGER_RATIO')
-    const ranges = ['1M', '500K', '256K'].map((label) => {
-      const input = sliderOf(host, label)!
-      return [label, input.min, input.max, input.step, input.value]
-    })
-    expect(ranges).toEqual([
-      ['1M', '30', '80', '5', '80'],
-      ['500K', '30', '80', '5', '80'],
-      ['256K', '60', '80', '5', '70'],
-    ])
-
-    const large = sliderOf(host, '1M')!
-    const readout = () => large.parentElement?.querySelector('.personal-slider-value')?.textContent
-    slide(large, 'input', 60)
-    slide(large, 'input', 50)
-    expect(readout()).toBe('50%')
-    expect(puts).toBe(0)
-
-    slide(large, 'change', 50)
-    expect(config()?.compactPercent).toEqual({ small: 70, large: 50 })
-    expect(await until(() => puts === 1)).toBe(true)
-    expect(stored.compactPercent).toEqual({ small: 70, large: 50 })
-    expect(readout()).toBe('50%')
-
-    const idleSwitch = host.querySelector(
-      'input[role="switch"][aria-label="闲时压缩"]',
-    ) as HTMLInputElement | null
-    expect(idleSwitch).not.toBeNull()
-    expect(idleSwitch!.checked).toBe(false)
-    idleSwitch!.checked = true
-    idleSwitch!.dispatchEvent(new Event('change', { bubbles: true }))
-    expect(await until(() => puts === 2)).toBe(true)
-    expect(stored.idleCompaction).toBe(true)
+    expect(await until(() => host.textContent?.includes('read_history') === true)).toBe(true)
+    expect(host.querySelector('input[type="range"]')).toBeNull()
+    expect(host.textContent).not.toContain('compactPercent')
+    expect(host.textContent).not.toContain('闲时')
+    const contextHead = Array.from(host.querySelectorAll<HTMLElement>('.settings-block-head')).find(
+      (h) => h.querySelector('h3')?.textContent === '会话读取',
+    )
+    const jump = contextHead?.querySelector<HTMLButtonElement>('.module-console')
+    expect(jump?.textContent).toContain('去配置')
+    store.setSettingsPage('modules')
+    click(jump!)
+    expect(store.settingsPage()).toBe('general')
   } finally {
     dispose()
     host.remove()

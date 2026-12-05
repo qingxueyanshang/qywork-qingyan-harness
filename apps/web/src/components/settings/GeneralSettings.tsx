@@ -1,4 +1,8 @@
 import {
+  COMPACT_PERCENT_DEFAULT,
+  COMPACT_PERCENT_STEP,
+  COMPACT_TIERS,
+  type CompactTier,
   FONT_SCALE_RANGE,
   type FollowUpMode,
   isDefaultPersonalization,
@@ -30,6 +34,7 @@ import {
   ensureConfig,
   patchConfig,
   reloadConfig,
+  replaceConfig,
 } from './configStore.ts'
 import {
   environment,
@@ -59,6 +64,44 @@ const PERMISSION_MODES: { id: PermissionMode; label: string }[] = [
   { id: 'auto', label: '自动审批' },
   { id: 'full', label: '完全访问' },
 ]
+
+/**
+ * 自动压缩比例的一档：松开滑块时写入一次配置，拖动过程中只更新右侧的读数。
+ * 范围与步长取自 `COMPACT_TIERS`，与服务端的校验同源。
+ */
+function CompactPercentRow(props: { tier: CompactTier }) {
+  const [dragging, setDragging] = createSignal<number | null>(null)
+  const saved = () => config()?.compactPercent?.[props.tier.key] ?? COMPACT_PERCENT_DEFAULT
+  const value = () => dragging() ?? saved()
+  const label = `自动压缩比例 · ${props.tier.label}`
+  return (
+    <Row label={label}>
+      <div class="personal-slider">
+        <input
+          type="range"
+          aria-label={label}
+          min={props.tier.min}
+          max={props.tier.max}
+          step={COMPACT_PERCENT_STEP}
+          value={value()}
+          onInput={(e) => setDragging(Number(e.currentTarget.value))}
+          onChange={(e) => {
+            const next = Number(e.currentTarget.value)
+            // 先写入乐观值再清除拖动值：顺序颠倒时滑块与读数在两次更新之间回到旧值。
+            if (next !== saved()) {
+              void replaceConfig((cur) => ({
+                ...cur,
+                compactPercent: { ...cur.compactPercent, [props.tier.key]: next },
+              }))
+            }
+            setDragging(null)
+          }}
+        />
+        <span class="personal-slider-value">{value()}%</span>
+      </div>
+    </Row>
+  )
+}
 
 /**
  * 运行环境：QyWork 需要调用的外部程序是否已安装。
@@ -297,6 +340,26 @@ export function GeneralSettings() {
           <Show when={preferencesError()}>{(e) => <div class="settings-error">{e()}</div>}</Show>
         </div>
       </section>
+
+      {/* 配置加载完成后再渲染压缩控件：加载前拖动或切换无法写入。 */}
+      <Show when={config()}>
+        <section class="settings-block">
+          <h3 class="settings-block-head">上下文压缩</h3>
+          <div class="setting-rows">
+            <For each={COMPACT_TIERS}>{(tier) => <CompactPercentRow tier={tier} />}</For>
+            <Row
+              label="闲时自动压缩"
+              hint="会话闲置超过缓存有效期且上下文占用较高时，在后台自动压缩（默认关闭）。"
+            >
+              <OnOff
+                label="闲时自动压缩"
+                on={config()?.idleCompaction === true}
+                onPick={(on) => void patchConfig({ idleCompaction: on })}
+              />
+            </Row>
+          </div>
+        </section>
+      </Show>
 
       {/* 不嵌套在 `config()` 内部。配置无法读取时本节仍须显示：
           模型为何没有 run_command 与配置能否加载是两件事，
