@@ -55,7 +55,11 @@ const server = Bun.serve({
           ? 'mj_lost'
           : request.model === 'progress'
             ? 'mj_progress'
-            : 'mj_ok'
+            : request.model === 'failed-refunded'
+              ? 'mj_failed_refunded'
+              : request.model === 'cancelled'
+                ? 'mj_cancelled'
+                : 'mj_ok'
       return Response.json({ id, status: 'queued' }, { status: 201 })
     }
     const lost = answerLost.get(path.split('/')[4] ?? '')
@@ -87,6 +91,22 @@ const server = Bun.serve({
         status: 'unknown',
         error: null,
         unknownReason: 'submit_lost',
+        credits: 0,
+        files: 0,
+      })
+    if (path === '/v1/media/jobs/mj_failed_refunded')
+      return Response.json({
+        status: 'failed',
+        error: '处理失败，积分已退回',
+        unknownReason: null,
+        credits: 0,
+        files: 0,
+      })
+    if (path === '/v1/media/jobs/mj_cancelled')
+      return Response.json({
+        status: 'cancelled',
+        error: null,
+        unknownReason: null,
         credits: 0,
         files: 0,
       })
@@ -209,11 +229,22 @@ test('云端回报的重试等待与上游状态原样交给调用方，云端�
     expect(retries).toEqual([{ attempt: 1, max: 5, reason: 'HTTP 429 请求过多：busy' }, null])
     expect(statuses).toEqual(['queued'])
     expect(err).toBeInstanceOf(MediaError)
-    expect((err as MediaError).message).toBe('HTTP 429 请求过多：busy；已自动重试 5 次，仍失败')
+    expect((err as MediaError).message).toBe(
+      'HTTP 429 请求过多：busy；已自动重试 5 次，仍失败（未扣费，积分已退回）',
+    )
     expect((err as MediaError).pendingTaskId).toBeUndefined()
   } finally {
     jest.useRealTimers()
   }
+})
+
+test('云端任务失败与撤销写明积分已退回；原因原文已提及退回时不重复拼接', async () => {
+  const refunded = await run('failed-refunded').catch((e: unknown) => e)
+  expect(refunded).toBeInstanceOf(MediaError)
+  expect((refunded as MediaError).message).toBe('处理失败，积分已退回')
+  const cancelled = await run('cancelled').catch((e: unknown) => e)
+  expect(cancelled).toBeInstanceOf(MediaError)
+  expect((cancelled as MediaError).message).toBe('任务已撤销，积分已退回')
 })
 
 /**

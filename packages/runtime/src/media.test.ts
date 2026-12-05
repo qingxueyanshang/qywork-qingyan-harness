@@ -359,7 +359,7 @@ describe('生成端口', () => {
           credits: 0,
           files: 0,
         }),
-      '上游额度不足，请联系管理员',
+      '上游额度不足，请联系管理员（未扣费，积分已退回）',
       {
         stage: 'query',
         kind: 'http',
@@ -1025,6 +1025,61 @@ describe('生成模型清单与参数表', () => {
     expect(text).toContain('图像写「图1」「图2」')
     const kling = text.slice(text.indexOf('kling/kling-v3-video-generation'))
     expect(kling.split('\n- ')[0]).not.toContain('指代参考素材')
+  })
+
+  test('云端生成型号在参数表中列出计费方式与单价，按次与按秒区分清楚', () => {
+    const baseSpec = {
+      operations: ['text_to_video', 'reference_to_video'] as (
+        | 'text_to_video'
+        | 'reference_to_video'
+      )[],
+      inputs: { maxImages: 10, maxVideos: 0, transport: 'multipart' as const },
+      params: [
+        {
+          name: 'duration',
+          type: 'integer' as const,
+          min: 5,
+          max: 15,
+          description: '时长（秒）',
+        },
+      ],
+      meter: { seconds: 'duration', resolution: 'resolution' },
+    }
+    const text = mediaParameterTable(
+      [
+        {
+          provider: 'qywork',
+          model: 'qy-video-fixed',
+          kind: 'qywork_videos',
+          output: 'video',
+          displayName: '示例按次视频',
+          isDefault: false,
+          spec: { cloud: { spec: baseSpec, unit: 'request', unitPrice: 7.5 } },
+        },
+        {
+          provider: 'qywork',
+          model: 'qy-video-tiered',
+          kind: 'qywork_videos',
+          output: 'video',
+          displayName: '示例按秒视频',
+          isDefault: false,
+          spec: {
+            cloud: {
+              spec: baseSpec,
+              unit: 'second',
+              unitPrice: { '480p': 0.3, '720p': 0.35 },
+            },
+          },
+        },
+      ],
+      'video',
+    )
+    expect(text).toContain(
+      'model `qy-video-fixed`：文生视频、参考素材生视频，参考图最多 10 张；按次计费，7.5 积分/次',
+    )
+    expect(text).toContain(
+      'model `qy-video-tiered`：文生视频、参考素材生视频，参考图最多 10 张；按秒计费，480p 0.3 积分/秒、720p 0.35 积分/秒',
+    )
   })
 })
 

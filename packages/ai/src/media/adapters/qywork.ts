@@ -123,9 +123,13 @@ export class CloudMediaAdapter implements MediaAdapter {
           const reason = UNKNOWN_REASON[job.unknownReason ?? ''] ?? '结果不明'
           return { state: 'failed', message: `结果不明，积分已退回：${reason}` }
         }
-        if (job.status === 'cancelled') return { state: 'failed', message: '任务已撤销' }
-        // 云端的失败原因是上游一侧的报错文字，与本机直连同一来源，原样显示。
-        return { state: 'failed', message: job.error ?? '生成失败', verbatim: true }
+        if (job.status === 'cancelled')
+          return { state: 'failed', message: '任务已撤销，积分已退回', verbatim: true }
+        // 云端的失败原因是上游一侧的报错文字，与本机直连同一来源；终态失败的预扣积分已由云端退回，
+        // 原因中未提及退回或未扣费时补明，避免调用方误判已扣费。
+        const message = job.error ?? '生成失败'
+        const settled = /退回|未扣费/.test(message) ? message : `${message}（未扣费，积分已退回）`
+        return { state: 'failed', message: settled, verbatim: true }
       }, opts)
       const files = []
       for (let n = 0; n < done.job.files; n++) {

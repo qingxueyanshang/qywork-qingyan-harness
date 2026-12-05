@@ -5,6 +5,7 @@ import {
   type EffortLevel,
   MEDIA_OUTPUTS,
   type MediaOutput,
+  type MediaUnit,
   type MentionStyle,
   type RunContextSegment,
   retryScheduleText,
@@ -412,6 +413,32 @@ export function todoListText(todos: readonly TodoItem[]): string {
 
 const MEDIA_LABEL: Record<MediaOutput, string> = { image: '图像', video: '视频', audio: '音频' }
 
+const BILLING_UNIT: Record<MediaUnit, { mode: string; per: string }> = {
+  image: { mode: '按张计费', per: '张' },
+  second: { mode: '按秒计费', per: '秒' },
+  request: { mode: '按次计费', per: '次' },
+  '10k_chars': { mode: '按万字符计费', per: '万字符' },
+}
+
+/** 积分单价：至多 6 位小数，不补尾零。 */
+function creditRate(n: number): string {
+  return n.toFixed(6).replace(/(?:\.0+|(\.\d+?)0+)$/, '$1')
+}
+
+/** 云端生成型号的计费方式与单价，写入模型参数表供大模型直接读取。 */
+function mediaBillingNote(spec: MediaModelEntry['spec']): string {
+  if (!spec || !('cloud' in spec)) return ''
+  const { unit, unitPrice } = spec.cloud
+  const { mode, per } = BILLING_UNIT[unit]
+  const price =
+    typeof unitPrice === 'number'
+      ? `${creditRate(unitPrice)} 积分/${per}`
+      : Object.entries(unitPrice)
+          .map(([tier, rate]) => `${tier} ${creditRate(rate)} 积分/${per}`)
+          .join('、')
+  return price ? `${mode}，${price}` : ''
+}
+
 /** 提示词中指代参考素材的写法，以一行提供给大模型。序号按类别分别计数，顺序与 images / videos / audios 参数相同。 */
 function mentionNote(style: MentionStyle): string {
   const kinds = MEDIA_OUTPUTS.flatMap((k) =>
@@ -424,7 +451,7 @@ function mentionNote(style: MentionStyle): string {
   return `提示词中指代参考素材：${kinds.join('，')}，按类别分别计数，顺序与参数中的 images / videos / audios 相同`
 }
 
-/** 一个生成模型在清单中的一行：名称、provider、model、可做的操作与输入上限。已下架的型号由调用方排除。 */
+/** 一个生成模型在清单中的一行：名称、provider、model、可做的操作、输入上限与计费说明。已下架的型号由调用方排除。 */
 function mediaModelLine(m: MediaModelEntry): string {
   const spec = lookupMediaModel(m.model, m.kind, m.spec)
   const ops = spec.operations.map(operationLabel).join('、')
@@ -439,7 +466,8 @@ function mediaModelLine(m: MediaModelEntry): string {
   ]
     .filter(Boolean)
     .join('、')
-  return `- 名称「${mediaModelLabel(m, spec)}」；provider \`${m.provider}\`；model \`${m.model}\`${m.isDefault ? '（默认）' : ''}：${ops}${limits ? `，${limits}` : ''}`
+  const billing = mediaBillingNote(m.spec)
+  return `- 名称「${mediaModelLabel(m, spec)}」；provider \`${m.provider}\`；model \`${m.model}\`${m.isDefault ? '（默认）' : ''}：${ops}${limits ? `，${limits}` : ''}${billing ? `；${billing}` : ''}`
 }
 
 /** 版本只取决于可供模型读取的正文，不包含接口凭证、时间或本机状态。 */
