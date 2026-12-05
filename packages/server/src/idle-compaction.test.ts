@@ -137,6 +137,42 @@ describe('后台闲时压缩调度', () => {
     }
   })
 
+  test('归档后或切换接口后不以旧请求启动后台压缩', async () => {
+    const now = 1_700_000_000_000
+    for (const changed of ['archive', 'route', 'model']) {
+      const store = new Store({ path: ':memory:' })
+      try {
+        const { conv } = seedConversation({
+          store,
+          completedAt: now - IDLE_5M_TTL_MS - 1,
+          inputTokens: 145_000,
+        })
+        if (changed === 'archive')
+          store.db.query('UPDATE conversations SET archived_at=? WHERE id=?').run(now, conv.id)
+        else if (changed === 'route')
+          store.db.query('UPDATE conversations SET provider=? WHERE id=?').run('new-cloud', conv.id)
+        else store.db.query('UPDATE conversations SET model=? WHERE id=?').run('new-model', conv.id)
+        let calls = 0
+        await tickIdleCompaction(
+          {
+            store,
+            config: { ...baseConfig(), idleCompaction: true },
+            isBusy: () => false,
+            compact: async () => {
+              calls++
+              return { ok: true }
+            },
+            now: () => now,
+          },
+          createIdleCompactionState(true, now - IDLE_1H_TTL_MS),
+        )
+        expect(calls).toBe(0)
+      } finally {
+        store.close()
+      }
+    }
+  })
+
   test('开关默认关闭时不触发', async () => {
     const store = new Store({ path: ':memory:' })
     const now = 1_700_000_000_000

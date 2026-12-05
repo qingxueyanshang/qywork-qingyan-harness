@@ -440,8 +440,9 @@ export async function* recoverFromDroppedInput(
     ),
   )
   if (trace.opened) {
-    run.requestTurn += 1 + trace.opened
-    run.turnIndex += 1 + trace.opened
+    // 本次主请求已结算，重发由外层循环进入下一轮；此处只计入摘要请求。
+    run.requestTurn += trace.opened
+    run.turnIndex += trace.opened
     if (trace.merged) {
       yield { type: 'usage', runId: input.runId, usage: structuredClone(run.usage) }
     }

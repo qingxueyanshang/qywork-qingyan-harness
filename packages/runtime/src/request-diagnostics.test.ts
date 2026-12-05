@@ -105,6 +105,41 @@ test('摘要发送时缩短原文地址，跨流分片的回执还原完整地�
   }
 })
 
+test('摘要重试收到正文后被拒答：不采用部分输出，记录接口终态且不再重试', async () => {
+  let calls = 0
+  const provider = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(req) {
+      await req.text()
+      if (++calls === 1)
+        return Response.json({ error: { message: 'temporarily unavailable' } }, { status: 503 })
+      return new Response(
+        sse([
+          { choices: [{ delta: { content: '尚未完成的摘要' }, finish_reason: null }] },
+          { choices: [{ delta: {}, finish_reason: 'content_filter' }] },
+        ]),
+        { headers: { 'content-type': 'text/event-stream' } },
+      )
+    },
+  })
+  const h = fixture(`http://127.0.0.1:${provider.port}/v1`)
+  try {
+    const summarize = makeSummarizer({ profile: () => h.profile, sleep: async () => {} })
+    await expect(summarize('生成摘要', 128, h.trace)).rejects.toThrow('content_filter')
+    const rows = listProviderRequests(h.store, h.run.id)
+    expect(rows.map((r) => [r.turnIndex, r.retryIndex, r.status])).toEqual([
+      [0, 0, 'rejected'],
+      [0, 1, 'received'],
+    ])
+    expect(rows[1]?.finishReason).toBe('content_filter')
+    expect(calls).toBe(2)
+  } finally {
+    h.store.close()
+    await provider.stop(true)
+  }
+})
+
 for (const trigger of ['manual', 'idle', 'automatic'] as const) {
   test(`${trigger} 压缩的摘要准备起点与流事件属于同一笔请求`, async () => {
     const provider = Bun.serve({

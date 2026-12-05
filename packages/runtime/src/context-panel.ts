@@ -120,7 +120,7 @@ function anchorTokens(r: {
 
 type ContextModel = {
   id: string
-  contextWindow?: number
+  contextWindow: number
   providerName: string
   providerKind: Exclude<ProviderRequest['providerKind'], null>
 }
@@ -129,7 +129,8 @@ function onRoute(r: ProviderRequest, model: ContextModel): boolean {
   return (
     r.model === model.id &&
     r.providerName === model.providerName &&
-    r.providerKind === model.providerKind
+    r.providerKind === model.providerKind &&
+    (!r.configuration || r.configuration.contextWindow === model.contextWindow)
   )
 }
 
@@ -150,9 +151,7 @@ export function contextBasis(store: Store, conversationId: ConversationId, model
     snapshot.model === model.id &&
     (!snapshot.providerName || snapshot.providerName === model.providerName) &&
     (!snapshot.providerKind || snapshot.providerKind === model.providerKind) &&
-    (!snapshot.contextWindow ||
-      !model.contextWindow ||
-      snapshot.contextWindow === model.contextWindow)
+    (!snapshot.contextWindow || snapshot.contextWindow === model.contextWindow)
   const anchored =
     latest &&
     (!sent || onRoute(sent, model)) &&
@@ -401,11 +400,7 @@ export function contextPanel(
   // 不要返回 `available: false`：前端据此完全不渲染，新会话的上下文字段
   // 为空，界面显示为功能缺失而不是尚未占用。
   // 窗口是模型的属性，不是请求的属性：未发送任何请求时也能确定窗口大小。
-  if (
-    staleProjection ||
-    (sent &&
-      (!onRoute(sent, model) || (sent.configuration && sent.configuration.contextWindow !== limit)))
-  ) {
+  if (staleProjection || (sent && !onRoute(sent, model))) {
     if (!prepare)
       throw new Error('当前路线没有可用的上下文快照，重估需要本会话的系统提示词与工具定义')
     return Promise.resolve(prepare()).then((head) =>

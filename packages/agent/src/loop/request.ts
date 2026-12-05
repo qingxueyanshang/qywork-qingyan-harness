@@ -887,7 +887,7 @@ export interface AssemblyRules {
 }
 
 /**
- * 待发序列依次经过媒体换出、压缩投影、重复工具定义处理与推理回放裁剪。返回投影结果（省略量按它计算）与最终消息。
+ * 待发序列依次经过压缩投影、媒体换出、重复工具定义处理与推理回放裁剪。返回投影结果（省略量按它计算）与最终消息。
  *
  * 发送的请求（`AgentLoop.buildRequest`）与压缩后的读数（`CompactionRunInput.measure`）都经由本函数。
  * 不要在压缩一侧另行估算投影：已缩小为缩略图的图片与不发送的推理会按原样计入，回收量偏高，
@@ -904,14 +904,15 @@ export function assembleMessages(
    * 不要改为「每一步只保留最后一批」：每换出一次图片，请求前缀就会变化，`replayReasoning` 随之剥离其后全部
    * 原生推理，模型失去查看图片时得出的判断，只能反复取回，实测因连续无进展而停止。
    */
-  const evicted = evictedMedia(raw, rules.caps)
+  const visible = project(raw)
+  const evicted = evictedMedia(visible, rules.caps)
   const scoped = evicted.size
-    ? raw.map((m, i) => {
+    ? visible.map((m, i) => {
         const level = evicted.get(i)
         return level ? omitImages(m, level) : m
       })
-    : raw
-  const projected = projectLoadResults(project(scoped))
+    : visible
+  const projected = projectLoadResults(scoped)
   return { projected, messages: replayReasoning(projected, rules.replay, rules.envelope) }
 }
 

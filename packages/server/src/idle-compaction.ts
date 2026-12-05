@@ -98,7 +98,7 @@ export function findIdleCompactionCandidate(
          FROM provider_requests p
          JOIN runs r ON r.id = p.run_id
          JOIN conversations c ON c.id = r.conversation_id
-         WHERE c.parent_conversation_id IS NULL
+         WHERE c.parent_conversation_id IS NULL AND c.archived_at IS NULL
            AND p.purpose = 'turn'
            AND p.status = 'received'
            AND p.completed_at IS NOT NULL
@@ -112,7 +112,7 @@ export function findIdleCompactionCandidate(
        FROM latest
        JOIN provider_requests p ON p.id = latest.request_id
        JOIN conversations c ON c.id = latest.conversation_id
-       WHERE latest.rn = 1
+       WHERE latest.rn = 1 AND p.provider_name = c.provider AND p.model = c.model
        ORDER BY latest.completed_at DESC`,
     )
     .all(since)

@@ -40,6 +40,7 @@ import type {
   CompactionManifest,
   CompactionSummaryBlock,
   FileReadProgress,
+  Message,
   ToolCategory,
 } from '@qywork/core'
 import { FILE_TARGET_CATEGORIES } from '@qywork/core'
@@ -338,8 +339,7 @@ function looksLikeConstraint(text: string): boolean {
   )
 }
 
-/** 后台任务结束回执的前缀与编号匹配，写法与 `command-tasks/table.ts` 一致。 */
-const TASK_RECEIPT_PREFIX = '[后台任务回执]'
+/** 后台命令结束回执中的任务编号。 */
 const TASK_RECEIPT_SETTLED = /\[后台任务回执\]\s*任务\s+([^\s：:，,]+)\s+已结束/g
 
 /** 从活动任务条目中提取任务编号（首个空白或左括号之前的部分）。 */
@@ -389,6 +389,7 @@ export interface CompactionInput {
     id: string
     role: 'user' | 'assistant'
     content: string
+    origin?: NonNullable<Message['origin']>
     hasAttachments?: boolean
   }[]
   /** 同一区间内的工具动作事实。 */
@@ -515,6 +516,7 @@ export async function compact(
   summarize: Summarizer,
   signal?: AbortSignal,
 ): Promise<CompactionOutcome> {
+  if (signal?.aborted) return { status: 'aborted' }
   const { previous, fold, condenseThrough = fold } = input
   const condensed = condenseCutOf(previous)
   const advancesCondense = cutKey(condenseThrough) > (condensed ? cutKey(condensed) : '')
@@ -808,7 +810,7 @@ function buildSegments(
     const text = (m.content ?? '').trim()
     const suffix = m.hasAttachments ? ATTACHED : ''
     if (m.role === 'assistant') return `[message:${m.id}] 助手：${text}`
-    if (text.startsWith(TASK_RECEIPT_PREFIX)) return `[message:${m.id}] 后台回执：${text}`
+    if (m.origin) return `[message:${m.id}] 后台回执：${text}${suffix}`
     const who = !retained.has(userFact(m.id, text) + suffix)
       ? '用户（未入事实清单）'
       : excerptedInFacts(text)
@@ -929,12 +931,12 @@ function extractFacts(
   for (const m of messages) {
     const text = (m.content ?? '').trim()
     if (!text || m.role !== 'user') continue
-    for (const match of text.matchAll(TASK_RECEIPT_SETTLED)) {
-      const id = match[1]
-      if (id) activeTaskMap.delete(id)
+    if (m.origin === 'command') {
+      for (const match of text.matchAll(TASK_RECEIPT_SETTLED)) {
+        if (match[1]) activeTaskMap.delete(match[1])
+      }
     }
-    // 后台任务回执是系统投递的执行事实，不作为用户约束收录。
-    if (text.startsWith(TASK_RECEIPT_PREFIX)) continue
+    if (m.origin) continue
     fresh.push(userFact(m.id, text) + (m.hasAttachments ? ATTACHED : ''))
   }
   const userConstraints = dedupeKeepLatest([...(previous?.userConstraints ?? []), ...fresh])

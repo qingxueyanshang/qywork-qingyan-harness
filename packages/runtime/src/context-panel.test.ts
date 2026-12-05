@@ -563,6 +563,41 @@ describe('锚点按模型判定', () => {
 })
 
 describe('真值锚点按接口路线判定', () => {
+  test('同模型更改窗口后，首请求与面板都不沿用旧窗口的计量依据', async () => {
+    const { store, conversationId, runId } = fixture()
+    try {
+      const oldWindow = M(1_000_000),
+        current = M(200_000)
+      const id = send(store, runId, { measured: 60_000 })
+      store.db
+        .query('UPDATE provider_requests SET configuration=? WHERE id=?')
+        .run(JSON.stringify({ contextWindow: oldWindow.contextWindow }), id)
+      settleProviderRequest(
+        store,
+        id,
+        'received',
+        { inputTokens: 60_000, outputTokens: 100, cachedTokens: 0, cacheWriteTokens: 0 },
+        null,
+        'stop',
+        null,
+        true,
+      )
+      expect(contextBasis(store, conversationId, oldWindow).anchored?.id).toBe(id)
+      expect(
+        (await contextPanel(store, conversationId, current, 80, prepare(current))).source,
+      ).toBe('estimated')
+      expect(contextBasis(store, conversationId, current).anchored).toBeNull()
+      const next = send(store, runId, { measured: 500, occupancy: 500 })
+      store.db
+        .query('UPDATE provider_requests SET configuration=? WHERE id=?')
+        .run(JSON.stringify({ contextWindow: current.contextWindow }), next)
+      settleProviderRequest(store, next, 'received', null, null)
+      expect(contextBasis(store, conversationId, current).anchored).toBeNull()
+    } finally {
+      store.close()
+    }
+  })
+
   test('异路线只读重估采用当前摘要投影；新路线先无 usage 再取得真值', async () => {
     const { store, conversationId, runId } = fixture()
     const old = appendMessage(store, {

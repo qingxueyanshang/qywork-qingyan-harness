@@ -115,6 +115,7 @@ export async function buildRunHistory(session: SessionState, ask: AskState): Pro
    */
   const { anchored, compacted } = contextBasis(store, conversationId, {
     id: adapter.spec.id,
+    contextWindow: adapter.spec.contextWindow,
     providerName: resolvedTarget?.provider ?? '',
     providerKind: adapter.kind,
   })

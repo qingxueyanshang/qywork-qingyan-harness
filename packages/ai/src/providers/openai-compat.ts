@@ -135,14 +135,8 @@ export class OpenAICompatAdapter implements LlmAdapter {
 
     yield { type: 'request_prepared', measuredInputTokens: estimateRequestForSpec(req, this.spec) }
 
-    const usage: ProviderUsage = {
-      inputTokens: 0,
-      outputTokens: 0,
-      cachedTokens: null,
-      cacheWriteTokens: null,
-      reasoningTokens: 0,
-      source: 'estimated',
-    }
+    const counts: ChatUsageCounts = {}
+    let usage: ProviderUsage
     const requestHeaders = {
       ...mediaHeaders,
       ...(req.cacheKey && this.spec.cacheRouting === 'x_grok_conv_id'
@@ -220,7 +214,7 @@ export class OpenAICompatAdapter implements LlmAdapter {
         }
         const chunk = parsed as unknown as CompatChunk
         chunks++
-        if (chunk.usage) applyUsage(usage, chunk.usage)
+        if (chunk.usage) applyUsage(counts, chunk.usage)
 
         const choice = chunk.choices?.[0]
         if (!choice) continue
@@ -340,6 +334,7 @@ export class OpenAICompatAdapter implements LlmAdapter {
        * 原样重发，已显示的将正文作为上一条消息写入 transcript 后带当前上下文继续发送；重发次数用尽后
        * 界面显示一条说明「已收到多少、在何处断开」的错误，而不是一次虚假的成功。
        */
+      usage = normalizedUsage(counts)
       if (!rawFinish) {
         throw new ProviderError({
           code: 'network_error',
@@ -348,7 +343,7 @@ export class OpenAICompatAdapter implements LlmAdapter {
           detail: { model: req.model },
           // 用量 chunk 已到达而结束 chunk 未到达时附带真实值。`source` 仍为 `estimated`
           // 表示 provider 未回报任何用量，此时不附带，否则会将零作为真实值记入账本。
-          ...(usage.source === 'provider' ? { usage: settleUsage(usage) } : {}),
+          ...(usage.source === 'provider' ? { usage } : {}),
         })
       }
       if (this.spec.chatReasoningProtocol === 'google_signatures') {
@@ -378,7 +373,7 @@ export class OpenAICompatAdapter implements LlmAdapter {
       )
     }
 
-    yield { type: 'usage', usage: settleUsage(usage) }
+    yield { type: 'usage', usage }
     yield { type: 'done', stopReason, rawStopReason: rawFinish }
   }
 
@@ -1178,60 +1173,38 @@ export function createThinkingSplitter(): {
   }
 }
 
-/**
- * usage 归一。
- *
- * 口径差异：OpenAI 兼容协议的 `prompt_tokens` 是包含缓存命中的总量
- * （DeepSeek 实测 `prompt_tokens = cache_hit + cache_miss`），而 Anthropic 的
- * `input_tokens` 是不含缓存的剩余量。两者都直接累加时，兼容协议一侧会将命中的
- * token 按全价重复计算，缓存命中率越高，账单偏差越大。
- *
- * 此处统一采用 Anthropic 的「排他」口径：inputTokens 只包含未命中部分。
- *
- * 至少一个字段是数值时才记为 provider 回报：usage 为空对象时标记来源，账本会把全部为 0 的用量当作真实值。
- */
-function applyUsage(acc: ProviderUsage, u: CompatUsage) {
+/** 流内字段为累计值。总输入与缓存明细可能分帧到达，均保留至响应结束再换算。 */
+interface ChatUsageCounts {
+  prompt?: number
+  miss?: number
+  read?: number
+  write?: number
+  output?: number
+  reasoning?: number
+}
+
+function applyUsage(acc: ChatUsageCounts, u: CompatUsage) {
+  if (typeof u.prompt_tokens === 'number') acc.prompt = u.prompt_tokens
+  if (typeof u.prompt_cache_miss_tokens === 'number') acc.miss = u.prompt_cache_miss_tokens
   const details = u.prompt_tokens_details
-  const outDetails = u.completion_tokens_details
-  const reported = [
-    u.prompt_tokens,
-    u.completion_tokens,
-    u.prompt_cache_hit_tokens,
-    u.prompt_cache_miss_tokens,
-    u.cached_tokens,
-    details?.cached_tokens,
-    details?.cache_write_tokens,
-    outDetails?.reasoning_tokens,
-  ].some((value) => typeof value === 'number')
-  if (!reported) return
+  if (typeof u.prompt_cache_hit_tokens === 'number') acc.read = u.prompt_cache_hit_tokens
+  else if (typeof details?.cached_tokens === 'number') acc.read = details.cached_tokens
+  else if (typeof u.cached_tokens === 'number') acc.read = u.cached_tokens
+  if (typeof details?.cache_write_tokens === 'number') acc.write = details.cache_write_tokens
+  if (typeof u.completion_tokens === 'number') acc.output = u.completion_tokens
+  const reasoning = u.completion_tokens_details?.reasoning_tokens
+  if (typeof reasoning === 'number') acc.reasoning = reasoning
+}
 
-  if (typeof u.completion_tokens === 'number') acc.outputTokens = u.completion_tokens
-
-  // 各厂商字段名不统一：DeepSeek 是 prompt_cache_hit_tokens，OpenAI 是
-  // prompt_tokens_details.cached_tokens，Step 是根级 cached_tokens；未回报保持 null，返回时由 `settleUsage` 记为 0。
-  let cached: number | null = null
-  if (typeof u.prompt_cache_hit_tokens === 'number') {
-    cached = u.prompt_cache_hit_tokens
-  } else if (details && typeof details.cached_tokens === 'number') {
-    cached = details.cached_tokens
-  } else if (typeof u.cached_tokens === 'number') {
-    cached = u.cached_tokens
-  }
-  if (cached !== null) acc.cachedTokens = cached
-  // Kimi：缓存命中、缓存写入与其余输入互斥，三者之和为 `prompt_tokens`。
-  const written =
-    typeof details?.cache_write_tokens === 'number' ? details.cache_write_tokens : null
-  if (written !== null) acc.cacheWriteTokens = written
-
-  if (typeof u.prompt_cache_miss_tokens === 'number') {
-    // 供应商直接提供了未命中量，最为可靠。
-    acc.inputTokens = u.prompt_cache_miss_tokens
-  } else if (typeof u.prompt_tokens === 'number') {
-    // 只有总量时自行相减。未回报缓存量时按全部未命中处理。写入量不减去时同时计入输入与写入，重复计费。
-    acc.inputTokens = Math.max(0, u.prompt_tokens - (cached ?? 0) - (written ?? 0))
-  }
-  if (outDetails && typeof outDetails.reasoning_tokens === 'number') {
-    acc.reasoningTokens = outDetails.reasoning_tokens
-  }
-  acc.source = 'provider'
+/** `prompt_tokens` 包含缓存命中与写入；显式回报的未命中量无需换算。 */
+function normalizedUsage(counts: ChatUsageCounts): ProviderUsage {
+  return settleUsage({
+    inputTokens:
+      counts.miss ?? Math.max(0, (counts.prompt ?? 0) - (counts.read ?? 0) - (counts.write ?? 0)),
+    cachedTokens: counts.read ?? null,
+    cacheWriteTokens: counts.write ?? null,
+    outputTokens: counts.output ?? 0,
+    reasoningTokens: counts.reasoning ?? 0,
+    source: Object.keys(counts).length ? 'provider' : 'estimated',
+  })
 }

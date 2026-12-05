@@ -123,7 +123,6 @@ type ProjectionManifest = CompactionManifest & {
 
 /** 可折单元在账本侧的形态。切分边界只位于单元之间。 */
 export interface Unit {
-  userAuthored: boolean
   key: string
   cut: CompactionCut
   tokens: number
@@ -208,7 +207,11 @@ export class RuntimeCompaction implements CompactionPort {
 
   constructor(private readonly deps: CompactionDeps) {
     this.manifest = getConversation(deps.store, deps.conversationId)?.compactionManifest ?? null
-    this.latestContext = latestContextSnapshot(deps.store, deps.conversationId)
+    this.latestContext = latestContextSnapshot(
+      deps.store,
+      deps.conversationId,
+      deps.messageIdUpperBound,
+    )
   }
 
   /** 最新快照中在 `visible` 里未找到的段，按快照顺序生成待补回的上下文消息。 */
@@ -328,6 +331,7 @@ export class RuntimeCompaction implements CompactionPort {
    * `signal` 逐层传递到落库点之前。可以缺省：手动压缩不属于任何 run。
    */
   async run(input: CompactionRunInput): Promise<CompactionOutcome> {
+    if (input.signal?.aborted) return { status: 'aborted' }
     const { store, conversationId } = this.deps
     const previous = this.manifest
     const summary = summaryCutOf(previous)
@@ -379,7 +383,9 @@ export class RuntimeCompaction implements CompactionPort {
       return { status: 'skipped', reasonCode: 'nothing_to_fold' }
     foldIndex = foldIndex < 0 ? lastFoldable : Math.max(firstNew, foldIndex)
     // 最近两条本人发言按对话顺序保护，不设长度门槛。回执、执行通知与助手是否已经答复均不参与选择。
-    const recentInstructions = units.filter((u) => u.userAuthored).slice(-2)
+    const recentInstructions = units
+      .filter((u) => u.row?.role === 'user' && !u.row.origin)
+      .slice(-2)
     const instructionKeys = new Set(recentInstructions.map((u) => u.key))
     const recentDialogueKeys = [...instructionKeys]
     const reply = units.findLast(
@@ -756,7 +762,6 @@ export class RuntimeCompaction implements CompactionPort {
         _messageId: m.id,
       }))
       units.push({
-        userAuthored: m.origin === null,
         key: cutKey(cut),
         cut,
         // 附件中的媒体与装配侧（`estimateContent`）口径一致；图片按 base64 长度估算会高出两个数量级。
@@ -768,6 +773,7 @@ export class RuntimeCompaction implements CompactionPort {
           id: m.id,
           role: m.role,
           content: m.content,
+          ...(m.origin ? { origin: m.origin } : {}),
           ...(m.attachments.length ? { hasAttachments: true } : {}),
         },
         assistantId: null,
@@ -783,10 +789,6 @@ export class RuntimeCompaction implements CompactionPort {
           const stepCut: CompactionCut = { messageId: m.id, step: u.stamp }
           const files = attachmentsOf(u.userStep)
           units.push({
-            userAuthored:
-              !!u.userStep &&
-              !isNoticeStep(u.userStep) &&
-              !(u.userStep.payload?.kind === 'user' && u.userStep.payload.origin),
             key: cutKey(stepCut),
             cut: stepCut,
             tokens:
@@ -809,6 +811,9 @@ export class RuntimeCompaction implements CompactionPort {
                     id: `${r.id}:${u.userStep.id}`,
                     role: 'user' as const,
                     content: u.userStep.content ?? '',
+                    ...(u.userStep.payload?.kind === 'user' && u.userStep.payload.origin
+                      ? { origin: u.userStep.payload.origin }
+                      : {}),
                     ...(files.length ? { hasAttachments: true } : {}),
                   }
                 : null,

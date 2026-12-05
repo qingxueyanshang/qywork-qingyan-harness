@@ -9,14 +9,18 @@ import { describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import type { CompactionRunInput, Summarizer } from '@qywork/agent'
 import {
+  AgentLoop,
+  assembleMessages,
   COMPACTION_PROJECTION_FLOOR_TOKENS,
   COMPACTION_TARGET_TOKENS,
   compactionRecordOf,
   deliveryCap,
   openBatchBudget,
   softLimit,
+  ToolRegistry,
   tailRetain,
 } from '@qywork/agent'
+import { baseCtx, fakeAdapter } from '@qywork/agent/fixtures.test-helper'
 import type { WireMessage } from '@qywork/ai'
 import { DEFAULT_DENSITY, estimateMessages, estimateText, textFeatures } from '@qywork/ai'
 import type { MessageId } from '@qywork/core'
@@ -27,6 +31,7 @@ import {
   createConversation,
   createRun,
   getConversation,
+  listProviderRequests,
   listSteps,
   recordCompactionStep,
   Store,
@@ -36,6 +41,7 @@ import {
 } from '@qywork/store'
 import { RuntimeCompaction } from './compaction.ts'
 import { historyPortFor } from './session/history-port.ts'
+import { makePersistence } from './session/persistence.ts'
 import { RuntimeSink } from './sink.ts'
 import { buildHistory } from './transcript.ts'
 
@@ -393,6 +399,100 @@ describe('投影三区', () => {
       'user',
     ])
     store.close()
+  })
+
+  test('旧 manifest 在消息上界内重建前缀，不补入排队轮次的快照', async () => {
+    const { store, ws, conv } = fresh(0)
+    try {
+      const snapshot = (content: string) => {
+        const id = turn(store, ws.id, conv.id, content, null)
+        createRun(store, {
+          workspaceId: ws.id,
+          conversationId: conv.id,
+          provider: 'p',
+          model: 'm',
+          clientRequestId: id,
+          userMessageId: id,
+          messageIdUpperBound: id,
+          contextSnapshot: [{ group: 'workspaceState', content }],
+        })
+        return id
+      }
+      const bound = snapshot('本轮快照')
+      setCompactionManifest(store, conv.id, {
+        revision: 1,
+        summaries: [{ text: '此前摘要', through: { messageId: bound } }],
+        compactedMessageCount: 1,
+        facts: { filesTouched: [], openItems: [], userConstraints: [] },
+        createdAt: 1,
+      })
+      const project = async () =>
+        new RuntimeCompaction({
+          store,
+          workspaceRoot: process.cwd(),
+          conversationId: conv.id,
+          messageIdUpperBound: bound,
+          summarize: summary,
+        }).project(await buildHistory(store, conv.id, bound, async (c) => c))
+      const before = await project()
+      expect(before[0]?.content).toBe('本轮快照')
+      snapshot('排队轮次的快照')
+      expect(await project()).toEqual(before)
+    } finally {
+      store.close()
+    }
+  })
+
+  test('折叠区的附件不参与后续媒体换出，未读工具批次也不改写已保存的用户正文', () => {
+    const { store, conv, ids } = fresh(2)
+    try {
+      const id = ids[0]!
+      setCompactionManifest(store, conv.id, {
+        revision: 1,
+        summaries: [{ text: '摘要', through: { messageId: id } }],
+        recentDialogueKeys: [`${id}|`],
+        compactedMessageCount: 1,
+        facts: { filesTouched: [], openItems: [], userConstraints: [] },
+        createdAt: 1,
+      })
+      const image = (bytes: number) => ({
+        type: 'image' as const,
+        mimeType: 'image/png',
+        source: { kind: 'resource' as const, resourceId: `rs_${bytes}`, bytes, size: null },
+      })
+      const p = port(store, conv.id)
+      const assemble = (rows: WireMessage[]) =>
+        assembleMessages(rows, (rows) => p.project(rows), {
+          caps: { image: true, video: null },
+          envelope: 'test',
+          replay: { text: 'none', opaque: false },
+        }).messages
+      const raw: WireMessage[] = [
+        {
+          role: 'user',
+          _messageId: id,
+          content: [image(7 * 1024 ** 2), { type: 'text', text: '请核对附件。' }],
+        },
+      ]
+      const prefix = assemble(raw)
+      const batch: WireMessage[] = [
+        {
+          role: 'assistant',
+          content: '',
+          toolCalls: ['a', 'b'].map((id) => ({ id, name: 'read_file', arguments: {} })),
+        },
+        ...['a', 'b'].map((id) => ({
+          role: 'tool' as const,
+          toolCallId: id,
+          content: [{ type: 'text' as const, text: '{}' }, image(2 * 1024 ** 2)],
+        })),
+      ]
+      const after = assemble([...raw, ...batch])
+      expect(after.slice(-3)).toEqual(batch)
+      expect(after.slice(0, -3)).toEqual(prefix)
+    } finally {
+      store.close()
+    }
   })
 
   test('最后一次成功 write_todos 跨摘要与收纳仍保留完整调用和结果', async () => {
@@ -1492,6 +1592,161 @@ test('最近两条本人指令按时间而非长度保留：跨工具、附件�
   }
 })
 
+test('输入骤降后重发：被丢弃的正文和思考留作诊断，不进入重建历史或下次摘要', async () => {
+  const { store, ws, conv } = fresh(0)
+  try {
+    for (let i = 0; i < 6; i++)
+      turn(store, ws.id, conv.id, `第 ${i} 条`, '之前的答复。'.repeat(6000))
+    const id = turn(store, ws.id, conv.id, '请继续。', null)
+    const r = createRun(store, {
+      workspaceId: ws.id,
+      conversationId: conv.id,
+      provider: 'p',
+      model: 'm',
+      clientRequestId: 'recover',
+      userMessageId: id,
+      messageIdUpperBound: id,
+      contextSnapshot: [],
+    })
+    const h = await history(store, conv.id)
+    const signal = new AbortController().signal
+    const persist = makePersistence({
+      opts: {
+        store,
+        content: blobs,
+        workspaceRoot: process.cwd(),
+        config: { active: { provider: 'p', model: 'm' }, providers: {} },
+        signal,
+      },
+      seqCounter: new Map(),
+    })
+    const good = '已恢复的有效答复'
+    const partial = '基于缺失历史的答复'
+    const thought = '基于缺失历史的思考'
+    const adapter = fakeAdapter([])
+    let calls = 0
+    adapter.stream = async function* (req) {
+      const bad = ++calls === 1
+      if (bad) yield { type: 'thinking_delta', delta: thought, at: Date.now() }
+      yield { type: 'text_delta', delta: bad ? partial : good, at: Date.now() }
+      yield {
+        type: 'usage',
+        usage: {
+          inputTokens: bad ? 1 : estimateMessages(req.messages, DEFAULT_DENSITY),
+          outputTokens: 4,
+          cachedTokens: null,
+          cacheWriteTokens: null,
+          reasoningTokens: 0,
+          source: 'provider',
+        },
+      }
+      yield { type: 'done', stopReason: 'end_turn', rawStopReason: 'stop' }
+    }
+    const p = port(store, conv.id, async (prompt, budget, trace) => {
+      if (!trace) throw new Error('缺少摘要请求记录')
+      const summaryId = trace.open({
+        model: adapter.spec.id,
+        system: [],
+        messages: [{ role: 'user', content: prompt }],
+        tools: [],
+        maxOutputTokens: budget,
+      })
+      trace.sent(summaryId)
+      trace.settle(summaryId, 'received', null, null, 'stop')
+      return '此前的检查已完成。'
+    })
+    const loop = new AgentLoop({
+      adapter,
+      registry: new ToolRegistry(),
+      persist,
+      compaction: p,
+      makeToolContext: baseCtx,
+      systemPrompt: 'sys',
+    })
+    const events = []
+    for await (const e of loop.run({
+      runId: r.id,
+      userMessageId: id,
+      history: h,
+      compactPercent: 90,
+      signal,
+    }))
+      events.push(e)
+    expect(events.at(-1)).toMatchObject({ type: 'run.finished', status: 'done' })
+    expect(calls).toBe(2)
+    expect(listProviderRequests(store, r.id).map((row) => [row.purpose, row.turnIndex])).toEqual([
+      ['turn', 0],
+      ['summary', 1],
+      ['turn', 2],
+    ])
+    expect(listSteps(store, r.id).map((s) => s.content)).toContain(partial)
+    const replay = await buildHistory(store, conv.id, null, async (c) => c, {
+      preserveAssistantReasoning: true,
+    })
+    expect(replay.some((m) => m.content === good)).toBe(true)
+    expect(replay.some((m) => m.content === partial || m.reasoningContent === thought)).toBe(false)
+    expect(
+      p.collectUnits(DEFAULT_DENSITY).some((u) => u.messages.some((m) => m.content === partial)),
+    ).toBe(false)
+  } finally {
+    store.close()
+  }
+})
+
+test('摘要按账本来源区分本人原话和回执，不依据正文前缀判断', async () => {
+  const { store, ws, conv } = fresh(0)
+  try {
+    const quoted = '[后台任务回执] 是文件标题，不要修改。'
+    const first = turn(store, ws.id, conv.id, quoted, null)
+    const run = createRun(store, {
+      workspaceId: ws.id,
+      conversationId: conv.id,
+      provider: 'p',
+      model: 'm',
+      clientRequestId: 'receipt',
+      userMessageId: first,
+      messageIdUpperBound: first,
+      contextSnapshot: [],
+    })
+    const injected = '子任务建议更换输出目录。'
+    appendStep(store, {
+      runId: run.id,
+      seq: 1,
+      kind: 'user',
+      content: injected,
+      payload: { kind: 'user', origin: 'subagent' },
+    })
+    const delivered = '工作流建议保留第二份副本。'
+    appendMessage(store, {
+      conversationId: conv.id,
+      role: 'user',
+      origin: 'workflow',
+      content: delivered,
+    })
+    for (let i = 0; i < 5; i++) turn(store, ws.id, conv.id, `要求 ${i}`, '答复。'.repeat(2000))
+    let prompt = ''
+    const p = port(store, conv.id, async (text) => {
+      prompt = text
+      return '已有进展。'
+    })
+    const outcome = await p.run({
+      ...(await pressure(store, conv.id)),
+      trigger: 'manual',
+      contextWindow: 256000,
+    })
+    if (outcome.status !== 'compacted' || !outcome.summarized)
+      throw new Error(JSON.stringify(outcome))
+    const facts = outcome.manifest.facts.userConstraints
+    expect(facts).toContain(quoted)
+    for (const receipt of [injected, delivered]) {
+      expect(facts).not.toContain(receipt)
+      expect(prompt).toContain(`回执：${receipt}`)
+    }
+  } finally {
+    store.close()
+  }
+})
+
 test('线下截断恢复：已读历史超目标则调用模型，原问答可见、执行记录可取回', async () => {
   const { store, ws, conv } = fresh(0)
   try {
@@ -2521,6 +2776,7 @@ describe('完整首请求的 10 万 token 目标、投递预算分离与超支�
     appendMessage(store, {
       conversationId: conv.id,
       role: 'user',
+      origin: 'command',
       content: '[后台任务回执] 任务 cmd_t1 已结束：命令执行成功',
     })
     turn(store, ws.id, conv.id, '测试已通过，准备按约定提交', fillTokens(3_000))

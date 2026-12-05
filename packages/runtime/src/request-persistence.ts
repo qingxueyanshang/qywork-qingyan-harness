@@ -34,17 +34,35 @@ export function requestPersistence(store: Store, config: QyConfig) {
     markRequestFirstEvent: (id) => markProviderRequestFirstEvent(store, id as never),
     markRequestContent: (id, at, kind, visible) =>
       markProviderRequestContent(store, id as never, at, kind, visible),
-    settleRequest: (id, status, usage, errorCode, finishReason, errorMessage, anchored) =>
-      settleProviderRequest(
-        store,
-        id as never,
-        status,
-        usage,
-        errorCode,
-        finishReason,
-        errorMessage == null ? null : clean(errorMessage),
-        anchored,
-      ),
+    settleRequest: (
+      id,
+      status,
+      usage,
+      errorCode,
+      finishReason,
+      errorMessage,
+      anchored,
+      discardOutput,
+    ) =>
+      store.tx(() => {
+        if (discardOutput) {
+          store.db
+            .query(`UPDATE steps SET status = 'failure'
+            WHERE run_id = (SELECT run_id FROM provider_requests WHERE id = ?)
+              AND provider_batch_id = ? AND kind IN ('thinking', 'text')`)
+            .run(id, id)
+        }
+        settleProviderRequest(
+          store,
+          id as never,
+          status,
+          usage,
+          errorCode,
+          finishReason,
+          errorMessage == null ? null : clean(errorMessage),
+          anchored,
+        )
+      }),
     recordRequestDiagnostic: (id, diagnostic) =>
       recordProviderRequestDiagnostic(store, id as never, {
         ...diagnostic,

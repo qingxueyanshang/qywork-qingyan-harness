@@ -77,10 +77,11 @@ export function replayedContextByUser(
 export function latestContextSnapshot(
   store: Store,
   conversationId: ConversationId,
+  upperBound: MessageId | null = null,
 ): { userMessageId: MessageId; segments: RunContextSegment[] } | null {
-  const latest = [...listRunContextSnapshots(store, conversationId)]
-    .reverse()
-    .find((snapshot) => snapshot.userMessageId !== null)
+  const latest = listRunContextSnapshots(store, conversationId).findLast(
+    (s) => s.userMessageId !== null && (!upperBound || s.userMessageId <= upperBound),
+  )
   return latest?.userMessageId
     ? { userMessageId: latest.userMessageId, segments: latest.segments }
     : null
@@ -266,6 +267,11 @@ export function stepsToUnits(steps: Step[], opts: ProjectOptions = {}): StepUnit
   let i = 0
   while (i < steps.length) {
     const step = steps[i]!
+    // 输入未完整送达时产生的正文与思考仅保留作诊断，不构成生成边界。
+    if ((step.kind === 'text' || step.kind === 'thinking') && step.status === 'failure') {
+      i++
+      continue
+    }
     if (step.kind === 'text' || step.kind === 'thinking' || step.kind === 'tool_action') {
       const batch = step.providerBatchId
       if (previousBatchId && batch && batch !== previousBatchId) flushText()
@@ -274,19 +280,9 @@ export function stepsToUnits(steps: Step[], opts: ProjectOptions = {}): StepUnit
     // 密文快照在响应收尾落盘；其后的文本或思考属于下一次生成，不能覆盖上一轮。
     if (pendingResponseReasoning && (step.kind === 'text' || step.kind === 'thinking')) flushText()
     if (step.kind === 'thinking') {
-      /*
-       * 失败的思考不进入模型视图。
-       *
-       * 轮内自动重发时，失败请求与重发请求的思考 step 位于同一个 run 中且相邻
-       * （`buildHistory` 逐 run 投影，跨 run 不会混入，同一 run 内会）。不排除时两段
-       * 无关的生成会被拼接为一条 `reasoningContent` 回传，与实时 transcript 结构不同，违反
-       * 「与实时 transcript 逐字一致」的约束，缓存前缀也从该处失效。
-       */
-      if (step.status !== 'failure') {
-        pendingReasoning += step.content ?? ''
-        if (step.payload?.kind === 'response_reasoning')
-          pendingResponseReasoning = step.payload.reasoning
-      }
+      pendingReasoning += step.content ?? ''
+      if (step.payload?.kind === 'response_reasoning')
+        pendingResponseReasoning = step.payload.reasoning
       pendingStamp = stepStamp(step.runId, step.seq)
       i += 1
       continue

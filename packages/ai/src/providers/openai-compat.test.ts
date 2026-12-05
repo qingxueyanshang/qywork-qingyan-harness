@@ -1305,70 +1305,98 @@ describe('缓存写入用量', () => {
 })
 
 describe('缓存命中用量', () => {
-  /**
-   * 原始失败形状：Gemini 经第三方接口未命中缓存时，usage 中没有 `prompt_tokens_details`，不返回 0；
-   * 命中记为 null，运行页的命中与写入两列显示 N/A。两段 usage 均为第三方接口返回的原文。
-   */
-  test('未命中时省略明细的上游，命中与写入记为 0', async () => {
-    let usageJson = ''
-    const relay = Bun.serve({
+  let frames: string[] = []
+  let relay: ReturnType<typeof Bun.serve>
+  beforeAll(() => {
+    relay = Bun.serve({
+      hostname: '127.0.0.1',
       port: 0,
       fetch: () =>
         new Response(
           [
             'data: {"choices":[{"delta":{"content":"好"},"finish_reason":"stop"}]}',
-            `data: {"object":"chat.completion.chunk","model":"gemini-3.8-flash","choices":[],"usage":${usageJson}}`,
+            ...frames.map((usage) => `data: {"choices":[],"usage":${usage}}`),
             'data: [DONE]',
             '',
           ].join('\n\n'),
           { headers: { 'content-type': 'text/event-stream' } },
         ),
     })
-    const usageOf = async (raw: string) => {
-      usageJson = raw
-      const adapter = new OpenAICompatAdapter(
-        {
-          kind: 'openai_chat_completions',
-          apiKey: 'sk-x',
-          model: 'gemini-3.8-flash',
-          baseUrl: `http://127.0.0.1:${relay.port}/v1`,
-        },
-        lookupModel('gemini-3.8-flash', 'openai_chat_completions'),
-      )
-      for await (const event of adapter.stream({
-        model: 'gemini-3.8-flash',
-        system: [],
-        messages: [{ role: 'user', content: 'hi' }],
-        tools: [],
-        maxOutputTokens: 64,
-      })) {
-        if (event.type === 'usage') return event.usage
+  })
+  afterAll(() => relay.stop(true))
+
+  async function usageOf(...raw: string[]) {
+    frames = raw
+    const profile = {
+      kind: 'openai_chat_completions' as const,
+      apiKey: 'test',
+      model: 'test-model',
+      baseUrl: `http://127.0.0.1:${relay.port}/v1`,
+    }
+    const adapter = new OpenAICompatAdapter(profile, unknownModel(profile.model, profile.kind))
+    for await (const event of adapter.stream({
+      model: profile.model,
+      system: [],
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [],
+      maxOutputTokens: 128,
+    })) {
+      if (event.type === 'usage') return event.usage
+    }
+    return null
+  }
+
+  test('分帧回报的总输入与缓存明细只计一次', async () => {
+    for (const [read, write] of [
+      [10_000, 0],
+      [6000, 3000],
+    ] as const) {
+      const details = JSON.stringify({
+        prompt_tokens_details: { cached_tokens: read, cache_write_tokens: write },
+      })
+      const prompt = '{"prompt_tokens":10000}'
+      for (const sequence of [
+        [prompt, details],
+        [details, prompt],
+        [prompt, details, prompt],
+      ]) {
+        expect(
+          await usageOf(
+            ...sequence,
+            '{"completion_tokens":80,"completion_tokens_details":{"reasoning_tokens":50}}',
+          ),
+        ).toMatchObject({
+          inputTokens: 10_000 - read - write,
+          cachedTokens: read,
+          cacheWriteTokens: write,
+          outputTokens: 80,
+          reasoningTokens: 50,
+          source: 'provider',
+        })
       }
-      return null
     }
-    try {
-      expect(
-        await usageOf('{"prompt_tokens":259,"completion_tokens":13,"total_tokens":272}'),
-      ).toMatchObject({
-        inputTokens: 259,
-        cachedTokens: 0,
-        cacheWriteTokens: 0,
-        source: 'provider',
-      })
-      expect(
-        await usageOf(
-          '{"prompt_tokens":8549,"completion_tokens":12,"total_tokens":8561,"prompt_tokens_details":{"cached_tokens":4078}}',
-        ),
-      ).toMatchObject({ inputTokens: 4471, cachedTokens: 4078, cacheWriteTokens: 0 })
-      // 没有任何用量回报时保留 null，界面显示 N/A。
-      expect(await usageOf('{}')).toMatchObject({
-        cachedTokens: null,
-        cacheWriteTokens: null,
-        source: 'estimated',
-      })
-    } finally {
-      await relay.stop(true)
-    }
+  })
+
+  test('未命中时省略明细的上游，命中与写入记为 0', async () => {
+    expect(
+      await usageOf('{"prompt_tokens":259,"completion_tokens":13,"total_tokens":272}'),
+    ).toMatchObject({
+      inputTokens: 259,
+      cachedTokens: 0,
+      cacheWriteTokens: 0,
+      source: 'provider',
+    })
+    expect(
+      await usageOf(
+        '{"prompt_tokens":8549,"completion_tokens":12,"total_tokens":8561,"prompt_tokens_details":{"cached_tokens":4078}}',
+      ),
+    ).toMatchObject({ inputTokens: 4471, cachedTokens: 4078, cacheWriteTokens: 0 })
+    // 没有任何用量回报时保留 null，界面显示 N/A。
+    expect(await usageOf('{}')).toMatchObject({
+      cachedTokens: null,
+      cacheWriteTokens: null,
+      source: 'estimated',
+    })
   })
 })
 

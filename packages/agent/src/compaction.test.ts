@@ -1047,6 +1047,26 @@ describe('摘要写满所给预算', () => {
 })
 
 describe('中断即丢弃', () => {
+  test('开始前已中断：不进入摘要器，收纳与摘要均不产生候选版本', async () => {
+    const outcomes = []
+    let requests = 0
+    for (const condenseOnly of [true, false]) {
+      outcomes.push(
+        await compact(
+          input({ condenseOnly }),
+          async () => {
+            requests++
+            return '正文'
+          },
+          AbortSignal.abort(),
+        ),
+      )
+    }
+    expect({ requests, outcomes }).toEqual({
+      requests: 0,
+      outcomes: [{ status: 'aborted' }, { status: 'aborted' }],
+    })
+  })
   test('摘要调用抛出 AbortError 时返回 aborted，不写入任何记录', async () => {
     const r = await compact(input(), async () => {
       throw new DOMException('已中断', 'AbortError')
@@ -1621,7 +1641,12 @@ describe('要求更正与活动任务恢复保障', () => {
       input({
         previous: second.manifest,
         fold: { messageId: 'ms_040' as MessageId },
-        messages: [msg(40, 'user', '[后台任务回执] 任务 cmd_t1 已结束：命令执行成功，耗时 12 秒')],
+        messages: [
+          {
+            ...msg(40, 'user', '[后台任务回执] 任务 cmd_t1 已结束：命令执行成功，耗时 12 秒'),
+            origin: 'command',
+          },
+        ],
         actions: [],
         projectionBudget: 2000,
       }),

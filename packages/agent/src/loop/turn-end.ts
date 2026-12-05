@@ -126,6 +126,7 @@ export function settleResponse(run: RunState, turn: TurnState): boolean {
     turn.rawStop,
     null,
     !input.signal.aborted && total > 0 && plausible,
+    !input.signal.aborted && dropped,
   )
 
   if (input.signal.aborted) {
@@ -182,6 +183,8 @@ export function settleResponse(run: RunState, turn: TurnState): boolean {
    */
   if (!turnUsage) return true
   if (dropped) {
+    // 接口已明确拒答时保留该终态，不以回报的输入量改判为可恢复错误。
+    if (turn.providerStop === 'refusal') return true
     log.warn('agent', '模型服务计入的输入量低于下限，会话历史未完整送达模型', {
       input: prompt,
       estimateFloor: Math.round(estimateFloor(turn, media)),

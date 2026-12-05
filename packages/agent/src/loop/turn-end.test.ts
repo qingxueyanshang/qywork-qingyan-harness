@@ -1049,6 +1049,55 @@ describe('模型服务计入的输入量低于锚点请求', () => {
     expect(r.message).toBeNull()
   })
 
+  test('接口明确拒答且输入量骤降时保留拒答原文，不以压缩重发', async () => {
+    const adapter = fakeAdapter([])
+    const reason = '接口拒绝了本次请求。'
+    adapter.stream = async function* () {
+      yield {
+        type: 'usage',
+        usage: {
+          inputTokens: 1,
+          outputTokens: 0,
+          cachedTokens: 0,
+          cacheWriteTokens: 0,
+          reasoningTokens: 0,
+          source: 'provider',
+        },
+      }
+      yield {
+        type: 'done',
+        stopReason: 'refusal',
+        rawStopReason: 'refusal',
+        refusal: { category: null, explanation: reason },
+      }
+    }
+    const recovery: string[] = []
+    const loop = new AgentLoop({
+      adapter,
+      registry: new ToolRegistry(),
+      persist: noopPersistence(),
+      makeToolContext: baseCtx,
+      systemPrompt: 'sys',
+      compaction: {
+        project: (h) => h,
+        run: async (input) => {
+          recovery.push(input.trigger)
+          return { status: 'skipped', reasonCode: 'nothing_to_fold' }
+        },
+      },
+    })
+    const events = []
+    for await (const event of loop.run({
+      runId: 'rn_refusal' as RunId,
+      compactPercent: 90,
+      history: [{ role: 'user', content: '对照材料。'.repeat(12000) }],
+      signal: new AbortController().signal,
+    }))
+      events.push(event)
+    expect(events.find((e) => e.type === 'run.error')).toMatchObject({ message: reason })
+    expect(recovery).toEqual([])
+  })
+
   test('计入输入骤降且可压缩时：丢弃残缺响应，自动压缩一次并重发成功', async () => {
     let compacted = false
     let compactCalls = 0

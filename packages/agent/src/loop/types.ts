@@ -364,6 +364,8 @@ export interface LoopPersistence {
     errorMessage?: string | null,
     /** 该回执是否作为占用锚点，由主请求的收尾（`settleResponse`）判定；其余调用不传，记为否。 */
     anchored?: boolean,
+    /** 已判定输入未完整送达时，同一请求生成的正文与思考不再用于历史回放。 */
+    discardOutput?: boolean,
   ): void
   /** 失败现场与重试裁决。 */
   recordRequestDiagnostic(requestId: string, diagnostic: ProviderRequestDiagnostic): void
