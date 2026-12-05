@@ -162,18 +162,18 @@ function expectNoProtectedText(): void {
 test('read_file 读取 SKILL.md、按行段读取、网关替换与收纳后移除标记', async () => {
   let reads = 0
   cloud.respond = (body) => {
-    if (isSummary(body)) return textReply('摘要：已读取技能主文档与参考资料。')
+    if (isSummary(body)) return textReply(body, '摘要：已读取技能主文档与参考资料。')
     const result = lastToolResult(body)
-    if (!result) return toolCallReply('c_skill', 'read_file', { path: SKILL_PATH })
+    if (!result) return toolCallReply(body, 'c_skill', 'read_file', { path: SKILL_PATH })
     if (result.totalLines !== BIG_LINES) {
-      return toolCallReply('c_read_0', 'read_file', { path: BIG_PATH })
+      return toolCallReply(body, 'c_read_0', 'read_file', { path: BIG_PATH })
     }
     const next = result.nextOffset
     if (typeof next === 'number' && reads < 3) {
       reads++
-      return toolCallReply(`c_read_${reads}`, 'read_file', { path: BIG_PATH, offset: next })
+      return toolCallReply(body, `c_read_${reads}`, 'read_file', { path: BIG_PATH, offset: next })
     }
-    return textReply('已读完。')
+    return textReply(body, '已读完。')
   }
 
   const events = await ask('按短剧流程处理')
@@ -204,12 +204,24 @@ test('read_file 读取 SKILL.md、按行段读取、网关替换与收纳后移�
   expect(firstSegment.end).toBeLessThan(BIG_LINES)
   expect(bigMarkers.some((m) => m.start === firstSegment.end + 1)).toBe(true)
 
-  // 读取第二段之前收纳了第一段：之后的请求不再含第一段的标记，信封注明正文已移除。
-  const firstLine = markersIn(turns[2]!).find((m) => parseSkillMarker(m)?.start === 1)!
-  const after = turns.findIndex((raw, i) => i > 2 && !raw.includes(firstLine))
+  // 收纳后第一段参考资料的标记消失，信封注明正文已移除，未读行段仍随请求发送。
+  const firstLine = markersIn(turns[2]!).find((line) => {
+    const marker = parseSkillMarker(line)
+    return marker?.path === 'references/big.md' && marker.start === 1
+  })
+  expect(firstLine).toBeDefined()
+  const after = turns.findIndex((raw, i) => i > 2 && !raw.includes(firstLine!))
   expect(after).toBeGreaterThan(2)
   expect(turns[after]).toContain('\\"result_omitted\\":true')
-  expect(markersIn(turns[after]!).length).toBeGreaterThan(0)
+  expect(turns[after]).not.toContain(skillMarker!)
+  expect(
+    markersIn(turns[after]!).some((line) => {
+      const marker = parseSkillMarker(line)
+      return marker?.path === firstSegment.path && marker.start > firstSegment.end
+    }),
+  ).toBe(true)
+  expect(logs.some((line) => line.includes('触发压缩'))).toBe(true)
+  expect(logs.some((line) => line.includes('会话历史未完整送达模型'))).toBe(false)
 
   expectNoProtectedText()
 }, 60_000)
@@ -238,7 +250,9 @@ test('会话中途权益被取消：本轮以 skill_rejected 结束，不重发�
 
 test('含标记的请求被容量拒绝后压缩一次再重发，重发的请求中较早的标记已移除', async () => {
   cloud.respond = (body) =>
-    isSummary(body) ? textReply('摘要：已读取技能主文档与参考资料。') : textReply('继续完成。')
+    isSummary(body)
+      ? textReply(body, '摘要：已读取技能主文档与参考资料。')
+      : textReply(body, '继续完成。')
   cloud.rejectNext = Response.json(
     {
       type: 'error',
@@ -280,9 +294,9 @@ test('read_skill 按索引中的名称读取内置技能：回执为标记与技
   let result: Record<string, unknown> | null = null
   cloud.respond = (body) => {
     const last = lastToolResult(body)
-    if (!last) return toolCallReply('c_skill', 'read_skill', { name: '短剧流程' })
+    if (!last) return toolCallReply(body, 'c_skill', 'read_skill', { name: '短剧流程' })
     result = last
-    return textReply('已读取。')
+    return textReply(body, '已读取。')
   }
   const before = cloud.received.length
   const events = await ask('按短剧流程处理', ['read_skill'])

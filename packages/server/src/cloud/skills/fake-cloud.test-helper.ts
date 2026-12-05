@@ -9,6 +9,8 @@
  */
 
 import {
+  DEFAULT_DENSITY,
+  estimateText,
   issueSkillMarker,
   parseSkillMarker,
   SKILL_MARKER_PREFIX,
@@ -222,13 +224,23 @@ function sse(events: unknown[]): Response {
   )
 }
 
-/**
- * 回报的输入量不能远低于发送量：低于下限时 agent 判定上游未处理全部输入并停止本轮（`turn-end.ts` 的 `inputFloor`）。
- * 窗口 32,000 的请求的下限不超过 3,000。
- */
-const USAGE = { choices: [], usage: { prompt_tokens: 3_000, completion_tokens: 10 } }
+/** 按网关替换后实际转发的正文回报用量，使连续读取的每个行段都计入该请求。 */
+function usage(body: Record<string, unknown>) {
+  return {
+    choices: [],
+    usage: {
+      prompt_tokens: estimateText(JSON.stringify(body), DEFAULT_DENSITY),
+      completion_tokens: 10,
+    },
+  }
+}
 
-export function toolCallReply(id: string, name: string, args: Record<string, unknown>): Response {
+export function toolCallReply(
+  body: Record<string, unknown>,
+  id: string,
+  name: string,
+  args: Record<string, unknown>,
+): Response {
   return sse([
     {
       choices: [
@@ -248,15 +260,15 @@ export function toolCallReply(id: string, name: string, args: Record<string, unk
       ],
     },
     { choices: [{ delta: {}, finish_reason: 'tool_calls' }] },
-    USAGE,
+    usage(body),
   ])
 }
 
-export function textReply(content: string): Response {
+export function textReply(body: Record<string, unknown>, content: string): Response {
   return sse([
     { choices: [{ delta: { content }, finish_reason: null }] },
     { choices: [{ delta: {}, finish_reason: 'stop' }] },
-    USAGE,
+    usage(body),
   ])
 }
 

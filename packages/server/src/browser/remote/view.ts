@@ -161,15 +161,19 @@ export class BrowserView {
         return
       }
       client.onDisconnect(() => this.#end({ type: 'closed' }))
-      this.#session = await client.attachViewer(tab.marker)
-      this.#offs.push(client.onSessionEvent(this.#session, (e) => this.#onEvent(e)))
-      await client.send('Page.enable', {}, { sessionId: this.#session })
+      const sessionId = await client.attachViewer(tab.marker)
+      this.#offs.push(client.onSessionEvent(sessionId, (e) => this.#onEvent(e)))
+      await client.send('Page.enable', {}, { sessionId })
       // 不支持拦截时网页的文件对话框照常在电脑上打开，查看本身不受影响。
       await client
-        .send('Page.setInterceptFileChooserDialog', { enabled: true }, { sessionId: this.#session })
+        .send('Page.setInterceptFileChooserDialog', { enabled: true }, { sessionId })
         .catch(() => {})
+      if (this.#closed) return
+      // 初始化期间收到的显示区域只记录在 viewport 中，就绪后统一应用。
+      this.#session = sessionId
       await this.#apply()
     } catch (err) {
+      if (this.#closed) return
       log.warn(
         'browser',
         `远程查看无法附加页面：${err instanceof Error ? err.message : String(err)}`,
@@ -232,6 +236,10 @@ export class BrowserView {
     this.#client = null
     if (!client) return
     const session = this.#session
+    if (!session) {
+      client.close()
+      return
+    }
     void Promise.all([
       client.send('Page.stopScreencast', {}, { sessionId: session, teardown: 'detach' }),
       client.send(

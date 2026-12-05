@@ -972,15 +972,16 @@ export function serve(opts: ServeOptions) {
    * 不要移到打开账本时同步执行：迁移时间随账本增长，超过桌面外壳等待握手的时限后进程被终止，每次启动都从头开始。
    * 用 setTimeout 而不是直接调用：第一批须在调用方输出握手之后执行。
    */
-  setTimeout(async () => {
-    const started = Date.now()
-    let batches = 0
+  const migrationStarted = Date.now()
+  let batches = 0
+  let migrationTimer = setTimeout(function migrate() {
     try {
-      while (opts.store.migrateInBackground(content)) {
+      if (opts.store.migrateInBackground(content)) {
         batches++
-        await Bun.sleep(0)
+        migrationTimer = setTimeout(migrate, 0)
+      } else if (batches) {
+        log.info('store', '分批迁移已完成', { batches, ms: Date.now() - migrationStarted })
       }
-      if (batches) log.info('store', '分批迁移已完成', { batches, ms: Date.now() - started })
     } catch (err) {
       log.error('store', `分批迁移失败：${err instanceof Error ? err.message : String(err)}`)
     }
@@ -1001,6 +1002,7 @@ export function serve(opts: ServeOptions) {
     remote,
     async stop() {
       log.info('server', '停止服务', { port: boundPort })
+      clearTimeout(migrationTimer)
       extensionsLoading.abort()
       scheduler.stop()
       idleCompaction.stop()

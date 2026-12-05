@@ -1,12 +1,12 @@
 /**
  * 覆盖 `server.ts` 的 `stop()` 在扩展仍在加载时的行为，经由 `runtime/extensions.ts` 的 `acquireExtensions`
- * 中止参数、`refreshExtensions` 与 `mcp/load.ts` 的中止处理。
+ * 中止参数、`refreshExtensions` 与 `mcp/load.ts` 的中止处理；同时核对停止后后台迁移不再访问账本。
  *
  * 原始失败形状：MCP 服务在初始化握手阶段不回复时，`stop()` 等待扩展加载，直到初始化超时（30 秒）才结束；
  * 桌面外壳在 5 秒时终止 sidecar，该服务进程残留。
  */
 
-import { expect, test } from 'bun:test'
+import { expect, spyOn, test } from 'bun:test'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -30,6 +30,33 @@ async function until(predicate: () => boolean | Promise<boolean>, message: strin
     await Bun.sleep(20)
   }
 }
+
+test('停止服务后不再调度下一批迁移，调用方可立即关闭账本', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'stop-migration-'))
+  const store = new Store({ path: join(root, 'data.sqlite3') })
+  const firstBatch = Promise.withResolvers<void>()
+  const runBatch = store.migrateInBackground.bind(store)
+  const migrate = spyOn(store, 'migrateInBackground').mockImplementation((content) => {
+    const more = runBatch(content)
+    if (more) firstBatch.resolve()
+    return more
+  })
+  const handle = serve({
+    store,
+    config: { providers: {} },
+    workspaceRoot: root,
+    port: 0,
+    host: '127.0.0.1',
+  })
+  try {
+    await firstBatch.promise
+  } finally {
+    await handle.stop()
+    store.close()
+  }
+  await Bun.sleep(0)
+  expect(migrate).toHaveBeenCalledTimes(1)
+})
 
 test('MCP 服务在握手阶段不回复时，stop 立即中止握手并终止该服务进程', async () => {
   const root = await mkdtemp(join(tmpdir(), 'stop-extensions-'))

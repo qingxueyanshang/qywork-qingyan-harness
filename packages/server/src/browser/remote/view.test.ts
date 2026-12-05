@@ -7,7 +7,7 @@
  * 宿主与调试端点都是真实的 WebSocket 连接上的假实现：升级判定与帧分派位于 `server.ts` 的 fetch 中。
  */
 
-import { afterEach, expect, test } from 'bun:test'
+import { afterEach, expect, spyOn, test } from 'bun:test'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -26,6 +26,7 @@ import { ContentStore, contentPathFor, Store, upsertWorkspace } from '@qywork/st
 import type { ServerWebSocket } from 'bun'
 import { serve } from '../../server.ts'
 import { uploadName } from './uploads.ts'
+import { BrowserView } from './view.ts'
 
 const HOST_KEY = 'remote-view-host-key'
 const MARKER = 'mk_view'
@@ -86,7 +87,10 @@ class FakeDevtools {
   server: Bun.Server<undefined>
   received: Command[] = []
   socket: ServerWebSocket<undefined> | null = null
-  replies = new Map<string, (cmd: Command) => Record<string, unknown>>()
+  replies = new Map<
+    string,
+    (cmd: Command) => Record<string, unknown> | Promise<Record<string, unknown>>
+  >()
 
   constructor() {
     const self = this
@@ -105,10 +109,10 @@ class FakeDevtools {
         open(ws) {
           self.socket = ws
         },
-        message(ws, raw) {
+        async message(ws, raw) {
           const cmd = JSON.parse(String(raw)) as Command
           self.received.push(cmd)
-          const custom = self.replies.get(cmd.method)?.(cmd)
+          const custom = await self.replies.get(cmd.method)?.(cmd)
           const result = custom
             ? custom
             : cmd.method === 'Target.getTargets'
@@ -353,6 +357,13 @@ test('查看连接校验令牌与页面', async () => {
 test('查看连接按标记附加，画面在途不超过上限，输入转为 Input 命令', async () => {
   const { handle, workspaceId } = fresh()
   const devtools = new FakeDevtools()
+  const enable = Promise.withResolvers<Record<string, unknown>>()
+  devtools.replies.set('Page.enable', () => enable.promise)
+  const input = spyOn(BrowserView.prototype, 'input')
+  cleanups.push(() => {
+    enable.resolve({})
+    input.mockRestore()
+  })
   await host(handle.port, devtools, workspaceId)
   await until(() => handle.browser?.available() === true, '宿主完成注册')
   const v = await view(handle.port, handle.token)
@@ -361,6 +372,10 @@ test('查看连接按标记附加，画面在途不超过上限，输入转为 I
   expect(devtools.sent('Page.startScreencast')).toEqual([])
   // 页面视口按客户端的显示区域设定；像素比不超过 2，画面上限为视口乘像素比。
   v.socket.send(JSON.stringify({ type: 'size', width: 390, height: 700, scale: 2.6 }))
+  await until(() => input.mock.calls.length > 0, '初始化期间收到显示区域')
+  // 初始化完成之前只记录尺寸，同一尺寸不能由初始化与输入处理分别启动一次推送。
+  expect(devtools.sent('Page.stopScreencast')).toEqual([])
+  enable.resolve({})
   await until(() => devtools.sent('Page.startScreencast').length === 1, '按显示区域推送画面')
   expect(devtools.sent('Emulation.setDeviceMetricsOverride')[0]?.params).toEqual({
     width: 390,
