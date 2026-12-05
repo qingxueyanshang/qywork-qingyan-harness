@@ -2123,7 +2123,9 @@ test('文档持续更换时不续期，在期限内报告可判定的失败', as
   const clock = spyOn(Date, 'now').mockImplementation(() => realNow() + offset)
   // 每次采集 AX 树都推进 10 秒并更换文档：每一步都完成，但前后两次读取的文档始终不同。
   let generation = 1
+  let commandsAfterBudget = 0
   fake.model.onCommand = (method) => {
+    if (generation >= 5) commandsAfterBudget += 1
     if (method !== 'Accessibility.getFullAXTree') return
     offset += 10_000
     generation += 1
@@ -2132,8 +2134,9 @@ test('文档持续更换时不续期，在期限内报告可判定的失败', as
   try {
     const err = await observePage(handle, {}, newNumbering()).catch((e: Error) => e)
     expect(err).toBeInstanceOf(BrowserObserveTimeoutError)
-    // 首次更换之后不再续期：至多再采集两轮。
+    // 首次更换之后不再续期：至多再采集两轮，且期限耗尽后不再发送后续命令（避免以 1ms 超时触发协议超时）。
     expect(generation).toBeLessThanOrEqual(5)
+    expect(commandsAfterBudget).toBe(0)
   } finally {
     clock.mockRestore()
   }

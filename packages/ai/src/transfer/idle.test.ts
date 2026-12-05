@@ -4,10 +4,13 @@
  */
 
 import { afterAll, expect, test } from 'bun:test'
-import { fetchWithIdle, formFields, multipartBody, TransferStalled } from './idle.ts'
+import { fetchWithIdle, formFields, multipartBody, observeBody, TransferStalled } from './idle.ts'
 
 const MB = 1024 * 1024
+const SLOW_UP_IDLE_MS = 1800
+const SLOW_UP_TARGET_MS = 2000
 let mode: 'slow-down' | 'stall-down' | 'slow-up' | 'stall-up' | 'echo' = 'echo'
+let uploadBodyDone = false
 
 const server = Bun.serve({
   port: 0,
@@ -37,13 +40,22 @@ const server = Bun.serve({
     }
     if (mode === 'slow-up') {
       const reader = req.body!.getReader()
+      const started = Date.now()
+      // 按字节速率限流（约 4 MB/s），不按单次 read 睡眠，避免并发负载把 TCP 数据拆成小块时放大每块间隔；
+      // 客户端读完请求流或总时长已超过静默上限后立即全速排空剩余缓冲。
+      const rateBytesPerMs = (4 * MB) / 1000
       let got = 0
       for (;;) {
         const { done, value } = await reader.read()
         if (done) break
         got += value.byteLength
-        // 前一半慢读，总时长长于静默上限；后一半快读：缓冲中剩余的内容排空时客户端不再读取请求流，排空须快于静默上限。
-        if (got < 8 * MB) await Bun.sleep(30)
+        if (!uploadBodyDone) {
+          const elapsed = Date.now() - started
+          if (elapsed < SLOW_UP_TARGET_MS) {
+            const ahead = got / rateBytesPerMs - elapsed
+            if (ahead >= 20) await Bun.sleep(Math.min(ahead, 100))
+          }
+        }
       }
       return Response.json({ got })
     }
@@ -80,20 +92,29 @@ test('下载中途停滞时以 TransferStalled 中止', async () => {
 
 test('上传持续有进展时不中止；服务端不读取时以 TransferStalled 中止', async () => {
   mode = 'slow-up'
-  const big = new Uint8Array(16 * MB)
+  uploadBodyDone = false
+  const big = new Uint8Array(24 * MB)
   const form = new FormData()
   form.append('file', new Blob([big]), 'a.bin')
   const up = multipartBody(formFields(form))
+  const started = Date.now()
   const res = await fetchWithIdle(
     url,
     {
       method: 'POST',
       headers: { 'content-type': up.contentType, 'content-length': String(up.length) },
-      body: up.body,
+      body: observeBody(
+        up.body,
+        () => {},
+        () => {
+          uploadBodyDone = true
+        },
+      ),
     },
-    2000,
+    SLOW_UP_IDLE_MS,
   )
   expect(((await res.json()) as { got: number }).got).toBe(up.length)
+  expect(Date.now() - started).toBeGreaterThanOrEqual(SLOW_UP_IDLE_MS)
 
   mode = 'stall-up'
   const stalled = multipartBody(formFields(form))

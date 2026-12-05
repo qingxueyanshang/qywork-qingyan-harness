@@ -30,7 +30,7 @@ import type {
   BrowserWaitReceipt,
   BrowserWaitState,
 } from '@qywork/tools'
-import { BrowserArgumentError, type CdpClient, CdpError } from './cdp.ts'
+import { BrowserArgumentError, type CdpClient, CdpError, CdpTimeoutError } from './cdp.ts'
 import {
   aimAt,
   EVENT_TIMEOUT_MS,
@@ -595,54 +595,66 @@ export async function observePage(
   const { client, sessionId, tabId } = page
   let deadline = Date.now() + OBSERVE_BUDGET_MS
   let stable = true
+  const budgetError = () =>
+    new BrowserObserveTimeoutError('未能在预算内采集到前后一致的观察，请重新观察')
+  const checkBudget = () => {
+    if (leftMs(deadline) <= 0) throw budgetError()
+  }
   const step = () => {
     if (stable) deadline = Date.now() + OBSERVE_BUDGET_MS
+    else checkBudget()
   }
   for (;;) {
-    if (leftMs(deadline) <= 0) {
-      throw new BrowserObserveTimeoutError('未能在预算内采集到前后一致的观察，请重新观察')
-    }
-    const before = await readDocument(page, within(deadline, COLLECT_TIMEOUT_MS).timeoutMs)
-    step()
-    const collected = await collectAll(client, sessionId, opts, deadline)
-    step()
-    if (numbering.docToken !== before.token) {
-      numbering.docToken = before.token
-      numbering.byNode.clear()
-    }
-    // 全部采集到的元素都发放编号，不只是查询命中的部分：各次查询取得的编号指向同一个节点。
-    const numbered = collected.items.map((i) => ({
-      element: { ref: numberOf(numbering, i.ref), ...i.element },
-      ref: i.ref,
-    }))
-    const pending = collected.pending
-    const query = opts.query
-    const shown = query ? numbered.filter((i) => matchesQuery(i.element, query)) : numbered
-    await attachOptions(client, shown, deadline)
-    step()
-    await attachSizes(client, shown, deadline)
-    step()
-    const image = opts.screenshot ? await capture(client, sessionId, deadline) : null
-    step()
-    const after = await readDocument(page, within(deadline, COLLECT_TIMEOUT_MS).timeoutMs)
-    if (after.token !== before.token || after.url !== before.url) {
-      stable = false
-      continue
-    }
+    checkBudget()
+    try {
+      const before = await readDocument(page, within(deadline, COLLECT_TIMEOUT_MS).timeoutMs)
+      step()
+      const collected = await collectAll(client, sessionId, opts, deadline)
+      step()
+      if (numbering.docToken !== before.token) {
+        numbering.docToken = before.token
+        numbering.byNode.clear()
+      }
+      // 全部采集到的元素都发放编号，不只是查询命中的部分：各次查询取得的编号指向同一个节点。
+      const numbered = collected.items.map((i) => ({
+        element: { ref: numberOf(numbering, i.ref), ...i.element },
+        ref: i.ref,
+      }))
+      const pending = collected.pending
+      const query = opts.query
+      const shown = query ? numbered.filter((i) => matchesQuery(i.element, query)) : numbered
+      await attachOptions(client, shown, deadline)
+      step()
+      await attachSizes(client, shown, deadline)
+      step()
+      const image = opts.screenshot ? await capture(client, sessionId, deadline) : null
+      step()
+      const after = await readDocument(page, within(deadline, COLLECT_TIMEOUT_MS).timeoutMs)
+      if (after.token !== before.token || after.url !== before.url) {
+        stable = false
+        continue
+      }
 
-    const refs = new Map<string, RefRecord>()
-    for (const item of numbered) refs.set(item.element.ref, item.ref)
-    const record: ObservationRecord = { tabId, docToken: after.token, refs }
-    return {
-      observation: {
-        tabId,
-        url: after.url,
-        title: after.title,
-        elements: shown.map((i) => i.element),
-        ...(pending.length > 0 ? { framesPending: pending } : {}),
-        ...(image ? { image } : {}),
-      },
-      record,
+      const refs = new Map<string, RefRecord>()
+      for (const item of numbered) refs.set(item.element.ref, item.ref)
+      const record: ObservationRecord = { tabId, docToken: after.token, refs }
+      return {
+        observation: {
+          tabId,
+          url: after.url,
+          title: after.title,
+          elements: shown.map((i) => i.element),
+          ...(pending.length > 0 ? { framesPending: pending } : {}),
+          ...(image ? { image } : {}),
+        },
+        record,
+      }
+    } catch (err) {
+      // 首次更换文档之后不再续期；命令因剩余观察期限耗尽而超时时，按观察超时报告。
+      if (!stable && err instanceof CdpTimeoutError && leftMs(deadline) <= 0) {
+        throw budgetError()
+      }
+      throw err
     }
   }
 }
@@ -726,6 +738,7 @@ async function scanFrames(
   shots.set(sessionId, root)
   const pending = pendingFrames(root, ready, settling)
   for (const child of children) {
+    if (leftMs(deadline) <= 0) break
     const doc = await snapshot(client, child.sessionId, deadline, FRAME_TIMEOUT_MS).catch(
       (err: unknown) => {
         log.warn('browser', `子帧快照跳过：${err instanceof Error ? err.message : String(err)}`)
@@ -800,6 +813,7 @@ async function collectAll(
     const until = Math.min(deadline, Date.now() + FRAME_ATTACH_TOTAL_MS)
     while (inScope(scan.pending).length > 0 && leftMs(until) > 0) {
       await sleep(Math.min(FRAME_ATTACH_INTERVAL_MS, leftMs(until)))
+      if (leftMs(deadline) <= 0) break
       scan = await scanFrames(client, sessionId, deadline)
     }
   }
@@ -822,6 +836,7 @@ async function collectAll(
     }
     // 跨站子帧由其自身的渲染进程应答，正在加载或已经消失时不会应答。
     // 单个帧无响应不应导致整页观察失败：跳过该帧，主文档照常返回元素表。
+    if (leftMs(deadline) <= 0) continue
     try {
       all.push(...(await collectSession(client, s, deadline, FRAME_TIMEOUT_MS, shot)))
     } catch (err) {
@@ -957,12 +972,16 @@ async function collectSession(
   for (const doc of docs) {
     const sub = doc.scope.owners !== undefined
     if (sub) {
+      if (leftMs(deadline) <= 0) continue
       const nodes = await fetchAx(doc.scope.frame).catch((err: unknown) => {
         log.warn('browser', `同进程帧观察跳过：${err instanceof Error ? err.message : String(err)}`)
         return null
       })
       if (nodes) out.push(...dedupe(axCandidates(nodes, doc.nodes, doc.scope)))
       continue
+    }
+    if (leftMs(deadline) <= 0) {
+      throw new BrowserObserveTimeoutError('未能在预算内采集到前后一致的观察，请重新观察')
     }
     let candidates = axCandidates(await fetchAx(), doc.nodes, doc.scope)
     /*
@@ -975,6 +994,7 @@ async function collectSession(
       const until = Math.min(deadline, Date.now() + AX_RETRY_TOTAL_MS)
       while (candidates.length === 0 && leftMs(until) > 0) {
         await sleep(Math.min(AX_RETRY_INTERVAL_MS, leftMs(until)))
+        if (leftMs(deadline) <= 0) break
         candidates = axCandidates(await fetchAx(), doc.nodes, doc.scope)
       }
       if (candidates.length === 0) candidates = domCandidates(doc.nodes, doc.scope)

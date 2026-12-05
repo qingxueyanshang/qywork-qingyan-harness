@@ -32,11 +32,20 @@ beforeAll(() => {
   })
 })
 afterAll(() => server.stop(true))
+let activeClock: { restore(): void } | null = null
+const controllers: AbortController[] = []
 afterEach(() => {
   hits = []
+  // 用例失败或超时未走到 finally 时仍回收计时器、日志替身与在途请求，避免影响后续用例。
+  for (const controller of controllers.splice(0)) controller.abort(new Error('测试已结束'))
+  activeClock?.restore()
 })
 const url = () => `http://127.0.0.1:${server.port}/image`
-const signal = () => new AbortController().signal
+const signal = () => {
+  const controller = new AbortController()
+  controllers.push(controller)
+  return controller.signal
+}
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 /**
  * 重试的等待由假计时器推进，不实际等待。`send` 在进入每次等待之前记录一条 `log.warn`，以它的条数判定已进入第几次等待；
@@ -47,7 +56,7 @@ function retryClock() {
   const random = spyOn(Math, 'random').mockReturnValue(0)
   const warn = spyOn(log, 'warn').mockImplementation(() => {})
   const turn = () => new Promise<void>((resolve) => setImmediate(resolve))
-  return {
+  const clock = {
     warnings: () => warn.mock.calls.map((call) => String(call[1])),
     turn,
     /** 等待 `send` 第 `n` 次进入重试等待。 */
@@ -65,11 +74,14 @@ function retryClock() {
       jest.advanceTimersByTime(1)
     },
     restore() {
+      if (activeClock === clock) activeClock = null
       jest.useRealTimers()
       random.mockRestore()
       warn.mockRestore()
     },
   }
+  activeClock = clock
+  return clock
 }
 /** 被限流、请求未发出或上传暂时不可用后的五次等待：与对话请求的重发相同，4 秒起每次加倍，不超过 60 秒。 */
 const BACKOFF = [4_000, 8_000, 16_000, 32_000, 60_000] as const
@@ -443,7 +455,11 @@ test('重试用尽后报告原文与已做的重试，判为被拒绝；上传�
 
     hits = []
     let left = 1
-    reply = () => (left-- > 0 ? limited() : Response.json({}))
+    // 上传表单按流发出且带 Connection: close：先读完请求体再答复，避免服务端提前关闭连接触发客户端 ECONNRESET 重试。
+    reply = async (req) => {
+      await req.arrayBuffer()
+      return left-- > 0 ? limited() : Response.json({})
+    }
     const form = new FormData()
     form.append('file', new Blob([new Uint8Array([1, 2, 3])]), 'a.png')
     const upload = send(url(), { method: 'POST', body: form }, signal(), { stage: 'upload' })
@@ -1599,12 +1615,18 @@ test('百炼临时上传取凭证得到 403：按鉴权失败处理，不重新�
  * 原始失败形状：静默计时只在发出请求与收到响应头时重置，上传本身超过 5 分钟即被判定为连接失效。
  */
 test('素材上传按进展计时：读取持续进行时不中止，表单按声明的长度完整到达', async () => {
+  const MB = 1024 * 1024
+  const idleMs = 1800
+  const targetMs = 2000
   const slow = Bun.serve({
     port: 0,
     hostname: '127.0.0.1',
     idleTimeout: 0,
     async fetch(req) {
       const reader = req.body!.getReader()
+      const started = Date.now()
+      // 按字节速率限流（约 4 MB/s），不按单次 read 睡眠；总时长超过静默上限后全速排空剩余缓冲。
+      const rateBytesPerMs = (4 * MB) / 1000
       let size = 0
       let head = ''
       for (;;) {
@@ -1612,8 +1634,11 @@ test('素材上传按进展计时：读取持续进行时不中止，表单按�
         if (done) break
         if (!head) head = new TextDecoder().decode(value.subarray(0, 512))
         size += value.byteLength
-        // 前一半慢读，总时长长于静默上限；后一半快读：缓冲中剩余的内容排空时客户端不再读取请求流，排空须快于静默上限。
-        if (size < 8 * 1024 * 1024) await Bun.sleep(30)
+        const elapsed = Date.now() - started
+        if (elapsed < targetMs) {
+          const ahead = size / rateBytesPerMs - elapsed
+          if (ahead >= 20) await Bun.sleep(Math.min(ahead, 100))
+        }
       }
       return Response.json({ size, length: Number(req.headers.get('content-length')), head })
     },
@@ -1621,18 +1646,20 @@ test('素材上传按进展计时：读取持续进行时不中止，表单按�
   try {
     const form = new FormData()
     form.set('key', 'dir/a.mp4')
-    form.set('file', new File([new Uint8Array(16 * 1024 * 1024)], 'a.mp4', { type: 'video/mp4' }))
+    form.set('file', new File([new Uint8Array(24 * MB)], 'a.mp4', { type: 'video/mp4' }))
+    const started = Date.now()
     const res = await send(
       `http://127.0.0.1:${slow.port}/oss`,
       { method: 'POST', body: form },
       signal(),
-      { stage: 'upload', idleMs: 2000 },
+      { stage: 'upload', idleMs },
     )
     const got = (await res.json()) as { size: number; length: number; head: string }
     expect(got.size).toBe(got.length)
-    expect(got.length).toBeGreaterThan(16 * 1024 * 1024)
+    expect(got.length).toBeGreaterThan(24 * MB)
     expect(got.head).toContain('name="key"')
+    expect(Date.now() - started).toBeGreaterThanOrEqual(idleMs)
   } finally {
-    slow.stop(true)
+    await slow.stop(true)
   }
 })
