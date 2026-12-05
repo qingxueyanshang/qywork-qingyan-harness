@@ -91,8 +91,8 @@ function seedConversation(opts: {
 }
 
 describe('后台闲时压缩调度', () => {
-  test('按最新上下文总量而非新增量判断，等于 10k 也不触发', async () => {
-    for (const total of [9999, 10000, 10001]) {
+  test('按最新上下文总量而非新增量判断，等于 10 万也不触发', async () => {
+    for (const total of [33_844, 99_999, 100_000, 100_001]) {
       const store = new Store({ path: ':memory:' })
       const now = 1_700_000_000_000
       try {
@@ -102,14 +102,19 @@ describe('后台闲时压缩调度', () => {
           completedAt: now - IDLE_5M_TTL_MS - 1,
         })
         store.db.query('UPDATE provider_requests SET anchored=1 WHERE id=?').run(reqId)
-        // 先前压到 9999，最新一轮只增加几个 token；不能用增量取代最新总量。
+        // 比较最近一次请求总量，不从中扣除上次压缩结果。
         setCompactionManifest(store, conv.id, {
           revision: 1,
           createdAt: now - IDLE_5M_TTL_MS - 1000,
           compactedMessageCount: 2,
           summaries: [],
           facts: { filesTouched: [], openItems: [], userConstraints: [] },
-          contextAfter: { total: 9999, measured: 9999, model: 'm', basedOnProviderRequestId: null },
+          contextAfter: {
+            total: 99_999,
+            measured: 99_999,
+            model: 'm',
+            basedOnProviderRequestId: null,
+          },
         })
         const state = createIdleCompactionState(true, now - IDLE_5M_TTL_MS - 1000)
         let calls = 0
@@ -125,7 +130,7 @@ describe('后台闲时压缩调度', () => {
         }
         await tickIdleCompaction(deps, state)
         await tickIdleCompaction(deps, state)
-        expect(calls).toBe(total > 10000 ? 1 : 0)
+        expect(calls).toBe(total > 100_000 ? 1 : 0)
       } finally {
         store.close()
       }

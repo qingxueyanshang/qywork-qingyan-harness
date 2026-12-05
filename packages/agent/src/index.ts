@@ -33,7 +33,6 @@ export {
   batchRemaining,
   boundExecutedOutcome,
   COMPACTION_PROJECTION_FLOOR_TOKENS,
-  COMPACTION_TAIL_TOKENS,
   COMPACTION_TARGET_TOKENS,
   chargeBatchBudget,
   chargeImage,

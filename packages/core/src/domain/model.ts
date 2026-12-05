@@ -1793,7 +1793,7 @@ export interface CompactionManifest {
     model: string
     total: number
     measured: number
-    /** 完整压后首请求的目标上限（token）；仅软阈值以上自动压缩与手动压缩记录。 */
+    /** 完整压后首请求的可行目标（token）；必须保留的内容超过总量目标时包含摘要所需空间。 */
     target?: number
     /** 折叠线处不可压缩下限（token），含固定开销、动态环境、置顶待办与保留尾部。 */
     floor?: number

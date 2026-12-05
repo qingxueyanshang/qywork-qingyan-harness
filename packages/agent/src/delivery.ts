@@ -93,26 +93,14 @@ export function batchRemaining(ctx: Pick<ToolContext, 'state'>): number {
  * 触发线与 `softLimit` 出自同一算式（`thresholdBasis`），比例为 80 时等于窗口的 1/4。
  *
  * 仅用于正常工具投递分页（`openBatchBudget` / `deliveryCap`）及软阈值以下的收纳检查点，
- * 与越线或手动压缩后的绝对尾部保留上限（`COMPACTION_TAIL_TOKENS`）分开：正常大文件读取
- * 不得受限于压后首请求目标。
+ * 与压缩时按剩余空间计算的尾部保留量分开：正常大文件读取不得受限于压后首请求目标。
  */
 export function tailRetain(threshold: CompactThreshold): number {
   return Math.floor((thresholdBasis(threshold) * 5) / 1600)
 }
 
-/**
- * 已读历史和交接内容共用的最大预算（本地估算 token）。
- * 固定头、动态环境、置顶待办和未消费单元另行计量。
- */
-export const COMPACTION_TARGET_TOKENS = 10_000
-
-/**
- * 越过软阈值或手动触发压缩时，压后逐字保留的尾部历史上限（token）。
- *
- * 按绝对 token 控制，与 `tailRetain` 的窗口比例投递预算分离；模型尚未查看的最后一个单元
- * （含最新未消费工具批次与附件）即便超出该值也完整保留，不拆散工具调用配对。
- */
-export const COMPACTION_TAIL_TOKENS = 2_000
+/** 闲时判断与压后完整请求共用的总量目标，含固定头、当前环境与受保护的历史。 */
+export const COMPACTION_TARGET_TOKENS = 100_000
 
 /**
  * 受保护内容已越过软线时，在物理窗口余量内给摘要保留的预算（token）。
