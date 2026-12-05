@@ -437,7 +437,7 @@ export class RuntimeCompaction implements CompactionPort {
           })
         }
       }
-      actions.push(...u.actions)
+      for (const a of u.actions) actions.push({ ...a, afterMessages: messages.length })
 
       const pinned = pinsAt(u.key, todoTable)
       const condensed = estimateMessages(
@@ -589,7 +589,10 @@ export class RuntimeCompaction implements CompactionPort {
       condenseIndex = firstFit(foldIndex, lastFoldable, (i) => fits(planFor(units[foldIndex]!, i)))
       plan = planFor(units[foldIndex]!)
     }
-    for (let i = 0; i <= foldIndex; i++) absorb(units[i]!)
+    // 只收纳时 compact 不读取摘要材料，也不需要查询历史摘要的输出分位数。
+    if (!condenseOnly) {
+      for (let i = firstNew; i <= foldIndex; i++) absorb(units[i]!)
+    }
     /*
      * 本次要写摘要、而新块空间低于下限时，在保留最后一个单元的前提下多折叠一个已查看单元，
      * 仅在多折叠能够扩大投影预算（尚未被最低保底值钳位，或受限于小窗口上限）时执行。
@@ -619,7 +622,13 @@ export class RuntimeCompaction implements CompactionPort {
       return { status: 'skipped', reasonCode: 'nothing_to_fold' }
     }
 
-    const workspaceId = getConversation(store, conversationId)?.workspaceId ?? ''
+    const typicalSummaryTokens = condenseOnly
+      ? null
+      : summaryOutputPercentile(
+          store,
+          getConversation(store, conversationId)?.workspaceId ?? '',
+          SUMMARY_PERCENTILE,
+        )
 
     const outcome = await compact(
       {
@@ -633,10 +642,14 @@ export class RuntimeCompaction implements CompactionPort {
         projectionBudget,
         contextWindow: input.contextWindow,
         ...(this.deps.summarySink ? { summarySink: this.deps.summarySink } : {}),
-        typicalSummaryTokens: summaryOutputPercentile(store, workspaceId, SUMMARY_PERCENTILE),
+        typicalSummaryTokens,
         condensedRegionTokens: condensedRegion,
         foldedMessageCount,
-        todos: todoTable ? todoListText(todoItemsOf(todoTable)) || null : null,
+        // 是否仍需在后续请求中置顶，不决定本次交接能否看到已完成事项。
+        todos:
+          !condenseOnly && rawTodoFacts[0]
+            ? todoListText(todoItemsOf(rawTodoFacts[0])) || null
+            : null,
         ...(input.trace ? { trace: input.trace } : {}),
       },
       async (...args) => {

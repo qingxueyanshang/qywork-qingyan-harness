@@ -841,6 +841,44 @@ export function omitImages(m: WireMessage, level: MediaLevel): WireMessage {
   return { ...m, content: texts.length ? [{ type: 'text', text: omitted }, ...texts] : omitted }
 }
 
+/** 只替换本次投影中重复的完整加载回执，不改变步骤原文。摘要和收纳后的信封不能作为版本依据。 */
+function projectLoadResults(messages: WireMessage[]): WireMessage[] {
+  const loads = new Set<string>()
+  let previous: string | undefined
+  return messages.map((m) => {
+    if (m.role !== 'tool') {
+      loads.clear()
+      for (const c of m.toolCalls ?? []) if (c.name === 'load_tool') loads.add(c.id)
+      return m
+    }
+    if (!m.toolCallId || !loads.has(m.toolCallId)) return m
+    const same = m.content === previous
+    previous = undefined
+    if (typeof m.content !== 'string' || !m.content.includes('"definitionVersion":')) return m
+
+    // 版本只用于核对完整性，不作为相等判据。没有版本的历史回执逐字保留。
+    let receipt: Record<string, unknown>
+    try {
+      receipt = JSON.parse(m.content)
+    } catch {
+      return m
+    }
+    if (receipt?.tool !== 'load_tool' || !receipt.result || typeof receipt.result !== 'object')
+      return m
+    const { definitionVersion, ...result } = receipt.result as Record<string, unknown>
+    if (typeof definitionVersion !== 'string') return m
+    const full =
+      receipt.status === 'success' &&
+      receipt.executed === true &&
+      !receipt.result_omitted &&
+      typeof receipt.summary === 'string' &&
+      Bun.hash(receipt.summary).toString(36) === definitionVersion
+    if (full) previous = m.content
+    const summary = full && same ? '完整定义与前文最近一次完整加载的结果相同。' : receipt.summary
+    return { ...m, content: JSON.stringify({ ...receipt, summary, result }) }
+  })
+}
+
 /** 装配请求消息的条件：本轮的媒体发送能力、推理回放规则（`reasoningReplay`）与信封指纹（`envelopeHashOf`）。 */
 export interface AssemblyRules {
   caps: InputMediaCapabilities
@@ -849,8 +887,7 @@ export interface AssemblyRules {
 }
 
 /**
- * 待发序列装配为请求中的消息：媒体换出（`evictedMedia` / `omitImages`）→ 压缩投影 `project` → 推理裁剪
- * （`replayReasoning`）。返回投影结果（省略量按它计算）与最终消息。
+ * 待发序列依次经过媒体换出、压缩投影、重复工具定义处理与推理回放裁剪。返回投影结果（省略量按它计算）与最终消息。
  *
  * 发送的请求（`AgentLoop.buildRequest`）与压缩后的读数（`CompactionRunInput.measure`）都经由本函数。
  * 不要在压缩一侧另行估算投影：已缩小为缩略图的图片与不发送的推理会按原样计入，回收量偏高，
@@ -874,7 +911,7 @@ export function assembleMessages(
         return level ? omitImages(m, level) : m
       })
     : raw
-  const projected = project(scoped)
+  const projected = projectLoadResults(project(scoped))
   return { projected, messages: replayReasoning(projected, rules.replay, rules.envelope) }
 }
 

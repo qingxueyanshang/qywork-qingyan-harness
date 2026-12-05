@@ -125,11 +125,18 @@ export function makeLoadToolTool(registry: ToolRegistry): ToolSpec {
         )
       }
       const ok = definitions.length > 0 || resident.length > 0
+      const message = parts.join('\n')
       return {
         status: ok ? 'success' : 'failure',
-        message: parts.join('\n'),
+        message,
         ...(ok ? {} : { errorKind: 'not_found' }),
-        data: { loaded: names.filter((n) => registry.get(n)?.deferred) },
+        data: {
+          loaded: names.filter((n) => registry.get(n)?.deferred),
+          // 仅完整加载的回执提供版本。版本依据本次实际返回的参数与说明，不依据工具名称。
+          ...(definitions.length === names.length
+            ? { definitionVersion: Bun.hash(message).toString(36) }
+            : {}),
+        },
       }
     },
   }

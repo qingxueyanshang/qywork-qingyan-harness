@@ -358,6 +358,8 @@ const FILE_ACTION_KINDS: ReadonlySet<ActionKind> = new Set<ActionKind>([
 
 export interface CompactionAction {
   stepId: string
+  /** 发生时本次折叠区已收录的对话条数，仅用于交接时还原交错顺序，不落库。 */
+  afterMessages?: number
   tool: string
   status: string
   /** 动作类别。与 `category` 共同决定 target 是否计入「涉及的文件」。 */
@@ -545,7 +547,7 @@ export async function compact(
       : { status: 'failed', reasonCode, message }
 
   const keptLimit = Math.floor(room * KEPT_SUMMARIES_SHARE)
-  const segments = buildSegments(input.messages, input.actions)
+  const segments = buildSegments(input.messages, input.actions, facts, previous?.facts)
   // 旧单块已经挤占新块全部空间时，两者都必须改写。合计输入较短则一次写完，避免串行等待两次推理。
   const prior = kept[0]
   const combined =
@@ -798,21 +800,33 @@ async function mergeEarliest(
 function buildSegments(
   messages: CompactionInput['messages'],
   actions: CompactionAction[],
+  facts: CompactionFacts,
+  previousFacts: CompactionFacts | undefined,
 ): string[] {
-  const out: string[] = []
-  for (const m of messages) {
+  const retained = new Set(facts.userConstraints)
+  const dialogue = messages.map((m) => {
     const text = (m.content ?? '').trim()
-    // 标注事实包只保存摘录的用户消息：摘要只为这些消息补写要求，其余消息在事实包中逐字保存。
-    const who =
-      m.role === 'assistant'
-        ? '助手'
-        : excerptedInFacts(text)
-          ? '用户（事实清单只保存摘录）'
-          : '用户'
-    const body = text + (m.role === 'user' && m.hasAttachments ? ATTACHED : '')
-    out.push(`[message:${m.id}] ${who}：${body}`)
-  }
+    const suffix = m.hasAttachments ? ATTACHED : ''
+    if (m.role === 'assistant') return `[message:${m.id}] 助手：${text}`
+    if (text.startsWith(TASK_RECEIPT_PREFIX)) return `[message:${m.id}] 后台回执：${text}`
+    const who = !retained.has(userFact(m.id, text) + suffix)
+      ? '用户（未入事实清单）'
+      : excerptedInFacts(text)
+        ? '用户（事实清单只保存摘录）'
+        : '用户'
+    return `[message:${m.id}] ${who}：${text}${suffix}`
+  })
+  // 旧清单中的原话可能因为本次预算而退出；它们不在本段 messages 里，若不交接就再也不可见。
+  const displaced = previousFacts?.userConstraints.filter((f) => !retained.has(f)) ?? []
+  const out = displaced.length
+    ? [
+        `上段已收录、本次未入清单的旧用户记录（仅保留仍有效事项，无地址不要补写）：\n${displaced.join('\n')}`,
+      ]
+    : []
+  let cursor = 0
   for (const a of actions) {
+    const through = a.afterMessages ?? dialogue.length
+    while (cursor < through && cursor < dialogue.length) out.push(dialogue[cursor++]!)
     const parts = [`工具=${a.tool}`, `状态=${a.status}`]
     if (a.target && !(a.tool === 'run_command' && a.target.length > EXCERPT))
       parts.push(`目标=${a.target}`)
@@ -827,6 +841,7 @@ function buildSegments(
     if (a.summary) parts.push(`结果=${excerpt(a.summary, EXCERPT)}`)
     out.push(`[action:${a.stepId}] ${parts.join('；')}`)
   }
+  while (cursor < dialogue.length) out.push(dialogue[cursor++]!)
   return out
 }
 
@@ -883,7 +898,7 @@ function extractFacts(
   }
 
   /*
-   * 用户消息全部进入事实包，约束类排在前面。投影中用户消息只有这一份，摘要不逐条复述。
+   * 用户消息按发生顺序进入事实包；预算不足时才按类别决定保留谁，不能据此颠倒新旧要求。
    *
    * 用正则筛选去留会遗漏：在真实会话上三条正则均未命中。逐字收录不会使投影超过原文：
    * 事实包是原文的子集，上限由「必须更小」检查与 `fitFacts` 的预算保证。
@@ -922,11 +937,7 @@ function extractFacts(
     if (text.startsWith(TASK_RECEIPT_PREFIX)) continue
     fresh.push(userFact(m.id, text) + (m.hasAttachments ? ATTACHED : ''))
   }
-  const combined = [...(previous?.userConstraints ?? []), ...fresh]
-  const userConstraints = [
-    ...dedupeKeepLatest(combined.filter(looksLikeConstraint)),
-    ...dedupeKeepLatest(combined.filter((t) => !looksLikeConstraint(t))),
-  ]
+  const userConstraints = dedupeKeepLatest([...(previous?.userConstraints ?? []), ...fresh])
 
   const filesRead = mergeReads(previous?.filesRead ?? [], actions)
   const activeTasks = [...activeTaskMap.values()]
@@ -1059,11 +1070,12 @@ function fitFacts(facts: CompactionFacts, budget: number, density: TokenDensity)
   const refs = take(facts.userConstraints.filter((t) => !looksLikeConstraint(t) && isReference(t)))
   const openItems = take(facts.openItems)
   const resources = take(facts.resources ?? [])
-  const userConstraints = [
+  const selected = new Set([
     ...binding,
     ...refs,
     ...take(facts.userConstraints.filter((t) => !looksLikeConstraint(t) && !isReference(t))),
-  ]
+  ])
+  const userConstraints = facts.userConstraints.filter((t) => selected.has(t))
   // 读取进度排在文件清单之前：缺少读取进度时模型无法得知读取位置，会从头重新读取。
   const readLines = new Set(take((facts.filesRead ?? []).map(readProgressLine)))
   const filesRead = (facts.filesRead ?? []).filter((p) => readLines.has(readProgressLine(p)))
@@ -1093,12 +1105,11 @@ const CHARS_PER_TOKEN_ZH = 0.6
  * 分节输出而不是一段并列的自由要求：并列要求会被模型视为风格建议，分节使遗漏可以检查。
  * 被折叠区域的主要内容是执行记录而不是对话，因此各节标题按执行记录组织。
  *
- * 用户消息在投影中只有事实清单一份。第一节只写事实清单不能体现的内容：更改与选定（事实清单中约束类排在前面，
- * 不按时间排列，无法判断哪条在后）、长消息中未进入摘录的要求。不要改为逐条列出全部用户消息：
- * 同一批消息在投影中保存两份，且每个新块都重新列出前面各块已列出的消息。
+ * 是否入选取决于预算，摘要只补充生效的更改、未收录的要求及事实之间的关系。
+ * 新摘要不应把仍收录的整批原话重复保存一份。
  */
 const SUMMARY_SECTIONS =
-  `## 用户要求的更改与补充\n用户消息另行保存在事实清单中，标注「事实清单只保存摘录」的长消息只保存其中一部分。` +
+  `## 用户要求的更改与补充\n用户消息另行保存在事实清单中，标注「事实清单只保存摘录」或「未入事实清单」的记录，须在交接中补足其生效要求、已完成事项和未办项。` +
   `本节写事实清单不能体现的内容，每条附该消息的 \`[message:…]\` 地址：` +
   `用户对此前的要求、目标或做法所作的更改与选定，写明更改后的内容与生效条件；生效中的条件与授权优先于已作废的旧禁令，不得恢复已被更正替代的旧限制；` +
   `长消息中用户提出的要求与约束，含其中的具体数值。没有时写「无」。\n\n` +

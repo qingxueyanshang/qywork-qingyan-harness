@@ -13,10 +13,17 @@ import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DelegatePort, Ports, provide } from '@qywork/agent'
-import type { ProviderKind } from '@qywork/core'
+import { DelegatePort, Ports, provide, stepStamp } from '@qywork/agent'
+import type { ConversationId, ProviderKind } from '@qywork/core'
 import { type QyConfig, Session } from '@qywork/runtime'
-import { ContentStore, listProviderRequests, listRuns, Store } from '@qywork/store'
+import {
+  ContentStore,
+  listProviderRequests,
+  listRuns,
+  listSteps,
+  Store,
+  setCompactionManifest,
+} from '@qywork/store'
 import {
   BrowserPort,
   CanvasPort,
@@ -263,7 +270,7 @@ test('完整工具目录在三种协议下 load_tool 前后及跨轮重建时 sy
     queue = [
       ['read_file', { path: 'sample.txt' }],
       ['load_tool', { names: ['browser_observe', 'generate_image', 'subagent'] }],
-      ['read_file', { path: 'sample.txt' }],
+      ['load_tool', { names: ['browser_observe', 'generate_image', 'subagent'] }],
       null,
       ['read_file', { path: 'sample.txt' }],
       null,
@@ -276,14 +283,35 @@ test('完整工具目录在三种协议下 load_tool 前后及跨轮重建时 sy
       signal: new AbortController().signal,
       ports: fullDesktopPorts(),
     })
-    let conversationId: string | undefined
+    let conversationId: ConversationId | undefined
     const errors: unknown[] = []
     for await (const ev of session.ask('检查样本并按需查看工具')) {
       if (ev.type === 'run.started') conversationId = ev.conversationId
       if (ev.type === 'run.error') errors.push(ev)
     }
-    expect(conversationId).toBeDefined()
-    for await (const ev of session.ask('第二轮继续读取样本', conversationId as never)) {
+    if (!conversationId) throw new Error('缺少会话编号')
+    const [run] = listRuns(store, conversationId)
+    const firstLoad = listSteps(store, run!.id).find((s) => s.toolName === 'load_tool')!
+    for await (const ev of session.ask('第二轮继续读取样本', conversationId)) {
+      if (ev.type === 'run.error') errors.push(ev)
+    }
+    // 固定摘要线，使第一个完整回执被折叠，第二次调用留在保留区。
+    setCompactionManifest(store, conversationId, {
+      revision: 1,
+      createdAt: 1,
+      compactedMessageCount: 1,
+      summaries: [
+        {
+          text: '已读取工具定义。',
+          through: {
+            messageId: run!.messageIdUpperBound!,
+            step: stepStamp(run!.id, firstLoad.seq),
+          },
+        },
+      ],
+      facts: { filesTouched: [], openItems: [], userConstraints: [] },
+    })
+    for await (const ev of session.ask('按摘要继续。', conversationId)) {
       if (ev.type === 'run.error') errors.push(ev)
     }
     await session.dispose()
@@ -291,7 +319,7 @@ test('完整工具目录在三种协议下 load_tool 前后及跨轮重建时 sy
     content.close()
 
     expect(errors).toEqual([])
-    expect(bodies).toHaveLength(6)
+    expect(bodies).toHaveLength(7)
 
     const first = envelopeOf(p.kind, bodies[0]!)
     const toolList = first.obj.tools as Record<string, unknown>[]
@@ -304,6 +332,32 @@ test('完整工具目录在三种协议下 load_tool 前后及跨轮重建时 sy
     expect(bodies[2]).toContain('optionsFor')
     expect(bodies[2]).toContain('img-demo')
     expect(bodies[2]).toContain('deepseek-flash')
+    // 新一轮从步骤记录重建后，仍只有一份参数表，后续回执引用它。
+    for (const raw of bodies.slice(3, 6)) {
+      expect(raw.split('img-demo')).toHaveLength(bodies[2]!.split('img-demo').length)
+      expect(raw).toContain('完整定义与前文最近一次完整加载的结果相同。')
+      expect(raw).not.toContain('definitionVersion')
+    }
+
+    // Anthropic 将带断点的字符串展开为文本块。比较模型可见的前缀，保留角色、块顺序和全部正文。
+    const protocolMessages = (raw: string): unknown[] => {
+      if (p.kind !== 'anthropic_messages') {
+        const body = JSON.parse(raw)
+        return body.input ?? body.messages
+      }
+      const body = JSON.parse(raw, (key, value) => (key === 'cache_control' ? undefined : value))
+      return body.messages.map((m: { role: string; content: unknown }) => ({
+        ...m,
+        content: typeof m.content === 'string' ? [{ type: 'text', text: m.content }] : m.content,
+      }))
+    }
+    const prefix = protocolMessages(bodies[3]!)
+    expect(JSON.stringify(protocolMessages(bodies[4]!).slice(0, prefix.length))).toBe(
+      JSON.stringify(prefix),
+    )
+    expect(bodies[6]).toContain('已读取工具定义。')
+    expect(bodies[6]).toContain('img-demo')
+    expect(bodies[6]).not.toContain('完整定义与前文最近一次完整加载的结果相同。')
 
     for (const raw of bodies) {
       const cur = envelopeOf(p.kind, raw)

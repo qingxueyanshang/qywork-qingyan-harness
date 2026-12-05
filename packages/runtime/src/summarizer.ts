@@ -22,7 +22,7 @@ import {
   type ProviderUsage,
   providerContentKind,
 } from '@qywork/ai'
-import { type EffortLevel, RESEND_LIMIT, resendDelay, waitOrAbort } from '@qywork/core'
+import { type EffortLevel, log, RESEND_LIMIT, resendDelay, waitOrAbort } from '@qywork/core'
 import { summaryReferences } from './summary-references.ts'
 
 export interface SummarizerOptions {
@@ -54,6 +54,7 @@ export interface SummarizerOptions {
  */
 export function makeSummarizer(opts: SummarizerOptions): Summarizer {
   return async (prompt, budgetTokens, trace) => {
+    let preparationStartedAt = Date.now()
     const profile = opts.profile()
     const adapter = buildAdapter(profile)
     const selectedEffort = opts.effort?.()
@@ -104,7 +105,8 @@ export function makeSummarizer(opts: SummarizerOptions): Summarizer {
       finish = undefined
       usage = null
       const requestId = trace.open(req, adapter, resends)
-      let sawEvent = false
+      // 请求登记晚于提示词处理；按请求号补充准备起点，其余时刻取自逐请求账本。
+      log.info('compaction', '摘要请求准备计时', { requestId, preparationStartedAt })
       let providerEvents = 0
       let lastEventAt = Date.now()
       // 在账本行写入之后、发出之前取得名额，排队时间不计入发出时刻。规则与主请求相同（`attempt.ts`）。
@@ -115,19 +117,19 @@ export function makeSummarizer(opts: SummarizerOptions): Summarizer {
           opts.signal ?? new AbortController().signal,
         )
         release = granted
-        trace.sent(requestId)
         for await (const ev of adapter.stream(req)) {
-          if (ev.type !== 'request_prepared' && ev.type !== 'response_started') {
-            providerEvents++
-            lastEventAt = Date.now()
-          }
-          if (!sawEvent && ev.type !== 'request_prepared' && ev.type !== 'response_started') {
-            sawEvent = true
-            trace.firstEvent(requestId)
+          // 适配器在请求体装配完成后、调用传输层前报告 request_prepared。
+          if (ev.type === 'request_prepared') {
+            trace.sent(requestId)
+            continue
           }
           if (ev.type === 'response_started') {
             trace.headers(requestId, ev.headersAt, ev.cloudRequestId ?? null)
+            continue
           }
+          providerEvents++
+          lastEventAt = Date.now()
+          if (providerEvents === 1) trace.firstEvent(requestId)
           const kind = providerContentKind(ev)
           if (kind !== null && 'at' in ev) trace.content(requestId, ev.at, kind)
           if (ev.type === 'text_delta') text += ev.delta
@@ -183,6 +185,7 @@ export function makeSummarizer(opts: SummarizerOptions): Summarizer {
         if (!resend || backoffMs === null) throw err
         await (opts.sleep ?? waitOrAbort)(backoffMs, opts.signal ?? new AbortController().signal)
         if (opts.signal?.aborted) throw err
+        preparationStartedAt = Date.now()
         continue
       }
 

@@ -1,9 +1,11 @@
-import { expect, test } from 'bun:test'
+/** 覆盖共享摘要发送器、逐请求账本及诊断导出。 */
+import { expect, spyOn, test } from 'bun:test'
 import { resolve } from 'node:path'
 import { createSummaryTrace } from '@qywork/agent'
-import { buildAdapter } from '@qywork/ai'
-import { emptyBreakdown, emptyOmitted } from '@qywork/core'
+import { buildAdapter, DEFAULT_DENSITY, estimateMessages } from '@qywork/ai'
+import { emptyBreakdown, emptyOmitted, log } from '@qywork/core'
 import {
+  appendMessage,
   createConversation,
   createRun,
   finishRun,
@@ -12,9 +14,11 @@ import {
   upsertWorkspace,
 } from '@qywork/store'
 import { exportConversationDiagnostics } from './archive.ts'
+import { RuntimeCompaction } from './compaction.ts'
 import type { QyConfig } from './config.ts'
 import { requestPersistence } from './request-persistence.ts'
 import { makeSummarizer } from './summarizer.ts'
+import { buildHistory } from './transcript.ts'
 
 function fixture(baseUrl: string) {
   const store = new Store({ path: ':memory:' })
@@ -101,7 +105,109 @@ test('摘要发送时缩短原文地址，跨流分片的回执还原完整地�
   }
 })
 
-for (const mode of ['success', 'stream_error', 'eof', 'abort'] as const) {
+for (const trigger of ['manual', 'idle', 'automatic'] as const) {
+  test(`${trigger} 压缩的摘要准备起点与流事件属于同一笔请求`, async () => {
+    const provider = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        await req.arrayBuffer()
+        return new Response(
+          sse([{ choices: [{ delta: { content: '已核实。' }, finish_reason: 'stop' }] }]),
+          { headers: { 'content-type': 'text/event-stream' } },
+        )
+      },
+    })
+    const h = fixture(`http://127.0.0.1:${provider.port}/v1`)
+    const info = spyOn(log, 'info')
+    try {
+      for (let i = 0; i < 6; i++) {
+        appendMessage(h.store, {
+          conversationId: h.cv.id,
+          role: 'user',
+          content: `第${i}份${'核对材料。'.repeat(10_000)}`,
+        })
+      }
+      const history = await buildHistory(h.store, h.cv.id, null, async (c) => c)
+      const total = estimateMessages(history, DEFAULT_DENSITY)
+      const port = new RuntimeCompaction({
+        store: h.store,
+        conversationId: h.cv.id,
+        workspaceRoot: h.ws.rootPath,
+        messageIdUpperBound: null,
+        summarize: makeSummarizer({ profile: () => h.profile, sleep: async () => {} }),
+      })
+      expect(
+        await port.run({
+          trigger,
+          trace: h.trace,
+          model: h.cv.model,
+          latestUnitSeen: trigger !== 'automatic',
+          occupancy: total,
+          estimatedOccupancy: total,
+          contextWindow: total,
+          compactPercent: 80,
+          measure: (project) => estimateMessages(project(history), DEFAULT_DENSITY),
+          density: DEFAULT_DENSITY,
+        }),
+      ).toMatchObject({ status: 'compacted', summarized: true })
+      const rows = listProviderRequests(h.store, h.run.id)
+      expect(rows).toHaveLength(1)
+      const row = rows[0]!
+      const records = info.mock.calls.filter(([, , fields]) => fields?.requestId === row.id)
+      expect(records.map(([, , fields]) => fields)).toEqual([
+        { requestId: row.id, preparationStartedAt: expect.any(Number) },
+      ])
+      expect(row).toMatchObject({
+        purpose: 'summary',
+        status: 'received',
+        configuration: { toolCount: 0 },
+      })
+      expect(row.createdAt).toBeGreaterThanOrEqual(Number(records[0]![2]!.preparationStartedAt))
+      expect(row.sentAt!).toBeGreaterThanOrEqual(row.createdAt)
+      expect(row.firstEventAt!).toBeGreaterThanOrEqual(row.sentAt!)
+      expect(row.completedAt!).toBeGreaterThanOrEqual(row.firstEventAt!)
+    } finally {
+      info.mockRestore()
+      h.store.close()
+      await provider.stop(true)
+    }
+  })
+}
+
+test('适配器准备失败时，逐请求账本不记录发送、首事件或内容时刻', async () => {
+  const h = fixture('http://127.0.0.1:1/v1')
+  try {
+    const summarize = makeSummarizer({ profile: () => h.profile })
+    await expect(
+      summarize('摘要材料', 128, {
+        ...h.trace,
+        open(req, adapter, retry) {
+          const id = h.trace.open(req, adapter, retry)
+          adapter!.stream = () => {
+            throw new Error('请求体装配失败')
+          }
+          return id
+        },
+      }),
+    ).rejects.toThrow('请求体装配失败')
+    expect(listProviderRequests(h.store, h.run.id)).toMatchObject([
+      {
+        purpose: 'summary',
+        sentAt: null,
+        headersAt: null,
+        firstEventAt: null,
+        firstContentAt: null,
+        completedAt: expect.any(Number),
+        providerOutputTokens: null,
+      },
+    ])
+  } finally {
+    h.store.close()
+  }
+})
+
+for (const mode of ['success', 'empty', 'stream_error', 'eof', 'abort'] as const) {
   test(`摘要请求的 ${mode} 经真实传输、写入数据库与导出后保留终态`, async () => {
     const controller = new AbortController()
     const provider = Bun.serve({
@@ -140,16 +246,13 @@ for (const mode of ['success', 'stream_error', 'eof', 'abort'] as const) {
             message: 'bad max_tokens test-key-123456',
           },
         }
-        return new Response(
-          sse(
-            mode === 'success'
-              ? [text, empty, usage, end]
-              : mode === 'eof'
-                ? [text, usage]
-                : [error],
-          ),
-          { headers: { 'content-type': 'text/event-stream' } },
-        )
+        const rows = {
+          success: [text, empty, usage, end],
+          empty: [empty, usage, end],
+          eof: [text, usage],
+          stream_error: [error],
+        }
+        return new Response(sse(rows[mode]), { headers: { 'content-type': 'text/event-stream' } })
       },
     })
     const h = fixture(`http://127.0.0.1:${provider.port}/v1`)
@@ -166,6 +269,7 @@ for (const mode of ['success', 'stream_error', 'eof', 'abort'] as const) {
         controller.abort()
       }
       if (mode === 'success') expect(await pending).toBe('摘要正文')
+      else if (mode === 'empty') expect(await pending).toBeNull()
       else await expect(pending).rejects.toBeDefined()
       const row = listProviderRequests(h.store, h.run.id)[0]!
       expect(row.configuration).toMatchObject({
@@ -175,9 +279,11 @@ for (const mode of ['success', 'stream_error', 'eof', 'abort'] as const) {
       })
       expect(row.completedAt).not.toBeNull()
       expect(row.headersAt).not.toBeNull()
-      if (mode === 'success') {
+      if (mode === 'success' || mode === 'empty') {
         expect(row.status).toBe('received')
-        expect(row.lastContentKind).toBe('text')
+        expect(row.firstEventAt).not.toBeNull()
+        if (mode === 'empty') expect(row.firstContentAt).toBeNull()
+        expect(row.lastContentKind).toBe(mode === 'empty' ? null : 'text')
         expect(row.lastVisibleAt).toBeNull()
         expect(row.providerInputTokens).toBe(14)
         expect(row.providerCachedTokens).toBe(11)
@@ -232,12 +338,20 @@ test('摘要请求遇到暂时故障时按主请求的规则重发，重发记�
     },
   })
   const h = fixture(`http://127.0.0.1:${provider.port}/v1`)
+  let at = Date.now()
+  const start = at
+  const clock = spyOn(Date, 'now').mockImplementation(() => at)
+  const info = spyOn(log, 'info')
   try {
     const waits: number[] = []
     const summarize = makeSummarizer({
-      profile: () => h.profile,
+      profile: () => {
+        at += 75
+        return h.profile
+      },
       sleep: async (ms) => {
         waits.push(ms)
+        at += ms
       },
     })
     expect(await summarize('生成摘要', 128, h.trace)).toBe('摘要正文')
@@ -248,7 +362,19 @@ test('摘要请求遇到暂时故障时按主请求的规则重发，重发记�
     ])
     expect(rows[0]?.diagnostic?.retry).toMatchObject({ decision: 'resend', attempt: 1 })
     expect(waits).toHaveLength(1)
+    expect(rows[0]?.firstEventAt).toBeNull()
+    expect(rows[0]?.sentAt).toBe(start + 75)
+    expect(
+      info.mock.calls
+        .filter(([, , fields]) => rows.some((row) => row.id === fields?.requestId))
+        .map(([, , fields]) => fields),
+    ).toEqual([
+      { requestId: rows[0]!.id, preparationStartedAt: start },
+      { requestId: rows[1]!.id, preparationStartedAt: start + 75 + waits[0]! },
+    ])
   } finally {
+    info.mockRestore()
+    clock.mockRestore()
     h.store.close()
     await provider.stop(true)
   }

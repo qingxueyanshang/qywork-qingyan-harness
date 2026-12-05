@@ -1139,7 +1139,7 @@ describe('事实包必须逐字保留，不经过模型', () => {
     expect(r.manifest.facts.filesTouched).toEqual(['src/auth/token.ts', 'report.docx'])
   })
 
-  test('全部用户消息逐字进入事实包，约束排在前面', async () => {
+  test('全部用户消息逐字进入事实包，展示顺序与原话一致', async () => {
     const r = await compact(
       input({
         messages: [
@@ -1153,7 +1153,7 @@ describe('事实包必须逐字保留，不经过模型', () => {
     )
     if (r.status !== 'compacted') throw new Error('应当压缩成功')
     const kept = r.manifest.facts.userConstraints
-    expect(kept).toEqual(['不要动 legacy/ 目录', '继续，看看 src/a.ts'])
+    expect(kept).toEqual(['继续，看看 src/a.ts', '不要动 legacy/ 目录'])
   })
 
   /**
@@ -1445,6 +1445,86 @@ describe('投影', () => {
 })
 
 describe('要求更正与活动任务恢复保障', () => {
+  test('预算筛选不改变新旧值、已完成项和待办的原始先后，后续摘要不重排', async () => {
+    const lines = [
+      '印样为 P-OLD。',
+      '底纸 T-A 与边距 T-B 待核。',
+      '改为 P-NEW，旧印样作废。',
+      '底纸 T-A 已结清，剩余 T-B。',
+    ]
+    const first = await compact(
+      input({ messages: lines.map((s, i) => msg(i + 1, 'user', s)), actions: [] }),
+      ok,
+    )
+    if (first.status !== 'compacted') throw new Error('应写入摘要')
+    expect(first.manifest.facts.userConstraints).toEqual(lines)
+    const next = await compact(
+      input({
+        previous: first.manifest,
+        messages: [msg(5, 'user', '优先检查边距。')],
+        fold: { messageId: 'ms_005' as MessageId },
+        actions: [],
+      }),
+      ok,
+    )
+    if (next.status !== 'compacted') throw new Error('应追加摘要')
+    expect(next.manifest.facts.userConstraints).toEqual([...lines, '优先检查边距。'])
+  })
+
+  test('受预算限制未入清单的短消息明确标注，摘要器可区分已保存的原话', async () => {
+    const msgs = Array.from({ length: 20 }, (_, i) =>
+      msg(i + 1, 'user', `已核对项目 ${i}，编号 ITEM-${i}。`),
+    )
+    let prompt = ''
+    const r = await compact(
+      input({ messages: msgs, actions: [], projectionBudget: 450 }),
+      async (p) => {
+        prompt = p
+        return '已交接。'
+      },
+    )
+    if (r.status !== 'compacted' || !r.summarized) throw new Error('应写入摘要')
+    expect(r.manifest.facts.userConstraints.length).toBeGreaterThan(0)
+    expect(r.manifest.facts.userConstraints.length).toBeLessThan(msgs.length)
+    for (const m of msgs) {
+      const who = r.manifest.facts.userConstraints.includes(m.content)
+        ? '用户'
+        : '用户（未入事实清单）'
+      expect(prompt).toContain(`[message:${m.id}] ${who}：${m.content}`)
+    }
+  })
+
+  test('连续压缩时交接从清单移除的旧事实，不重复提供仍保留的旧事实', async () => {
+    const older = '边距复核 T-E58DEE 仍待办理。'
+    const first = await compact(
+      input({ messages: [msg(1, 'user', older), msg(2, 'user', '不要重启。')], actions: [] }),
+      async () => '已登记。',
+    )
+    if (first.status !== 'compacted' || !first.summarized) throw new Error('应写入首段摘要')
+    expect(first.manifest.facts.userConstraints).toContain(older)
+    let prompt = ''
+    const next = await compact(
+      input({
+        previous: first.manifest,
+        projectionBudget: 650,
+        fold: { messageId: 'ms_044' as MessageId },
+        messages: Array.from({ length: 40 }, (_, i) => msg(i + 5, 'user', `印样 P-${i} 已归档。`)),
+        actions: [],
+      }),
+      async (p) => {
+        prompt = p
+        return '已接续旧清单。'
+      },
+    )
+    if (next.status !== 'compacted' || !next.summarized) throw new Error('应写入下一段摘要')
+    expect(next.manifest.facts.userConstraints).not.toContain(older)
+    expect(next.manifest.facts.userConstraints).toContain('不要重启。')
+    const records = prompt.split('执行记录：\n').at(-1)!
+    expect(records).toContain(older)
+    expect(records).not.toContain('不要重启。')
+    expect(records.indexOf(older)).toBeLessThan(records.indexOf('[message:ms_005]'))
+  })
+
   test('更正后的条件识别为约束并按时间顺序排在旧禁令之后，预算紧张时优先保留新条件', async () => {
     let prompt = ''
     const r = await compact(

@@ -2511,6 +2511,10 @@ describe('完整首请求的 10 万 token 目标、投递预算分离与超支�
     )
     expect(prompts[0]).toContain(`[action:${run0.id}:${editStep.id}]`)
     expect(prompts[0]).toContain(`[action:${run0.id}:${cmdStep.id}]`)
+    const record = prompts[0]!.split('执行记录：\n').at(-1)!
+    expect(record.indexOf(`[action:${run0.id}:${cmdStep.id}]`)).toBeLessThan(
+      record.indexOf('改为：测试通过后提交'),
+    )
     expect(prompts[0]).toContain('后台任务=cmd_t1（进行中，尚未结束）')
 
     // 后台测试回执抵达并进入下一轮压缩后，活动任务核销。
@@ -2580,7 +2584,7 @@ describe('完整首请求的 10 万 token 目标、投递预算分离与超支�
     })
     const r = await p.run({ ...(await pressure(store, conv.id)), trigger: 'manual' })
     expect(r.status === 'compacted' && r.summarized).toBe(true)
-    expect(prompt).toContain('当前待办清单：无。')
+    expect(prompt).toContain('当前待办清单：\n1. [已完成] 审阅账号页\n2. [已完成] 审阅充值页')
 
     const msg2 = appendMessage(store, {
       conversationId: conv.id,
