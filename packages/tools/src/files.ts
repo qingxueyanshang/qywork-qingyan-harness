@@ -222,6 +222,26 @@ async function scanLines(
   return { lines, total, bytes, complete, digest: hasher.digest('hex') }
 }
 
+/** 分行 JSON 的预览只省略单独占一行的长字符串值；相邻字段、行号与原文位置保持不变。 */
+function previewJsonLines(content: string): string {
+  return content
+    .split('\n')
+    .map((line) => {
+      if (line.length < 1024) return line
+      const key = /^\d+\t[ \t]*"(?:[^"\\]|\\.)*"[ \t]*:[ \t]*(?=")/.exec(line.slice(0, 512))?.[0]
+      if (!key || line.length - key.length < 1024) return line
+      const literal = line.slice(key.length).trimEnd().replace(/,$/, '')
+      try {
+        // 同一行还有其他字段时不省略，避免同时隐藏它们的值。
+        if (typeof JSON.parse(literal) !== 'string') return line
+      } catch {
+        return line
+      }
+      return `${key}[长字符串未展开]`
+    })
+    .join('\n')
+}
+
 /** 估算的 token 数：1 万及以上折算为「万」并保留一位小数，与运行上下文中上下文占用的单位一致。 */
 function approxTokens(tokens: number): string {
   return tokens >= 10_000
@@ -644,8 +664,8 @@ export const readFileTool: ToolSpec = withSubject(
 
       // 只保留本轮额度能容纳的行：保留量取余量折算为字节后的上界，计量后不超额度的前缀必然在其范围内。
       const cap = deliveryCap(ctx)
-      const defaultInlineCap =
-        args.offset === undefined && args.limit === undefined ? firstPageCap(ctx) : cap
+      const defaultPage = args.offset == null && args.limit == null
+      const defaultInlineCap = defaultPage ? firstPageCap(ctx) : cap
       const keepBytes = Math.max(MIN_DELIVERY_BYTES, tokensToMaxBytes(defaultInlineCap))
       const invalid = { found: false }
       let scan = await scanLines(
@@ -737,6 +757,23 @@ export const readFileTool: ToolSpec = withSubject(
        */
       const opening = defaultInlineCap < cap
       const whole = firstLines(slice.length, opening)
+      // 在原分页范围内预览，不把省出的空间重新填入更多行。显式行段仍走原文读取路径。
+      const mayPreview = defaultPage && abs.toLowerCase().endsWith('.json')
+      const preview = (part: ReturnType<typeof firstLines>): ToolOutcome | null => {
+        const original = String(part.data.content)
+        const content = previewJsonLines(original)
+        if (content === original) return null
+        const result = {
+          status: 'success' as const,
+          message: `读取 ${shown}${encodingNote}（JSON 预览${sizeNote()}；长字符串未展开，用 offset 指定该行、limit=1 读取原文）`,
+          data: { ...part.data, content, truncated: true, preview: true },
+        }
+        const tokens = outcomeTokens(result, ctx.density)
+        if (tokens > defaultInlineCap || tokens >= outcomeTokens(part, ctx.density)) return null
+        recordBatchSpent(ctx, tokens)
+        // 预览不登记原文哈希，不能据此覆盖未读取的正文。
+        return result
+      }
       // 余量连一段都无法容纳时仍返回 `MIN_DELIVERY_BYTES` 以内的整行，不报告失败。
       const fits = (n: number) => {
         const part = firstLines(n, opening)
@@ -746,6 +783,8 @@ export const readFileTool: ToolSpec = withSubject(
         )
       }
       if (fits(slice.length)) {
+        const compact = !scan.complete && mayPreview && preview(whole)
+        if (compact) return compact
         const tokens = outcomeTokens(whole, ctx.density)
         if (opening || (scan.complete && tokens <= cap)) recordBatchSpent(ctx, tokens)
         else recordCappedSpent(ctx, tokens)
@@ -761,12 +800,25 @@ export const readFileTool: ToolSpec = withSubject(
       }
       if (fit > 0) {
         const part = firstLines(fit, opening)
+        if (mayPreview) {
+          const compact = preview(part)
+          if (compact) return compact
+          // 原分页可能恰好停在第一个长字段之前；此时也要给出该字段的原文位置。
+          if (slice[fit] && slice[fit]!.length >= 1024) {
+            const next = preview(firstLines(fit + 1, opening))
+            if (next) return next
+          }
+        }
         if (opening) recordBatchSpent(ctx, outcomeTokens(part, ctx.density))
         else recordCappedSpent(ctx, outcomeTokens(part, ctx.density))
         markRead()
         return { status: 'success', ...part }
       }
 
+      if (mayPreview) {
+        const compact = preview(firstLines(1, opening))
+        if (compact) return compact
+      }
       // 第一行即超出额度：行偏移无法定位到行中间，因此把该行保存一次，按字节续读。
       const line = redactSecrets(slice[0] ?? '', secrets)
       const message = `读取 ${shown} 第 ${offset} 行（共 ${totalLines} 行）`

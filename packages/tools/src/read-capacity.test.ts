@@ -9,7 +9,7 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -106,6 +106,100 @@ describe('整份优先', () => {
     )
     expect(contentOf(r).split('\n')).toHaveLength(5)
     expect(contentOf(r).startsWith('10\t')).toBe(true)
+  })
+})
+
+describe('大 JSON 默认预览', () => {
+  test('同一页的数值和行号保留，长字段可以按行重新读取；预览不能作为覆盖原文的依据', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'qy-json-preview-'))
+    try {
+      const value = '带有引号 "、反斜线 \\ 和换行\n的实验文本。'.repeat(110)
+      const rows = Array.from({ length: 30 }, (_, i) => ({
+        name: `记录${i}`,
+        text: value,
+        real: 5000 + i,
+      }))
+      const path = 'results.JSON'
+      const source = JSON.stringify(rows, null, 2)
+      await writeFile(join(root, path), source)
+      const r = registry(),
+        c = ctx(root, 1_000_000)
+      const page = await r.execute('read_file', { path }, c)
+      expect(page.data?.preview).toBe(true)
+      expect(page.data?.truncated).toBe(true)
+      expect(contentOf(page)).toContain('3\t    "name": "记录0"')
+      expect(contentOf(page)).toContain('4\t    "text": [长字符串未展开]')
+      expect(contentOf(page)).toContain('5\t    "real": 5000')
+      const end = Number(page.data?.endLine)
+      expect(page.data?.nextOffset).toBe(end + 1)
+      expect(contentOf(page)).not.toContain('实验文本')
+      expect(
+        (await r.execute('write_file', { path, mode: 'overwrite', content: '[]' }, c)).status,
+      ).toBe('failure')
+      const raw = await r.execute('read_file', { path, offset: 1, limit: end }, c)
+      expect(contentOf(raw)).toBe(
+        source
+          .split('\n')
+          .slice(0, end)
+          .map((line, i) => `${i + 1}\t${line}`)
+          .join('\n'),
+      )
+      expect(outcomeTokens(page, flash.density)).toBeLessThan(outcomeTokens(raw, flash.density) / 4)
+      const next = await r.execute('read_file', { path, offset: end + 1, limit: 1 }, c)
+      expect(contentOf(next)).toBe(`${end + 1}\t${source.split('\n')[end]}`)
+      expect(
+        (await r.execute('write_file', { path, mode: 'overwrite', content: '[]' }, c)).status,
+      ).toBe('success')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  test('小 JSON 和显式行段不预览；长字符串同行的其他字段不隐藏', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'qy-json-raw-'))
+    try {
+      const path = 'fields.json',
+        r = registry(),
+        c = ctx(root, 1_000_000)
+      const big = '中'.repeat(1800)
+      const sameLine = `  "mixed": "${big}", "id": 73,`
+      const head = `{\n${sameLine}\n  "scalar": "${big}",\n`
+      await writeFile(join(root, path), `${head}  "rest": 1\n}`)
+      const small = await r.execute('read_file', { path }, c)
+      expect(small.data?.preview).toBeUndefined()
+      expect(contentOf(small)).toContain(`3\t  "scalar": "${big}"`)
+      await writeFile(join(root, path), `${head}  "rest": ${JSON.stringify(big.repeat(50))}\n}`)
+      const page = await r.execute('read_file', { path, offset: null, limit: null }, c)
+      expect(page.data?.preview).toBe(true)
+      expect(contentOf(page)).toContain(`2\t${sameLine}`)
+      expect(contentOf(page)).toContain('3\t  "scalar": [长字符串未展开]')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  test('第一个长字段跨过分页边界时仍可定位；回执中的相邻字段保持脱敏', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'qy-json-edge-'))
+    try {
+      const path = 'large.json',
+        secret = 'preview-test-sensitive-value',
+        r = registry(),
+        c = ctx(root, 1_000_000)
+      c.secrets = { values: [secret] }
+      await writeFile(
+        join(root, path),
+        JSON.stringify({ short: secret, body: '文'.repeat(50_000), count: 9 }, null, 2),
+      )
+      const page = await r.execute('read_file', { path }, c)
+      expect(page.data?.preview).toBe(true)
+      expect(contentOf(page)).not.toContain(secret)
+      expect(contentOf(page)).toContain('3\t  "body": [长字符串未展开]')
+      expect(page.data?.nextOffset).toBe(4)
+      const tail = await r.execute('read_file', { path, offset: 4, limit: 1 }, c)
+      expect(contentOf(tail)).toContain('"count": 9')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
 })
 
