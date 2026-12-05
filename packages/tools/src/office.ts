@@ -145,21 +145,13 @@ async function write(ctx: ToolContext, port: OfficePort, args: Record<string, un
     existed.add(abs)
     outputs.push({ path: abs, expected_sha256: expected })
   }
-  const pdf: { source: string; path: string }[] = []
-  if (args.export_pdf === true) {
-    for (const o of outputs) {
-      const target = `${o.path.slice(0, -extname(o.path).length)}.pdf`
-      pdf.push({ source: o.path, path: await resolveWritablePath(roots, target) })
-    }
-  }
-
   const request = {
     action: 'write',
     script,
     inputs,
     outputs,
     update_toc: args.update_toc === true,
-    pdf,
+    pdf: [],
   }
   const run = await runWorker(ctx, port, request, WRITE_TIMEOUT_MS)
   if (!run.response) return noResponse(run)
@@ -220,11 +212,6 @@ async function write(ctx: ToolContext, port: OfficePort, args: Record<string, un
       if (c.level !== 'info') lines.push(`  · [${c.level}] ${c.message}`)
     }
   }
-  for (const p of pdf) {
-    if (res.files?.some((f) => f.path === p.source && f.committed)) {
-      fileChanges.push({ path: displayPath(ctx.workspaceRoot, p.path), changeType: 'created' })
-    }
-  }
   const secrets = ctx.secrets ?? { values: [] }
   const output = redactSecrets(res.script_output ?? '', secrets)
   const outputNote = output.trim()
@@ -240,6 +227,49 @@ async function write(ctx: ToolContext, port: OfficePort, args: Record<string, un
     status: res.ok ? ('success' as const) : ('failure' as const),
     message,
     ...(fileChanges.length ? { fileChanges } : {}),
+  }
+}
+
+async function exportPdf(ctx: ToolContext, port: OfficePort, args: Record<string, unknown>) {
+  const roots = rootsOf(ctx)
+  const srcRaw = String(args.path ?? '')
+  const abs = await resolveInWorkspace(roots, srcRaw, { mustExist: true })
+  if (!formatOf(abs)) return failArgs('export_office_pdf 只处理 .docx、.pptx、.xlsx 文件')
+  const rawOut =
+    typeof args.output === 'string' && args.output.trim()
+      ? args.output.trim()
+      : `${abs.slice(0, -extname(abs).length)}.pdf`
+  if (extname(rawOut).toLowerCase() !== '.pdf') return failArgs('output 必须以 .pdf 结尾')
+  const dst = await resolveWritablePath(roots, rawOut)
+  let existed = false
+  try {
+    await stat(dst)
+    existed = true
+  } catch {
+    existed = false
+  }
+  const run = await runWorker(
+    ctx,
+    port,
+    { action: 'export_pdf', path: abs, output: dst },
+    WRITE_TIMEOUT_MS,
+  )
+  if (!run.response) return noResponse(run)
+  const res = run.response
+  await releaseCall(run)
+  const shown = displayPath(ctx.workspaceRoot, dst)
+  const message =
+    (res.ok ? `已导出 PDF：${shown}` : res.message) + stageNote(res) + residueNote(res)
+  return {
+    status: res.ok ? ('success' as const) : ('failure' as const),
+    message,
+    ...(res.ok
+      ? {
+          fileChanges: [
+            { path: shown, changeType: existed ? ('modified' as const) : ('created' as const) },
+          ],
+        }
+      : {}),
   }
 }
 
@@ -498,10 +528,6 @@ export const writeOfficeTool: ToolSpec = backgroundable(
           type: 'boolean',
           description: 'docx 按页面渲染结果回填目录页码；反复调版期间可不传，定稿交付时再开启',
         },
-        export_pdf: {
-          type: 'boolean',
-          description: '同时在每个输出旁导出同名 PDF；反复调版期间可不传，定稿交付时再开启',
-        },
       },
       required: ['script', 'outputs'],
       additionalProperties: false,
@@ -577,4 +603,46 @@ export const viewOfficeTool: ToolSpec = {
   fn: withOffice(view),
 }
 
-export const officeTools = [readOfficeGuideTool, readOfficeTool, writeOfficeTool, viewOfficeTool]
+export const exportOfficePdfTool: ToolSpec = backgroundable(
+  {
+    name: 'export_office_pdf',
+    deferred: { brief: '把 Word / PPT / Excel 文件导出为 PDF' },
+    description:
+      '将工作区中已有的 Word / PPT / Excel 文件（.docx / .pptx / .xlsx）经本机办公软件导出为 PDF。' +
+      '查看版式直接用 view_office，无需先导出 PDF；仅在定稿交付或用户要求 PDF 时调用本工具。',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: {
+          type: 'string',
+          description: '要导出的 Office 文件的工作区相对路径（.docx / .pptx / .xlsx）',
+        },
+        output: {
+          type: 'string',
+          description: '可选，输出 PDF 的工作区相对路径；缺省为同目录同名 .pdf',
+        },
+      },
+      required: ['path'],
+      additionalProperties: false,
+    },
+    verb: '导出',
+    category: 'office',
+    facet: '文档',
+    summary: '将 Word / PPT / Excel 导出为 PDF',
+    targetExtractor: (a) => (typeof a.path === 'string' ? a.path : null),
+    permissionEffect: 'write',
+    parallelSafe: false,
+    resourceKeys: (a) => (typeof a.path === 'string' ? [`file:${a.path}`] : []),
+    requires: [OfficePort],
+    fn: withOffice(exportPdf),
+  },
+  (args) => `导出 PDF${typeof args.path === 'string' && args.path ? ` ${args.path}` : ''}`,
+)
+
+export const officeTools = [
+  readOfficeGuideTool,
+  readOfficeTool,
+  writeOfficeTool,
+  viewOfficeTool,
+  exportOfficePdfTool,
+]

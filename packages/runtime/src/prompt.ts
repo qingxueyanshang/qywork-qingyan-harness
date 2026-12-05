@@ -186,6 +186,10 @@ const CAPABILITY_LINES: { tool: string; with?: string; line: string }[] = [
     line: '- Office 页面：交付前用 view_office 检查页面；查看 PDF 的扫描件、图表与版式也使用该工具。',
   },
   {
+    tool: 'export_office_pdf',
+    line: '- Office 导出 PDF：需要把 Word / PPT / Excel 导出为 PDF 交付时使用 export_office_pdf，查看页面无需先导 PDF。',
+  },
+  {
     tool: 'write_memory',
     line: '- 记忆写入：用户纠正做法、否定方案、认可某一做法或说明其工作习惯时，将其提炼为适用于其他任务的规则，用 write_memory 保存。先完成本次纠正所要求的修改，再写入记忆。默认 scope=project；用户明确指定全局时必须传 scope=global。',
   },

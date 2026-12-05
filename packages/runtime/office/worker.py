@@ -568,8 +568,37 @@ def do_frame(req, resp):
     resp["message"] = f"截取 {video.clock(result['time'])} 处的一帧"
 
 
+def do_export_pdf(req, resp):
+    """将已有的 Word / PPT / Excel 文件经办公软件只读打开并导出为 PDF。"""
+    fmt = _check_readable(req.get("path", ""), resp)
+    if not fmt:
+        return
+    dst = req.get("output") or ""
+    if not dst or Path(dst).suffix.lower() != ".pdf":
+        resp["message"] = f"导出路径必须以 .pdf 结尾：{dst}"
+        return
+    call = Path(req["call_dir"])
+    apps = com.Apps(call)
+    try:
+        render.export_pdf(req["path"], fmt, dst, apps)
+        resp.stage("export", "completed", "PDF 已导出", dst)
+        resp["ok"] = True
+        resp["message"] = f"已导出 PDF：{Path(dst).name}"
+    except (com.Unavailable, com.Busy) as e:
+        resp.stage("export", "unavailable", f"PDF 未导出：{e}", dst)
+        resp["message"] = f"PDF 未导出：{e}"
+    except Exception as e:
+        resp.stage("export", "failed", f"PDF 未导出：{type(e).__name__}: {e}", dst)
+        resp["message"] = f"PDF 未导出：{type(e).__name__}: {e}"
+    finally:
+        apps.close()
+        resp["residue"] = list(apps.residue)
+        resp["instances"] = com._load_instances(call)
+
+
 HANDLERS = {"probe": do_probe, "guide": do_guide, "read": do_read, "write": do_write,
-            "view": do_view, "frames": do_frames, "frame": do_frame, "cleanup": do_cleanup}
+            "view": do_view, "export_pdf": do_export_pdf, "frames": do_frames, "frame": do_frame,
+            "cleanup": do_cleanup}
 
 
 def main(argv):

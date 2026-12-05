@@ -124,6 +124,13 @@ switch (req.action) {
     })
     break
   }
+  case 'export_pdf': {
+    const out = String(req.output)
+    mkdirSync(dirname(out), { recursive: true })
+    writeFileSync(out, '%PDF-1.4\n')
+    respond({ action: 'export_pdf', message: `已导出 PDF：${basename(out)}` })
+    break
+  }
   case 'cleanup':
     respond({ action: 'cleanup', message: '已结束 1 个本次调用的办公软件进程' })
     break

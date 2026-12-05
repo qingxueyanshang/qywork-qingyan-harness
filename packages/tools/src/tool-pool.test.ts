@@ -287,7 +287,7 @@ describe('内置工具分档', () => {
       .filter((s) => s.deferred)
       .map((s) => s.name)
       .sort()
-    expect(registry.schemas()).toHaveLength(69)
+    expect(registry.schemas()).toHaveLength(70)
     expect(deferred).toEqual(
       [
         'browser_act',
@@ -335,6 +335,7 @@ describe('内置工具分档', () => {
         'run_canvas',
         'square',
         'view_office',
+        'export_office_pdf',
         'workflow',
         'write_mcp_server',
         'write_office',

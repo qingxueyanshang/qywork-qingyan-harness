@@ -321,6 +321,16 @@ class PdfTest(unittest.TestCase):
             self.assertIn("无法渲染", resp["message"])
             self.assertIn("broken.pdf", resp["message"])
 
+    def test_export_pdf_rejects_bad_input(self):
+        with TempDir() as d:
+            (d / "a.txt").write_text("hi", encoding="utf-8")
+            req = {"action": "export_pdf", "path": str(d / "a.txt"), "output": str(d / "a.pdf"), "call_dir": str(d)}
+            util.write_json(d / "request.json", req)
+            worker.main(["worker.py", str(d / "request.json")])
+            resp = util.read_json(d / "response.json")
+            self.assertFalse(resp["ok"])
+            self.assertIn("不是 docx / pptx / xlsx", resp["message"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -26,6 +26,7 @@ import { registerBuiltinTools } from './index.ts'
 import { OfficePort } from './office/port.ts'
 import { NO_RENDERER, RenderPort, type RenderResult } from './office/render-port.ts'
 import {
+  exportOfficePdfTool,
   officeTools,
   readOfficeGuideTool,
   readOfficeTool,
@@ -222,15 +223,24 @@ describe('office write', () => {
     const read = await readOfficeTool.fn({ path: 'deck.pptx' }, c)
     expect(read.status).toBe('success')
     expect(read.message).toContain('段落 1：标题')
-    const res = await writeOfficeTool.fn(
-      { script: 'make.py', outputs: ['deck.pptx'], export_pdf: true },
-      c,
-    )
+    const res = await writeOfficeTool.fn({ script: 'make.py', outputs: ['deck.pptx'] }, c)
     expect(res.status).toBe('success')
     const write = (await requests(root)).find((r) => r.action === 'write')
     const sha = new Bun.CryptoHasher('sha256').update('v1').digest('hex')
     expect((write?.outputs as { expected_sha256: string }[])[0]?.expected_sha256).toBe(sha)
-    expect(res.fileChanges).toContainEqual({ path: 'deck.pdf', changeType: 'created' })
+
+    const exported = await exportOfficePdfTool.fn({ path: 'deck.pptx' }, c)
+    expect(exported.status).toBe('success')
+    expect(exported.message).toContain('deck.pdf')
+    expect(exported.fileChanges).toEqual([{ path: 'deck.pdf', changeType: 'created' }])
+    expect((await requests(root)).some((r) => r.action === 'export_pdf')).toBe(true)
+
+    const custom = await exportOfficePdfTool.fn({ path: 'deck.pptx', output: 'out/final.pdf' }, c)
+    expect(custom.status).toBe('success')
+    expect(custom.fileChanges).toEqual([{ path: 'out/final.pdf', changeType: 'created' }])
+
+    const badExt = await exportOfficePdfTool.fn({ path: 'deck.pptx', output: 'out/final.txt' }, c)
+    expect(badExt.errorKind).toBe('invalid_args')
   })
 
   /**
@@ -531,9 +541,13 @@ describe('注册与工具指引', () => {
         errorKind: 'invalid_tool_arguments',
       })
       expect(tool.parameters.properties).not.toHaveProperty('action')
-      // view_office 给出 save_to 时向工作区写入页面图，权限效果按可能的最大影响声明。
+      // view_office 给出 save_to 时向工作区写入页面图，export_office_pdf 写出 PDF，权限效果按可能的最大影响声明。
       expect(tool.permissionEffect).toBe(
-        tool === writeOfficeTool ? 'execute' : tool === viewOfficeTool ? 'write' : 'read',
+        tool === writeOfficeTool
+          ? 'execute'
+          : tool === viewOfficeTool || tool === exportOfficePdfTool
+            ? 'write'
+            : 'read',
       )
     }
     expect(requested).toEqual([])
