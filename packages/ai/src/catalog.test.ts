@@ -27,6 +27,7 @@ import { DEFAULT_DENSITY } from './tokens.ts'
 test('MiniMax 与阶跃星辰只收录当前型号，能力按已接通的协议声明', () => {
   const catalog = builtinCatalog()
   expect([...new Set(catalog.filter((m) => m.vendor === 'minimax').map((m) => m.id))]).toEqual([
+    'MiniMax-M4',
     'MiniMax-M3.1-Flash',
     'MiniMax-M3',
   ])
@@ -38,18 +39,23 @@ test('MiniMax 与阶跃星辰只收录当前型号，能力按已接通的协议
     'openai_responses',
     'anthropic_messages',
   ] as const) {
-    const minimax = lookupModel('MiniMax-M3.1-Flash', kind)
-    expect(minimax).toMatchObject({
-      contextWindow: 1_000_000,
-      maxOutputTokens: 524_288,
-      effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
-      vision: true,
-      video: kind === 'openai_chat_completions',
-      thinksByDefault: true,
-      // 默认端点是国内站，按国内站的人民币价目计价。
-      pricing: { currency: 'CNY', input: 1, output: 4, cacheRead: 0.1 },
-    })
-    expect(minimax.longContext).toBeUndefined()
+    for (const [id, maxOutputTokens, input, output, cacheRead] of [
+      ['MiniMax-M4', 262_144, 5, 20, 0.3],
+      ['MiniMax-M3.1-Flash', 524_288, 1, 4, 0.1],
+    ] as const) {
+      const minimax = lookupModel(id, kind)
+      expect(minimax).toMatchObject({
+        provider: kind,
+        contextWindow: 1_000_000,
+        maxOutputTokens,
+        effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+        vision: true,
+        video: kind === 'openai_chat_completions',
+        thinksByDefault: true,
+        pricing: { currency: 'CNY', input, output, cacheRead },
+      })
+      expect(minimax.longContext).toBeUndefined()
+    }
   }
   for (const kind of ['openai_chat_completions', 'anthropic_messages'] as const) {
     expect(lookupModel('step-5-preview', kind)).toMatchObject({
@@ -577,6 +583,7 @@ describe('视频输入', () => {
       [
         'openai_chat_completions:MiniMax-M3',
         'openai_chat_completions:MiniMax-M3.1-Flash',
+        'openai_chat_completions:MiniMax-M4',
         'openai_chat_completions:glm-4.6v',
         'openai_chat_completions:glm-5.3-flash',
         'openai_chat_completions:glm-5.3-flashx',

@@ -2282,27 +2282,36 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
     },
 
     // ── MiniMax ──
-    ...(['openai_chat_completions', 'openai_responses', 'anthropic_messages'] as const).map(
-      (provider): ModelSpec => ({
-        ...base,
-        ...effort(['low', 'medium', 'high', 'xhigh', 'max']),
+    // 默认端点是国内站（api.minimax.cn），两款模型均按人民币计价，不分长上下文档。
+    ...[
+      {
+        id: 'MiniMax-M4',
+        displayName: 'MiniMax M4',
+        maxOutputTokens: 262_144,
+        pricing: cny(5, 20, 0.3),
+      },
+      {
         id: 'MiniMax-M3.1-Flash',
         displayName: 'MiniMax M3.1 Flash',
-        vendor: 'minimax',
-        provider,
-        thinking: provider === 'anthropic_messages' ? 'always_on' : 'reasoning_effort',
-        chatReasoningProtocol: 'preserved',
-        reasoningEcho: provider === 'openai_responses' ? 'reasoning_text' : 'none',
-        chatToolSchema: 'native',
-        cacheRouting: 'none',
-        minCacheablePrefix: 1024,
-        vision: true,
-        video: provider === 'openai_chat_completions',
-        contextWindow: 1_000_000,
         maxOutputTokens: 524_288,
-        // 默认端点是国内站（`api.minimax.cn`），按国内站价目计价；2026-11-04 核对：不分长上下文档。
         pricing: cny(1, 4, 0.1),
-      }),
+      },
+    ].flatMap((model) =>
+      (['openai_chat_completions', 'openai_responses', 'anthropic_messages'] as const).map(
+        (provider): ModelSpec => ({
+          ...base,
+          ...effort(['low', 'medium', 'high', 'xhigh', 'max']),
+          ...model,
+          vendor: 'minimax',
+          provider,
+          thinking: provider === 'anthropic_messages' ? 'always_on' : 'reasoning_effort',
+          chatReasoningProtocol: 'preserved',
+          reasoningEcho: provider === 'openai_responses' ? 'reasoning_text' : 'none',
+          vision: true,
+          video: provider === 'openai_chat_completions',
+          contextWindow: 1_000_000,
+        }),
+      ),
     ),
     {
       ...base,

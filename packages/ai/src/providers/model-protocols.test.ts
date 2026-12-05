@@ -73,9 +73,9 @@ async function exchange(
   }
 }
 
-describe('MiniMax M3.1 与 Step 5 协议映射', () => {
+describe('MiniMax 与 Step 5 协议映射', () => {
   test('Chat 原生工具 schema、思考输出和工具续轮；Step 根级缓存命中只计一次', async () => {
-    for (const model of ['MiniMax-M3.1-Flash', 'step-5-preview']) {
+    for (const model of ['MiniMax-M4', 'MiniMax-M3.1-Flash', 'step-5-preview']) {
       const { body, events } = await exchange(
         model,
         'openai_chat_completions',
@@ -166,71 +166,77 @@ describe('MiniMax M3.1 与 Step 5 协议映射', () => {
     }
   })
 
-  test('MiniMax Responses 用 reasoning_text 数组回放，工具结果继续同一轮', async () => {
-    const { body, events } = await exchange(
-      'MiniMax-M3.1-Flash',
-      'openai_responses',
-      [
-        { type: 'response.reasoning_text.delta', delta: '接着读' },
-        {
-          type: 'response.completed',
-          response: {
-            status: 'completed',
-            output: [
-              {
-                type: 'function_call',
-                call_id: 'c2',
-                name: 'read_file',
-                arguments: '{"path":"b.ts"}',
-              },
-            ],
-          },
-        },
-      ],
-      {
-        effort: 'xhigh',
-        maxOutputTokens: 600_000,
-        messages: [
-          { role: 'assistant', content: '计划', reasoningContent: '文本轮思考' },
-          { role: 'user', content: '继续' },
+  test.each([
+    ['MiniMax-M4', 262_144],
+    ['MiniMax-M3.1-Flash', 524_288],
+  ] as const)(
+    '%s Responses 用 reasoning_text 数组回放，工具结果继续同一轮',
+    async (model, limit) => {
+      const { body, events } = await exchange(
+        model,
+        'openai_responses',
+        [
+          { type: 'response.reasoning_text.delta', delta: '接着读' },
           {
-            role: 'assistant',
-            content: '',
-            reasoningContent: '工具轮思考',
-            toolCalls: [{ id: 'c1', name: 'read_file', arguments: { path: 'a.ts' } }],
+            type: 'response.completed',
+            response: {
+              status: 'completed',
+              output: [
+                {
+                  type: 'function_call',
+                  call_id: 'c2',
+                  name: 'read_file',
+                  arguments: '{"path":"b.ts"}',
+                },
+              ],
+            },
           },
-          { role: 'tool', toolCallId: 'c1', content: '内容' },
         ],
-      },
-    )
-    expect(body.reasoning).toEqual({ effort: 'xhigh' })
-    expect(body.max_output_tokens).toBe(524_288)
-    expect(body.prompt_cache_key).toBeUndefined()
-    const input = body.input as Record<string, unknown>[]
-    expect(input.filter((i) => i.type === 'reasoning')).toEqual([
-      { type: 'reasoning', content: [{ type: 'reasoning_text', text: '文本轮思考' }] },
-      { type: 'reasoning', content: [{ type: 'reasoning_text', text: '工具轮思考' }] },
-    ])
-    expect(input).toContainEqual({ type: 'function_call_output', call_id: 'c1', output: '内容' })
-    expect(body.tools).toEqual([
-      {
-        type: 'function',
-        name: tools[0]!.name,
-        description: tools[0]!.description,
-        parameters: tools[0]!.parameters,
-      },
-    ])
-    expect(events).toContainEqual({
-      type: 'thinking_delta',
-      delta: '接着读',
-      at: expect.any(Number),
-    })
-    expect(events).toContainEqual({
-      type: 'tool_calls',
-      calls: [{ id: 'c2', name: 'read_file', arguments: { path: 'b.ts' } }],
-      at: expect.any(Number),
-    })
-  })
+        {
+          effort: 'xhigh',
+          maxOutputTokens: 600_000,
+          messages: [
+            { role: 'assistant', content: '计划', reasoningContent: '文本轮思考' },
+            { role: 'user', content: '继续' },
+            {
+              role: 'assistant',
+              content: '',
+              reasoningContent: '工具轮思考',
+              toolCalls: [{ id: 'c1', name: 'read_file', arguments: { path: 'a.ts' } }],
+            },
+            { role: 'tool', toolCallId: 'c1', content: '内容' },
+          ],
+        },
+      )
+      expect(body.reasoning).toEqual({ effort: 'xhigh' })
+      expect(body.max_output_tokens).toBe(limit)
+      expect(body.prompt_cache_key).toBeUndefined()
+      const input = body.input as Record<string, unknown>[]
+      expect(input.filter((i) => i.type === 'reasoning')).toEqual([
+        { type: 'reasoning', content: [{ type: 'reasoning_text', text: '文本轮思考' }] },
+        { type: 'reasoning', content: [{ type: 'reasoning_text', text: '工具轮思考' }] },
+      ])
+      expect(input).toContainEqual({ type: 'function_call_output', call_id: 'c1', output: '内容' })
+      expect(body.tools).toEqual([
+        {
+          type: 'function',
+          name: tools[0]!.name,
+          description: tools[0]!.description,
+          parameters: tools[0]!.parameters,
+        },
+      ])
+      expect(events).toContainEqual({
+        type: 'thinking_delta',
+        delta: '接着读',
+        at: expect.any(Number),
+      })
+      expect(events).toContainEqual({
+        type: 'tool_calls',
+        calls: [{ id: 'c2', name: 'read_file', arguments: { path: 'b.ts' } }],
+        at: expect.any(Number),
+      })
+    },
+  )
 })
 
 describe('GLM 5.3 与 Grok 4.7 官方协议映射', () => {

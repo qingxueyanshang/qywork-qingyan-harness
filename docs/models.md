@@ -196,33 +196,35 @@ Kling Image 4.0 使用可灵官方接口 `POST /image-generation/kling-4.0`，�
 [可灵 Image 4.0 图片生成](https://kling.ai/document-api/api/image/4-0/image-generation)、
 [可灵 Image 4.0 使用指南](https://kling.ai/document-api/api/usage-guide/kling-image-4-0)、[可灵图片价格](https://kling.ai/document-api/pricing/base/image)。
 
-## MiniMax M3.1 Flash 与 Step 5 Preview
+## MiniMax M4、M3.1 Flash 与 Step 5 Preview
 
-收录 `MiniMax-M3.1-Flash` 与 `step-5-preview`，不追加 MiniMax M2.x、Step 3.x 历史型号。
+收录 `MiniMax-M4`、`MiniMax-M3.1-Flash` 与 `step-5-preview`，不追加 MiniMax M2.x、Step 3.x 历史型号。
 原有 MiniMax M3 仍按自己的规格保留。
 
 | 模型 | 上下文 | 最大输出 | 思考强度 | 接口 |
 |---|---:|---:|---|---|
+| MiniMax-M4 | 1,000,000 | 262,144 | low / medium / high / xhigh / max | Chat、Responses、Messages |
 | MiniMax-M3.1-Flash | 1,000,000 | 524,288 | low / medium / high / xhigh / max | Chat、Responses、Messages |
 | step-5-preview | 1,000,000 | 64,000 | low / medium / high | Chat、Messages |
 
 MiniMax M3.1 Flash 已列入官方按量价目，按量 Key 可用；Preview 型号已不在官方型号列表中。
 国内 Chat / Responses Base URL 为 `https://api.minimax.cn/v1`，Messages 为
 `https://api.minimax.cn/anthropic`；国际账户使用相应的 `api.minimax.io` 地址。
-模型默认以 `max` 强度思考，不支持关闭思考。目录与 M3 相同，采用国际站美元价格：
-输入 0.15、缓存读取 0.015、输出 0.60（美元 / 百万 token），不分长上下文档；国内站为 1.00 / 0.10 / 4.00 元。
+M4 和 M3.1 Flash 默认以 `max` 强度思考，不支持关闭思考。目录按国内站人民币价目计价，不分长上下文档：
+每百万 token 的输入、输出、缓存读取价格，M4 分别为 5、20、0.30 元，M3.1 Flash 分别为 1、4、0.10 元。
 
 Step 普通 API 的 Chat Base URL 为 `https://api.stepfun.com/v1`，Messages 为
 `https://api.stepfun.com`。Step Plan 应按订阅文档使用其专用地址和 Key。
 标准价格为人民币 / 百万 token：未命中输入 7、缓存命中 0.35、输出 20；首次缓存写入按普通输入计费。
 Chat 返回的顶层 `usage.cached_tokens` 计入缓存命中，不再按普通输入重复计费。
 
-两款模型均支持图片；当前 Chat 适配器支持视频输入，Responses / Messages 不声明尚未接入的视频传法。
+上表模型均支持图片；当前 Chat 适配器支持视频输入，Responses / Messages 不声明尚未接入的视频传法。
 MiniMax 的历史思考按协议完整回传，工具定义保留原生 required / optional 语义。
 本地协议回归不等同于官方端点实测。
 
-2026-10-27 核对：[MiniMax 接口](https://platform.minimax.cn/docs/api-reference/text-chat-openai)、
-[MiniMax 价格](https://platform.minimax.io/docs/guides/pricing-paygo)；2026-10-01 核对：
+2026-12-05 核对：[MiniMax 模型调用](https://platform.minimax.cn/docs/guides/text-generation)、
+[MiniMax 接口](https://platform.minimax.cn/docs/api-reference/text-chat-openai)、
+[MiniMax 国内站价格](https://platform.minimax.cn/docs/pricing/overview)；2026-10-01 核对：
 [Step 模型规格](https://platform.stepfun.com/docs/zh/guides/models/step-5-preview)、
 [Step 定价](https://platform.stepfun.com/docs/zh/guides/pricing/details)。
 
