@@ -60,6 +60,47 @@ function sse(rows: unknown[]) {
   return rows.map((row) => `data: ${JSON.stringify(row)}\n\n`).join('')
 }
 
+test('摘要发送时缩短原文地址，跨流分片的回执还原完整地址，既有数字标记不被误改', async () => {
+  const where = '[action:rn_0mx8ubxtw0000hxmjg0:st_0mxa6wy6o0000tetn1j]'
+  const asked = '[message:ms_0mxa8qc6p0000n51p81]'
+  const user = '不要更改模型，先核对已完成的任务。'
+  const source = `${user} ${asked}\n${Array.from({ length: 250 }, (_, i) => `${where} 记录 ${i}`).join('\n')}\n保留字面量 [message:1]。`
+  const provider = Bun.serve({
+    port: 0,
+    async fetch(request) {
+      const json = (await request.json()) as { messages: { content: string }[] }
+      const sent = json.messages.at(-1)!.content
+      expect(sent.length).toBeLessThan(source.length * 0.6)
+      expect(sent).toContain(user)
+      expect(sent).not.toContain(where)
+      const ask = /不要更改模型，先核对已完成的任务。 (\[message:\d+\])/.exec(sent)![1]!
+      const step = /(\[action:\d+\]) 记录 0/.exec(sent)![1]!
+      expect(ask).not.toBe('[message:1]')
+      const text = `${ask}；已完成 ${step}；保留字面量 [message:1]。`
+      return new Response(
+        sse([
+          ...Array.from(text, (part) => ({
+            choices: [{ delta: { content: part }, finish_reason: null }],
+          })),
+          { choices: [{ delta: {}, finish_reason: 'stop' }] },
+        ]),
+        { headers: { 'content-type': 'text/event-stream' } },
+      )
+    },
+  })
+  const h = fixture(`http://127.0.0.1:${provider.port}/v1`)
+  try {
+    const summarize = makeSummarizer({ profile: () => h.profile })
+    expect(await summarize(source, 128, h.trace)).toBe(
+      `${asked}；已完成 ${where}；保留字面量 [message:1]。`,
+    )
+    expect(listProviderRequests(h.store, h.run.id)).toHaveLength(1)
+  } finally {
+    h.store.close()
+    await provider.stop(true)
+  }
+})
+
 for (const mode of ['success', 'stream_error', 'eof', 'abort'] as const) {
   test(`摘要请求的 ${mode} 经真实传输、写入数据库与导出后保留终态`, async () => {
     const controller = new AbortController()

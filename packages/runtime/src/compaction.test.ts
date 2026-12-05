@@ -1395,6 +1395,97 @@ test('闲时按总量停止：10k 以内不读取历史；超出后连固定开�
   }
 })
 
+test('最近两条本人指令按时间而非长度保留：跨工具、附件和非本人回执，历史可超过 10k', async () => {
+  const { store, ws, conv } = fresh(0)
+  try {
+    for (let i = 0; i < 4; i++)
+      turn(store, ws.id, conv.id, `已结束的旧指令 ${i}`, '旧记录。'.repeat(4000))
+    const first = `第一条，需要保留具体理由：${'原始要求。'.repeat(2500)}末尾限定甲`
+    const second = `第二条，替代先前条件：${'复核前文。'.repeat(2600)}末尾限定乙`
+    const u = turn(store, ws.id, conv.id, first, null)
+    const r = createRun(store, {
+      workspaceId: ws.id,
+      conversationId: conv.id,
+      provider: 'p',
+      model: 'm',
+      clientRequestId: 'long-recent',
+      userMessageId: u,
+      messageIdUpperBound: u,
+      contextSnapshot: [],
+    })
+    appendStep(store, {
+      runId: r.id,
+      seq: 1,
+      kind: 'user',
+      content: second,
+      payload: {
+        kind: 'user',
+        attachments: [
+          { type: 'image', mime: 'image/png', name: '附件', path: 'missing.png', size: 0 },
+        ],
+      },
+    })
+    appendStep(store, {
+      runId: r.id,
+      seq: 2,
+      kind: 'user',
+      content: '执行通知',
+      payload: { kind: 'user', notice: true },
+    })
+    appendStep(store, {
+      runId: r.id,
+      seq: 3,
+      kind: 'user',
+      content: '后台命令回执',
+      payload: { kind: 'user', origin: 'command' },
+    })
+    for (const origin of ['workflow', 'subagent'] as const)
+      appendMessage(store, {
+        conversationId: conv.id,
+        role: 'user',
+        content: `${origin} 回执`,
+        origin,
+      })
+    const h = await buildHistory(store, conv.id, null, async (c, files) =>
+      files.length ? [{ type: 'text', text: c }] : c,
+    )
+    const n = estimateMessages(h, DEFAULT_DENSITY)
+    const p = port(store, conv.id, async () => '仅概括其他旧记录。')
+    const outcome = await p.run({
+      ...(await pressure(store, conv.id)),
+      trigger: 'manual',
+      contextWindow: 1048576,
+      compactPercent: 40,
+      occupancy: n,
+      estimatedOccupancy: n,
+      measure: measureOf(h),
+      latestUnitSeen: true,
+    })
+    if (outcome.status !== 'compacted' || !outcome.summarized)
+      throw new Error(JSON.stringify(outcome))
+    const projected = port(store, conv.id).project(h)
+    const texts = projected
+      .filter((m) => m.role === 'user' && m._group !== 'summary')
+      .map((m) =>
+        typeof m.content === 'string'
+          ? m.content
+          : m.content
+              .filter((b) => b.type === 'text')
+              .map((b) => b.text)
+              .join(''),
+      )
+    expect(texts.filter((t) => t === first)).toHaveLength(1)
+    expect(texts.filter((t) => t === second)).toHaveLength(1)
+    expect(texts.indexOf(second)).toBeGreaterThan(texts.indexOf(first))
+    expect(texts).not.toContain('已结束的旧指令 3')
+    expect(outcome.manifest.contextAfter!.total).toBeGreaterThan(10000)
+    const after = outcome.manifest.contextAfter!
+    expect('protectedMessages' in after && after.protectedMessages).toBeGreaterThan(10000)
+  } finally {
+    store.close()
+  }
+})
+
 test('线下截断恢复：已读历史超目标则调用模型，原问答可见、执行记录可取回', async () => {
   const { store, ws, conv } = fresh(0)
   try {
@@ -1421,7 +1512,19 @@ test('线下截断恢复：已读历史超目标则调用模型，原问答可�
       content: reply,
       providerBatchId: 'reply',
     })
-    turn(store, ws.id, conv.id, '继续，不要重跑。', null)
+    const latestInstruction = '可以开始实施；以后请按这种方式答复。'
+    const latestId = turn(store, ws.id, conv.id, latestInstruction, null)
+    const interrupted = createRun(store, {
+      conversationId: conv.id,
+      workspaceId: ws.id,
+      provider: 'p',
+      model: 'm',
+      clientRequestId: 'unanswered',
+      userMessageId: latestId,
+      messageIdUpperBound: latestId,
+      contextSnapshot: [],
+    })
+    addToolWaves(store, interrupted.id, 4, 22000)
     const all = await history(store, conv.id)
     const portForHistory = historyPortFor(store, blobs, conv.id)
     const address = `${run.id}:${listSteps(store, run.id).find((s) => s.kind === 'tool_action')!.id}`
@@ -1446,6 +1549,9 @@ test('线下截断恢复：已读历史超目标则调用模型，原问答可�
     expect(calls).toBe(1)
     const current = port(store, conv.id).project(all)
     expect(current.filter((m) => m.role === 'user' && m.content === ask)).toHaveLength(1)
+    expect(
+      current.filter((m) => m.role === 'user' && m.content === latestInstruction),
+    ).toHaveLength(1)
     expect(current.filter((m) => m.role === 'assistant' && m.content === reply)).toHaveLength(1)
     expect(estimateMessages(current, DEFAULT_DENSITY)).toBeLessThanOrEqual(10000)
     expect(await portForHistory.step(address)).toEqual(original)
@@ -1836,15 +1942,16 @@ describe('最低触发线的最差情形', () => {
 
     expect(outcome.status === 'compacted' && outcome.summarized).toBe(true)
     expect(granted).toBeGreaterThan(2_000)
-    // 保留的尾部只剩最后一个未查看单元，不再把已查看的 46,875 token 单元留在压后上下文中。
+    // 两条近期本人指令均逐字保留；已查看的大段助手回复不随指令固定。
     const kept = p.project(all).filter((m) => m._group !== 'summary')
-    expect(estimateMessages(kept, DEFAULT_DENSITY)).toBe(retain - 1)
+    const lastTwo = all.filter((m) => m.role === 'user').slice(-2)
+    expect(kept.map((m) => m.content)).toEqual(lastTwo.map((m) => m.content))
 
     const after = manifest!.contextAfter!.total
     expect(manifest!.contextAfter!.target).toBe(
-      55_000 + retain - 1 + COMPACTION_PROJECTION_FLOOR_TOKENS,
+      55_000 + estimateMessages(lastTwo, DEFAULT_DENSITY) + COMPACTION_PROJECTION_FLOOR_TOKENS,
     )
-    expect(manifest!.contextAfter!.floor).toBe(55_000 + retain - 1)
+    expect(manifest!.contextAfter!.floor).toBe(55_000 + estimateMessages(lastTwo, DEFAULT_DENSITY))
     expect(after).toBeLessThanOrEqual(limit)
     const reserve = Math.floor(retain / 2)
     const cap = deliveryCap({ state: openBatchBudget(new Map(), limit - after, reserve) })
@@ -1857,7 +1964,8 @@ describe('最低触发线的最差情形', () => {
     expect(outcome.status === 'compacted' && outcome.summarized).toBe(true)
     expect(granted).toBeGreaterThanOrEqual(2_000)
     const kept = p.project(all).filter((m) => m._group !== 'summary')
-    expect(estimateMessages(kept, DEFAULT_DENSITY)).toBe(retain - 1)
+    const lastTwo = all.filter((m) => m.role === 'user').slice(-2)
+    expect(kept.map((m) => m.content)).toEqual(lastTwo.map((m) => m.content))
     expect(manifest!.contextAfter!.total).toBeLessThanOrEqual(limit)
   })
 

@@ -285,10 +285,11 @@ export interface LoopPersistence {
       occupancy?: number
       estimatedOccupancy?: number
       contextWindow?: number
-      /** 以下三项由 `compactionRecordOf` 取自端口返回的 manifest，含义见 `core` 的 `StepPayload`。 */
+      /** 由 `compactionRecordOf` 取自同一份 manifest，重建请求时不重新选择近期消息。 */
       occupancyAfter?: number
       summaryCut?: CompactionCut | null
       condenseCut?: CompactionCut | null
+      recentDialogueKeys?: string[]
     },
   ): void
   /**

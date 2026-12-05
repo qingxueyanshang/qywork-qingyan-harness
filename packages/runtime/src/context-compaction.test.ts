@@ -105,10 +105,10 @@ test('压缩后的首次发送、失败重发、无 usage 与会话重建均沿�
   }
   try {
     // 先通过真实 Session 与本地 HTTP 建立三轮历史和压缩前的用量回执。
-    // 每段本地估算约 14 万：回报的输入量不超过估算的 1.5 倍加 2 万时，回执才作为锚点。
+    // 将长材料放在较早轮次，最近两条本人发言仍逐字发送；压缩前的总估算保持不变。
     for (let i = 0; i < 3; i++) {
       for await (const _ of session.ask(
-        `原始历史${i}：${'old-history-marker '.repeat(35_000)}`,
+        `原始历史${i}：${i === 0 ? 'old-history-marker '.repeat(105_000) : '继续核实旧材料'}`,
         conversationId,
       )) {
       }
@@ -179,7 +179,10 @@ test('压缩后的首次发送、失败重发、无 usage 与会话重建均沿�
     expect(next[0]!.tokens).toBeLessThan(17_599)
     const beforeBody = JSON.parse(bodies[2]!) as { messages: unknown[] }
     const afterBody = JSON.parse(bodies[3]!) as { messages: unknown[] }
-    expect(afterBody.messages.length).toBeLessThan(beforeBody.messages.length)
+    expect(JSON.stringify(afterBody.messages).length).toBeLessThan(
+      JSON.stringify(beforeBody.messages).length / 10,
+    )
+    expect(JSON.stringify(afterBody.messages)).toContain('原始历史2：继续核实旧材料')
   } finally {
     await session.dispose()
     store.close()

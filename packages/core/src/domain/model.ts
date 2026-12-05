@@ -1108,6 +1108,8 @@ export type StepPayload =
       summaryCut?: CompactionCut | null
       /** 压缩后的收纳线，manifest 缺少 `condensedThrough` 时取摘要线。 */
       condenseCut?: CompactionCut | null
+      /** 摘要线内仍按原文发送的近期消息，按本次压缩时的选择重建。 */
+      recentDialogueKeys?: string[]
     }
   | {
       /**
@@ -1765,6 +1767,8 @@ export interface CompactionManifest {
    * 不变量：收纳线 ≥ 摘要线，由构造点保证。缺少该键表示与摘要线重合。
    */
   condensedThrough?: CompactionCut
+  /** 摘要线内仍发送正文的近期消息单元。 */
+  recentDialogueKeys?: string[]
   /**
    * 累计被摘要替代的消息条数。
    *

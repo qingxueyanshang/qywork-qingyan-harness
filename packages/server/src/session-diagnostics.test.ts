@@ -150,10 +150,12 @@ test('手动压缩的记录带压缩后占用、两条边界与修订号，取�
     const summaryCut = manifest.summaries.at(-1)?.through ?? null
     expect(summaryCut).not.toBeNull()
     const [step] = listConversationHistoryPage(store, cv.id, { limit: 10 }).steps
+    expect(manifest.recentDialogueKeys).toHaveLength(2)
     expect(step?.payload).toEqual({
       kind: 'compaction',
       phase: 'done',
       manifestRevision: manifest.revision,
+      recentDialogueKeys: manifest.recentDialogueKeys!,
       compactedMessages: manifest.compactedMessageCount,
       summarized: true,
       trigger: 'manual',

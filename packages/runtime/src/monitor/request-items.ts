@@ -32,7 +32,7 @@ import {
   requestEnvelopeItems,
   type Store,
 } from '@qywork/store'
-import { RuntimeCompaction, type Unit } from '../compaction.ts'
+import { RuntimeCompaction, recentDialogueMessage, type Unit } from '../compaction.ts'
 import { modelSpecOf, type QyConfig } from '../config.ts'
 
 /** 条目名称取正文开头的字符数。 */
@@ -179,15 +179,22 @@ export function requestItems(
     const messages: RequestItem[] = []
     for (const unit of units) {
       if (!present(unit)) continue
-      if (summaryKey !== null && unit.key <= summaryKey) continue
-      const state = condenseKey !== null && unit.key <= condenseKey ? 'condensed' : 'raw'
+      const folded = summaryKey !== null && unit.key <= summaryKey
+      if (folded && !covering?.recentDialogueKeys?.includes(unit.key)) continue
+      const state = !folded && condenseKey !== null && unit.key <= condenseKey ? 'condensed' : 'raw'
       // 附件中的媒体只计入单元的估算值，归入单元中最后一条用户消息。
       const media = unit.tokens - estimateMessages(unit.messages, density)
       unit.messages.forEach((message, index) => {
         const key = `${unit.key}#${index}`
-        let groups = estimates.get(`${key}:${state}`)
+        const sent = folded
+          ? recentDialogueMessage(message)
+          : state === 'condensed'
+            ? condenseMessage(message)
+            : message
+        if (!sent) return
+        const estimateKey = `${key}:${folded ? 'recent' : state}`
+        let groups = estimates.get(estimateKey)
         if (!groups) {
-          const sent = state === 'condensed' ? condenseMessage(message) : message
           groups = breakdownOf(
             {
               model: '',
@@ -198,11 +205,16 @@ export function requestItems(
             },
             density,
           )
-          if (media > 0 && message.role === 'user' && index === unit.messages.length - 1) {
+          if (
+            !folded &&
+            media > 0 &&
+            message.role === 'user' &&
+            index === unit.messages.length - 1
+          ) {
             const group = message._group ?? 'historyMessages'
             groups = { ...groups, [group]: groups[group] + media }
           }
-          estimates.set(`${key}:${state}`, groups)
+          estimates.set(estimateKey, groups)
         }
         for (const group of CONTEXT_GROUPS) {
           if (groups[group] <= 0) continue

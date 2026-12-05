@@ -23,6 +23,7 @@ import {
   providerContentKind,
 } from '@qywork/ai'
 import { type EffortLevel, RESEND_LIMIT, resendDelay, waitOrAbort } from '@qywork/core'
+import { summaryReferences } from './summary-references.ts'
 
 export interface SummarizerOptions {
   /** 每次发起摘要时调用。轮次内的自动压缩返回本轮开始时的规格；手动压缩在发起时解析。 */
@@ -68,10 +69,11 @@ export function makeSummarizer(opts: SummarizerOptions): Summarizer {
     let finish: string | undefined
     // 自动与手动摘要的请求和花费都由 trace 写回所属轮次。
     let usage: ProviderUsage | null = null
+    const references = summaryReferences(prompt)
     const req: ChatRequest = {
       model: adapter.spec.id,
       system: [{ text: '你是会话摘要器。只输出摘要正文。' }],
-      messages: [{ role: 'user', content: prompt }],
+      messages: [{ role: 'user', content: references.prompt }],
       tools: [],
       /*
        * 会思考的模型不能以正文预算作为 `max_tokens`。
@@ -186,7 +188,7 @@ export function makeSummarizer(opts: SummarizerOptions): Summarizer {
 
       trace.settle(requestId, 'received', usage, null, finish)
       // 截断作废与空摘要使用同一终态：调用方据此判定摘要段未生成，收纳段照常写入数据库。
-      return truncated ? null : text.trim() || null
+      return truncated ? null : references.restore(text.trim()) || null
     }
   }
 }

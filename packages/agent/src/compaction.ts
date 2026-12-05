@@ -125,6 +125,7 @@ export function compactionRecordOf(m: CompactionManifest): {
   occupancyAfter?: number
   summaryCut: CompactionCut | null
   condenseCut: CompactionCut | null
+  recentDialogueKeys?: string[]
 } {
   return {
     manifestRevision: m.revision,
@@ -132,6 +133,7 @@ export function compactionRecordOf(m: CompactionManifest): {
     ...(m.contextAfter ? { occupancyAfter: m.contextAfter.total } : {}),
     summaryCut: summaryCutOf(m),
     condenseCut: condenseCutOf(m),
+    ...(m.recentDialogueKeys?.length ? { recentDialogueKeys: m.recentDialogueKeys } : {}),
   }
 }
 

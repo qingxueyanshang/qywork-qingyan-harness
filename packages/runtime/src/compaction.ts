@@ -119,12 +119,12 @@ type ProjectionManifest = CompactionManifest & {
    * 固定在 manifest 中，不随后续新增的 `write_todos` 临时移除或改写收纳区内的旧待办，
    * 以保持两次压缩之间的投影严格只追加、避免破坏压后前缀缓存。
    */
-  recentDialogueKeys?: string[]
   pinnedTodoKeys?: string[]
 }
 
 /** 可折单元在账本侧的形态。切分边界只位于单元之间。 */
 export interface Unit {
+  userAuthored: boolean
   key: string
   cut: CompactionCut
   tokens: number
@@ -178,6 +178,19 @@ function attachmentMediaTokens(
     total += estimateImage(size && shrunkSize(size), density)
   }
   return total
+}
+
+/** 摘要线内仍发送的近期正文：请求装配与运行面板使用同一形态，不重复发送思考、媒体或工具。 */
+export function recentDialogueMessage(msg: WireMessage): WireMessage | null {
+  if ((msg.role !== 'user' && msg.role !== 'assistant') || msg.toolCalls?.length) return null
+  return {
+    role: msg.role,
+    content:
+      typeof msg.content === 'string' ? msg.content : msg.content.filter((b) => b.type === 'text'),
+    _group: 'historyMessages',
+    ...(msg._messageId ? { _messageId: msg._messageId } : {}),
+    ...(msg._step ? { _step: msg._step } : {}),
+  }
 }
 
 export class RuntimeCompaction implements CompactionPort {
@@ -269,19 +282,9 @@ export class RuntimeCompaction implements CompactionPort {
       if (summaryKey !== null && key <= summaryKey) {
         folded++
         // 只补回最近问答的普通正文，不补回同一批中的工具、媒体或思考。
-        if (
-          m.recentDialogueKeys?.includes(key) &&
-          (msg.role === 'user' || msg.role === 'assistant') &&
-          typeof msg.content === 'string' &&
-          !msg.toolCalls?.length
-        ) {
-          out.push({
-            role: msg.role,
-            content: msg.content,
-            _group: 'historyMessages',
-            ...(msg._messageId ? { _messageId: msg._messageId } : {}),
-            ...(msg._step ? { _step: msg._step } : {}),
-          })
+        if (m.recentDialogueKeys?.includes(key)) {
+          const recent = recentDialogueMessage(msg)
+          if (recent) out.push(recent)
         }
         continue
       }
@@ -367,10 +370,14 @@ export class RuntimeCompaction implements CompactionPort {
         : fullRetain
     let foldIndex = foldIndexOf(units, retain, input.latestUnitSeen)
     if (foldIndex < 0) return { status: 'skipped', reasonCode: 'nothing_to_fold' }
-    // 即使一问一答之间夹着很大的工具批次，也给最近的简短问答保留原文；占用计入同一份历史预算。
-    const replyIndex = units.findLastIndex(
+    // 最近两条本人发言按对话顺序保护，不设长度门槛。回执、执行通知与助手是否已经答复均不参与选择。
+    const recentInstructions = units.filter((u) => u.userAuthored).slice(-2)
+    const instructionKeys = new Set(recentInstructions.map((u) => u.key))
+    const recentDialogueKeys = [...instructionKeys]
+    const reply = units.findLast(
       (u) =>
         u.assistantId &&
+        recentInstructions.some((q) => q.cut.messageId === u.cut.messageId && q.key < u.key) &&
         u.messages.some(
           (m) =>
             m.role === 'assistant' &&
@@ -379,26 +386,17 @@ export class RuntimeCompaction implements CompactionPort {
             m.content.trim(),
         ),
     )
-    const reply = units[replyIndex]
-    const question =
-      reply &&
-      units
-        .slice(0, replyIndex)
-        .findLast((u) => u.cut.messageId === reply.cut.messageId && u.row?.role === 'user')
-    const pair = question && reply ? [question, reply] : []
-    const recentDialogueKeys = pair.every(
-      (u) =>
-        !u.row?.hasAttachments &&
-        u.messages.some(
-          (m) =>
-            (m.role === 'user' || m.role === 'assistant') &&
-            !m.toolCalls?.length &&
-            typeof m.content === 'string' &&
-            estimateText(m.content, input.density) <= fullRetain / 2,
-        ),
+    // 助手答复额外占用可压缩历史预算；它的大小不影响用户原文是否保留。
+    if (
+      reply?.messages.some(
+        (m) =>
+          m.role === 'assistant' &&
+          !m.toolCalls?.length &&
+          typeof m.content === 'string' &&
+          estimateText(m.content, input.density) <= fullRetain / 2,
+      )
     )
-      ? pair.map((u) => u.key)
-      : []
+      recentDialogueKeys.push(reply.key)
     const rawTodoFacts = currentTodoFacts(units)
     const todoFacts = rawTodoFacts[0] && hasOpenTodos(rawTodoFacts[0]) ? rawTodoFacts : []
     const todoTable = todoFacts[0]
@@ -511,7 +509,11 @@ export class RuntimeCompaction implements CompactionPort {
           if (msg._group === 'summary') return false
           const key = unitKey(msg)
           return (
-            key === null || msg.role === 'context' || key === unconsumed || protectedKeys.has(key)
+            key === null ||
+            msg.role === 'context' ||
+            key === unconsumed ||
+            protectedKeys.has(key) ||
+            (msg.role === 'user' && instructionKeys.has(key))
           )
         }),
       )
@@ -695,6 +697,7 @@ export class RuntimeCompaction implements CompactionPort {
         _messageId: m.id,
       }))
       units.push({
+        userAuthored: m.origin === null,
         key: cutKey(cut),
         cut,
         // 附件中的媒体与装配侧（`estimateContent`）口径一致；图片按 base64 长度估算会高出两个数量级。
@@ -721,6 +724,10 @@ export class RuntimeCompaction implements CompactionPort {
           const stepCut: CompactionCut = { messageId: m.id, step: u.stamp }
           const files = attachmentsOf(u.userStep)
           units.push({
+            userAuthored:
+              !!u.userStep &&
+              !isNoticeStep(u.userStep) &&
+              !(u.userStep.payload?.kind === 'user' && u.userStep.payload.origin),
             key: cutKey(stepCut),
             cut: stepCut,
             tokens:
