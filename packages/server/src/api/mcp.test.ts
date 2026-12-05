@@ -1,8 +1,7 @@
 /**
- * 导入现有的 MCP 配置。
+ * MCP 配置接口：导入、删除与停用状态。
  *
- * 覆盖范围：`api/mcp.ts` 的 `/api/mcp/import`。`/api/mcp` GET 需要实际连接一批 server，
- * 不在此处测试。
+ * 覆盖范围：`api/mcp.ts` 的 `GET /api/mcp`（停用项标记）、`POST /api/mcp/import` 与 `DELETE /api/mcp/:name`。
  *
  * 锁定三种静默失败：它们都不报错，界面也没有任何变化。
  *
@@ -38,6 +37,20 @@ async function workspace(): Promise<{ root: string; file: string }> {
   dirs.push(root)
   await mkdir(join(root, '.agents'), { recursive: true })
   return { root, file: join(root, '.agents', 'mcp.json') }
+}
+
+/** 使用临时目录隔离全局配置根，避免读取或改写本机 `~/.qywork`。 */
+async function withTempHome<T>(fn: (home: string) => Promise<T>): Promise<T> {
+  const before = process.env.QYWORK_HOME
+  const home = await mkdtemp(join(tmpdir(), 'qywork-mcphome-'))
+  dirs.push(home)
+  process.env.QYWORK_HOME = home
+  try {
+    return await fn(home)
+  } finally {
+    if (before === undefined) delete process.env.QYWORK_HOME
+    else process.env.QYWORK_HOME = before
+  }
 }
 
 /** 放在本机其他位置的现有配置，模拟从其他客户端复制来的配置文件。 */
@@ -155,5 +168,92 @@ describe('导入现有的 MCP 配置', () => {
     })
     expect(res!.status).toBe(422)
     expect(await readFile(file, 'utf8')).toBe('{ 这不是 JSON')
+  })
+})
+
+describe('删除 MCP 配置与停用状态', () => {
+  test('删除项目层指定服务时保留其余条目', async () => {
+    const { root, file } = await workspace()
+    await writeFile(
+      file,
+      JSON.stringify({
+        mcpServers: {
+          keep: { command: 'echo', enabled: false },
+          drop: { command: 'echo', enabled: false },
+        },
+      }),
+      'utf8',
+    )
+    const res = await call(root, '/api/mcp/drop?scope=project', { method: 'DELETE' })
+    expect(res!.status).toBe(200)
+    expect(await res!.json()).toEqual({ ok: true })
+    expect(Object.keys((await read(file)).mcpServers ?? {})).toEqual(['keep'])
+  })
+
+  test('指定 global 时只删除全局层的服务', async () => {
+    await withTempHome(async (home) => {
+      const { root, file: projectFile } = await workspace()
+      const globalFile = join(home, 'mcp.json')
+      await writeFile(
+        projectFile,
+        JSON.stringify({ mcpServers: { demo: { command: 'echo', enabled: false } } }),
+        'utf8',
+      )
+      await writeFile(
+        globalFile,
+        JSON.stringify({ mcpServers: { demo: { command: 'echo', enabled: false } } }),
+        'utf8',
+      )
+      const res = await call(root, '/api/mcp/demo?scope=global', { method: 'DELETE' })
+      expect(res!.status).toBe(200)
+      expect(Object.keys((await read(globalFile)).mcpServers ?? {})).toEqual([])
+      expect(Object.keys((await read(projectFile)).mcpServers ?? {})).toEqual(['demo'])
+    })
+  })
+
+  test('删除不存在的服务或原型链键名时返回 404', async () => {
+    const { root, file } = await workspace()
+    await writeFile(file, JSON.stringify({ mcpServers: {} }), 'utf8')
+    const missing = await call(root, '/api/mcp/nope?scope=project', { method: 'DELETE' })
+    expect(missing!.status).toBe(404)
+    const proto = await call(root, '/api/mcp/toString?scope=project', { method: 'DELETE' })
+    expect(proto!.status).toBe(404)
+  })
+
+  test('不可写作用域或非法编码的服务名返回 400', async () => {
+    const { root } = await workspace()
+    const builtin = await call(root, '/api/mcp/demo?scope=builtin', { method: 'DELETE' })
+    expect(builtin!.status).toBe(400)
+    const badEncoding = await call(root, '/api/mcp/%E0%A4%A?scope=project', { method: 'DELETE' })
+    expect(badEncoding!.status).toBe(400)
+  })
+
+  test('本层配置文件无法解析时删除返回 422 且不覆写原文件', async () => {
+    const { root, file } = await workspace()
+    await writeFile(file, '{ 坏的', 'utf8')
+    const res = await call(root, '/api/mcp/demo?scope=project', { method: 'DELETE' })
+    expect(res!.status).toBe(422)
+    expect(await readFile(file, 'utf8')).toBe('{ 坏的')
+  })
+
+  test('GET /api/mcp 为 enabled: false 的服务标注 disabled', async () => {
+    await withTempHome(async (home) => {
+      const { root } = await workspace()
+      await writeFile(
+        join(home, 'mcp.json'),
+        JSON.stringify({ mcpServers: { off: { command: 'echo', enabled: false } } }),
+        'utf8',
+      )
+      const res = await call(root, '/api/mcp', { method: 'GET' })
+      expect(res!.status).toBe(200)
+      const body = (await res!.json()) as {
+        servers: unknown[]
+        failures: unknown[]
+        configured: { name: string; scope: string; disabled?: boolean }[]
+      }
+      expect(body.servers).toEqual([])
+      expect(body.failures).toEqual([])
+      expect(body.configured).toEqual([{ name: 'off', scope: 'global', disabled: true }])
+    })
   })
 })

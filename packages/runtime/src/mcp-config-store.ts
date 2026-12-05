@@ -189,7 +189,7 @@ export async function removeMcpServer(
   const removed = await withFileLocks([configFile(workspaceRoot, scope)], async () => {
     const layer = await loadLayer(workspaceRoot, scope)
     if (!layer.ok) return { ok: false as const, kind: 'invalid' as const, error: layer.error }
-    if (!(name in layer.doc.servers)) {
+    if (!Object.hasOwn(layer.doc.servers, name)) {
       return {
         ok: false as const,
         kind: 'missing' as const,

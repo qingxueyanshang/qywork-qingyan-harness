@@ -864,10 +864,11 @@ export interface McpPayload {
   servers: McpServerRow[]
   failures: { server: string; reason: string }[]
   /**
-   * 已配置但本次未连接成功的 server。不列出时它们会从界面上消失。
+   * 已配置的 server 清单（含未连接成功的项）。不列出时它们会从界面上消失。
+   * `disabled`：配置中显式设置了 `enabled: false`。
    * `pendingCommand`：项目配置中尚未启用的服务将要运行的命令，经模型询问并取得同意后启用。
    */
-  configured: { name: string; scope: Scope; pendingCommand?: string }[]
+  configured: { name: string; scope: Scope; disabled?: boolean; pendingCommand?: string }[]
   error: string | null
 }
 export function loadMcp(): Promise<McpPayload> {
@@ -906,6 +907,12 @@ export function importMcp(
   return scheduleWrite(`/api/mcp/import?scope=${scope}`, {
     method: 'POST',
     body: JSON.stringify({ path }),
+  })
+}
+/** 从指定层的 mcp.json 中删除一个 server 并刷新连接。 */
+export function deleteMcp(name: string, scope: Scope): Promise<{ ok: boolean }> {
+  return scheduleWrite(`/api/mcp/${encodeURIComponent(name)}?scope=${scope}`, {
+    method: 'DELETE',
   })
 }
 

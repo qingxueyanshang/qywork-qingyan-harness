@@ -14,7 +14,7 @@
 
 import { readFile } from 'node:fs/promises'
 import { parseMcpConfig } from '@qywork/core'
-import { MCP_CONFIG, mergeMcpServers } from '@qywork/runtime'
+import { MCP_CONFIG, mergeMcpServers, removeMcpServer } from '@qywork/runtime'
 import { type ApiHandler, json } from './types.ts'
 
 /** 只有项目层与全局层可写。内置层随程序发布，写入的内容在下次升级时丢失。 */
@@ -63,6 +63,7 @@ export const handleMcpApi: ApiHandler = async (url, req, d) => {
           ...Object.keys(config.servers).map((name) => ({
             name,
             scope: config.scopeOf[name] ?? 'project',
+            ...(config.servers[name]?.enabled === false ? { disabled: true } : {}),
           })),
           // 项目配置中尚未确认的服务：未启动，列出将要运行的命令。
           ...config.pending.map((p) => ({
@@ -125,6 +126,29 @@ export const handleMcpApi: ApiHandler = async (url, req, d) => {
     }
     // 保存与实际连接结果一并返回。
     return json(merged)
+  }
+
+  const deleteMatch = /^\/api\/mcp\/([^/]+)$/.exec(p)
+  if (deleteMatch && req.method === 'DELETE') {
+    let name: string
+    try {
+      name = decodeURIComponent(deleteMatch[1] as string).trim()
+    } catch {
+      return json({ error: 'bad request', message: '服务名编码无效' }, 400)
+    }
+    if (!name) return json({ error: 'bad request', message: '缺少服务名' }, 400)
+    const scope = writableScope(url.searchParams.get('scope'))
+    if (!scope) {
+      return json({ error: 'bad request', message: '只能删除项目层或全局层的服务' }, 400)
+    }
+    const removed = await removeMcpServer(d.workspaceRoot, scope, name)
+    if (!removed.ok) {
+      return json(
+        { error: removed.kind === 'missing' ? 'not found' : 'invalid', message: removed.error },
+        removed.kind === 'missing' ? 404 : 422,
+      )
+    }
+    return json({ ok: true })
   }
 
   return null
