@@ -6,7 +6,7 @@
  */
 
 import type { Attachment, ConversationSummary, EffortLevel, PermissionMode } from '@qywork/core'
-import { batch } from 'solid-js'
+import { batch, createSignal } from 'solid-js'
 import { produce } from 'solid-js/store'
 import { ApiError } from '../client.ts'
 import { readSession, writeSession } from '../session.ts'
@@ -70,6 +70,7 @@ export type WorkspaceTarget = WorkspaceInput | { id: string; rootPath: string; n
 
 /** 每次切换项目递增；响应到达时序号已变说明期间又切换了项目，该响应作废。 */
 let activation = 0
+let selection = 0
 
 /**
  * 把前端的当前项目换为 `info`。项目、会话列表、打开的文件、分支状态与当前会话在同一批更新中替换，
@@ -172,6 +173,7 @@ export async function activateWorkspace(target: WorkspaceTarget): Promise<void> 
 export async function selectConversation(id: string): Promise<void> {
   const current = state.views[id]
   if (state.activeConversation === id && current && current.history.loading !== 'unloaded') return
+  selection++
   // 队列与后台命令只属于当前会话；切换时立即移除，不能等历史请求返回后再替换。
   setState({ activeConversation: id, followUps: [], backgroundCommands: [], fileChanges: [] })
   writeSession(conversationKey(), id)
@@ -488,6 +490,71 @@ export async function newConversation(): Promise<void> {
   await selectConversation(conversation.id)
 }
 
+const [openingFork, setOpeningFork] = createSignal<string | null>(null)
+
+/** 分支历史加载期间仍可编辑草稿，不能先于命令参数提交另一条消息。 */
+export function awaitingForkMessage(): boolean {
+  return openingFork() !== null && openingFork() === state.activeConversation
+}
+
+/** 返回已创建但未发送首条消息的分支 id，供输入区保存草稿。 */
+export async function forkConversation(title: string): Promise<string | null> {
+  const source = state.activeConversation
+  if (!source || !title.trim()) throw new Error('请选择会话并填写新对话内容')
+  const ws = workspace()?.id
+  const project = activation
+  const from = selection
+  const { conversation } = await client.api<{ conversation: ConversationSummary }>(
+    `/api/conversations/${encodeURIComponent(source)}/fork`,
+    { method: 'POST', body: JSON.stringify({ title }) },
+  )
+  const id = conversation?.id
+  if (!id || id === source) throw new Error('未返回新的会话标识')
+  if (workspace()?.id === ws && !state.conversations.some((c) => c.id === id)) {
+    setState('conversations', (list) => [conversation, ...list])
+  }
+  const current = (expected: string, revision: number) =>
+    workspace()?.id === ws &&
+    activation === project &&
+    selection === revision &&
+    state.activeConversation === expected
+  if (current(source, from)) {
+    setOpeningFork(id)
+    try {
+      const opening = selectConversation(id)
+      const target = selection
+      await opening
+      // 会话切出后再切回同一 id 也是另一次选择。核对后同步发送，不经过命令解析。
+      if (current(id, target)) {
+        const view = state.views[id]
+        if (!view || view.history.loading || view.history.error || view.error) return id
+        if (!checkMessageModel()) return id
+        return sendMessage(title) ? null : id
+      }
+    } catch (e) {
+      setState('notice', {
+        reason: 'fork_message_failed',
+        message: `分支首条消息未发送：${e instanceof Error ? e.message : String(e)}`,
+      })
+      return id
+    } finally {
+      setOpeningFork((pending) => (pending === id ? null : pending))
+    }
+  }
+  setState('notice', {
+    reason: 'fork_selection_changed',
+    message: '会话已切换，首条消息已保留在分支草稿中',
+  })
+  return id
+}
+
+/** 模型目录尚未加载时由服务端判定；已知没有模型时保留待发送内容。 */
+export function checkMessageModel(): boolean {
+  if (activeModel()?.model || modelCatalog() === null) return true
+  setState('notice', { message: '未配置模型', reason: 'no_model' })
+  return false
+}
+
 /**
  * `message.send` 的幂等键。不要改用 `crypto.randomUUID()`：它只在安全来源（HTTPS 与 localhost）中存在，
  * 手机经 `http://192.168.x.x` 打开页面时为 undefined，发送随即抛出异常。
@@ -503,12 +570,23 @@ function newRequestId(): string {
  * `steer` 由调用方提供：Enter 使用默认值，Ctrl+Enter 使用相反值（`Composer.tsx`）。
  * 没有 run 运行时该参数无意义，两种取值都会立即开始一轮。
  */
-export function sendMessage(content: string, attachments?: Attachment[], steer = false): void {
+export function sendMessage(content: string, attachments?: Attachment[], steer = false): boolean {
   const id = state.activeConversation
   // 只有附件没有文字也是有效消息：用户可能只要求模型查看图片，
   // 不应要求额外输入文字。
-  if (!id || (!content.trim() && !attachments?.length)) return
+  if (!id || (!content.trim() && !attachments?.length)) return false
   const requestId = newRequestId()
+  if (
+    !client.send({
+      type: 'message.send',
+      clientRequestId: requestId,
+      conversationId: id as never,
+      content,
+      ...(attachments?.length ? { attachments } : {}),
+      ...(steer ? { steer: true } : {}),
+    })
+  )
+    return false
   const queued = hasRun()
   setState(
     produce((s) => {
@@ -540,14 +618,7 @@ export function sendMessage(content: string, attachments?: Attachment[], steer =
    * 撤销此次预置（`applyRejected`）：被拒的指令服务端从未置忙，不会有忙闲事件到达。
    */
   prepayBusy(id, requestId)
-  client.send({
-    type: 'message.send',
-    clientRequestId: requestId,
-    conversationId: id as never,
-    content,
-    ...(attachments?.length ? { attachments } : {}),
-    ...(steer ? { steer: true } : {}),
-  })
+  return true
 }
 
 /**

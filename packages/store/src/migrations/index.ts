@@ -104,6 +104,7 @@ import { migration085 } from './085-office-guide-target.ts'
 import { migration086 } from './086-tool-load-head.ts'
 import { migration087 } from './087-panel-tool-head.ts'
 import { migration088 } from './088-drop-provider-request-hedge.ts'
+import { migration089 } from './089-inherited-runs.ts'
 import type { Migration } from './shared.ts'
 
 export const MIGRATIONS: Migration[] = [
@@ -195,6 +196,7 @@ export const MIGRATIONS: Migration[] = [
   migration086,
   migration087,
   migration088,
+  migration089,
 ]
 
 /**

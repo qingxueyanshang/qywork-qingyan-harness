@@ -83,6 +83,7 @@ export interface MessageRow {
 }
 
 export interface RunRow {
+  inherited: number
   id: RunId
   conversation_id: ConversationId
   workspace_id: WorkspaceId
@@ -300,6 +301,7 @@ export const ROW_COLUMNS: Record<string, readonly string[]> = {
     'dispatch_node_id',
     'media_usage',
     'provider',
+    'inherited',
   ],
   steps: [
     'id',

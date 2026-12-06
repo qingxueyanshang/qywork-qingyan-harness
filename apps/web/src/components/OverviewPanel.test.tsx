@@ -87,7 +87,10 @@ test('后台任务：当前会话的快照每项一行，点击停止发送 comm
     } as never)
   const sent: unknown[] = []
   const send = store.client.send
-  store.client.send = (command) => sent.push(command)
+  store.client.send = (command) => {
+    sent.push(command)
+    return true
+  }
   try {
     expect(host.querySelector('.overview-row')).toBeNull()
     snapshot('cv_bg', [{ id: 'cmd_1', command: 'npm run dev' }])

@@ -132,7 +132,10 @@ test('切换会话与项目时草稿各自保留，发送只清空当前会话',
   const { dispose, host, textarea } = await mountComposer(false)
   const beforeSend = store.client.send
   const commands: unknown[] = []
-  store.client.send = (command) => commands.push(command)
+  store.client.send = (command) => {
+    commands.push(command)
+    return true
+  }
   try {
     input(textarea, '会话 A 的草稿')
     store.setState('activeConversation', 'cv_draft_b')
@@ -182,7 +185,10 @@ test('触屏上回车不发送：手机键盘没有 Shift，回车用于换行�
   const { dispose, textarea } = await mountComposer(false)
   const beforeSend = store.client.send
   const commands: unknown[] = []
-  store.client.send = (command) => commands.push(command)
+  store.client.send = (command) => {
+    commands.push(command)
+    return true
+  }
   try {
     input(textarea, '第一行')
     const event = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
@@ -214,7 +220,10 @@ test('输入法组合期间与确认选词的回车不发送，组合结束后�
   const { dispose, textarea } = await mountComposer(false)
   const beforeSend = store.client.send
   const commands: unknown[] = []
-  store.client.send = (command) => commands.push(command)
+  store.client.send = (command) => {
+    commands.push(command)
+    return true
+  }
   /** 回车的 keydown；`keyCode` 以属性写入：事件构造参数不接受它。 */
   const enter = (init: { isComposing?: boolean; keyCode?: number }) => {
     const event = new KeyboardEvent('keydown', {
@@ -474,7 +483,10 @@ test('选中 /new 只填入命令；写下要求后提交，新建会话并把�
   }
   const beforeSend = store.client.send
   const commands: { type: string; conversationId?: string; content?: string }[] = []
-  store.client.send = (command) => commands.push(command as (typeof commands)[number])
+  store.client.send = (command) => {
+    commands.push(command as (typeof commands)[number])
+    return true
+  }
   try {
     input(textarea, '/')
     const option = Array.from(
@@ -792,7 +804,10 @@ describe('视频附件', () => {
     const { dispose, host, textarea } = await mountComposer(false)
     const beforeSend = store.client.send
     const commands: { type: string; attachments?: unknown[] }[] = []
-    store.client.send = (command) => commands.push(command as never)
+    store.client.send = (command) => {
+      commands.push(command as never)
+      return true
+    }
     const attachVideo = async () => {
       const paste = new Event('paste', { bubbles: true, cancelable: true })
       Object.defineProperty(paste, 'clipboardData', {

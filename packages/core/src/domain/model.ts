@@ -518,6 +518,8 @@ export interface Run {
    */
   provider: string
   model: string
+  /** 分支继承的历史轮次，不计入本会话的运行统计；其步骤仍可用于回放与协作。 */
+  inherited?: true
   /** 前端执行意图幂等键，(conversationId, clientRequestId) 唯一。 */
   clientRequestId: string
   status: RunStatus

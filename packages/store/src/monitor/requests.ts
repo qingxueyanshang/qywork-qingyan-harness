@@ -61,12 +61,13 @@ export function requestBreakdown(
 export function compactionRecords(
   store: Store,
   conversationId: ConversationId,
+  scope: 'history' | 'executed' = 'history',
 ): CompactionRecord[] {
   return store.db
     .query<{ createdAt: number; payload: string | null }, [string]>(
       `SELECT s.created_at AS createdAt, s.payload AS payload
        FROM steps s JOIN runs r ON r.id = s.run_id
-       WHERE r.conversation_id = ? AND s.kind = 'compaction'
+       WHERE r.conversation_id = ? AND s.kind = 'compaction' ${scope === 'executed' ? 'AND r.inherited = 0' : ''}
        ORDER BY s.created_at, s.id`,
     )
     .all(conversationId)
@@ -149,7 +150,7 @@ export function conversationRequests(
   if (!found) return null
   const { requests, start } = found
   const since = requests[start - 1]?.createdAt ?? null
-  const compactions = compactionRecords(store, conversationId)
+  const compactions = compactionRecords(store, conversationId, 'executed')
   const cacheMiss = attributeCacheMisses(requests, compactions)
 
   return {

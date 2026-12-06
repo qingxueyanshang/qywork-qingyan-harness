@@ -190,7 +190,7 @@ test('主会话派发任务结束后刷新或切回，显示子任务进度且�
       nextCursor: null,
     }
   }
-  ;(store.client as unknown as { send: typeof sendBefore }).send = () => {}
+  store.client.send = () => true
   store.setState({
     activeConversation: id,
     busyConversations: [id],
@@ -315,7 +315,7 @@ test('按下发送即开始计时，开始事件到达时计时连续且不重�
   const id = 'cv_start_elapsed'
   let now = 100_000
   Date.now = () => now
-  ;(store.client as unknown as { send: typeof sendBefore }).send = () => {}
+  store.client.send = () => true
   store.setState({
     activeConversation: id,
     busyConversations: [],
@@ -389,7 +389,7 @@ test('开始事件改写发送消息的 id 后仍是同一行，刻度 id 随之
   const connectionBefore = store.state.connection
   const sendBefore = store.client.send
   const id = 'cv_sent_row'
-  ;(store.client as unknown as { send: typeof sendBefore }).send = () => {}
+  store.client.send = () => true
   store.setState({
     activeConversation: id,
     busyConversations: [],

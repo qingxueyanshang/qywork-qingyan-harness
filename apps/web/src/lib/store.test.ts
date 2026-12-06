@@ -1934,8 +1934,9 @@ describe('事件按会话归属过滤', () => {
   const captureSend = () => {
     const sent: { type: string; clientRequestId?: string }[] = []
     const before = client.send
-    ;(client as unknown as { send: (cmd: unknown) => void }).send = (cmd) => {
-      sent.push(cmd as { type: string })
+    client.send = (cmd) => {
+      sent.push(cmd)
+      return true
     }
     return {
       requestId: () => sent.find((c) => c.type === 'message.send')?.clientRequestId ?? '',
@@ -4404,7 +4405,7 @@ describe('收尾条写入即视为本轮结束，不等待忙闲', () => {
     // 指令必须实际发出：不替换 `client.send` 时此处没有连接，它会立即返回
     // `not_ready` 并冲销乐观置忙，那属于断线场景，不是本用例测试的阶段。
     const before = client.send
-    ;(client as unknown as { send: (cmd: unknown) => void }).send = () => {}
+    client.send = () => true
     try {
       sendMessage('接着干')
     } finally {
@@ -4432,8 +4433,9 @@ describe('停止按会话寻址', () => {
   const capture = () => {
     const sent: { type: string; conversationId?: string }[] = []
     const before = client.send
-    ;(client as unknown as { send: (cmd: unknown) => void }).send = (cmd) => {
-      sent.push(cmd as { type: string })
+    client.send = (cmd) => {
+      sent.push(cmd)
+      return true
     }
     return {
       // 切换会话的订阅指令与中断指令都经由 `client.send`，此处只检查中断指令。
@@ -4599,7 +4601,7 @@ describe('仅子 agent 运行中时发送消息不排队', () => {
     freshView(CV)
     setState('views', CV, 'transcript', tail as never)
     const before = client.send
-    ;(client as unknown as { send: (cmd: unknown) => void }).send = () => {}
+    client.send = () => true
     return () => {
       ;(client as unknown as { send: typeof before }).send = before
     }

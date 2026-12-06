@@ -746,7 +746,7 @@ describe('顶层会话的可分配模型快照', () => {
     expect(snapshot).toContain('外部 CLI id `codex`：OpenAI，本机进程，自带模型与账号，已登录')
     expect(snapshot).toContain('subagentId `cv_sub`：查资料，临时，模型「m」，空闲')
     expect(snapshot).toContain(
-      'subagentId `cv_cli`：OpenAI codex，外部 CLI，使用该 CLI 自身的模型，空闲，不可续接：缺少会话号，再次派发时不保留上一轮上下文',
+      'subagentId `cv_cli`：OpenAI codex，外部 CLI，使用该 CLI 自身的模型，空闲，不能续接原 CLI 会话；再次派发时用已保存的指令和回执摘录交接',
     )
     for (const text of [snapshot, detail]) {
       for (const secret of [

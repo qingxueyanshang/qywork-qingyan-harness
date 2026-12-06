@@ -24,12 +24,27 @@ import type {
   AgentEvent,
   Attachment,
   ConversationHistoryPageResponse,
+  ConversationSummary,
   EventEnvelope,
 } from '@qywork/core'
 import { toPosixPath } from '@qywork/core'
 import { until } from '@qywork/core/until.test-helper'
 import { configPath, loadConfig, type QyConfig } from '@qywork/runtime'
-import { ContentStore, contentPathFor, Store } from '@qywork/store'
+import {
+  appendMessage,
+  appendStep,
+  ContentStore,
+  contentPathFor,
+  createConversation,
+  createRun,
+  finishRun,
+  getConversation,
+  listChildConversations,
+  listMessages,
+  recordUsage,
+  Store,
+  usageTotals,
+} from '@qywork/store'
 import { MEMORY_DIR } from '@qywork/tools'
 import { serve } from './server.ts'
 
@@ -1125,4 +1140,178 @@ describe('图片附件', () => {
     expect(history.messages[0]?.attachments).toEqual([attachment])
     expect(history.messages[0]?.attachments[0]?.name).toBe(name)
   })
+})
+
+test('分支首次请求携带独立的历史与附件，不继承原会话的积分', async () => {
+  const post = (path: string, body: unknown) =>
+    fetch(`${base()}/api/conversations${path}`, {
+      method: 'POST',
+      headers: { ...auth(), 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  const { conversation: origin } = (await (
+    await post('', { title: '原方案', provider: 'fake-video', model: 'qwen3.7-plus' })
+  ).json()) as { conversation: ConversationSummary }
+  const uploaded = await fetch(`${base()}/api/attachments?conversation=${origin.id}`, {
+    method: 'POST',
+    headers: { ...auth(), 'x-attachment-name': 'palette.txt' },
+    body: 'palette-bytes',
+  })
+  const { attachment } = (await uploaded.json()) as { attachment: Attachment }
+  const first = appendMessage(store, {
+    conversationId: origin.id,
+    role: 'user',
+    content: '主色必须是靛蓝',
+    attachments: [attachment],
+  })
+  const run = createRun(store, {
+    conversationId: origin.id,
+    workspaceId: origin.workspaceId,
+    provider: origin.provider,
+    model: origin.model,
+    clientRequestId: crypto.randomUUID(),
+    userMessageId: first.id,
+    messageIdUpperBound: first.id,
+    contextSnapshot: [],
+  })
+  appendStep(store, { runId: run.id, kind: 'text', seq: 1, content: '已选定靛蓝色卡' })
+  recordUsage(store, {
+    kind: 'media',
+    conversationId: origin.id,
+    workspaceId: origin.workspaceId,
+    provider: origin.provider,
+    model: origin.model,
+    inputTokens: 300,
+    outputTokens: 40,
+    cost: 18,
+    currency: 'CREDIT',
+  })
+  const before = seenBodies.length
+  const child = createConversation(store, {
+    workspaceId: origin.workspaceId,
+    parentConversationId: origin.id,
+    provider: origin.provider,
+    model: origin.model,
+    source: 'temp',
+    title: '配色师',
+  })
+  const uploadSwatch = await fetch(`${base()}/api/attachments?conversation=${child.id}`, {
+    method: 'POST',
+    headers: { ...auth(), 'x-attachment-name': 'swatch.txt' },
+    body: 'child-palette',
+  })
+  const swatch = ((await uploadSwatch.json()) as { attachment: Attachment }).attachment
+  const note = appendMessage(store, {
+    conversationId: child.id,
+    role: 'user',
+    content: '比较三套配色',
+    attachments: [swatch],
+  })
+  const childRun = createRun(store, {
+    conversationId: child.id,
+    workspaceId: origin.workspaceId,
+    provider: origin.provider,
+    model: origin.model,
+    clientRequestId: crypto.randomUUID(),
+    userMessageId: note.id,
+    messageIdUpperBound: note.id,
+    contextSnapshot: [],
+  })
+  appendStep(store, { runId: childRun.id, seq: 1, kind: 'text', content: '第三套对比度最高' })
+  const title = '把辅助色换成浅绿'
+  expect(handle.runs.reserve(child.id, new AbortController())).toBe(true)
+  try {
+    const refused = await post(`/${origin.id}/fork`, { title })
+    expect(refused.status).toBe(409)
+    expect(await refused.json()).toEqual({ error: '子 agent 正在运行，请在结束或停止后创建分支' })
+    expect(seenBodies).toHaveLength(before)
+  } finally {
+    finishRun(store, childRun.id, { status: 'done', stopReason: 'completed' })
+    handle.runs.release(child.id)
+  }
+  const response = await post(`/${origin.id}/fork`, { title })
+  expect(response.status, await response.clone().text()).toBe(200)
+  const { conversation: branch } = (await response.json()) as { conversation: ConversationSummary }
+  expect(branch).toMatchObject({
+    title,
+    provider: origin.provider,
+    model: origin.model,
+    workspaceId: origin.workspaceId,
+    mode: origin.mode,
+    parentConversationId: null,
+  })
+  expect(branch.id).not.toBe(origin.id)
+  expect(seenBodies).toHaveLength(before)
+  expect(usageTotals(store, { conversationId: branch.id })).toMatchObject({
+    entries: 0,
+    cost: {},
+    inputTokens: 0,
+  })
+  expect(usageTotals(store, { conversationId: origin.id }).cost).toEqual({ CREDIT: 18 })
+  const runPanel = () =>
+    fetch(`${base()}/api/conversations/${branch.id}/runs`, { headers: auth() }).then((r) =>
+      r.json(),
+    ) as Promise<{ runs: unknown[]; childRuns: unknown[] }>
+  expect(await runPanel()).toEqual({ runs: [], childRuns: [] })
+  appendMessage(store, { conversationId: origin.id, role: 'user', content: '仅原会话可见的决定' })
+  const saved = listMessages(store, branch.id)[0]!.attachments[0]!
+  expect(saved.path).not.toBe(attachment.path)
+  const [agent] = listChildConversations(store, branch.id)
+  expect(agent).toMatchObject({ title: '配色师', source: 'temp', parentConversationId: branch.id })
+  expect(agent!.id).not.toBe(child.id)
+  const copiedSwatch = listMessages(store, agent!.id)[0]!.attachments[0]!
+  expect(copiedSwatch.path).toContain(agent!.id)
+  expect(saved.path).toContain(branch.id)
+  const del = await fetch(`${base()}/api/conversations/${origin.id}`, {
+    method: 'DELETE',
+    headers: auth(),
+  })
+  expect(del.status).toBe(200)
+  expect(await Bun.file(attachment.path).exists()).toBe(false)
+  expect(await Bun.file(saved.path).text()).toBe('palette-bytes')
+  expect(await Bun.file(swatch.path).exists()).toBe(false)
+  expect(await Bun.file(copiedSwatch.path).text()).toBe('child-palette')
+
+  const socket = new WebSocket(`${base().replace('http', 'ws')}/stream`)
+  const finished = Promise.withResolvers<void>()
+  socket.onopen = () =>
+    socket.send(
+      JSON.stringify({
+        type: 'hello',
+        token: handle.token,
+        origin: 'desktop',
+        subscribe: [branch.id],
+      }),
+    )
+  socket.onmessage = (event) => {
+    const frame = JSON.parse(String(event.data))
+    if (frame.type === 'hello.ok')
+      socket.send(
+        JSON.stringify({
+          type: 'message.send',
+          conversationId: branch.id,
+          clientRequestId: crypto.randomUUID(),
+          content: title,
+        }),
+      )
+    if (frame.event?.type === 'run.finished') finished.resolve()
+    if (frame.event?.type === 'run.error' || frame.type === 'command.rejected')
+      finished.reject(new Error(String(event.data)))
+  }
+  try {
+    await finished.promise
+    const bodies = seenBodies.slice(before)
+    expect(bodies).toHaveLength(1)
+    expect(bodies[0]).toContain('主色必须是靛蓝')
+    expect(bodies[0]).toContain('已选定靛蓝色卡')
+    expect(bodies[0]).toContain(saved.path)
+    expect(bodies[0]).toContain(title)
+    expect(bodies[0]).not.toContain('仅原会话可见的决定')
+    expect(listMessages(store, branch.id).map((m) => m.content)).toEqual([first.content, title])
+    expect(usageTotals(store, { conversationId: branch.id }).cost.CREDIT).toBeUndefined()
+    expect((await runPanel()).runs).toHaveLength(1)
+    expect(getConversation(store, branch.id)?.title).toBe(title)
+  } finally {
+    socket.close()
+  }
 })

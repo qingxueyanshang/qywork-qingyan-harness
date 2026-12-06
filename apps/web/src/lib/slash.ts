@@ -31,11 +31,12 @@ export function slashQuery(draft: string): string | null {
  * 不解析第二个参数：`/goal 3 个 bug 都修掉` 中的 3 无法确定是轮数还是正文。
  * 推测错误会按用户未指定的数值开始执行，因此只切分第一个词，其余整段作为参数。
  */
-export function slashCall(draft: string): { name: string; arg: string } | null {
+export function slashCall(draft: string, verbatim = false): { name: string; arg: string } | null {
   if (!draft.startsWith('/')) return null
-  const m = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(draft.trim())
+  const m = /^\/(\S+)(?:(?:\r\n|\s)([\s\S]*))?$/.exec(draft)
   if (!m) return null
-  return { name: m[1]!, arg: (m[2] ?? '').trim() }
+  const arg = m[2] ?? ''
+  return { name: m[1]!, arg: verbatim ? arg : arg.trim() }
 }
 
 export type SlashDispatch<T> =
@@ -49,17 +50,17 @@ export type SlashDispatch<T> =
  * 已知的无参命令与参数可省略的命令直接执行；已知的带参命令缺少必填参数时保留在草稿中，等待用户补充；
  * 未知命令或为无参命令附带参数时，仍按正文发送，不得静默丢弃用户输入。
  */
-export function slashDispatch<T extends { slash?: string; arg?: { optional?: boolean } }>(
-  draft: string,
-  commands: readonly T[],
-): SlashDispatch<T> {
-  const call = slashCall(draft)
+export function slashDispatch<
+  T extends { slash?: string; arg?: { optional?: boolean; verbatim?: boolean } },
+>(draft: string, commands: readonly T[]): SlashDispatch<T> {
+  const call = slashCall(draft, true)
   if (!call) return { kind: 'message' }
   const command = commands.find((item) => item.slash === call.name)
   if (!command) return { kind: 'message' }
-  if (command.arg && !command.arg.optional && !call.arg) {
+  const arg = call.arg.trim()
+  if (command.arg && !command.arg.optional && !arg) {
     return { kind: 'await_argument', command }
   }
-  if (!command.arg && call.arg) return { kind: 'message' }
-  return { kind: 'run', command, ...(call.arg ? { arg: call.arg } : {}) }
+  if (!command.arg && arg) return { kind: 'message' }
+  return { kind: 'run', command, ...(arg ? { arg: command.arg?.verbatim ? call.arg : arg } : {}) }
 }

@@ -70,6 +70,7 @@ import {
   listConversationChangesPage,
   listConversationHistoryPage,
   listConversations,
+  listConversationTreeIds,
   listProviderRequests,
   listRuns,
   requestWithPrevious,
@@ -507,6 +508,23 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
     })
   }
 
+  const forkMatch = /^\/api\/conversations\/([^/]+)\/fork$/.exec(p)
+  if (forkMatch && req.method === 'POST') {
+    const body = (await req.json().catch(() => null)) as { title?: unknown } | null
+    const title = typeof body?.title === 'string' ? body.title : ''
+    if (!title.trim()) return json({ error: '请输入分支的首条消息' }, 422)
+    const id = forkMatch[1] as ConversationId
+    const source = getConversation(d.store, id)
+    if (!source || source.workspaceId !== d.workspaceId)
+      return json({ error: 'conversation not found', message: '会话不存在' }, 404)
+    if (source.source !== null) return json({ error: '只能从用户会话创建分支' }, 422)
+    const fork = await d.forkConversation(id, title)
+    if (!fork) return json({ error: '子 agent 正在运行，请在结束或停止后创建分支' }, 409)
+    const conversation = conversationSummary(fork)
+    d.bus.publish({ type: 'conversation.created', conversation })
+    return json({ conversation })
+  }
+
   /*
    * 归档一条会话：只从列表中移除，不改动任何数据。形状与字段均与项目级的
    * `POST /api/workspaces/:id/archive` 一致，范围为单条会话。
@@ -573,9 +591,8 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
        * 停止该会话与其子会话的后台任务（命令、生成、制作文档等），不送达回执：会话删除之后回执无处投递，
        * 生成仍会计费并写入工作区，制作文档所在的临时目录随即被删除。`isBusy` 不含后台任务。
        */
-      for (const cv of [id, ...listChildConversations(d.store, id).map((c) => c.id)]) {
-        d.commands.stopOf(cv)
-      }
+      const tree = listConversationTreeIds(d.store, id)
+      for (const cv of tree) d.commands.stopOf(cv)
       // 先关闭该会话名下的内置浏览器 AI 页面：会话删除后页面归属无从追溯，保留即成为孤立页面。
       await d.closeBrowserPages(id)
       // 临时目录在删除账本记录之前删除：子会话随父会话级联删除后无法再列出它们的目录。
@@ -589,7 +606,8 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
        *
        * 删除失败不改变接口结果：回收的是磁盘空间，与正确性无关。
        */
-      await rm(attachmentsDirOf(id), { recursive: true, force: true }).catch(() => {})
+      for (const cv of tree)
+        await rm(attachmentsDirOf(cv), { recursive: true, force: true }).catch(() => {})
       /*
        * 正文回收放在主库删除提交之后。若放在同一事务中，事务回滚会恢复引用，
        * 而已删除的字节无法恢复，形成悬空引用。
@@ -707,9 +725,11 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
       // 并入子会话的轮次：子会话不在本会话的对话流中，但其费用由本会话引发。
       // 名称取子会话标题，与卡片上显示的名称一致。
       const payload: ConversationRunsResponse = {
-        runs: listRuns(d.store, id),
+        runs: listRuns(d.store, id).filter((run) => !run.inherited),
         childRuns: listChildConversations(d.store, id).flatMap((child) =>
-          listRuns(d.store, child.id).map((run) => ({ name: child.title, run })),
+          listRuns(d.store, child.id)
+            .filter((run) => !run.inherited)
+            .map((run) => ({ name: child.title, run })),
         ),
       }
       return json(payload)

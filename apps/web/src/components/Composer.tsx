@@ -8,10 +8,12 @@ import { sessionSignal } from '../lib/session.ts'
 import { slashDispatch } from '../lib/slash.ts'
 import {
   absPath,
-  activeModel,
   activeModelRow,
+  awaitingForkMessage,
+  checkMessageModel,
   composerSeed,
   dropFollowUp,
+  explainApiError,
   extensionsRevision,
   followUpMode,
   holdOverlay,
@@ -21,7 +23,6 @@ import {
   loadTeam,
   loadTeamClis,
   loadTools,
-  modelCatalog,
   panelMaximized,
   registerDropSink,
   sendMessage,
@@ -324,17 +325,31 @@ export function Composer(props: { empty: boolean }) {
    * `src/lib` 或代码中的除号不应弹出面板。
    */
   const slashHits = () => matchSlash(text())
-  const executeSlash = (cmd: Command, arg?: string) => {
-    // 先清空草稿再执行：命令可能打开浮层或切换会话，之后 setText 不一定仍作用于本组件。
-    setText('')
-    queueMicrotask(() => {
-      ta.style.height = 'auto'
-      cmd.run(arg)
-    })
+  const pendingCommands = new Set<string>()
+  const executeSlash = async (cmd: Command, arg?: string) => {
+    const source = state.activeConversation
+    if (!source || pendingCommands.has(source) || awaitingForkMessage()) return
+    const submitted = text()
+    pendingCommands.add(source)
+    try {
+      const draftIn = await cmd.run(arg)
+      if (draftIn && arg) {
+        updateDraft(draftIn, (d) => ({ ...d, text: d.text ? `${arg}\n\n${d.text}` : arg }))
+      }
+      // 只移除已执行的命令；附件与请求期间输入的文字仍属于原会话。
+      updateDraft(source, (d) => (d.text === submitted ? { ...d, text: '' } : d))
+    } catch (e) {
+      setState('notice', {
+        reason: `${cmd.id}_failed`,
+        message: explainApiError(e, `${cmd.label}失败`),
+      })
+    } finally {
+      pendingCommands.delete(source)
+      queueMicrotask(autosize)
+    }
   }
   const runSlash = (cmd: Command) => {
-    // 接受参数的命令（`/goal`、`/new`）在面板中选中时不执行，只把命令名填入草稿，由用户写下要求后回车提交：
-    // 此时用户尚未说明要做什么，执行只会得到一个空目标或一个空会话。
+    // 接受参数的命令在面板中选中时只填入命令名，输入参数后再提交。
     if (cmd.arg) {
       setText(`/${cmd.slash} `)
       queueMicrotask(() => {
@@ -439,6 +454,7 @@ export function Composer(props: { empty: boolean }) {
    * **不因「正在运行」提前返回**：运行期间发送的消息进入队列，不被拒绝。
    */
   const submit = (flip = false) => {
+    if (awaitingForkMessage()) return
     const v = text().trim()
     const files = pending()
     // 只有附件没有文字时也可发送：「看这张图」这类意图不应要求用户再输入文字。
@@ -448,7 +464,7 @@ export function Composer(props: { empty: boolean }) {
      * 所有提交方式都必须在此处识别命令。只识别带参数的 `/goal` 时，点击发送按钮提交的
      * `/compact`、`/new` 会被当作普通消息，而键盘补全面板能执行它们，同一行文字出现两种语义。
      */
-    const dispatch = slashDispatch(v, buildCommands())
+    const dispatch = slashDispatch(text().trimStart(), buildCommands())
     if (dispatch.kind === 'run') {
       stopVoiceForSubmit()
       executeSlash(dispatch.command, dispatch.arg)
@@ -459,16 +475,7 @@ export function Composer(props: { empty: boolean }) {
       return
     }
 
-    /*
-     * 未配置模型时拦截：当前会话无模型且没有可回退的默认模型时，提交只会在启动 run 时被
-     * no_model 拒绝，此处直接显示「未配置模型」并保留草稿与附件。目录尚未加载
-     * （cat 为 null）时不拦截，由服务端的 no_model 作为后备处理，避免误拦截。
-     */
-    const cat = modelCatalog()
-    if (!activeModel()?.model && cat !== null) {
-      setState('notice', { message: '未配置模型', reason: 'no_model' })
-      return
-    }
+    if (!checkMessageModel()) return
 
     /*
      * 图片能力未知时沿用现有的试发送语义。模型不接受原生视频时，后端把视频替换为一行说明，
@@ -493,7 +500,7 @@ export function Composer(props: { empty: boolean }) {
 
     const steer = flip ? followUpMode() === 'queue' : followUpMode() === 'steer'
     stopVoiceForSubmit()
-    sendMessage(v, files.length ? files : undefined, steer)
+    if (!sendMessage(v, files.length ? files : undefined, steer)) return
     setText('')
     setPending([])
     queueMicrotask(() => {
@@ -763,7 +770,12 @@ export function Composer(props: { empty: boolean }) {
             <Show
               when={isRunning() && !hasInput()}
               fallback={
-                <button class="send-btn" type="submit" disabled={!hasInput()} aria-label="发送">
+                <button
+                  class="send-btn"
+                  type="submit"
+                  disabled={!hasInput() || awaitingForkMessage()}
+                  aria-label="发送"
+                >
                   <IconSend size={16} />
                 </button>
               }

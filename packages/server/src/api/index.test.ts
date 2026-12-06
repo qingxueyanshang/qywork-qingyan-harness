@@ -2332,6 +2332,24 @@ describe('会话的重命名 / 归档 / 删除', () => {
   const conv = (d: ApiDeps & { wsId: string }) =>
     createConversation(d.store, { workspaceId: d.wsId as never, provider: 'p', model: 'm' })
 
+  test('分支拒绝空正文、不存在的源会话和其他项目的会话，不产生副本', async () => {
+    const d = deps()
+    const c = conv(d)
+    const fork = (id: string, title: unknown, query = '') =>
+      call(
+        `/api/conversations/${id}/fork${query}`,
+        { method: 'POST', body: JSON.stringify({ title }) },
+        d,
+      )
+    expect((await fork(c.id, '   '))?.status).toBe(422)
+    expect((await fork(c.id, 2))?.status).toBe(422)
+    expect((await fork('cv_absent', '继续'))?.status).toBe(404)
+    const other = upsertWorkspace(d.store, '/ws/other', 'other')
+    expect((await fork(c.id, '继续', `?ws=${other.id}`))?.status).toBe(404)
+    expect(listConversations(d.store, c.workspaceId).map((row) => row.id)).toEqual([c.id])
+    expect(listConversations(d.store, other.id)).toEqual([])
+  })
+
   test('PATCH 修改标题，返回修改后的记录', async () => {
     const d = deps()
     const c = conv(d)

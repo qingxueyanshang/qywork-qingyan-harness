@@ -13,16 +13,17 @@
  * 事件是否携带 stepId（不携带则前端整条丢弃）、终态是否发送（不发送则该节点始终停留在进行中）、
  * 回执是否投递（不投递则本次派发等同于丢失）。
  *
- * 外部 CLI 分支覆盖「派发、执行完毕、节点记录写入」、观察器的忽略判定，以及无法启动时
- * 观察窗口照常关闭：在 PATH 上放置一个假的 `codex.cmd`。
+ * 外部 CLI 分支覆盖 `conversations/cli-history.ts` 的历史交接、独立续派、派发与回执，以及观察器的忽略判定，
+ * 并验证无法启动时观察窗口照常关闭：在 PATH 上放置替身 CLI。
  * 实际 CLI 是否按约定输出由真机验收（`scripts/smoke-cli-receipt.ts`）。
  */
 
 import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test'
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
-import { DelegatePort, Ports, provide } from '@qywork/agent'
+import { DelegatePort, Ports, provide, ToolRegistry } from '@qywork/agent'
+import { DEFAULT_DENSITY } from '@qywork/ai'
 import * as core from '@qywork/core'
 import {
   type AgentEvent,
@@ -59,7 +60,13 @@ import {
   upsertWorkspace,
 } from '@qywork/store'
 import { findCli } from '@qywork/team'
-import { fileVersionHash, openChangeWindow, resolveInWorkspace, settleEvents } from '@qywork/tools'
+import {
+  fileVersionHash,
+  openChangeWindow,
+  registerBuiltinTools,
+  resolveInWorkspace,
+  settleEvents,
+} from '@qywork/tools'
 import { EventBus } from './bus.ts'
 import { makeDelegate } from './delegate.ts'
 import { prepareSubagentHandoff } from './delegate-handoff.ts'
@@ -226,8 +233,9 @@ afterAll(async () => {
   await provider.stop(true)
   store?.close()
   content?.close()
-  await rm(dir, { recursive: true, force: true }).catch(() => {})
-  await rm(dbDir, { recursive: true, force: true }).catch(() => {})
+  for (const path of [dir, dbDir]) {
+    if (path && dirname(path) === tmpdir()) await rm(path, { recursive: true, force: true })
+  }
 })
 
 /** 每个用例使用新的会话与新的脚本。 */
@@ -375,6 +383,189 @@ async function withCliScript(id: string, code: string, check: () => Promise<void
     else process.env.PATH = path
   }
 }
+
+describe('已结束的子 agent 的会话分支', () => {
+  /** 经工具入口按名称或 id 派发，并保留与真实分支相同的工具卡、参数与节点回执。 */
+  async function dispatch(parent: ConversationId, args: Record<string, string>) {
+    const registry = new ToolRegistry()
+    const ports = new Ports([provide(DelegatePort, delegate(parent))])
+    registerBuiltinTools(registry, ports)
+    const runId = run(parent, crypto.randomUUID())
+    const step = appendStep(store, {
+      runId,
+      seq: 1,
+      kind: 'tool_action',
+      toolName: 'subagent',
+      status: 'running',
+      payload: { kind: 'tool_call', args },
+    })
+    const result = await registry.execute('subagent', args, {
+      workspaceRoot: dir,
+      conversationId: parent,
+      runId,
+      stepId: step.id,
+      model: 'test',
+      contextWindow: 200_000,
+      density: DEFAULT_DENSITY,
+      vision: null,
+      state: new Map(),
+      sink: null,
+      port: ports.get,
+      signal: new AbortController().signal,
+      emit: () => {},
+      requestPermission: async () => ({ allowed: true }),
+    })
+    settleToolStep(store, step.id, result.status, {
+      kind: 'tool_result',
+      args,
+      outcome: { ...result, executed: result.executed ?? true },
+    })
+    ledger.finishRun(store, runId, { status: 'done', stopReason: 'completed' })
+    if (result.status === 'success')
+      await until(() => !runs.isBusy(parent), '子 agent 结束', 10_000)
+    return result
+  }
+
+  test('内置子 agent 按名称和新 id 续接副本的历史，原件仍可独立派发', async () => {
+    const parent = conversation()
+    const requests: string[] = []
+    router = (body) => {
+      requests.push(body)
+      return say(`模型回执-${requests.length}`)()
+    }
+    const first = await dispatch(parent, { name: '核对者', task: '原始任务甲' })
+    expect(first.status).toBe('success')
+    const original = first.data?.subagentId as ConversationId
+    const fork = ledger.forkConversation(store, parent, '独立核对', { content }).id
+    expect(requests).toHaveLength(1)
+    const [copy] = listChildConversations(store, fork)
+    expect(copy!.id).not.toBe(original)
+    expect(
+      (await dispatch(fork, { subagent: '核对者', task: '分支独有任务乙' })).data?.subagentId,
+    ).toBe(copy!.id)
+    expect(requests[1]).toContain('原始任务甲')
+    expect(requests[1]).toContain('模型回执-1')
+    expect(
+      (await dispatch(parent, { subagent: original, task: '原件独有任务丙' })).data?.subagentId,
+    ).toBe(original)
+    expect(requests[2]).not.toContain('分支独有任务乙')
+    expect(requests[2]).not.toContain('模型回执-2')
+    expect((await dispatch(fork, { subagent: copy!.id, task: '继续核对' })).data?.subagentId).toBe(
+      copy!.id,
+    )
+    expect(requests[3]).toContain('分支独有任务乙')
+    expect(requests[3]).toContain('模型回执-2')
+    expect(requests[3]).not.toContain('原件独有任务丙')
+    expect(requests[3]).not.toContain('模型回执-3')
+    expect((await dispatch(fork, { subagent: original, task: '归属检查' })).status).toBe('failure')
+    expect(requests).toHaveLength(4)
+  }, 20_000)
+
+  test('CLI 副本首次交接分支点的记录，后续仅使用自己的外部会话号', async () => {
+    const parent = conversation()
+    const logPath = join(dbDir, `${parent}.jsonl`)
+    const calls = async () =>
+      (await readFile(logPath, 'utf8'))
+        .trim()
+        .split('\n')
+        .map((s) => JSON.parse(s) as { resume: string | null; prompt: string; id: string })
+    const code = `const args=process.argv.slice(2), resume=args.includes('--resume')?args[args.indexOf('--resume')+1]:null, id=resume??require('crypto').randomUUID(), prompt=args[args.indexOf('-p')+1]; require('fs').appendFileSync(${JSON.stringify(logPath)},JSON.stringify({resume,id,prompt})+'\\n'); console.log(JSON.stringify({type:'result',subtype:'success',result:'回执-'+id,session_id:id}));`
+    await withCliScript('claude', code, async () => {
+      const first = await dispatch(parent, {
+        cli: 'claude',
+        name: '核对',
+        task: '历史指令 $& {session}',
+      })
+      expect(first.status).toBe('success')
+      const original = first.data?.subagentId as ConversationId
+      const originalHandle = getConversation(store, original)!.externalSession
+      expect(originalHandle).toBeTruthy()
+      await dispatch(parent, { cli: 'claude', name: '核对', task: '同名成员独有指令' })
+      const fork = ledger.forkConversation(store, parent, '核对分支', { content }).id
+      expect(await calls()).toHaveLength(2)
+      expect(listChildConversations(store, fork).every((c) => c.externalSession === null)).toBe(
+        true,
+      )
+      // 同名成员按首次派发卡的节点 id 区分。
+      const firstCard = listSteps(store, listRuns(store, fork)[0]!.id)[0]!.payload
+      if (firstCard?.kind !== 'tool_result') throw new Error('未复制派发卡')
+      const copiedId = firstCard.nodes?.child?.subagentId
+      if (!copiedId) throw new Error('副本派发卡缺少子 agent 的 id')
+      expect(copiedId).not.toBe(original)
+      expect(getConversation(store, copiedId)).toMatchObject({
+        externalSession: null,
+        sourceRef: 'claude',
+      })
+      await dispatch(parent, { subagent: original, task: '原件分支点之后的指令' })
+      const result = await dispatch(fork, { subagent: copiedId, task: '仅在分支继续' })
+      expect(result.message).toContain('不包含 CLI 私有历史')
+      const log = await calls()
+      expect(log[2]?.resume).toBe(originalHandle)
+      expect(log[3]?.resume).toBeNull()
+      expect(log[3]?.prompt).toContain('历史指令 $& {session}')
+      expect(log[3]?.prompt).toContain(`回执-${originalHandle}`)
+      expect(log[3]?.prompt).not.toContain('同名成员独有指令')
+      expect(log[3]?.prompt).not.toContain('原件分支点之后的指令')
+      expect(log[3]?.prompt).toContain('仅在分支继续')
+      const ownHandle = getConversation(store, copiedId)!.externalSession
+      expect(ownHandle).toBe(log[3]!.id)
+      expect(ownHandle).not.toBe(originalHandle)
+      await dispatch(fork, { subagent: copiedId, task: '下一项任务' })
+      const last = (await calls()).at(-1)!
+      expect(last.resume).toBe(ownHandle)
+      expect(last.prompt).not.toContain('历史指令')
+      expect(getConversation(store, original)?.externalSession).toBe(originalHandle)
+    })
+  }, 30_000)
+
+  test('无会话号的 CLI 从工作流节点交接，每次追加本分支自己的指令与回执', async () => {
+    const parent = conversation()
+    await withCliScript(
+      'gemini',
+      `console.log(process.argv[process.argv.indexOf('-p')+1].split('## 输出格式')[0]+'；输出已核对')`,
+      async () => {
+        const graph = {
+          goal: '项目甲',
+          nodes: [
+            { id: 'cli', cli: 'gemini', task: '检查 {goal}' },
+            { id: 'check', kind: 'checkpoint', label: '审批', needs: ['cli'] },
+          ],
+        }
+        const runId = run(parent, '历史图')
+        await invoke(parent, runId, 1, graph, parsedStart(graph))
+        await until(() => receipts.length === 1, '工作流回执')
+        const fork = ledger.forkConversation(store, parent, '工作流分支', { content }).id
+        const [child] = listChildConversations(store, fork)
+        const first = await dispatch(fork, { subagent: child!.id, task: '第一次跟进' })
+        expect(first.status).toBe('success')
+        expect(receipts.at(-1)?.content).toContain('检查 项目甲')
+        expect(receipts.at(-1)?.content).toContain('输出已核对')
+        await dispatch(fork, { subagent: child!.id, task: '第二次跟进' })
+        expect(receipts.at(-1)?.content).toContain('第一次跟进')
+        expect(receipts.at(-1)?.content).toContain('第二次跟进')
+      },
+    )
+  }, 20_000)
+
+  test('缺少可交接历史时拒绝续派并说明如何新建独立 CLI，不发送孤立的新指令', async () => {
+    const parent = conversation()
+    const child = createConversation(store, {
+      workspaceId: workspaceId as never,
+      provider: 'cli',
+      model: 'grok',
+      source: 'cli',
+      sourceRef: 'grok',
+      title: '无历史',
+      parentConversationId: parent,
+    })
+    await withCliOutput('grok', 'unexpected', 1, async () => {
+      const result = await dispatch(parent, { subagent: child.id, task: '继续' })
+      expect(result.status).toBe('failure')
+      expect(result.message).toContain('使用 cli=grok 新建独立子 agent')
+      expect(receipts).toHaveLength(0)
+    })
+  })
+})
 
 describe('外部 CLI 失败回执', () => {
   test('六种 CLI 的失败进入节点、持久化记录和单项回执', async () => {

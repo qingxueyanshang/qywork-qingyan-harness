@@ -19,7 +19,7 @@ export function conversationToolTotals(
       `SELECT s.tool_name AS toolName, count(*) AS calls,
               coalesce(sum(s.duration_ms), 0) AS durationMs
        FROM steps s JOIN runs r ON r.id = s.run_id
-       WHERE r.conversation_id = ? AND s.kind = 'tool_action'
+       WHERE r.conversation_id = ? AND r.inherited = 0 AND s.kind = 'tool_action'
        GROUP BY s.tool_name
        ORDER BY s.tool_name`,
     )
@@ -56,7 +56,7 @@ export function requestToolDurations(
     .query<{ batch: ProviderRequestId; wave: number; ms: number }, [string]>(
       `SELECT s.provider_batch_id AS batch, s.execution_wave_index AS wave, s.duration_ms AS ms
        FROM steps s JOIN runs r ON r.id = s.run_id
-       WHERE r.conversation_id = ? AND s.kind = 'tool_action' AND s.duration_ms IS NOT NULL`,
+       WHERE r.conversation_id = ? AND r.inherited = 0 AND s.kind = 'tool_action' AND s.duration_ms IS NOT NULL`,
     )
     .all(conversationId)
   const byBatch = new Map<ProviderRequestId, { waveIndex: number; durationMs: number }[]>()

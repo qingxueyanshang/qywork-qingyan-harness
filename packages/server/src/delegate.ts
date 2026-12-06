@@ -73,6 +73,7 @@ import {
   validatePlan,
 } from '@qywork/team'
 import { deliverAgentOutput, MAX_TIMEOUT_MS, openChangeWindow } from '@qywork/tools'
+import { cliHistoryHandoff } from './conversations/cli-history.ts'
 import { prepareSubagentHandoff } from './delegate-handoff.ts'
 import type { CommandDeps } from './deps.ts'
 import { gitEnv } from './git.ts'
@@ -98,7 +99,7 @@ interface Resolved {
   created: boolean
   /** 本次运行的思考档位，已在解析时校验；省略时内置子 agent 取模型配置，外部 CLI 不传参数。 */
   effort?: EffortLevel
-  /** 校验后的显式交接正文；未传入 `handoff` 时省略，直接使用原 `task`。 */
+  /** 交给执行者的完整任务正文；未指定时直接发送原任务。 */
   prompt?: string
   /** 解析时发现的、需要告知模型的事实：会话未能续接、角色已不存在、交接文件版本变化。 */
   note?: string
@@ -350,21 +351,24 @@ export function makeDelegate(ctx: {
           cli,
         })
         if ('error' in checked) return checked
-        const conversation = retitle(child, target.name)
-        // 无法续接会话时照常执行，但将该事实返回给模型：子 agent 只收到了本次的指令。
-        const resumeNote = !conversation.externalSession
-          ? '该 CLI 上次未提供会话号，本次为新会话，只收到了本次的指令'
-          : !cli.resumeArgs
-            ? `${cli.id} 不支持续接会话，本次为新会话，只收到了本次的指令`
-            : undefined
+        const history =
+          child.externalSession && cli.resumeArgs
+            ? checked
+            : cliHistoryHandoff(
+                deps.store,
+                conversationId,
+                child.id,
+                cli.id,
+                checked.prompt ?? task,
+              )
+        if ('error' in history) return history
         return {
-          conversation,
+          conversation: retitle(child, target.name),
           role: null,
           cli,
           created: false,
           ...effort,
-          ...(checked.prompt ? { prompt: checked.prompt } : {}),
-          ...joinNotes(resumeNote, checked.note),
+          ...history,
         }
       }
       const found =
@@ -776,7 +780,9 @@ export function makeDelegate(ctx: {
           prompt: task,
           workspaceRoot,
           signal,
-          ...(conversation.externalSession ? { resume: conversation.externalSession } : {}),
+          ...(conversation.externalSession && cli.resumeArgs
+            ? { resume: conversation.externalSession }
+            : {}),
           ...(resolved.effort ? { effort: resolved.effort } : {}),
           // 外部 CLI 使用自身的 key 执行；QyWork 配置中的 key 对它没有用途，按值剥离。
           secrets: collectSecrets(deps.config),
@@ -811,7 +817,7 @@ export function makeDelegate(ctx: {
         // 无论成败均记录会话句柄：执行失败时更需要续接会话以确认中断位置。
         if (r.session) setConversationExternalSession(deps.store, conversation.id, r.session)
         else if (!conversation.externalSession) {
-          notes.push('该 CLI 未提供会话号，再次派发时不会保留本次内容，任务须完整描述')
+          notes.push('该 CLI 未提供会话号，再次派发时只能根据本会话保存的派发记录交接')
         }
         return {
           ok: r.ok,

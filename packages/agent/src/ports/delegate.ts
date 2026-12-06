@@ -42,8 +42,7 @@ export interface SubagentSummary {
   /** 按其在卡片上最后一次出现时的状态判定：working = running，failed / interrupted = failed，其余为 idle。 */
   status: 'running' | 'idle' | 'failed'
   /**
-   * 再次派发时是否延续上一轮。角色与临时子 agent 恒为 true；外部 CLI 须已返回会话号
-   * 且该 CLI 支持续接，否则再次派发等同于新建会话，不保留上一轮的上下文。
+   * 是否可直接续接原会话。外部 CLI 没有可续接的句柄时，只能将父会话保存的派发记录交接给独立的 CLI 会话。
    */
   resumable: boolean
 }

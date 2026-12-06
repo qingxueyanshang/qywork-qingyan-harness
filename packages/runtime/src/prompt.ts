@@ -721,14 +721,14 @@ export function buildTailNotes(input: {
             `- subagentId \`${item.id}\`：${item.name}，${SUBAGENT_KIND_LABEL[item.kind]}，${
               item.kind === 'cli' ? '使用该 CLI 自身的模型' : `模型「${item.label}」`
             }，${SUBAGENT_STATUS[item.status]}${
-              item.resumable ? '' : '，不可续接：缺少会话号，再次派发时不保留上一轮上下文'
+              item.resumable ? '' : '，不能续接原 CLI 会话；再次派发时用已保存的指令和回执摘录交接'
             }`,
         )
         .join('\n') || '- 本会话尚无子 agent'
     notes.push({
       content:
         `## 本会话的子 agent（本次运行快照）\n${list}\n\n` +
-        '向已有子 agent 派发任务时，subagent 填写此处的 id，子 agent 在原上下文中继续执行。',
+        '向已有子 agent 派发任务时，subagent 填写此处的 id 或唯一名称。',
       group: 'workspaceState',
     })
   }

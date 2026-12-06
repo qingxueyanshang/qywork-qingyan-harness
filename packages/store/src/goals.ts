@@ -210,6 +210,35 @@ function load(
   return { ok: true, goal }
 }
 
+/** 复制目标的完整修订序列，保留目标顺序。当前目标处于 active 时追加暂停事件，不启动自动继续。 */
+export function forkGoalEvents(
+  store: Store,
+  source: ConversationId,
+  target: ConversationId,
+  ids: Map<string, string>,
+): void {
+  const rows = store.db
+    .query<{ goal_id: string; snapshot: string }, [string]>(
+      'SELECT goal_id,snapshot FROM goal_events WHERE conversation_id=? ORDER BY goal_id,revision',
+    )
+    .all(source)
+  for (const row of rows) {
+    if (!ids.has(row.goal_id)) ids.set(row.goal_id, newGoalId())
+    const goal = JSON.parse(row.snapshot) as Goal
+    append(store, { ...goal, id: ids.get(row.goal_id)! as Goal['id'], conversationId: target })
+  }
+  const current = currentGoal(store, target)
+  if (current?.status === 'active') {
+    const paused = updateGoal(store, {
+      conversationId: target,
+      goalId: current.id,
+      revision: current.revision,
+      action: 'pause',
+    })
+    if (!paused.ok) throw new Error(paused.message)
+  }
+}
+
 function commit(store: Store, goal: Goal, patch: Partial<Goal>): GoalWriteResult {
   const next: Goal = { ...goal, ...patch, revision: goal.revision + 1, updatedAt: Date.now() }
   append(store, next)

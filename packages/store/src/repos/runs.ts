@@ -612,6 +612,7 @@ export function listRunContextSnapshots(
 /** 只在包内使用：历史页（`messages.ts`）按同一份映射读取 run 行。 */
 export function rowToRun(r: RunRow): Run {
   return {
+    ...(r.inherited ? { inherited: true as const } : {}),
     id: r.id,
     conversationId: r.conversation_id,
     workspaceId: r.workspace_id,

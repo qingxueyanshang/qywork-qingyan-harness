@@ -10,7 +10,7 @@
  * 接口定义在上层，实现由下层注入（`SinkPort` 采用同一做法）。
  */
 
-import type { ConversationId, Step, Workspace } from '@qywork/core'
+import type { Conversation, ConversationId, Step, Workspace } from '@qywork/core'
 import type { CurrentEnvelope, OfficeHost, panelEnvelopeFor, QyConfig } from '@qywork/runtime'
 import type { ScheduleClaim, Store } from '@qywork/store'
 import type { BrowserPages } from '../browser/remote/pages.ts'
@@ -67,6 +67,8 @@ export interface ApiDeps {
    * 报告为删除失败会使用户再次删除，而那一次收到的是 404。
    */
   collectGarbage(): { removed: number }
+  /** 子 agent 正在运行时不复制，返回 null。 */
+  forkConversation(sourceId: ConversationId, title: string): Promise<Conversation | null>
   /**
    * 把工具结果中的图像引用还原为字节（`loadToolImages`）。理由同 `collectGarbage`：只提供读取这一种能力。
    */

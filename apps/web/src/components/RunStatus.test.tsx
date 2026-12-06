@@ -75,7 +75,7 @@ async function mount() {
 async function afterPreviousRun() {
   const store = await import('../lib/store/index.ts')
   sendBefore ??= store.client.send.bind(store.client)
-  ;(store.client as unknown as { send: (cmd: unknown) => void }).send = () => {}
+  store.client.send = () => true
   store.setState({
     activeConversation: CV,
     views: {

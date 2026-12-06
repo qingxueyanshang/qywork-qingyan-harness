@@ -444,13 +444,12 @@ export class QyClient {
    * 切换模型后界面没有变化，与「服务端尚未响应」无法区分，
    * 即 C1 第 2 款所指的静默 no-op。
    *
-   * 通过已有的拒绝回执通道报告，而不是抛出异常：各调用点都是同步 `void` 函数，
-   * 各自 try/catch 会在每个调用点重复同一处理。
+   * 发生连接错误时通过已有的拒绝回执通道报告；返回值仅表示本次是否已写入连接，不代表服务端已经受理。
    */
-  send(cmd: ClientCommand): void {
+  send(cmd: ClientCommand): boolean {
     if (this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(cmd))
-      return
+      return true
     }
     this.opts.onRejected({
       type: 'command.rejected',
@@ -458,10 +457,10 @@ export class QyClient {
       reason: 'not_ready',
       // 仍在自动重连时不提示重新打开应用：重连成功后直接重试即可。
       message: this.closed ? '连接已断开，请重新打开应用' : '连接已断开，正在重新连接',
-      // 幂等键原样回传，与服务端回执的规则一致：接收方据此定位对应的操作，
-      // 按回车时乐观写入的忙碌状态须依靠它才能撤销。
+      // 幂等键与服务端的拒绝回执保持一致。
       ...('clientRequestId' in cmd ? { clientRequestId: cmd.clientRequestId } : {}),
     })
+    return false
   }
 
   /**

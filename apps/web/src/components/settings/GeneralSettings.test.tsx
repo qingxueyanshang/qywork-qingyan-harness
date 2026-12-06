@@ -39,6 +39,7 @@ beforeAll(async () => {
   originalSend = store.client.send
   store.client.send = (command) => {
     commands.push(command)
+    return true
   }
   store.client.api = async <T,>(path: string, init?: RequestInit): Promise<T> => {
     if (path === '/api/models')

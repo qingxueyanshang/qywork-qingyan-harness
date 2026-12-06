@@ -133,9 +133,9 @@ export async function runCli(
     a === '{effort_args}'
       ? effortArgs
       : [
-          a
-            .replaceAll('{prompt}', input.prompt + REPORT_CONTRACT)
-            .replaceAll('{session}', input.resume ?? ''),
+          a.replace(/\{prompt\}|\{session\}/g, (key) =>
+            key === '{prompt}' ? input.prompt + REPORT_CONTRACT : (input.resume ?? ''),
+          ),
         ],
   )
 

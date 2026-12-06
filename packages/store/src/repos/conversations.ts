@@ -18,6 +18,8 @@ export function createConversation(
   store: Store,
   input: {
     workspaceId: WorkspaceId
+    /** 文件与会话行需要使用同一目录名时，由调用方预分配。 */
+    id?: ConversationId
     /** 接口名。与 `model` 成对，创建会话时即确定，不由下游推测。 */
     provider: string
     model: string
@@ -33,7 +35,7 @@ export function createConversation(
 ): Conversation {
   const now = Date.now()
   const conv: Conversation = {
-    id: newConversationId(),
+    id: input.id ?? newConversationId(),
     workspaceId: input.workspaceId,
     title: input.title ?? '',
     provider: input.provider,

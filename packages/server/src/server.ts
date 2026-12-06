@@ -79,6 +79,7 @@ import { renameCloudConversations } from './cloud/rename.ts'
 import { cloudSkillPort } from './cloud/skills/port.ts'
 import { CommandTaskTable } from './command-tasks/table.ts'
 import { handleCommand, reject } from './commands.ts'
+import { forkWithAttachments } from './conversations/fork.ts'
 import type { SocketData } from './deps.ts'
 import { DesktopBridge } from './desktop/bridge.ts'
 import { desktopCapability } from './desktop/capability.ts'
@@ -782,6 +783,10 @@ export function serve(opts: ServeOptions) {
               topLevelPanelEnvelope(sessionDeps, workspace, id, options),
             watchGit: () => gitWatch.retarget(),
             collectGarbage,
+            forkConversation: (id, title) =>
+              forkWithAttachments(opts.store, content, id, title, (owner) =>
+                owner === id ? subagents.has(id) : runs.isBusy(owner),
+              ),
             loadToolImages: (steps) => loadToolImages(opts.store, content, steps),
             closeBrowserPages: (conversationId) =>
               browser?.closeConversation(conversationId) ?? Promise.resolve(),
