@@ -375,28 +375,33 @@ describe('摘要段失败不回退收纳段', () => {
   })
 })
 
-describe('摘要预算：取两者较小值，全程按 token 计', () => {
-  test('有观测时取 min(headroom, p95)', async () => {
-    const seen: number[] = []
-    await compact(input({ typicalSummaryTokens: 300 }), async (_p, b) => {
-      seen.push(b)
+describe('摘要预算与篇幅指引：容量上限取 headroom，历史分位数只作篇幅指引', () => {
+  test('有观测时提示词按 min(headroom, p95) 指引篇幅，输出容量上限仍取真实 headroom', async () => {
+    const seen: { prompt: string; budget: number }[] = []
+    await compact(input({ projectionBudget: 2_000, typicalSummaryTokens: 300 }), async (p, b) => {
+      seen.push({ prompt: p, budget: b })
       return '摘要'
     })
-    expect(seen[0]).toBe(300)
+    // 300 * 0.6 = 180，向下舍入到 50 的倍数为 150 字；协议输出上限不受较小历史分位数压低。
+    expect(seen[0]!.prompt).toContain('篇幅大致不超过 150 字，无需逐字计数')
+    expect(seen[0]!.prompt).not.toContain('字以内')
+    expect(seen[0]!.budget).toBeGreaterThan(300)
+    expect(seen[0]!.budget).toBeLessThan(2_000)
   })
 
-  test('无观测时取 headroom，不使用固定比例', async () => {
-    const seen: number[] = []
-    await compact(input({ projectionBudget: 900, typicalSummaryTokens: null }), async (_p, b) => {
-      seen.push(b)
+  test('无观测时篇幅指引与容量上限均取 headroom，不使用固定比例', async () => {
+    const seen: { prompt: string; budget: number }[] = []
+    await compact(input({ projectionBudget: 900, typicalSummaryTokens: null }), async (p, b) => {
+      seen.push({ prompt: p, budget: b })
       return '摘要'
     })
     // 事实清单优先占用预算，摘要使用剩余部分，因此摘要预算为正且小于总预算。
-    expect(seen[0]!).toBeGreaterThan(0)
-    expect(seen[0]!).toBeLessThan(900)
+    expect(seen[0]!.budget).toBeGreaterThan(0)
+    expect(seen[0]!.budget).toBeLessThan(900)
+    expect(seen[0]!.prompt).toContain('无需逐字计数')
   })
 
-  test('预算随输入的可用空间变化，不由原文长度决定', async () => {
+  test('容量上限随输入的可用空间变化，不由原文长度决定', async () => {
     const seen: number[] = []
     const capture = async (_p: string, b: number) => {
       seen.push(b)
@@ -619,7 +624,7 @@ describe('摘要块：旧块原样保留，新块只覆盖本次折叠的区段'
      * 失败形状：地址占被合并各块的三成至五成，按 token 预算的一半换算的字数上限只有原文的 15%–30%，
      * 小于地址本身的总长，模型只能删去地址。上限须容纳全部地址，其余叙述减半；输出上限取被合并各块之和。
      */
-    test('合并提示词写明地址的用途，字数上限容纳全部地址并把叙述减半', async () => {
+    test('合并提示词写明地址的用途，以粗略篇幅容纳全部地址与减半叙述且不要求逐字计数', async () => {
       const address = (i: number) =>
         `[message:rn_0mwfr5j2b${String(i).padStart(4, '0')}kl:st_0mwfr5j2b0001c6p${i}]`
       const dense = (from: number) =>
@@ -627,7 +632,7 @@ describe('摘要块：旧块原样保留，新块只覆盖本次折叠的区段'
           { length: 30 },
           (_, k) => `- 「模块${from + k}」：发布，无阻断条目。${address(from + k)}`,
         ).join('\n')
-      // 第二段重复引用第一段的一个地址：上限按去重后的地址计。
+      // 第二段重复引用第一段的一个地址：篇幅目标按去重后的地址计。
       const addressed = [
         block(dense(0), 'ms_000'),
         block(`${dense(30)}\n- 复核：${address(0)}`, 'ms_001'),
@@ -650,9 +655,10 @@ describe('摘要块：旧块原样保留，新块只覆盖本次折叠的区段'
       const occurrences = merged.join('\n').match(/\[message:[^\]]+\]/g)!
       const unique = [...new Set(occurrences)].join('').length
       const narrative = merged.join('').length - occurrences.join('').length
-      expect(merge.prompt).toContain(
-        `整段控制在 ${unique + Math.floor(narrative / 2)} 字以内**，其中原文地址约 ${unique} 字`,
-      )
+      const targetChars = Math.floor((unique + Math.floor(narrative / 2)) / 100) * 100
+      expect(merge.prompt).toContain(`篇幅大致不超过 ${targetChars} 字，无需逐字计数`)
+      expect(merge.prompt).not.toContain('字以内')
+      expect(merge.prompt).not.toContain('其中原文地址约')
       expect(unique).toBeGreaterThan(Math.floor(merged.join('').length * 0.3))
       expect(merge.prompt).toContain('原文只能凭这些地址用 read_history 取回')
       expect(merge.prompt).toContain('几个条目合并为一条时，附上这几条的全部地址')
@@ -722,29 +728,99 @@ describe('摘要块：旧块原样保留，新块只覆盖本次折叠的区段'
         apiKey: 'sk-test',
         baseUrl: 'http://127.0.0.1:9',
       })
-      const trace = createSummaryTrace(persist as never, 'rn_t' as never, 5, adapter, {
+      const settled: { id: string; summaryTextTokens: number | null | undefined }[] = []
+      const usage = {
         inputTokens: 0,
         outputTokens: 0,
         cachedTokens: null,
         cacheWriteTokens: null,
         reasoningTokens: 0,
         cost: 0,
-        currency: 'USD',
-        turns: [],
-      })
+        currency: 'USD' as const,
+        turns: [] as { turnIndex: number }[],
+      }
+      const persistWithSettle = {
+        ...persist,
+        settleRequest: (
+          id: string,
+          _status: string,
+          _u: unknown,
+          _code: string | null,
+          _finish?: string,
+          _msg?: string | null,
+          _anchored?: boolean,
+          _discard?: boolean,
+          summaryTextTokens?: number | null,
+        ) => {
+          settled.push({ id, summaryTextTokens })
+        },
+      }
+      const trace = createSummaryTrace(
+        persistWithSettle as never,
+        'rn_t' as never,
+        5,
+        adapter,
+        usage as never,
+      )
       const r = await compact({ ...over(), trace }, async (p, _budget, t) => {
-        t!.open({
+        const req = {
           model: 'deepseek-flash',
           system: [],
-          messages: [{ role: 'user', content: p }],
+          messages: [{ role: 'user' as const, content: p }],
           tools: [],
           maxOutputTokens: null,
-        })
-        return isMerge(p) ? '合并后的较早摘要' : '新摘要'
+        }
+        // 第一次摘要模拟一次暂时故障重发：两次尝试均属于 turnIndex 5，第二次摘要属于 turnIndex 6。
+        if (isMerge(p)) {
+          const firstAttempt = t!.open(req, adapter, 0)
+          t!.settle(firstAttempt, 'rejected', null, 'provider_unavailable')
+          const retryAttempt = t!.open(req, adapter, 1)
+          t!.settle(
+            retryAttempt,
+            'received',
+            {
+              inputTokens: 100,
+              outputTokens: 40,
+              cachedTokens: null,
+              cacheWriteTokens: null,
+              reasoningTokens: 0,
+              source: 'provider',
+            },
+            null,
+            'stop',
+            null,
+            25,
+          )
+          return '合并后的较早摘要'
+        }
+        const id = t!.open(req, adapter, 0)
+        t!.settle(
+          id,
+          'received',
+          {
+            inputTokens: 200,
+            outputTokens: 60,
+            cachedTokens: null,
+            cacheWriteTokens: null,
+            reasoningTokens: 0,
+            source: 'provider',
+          },
+          null,
+          'stop',
+          null,
+          35,
+        )
+        return '新摘要'
       })
       expect(r.status === 'compacted' && r.summarized).toBe(true)
-      expect(keys).toEqual(['5.0', '6.0'])
+      expect(keys).toEqual(['5.0', '5.1', '6.0'])
       expect(trace.opened).toBe(2)
+      expect(usage.turns.map((item) => item.turnIndex)).toEqual([5, 6])
+      expect(settled).toEqual([
+        { id: 'pr_1', summaryTextTokens: undefined },
+        { id: 'pr_2', summaryTextTokens: 25 },
+        { id: 'pr_3', summaryTextTokens: 35 },
+      ])
     })
 
     test('多块旧摘要远超预算（含大量原文地址）时合并全部旧块并按目标空间收敛，不再报 no_headroom', async () => {
@@ -809,7 +885,10 @@ describe('摘要块：旧块原样保留，新块只覆盖本次折叠的区段'
       expect(prompts[0]).toContain('精简重压为一段')
       expect(budgets[0]).toBeGreaterThan(0)
       expect(budgets[0]).toBeLessThan(1_500)
-      expect(prompts[0]).toContain(`目标约 ${budgets[0]} token`)
+      expect(prompts[0]).toContain('篇幅大致不超过 ')
+      expect(prompts[0]).toContain('无需逐字计数')
+      expect(prompts[0]).not.toContain('字以内')
+      expect(prompts[0]).not.toContain('token）')
       expect(r.manifest.summaries).toEqual([
         block('精简后的历史摘要', 'ms_001'),
         block('新一段摘要', 'ms_004'),
@@ -1060,6 +1139,77 @@ describe('「在预算内」检查', () => {
       { text: '收敛后的旧摘要', through: { messageId: 'ms_001' as MessageId } },
       { text: '本段新摘要', through: { messageId: 'ms_004' as MessageId } },
     ])
+  })
+
+  test('新增执行记录包含大量工具地址且历史分位数较小时，仍执行单次合并并补齐单旧块地址', async () => {
+    const mk = (idx: number, repeat: number) => ({
+      text:
+        `## 用户要求的更改与补充\n按 [message:ms_${idx}] 保持阈值 ${idx * 10}。\n` +
+        `## 已完成与产出\n产出 src/out_${idx}.ts [action:rn_${idx}:1]。\n` +
+        `## 关键发现与结论\n${'阶段核实结论。'.repeat(repeat)}`,
+      through: { messageId: `ms_00${idx}` as MessageId },
+    })
+    const manyActions: CompactionAction[] = Array.from({ length: 51 }, (_, i) => ({
+      afterMessages: 1,
+      stepId: `rn_fold:st_0000000${String(i).padStart(4, '0')}`,
+      tool: 'read_file',
+      status: 'success',
+      actionKind: 'read',
+      category: 'files',
+      target: `src/module_${i}.ts`,
+      summary: `读取模块 ${i}`,
+    }))
+    const twoBlocks = [mk(1, 140), mk(2, 140)]
+    const prompts: string[] = []
+    const r = await compact(
+      input({
+        previous: {
+          ...previous,
+          revision: 2,
+          summaries: twoBlocks,
+          condensedThrough: twoBlocks[1]!.through,
+        },
+        actions: manyActions,
+        projectionBudget: 3_500,
+        contextWindow: 1_048_576,
+        typicalSummaryTokens: 300,
+        condensedRegionTokens: 30_000,
+      }),
+      async (p) => {
+        prompts.push(p)
+        return '## 已完成与产出\n两段旧结论与新记录已合并。'
+      },
+    )
+    expect(prompts).toHaveLength(1)
+    if (r.status !== 'compacted' || !r.summarized) throw new Error(JSON.stringify(r))
+    expect(r.manifest.summaries).toHaveLength(1)
+    expect(r.manifest.summaries[0]!.text).toContain('[action:rn_1:1]')
+    expect(r.manifest.summaries[0]!.text).toContain('[action:rn_2:1]')
+
+    // 单块旧摘要被单次合并替换时同样补齐缺失的真实原文地址。
+    const singlePrompts: string[] = []
+    const single = await compact(
+      input({
+        previous: {
+          ...previous,
+          revision: 2,
+          summaries: [mk(9, 250)],
+          condensedThrough: { messageId: 'ms_009' as MessageId },
+        },
+        projectionBudget: 3_500,
+        contextWindow: 1_048_576,
+        typicalSummaryTokens: 300,
+        condensedRegionTokens: 30_000,
+      }),
+      async (p) => {
+        singlePrompts.push(p)
+        return '## 已完成与产出\n单旧块与新记录已合并。'
+      },
+    )
+    expect(singlePrompts).toHaveLength(1)
+    if (single.status !== 'compacted' || !single.summarized) throw new Error(JSON.stringify(single))
+    expect(single.manifest.summaries[0]!.text).toContain('[message:ms_9]')
+    expect(single.manifest.summaries[0]!.text).toContain('[action:rn_9:1]')
   })
 
   test('多块旧摘要原文地址占输出预算过半时退回两阶段合并', async () => {

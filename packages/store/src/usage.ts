@@ -309,34 +309,25 @@ export function pruneUsage(store: Store, before: number): number {
 }
 
 /**
- * 摘要调用**实际输出长度**的分位数（输出 token）。
+ * 摘要调用**完整正文估算长度**的分位数（估算 token，不含思考）。
  *
- * 压缩的摘要预算取可容纳长度与实际所需长度的较小者，本函数给出后者：
- * 预留长度由分布决定，不由人为设定的上限决定。取 p95 而不是最大值：硬上限另有
- * `headroom` 一层，此处只需覆盖常见情况；超出预算的那次会被截断作废检查捕获，
- * 并作为一个更大的样本进入下一次的分布。
- *
- * 没有任何观测时返回 null（冷启动），调用方改为仅使用 headroom。
+ * 只采样已写入 `summary_text_tokens` 的正常摘要请求：计费口径的 `provider_output_tokens`
+ * 包含思考量，直接取样会把摘要篇幅指引放大数十倍；迁移前的存量行与历史账本行不含正文估算，
+ * 不参与采样。没有任何观测时返回 null（冷启动），调用方改为仅使用 headroom。
  */
 export function summaryOutputPercentile(
   store: Store,
   workspaceId: string,
   percentile: number,
 ): number | null {
-  // 当前摘要统一来自 provider_requests；历史独立摘要只在账本中。
-  // 当前轮次费用记为 kind=run，不会与历史摘要样本重复。
   const rows = store.db
-    .query<{ output_tokens: number }, [string, string]>(
-      `SELECT output_tokens FROM (
-         SELECT pr.provider_output_tokens AS output_tokens
-           FROM provider_requests pr JOIN runs r ON r.id = pr.run_id
-          WHERE pr.purpose = 'summary' AND r.workspace_id = ? AND pr.provider_output_tokens > 0
-         UNION ALL
-         SELECT output_tokens FROM usage_ledger
-          WHERE kind = 'summary' AND workspace_id = ? AND output_tokens > 0)
-        ORDER BY output_tokens ASC`,
+    .query<{ output_tokens: number }, [string]>(
+      `SELECT pr.summary_text_tokens AS output_tokens
+         FROM provider_requests pr JOIN runs r ON r.id = pr.run_id
+        WHERE pr.purpose = 'summary' AND r.workspace_id = ? AND pr.summary_text_tokens > 0
+        ORDER BY pr.summary_text_tokens ASC`,
     )
-    .all(workspaceId, workspaceId)
+    .all(workspaceId)
   if (rows.length === 0) return null
   const index = Math.min(rows.length - 1, Math.floor(rows.length * percentile))
   return rows[index]!.output_tokens

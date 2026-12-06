@@ -428,7 +428,7 @@ export interface CompactionInput {
   summarySink?: Pick<SinkPort, 'land'>
   /** 当前模型窗口，用于判断能否将本就全部需要改写的旧摘要与新增记录一次交接。 */
   contextWindow?: number
-  /** 摘要输出长度的常态观测值（token，p95）。无观测时为 null，此时预算等于 headroom。 */
+  /** 摘要正文估算长度的常态观测值（token，p95），仅作提示词篇幅指引。无观测时为 null，此时按 headroom 指引。 */
   typicalSummaryTokens: number | null
   /** 被摘要替换的区段在收纳之后的占用（token），即「必须更小」检查的右侧。 */
   condensedRegionTokens: number
@@ -497,6 +497,7 @@ export interface SummaryTrace {
     errorCode: string | null,
     finishReason?: string,
     errorMessage?: string | null,
+    summaryTextTokens?: number | null,
   ): void
 }
 
@@ -586,20 +587,17 @@ export async function compact(
   const singleShotNetRoom = combined
     ? singleShotHeadroom - Math.max(0, input.projectionBudget - replaced + 1)
     : 0
-  const singleShotBudget = combined
-    ? input.typicalSummaryTokens === null
-      ? singleShotHeadroom
-      : Math.min(singleShotHeadroom, input.typicalSummaryTokens)
-    : 0
-  const uniqueAddressTokens = combined
-    ? estimateText(
-        [
-          ...new Set(
-            [...kept.map((block) => block.text), ...segments].join('\n').match(ADDRESS) ?? [],
-          ),
-        ].join(' '),
-        input.density,
+  const factsAddresses = new Set(factsContent(facts).match(ADDRESS) ?? [])
+  // 将被单次合并替换的旧块中、事实清单尚未覆盖的真实原文地址。门禁与生成后补齐共用同一集合；
+  // 新增执行记录已由输入上限约束，不按输出义务全量计入，同时保证单块旧摘要替换时也校验回查地址。
+  const carriedOldAddresses = combined
+    ? [...new Set(kept.flatMap(({ text }) => text.match(ADDRESS) ?? []))].filter(
+        (address) =>
+          !address.includes('…') && !address.includes('...') && !factsAddresses.has(address),
       )
+    : []
+  const carriedAddressTokens = carriedOldAddresses.length
+    ? estimateText(carriedOldAddresses.join(' '), input.density)
     : 0
   const singleShotInputLimit = input.contextWindow
     ? Math.min(Math.floor(input.contextWindow / 2), MAX_SINGLE_SHOT_INPUT_TOKENS)
@@ -608,9 +606,8 @@ export async function compact(
     !!combined &&
     singleShotHeadroom >= MIN_SINGLE_SHOT_SUMMARY_TOKENS &&
     singleShotNetRoom >= MIN_SINGLE_SHOT_SUMMARY_TOKENS &&
-    singleShotBudget >= MIN_SINGLE_SHOT_SUMMARY_TOKENS &&
-    uniqueAddressTokens <=
-      Math.floor(Math.min(singleShotBudget, singleShotNetRoom) * MAX_SINGLE_SHOT_ADDRESS_SHARE) &&
+    carriedAddressTokens <=
+      Math.floor(Math.min(singleShotHeadroom, singleShotNetRoom) * MAX_SINGLE_SHOT_ADDRESS_SHARE) &&
     estimateText(
       `${combined}\n${segments.join('\n')}${factsContent(facts)}${input.todos ?? ''}`,
       input.density,
@@ -637,9 +634,13 @@ export async function compact(
     }
   }
   const headroom = headroomAfter(room, retained(), fold, input.density)
-  const budget =
-    input.typicalSummaryTokens === null ? headroom : Math.min(headroom, input.typicalSummaryTokens)
-  if (budget <= 0) return summaryFailed('no_headroom', '折叠后仍没有容纳摘要的空间')
+  if (headroom <= 0) return summaryFailed('no_headroom', '折叠后仍没有容纳摘要的空间')
+  // 历史分位数只作提示词篇幅指引，不充当协议容量上限，避免较小的历史观测截断正常摘要。
+  const guideFloor = combine ? carriedAddressTokens * 2 : 1
+  const promptGuide =
+    input.typicalSummaryTokens === null
+      ? headroom
+      : Math.min(headroom, Math.max(guideFloor, input.typicalSummaryTokens))
 
   let summary: string | null
   try {
@@ -648,10 +649,10 @@ export async function compact(
         combine && combined ? [combined, ...segments] : segments,
         retained(),
         input.todos,
-        budget,
+        promptGuide,
         facts,
       ),
-      budget,
+      headroom,
       input.trace,
     )
   } catch (err) {
@@ -667,17 +668,11 @@ export async function compact(
   if (!summary?.trim()) return summaryFailed('summary_empty', '摘要为空或被输出上限截断')
   const netRoom = headroom - Math.max(0, input.projectionBudget - replaced + 1)
   if (netRoom <= 0) return summaryFailed('not_smaller', '新投影不小于被替换的内容')
-  const oldAddresses =
-    combine && kept.length > 1
-      ? [...new Set(kept.flatMap(({ text }) => text.match(ADDRESS) ?? []))].filter(
-          (address) => !address.includes('…') && !address.includes('...'),
-        )
-      : []
+  const oldAddresses = combine ? carriedOldAddresses : []
   // 被替换的旧块可能含有模型未引用的原文地址；裁剪前补齐缺项，使完整摘要也可回查。
-  const factsAddresses = new Set(factsContent(facts).match(ADDRESS) ?? [])
   const missingAddresses = (text: string) => {
     const present = new Set(text.match(ADDRESS) ?? [])
-    return oldAddresses.filter((address) => !factsAddresses.has(address) && !present.has(address))
+    return oldAddresses.filter((address) => !present.has(address))
   }
   if (oldAddresses.length) {
     const missing = missingAddresses(summary)
@@ -1242,14 +1237,11 @@ function buildSummaryPrompt(
     SUMMARY_SECTIONS +
     `**不要复述工具调用过程**，只保留结论与产物；失败尝试的细节与重复的确认可以省略。\n\n` +
     /*
-     * 字数要求是硬约束，不是排版偏好。
-     *
-     * 摘要以 `max_tokens` 结束时整份作废（不完整的摘要外观完整，比没有摘要更有害）。
-     * 不告知模型预算时，模型按自身习惯输出、超出长度、被截断并作废，摘要段因此始终失败，
-     * 压缩只剩收纳段，占用无法下降，下一次预算依然很小。该循环在小窗口模型上必然出现。
+     * 篇幅指引保留给模型控制整体详略，防止无边界输出触发协议输出上限截断（`max_tokens` 作废整份摘要）。
+     * 不以精确字数红线约束：思考模型面对精确字符上限时会反复逐字计数与改写，耗尽数万思考 token。
      */
-    `**整份摘要控制在 ${Math.max(1, Math.floor(budgetTokens * CHARS_PER_TOKEN_ZH))} 字以内**，` +
-    `正文超出展示预算时只显示节选；请优先保留生效约束、结论和未完成项。\n\n` +
+    `请简明扼要地写出交接摘要，按实际需要精炼表述，篇幅大致不超过 ${roughCharGuide(budgetTokens * CHARS_PER_TOKEN_ZH)} 字，无需逐字计数。` +
+    `优先保留生效约束、关键结论与未完成项；篇幅不足时省略已结束的过程，以完整条目结束。\n\n` +
     /*
      * 定位符必须完整保留在摘要中。
      *
@@ -1264,6 +1256,14 @@ function buildSummaryPrompt(
     `实际保留的事实清单：\n${factsContent(facts)}\n不要重复清单；补充已核实的关系，将相关参考文件的用途、精确路径与来源地址写在一起。\n\n` +
     `执行记录：\n${segments.join('\n')}`
   )
+}
+
+/** 将目标字数向下舍入为粗略篇幅，避免思考模型为满足精确上限反复计数。 */
+function roughCharGuide(chars: number): number {
+  const n = Math.max(1, Math.floor(chars))
+  if (n < 100) return n <= 20 ? n : Math.floor(n / 10) * 10
+  if (n < 1000) return Math.floor(n / 50) * 50
+  return Math.floor(n / 100) * 100
 }
 
 /** 摘要中的原文地址：`[message:…]` 与 `[action:…]`，写法见 `buildSegments`。 */
@@ -1307,7 +1307,7 @@ function buildMergePrompt(
          */
         `\`[message:…]\` 与 \`[action:…]\` 是原文地址：合并之后，原文只能凭这些地址用 read_history 取回。` +
         `合并结果中的每个条目附上它在原段中所附的全部地址；几个条目合并为一条时，附上这几条的全部地址。\n\n` +
-        `**整段控制在 ${naturalLimit} 字以内**，其中原文地址约 ${addressChars} 字。缩短篇幅时优先精简叙述，地址与编号逐个保留。\n\n` +
+        `请精简合并，篇幅大致不超过 ${roughCharGuide(naturalLimit)} 字，无需逐字计数。缩短篇幅时优先精简叙述，地址与编号逐个保留，以完整条目结束。\n\n` +
         blocks.map((block, i) => `### 第 ${i + 1} 段\n${block.text}`).join('\n\n'),
     }
   }
@@ -1337,7 +1337,7 @@ function buildMergePrompt(
       SUMMARY_SECTIONS +
       `\`[message:…]\` 与 \`[action:…]\` 是原文地址，用于凭 read_history 取回原文。` +
       `当前空间紧张，**只必须保留未完成项、生效约束与最终产物的原文地址**；已结束或已被较晚阶段覆盖的早期地址可以省略。\n\n` +
-      `**整段控制在 ${limit} 字以内**（目标约 ${budget.slotTokens} token）。优先保留未完成项、生效约束与最终产物，其余已结束过程高度概括。\n\n` +
+      `请大幅精简合并，篇幅大致不超过 ${roughCharGuide(limit)} 字，无需逐字计数。优先保留未完成项、生效约束与最终产物，其余已结束过程高度概括，以完整条目结束。\n\n` +
       body,
   }
 }

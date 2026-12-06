@@ -2,7 +2,7 @@
 import { expect, spyOn, test } from 'bun:test'
 import { resolve } from 'node:path'
 import { createSummaryTrace } from '@qywork/agent'
-import { buildAdapter, DEFAULT_DENSITY, estimateMessages } from '@qywork/ai'
+import { buildAdapter, DEFAULT_DENSITY, estimateMessages, estimateText } from '@qywork/ai'
 import { emptyBreakdown, emptyOmitted, log } from '@qywork/core'
 import {
   appendMessage,
@@ -11,6 +11,7 @@ import {
   finishRun,
   listProviderRequests,
   Store,
+  summaryOutputPercentile,
   upsertWorkspace,
 } from '@qywork/store'
 import { exportConversationDiagnostics } from './archive.ts'
@@ -445,5 +446,67 @@ test('结束轮次时立即将未完成的请求置为终态，保留未发送�
     ).toBe(true)
   } finally {
     h.store.close()
+  }
+})
+
+test('正常摘要写入还原后的正文估算长度，协议截断时写入 NULL 且返回 null', async () => {
+  let call = 0
+  const provider = Bun.serve({
+    port: 0,
+    async fetch(req) {
+      await req.text()
+      call++
+      if (call === 1) {
+        const rows = [
+          {
+            choices: [
+              { delta: { reasoning_content: '大量内部思考'.repeat(500) }, finish_reason: null },
+            ],
+          },
+          { choices: [{ delta: { content: '已完成处理 [message:1]。' }, finish_reason: null }] },
+          { choices: [], usage: { prompt_tokens: 40, completion_tokens: 50_000 } },
+          { choices: [{ delta: {}, finish_reason: 'stop' }] },
+        ]
+        return new Response(sse(rows), { headers: { 'content-type': 'text/event-stream' } })
+      }
+      const rows = [
+        { choices: [{ delta: { content: '被截断的不完整摘要' }, finish_reason: null }] },
+        { choices: [], usage: { prompt_tokens: 40, completion_tokens: 128 } },
+        { choices: [{ delta: {}, finish_reason: 'length' }] },
+      ]
+      return new Response(sse(rows), { headers: { 'content-type': 'text/event-stream' } })
+    },
+  })
+  const h = fixture(`http://127.0.0.1:${provider.port}/v1`)
+  try {
+    const summarize = makeSummarizer({ profile: () => h.profile })
+    const fullPrompt =
+      '请处理 [message:ms_0mx1234567890abcdef]、[message:ms_0mx1234567890abcdeg] 与 [action:rn_0mx1234567890abcdef:st_0mx1234567890abcdef] 的记录。'
+    const okText = await summarize(fullPrompt, 500, h.trace)
+    expect(okText).toBe('已完成处理 [message:ms_0mx1234567890abcdef]。')
+    const truncated = await summarize(fullPrompt, 128, h.trace)
+    expect(truncated).toBeNull()
+
+    const expectedTokens = estimateText(okText!, buildAdapter(h.profile).spec.density)
+    const stored = h.store.db
+      .query<
+        {
+          turn_index: number
+          provider_output_tokens: number | null
+          summary_text_tokens: number | null
+        },
+        [string]
+      >(
+        'SELECT turn_index, provider_output_tokens, summary_text_tokens FROM provider_requests WHERE run_id = ? ORDER BY turn_index',
+      )
+      .all(h.run.id)
+    expect(stored).toEqual([
+      { turn_index: 0, provider_output_tokens: 50_000, summary_text_tokens: expectedTokens },
+      { turn_index: 1, provider_output_tokens: 128, summary_text_tokens: null },
+    ])
+    expect(summaryOutputPercentile(h.store, h.ws.id, 0.95)).toBe(expectedTokens)
+  } finally {
+    h.store.close()
+    await provider.stop(true)
   }
 })

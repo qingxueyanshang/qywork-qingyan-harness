@@ -16,6 +16,7 @@ import {
 import {
   buildAdapter,
   type ChatRequest,
+  estimateText,
   failureDiagnostics,
   ProviderError,
   type ProviderEvent,
@@ -181,14 +182,18 @@ export function makeSummarizer(opts: SummarizerOptions): Summarizer {
         continue
       }
 
-      trace.settle(requestId, 'received', usage, null, done?.rawStopReason)
+      const completedNormally =
+        !!done && (done.stopReason === 'end_turn' || done.stopReason === 'stop_sequence')
+      const restored = completedNormally ? references.restore(text.trim()) : ''
+      const summaryTextTokens = restored ? estimateText(restored, adapter.spec.density) : null
+      trace.settle(requestId, 'received', usage, null, done?.rawStopReason, null, summaryTextTokens)
       if (!done || done.stopReason === 'max_tokens') return null
       if (done.stopReason !== 'end_turn' && done.stopReason !== 'stop_sequence') {
         throw new Error(
           done.refusal?.explanation || `摘要未完成：${done.rawStopReason || done.stopReason}`,
         )
       }
-      return references.restore(text.trim()) || null
+      return restored || null
     }
   }
 }

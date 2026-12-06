@@ -3044,4 +3044,68 @@ describe('完整首请求的 10 万 token 目标、投递预算分离与超支�
     expect(grantedBudget).toBeGreaterThanOrEqual(1_000)
     store.close()
   })
+
+  test('大窗口常规压缩保留可行投影预算上限，不因保底钳制逼出多余旧摘要合并', async () => {
+    const { store, ws, conv } = fresh(0)
+    try {
+      const m0 = turn(store, ws.id, conv.id, '阶段一任务', fillTokens(25_000))
+      const m1 = turn(store, ws.id, conv.id, '阶段二任务', fillTokens(25_000))
+      for (let i = 0; i < 8; i++) {
+        turn(store, ws.id, conv.id, `后续核对 ${i}`, fillTokens(20_000))
+      }
+      setCompactionManifest(store, conv.id, {
+        revision: 2,
+        summaries: [
+          {
+            text: `阶段一总结：${'已核实结论与产出路径。'.repeat(160)}`,
+            through: { messageId: m0 },
+          },
+          {
+            text: `阶段二总结：${'已完成方案与边界确认。'.repeat(120)}`,
+            through: { messageId: m1 },
+          },
+        ],
+        condensedThrough: { messageId: m1 },
+        compactedMessageCount: 2,
+        facts: {
+          filesTouched: [],
+          openItems: [],
+          userConstraints: Array.from(
+            { length: 10 },
+            (_, i) => `约束 ${i}：${'严格保持原有接口与格式规范。'.repeat(8)}`,
+          ),
+        },
+        createdAt: Date.now(),
+      })
+      const h = await history(store, conv.id)
+      const prompts: string[] = []
+      const budgets: number[] = []
+      const p = port(store, conv.id, async (prompt, budget) => {
+        prompts.push(prompt)
+        budgets.push(budget)
+        return '阶段三新增摘要。'
+      })
+      const occ = 25_000 + estimateMessages(p.project(h), DEFAULT_DENSITY)
+      const out = await p.run({
+        trigger: 'idle',
+        model: 'm',
+        latestUnitSeen: true,
+        occupancy: occ,
+        estimatedOccupancy: occ,
+        measure: measureOf(h),
+        contextWindow: 1_048_576,
+        compactPercent: 40,
+        density: DEFAULT_DENSITY,
+      })
+      if (out.status !== 'compacted' || !out.summarized) throw new Error(JSON.stringify(out))
+      // 1M 窗口保留了完整 summaryRoom（16,384）而不是被 3,000 钳制，旧摘要得以原样保留，只追加新段。
+      expect(prompts).toHaveLength(1)
+      expect(prompts[0]).toContain('本次只为以下执行记录写新的一段')
+      expect(budgets[0]!).toBeGreaterThan(3_000)
+      expect(out.manifest.summaries).toHaveLength(3)
+      expect(out.manifest.contextAfter!.total).toBeLessThanOrEqual(COMPACTION_TARGET_TOKENS)
+    } finally {
+      store.close()
+    }
+  })
 })

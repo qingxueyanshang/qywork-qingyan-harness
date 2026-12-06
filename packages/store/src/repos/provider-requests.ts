@@ -203,13 +203,14 @@ export function settleProviderRequest(
   finishReason = '',
   errorMessage: string | null = null,
   anchored = false,
+  summaryTextTokens: number | null = null,
 ): void {
   store.db
     .query(
       `UPDATE provider_requests
        SET status = ?, provider_input_tokens = ?, provider_output_tokens = ?,
            provider_cached_tokens = ?, provider_cache_write_tokens = ?,
-           provider_cache_write_1h_tokens = ?, error_code = ?,
+           provider_cache_write_1h_tokens = ?, summary_text_tokens = ?, error_code = ?,
            finish_reason = ?, error_message = ?, completed_at = ?, anchored = ?
        WHERE id = ?`,
     )
@@ -220,6 +221,7 @@ export function settleProviderRequest(
       usage?.cachedTokens ?? null,
       usage?.cacheWriteTokens ?? null,
       usage?.cacheWrite1hTokens ?? null,
+      summaryTextTokens,
       errorCode,
       finishReason,
       errorMessage,

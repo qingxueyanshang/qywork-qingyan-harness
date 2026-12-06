@@ -591,7 +591,8 @@ export class RuntimeCompaction implements CompactionPort {
       plan = planFor(units[foldIndex]!)
     }
     if (condenseIndex >= 0 && plan.target <= targetTotal) {
-      const reserve = Math.min(plan.projectionBudget, COMPACTION_PROJECTION_FLOOR_TOKENS)
+      // 保留完整折叠点已算出的可行投影预算，不按保底值钳制，避免常规压缩反复把摘要空间压窄到触发旧块合并。
+      const reserve = plan.projectionBudget
       const fits = (p: typeof plan) => p.target <= targetTotal && p.projectionBudget >= reserve
       foldIndex = firstFit(firstNew, lastFoldable, (i) => fits(planFor(units[i]!)))
       condenseIndex = firstFit(foldIndex, lastFoldable, (i) => fits(planFor(units[foldIndex]!, i)))

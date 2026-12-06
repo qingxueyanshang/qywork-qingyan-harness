@@ -38,6 +38,7 @@ export function createSummaryTrace(
   providerName?: string,
 ): SummaryTrace & { opened: number; merged: boolean } {
   let requestAdapter = adapter
+  const requestTurns = new Map<string, number>()
   const trace = {
     /**
      * 已登记的摘要请求数。一次压缩可以发出多次摘要请求（合并旧块与写新块），每次占用一个 turnIndex 编号，
@@ -51,7 +52,7 @@ export function createSummaryTrace(
       if (retryIndex === 0) trace.opened++
       const index = turnIndex + trace.opened - 1
       const payload = payloadSnapshotOf(req)
-      return persist.openRequest({
+      const id = persist.openRequest({
         runId,
         turnIndex: index,
         retryIndex,
@@ -67,6 +68,8 @@ export function createSummaryTrace(
         requestBytes: payload.bytes,
         cacheRouteFingerprint: envelopeHashOf(req),
       })
+      requestTurns.set(id, index)
+      return id
     },
     sent: (requestId: string): void => persist.markRequestSent(requestId),
     headers: (requestId: string, at: number, cloudRequestId: string | null): void =>
@@ -83,13 +86,26 @@ export function createSummaryTrace(
       errorCode: string | null,
       finishReason?: string,
       errorMessage?: string | null,
+      summaryTextTokens?: number | null,
     ): void => {
+      const settledTurn = requestTurns.get(requestId) ?? turnIndex
+      requestTurns.delete(requestId)
       if (u) {
-        mergeUsage(usage, u, requestAdapter, turnIndex)
+        mergeUsage(usage, u, requestAdapter, settledTurn)
         persist.saveUsage(runId, usage)
         trace.merged = true
       }
-      persist.settleRequest(requestId, status, u, errorCode, finishReason, errorMessage)
+      persist.settleRequest(
+        requestId,
+        status,
+        u,
+        errorCode,
+        finishReason,
+        errorMessage,
+        undefined,
+        undefined,
+        summaryTextTokens,
+      )
     },
   }
   return trace

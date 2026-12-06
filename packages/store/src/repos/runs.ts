@@ -21,15 +21,18 @@ import { type RunOwner, readJson, type Store, writeJson } from '../db.ts'
 import type { RunRow } from '../rows.ts'
 import { interruptRunningNodes, settleRunningSteps, validPayload } from './steps.ts'
 
-const EMPTY_USAGE: RunUsage = {
-  inputTokens: 0,
-  outputTokens: 0,
-  cachedTokens: null,
-  cacheWriteTokens: null,
-  reasoningTokens: 0,
-  cost: 0,
-  currency: 'USD',
-  turns: [],
+/** 每轮独立的初始用量对象：每次调用返回新的 `turns` 数组，避免跨轮共享可变引用。 */
+function emptyUsage(): RunUsage {
+  return {
+    inputTokens: 0,
+    outputTokens: 0,
+    cachedTokens: null,
+    cacheWriteTokens: null,
+    reasoningTokens: 0,
+    cost: 0,
+    currency: 'USD',
+    turns: [],
+  }
 }
 
 /** 同一会话的轮次被另一个仍在运行的进程占用。 */
@@ -127,7 +130,7 @@ function insertRun(store: Store, input: Parameters<typeof createRun>[1]): Run {
     dispatchNodeId: input.dispatch?.nodeId ?? null,
     status: 'queued',
     stopReason: null,
-    usage: { ...EMPTY_USAGE },
+    usage: emptyUsage(),
     stepCount: 0,
     errorMessage: null,
     errorCode: null,

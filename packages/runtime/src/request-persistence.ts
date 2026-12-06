@@ -43,6 +43,7 @@ export function requestPersistence(store: Store, config: QyConfig) {
       errorMessage,
       anchored,
       discardOutput,
+      summaryTextTokens,
     ) =>
       store.tx(() => {
         if (discardOutput) {
@@ -61,6 +62,7 @@ export function requestPersistence(store: Store, config: QyConfig) {
           finishReason,
           errorMessage == null ? null : clean(errorMessage),
           anchored,
+          summaryTextTokens ?? null,
         )
       }),
     recordRequestDiagnostic: (id, diagnostic) =>

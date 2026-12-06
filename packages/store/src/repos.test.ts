@@ -40,6 +40,7 @@ import {
   finishRun,
   getRun,
   listRunContextSnapshots,
+  updateRunUsage,
 } from './repos/runs.ts'
 import {
   appendStep,
@@ -1344,6 +1345,50 @@ describe('摘要请求与主请求分开统计', () => {
     expect(listProviderRequests(store, run.id).map((r) => r.purpose)).toEqual(['turn', 'summary'])
     expect(latestSentProviderRequest(store, cv.id)?.id).toBe(main.id)
     expect(latestAnchoredProviderRequest(store, cv.id)?.id).toBe(main.id)
+    store.close()
+  })
+
+  test('连续创建的轮次各自持有独立用量明细数组，不互相污染', () => {
+    const { store, ws } = fresh()
+    const cv = createConversation(store, { workspaceId: ws.id, provider: 'p', model: 'm' })
+    const first = createRun(store, {
+      conversationId: cv.id,
+      workspaceId: ws.id,
+      provider: 'p',
+      model: 'm',
+      clientRequestId: 'isolated-1',
+      userMessageId: null,
+      messageIdUpperBound: null,
+      contextSnapshot: [],
+    })
+    first.usage.turns.push({
+      turnIndex: 0,
+      input: 100,
+      output: 20,
+      cached: 0,
+      cacheWrite: 0,
+      reasoning: 0,
+      source: 'provider',
+      usageStatus: 'ok',
+      costUsd: 0.01,
+      at: 1,
+    })
+    updateRunUsage(store, first.id, first.usage)
+    finishRun(store, first.id, { status: 'done', stopReason: 'completed' })
+
+    const second = createRun(store, {
+      conversationId: cv.id,
+      workspaceId: ws.id,
+      provider: 'p',
+      model: 'm',
+      clientRequestId: 'isolated-2',
+      userMessageId: null,
+      messageIdUpperBound: null,
+      contextSnapshot: [],
+    })
+    expect(second.usage.turns).toEqual([])
+    updateRunUsage(store, second.id, second.usage)
+    expect(getRun(store, second.id)?.usage.turns).toEqual([])
     store.close()
   })
 })

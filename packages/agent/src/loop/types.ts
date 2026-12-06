@@ -369,6 +369,8 @@ export interface LoopPersistence {
     anchored?: boolean,
     /** 已判定输入未完整送达时，同一请求生成的正文与思考不再用于历史回放。 */
     discardOutput?: boolean,
+    /** 摘要请求正常结束后的完整摘要正文估算 token（不含思考）；其余请求不传或为 null。 */
+    summaryTextTokens?: number | null,
   ): void
   /** 失败现场与重试裁决。 */
   recordRequestDiagnostic(requestId: string, diagnostic: ProviderRequestDiagnostic): void

@@ -387,7 +387,7 @@ describe('按会话汇总账目', () => {
 
 /** 摘要长度的样本有两个来源：请求表中的摘要请求（purpose = summary）与账本中的历史摘要行。 */
 describe('摘要长度统计', () => {
-  test('请求表中的摘要请求与账本中的摘要行一起计入样本', () => {
+  test('只按请求表中的摘要正文估算长度采样，忽略含思考量的计费输出与历史账本行', () => {
     const s = fresh()
     const ws = upsertWorkspace(s, '/tmp/ws', 'ws')
     const cv = createConversation(s, { workspaceId: ws.id, provider: 'p', model: 'm' })
@@ -401,27 +401,61 @@ describe('摘要长度统计', () => {
       messageIdUpperBound: null,
       contextSnapshot: [],
     })
-    const req = openProviderRequest(s, {
-      runId: run.id,
-      turnIndex: 0,
-      retryIndex: 0,
-      purpose: 'summary',
-      model: 'm',
-      measuredInputTokens: 1,
-      sentCategories: {} as never,
-      omittedCategories: {} as never,
-      payloadHash: 'h',
-    })
-    settleProviderRequest(s, req.id, 'received', {
+    const openSummary = (turnIndex: number) =>
+      openProviderRequest(s, {
+        runId: run.id,
+        turnIndex,
+        retryIndex: 0,
+        purpose: 'summary',
+        model: 'm',
+        measuredInputTokens: 1,
+        sentCategories: {} as never,
+        omittedCategories: {} as never,
+        payloadHash: `h${turnIndex}`,
+      })
+
+    // 无正文估算的旧请求行与历史账本行均不计入样本，冷启动返回 null。
+    const legacyReq = openSummary(0)
+    settleProviderRequest(s, legacyReq.id, 'received', {
       inputTokens: 1,
-      outputTokens: 300,
+      outputTokens: 90_000,
       cachedTokens: null,
       cacheWriteTokens: null,
     })
-    recordUsage(s, entry({ kind: 'summary', runId: null, workspaceId: ws.id, outputTokens: 100 }))
+    recordUsage(
+      s,
+      entry({ kind: 'summary', runId: null, workspaceId: ws.id, outputTokens: 80_000 }),
+    )
+    expect(summaryOutputPercentile(s, ws.id, 0.95)).toBeNull()
 
-    expect(summaryOutputPercentile(s, ws.id, 0)).toBe(100)
-    expect(summaryOutputPercentile(s, ws.id, 0.99)).toBe(300)
+    // 正常摘要请求写入正文估算 token：计费总输出高达 9 万，分位数只取正文估算。
+    const req1 = openSummary(1)
+    settleProviderRequest(
+      s,
+      req1.id,
+      'received',
+      { inputTokens: 1, outputTokens: 92_000, cachedTokens: null, cacheWriteTokens: null },
+      null,
+      'STOP',
+      null,
+      false,
+      650,
+    )
+    const req2 = openSummary(2)
+    settleProviderRequest(
+      s,
+      req2.id,
+      'received',
+      { inputTokens: 1, outputTokens: 54_000, cachedTokens: null, cacheWriteTokens: null },
+      null,
+      'STOP',
+      null,
+      false,
+      1_100,
+    )
+
+    expect(summaryOutputPercentile(s, ws.id, 0)).toBe(650)
+    expect(summaryOutputPercentile(s, ws.id, 0.95)).toBe(1_100)
     s.close()
   })
 })
