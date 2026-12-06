@@ -1,6 +1,10 @@
 import { describe, expect, test } from 'bun:test'
-import { COMPACTION_TARGET_TOKENS } from '@qywork/agent'
-import { type ConversationId, emptyBreakdown, emptyOmitted } from '@qywork/core'
+import {
+  type ConversationId,
+  emptyBreakdown,
+  emptyOmitted,
+  IDLE_COMPACTION_MIN_TOKENS_DEFAULT,
+} from '@qywork/core'
 import type { QyConfig } from '@qywork/runtime'
 import {
   createConversation,
@@ -91,8 +95,8 @@ function seedConversation(opts: {
 }
 
 describe('后台闲时压缩调度', () => {
-  test('按最新上下文总量而非新增量判断，等于 10 万也不触发', async () => {
-    for (const total of [33_844, 99_999, 100_000, 100_001]) {
+  test('按最新上下文总量而非新增量判断，默认 20 万以内不触发', async () => {
+    for (const total of [33_844, 100_000, 199_999, 200_000, 200_001]) {
       const store = new Store({ path: ':memory:' })
       const now = 1_700_000_000_000
       try {
@@ -110,8 +114,8 @@ describe('后台闲时压缩调度', () => {
           summaries: [],
           facts: { filesTouched: [], openItems: [], userConstraints: [] },
           contextAfter: {
-            total: 99_999,
-            measured: 99_999,
+            total: 199_999,
+            measured: 199_999,
             model: 'm',
             basedOnProviderRequestId: null,
           },
@@ -130,7 +134,48 @@ describe('后台闲时压缩调度', () => {
         }
         await tickIdleCompaction(deps, state)
         await tickIdleCompaction(deps, state)
-        expect(calls).toBe(total > 100_000 ? 1 : 0)
+        expect(calls).toBe(total > 200_000 ? 1 : 0)
+      } finally {
+        store.close()
+      }
+    }
+  })
+
+  test('自定义闲时触发阈值生效；阈值不合法时跳过而不回退默认值', async () => {
+    const now = 1_700_000_000_000
+    for (const [configured, total, expected] of [
+      [100_000, 150_000, 1],
+      [300_000, 300_000, 0],
+      [300_000, 300_001, 1],
+      [125_000, 350_000, 0],
+    ] as const) {
+      const store = new Store({ path: ':memory:' })
+      try {
+        const { reqId } = seedConversation({
+          store,
+          inputTokens: total - 100,
+          completedAt: now - IDLE_5M_TTL_MS - 1,
+        })
+        store.db.query('UPDATE provider_requests SET anchored=1 WHERE id=?').run(reqId)
+        let calls = 0
+        await tickIdleCompaction(
+          {
+            store,
+            config: {
+              ...baseConfig(),
+              idleCompaction: true,
+              idleCompactionMinTokens: configured,
+            },
+            now: () => now,
+            isBusy: () => false,
+            compact: async () => {
+              calls++
+              return { ok: true as const }
+            },
+          },
+          createIdleCompactionState(true, now - IDLE_5M_TTL_MS - 1000),
+        )
+        expect(calls).toBe(expected)
       } finally {
         store.close()
       }
@@ -145,7 +190,7 @@ describe('后台闲时压缩调度', () => {
         const { conv } = seedConversation({
           store,
           completedAt: now - IDLE_5M_TTL_MS - 1,
-          inputTokens: 145_000,
+          inputTokens: 245_000,
         })
         if (changed === 'archive')
           store.db.query('UPDATE conversations SET archived_at=? WHERE id=?').run(now, conv.id)
@@ -179,7 +224,7 @@ describe('后台闲时压缩调度', () => {
     seedConversation({
       store,
       completedAt: now - IDLE_5M_TTL_MS - 10_000,
-      inputTokens: COMPACTION_TARGET_TOKENS + 10_000,
+      inputTokens: IDLE_COMPACTION_MIN_TOKENS_DEFAULT + 10_000,
     })
     const called: ConversationId[] = []
     const fired = await tickIdleCompaction(
@@ -207,13 +252,13 @@ describe('后台闲时压缩调度', () => {
     seedConversation({
       store,
       completedAt: enabledAt - 2 * 60 * 60_000,
-      inputTokens: COMPACTION_TARGET_TOKENS + 50_000,
+      inputTokens: IDLE_COMPACTION_MIN_TOKENS_DEFAULT + 50_000,
     })
     // 开启前 1 分钟刚完成的会话：开启时仍在缓存期内，5 分钟后进入闲置状态，应当触发。
     const { conv: warmConv } = seedConversation({
       store,
       completedAt: enabledAt - 60_000,
-      inputTokens: COMPACTION_TARGET_TOKENS + 20_000,
+      inputTokens: IDLE_COMPACTION_MIN_TOKENS_DEFAULT + 20_000,
     })
     const called: ConversationId[] = []
     const state = createIdleCompactionState(false, enabledAt)
@@ -269,7 +314,7 @@ describe('后台闲时压缩调度', () => {
     seedConversation({
       store,
       completedAt: t0 + 60_000,
-      inputTokens: COMPACTION_TARGET_TOKENS + 30_000,
+      inputTokens: IDLE_COMPACTION_MIN_TOKENS_DEFAULT + 30_000,
     })
     // 30 分钟后重新打开开关，不回扫关闭期间超过闲置阈值的旧会话。
     currentNow = t0 + 30 * 60_000
@@ -286,7 +331,7 @@ describe('后台闲时压缩调度', () => {
     const { conv } = seedConversation({
       store,
       completedAt: now - IDLE_5M_TTL_MS - 60_000,
-      inputTokens: COMPACTION_TARGET_TOKENS + 20_000,
+      inputTokens: IDLE_COMPACTION_MIN_TOKENS_DEFAULT + 20_000,
       cacheWrite1h: 50_000,
     })
     const called: ConversationId[] = []
@@ -332,17 +377,17 @@ describe('后台闲时压缩调度', () => {
     const busy = seedConversation({
       store,
       completedAt: now - IDLE_5M_TTL_MS - 10_000,
-      inputTokens: COMPACTION_TARGET_TOKENS + 10_000,
+      inputTokens: IDLE_COMPACTION_MIN_TOKENS_DEFAULT + 10_000,
     })
     seedConversation({
       store,
       completedAt: now - IDLE_5M_TTL_MS - 10_000,
-      inputTokens: COMPACTION_TARGET_TOKENS - 1,
+      inputTokens: IDLE_COMPACTION_MIN_TOKENS_DEFAULT - 1,
     })
     seedConversation({
       store,
       completedAt: now - IDLE_5M_TTL_MS - 10_000,
-      inputTokens: COMPACTION_TARGET_TOKENS + 10_000,
+      inputTokens: IDLE_COMPACTION_MIN_TOKENS_DEFAULT + 10_000,
       compactedSameRequest: true,
     })
     const called: ConversationId[] = []

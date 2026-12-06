@@ -50,6 +50,7 @@ import type {
 } from '@qywork/core'
 import {
   categoryOfHead,
+  IDLE_COMPACTION_MIN_TOKENS_DEFAULT,
   type ImageSize,
   imageSizeOf,
   isInlineImage,
@@ -348,9 +349,10 @@ export class RuntimeCompaction implements CompactionPort {
     }
     const limit = softLimit(threshold)
     const deliveryRetain = tailRetain(threshold)
+    const idleMinTokens = input.idleMinTokens ?? IDLE_COMPACTION_MIN_TOKENS_DEFAULT
     if (
       (input.trigger === 'automatic' && input.occupancy < limit) ||
-      (input.trigger === 'idle' && input.occupancy <= COMPACTION_TARGET_TOKENS)
+      (input.trigger === 'idle' && input.occupancy <= idleMinTokens)
     ) {
       return { status: 'skipped', reasonCode: 'nothing_to_fold' }
     }

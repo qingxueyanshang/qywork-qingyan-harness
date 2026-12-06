@@ -16,7 +16,7 @@ import { join } from 'node:path'
 import { createSummaryTrace, softLimit } from '@qywork/agent'
 import { buildAdapter, estimateMessages } from '@qywork/ai'
 import type { AgentEvent, ConversationId, EventEnvelope, RunId } from '@qywork/core'
-import { COMPACT_PERCENT_DEFAULT, envelopeHeadTokens } from '@qywork/core'
+import { compactPercentOf, envelopeHeadTokens } from '@qywork/core'
 import type { ModelRef, QyConfig } from '@qywork/runtime'
 import {
   buildHistory,
@@ -503,7 +503,8 @@ async function runFor(store: Store, config: QyConfig, ref: ModelRef): Promise<vo
    * 原生 1M 窗口已自然填满。
    */
   const window = Math.max(4096, Math.round(trueBefore * 0.8))
-  const softAt = softLimit({ contextWindow: window, compactPercent: COMPACT_PERCENT_DEFAULT })
+  const compactPercent = compactPercentOf(window, undefined)
+  const softAt = softLimit({ contextWindow: window, compactPercent })
   const summaryRun = createRun(store, {
     conversationId: conv as ConversationId,
     workspaceId: getConversation(store, conv as ConversationId)!.workspaceId,
@@ -537,7 +538,7 @@ async function runFor(store: Store, config: QyConfig, ref: ModelRef): Promise<vo
         ref.provider,
       ),
       contextWindow: window,
-      compactPercent: COMPACT_PERCENT_DEFAULT,
+      compactPercent,
       density: spec.density,
     })
     .catch((err: unknown) => {

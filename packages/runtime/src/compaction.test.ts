@@ -1456,11 +1456,11 @@ test('模型正常返回超长摘要：仅发送一次，重建会话后按引�
   }
 })
 
-test('闲时按总量停止：10 万以内不读取历史；超出后连固定开销一并验收', async () => {
+test('闲时按总量停止：默认 20 万以内不读取历史，超出后按 10 万目标验收，并支持自定义阈值', async () => {
   const { store, ws, conv } = fresh(0)
   try {
-    for (let i = 0; i < 4; i++)
-      turn(store, ws.id, conv.id, `第 ${i} 问`, '先前的调查记录。'.repeat(6000))
+    for (let i = 0; i < 6; i++)
+      turn(store, ws.id, conv.id, `第 ${i} 问`, '先前的调查记录。'.repeat(8000))
     turn(store, ws.id, conv.id, '最近修改了什么？', '已修改接口，测试通过。')
     const h = await history(store, conv.id)
     const load = {
@@ -1476,9 +1476,14 @@ test('闲时按总量停止：10 万以内不读取历史；超出后连固定�
     noRead.collectUnits = () => {
       throw new Error('达标时不应读取历史')
     }
-    for (const occupancy of [33_844, 99_999, 100_000])
+    for (const occupancy of [33_844, 100_000, 199_999, 200_000])
       expect((await noRead.run({ ...load, occupancy })).status).toBe('skipped')
+    // 显式提高闲时阈值时，处于自定义阈值以内同样跳过。
+    expect((await noRead.run({ ...load, occupancy: 250_000, idleMinTokens: 300_000 })).status).toBe(
+      'skipped',
+    )
     const total = 3000 + estimateMessages(h, DEFAULT_DENSITY)
+    expect(total).toBeGreaterThan(200_000)
     let calls = 0
     const p = port(store, conv.id, async () => {
       calls++
@@ -2525,7 +2530,7 @@ describe('完整首请求的 10 万 token 目标、投递预算分离与超支�
           ws.id,
           conv.id,
           '先核查旧资料',
-          needsSummary ? fillTokens(110_000) : null,
+          needsSummary ? fillTokens(140_000) : null,
         )
         const options = {
           conversationId: conv.id,
@@ -2541,7 +2546,7 @@ describe('完整首请求的 10 万 token 目标、投递预算分离与超支�
             userMessageId: first,
             messageIdUpperBound: first,
           })
-          addToolWaves(store, run.id, 1, 580_000)
+          addToolWaves(store, run.id, 1, 680_000)
         }
         const id = turn(store, ws.id, conv.id, '加载导出参数', null)
         const run = createRun(store, {
@@ -2584,7 +2589,7 @@ describe('完整首请求的 10 万 token 目标、投递预算分离与超支�
           (m) => m.toolCallId === 'load_export' || m.toolCalls?.some((c) => c.id === 'load_export'),
         )
         expect(params).toHaveLength(2)
-        expect(total).toBeGreaterThan(100_000)
+        expect(total).toBeGreaterThan(200_000)
         let calls = 0
         const p = port(store, conv.id, async () => {
           calls++
@@ -2633,7 +2638,7 @@ describe('完整首请求的 10 万 token 目标、投递预算分离与超支�
     try {
       const large = fillTokens(91_000)
       const reply = `助手长回复：${fillTokens(16_000)}`
-      turn(store, ws.id, conv.id, '已完成的分析', fillTokens(50_000))
+      turn(store, ws.id, conv.id, '已完成的分析', fillTokens(100_000))
       turn(store, ws.id, conv.id, large, reply)
       turn(store, ws.id, conv.id, '按此要求继续', null)
       const h = await history(store, conv.id)

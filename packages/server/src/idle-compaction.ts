@@ -8,8 +8,14 @@
  * 既有的压缩状态与完成文案，不新增状态或第二套压缩路径。
  */
 
-import { COMPACTION_TARGET_TOKENS } from '@qywork/agent'
-import { type CompactionManifest, type ConversationId, log } from '@qywork/core'
+import {
+  type CompactionManifest,
+  type ConversationId,
+  IDLE_COMPACTION_MIN_TOKENS_DEFAULT,
+  idleCompactionMinTokensOf,
+  idleCompactionMinTokensProblems,
+  log,
+} from '@qywork/core'
 import type { QyConfig } from '@qywork/runtime'
 import type { Store } from '@qywork/store'
 
@@ -85,6 +91,7 @@ export function findIdleCompactionCandidate(
   isBusy: (id: ConversationId) => boolean,
   attempted: ReadonlySet<string>,
   enabledSince: number | null = null,
+  minTokens = IDLE_COMPACTION_MIN_TOKENS_DEFAULT,
 ): { conversationId: ConversationId; requestId: string } | null {
   const since = now - RECENT_WINDOW_MS
   const rows = store.db
@@ -127,7 +134,7 @@ export function findIdleCompactionCandidate(
     if (now < idleAt) continue
     // 只处理开关开启（或服务启动）之后新进入闲置状态的会话，不回扫此前已经闲置的历史旧会话。
     if (enabledSince !== null && idleAt < enabledSince) continue
-    if (requestTokens(row) <= COMPACTION_TARGET_TOKENS) continue
+    if (requestTokens(row) <= minTokens) continue
     return { conversationId, requestId: row.request_id }
   }
   return null
@@ -147,12 +154,19 @@ export async function tickIdleCompaction(
     state.enabledSince = now
   }
   if (deps.canStart?.() === false) return false
+  const problems = idleCompactionMinTokensProblems(deps.config.idleCompactionMinTokens)
+  if (problems.length) {
+    log.warn('idle-compaction', `闲时压缩触发阈值不合法，本次跳过：${problems.join('；')}`)
+    return false
+  }
+  const minTokens = idleCompactionMinTokensOf(deps.config.idleCompactionMinTokens)
   const hit = findIdleCompactionCandidate(
     deps.store,
     now,
     deps.isBusy,
     state.attempted,
     state.enabledSince,
+    minTokens,
   )
   if (!hit) return false
   // 先登记本次请求号再发起，避免压缩失败或无可折叠内容时每个周期重复尝试同一条会话。

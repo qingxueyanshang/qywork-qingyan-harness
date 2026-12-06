@@ -143,6 +143,8 @@ export interface CompactionRunInput {
   contextWindow: number
   /** 窗口所在档已解析的触发比例，与触发判定使用同一个值（轮内取 `RunInput.compactPercent`）。 */
   compactPercent: number
+  /** 闲时压缩的触发阈值（token）；仅 `trigger === 'idle'` 时生效，缺省为 `IDLE_COMPACTION_MIN_TOKENS_DEFAULT`。 */
+  idleMinTokens?: number
   /** 用户未显式配置该档比例时的默认经济软上限，与 `RunInput.economicSoftCapTokens` 同源。 */
   economicSoftCapTokens?: number | null
   /**

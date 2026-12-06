@@ -635,7 +635,7 @@ describe('落盘门禁', () => {
       const d = { config: cfg() } as unknown as ApiDeps
       for (const bad of [
         { large: 90 },
-        { small: 35 },
+        { small: 50 },
         { large: 42 },
         { medium: 42 },
         { small: 42 },
@@ -646,10 +646,41 @@ describe('落盘门禁', () => {
         expect(d.config.compactPercent).toBeUndefined()
         await expect(readFile(join(home, 'config.json'), 'utf8')).rejects.toThrow()
       }
-      const ok = await put(d, body({ large: 80, small: 40 }))
+      const ok = await put(d, body({ large: 80, small: 60 }))
       expect(ok!.status).toBe(200)
       const saved = JSON.parse(await readFile(join(home, 'config.json'), 'utf8')) as QyConfig
-      expect(saved.compactPercent).toEqual({ large: 80, small: 40 })
+      expect(saved.compactPercent).toEqual({ large: 80, small: 60 })
+    } finally {
+      if (prev === undefined) delete process.env.QYWORK_HOME
+      else process.env.QYWORK_HOME = prev
+    }
+  })
+
+  test('闲时压缩触发阈值越界或不是 5 万的倍数时返回 422，不写入磁盘', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'qy-cfg-'))
+    const prev = process.env.QYWORK_HOME
+    process.env.QYWORK_HOME = home
+    const body = (idleCompactionMinTokens: unknown) =>
+      ({
+        providers: {
+          main: { kind: 'anthropic_messages', hasApiKey: false, models: { 'claude-opus-5': {} } },
+        },
+        mode: 'auto',
+        idleCompactionMinTokens,
+      }) as unknown as Parameters<typeof put>[1]
+    try {
+      const d = { config: cfg() } as unknown as ApiDeps
+      for (const bad of [50_000, 850_000, 125_000, 200_000.5, '200000']) {
+        const res = await put(d, body(bad))
+        expect(res!.status).toBe(422)
+        expect(((await res!.json()) as { problems: string[] }).problems).toHaveLength(1)
+        expect(d.config.idleCompactionMinTokens).toBeUndefined()
+        await expect(readFile(join(home, 'config.json'), 'utf8')).rejects.toThrow()
+      }
+      const ok = await put(d, body(300_000))
+      expect(ok!.status).toBe(200)
+      const saved = JSON.parse(await readFile(join(home, 'config.json'), 'utf8')) as QyConfig
+      expect(saved.idleCompactionMinTokens).toBe(300_000)
     } finally {
       if (prev === undefined) delete process.env.QYWORK_HOME
       else process.env.QYWORK_HOME = prev

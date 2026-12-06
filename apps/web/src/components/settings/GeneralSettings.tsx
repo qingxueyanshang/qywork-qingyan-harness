@@ -1,10 +1,13 @@
 import {
-  COMPACT_PERCENT_DEFAULT,
   COMPACT_PERCENT_STEP,
   COMPACT_TIERS,
   type CompactTier,
   FONT_SCALE_RANGE,
   type FollowUpMode,
+  IDLE_COMPACTION_MIN_TOKENS_DEFAULT,
+  IDLE_COMPACTION_MIN_TOKENS_MAX,
+  IDLE_COMPACTION_MIN_TOKENS_MIN,
+  IDLE_COMPACTION_MIN_TOKENS_STEP,
   isDefaultPersonalization,
   type PermissionMode,
   type ThemePref,
@@ -71,7 +74,7 @@ const PERMISSION_MODES: { id: PermissionMode; label: string }[] = [
  */
 function CompactPercentRow(props: { tier: CompactTier }) {
   const [dragging, setDragging] = createSignal<number | null>(null)
-  const saved = () => config()?.compactPercent?.[props.tier.key] ?? COMPACT_PERCENT_DEFAULT
+  const saved = () => config()?.compactPercent?.[props.tier.key] ?? props.tier.default
   const value = () => dragging() ?? saved()
   const label = `自动压缩比例 · ${props.tier.label}`
   return (
@@ -98,6 +101,41 @@ function CompactPercentRow(props: { tier: CompactTier }) {
           }}
         />
         <span class="personal-slider-value">{value()}%</span>
+      </div>
+    </Row>
+  )
+}
+
+/**
+ * 闲时自动压缩的触发阈值：松开滑块时写入一次配置，拖动过程中只更新右侧的读数。
+ * 范围、步长与默认值取自 `@qywork/core`，与服务端的校验同源。
+ */
+function IdleCompactionTokensRow() {
+  const [dragging, setDragging] = createSignal<number | null>(null)
+  const saved = () => config()?.idleCompactionMinTokens ?? IDLE_COMPACTION_MIN_TOKENS_DEFAULT
+  const value = () => dragging() ?? saved()
+  const label = '闲时压缩触发阈值'
+  return (
+    <Row label={label}>
+      <div class="personal-slider">
+        <input
+          type="range"
+          aria-label={label}
+          min={IDLE_COMPACTION_MIN_TOKENS_MIN}
+          max={IDLE_COMPACTION_MIN_TOKENS_MAX}
+          step={IDLE_COMPACTION_MIN_TOKENS_STEP}
+          value={value()}
+          onInput={(e) => setDragging(Number(e.currentTarget.value))}
+          onChange={(e) => {
+            const next = Number(e.currentTarget.value)
+            // 先写入乐观值再清除拖动值：顺序颠倒时滑块与读数在两次更新之间回到旧值。
+            if (next !== saved()) {
+              void patchConfig({ idleCompactionMinTokens: next })
+            }
+            setDragging(null)
+          }}
+        />
+        <span class="personal-slider-value">{Math.round(value() / 1000)}K</span>
       </div>
     </Row>
   )
@@ -349,7 +387,7 @@ export function GeneralSettings() {
             <For each={COMPACT_TIERS}>{(tier) => <CompactPercentRow tier={tier} />}</For>
             <Row
               label="闲时自动压缩"
-              hint="会话闲置超过缓存有效期且上下文占用较高时，在后台自动压缩（默认关闭）。"
+              hint="会话闲置超过缓存有效期且上下文占用超过触发阈值时，在后台自动压缩（默认关闭）。"
             >
               <OnOff
                 label="闲时自动压缩"
@@ -357,6 +395,7 @@ export function GeneralSettings() {
                 onPick={(on) => void patchConfig({ idleCompaction: on })}
               />
             </Row>
+            <IdleCompactionTokensRow />
           </div>
         </section>
       </Show>

@@ -52,6 +52,7 @@ export {
   defaultEconomicCapFor,
   diagnoseConfig,
   diagnoseRunnable,
+  idleCompactionMinTokensFor,
   listMediaModels,
   loadConfig,
   type MediaModelEntry,

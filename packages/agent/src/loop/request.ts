@@ -33,7 +33,7 @@ import {
   videoOutOfRange,
 } from '@qywork/ai'
 import type { ContextBreakdown, ProviderRequestConfiguration, RunUsage } from '@qywork/core'
-import { COMPACT_PERCENT_DEFAULT, COMPACT_TRIGGER_FLOOR, emptyBreakdown } from '@qywork/core'
+import { COMPACT_TRIGGER_FLOOR, compactTierOf, emptyBreakdown } from '@qywork/core'
 import { type EnvelopeItem, isStoredToolImage } from '@qywork/store'
 import { IMAGES_OMITTED } from '../compaction.ts'
 import type { SinkPort } from '../registry.ts'
@@ -84,14 +84,17 @@ export function measureRequest(
 
 /**
  * 触发线乘以 100 的值，用整数运算避免浮点误差：窗口乘以比例，受可选默认经济软上限约束，
- * 不低于最低触发线；该下限不超过窗口的默认触发比例，以免把小窗口的默认 40% 提高到 80%。
+ * 不低于最低触发线；最低触发线不超过窗口乘以所在档的缺省比例，窗口不足 18.75 万时触发线固定为窗口的 80%。
  */
 export function thresholdBasis({
   contextWindow,
   compactPercent,
   economicSoftCapTokens,
 }: CompactThreshold): number {
-  const floor = Math.min(COMPACT_TRIGGER_FLOOR * 100, contextWindow * COMPACT_PERCENT_DEFAULT)
+  const floor = Math.min(
+    COMPACT_TRIGGER_FLOOR * 100,
+    contextWindow * compactTierOf(contextWindow).default,
+  )
   const raw = contextWindow * compactPercent
   const capped =
     economicSoftCapTokens != null && economicSoftCapTokens > 0

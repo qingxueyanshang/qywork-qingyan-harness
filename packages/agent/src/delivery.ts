@@ -99,7 +99,7 @@ export function tailRetain(threshold: CompactThreshold): number {
   return Math.floor((thresholdBasis(threshold) * 5) / 1600)
 }
 
-/** 闲时判断与压后完整请求共用的总量目标，含固定头、当前环境与受保护的历史。 */
+/** 压后完整请求的总量目标（token），含固定头、当前环境与受保护的历史。 */
 export const COMPACTION_TARGET_TOKENS = 100_000
 
 /**

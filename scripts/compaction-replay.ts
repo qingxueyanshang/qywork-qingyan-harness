@@ -42,14 +42,14 @@ import {
   toolResultContent,
 } from '@qywork/agent'
 import { estimateMessage, lookupModel, type ProviderKind, type TokenDensity } from '@qywork/ai'
-import { COMPACT_PERCENT_DEFAULT } from '@qywork/core'
+import { compactPercentOf } from '@qywork/core'
 
 const LEDGER = join(homedir(), '.qywork', 'qywork.sqlite3')
 const OUT_DIR = join(import.meta.dir, '..', '.tmp', 'compaction-replay')
 
 /** 窗口按缺省比例的触发线参数。 */
 function thresholdOf(contextWindow: number) {
-  return { contextWindow, compactPercent: COMPACT_PERCENT_DEFAULT }
+  return { contextWindow, compactPercent: compactPercentOf(contextWindow, undefined) }
 }
 const BAND = { from: 0.55, to: 0.8 }
 

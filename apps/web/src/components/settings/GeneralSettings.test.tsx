@@ -202,8 +202,8 @@ test('上下文压缩：三档自动压缩比例滑块与闲时自动压缩开�
     })
     expect(ranges).toEqual([
       ['1M', '30', '80', '5', '40'],
-      ['500K', '30', '80', '5', '40'],
-      ['256K', '40', '80', '5', '70'],
+      ['500K', '30', '80', '5', '80'],
+      ['256K', '60', '80', '5', '70'],
     ])
 
     const large = sliderOf('1M')!
@@ -232,6 +232,27 @@ test('上下文压缩：三档自动压缩比例滑块与闲时自动压缩开�
     idleSwitch!.dispatchEvent(new Event('change', { bubbles: true }))
     await until(() => puts === 3 && !configStore.configBusy())
     expect(stored.idleCompaction).toBe(false)
+
+    const idleTokens = ui.host.querySelector<HTMLInputElement>(
+      'input[type="range"][aria-label="闲时压缩触发阈值"]',
+    )!
+    expect([idleTokens.min, idleTokens.max, idleTokens.step, idleTokens.value]).toEqual([
+      '100000',
+      '800000',
+      '50000',
+      '200000',
+    ])
+    const idleReadout = () =>
+      idleTokens.parentElement?.querySelector('.personal-slider-value')?.textContent
+    expect(idleReadout()).toBe('200K')
+    slide(idleTokens, 'input', 300_000)
+    expect(idleReadout()).toBe('300K')
+    expect(puts).toBe(3)
+    slide(idleTokens, 'change', 300_000)
+    expect(configStore.config()?.idleCompactionMinTokens).toBe(300_000)
+    await until(() => puts === 4 && !configStore.configBusy())
+    expect(stored.idleCompactionMinTokens).toBe(300_000)
+    expect(idleReadout()).toBe('300K')
   } finally {
     ui.close()
     store.client.api = api

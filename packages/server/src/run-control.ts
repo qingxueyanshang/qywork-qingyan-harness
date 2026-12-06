@@ -47,6 +47,7 @@ import {
   configPath,
   contextPanel,
   defaultEconomicCapFor,
+  idleCompactionMinTokensFor,
   makeSummarizer,
   NO_MODEL_MESSAGE,
   nextRequestMeasure,
@@ -967,12 +968,16 @@ async function compactReserved(
   let adapter: LlmAdapter
   let providerName: string
   let compactPercent: number
+  let idleMinTokens: number | undefined
   try {
     adapter = buildAdapter(summaryProfile(deps, conversationId))
     if (!conversation.provider) throw new Error('该会话未记录所属接口，请重新选择模型后继续')
     providerName = conversation.provider
     // 按当前设置解析：手动压缩在两轮之间执行，与下一轮使用同一比例。
     compactPercent = compactPercentFor(deps.config, adapter.spec)
+    if (recordTrigger !== 'manual') {
+      idleMinTokens = idleCompactionMinTokensFor(deps.config, adapter.spec.provider)
+    }
   } catch (err) {
     emit({ type: 'run.error', runId: '' as RunId, ...runErrorOf(err) })
     return null
@@ -1079,6 +1084,7 @@ async function compactReserved(
       measure,
       contextWindow: spec.contextWindow,
       compactPercent,
+      ...(idleMinTokens !== undefined ? { idleMinTokens } : {}),
       economicSoftCapTokens,
       // 与对话循环的压缩相同使用本轮密度：附件中不原生发送的视频不计入。
       density: runDensity(adapter),

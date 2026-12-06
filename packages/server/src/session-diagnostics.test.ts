@@ -233,6 +233,50 @@ test('压缩比例不合法时手动压缩以配置错误结束：错误码为 i
   }
 })
 
+test('闲时压缩触发阈值不合法时自动压缩以配置错误结束：错误码为 invalid_request，不写入 run', async () => {
+  const store = new Store({ path: ':memory:' })
+  try {
+    const ws = upsertWorkspace(store, resolve('.tmp/compaction-invalid-idle'), 'invalid-idle')
+    const cv = createConversation(store, {
+      workspaceId: ws.id,
+      provider: 'p',
+      model: 'diagnostic-model',
+    })
+    const events: AgentEvent[] = []
+    await compactConversation(
+      cv.id,
+      {
+        store,
+        runs: occupancy(),
+        config: {
+          providers: {
+            p: {
+              kind: 'openai_chat_completions',
+              apiKey: 'test',
+              baseUrl: 'http://127.0.0.1:9/v1',
+              models: { 'diagnostic-model': {} },
+            },
+          },
+          idleCompactionMinTokens: 125_000,
+        },
+        bus: { publish: (ev: AgentEvent) => events.push(ev) },
+      } as unknown as CommandDeps,
+      { trigger: 'automatic' },
+    )
+    expect(events).toEqual([
+      {
+        type: 'run.error',
+        runId: '' as RunId,
+        code: 'invalid_request',
+        message: expect.stringContaining('idleCompactionMinTokens'),
+      },
+    ])
+    expect(listConversationHistoryPage(store, cv.id, { limit: 10 }).runs).toEqual([])
+  } finally {
+    store.close()
+  }
+})
+
 test('会话所属项目的记录缺失时手动压缩经 run.error 报告，不写入 run', async () => {
   const store = new Store({ path: ':memory:' })
   try {

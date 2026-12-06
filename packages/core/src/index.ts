@@ -149,7 +149,6 @@ export {
 } from './domain/channel-vendors.ts'
 // 自动压缩的触发比例：设置页的滑块范围、配置校验与运行侧的解析共用
 export {
-  COMPACT_PERCENT_DEFAULT,
   COMPACT_PERCENT_STEP,
   COMPACT_TIERS,
   COMPACT_TRIGGER_FLOOR,
@@ -161,6 +160,16 @@ export {
   compactTierOf,
   isCompactPercent,
 } from './domain/compaction/compact-percent.ts'
+// 闲时自动压缩的触发阈值：设置页的滑块范围、配置校验与运行侧的解析共用
+export {
+  IDLE_COMPACTION_MIN_TOKENS_DEFAULT,
+  IDLE_COMPACTION_MIN_TOKENS_MAX,
+  IDLE_COMPACTION_MIN_TOKENS_MIN,
+  IDLE_COMPACTION_MIN_TOKENS_STEP,
+  idleCompactionMinTokensOf,
+  idleCompactionMinTokensProblems,
+  isIdleCompactionMinTokens,
+} from './domain/compaction/idle-compaction.ts'
 // id 与构造器：账本、事件、协议三处都按它们对齐类型
 export {
   type ConversationId,

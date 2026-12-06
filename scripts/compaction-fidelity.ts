@@ -19,7 +19,7 @@
 
 import { createSummaryTrace } from '@qywork/agent'
 import { buildAdapter, estimateMessages } from '@qywork/ai'
-import { COMPACT_PERCENT_DEFAULT } from '@qywork/core'
+import { compactPercentOf } from '@qywork/core'
 import {
   buildHistory,
   loadConfig,
@@ -245,7 +245,7 @@ async function main(): Promise<number> {
       estimatedOccupancy: occupancy,
       measure: await nextRequestMeasure(store, process.cwd(), conv.id, adapter, profile.provider),
       contextWindow,
-      compactPercent: COMPACT_PERCENT_DEFAULT,
+      compactPercent: compactPercentOf(contextWindow, undefined),
       density: adapter.spec.density,
     })
     .catch((err: unknown) => {
