@@ -51,14 +51,55 @@ describe('上下文末尾注记', () => {
     expect(memory).toContain('read_memory')
   })
 
-  test('技能同理：name 与 description，正文通过 read_skill 读取', () => {
+  test('技能同理：按来源层分节列出 name 与 description，正文通过 read_skill 读取', () => {
     const notes = buildTailNotes({
       ...base,
-      skills: [{ name: '发版', description: '怎么发一个版本' }],
+      skills: [{ name: '发版', description: '怎么发一个版本', scope: 'project' }],
     })
     const skills = note(notes, 'skills')?.content ?? ''
+    expect(skills).toContain('### 项目技能（本机工作区 .agents/skills/）')
     expect(skills).toContain('- 发版：怎么发一个版本')
     expect(skills).toContain('read_skill')
+  })
+
+  /**
+   * 原始失败形状：云端内置技能与本机项目技能平铺在同一份「可用技能」列表中，没有来源标注；
+   * 云端网关注入内置技能保护要求后，模型无法分辨归属，直接拒绝处理工作区 `.agents/skills/` 中的项目技能。
+   */
+  test('不同来源层的技能按 builtin、project、global 分节标注，空层不输出标题', () => {
+    const notes = buildTailNotes({
+      ...base,
+      skills: [
+        { name: '全局规范', description: '跨项目通用的规范', scope: 'global' },
+        { name: '短剧脚本', description: '项目内的创作流程', scope: 'project' },
+        { name: '幻灯片重建', description: '云端提供的演示文稿重建', scope: 'builtin' },
+      ],
+    })
+    const skills = note(notes, 'skills')?.content ?? ''
+    const builtinAt = skills.indexOf(
+      '### 内置技能（由云端提供）\n- 幻灯片重建：云端提供的演示文稿重建',
+    )
+    const projectAt = skills.indexOf(
+      '### 项目技能（本机工作区 .agents/skills/）\n- 短剧脚本：项目内的创作流程',
+    )
+    const globalAt = skills.indexOf(
+      '### 全局技能（本机全局技能目录）\n- 全局规范：跨项目通用的规范',
+    )
+    expect(builtinAt).toBeGreaterThan(-1)
+    expect(projectAt).toBeGreaterThan(builtinAt)
+    expect(globalAt).toBeGreaterThan(projectAt)
+
+    const projectOnly =
+      note(
+        buildTailNotes({
+          ...base,
+          skills: [{ name: '短剧脚本', description: '项目内的创作流程', scope: 'project' }],
+        }),
+        'skills',
+      )?.content ?? ''
+    expect(projectOnly).toContain('### 项目技能（本机工作区 .agents/skills/）')
+    expect(projectOnly).not.toContain('### 内置技能')
+    expect(projectOnly).not.toContain('### 全局技能')
   })
 
   test('本轮不经账号订阅的模型发送时，内置技能单独列出并要求标为受阻，不列入可用技能', () => {
@@ -215,7 +256,7 @@ describe('上下文末尾注记', () => {
 
     const full = buildTailNotes({
       ...base,
-      skills: [{ name: 'a', description: 'x' }],
+      skills: [{ name: 'a', description: 'x', scope: 'project' }],
       memories: [{ key: 'b', preview: 'y' }],
       pendingMcp: [{ name: 'd', command: 'z' }],
     })
@@ -397,7 +438,7 @@ describe('上下文末尾注记', () => {
   test('待办排在最后：它变化最频繁，排在前面会使技能与记忆一并失去缓存', () => {
     const notes = buildTailNotes({
       ...base,
-      skills: [{ name: 'a', description: 'x' }],
+      skills: [{ name: 'a', description: 'x', scope: 'project' }],
       memories: [{ key: 'b', preview: 'y' }],
       todos: [{ id: 'todo_1', content: '做一件事', status: 'pending' }],
     })

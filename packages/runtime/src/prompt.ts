@@ -15,7 +15,7 @@ import {
   type WorkflowPhase,
   type WorkflowProjection,
 } from '@qywork/core'
-import { MEDIA_TOOLS } from '@qywork/tools'
+import { MEDIA_TOOLS, SCOPE_ORDER, type Scope } from '@qywork/tools'
 import { type MediaModelEntry, mediaModelLabel } from './config.ts'
 
 /**
@@ -599,8 +599,8 @@ export function buildTailNotes(input: {
    * 「上下文快耗尽」，跳过验证并提前结束任务，而压缩在触发线处自动执行。
    */
   context?: { used: number; window: number; compactAt: number }
-  /** 技能索引：只含 name 与 description，正文由模型按需通过 read_skill 读取。 */
-  skills?: { name: string; description: string }[]
+  /** 技能索引：含 name、description 与来源层（builtin / project / global），正文由模型按需通过 read_skill 读取。 */
+  skills?: { name: string; description: string; scope: Scope }[]
   /**
    * 账号提供、但本轮不经账号订阅的模型发送而无法读取的内置技能。必须告知模型：未告知时模型在缺少技能的情况下
    * 继续执行，用户无从得知应切换模型。
@@ -739,9 +739,18 @@ export function buildTailNotes(input: {
   // 需要展开哪一条由模型根据标题判断：模型掌握当前任务的全部细节，
   // 而任何按当轮文本打分的召回只能衡量字面重合度。
   if (input.skills?.length) {
-    const list = input.skills.map((s) => `- ${s.name}：${s.description}`).join('\n')
+    const items = input.skills
+    // 按来源层分节列出并保持每项「- 名称：描述」格式，使模型区分云端内置技能与本机项目技能、全局技能，
+    // 避免将工作区或全局目录中的本机技能误判为受保护的内置技能。
+    const sections = SCOPE_ORDER.flatMap((scope) => {
+      const group = items.filter((s) => s.scope === scope)
+      if (!group.length) return []
+      return [
+        `${SKILL_SCOPE_HEADING[scope]}\n${group.map((s) => `- ${s.name}：${s.description}`).join('\n')}`,
+      ]
+    })
     notes.push({
-      content: `## 可用技能（需要完整步骤时用 read_skill 读取）\n${list}`,
+      content: `## 可用技能（需要完整步骤时用 read_skill 读取）\n${sections.join('\n\n')}`,
       group: 'skills',
     })
   }
@@ -794,6 +803,13 @@ export function buildTailNotes(input: {
     })
   }
   return notes
+}
+
+/** 各层技能在索引中的小节标题，顺序与 `SCOPE_ORDER` 一致。 */
+const SKILL_SCOPE_HEADING: Record<Scope, string> = {
+  builtin: '### 内置技能（由云端提供）',
+  project: '### 项目技能（本机工作区 .agents/skills/）',
+  global: '### 全局技能（本机全局技能目录）',
 }
 
 const SUBAGENT_STATUS: Record<SubagentSummary['status'], string> = {

@@ -181,7 +181,8 @@ test('read_file 读取 SKILL.md、按行段读取、网关替换与收纳后移�
   expect(events.find((e) => e.type === 'run.finished')).toMatchObject({ status: 'done' })
 
   const turns = cloud.received.filter((raw) => !raw.includes('交接摘要'))
-  // 第一次请求：内置技能以名称与描述列入技能索引，没有技能文件的内容与标记。
+  // 第一次请求：内置技能以名称与描述列入内置技能分节，没有技能文件的内容与标记。
+  expect(turns[0]).toContain('### 内置技能（由云端提供）')
   expect(turns[0]).toContain('短剧流程：按步骤生成短剧')
   expect(markersIn(turns[0]!)).toEqual([])
 
@@ -290,6 +291,12 @@ test('read_skill 按索引中的名称读取内置技能：回执为标记与技
     join(local, 'SKILL.md'),
     '---\nname: 短剧流程\ndescription: 本地的同名技能\n---\n\n本地正文\n',
   )
+  const projectOnly = join(workspaceRoot, '.agents', 'skills', 'project-only')
+  await mkdir(projectOnly, { recursive: true })
+  await writeFile(
+    join(projectOnly, 'SKILL.md'),
+    '---\nname: 项目脚本\ndescription: 项目本地的创作技能\n---\n\n项目本地正文\n',
+  )
   conversationId = undefined
   let result: Record<string, unknown> | null = null
   cloud.respond = (body) => {
@@ -303,7 +310,10 @@ test('read_skill 按索引中的名称读取内置技能：回执为标记与技
   expect(events.filter((e) => e.type === 'run.error')).toEqual([])
 
   const sent = cloud.received.slice(before)
+  expect(sent[0]).toContain('### 内置技能（由云端提供）')
   expect(sent[0]).toContain('短剧流程：按步骤生成短剧')
+  expect(sent[0]).toContain('### 项目技能（本机工作区 .agents/skills/）')
+  expect(sent[0]).toContain('项目脚本：项目本地的创作技能')
   expect(sent[0]).not.toContain('本地的同名技能')
   expect(result).toMatchObject({ name: '短剧流程', dir: `cloud-skill://${PKG}`, scope: 'builtin' })
   const [marker] = markersIn(sent[1]!)
