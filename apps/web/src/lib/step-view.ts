@@ -178,6 +178,48 @@ export function listOf(data: Record<string, unknown>): string[] | null {
   return null
 }
 
+/** RFC 3339 时间按本机时区格式化为年月日，避免直接截取前十位因时区差一天。 */
+function formatLocalDate(iso: string): string | undefined {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return undefined
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+/**
+ * 结构化搜索结果列表：`data.results` 中每条含 `title` 与 `url`。
+ *
+ * 按形状识别，不按工具名判断。工具回执已去除 `message` 中的重复清单，界面展开区直接由此
+ * 渲染标题、网址、站点、日期与摘录；首行附带 `header` 的第一行以保留来源与切换说明。
+ */
+export function searchResultsOf(data: Record<string, unknown>, header?: string): string[] | null {
+  const raw = data.results
+  if (!Array.isArray(raw) || raw.length === 0) return null
+  const hits: { title: string; url: string; snippet?: string; site?: string; date?: string }[] = []
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') return null
+    const item = entry as Record<string, unknown>
+    if (typeof item.title !== 'string' || typeof item.url !== 'string') return null
+    hits.push({
+      title: item.title,
+      url: item.url,
+      ...(typeof item.snippet === 'string' ? { snippet: item.snippet } : {}),
+      ...(typeof item.site === 'string' ? { site: item.site } : {}),
+      ...(typeof item.date === 'string' ? { date: item.date } : {}),
+    })
+  }
+  const lead = header ? firstLine(header).trim() : ''
+  const lines = hits.map((h, i) => {
+    const meta = [h.site, h.date ? formatLocalDate(h.date) : undefined].filter(Boolean).join(' · ')
+    const snippet = h.snippet?.trim()
+    const parts = [`${i + 1}. ${h.title}`, `   ${h.url}`]
+    if (meta) parts.push(`   ${meta}`)
+    if (snippet) parts.push(`   ${snippet}`)
+    return parts.join('\n')
+  })
+  return lead ? [lead, ...lines] : lines
+}
+
 export interface ResultImage {
   data: string
   mime: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp'
@@ -391,7 +433,7 @@ interface RequestOutcomeLike {
   purpose?: 'turn' | 'summary'
   finishReason: string
   errorMessage: string | null
-  diagnostic: { retry: { decision: ProviderRetryDecision } } | null
+  diagnostic: { retry?: { decision: ProviderRetryDecision } } | null
 }
 
 function finishReasonLabel(reason: string): string {
@@ -428,7 +470,7 @@ export function requestOutcome(q: RequestOutcomeLike): string {
   if (q.status === 'in_flight') return '进行中'
   if (q.status === 'pending') return '未发出'
 
-  const decision = q.diagnostic?.retry.decision
+  const decision = q.diagnostic?.retry?.decision
   if (decision === 'interrupted' || decision === 'process_exit') return RETRY_LABELS[decision]
 
   const message = q.errorMessage ? firstLine(q.errorMessage).trim() : ''

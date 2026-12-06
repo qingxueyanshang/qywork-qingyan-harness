@@ -750,3 +750,70 @@ describe('按种类称呼子 agent', () => {
     ).toBe('已派出临时 查资料（subagentId cv_t），回执会作为一条消息送到本会话')
   })
 })
+
+describe('同模型有意接续显式交接参数校验', () => {
+  test('省略 handoff 时不传递任何交接对象，即使 task 提及同一文件路径', async () => {
+    const s = stub(sent())
+    const res = await subagentTool.fn(
+      { name: '助手', task: '请检查 src/app.ts 中的配置项' },
+      ctx(s.port),
+    )
+    expect(res.status).toBe('success')
+    expect(s.calls).toHaveLength(1)
+    expect(s.calls[0]?.handoff).toBeUndefined()
+  })
+
+  test('合法的 continuation handoff 完整透传至派发端口', async () => {
+    const s = stub(sent())
+    const res = await subagentTool.fn(
+      {
+        name: '续作实现',
+        task: '继续补齐字段校验',
+        handoff: {
+          mode: 'continuation',
+          conclusions: ['  默认超时为 30 秒  '],
+          files: [
+            {
+              path: ' src/config.ts ',
+              lines: ' 12-40 ',
+              version: ' sha256:abcdef012345 ',
+              summary: ' DEFAULT_TIMEOUT = 30_000 ',
+            },
+          ],
+        },
+      },
+      ctx(s.port),
+    )
+    expect(res.status).toBe('success')
+    expect(s.calls[0]?.handoff).toEqual({
+      mode: 'continuation',
+      conclusions: ['默认超时为 30 秒'],
+      files: [
+        {
+          path: 'src/config.ts',
+          lines: '12-40',
+          version: 'sha256:abcdef012345',
+          summary: 'DEFAULT_TIMEOUT = 30_000',
+        },
+      ],
+    })
+  })
+
+  test('非法 mode、空内容或缺少 path 在工具侧直接拒绝且不调用派发端口', async () => {
+    const s = stub(sent())
+    const badCases = [
+      { mode: 'review', conclusions: ['结论'] },
+      { mode: 'continuation' },
+      { mode: 'continuation', conclusions: ['   '], files: [] },
+      { mode: 'continuation', files: [{ path: '   ' }] },
+      'invalid',
+    ]
+    for (const handoff of badCases) {
+      const res = await subagentTool.fn({ name: '续作', task: '继续', handoff }, ctx(s.port))
+      expect(res.status).toBe('failure')
+      expect(res.executed).toBe(false)
+      expect(res.errorKind).toBe('invalid_args')
+    }
+    expect(s.calls).toHaveLength(0)
+  })
+})

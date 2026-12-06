@@ -326,7 +326,7 @@ for (const mode of ['success', 'empty', 'stream_error', 'eof', 'abort'] as const
         // 流内错误事件是对端的明确答复，记为被拒绝；断流与中止无法确定送达，记为结果不明。
         expect(row.status).toBe(mode === 'stream_error' ? 'rejected' : 'uncertain')
         // 断流属于暂时故障，与主请求相同按上限重发；参数错误不重发。
-        expect(row.diagnostic?.retry.decision).toBe(
+        expect(row.diagnostic?.retry?.decision).toBe(
           mode === 'abort' ? 'interrupted' : mode === 'eof' ? 'resend' : 'not_retryable',
         )
         expect(row.diagnostic?.transport?.status).toBe(200)
@@ -441,7 +441,7 @@ test('结束轮次时立即将未完成的请求置为终态，保留未发送�
     expect(rows[0]!.sentAt).toBeNull()
     expect(rows[1]!.sentAt).not.toBeNull()
     expect(
-      rows.every((r) => r.completedAt !== null && r.diagnostic?.retry.decision === 'run_ended'),
+      rows.every((r) => r.completedAt !== null && r.diagnostic?.retry?.decision === 'run_ended'),
     ).toBe(true)
   } finally {
     h.store.close()

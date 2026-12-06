@@ -240,7 +240,7 @@ test('会话中途权益被取消：本轮以 skill_rejected 结束，不重发�
     const run = listRuns(store, conversationId!).at(-1)!
     expect([run.errorCode, run.errorMessage]).toEqual(['skill_rejected', message])
     const rows = listProviderRequests(store, run.id)
-    expect(rows.map((r) => [r.status, r.errorMessage, r.diagnostic?.retry.decision])).toEqual([
+    expect(rows.map((r) => [r.status, r.errorMessage, r.diagnostic?.retry?.decision])).toEqual([
       ['rejected', message, 'not_retryable'],
     ])
   } finally {
@@ -279,7 +279,7 @@ test('含标记的请求被容量拒绝后压缩一次再重发，重发的请�
   expect(markersIn(cloud.forwarded.at(-1)!)).toEqual([])
 
   const run = listRuns(store, conversationId!).at(-1)!
-  const decisions = listProviderRequests(store, run.id).map((r) => r.diagnostic?.retry.decision)
+  const decisions = listProviderRequests(store, run.id).map((r) => r.diagnostic?.retry?.decision)
   expect(decisions).toContain('context_compaction')
   expectNoProtectedText()
 }, 60_000)

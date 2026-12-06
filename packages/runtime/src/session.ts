@@ -85,6 +85,10 @@ export function buildSessionSystemPrompt(
   return extraSystem ? `${base}\n\n## 角色\n\n${extraSystem}` : base
 }
 
+export function workspaceSessionPorts(workspaceRoot: string, ports = new Ports()): Ports {
+  return ports.with([provide(McpConfigPort, makeMcpConfigPort(workspaceRoot))])
+}
+
 export class Session {
   /** 会话级状态，各职责文件与本轮各阶段读写同一份。 */
   private readonly state: SessionState
@@ -92,9 +96,7 @@ export class Session {
   constructor(opts: SessionOptions) {
     const registry = new ToolRegistry()
     const extraDirs = normalizeAdditionalDirectories(opts.config.additionalDirectories).dirs
-    const ports = (opts.ports ?? new Ports()).with([
-      provide(McpConfigPort, makeMcpConfigPort(opts.workspaceRoot)),
-    ])
+    const ports = workspaceSessionPorts(opts.workspaceRoot, opts.ports)
 
     /*
      * 用户按下停止时立即撤销浏览器控制，不等待本轮收尾。

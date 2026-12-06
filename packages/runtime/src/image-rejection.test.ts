@@ -174,7 +174,7 @@ test('接口拒绝图片后本轮移除图片重发，同一会话之后不再�
     const firstRun = h.runs()[0]!
     const rows = listProviderRequests(h.store, firstRun.id).filter((r) => r.purpose === 'turn')
     expect(rows.map((r) => r.status)).toEqual(['received', 'rejected', 'rejected', 'received'])
-    expect(rows.map((r) => r.diagnostic?.retry.decision)).toEqual([
+    expect(rows.map((r) => r.diagnostic?.retry?.decision)).toEqual([
       undefined,
       'media_recheck',
       'images_removed',
@@ -235,7 +235,7 @@ test('移除图片后重发仍被拒时本轮结束并显示接口原文', async
     expect(h.bodies.map(hasImage)).toEqual([false, true, true, false])
     const decisions = listProviderRequests(h.store, h.runs()[0]!.id)
       .filter((r) => r.status === 'rejected')
-      .map((r) => r.diagnostic?.retry.decision)
+      .map((r) => r.diagnostic?.retry?.decision)
     expect(decisions).toEqual(['media_recheck', 'images_removed', 'not_retryable'])
     // 原因不在图片：执行事实与未送达标记都不写入，继续执行时照常发送图片。
     expect(events.some((e) => e.type === 'tool.images_undelivered')).toBe(false)
@@ -273,7 +273,7 @@ test('带图片的请求偶发一次 400 时原样重发成功，不移除图片
     expect(h.bodies.map(hasImage)).toEqual([false, true, true])
     const rows = listProviderRequests(h.store, h.runs()[0]!.id).filter((r) => r.purpose === 'turn')
     expect(rows.map((r) => r.status)).toEqual(['received', 'rejected', 'received'])
-    expect(rows[1]!.diagnostic?.retry.decision).toBe('media_recheck')
+    expect(rows[1]!.diagnostic?.retry?.decision).toBe('media_recheck')
     expect(events.some((e) => e.type === 'tool.images_undelivered')).toBe(false)
     expect(
       conversationRejectsImages(h.store, h.runs()[0]!.conversationId, 'relay', 'claude-opus-5-5'),
@@ -299,7 +299,7 @@ test('带图片的请求被 413 拒绝时不按接口拒绝图片处理', async 
     expect(h.bodies.map(hasImage)).toEqual([false, true])
     const decisions = listProviderRequests(h.store, h.runs()[0]!.id)
       .filter((r) => r.status === 'rejected')
-      .map((r) => r.diagnostic?.retry.decision)
+      .map((r) => r.diagnostic?.retry?.decision)
     expect(decisions).toEqual(['not_retryable'])
     expect(
       conversationRejectsImages(h.store, h.runs()[0]!.conversationId, 'relay', 'claude-opus-5-5'),

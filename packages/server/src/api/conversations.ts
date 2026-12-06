@@ -352,7 +352,7 @@ function liveSnapshot(d: ApiRequestDeps, id: ConversationId): ConversationLiveSn
       attempt: resend?.attempt ?? 0,
       max: resend?.max ?? RESEND_LIMIT,
       recovering: resend?.decision === 'recovery_wait',
-      retryReason: resend ? (decided?.diagnostic?.causes[0]?.message ?? null) : null,
+      retryReason: resend ? (decided?.diagnostic?.causes?.[0]?.message ?? null) : null,
       status: last.status,
       sentAt: last.sentAt,
       headersAt: last.headersAt,
@@ -783,14 +783,22 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
         id,
         { ...spec, providerName, providerKind: stored.kind, economicSoftCapTokens },
         compactPercent,
-        () =>
-          panelEnvelopeFor({
+        () => {
+          const options = {
             config: d.config,
             spec,
             kind: stored.kind,
             providerName,
             member: conv.parentConversationId !== null,
-          }),
+          }
+          if (!options.member && d.topLevelEnvelope) {
+            const workspace = workspaceOf(d.store, id)
+            if (!workspace) throw new Error('本会话未找到对应的项目目录')
+            return d.topLevelEnvelope(id, workspace, options)
+          }
+          return panelEnvelopeFor(options)
+        },
+        { calibrateSwitchedEstimate: true },
       ),
     })
   }

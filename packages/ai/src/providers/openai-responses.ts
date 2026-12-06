@@ -74,6 +74,7 @@ import type {
 import { imageData, outputCap, PROVIDER_HEADERS, PROVIDER_HTTP, settleUsage } from '../types.ts'
 import { mergeContextIntoUsers } from './context.ts'
 import { normalizeBaseUrl, restoreStrictCalls } from './openai-compat.ts'
+import { fingerprintWireBody } from './prefix-fingerprint.ts'
 import { collectToolCalls } from './tool-calls.ts'
 
 export class OpenAIResponsesAdapter implements LlmAdapter {
@@ -108,7 +109,11 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
   async *stream(req: ChatRequest): AsyncGenerator<ProviderEvent, void, unknown> {
     const body = this.buildBody(req)
 
-    yield { type: 'request_prepared', measuredInputTokens: estimateRequestForSpec(req, this.spec) }
+    yield {
+      type: 'request_prepared',
+      measuredInputTokens: estimateRequestForSpec(req, this.spec),
+      wirePrefix: fingerprintWireBody(this.kind, body),
+    }
 
     const usage: ProviderUsage = {
       inputTokens: 0,

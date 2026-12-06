@@ -17,6 +17,7 @@ import type {
   ToolCallCheck,
 } from '@qywork/core'
 import type { ModelSpec, SpecOverride } from './catalog.ts'
+import type { PreparedWirePrefix } from './providers/prefix-fingerprint.ts'
 import type { TextFeature } from './tokens.ts'
 
 /** 一段文本按 `textFeatures` 得到的十项计数。乘以模型的 `TokenDensity` 即该段的估算。 */
@@ -317,7 +318,7 @@ export interface ToolSchema {
 // ─────────────────────────────── 流式事件 ───────────────────────────────
 
 export type ProviderEvent =
-  | { type: 'request_prepared'; measuredInputTokens: number }
+  | { type: 'request_prepared'; measuredInputTokens: number; wirePrefix?: PreparedWirePrefix }
   /**
    * 远端响应已建立，但尚无模型内容。
    *

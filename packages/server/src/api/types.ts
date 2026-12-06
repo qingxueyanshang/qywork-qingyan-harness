@@ -10,8 +10,8 @@
  * 接口定义在上层，实现由下层注入（`SinkPort` 采用同一做法）。
  */
 
-import type { ConversationId, Step } from '@qywork/core'
-import type { OfficeHost, QyConfig } from '@qywork/runtime'
+import type { ConversationId, Step, Workspace } from '@qywork/core'
+import type { CurrentEnvelope, OfficeHost, panelEnvelopeFor, QyConfig } from '@qywork/runtime'
 import type { ScheduleClaim, Store } from '@qywork/store'
 import type { BrowserPages } from '../browser/remote/pages.ts'
 import type { EventBus } from '../bus.ts'
@@ -41,6 +41,12 @@ export interface ApiDeps {
   cloud: CloudAccount | null
   /** 远程访问的开关与隧道状态。 */
   remote: RemoteAccess
+  /** 顶层会话换模型时，按本轮可用的工具估算，不以无端口的工具表代替。 */
+  topLevelEnvelope?(
+    id: ConversationId,
+    workspace: Workspace,
+    options: Parameters<typeof panelEnvelopeFor>[0],
+  ): Promise<CurrentEnvelope>
   /** 交付一次定时触发（广播新建会话并发送用户消息）。由 `server.ts` 注入，见本文件头注释。 */
   submitSchedule(claim: ScheduleClaim): void
   /**

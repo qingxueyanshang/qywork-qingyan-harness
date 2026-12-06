@@ -1,15 +1,21 @@
 import { describe, expect, test } from 'bun:test'
 import { resolve } from 'node:path'
+import { compareWirePrefix, fingerprintWireBody, wirePrefixRouteKey } from '@qywork/ai'
 import type { ConversationId } from '@qywork/core'
+import { emptyBreakdown, emptyOmitted } from '@qywork/core'
 import {
   appendMessage,
   appendStep,
   ContentStore,
+  conversationRequestDetails,
   createConversation,
   createGoal,
   createRun,
   finishRun,
+  listProviderRequests,
+  markProviderRequestSent,
   openProviderRequest,
+  recordProviderRequestDiagnostic,
   registerResource,
   Store,
   settleProviderRequest,
@@ -743,6 +749,156 @@ describe('执行中插入的用户消息', () => {
       const before = t.slice(0, t.indexOf('别动 legacy/'))
       expect(before.endsWith('<details><summary>思考</summary>\n\n')).toBe(false)
     }
+    store.close()
+  })
+})
+
+describe('协议前缀诊断：落盘合并与诊断消费链路', () => {
+  test('协议前缀诊断与失败重试裁决合并保留，明细接口与会话诊断导出均可消费', () => {
+    const { store, conversationId } = fixture()
+    const run = createRun(store, {
+      conversationId,
+      workspaceId: store.db.query<{ id: string }, []>('SELECT id FROM workspaces LIMIT 1').get()!
+        .id as never,
+      provider: 'p',
+      model: 'gpt-6.2-astra',
+      clientRequestId: 'req-prefix-e2e',
+      userMessageId: null,
+      messageIdUpperBound: null,
+      contextSnapshot: [],
+    })
+    const routeKey = wirePrefixRouteKey('p', 'openai_responses', 'gpt-6.2-astra')
+    const r1 = openProviderRequest(store, {
+      runId: run.id,
+      turnIndex: 0,
+      retryIndex: 0,
+      providerName: 'p',
+      providerKind: 'openai_responses',
+      model: 'gpt-6.2-astra',
+      measuredInputTokens: 100,
+      sentCategories: emptyBreakdown(),
+      omittedCategories: emptyOmitted(),
+      payloadHash: 'h1',
+    })
+    markProviderRequestSent(store, r1.id)
+    const p1 = fingerprintWireBody('openai_responses', {
+      instructions: 'sys',
+      tools: [],
+      input: [{ role: 'user', content: '第一轮正文' }],
+    })
+    recordProviderRequestDiagnostic(store, r1.id, {
+      prefix: {
+        fingerprint: p1.fingerprint,
+        comparison: compareWirePrefix(null, { routeKey, ...p1 }),
+      },
+    })
+    settleProviderRequest(store, r1.id, 'received', {
+      inputTokens: 100,
+      outputTokens: 20,
+      cachedTokens: 0,
+      cacheWriteTokens: 0,
+    })
+
+    const r2 = openProviderRequest(store, {
+      runId: run.id,
+      turnIndex: 1,
+      retryIndex: 0,
+      providerName: 'p',
+      providerKind: 'openai_responses',
+      model: 'gpt-6.2-astra',
+      measuredInputTokens: 160,
+      sentCategories: emptyBreakdown(),
+      omittedCategories: emptyOmitted(),
+      payloadHash: 'h2',
+    })
+    markProviderRequestSent(store, r2.id)
+    const p2 = fingerprintWireBody('openai_responses', {
+      instructions: 'sys',
+      tools: [],
+      input: [
+        { role: 'user', content: '被改写的第一轮正文' },
+        { role: 'assistant', content: '回复' },
+      ],
+    })
+    recordProviderRequestDiagnostic(store, r2.id, {
+      prefix: {
+        fingerprint: p2.fingerprint,
+        comparison: compareWirePrefix({ requestId: r1.id, routeKey, ...p1 }, { routeKey, ...p2 }),
+      },
+    })
+    // 后续写入失败重试诊断与结束轮次回收均不得覆盖既有前缀诊断。
+    recordProviderRequestDiagnostic(store, r2.id, {
+      causes: [{ name: 'ProviderError', code: '503', message: '服务暂不可用' }],
+      providerEvents: 0,
+      silentMs: 500,
+      transport: null,
+      assistantChars: 0,
+      toolCallCount: 0,
+      retry: { decision: 'not_retryable', attempt: null, max: 0, backoffMs: null, at: null },
+    })
+    settleProviderRequest(
+      store,
+      r2.id,
+      'rejected',
+      null,
+      'provider_unavailable',
+      '',
+      '服务暂不可用',
+    )
+
+    // 未结算的在途请求被 finishRun 回收时，合并写入 run_ended 并保留既有前缀诊断。
+    const r3 = openProviderRequest(store, {
+      runId: run.id,
+      turnIndex: 2,
+      retryIndex: 0,
+      providerName: 'p',
+      providerKind: 'openai_responses',
+      model: 'gpt-6.2-astra',
+      measuredInputTokens: 180,
+      sentCategories: emptyBreakdown(),
+      omittedCategories: emptyOmitted(),
+      payloadHash: 'h3',
+    })
+    markProviderRequestSent(store, r3.id)
+    recordProviderRequestDiagnostic(store, r3.id, {
+      prefix: {
+        fingerprint: p2.fingerprint,
+        comparison: compareWirePrefix({ requestId: r2.id, routeKey, ...p2 }, { routeKey, ...p2 }),
+      },
+    })
+    finishRun(store, run.id, { status: 'failed', stopReason: 'provider_error' })
+
+    const rows = listProviderRequests(store, run.id)
+    expect(rows[1]!.diagnostic?.prefix?.comparison.status).toBe('prior_item_mutated')
+    expect(rows[1]!.diagnostic?.prefix?.comparison.firstChangedSlot).toBe('item[0]')
+    expect(rows[1]!.diagnostic?.retry?.decision).toBe('not_retryable')
+    expect(rows[2]!.diagnostic?.prefix?.comparison.status).toBe('identical')
+    expect(rows[2]!.diagnostic?.retry?.decision).toBe('run_ended')
+
+    const details = conversationRequestDetails(store, conversationId, null)!.details
+    const d2 = details.find((d) => d.id === r2.id)
+    expect(d2?.prefixComparison?.status).toBe('prior_item_mutated')
+    expect(d2?.prefixComparison?.firstChangedSlot).toBe('item[0]')
+
+    const exported = JSON.parse(
+      exportConversationDiagnostics(store, conversationId, {
+        active: { provider: 'p', model: 'gpt-6.2-astra' },
+        providers: {
+          p: { kind: 'openai_responses', apiKey: 'secret', models: { 'gpt-6.2-astra': {} } },
+        },
+      }),
+    )
+    expect(exported.coverage.wirePrefixDiagnostics).toBe('bounded_hashes_only')
+    const sig = exported.runSignals.find((s: { runId: string }) => s.runId === run.id)
+    expect(sig.failedRequestsWithoutDiagnostics).toEqual([])
+    expect(sig.wirePrefixChanges.counts).toMatchObject({
+      incomparable: 1,
+      priorItemMutated: 1,
+      identical: 1,
+    })
+    expect(sig.wirePrefixChanges.changedSlots).toEqual([
+      { requestId: r2.id, status: 'prior_item_mutated', firstChangedSlot: 'item[0]' },
+    ])
     store.close()
   })
 })

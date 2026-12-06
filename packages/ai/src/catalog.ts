@@ -75,6 +75,8 @@ export interface ModelSpec {
    * 遗漏时该模型的读数改按其他密度估算，且不报错。
    */
   density: TokenDensity
+  /** 换入此型号时，已在云端指定协议下实测的首笔输入差额。只供面板估算，不参与发送、压缩或计费。 */
+  cloudSwitchInput?: { protocol: ProviderKind; fixedTokens?: number; toolScale?: number }
   /**
    * 模型单次输出的 token 上限。**`null` 表示未实测，不申报。**
    *
@@ -1067,6 +1069,8 @@ export function claudeCatalog(): ModelSpec[] {
       ...CLAUDE_BASE,
       id: 'claude-opus-5-5',
       displayName: 'Claude Opus 5.5',
+      // 同一份工具表实报增量为 9,123，本型号的协议工具估算为 7,386；只修正工具项。
+      cloudSwitchInput: { protocol: 'anthropic_messages', toolScale: 1.235 },
       density: CLAUDE_OPUS_5_5_DENSITY,
       pricing: { ...anthropicPricing(4, 20), cacheRead: 0.2 },
       thinksByDefault: true,
@@ -1076,6 +1080,7 @@ export function claudeCatalog(): ModelSpec[] {
       ...CLAUDE_BASE,
       id: 'claude-sonnet-5-5',
       displayName: 'Claude Sonnet 5.5',
+      cloudSwitchInput: { protocol: 'anthropic_messages', toolScale: 1.032 },
       // 2026-10-20 核对：https://platform.claude.com/docs/en/models/sonnet-5-5/overview
       pricing: { ...anthropicPricing(2, 10), cacheRead: 0.1 },
       thinksByDefault: true,
@@ -1467,6 +1472,8 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
       ...effort(['low', 'medium', 'high', 'xhigh', 'max']),
       id: 'gpt-6.2-astra',
       displayName: 'GPT-6.2 Astra',
+      // 已提供系统指令时，工具增量实报为 4,156，本地协议工具估算为 4,984。
+      cloudSwitchInput: { protocol: 'openai_responses', toolScale: 0.834 },
       density: GPT_6_DENSITY,
       vendor: 'openai',
       // 2026-11-17 核对：https://developers.openai.com/api/docs/models/gpt-6.2-astra
@@ -1483,6 +1490,7 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
       ...effort(['low', 'medium', 'high', 'xhigh', 'max']),
       id: 'gpt-6.2-sol',
       displayName: 'GPT-6.2 Sol',
+      cloudSwitchInput: { protocol: 'openai_responses', toolScale: 0.834 },
       density: GPT_6_DENSITY,
       vendor: 'openai',
       // 2026-11-17 核对：https://developers.openai.com/api/docs/models/gpt-6.2-sol
@@ -1751,6 +1759,8 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
           ...effort(['low', 'medium', 'high', 'xhigh']),
           id: 'gemini-4-neon',
           displayName: 'Gemini 4 Neon',
+          // 短指令实报 9,228，本地估算 27。额外输入按请求计一次，不按历史长度放大。
+          cloudSwitchInput: { protocol: 'gemini_generate_content' as const, fixedTokens: 9201 },
           density: GEMINI_4_ARGON_DENSITY,
           vendor: 'google',
           vision: true,
@@ -1767,6 +1777,7 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
           ...effort(['low', 'medium', 'high']),
           id: 'gemini-4-carbon',
           displayName: 'Gemini 4 Carbon',
+          cloudSwitchInput: { protocol: 'gemini_generate_content' as const, fixedTokens: 9188 },
           density: GEMINI_4_ARGON_DENSITY,
           vendor: 'google',
           vision: true,
@@ -1799,6 +1810,7 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
           ...effort(['low', 'medium', 'high', 'xhigh']),
           id: 'gemini-4-hydrogen',
           displayName: 'Gemini 4 Hydrogen',
+          cloudSwitchInput: { protocol: 'gemini_generate_content' as const, fixedTokens: 9905 },
           density: GEMINI_4_ARGON_DENSITY,
           vendor: 'google',
           vision: true,

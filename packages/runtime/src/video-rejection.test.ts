@@ -198,8 +198,8 @@ test('接口拒绝视频后本轮改为抽帧说明重发，同一会话之后�
     const firstRun = h.runs()[0]!
     const rows = listProviderRequests(h.store, firstRun.id).filter((r) => r.purpose === 'turn')
     expect(rows.map((r) => r.status)).toEqual(['received', 'rejected', 'rejected', 'received'])
-    expect(rows[1]!.diagnostic?.retry.decision).toBe('media_recheck')
-    expect(rows[2]!.diagnostic?.retry.decision).toBe('videos_removed')
+    expect(rows[1]!.diagnostic?.retry?.decision).toBe('media_recheck')
+    expect(rows[2]!.diagnostic?.retry?.decision).toBe('videos_removed')
     expect(
       conversationRejectsVideos(h.store, firstRun.conversationId, 'relay', 'qwen3.8-flash'),
     ).toBe(true)

@@ -16,7 +16,7 @@
  * 外部 CLI 的会话记录只有元数据与外部会话句柄（`externalSession`），正文保存在 CLI 一侧。
  */
 
-import type { DelegatePort, SubagentSummary } from '@qywork/agent'
+import type { DelegatePort, SubagentHandoff, SubagentSummary } from '@qywork/agent'
 import { applySpecOverride, lookupModel, type TokenDensity } from '@qywork/ai'
 import {
   type Conversation,
@@ -51,6 +51,7 @@ import {
 } from '@qywork/runtime'
 import {
   createConversation,
+  fileReadHash,
   getConversation,
   latestSubagentPhases,
   listChildConversations,
@@ -72,6 +73,7 @@ import {
   validatePlan,
 } from '@qywork/team'
 import { deliverAgentOutput, MAX_TIMEOUT_MS, openChangeWindow } from '@qywork/tools'
+import { prepareSubagentHandoff } from './delegate-handoff.ts'
 import type { CommandDeps } from './deps.ts'
 import { gitEnv } from './git.ts'
 import {
@@ -96,15 +98,18 @@ interface Resolved {
   created: boolean
   /** 本次运行的思考档位，已在解析时校验；省略时内置子 agent 取模型配置，外部 CLI 不传参数。 */
   effort?: EffortLevel
-  /** 解析时发现的、需要告知模型的事实：会话未能续接、角色已不存在。 */
+  /** 校验后的显式交接正文；未传入 `handoff` 时省略，直接使用原 `task`。 */
+  prompt?: string
+  /** 解析时发现的、需要告知模型的事实：会话未能续接、角色已不存在、交接文件版本变化。 */
   note?: string
 }
 
-/** 派发参数中与执行者设置相关的三项。模型只在新建时生效，档位每次派发生效。 */
+/** 派发参数中与执行者设置与交接相关的选项。模型只在新建时生效，档位与交接每次派发生效。 */
 interface DispatchWanted {
   provider?: string
   model?: string
   effort?: EffortLevel
+  handoff?: SubagentHandoff
 }
 
 /** 节点所在的卡片（run 与 step），以及它是否属于工作流图。 */
@@ -261,10 +266,11 @@ export function makeDelegate(ctx: {
    */
   const resolveTarget = async (
     target: SubagentTarget,
+    task: string,
     signal: AbortSignal,
     wanted: DispatchWanted,
   ): Promise<Resolved | { error: string }> => {
-    const { model, provider } = wanted
+    const { model, provider, handoff } = wanted
     const [{ roles }, clis] = await Promise.all([team(), detectClis()])
     if (signal.aborted) return { error: '已停止' }
     const findDetected = (id: string) => clis.find((c) => c.id === id)
@@ -278,6 +284,46 @@ export function makeDelegate(ctx: {
       if (!wanted.effort) return {}
       if (!cli.effortArgs) return { error: `${cli.id} 没有思考强度参数，无法指定 ${wanted.effort}` }
       return { effort: wanted.effort }
+    }
+    /** 在改名或新建子会话之前完成交接核对，随后重新检查中止信号，避免越界或中途停止留下空子会话。 */
+    const checkHandoff = async (spec: {
+      workspaceId: string
+      provider: string
+      model: string
+      title: string
+      source: SubagentKind | null
+      sourceRef?: string | null
+      role: Role | null
+      cli: CliAgent | null
+    }): Promise<{ prompt?: string; note?: string } | { error: string }> => {
+      if (!handoff) return {}
+      const checked = await prepareSubagentHandoff({
+        handoff,
+        task,
+        workspaceRoot,
+        parent,
+        target: {
+          workspaceId: spec.workspaceId,
+          provider: spec.provider,
+          model: spec.model,
+          title: spec.title,
+          source: spec.source,
+          ...(spec.sourceRef !== undefined ? { sourceRef: spec.sourceRef } : {}),
+        },
+        role: spec.role,
+        cli: spec.cli,
+        parentReadHash: (realPath) => fileReadHash(deps.store, conversationId, realPath),
+      })
+      if (signal.aborted) return { error: '已停止' }
+      if (!checked.ok) return { error: checked.error }
+      return {
+        prompt: checked.prompt,
+        ...(checked.note ? { note: checked.note } : {}),
+      }
+    }
+    const joinNotes = (...parts: (string | undefined)[]): { note?: string } => {
+      const joined = parts.filter((s): s is string => Boolean(s)).join('；')
+      return joined ? { note: joined } : {}
     }
 
     if ('subagent' in target) {
@@ -293,9 +339,20 @@ export function makeDelegate(ctx: {
         if (!cli) return { error: `本机未识别到 ${child.sourceRef}` }
         const effort = cliEffortOf(cli)
         if ('error' in effort) return effort
+        const checked = await checkHandoff({
+          workspaceId: child.workspaceId,
+          provider: child.provider,
+          model: child.model,
+          title: target.name ?? child.title,
+          source: child.source,
+          sourceRef: child.sourceRef,
+          role: null,
+          cli,
+        })
+        if ('error' in checked) return checked
         const conversation = retitle(child, target.name)
         // 无法续接会话时照常执行，但将该事实返回给模型：子 agent 只收到了本次的指令。
-        const note = !conversation.externalSession
+        const resumeNote = !conversation.externalSession
           ? '该 CLI 上次未提供会话号，本次为新会话，只收到了本次的指令'
           : !cli.resumeArgs
             ? `${cli.id} 不支持续接会话，本次为新会话，只收到了本次的指令`
@@ -306,24 +363,45 @@ export function makeDelegate(ctx: {
           cli,
           created: false,
           ...effort,
-          ...(note ? { note } : {}),
+          ...(checked.prompt ? { prompt: checked.prompt } : {}),
+          ...joinNotes(resumeNote, checked.note),
         }
       }
       const found =
         child.source === 'role' ? roles.find((r) => r.id === child.sourceRef) : undefined
       const effort = effortOf({ provider: child.provider, model: child.model }, found ?? null)
       if ('error' in effort) return effort
+      const checked = await checkHandoff({
+        workspaceId: child.workspaceId,
+        provider: child.provider,
+        model: child.model,
+        title: target.name ?? child.title,
+        source: child.source,
+        sourceRef: child.sourceRef,
+        role: found ?? null,
+        cli: null,
+      })
+      if ('error' in checked) return checked
       const conversation = retitle(child, target.name)
-      const base = { conversation, cli: null, created: false, ...effort }
-      if (found) return { ...base, role: found }
+      const base = {
+        conversation,
+        cli: null,
+        created: false,
+        ...effort,
+        ...(checked.prompt ? { prompt: checked.prompt } : {}),
+      }
+      if (found) return { ...base, role: found, ...joinNotes(checked.note) }
       if (conversation.source === 'role') {
         return {
           ...base,
           role: tempRole(conversation.title),
-          note: `角色 ${conversation.sourceRef} 已不在 team.json，本次按临时子 agent 运行（无系统提示词与工具限制）`,
+          ...joinNotes(
+            `角色 ${conversation.sourceRef} 已不在 team.json，本次按临时子 agent 运行（无系统提示词与工具限制）`,
+            checked.note,
+          ),
         }
       }
-      return { ...base, role: tempRole(conversation.title) }
+      return { ...base, role: tempRole(conversation.title), ...joinNotes(checked.note) }
     }
 
     if (target.kind === 'cli') {
@@ -337,16 +415,36 @@ export function makeDelegate(ctx: {
       if (!cli) return { error: `本机未识别到 ${target.cli}` }
       const effort = cliEffortOf(cli)
       if ('error' in effort) return effort
+      const title = target.name ?? `${cli.vendor} ${cli.id}`
+      const checked = await checkHandoff({
+        workspaceId: parent.workspaceId,
+        provider: 'cli',
+        model: cli.id,
+        title,
+        source: 'cli',
+        sourceRef: cli.id,
+        role: null,
+        cli,
+      })
+      if ('error' in checked) return checked
       const conversation = createConversation(deps.store, {
         workspaceId: parent.workspaceId,
         provider: 'cli',
         model: cli.id,
-        title: target.name ?? `${cli.vendor} ${cli.id}`,
+        title,
         source: 'cli',
         sourceRef: cli.id,
         parentConversationId: conversationId,
       })
-      return { conversation, role: null, cli, created: true, ...effort }
+      return {
+        conversation,
+        role: null,
+        cli,
+        created: true,
+        ...effort,
+        ...(checked.prompt ? { prompt: checked.prompt } : {}),
+        ...joinNotes(checked.note),
+      }
     }
 
     const picked = pick(model, provider)
@@ -363,16 +461,36 @@ export function makeDelegate(ctx: {
     if ('error' in active) return active
     const effort = effortOf(active, role)
     if ('error' in effort) return effort
+    const title = target.name ?? role.name
+    const checked = await checkHandoff({
+      workspaceId: parent.workspaceId,
+      provider: active.provider,
+      model: active.model,
+      title,
+      source: target.kind,
+      sourceRef: target.kind === 'role' ? role.id : null,
+      role: target.kind === 'role' ? role : null,
+      cli: null,
+    })
+    if ('error' in checked) return checked
     const conversation = createConversation(deps.store, {
       workspaceId: parent.workspaceId,
       provider: active.provider,
       model: active.model,
-      title: target.name ?? role.name,
+      title,
       source: target.kind,
       ...(target.kind === 'role' ? { sourceRef: role.id } : {}),
       parentConversationId: conversationId,
     })
-    return { conversation, role, cli: null, created: true, ...effort }
+    return {
+      conversation,
+      role,
+      cli: null,
+      created: true,
+      ...effort,
+      ...(checked.prompt ? { prompt: checked.prompt } : {}),
+      ...joinNotes(checked.note),
+    }
   }
 
   /**
@@ -467,6 +585,7 @@ export function makeDelegate(ctx: {
       ...(input.provider ? { provider: input.provider } : {}),
       ...(input.model ? { model: input.model } : {}),
       ...(input.effort ? { effort: input.effort } : {}),
+      ...(input.handoff ? { handoff: input.handoff } : {}),
     })
   }
 
@@ -510,7 +629,7 @@ export function makeDelegate(ctx: {
     deps.runs.announce(conversationId)
     let resolved: Awaited<ReturnType<typeof resolveTarget>>
     try {
-      resolved = await resolveTarget(target, controller.signal, at)
+      resolved = await resolveTarget(target, task, controller.signal, at)
     } catch (err) {
       // 解析期间账本读写抛出：与其他无法派发的原因同一出口（`refuse`），该节点以失败结束。
       resolved = { error: err instanceof Error ? err.message : String(err) }
@@ -544,6 +663,7 @@ export function makeDelegate(ctx: {
     const id = resolved.conversation.id
     const label = resolved.conversation.title
     const kindOf = resolved.conversation.source ? { kind: resolved.conversation.source } : {}
+    const dispatchTask = resolved.prompt ?? task
     /*
      * 子会话与顶层会话使用同一个占位：同一会话同时只运行一轮。检查与占位在同一个同步块中完成，
      * 与解析目标之后的登记之间没有 await。不占位时，向运行中的子 agent 再次派发会在同一会话中
@@ -557,8 +677,20 @@ export function makeDelegate(ctx: {
        * 外部 CLI 没有队列，图节点按节点推进，两者仍拒绝。
        */
       if (!deps.runs.updating && !resolved.cli && !at.workflow) {
-        deps.runs.enqueue(id, { id: `rc_${crypto.randomUUID()}`, content: task, steer: true })
-        return { ok: true, subagentId: id, name: label, ...kindOf, created: false, injected: true }
+        deps.runs.enqueue(id, {
+          id: `rc_${crypto.randomUUID()}`,
+          content: dispatchTask,
+          steer: true,
+        })
+        return {
+          ok: true,
+          subagentId: id,
+          name: label,
+          ...kindOf,
+          created: false,
+          injected: true,
+          ...(resolved.note ? { note: resolved.note } : {}),
+        }
       }
       return refuse(
         { label, ...kindOf, subagentId: id },
@@ -570,7 +702,7 @@ export function makeDelegate(ctx: {
 
     const started = Date.now()
     // 占位之后紧接着调用 `perform`：登记运行表与写入「进行中」都在它的 try 中，任何一步抛出都释放占位。
-    void perform(resolved, task, at, controller)
+    void perform(resolved, dispatchTask, at, controller)
       .then((outcome) => complete(resolved, at, outcome, controller, started))
       .catch((err) => {
         // `perform` 内部捕获异常、不抛出，到达此处的是完成回调中的意外异常：

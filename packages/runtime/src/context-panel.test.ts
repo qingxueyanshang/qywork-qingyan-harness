@@ -32,7 +32,7 @@ import {
   settleProviderRequest,
   upsertWorkspace,
 } from '@qywork/store'
-import { contextBasis, contextPanel } from './context-panel.ts'
+import { contextBasis, contextPanel, routeEstimateFactor } from './context-panel.ts'
 
 const sum = (b: Record<string, number>) => Object.values(b).reduce((n, v) => n + v, 0)
 
@@ -44,7 +44,12 @@ const M = (contextWindow: number) => ({
   providerKind: 'openai_chat_completions' as const,
 })
 
-function prepare(model: ReturnType<typeof M>) {
+function prepare(model: {
+  id: string
+  contextWindow: number
+  providerName: string
+  providerKind: ProviderKind
+}) {
   return () => ({
     providerName: model.providerName,
     fingerprint: 'new-envelope',
@@ -930,5 +935,356 @@ describe('信封变化时只修正头部', () => {
     expect(other.total).not.toBe(3000)
     expect(other.breakdown.systemTools).toBeGreaterThan(0)
     expect(other.breakdown.systemTools).not.toBe(9000)
+  })
+})
+
+describe('切换路线面板估算校准', () => {
+  function seedRouteSamples(
+    store: Store,
+    route: { providerName: string; providerKind: ProviderKind; model: string },
+    samples: readonly { measured: number; actualInput: number; sentAt?: number }[],
+    opts?: { singleConversation?: boolean; fingerprint?: string },
+  ) {
+    const ws = upsertWorkspace(store, '/tmp/cal-ws', 'cal-ws')
+    const makeRun = () => {
+      const conv = createConversation(store, {
+        workspaceId: ws.id,
+        provider: route.providerName,
+        model: route.model,
+        title: '校准样本会话',
+      })
+      return createRun(store, {
+        conversationId: conv.id,
+        workspaceId: ws.id,
+        provider: route.providerName,
+        model: route.model,
+        clientRequestId: `cal-${crypto.randomUUID()}`,
+        userMessageId: null,
+        messageIdUpperBound: null,
+        contextSnapshot: [],
+      })
+    }
+    const shared = opts?.singleConversation ? makeRun() : null
+    samples.forEach((s, i) => {
+      const run = shared ?? makeRun()
+      const id = openProviderRequest(store, {
+        runId: run.id,
+        turnIndex: i,
+        retryIndex: 0,
+        providerName: route.providerName,
+        providerKind: route.providerKind,
+        model: route.model,
+        measuredInputTokens: s.measured,
+        sentCategories: emptyBreakdown(),
+        omittedCategories: emptyOmitted(),
+        cacheRouteFingerprint: opts?.fingerprint ?? 'new-envelope',
+        payloadHash: `cal-h-${i}`,
+      }).id
+      markProviderRequestSent(store, id)
+      if (s.sentAt !== undefined) {
+        store.db.query('UPDATE provider_requests SET sent_at = ? WHERE id = ?').run(s.sentAt, id)
+      }
+      settleProviderRequest(
+        store,
+        id,
+        'received',
+        {
+          inputTokens: 10,
+          outputTokens: 100,
+          cachedTokens: 0,
+          cacheWriteTokens: s.actualInput - 10,
+        },
+        null,
+        'end_turn',
+        null,
+        true,
+      )
+    })
+  }
+
+  test('仅在切换路线且启用面板校准时读取同路线既有实报，不改写未校准路径与压缩触发线', async () => {
+    const { store, conversationId, runId } = fixture()
+    const gptId = openProviderRequest(store, {
+      runId,
+      turnIndex: turn++,
+      retryIndex: 0,
+      providerName: 'cloud',
+      providerKind: 'openai_responses',
+      model: 'gpt-6.2-astra',
+      measuredInputTokens: 50_000,
+      sentCategories: emptyBreakdown(),
+      omittedCategories: emptyOmitted(),
+      payloadHash: 'gpt-h',
+    }).id
+    markProviderRequestSent(store, gptId)
+    settleProviderRequest(
+      store,
+      gptId,
+      'received',
+      { inputTokens: 48_000, outputTokens: 1_000, cachedTokens: 0, cacheWriteTokens: 0 },
+      null,
+      'end_turn',
+      null,
+      true,
+    )
+
+    const targetRoute = {
+      id: 'claude-opus-5-5',
+      contextWindow: 1_000_000,
+      providerName: 'cloud',
+      providerKind: 'anthropic_messages' as const,
+    }
+    // 写入非目标路线（其他接口与模型）的高倍率样本，验证绝不跨路线污染。
+    seedRouteSamples(
+      store,
+      { providerName: 'other-relay', providerKind: 'anthropic_messages', model: 'claude-opus-5-5' },
+      [
+        { measured: 100_000, actualInput: 220_000 },
+        { measured: 120_000, actualInput: 264_000 },
+        { measured: 140_000, actualInput: 308_000 },
+      ],
+    )
+    // 写入目标路线既有成功锚定样本（约 1.25 倍，对应本地 269,356 与上游 337,508 比例）。
+    seedRouteSamples(
+      store,
+      {
+        providerName: targetRoute.providerName,
+        providerKind: targetRoute.providerKind,
+        model: targetRoute.id,
+      },
+      [
+        { measured: 200_000, actualInput: 248_000 },
+        { measured: 240_000, actualInput: 300_000 },
+        { measured: 260_000, actualInput: 327_600 },
+      ],
+    )
+
+    appendMessage(store, {
+      conversationId,
+      role: 'user',
+      content: '中文长上下文核对样本。'.repeat(20_000),
+    })
+    const head = prepare(targetRoute)()
+
+    // 默认不校准（供轮次提示词快照与压缩输入使用），保留原始静态估算。
+    const uncalibrated = await contextPanel(store, conversationId, targetRoute, 40, () => head)
+    expect(uncalibrated.source).toBe('estimated')
+    expect(uncalibrated.total).toBe(uncalibrated.measured)
+
+    // 面板查询显式启用校准：按同路线中位比值 1.25 校准显示总量，保留原始 measured 与原触发线。
+    const calibrated = await contextPanel(store, conversationId, targetRoute, 40, () => head, {
+      calibrateSwitchedEstimate: true,
+    })
+    expect(calibrated.source).toBe('estimated')
+    expect(calibrated.measured).toBe(uncalibrated.measured)
+    expect(calibrated.total).toBe(Math.round(uncalibrated.measured * 1.25))
+    expect(calibrated.compactAt).toBe(uncalibrated.compactAt)
+    expect(sum(calibrated.breakdown)).toBe(calibrated.total)
+
+    // 新路线收到真实回执后立即切回 actual，校准永不覆盖真实回执。
+    const firstReal = openProviderRequest(store, {
+      runId,
+      turnIndex: turn++,
+      retryIndex: 0,
+      providerName: targetRoute.providerName,
+      providerKind: targetRoute.providerKind,
+      model: targetRoute.id,
+      measuredInputTokens: calibrated.measured,
+      sentCategories: emptyBreakdown(),
+      omittedCategories: emptyOmitted(),
+      payloadHash: 'claude-h',
+    }).id
+    markProviderRequestSent(store, firstReal)
+    settleProviderRequest(
+      store,
+      firstReal,
+      'received',
+      { inputTokens: 5, outputTokens: 200, cachedTokens: 0, cacheWriteTokens: 337_503 },
+      null,
+      'end_turn',
+      null,
+      true,
+    )
+    const actual = await contextPanel(store, conversationId, targetRoute, 40, () => head, {
+      calibrateSwitchedEstimate: true,
+    })
+    expect(actual.source).toBe('actual')
+    expect(actual.total).toBe(337_708)
+    store.close()
+  })
+
+  test('无样本、过期样本或高离散样本时保留未校准估算', async () => {
+    const { store, conversationId, runId } = fixture()
+    const prevId = send(store, runId, { measured: 10_000 })
+    settleProviderRequest(
+      store,
+      prevId,
+      'received',
+      { inputTokens: 10_000, outputTokens: 100, cachedTokens: 0, cacheWriteTokens: 0 },
+      null,
+      'end_turn',
+      null,
+      true,
+    )
+    const targetRoute = {
+      id: 'claude-sonnet-5-5',
+      contextWindow: 1_000_000,
+      providerName: 'cloud',
+      providerKind: 'anthropic_messages' as const,
+    }
+    const head = prepare(targetRoute)()
+    const raw = await contextPanel(store, conversationId, targetRoute, 40, () => head)
+
+    // 仅写入过期样本（超过 7 天）与不足 3 条的新鲜样本，应保持原估算。
+    const staleAt = Date.now() - 10 * 86_400_000
+    seedRouteSamples(
+      store,
+      { providerName: 'cloud', providerKind: 'anthropic_messages', model: 'claude-sonnet-5-5' },
+      [
+        { measured: 50_000, actualInput: 80_000, sentAt: staleAt },
+        { measured: 50_000, actualInput: 80_000, sentAt: staleAt },
+        { measured: 50_000, actualInput: 80_000, sentAt: staleAt },
+        { measured: 50_000, actualInput: 65_000 },
+        { measured: 50_000, actualInput: 65_000 },
+      ],
+    )
+    const sparse = await contextPanel(store, conversationId, targetRoute, 40, () => head, {
+      calibrateSwitchedEstimate: true,
+    })
+    expect(sparse.total).toBe(raw.measured)
+
+    // 单条异常会话内连续 10 笔请求只计为 1 条独立会话样本，不足 3 条会话时不得带偏新切路估算。
+    const singleConvRoute = {
+      id: 'gemini-4-neon',
+      contextWindow: 1_000_000,
+      providerName: 'cloud',
+      providerKind: 'gemini_generate_content' as const,
+    }
+    seedRouteSamples(
+      store,
+      {
+        providerName: singleConvRoute.providerName,
+        providerKind: singleConvRoute.providerKind,
+        model: singleConvRoute.id,
+      },
+      Array.from({ length: 10 }, () => ({ measured: 50_000, actualInput: 110_000 })),
+      { singleConversation: true },
+    )
+    const singleHead = prepare(singleConvRoute)()
+    const singleRaw = await contextPanel(
+      store,
+      conversationId,
+      singleConvRoute,
+      40,
+      () => singleHead,
+    )
+    const singleCal = await contextPanel(
+      store,
+      conversationId,
+      singleConvRoute,
+      40,
+      () => singleHead,
+      {
+        calibrateSwitchedEstimate: true,
+      },
+    )
+    expect(singleCal.total).toBe(singleRaw.measured)
+
+    // 高离散样本（Q75 / Q25 > 1.35）不采纳。
+    expect(
+      routeEstimateFactor(
+        [
+          { measuredInputTokens: 10_000, actualInputTokens: 6_000 },
+          { measuredInputTokens: 10_000, actualInputTokens: 10_000 },
+          { measuredInputTokens: 10_000, actualInputTokens: 20_000 },
+        ],
+        10_000,
+      ),
+    ).toBeNull()
+    store.close()
+  })
+
+  test('切换目标按内置型号与协议计数，不沿用旧模型或不同工具表的倍率', async () => {
+    const { store, conversationId, runId } = fixture()
+    send(store, runId, { measured: 1500 })
+    appendMessage(store, {
+      conversationId,
+      role: 'user',
+      content: '这是同一会话中的核对记录。'.repeat(1500),
+    })
+    for (const [id, kind, providerName, delta] of [
+      ['gemini-4-neon', 'gemini_generate_content', 'qywork', 9201],
+      ['gemini-4-hydrogen', 'gemini_generate_content', 'qywork', 9905],
+      ['gemini-4-neon', 'openai_chat_completions', 'qywork', 0],
+      ['gemini-4-neon', 'gemini_generate_content', 'direct', 0],
+      ['gpt-6.1-sol', 'openai_responses', 'openai', 0],
+      ['deepseek-flash', 'openai_chat_completions', 'deepseek', 0],
+    ] as const) {
+      const route = { id, providerKind: kind, providerName, contextWindow: 1_000_000 }
+      const head = prepare(route)()
+      const raw = await contextPanel(store, conversationId, route, 40, () => head)
+      seedRouteSamples(
+        store,
+        { providerName, providerKind: kind, model: id },
+        Array.from({ length: 4 }, () => ({
+          measured: raw.measured,
+          actualInput: Math.round(raw.measured * 0.65),
+        })),
+        { fingerprint: 'different-tools' },
+      )
+      const shown = await contextPanel(store, conversationId, route, 40, () => head, {
+        calibrateSwitchedEstimate: true,
+      })
+      expect(shown.total).toBe(raw.measured + delta)
+      expect(shown.source).toBe('estimated')
+      expect(shown.compactAt).toBe(raw.compactAt)
+    }
+    store.close()
+  })
+
+  test('混合长短请求的路线只在相近长度的独立样本一致时校准', () => {
+    const samples = [
+      ...[15_000, 16_000, 17_000, 18_000].map((n) => ({
+        measuredInputTokens: n,
+        actualInputTokens: Math.round(n * 1.55),
+      })),
+      ...[190_000, 200_000, 220_000, 240_000].map((n) => ({
+        measuredInputTokens: n,
+        actualInputTokens: n,
+      })),
+    ]
+    expect(routeEstimateFactor(samples, 17_284)).toBeCloseTo(1.55)
+    expect(routeEstimateFactor(samples, 200_000)).toBe(1)
+    expect(routeEstimateFactor(samples, 60_000)).toBeNull()
+    expect(routeEstimateFactor(samples.slice(2, 7), 17_284)).toBeNull()
+  })
+
+  test('按时间切分训练与留出样本时，校准后留出误差显著低于未校准静态估算', () => {
+    const series = [
+      { measuredInputTokens: 80_000, actualInputTokens: 100_800 },
+      { measuredInputTokens: 120_000, actualInputTokens: 152_400 },
+      { measuredInputTokens: 160_000, actualInputTokens: 201_600 },
+      { measuredInputTokens: 200_000, actualInputTokens: 254_000 },
+      { measuredInputTokens: 240_000, actualInputTokens: 302_400 },
+      // 留出测试段（含与实测一致的 269,356 -> 337,508 样本）
+      { measuredInputTokens: 220_000, actualInputTokens: 277_200 },
+      { measuredInputTokens: 269_356, actualInputTokens: 337_508 },
+      { measuredInputTokens: 310_000, actualInputTokens: 390_600 },
+    ]
+    const train = series.slice(0, 5)
+    const holdout = series.slice(5)
+    const factor = routeEstimateFactor(train, 220_000)!
+    expect(factor).toBeGreaterThan(1.2)
+    expect(factor).toBeLessThan(1.3)
+    const mape = (pred: (m: number) => number) =>
+      holdout.reduce(
+        (acc, s) =>
+          acc + Math.abs(pred(s.measuredInputTokens) - s.actualInputTokens) / s.actualInputTokens,
+        0,
+      ) / holdout.length
+    const rawMape = mape((m) => m)
+    const calMape = mape((m) => Math.round(m * factor))
+    expect(rawMape).toBeGreaterThan(0.18)
+    expect(calMape).toBeLessThan(0.02)
   })
 })

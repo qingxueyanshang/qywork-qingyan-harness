@@ -43,6 +43,7 @@ import { imageData, outputCap, PROVIDER_HEADERS, PROVIDER_HTTP, settleUsage } fr
 import { mergeContextIntoUsers } from './context.ts'
 import { TOOL_MEDIA_NOTE } from './openai-compat.ts'
 import { asError } from './openai-responses.ts'
+import { fingerprintWireBody } from './prefix-fingerprint.ts'
 import { collectToolCalls, type ToolCallSlot } from './tool-calls.ts'
 
 const KIND = 'gemini_generate_content' as const
@@ -103,7 +104,11 @@ export class GeminiAdapter implements LlmAdapter {
   async *stream(req: ChatRequest): AsyncGenerator<ProviderEvent, void, unknown> {
     const body = this.buildBody(req)
 
-    yield { type: 'request_prepared', measuredInputTokens: estimateRequestForSpec(req, this.spec) }
+    yield {
+      type: 'request_prepared',
+      measuredInputTokens: estimateRequestForSpec(req, this.spec),
+      wirePrefix: fingerprintWireBody(this.kind, body),
+    }
 
     const usage: ProviderUsage = {
       inputTokens: 0,

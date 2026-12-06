@@ -285,11 +285,19 @@ export function finishRun(
       toolCallCount: null,
       retry: { decision: 'run_ended', attempt: null, max: 0, backoffMs: null, at: null },
     }
+    const diagnosticJson = writeJson(diagnostic)
     store.db
       .query(
-        "UPDATE provider_requests SET status = 'uncertain', completed_at = COALESCE(completed_at, ?), diagnostic = COALESCE(diagnostic, ?) WHERE run_id = ? AND status IN ('pending','in_flight')",
+        `UPDATE provider_requests
+         SET status = 'uncertain', completed_at = COALESCE(completed_at, ?),
+             diagnostic = CASE
+               WHEN diagnostic IS NULL THEN ?
+               WHEN json_extract(diagnostic, '$.retry') IS NULL THEN json_patch(diagnostic, ?)
+               ELSE diagnostic
+             END
+         WHERE run_id = ? AND status IN ('pending','in_flight')`,
       )
-      .run(Date.now(), writeJson(diagnostic), id)
+      .run(Date.now(), diagnosticJson, diagnosticJson, id)
   })
 }
 
@@ -412,14 +420,19 @@ export function recoverStaleRuns(
         // 进程已退出，不存在剩余重发次数；0 表示恢复流程不发送请求。
         retry: { decision: 'process_exit', attempt: null, max: 0, backoffMs: null, at: null },
       }
+      const requestDiagnosticJson = writeJson(requestDiagnostic)
       store.db
         .query(
           `UPDATE provider_requests
            SET status = 'uncertain', completed_at = COALESCE(completed_at, ?),
-               diagnostic = COALESCE(diagnostic, ?)
+               diagnostic = CASE
+                 WHEN diagnostic IS NULL THEN ?
+                 WHEN json_extract(diagnostic, '$.retry') IS NULL THEN json_patch(diagnostic, ?)
+                 ELSE diagnostic
+               END
            WHERE run_id = ? AND status IN ('pending','in_flight')`,
         )
-        .run(now, writeJson(requestDiagnostic), r.id)
+        .run(now, requestDiagnosticJson, requestDiagnosticJson, r.id)
       finishStmt.run(
         // 无歧义的情形写 `process_exit`，不写 `user_interrupt`：写成 user_interrupt 后
         // 事后无法区分进程崩溃与用户停止，
@@ -500,14 +513,19 @@ export function recoverStaleRuns(
       toolCallCount: null,
       retry: { decision: 'run_ended', attempt: null, max: 0, backoffMs: null, at: null },
     }
+    const orphanDiagnosticJson = writeJson(orphanRequestDiagnostic)
     store.db
       .query(
         `UPDATE provider_requests SET status = 'uncertain', completed_at = COALESCE(completed_at, ?),
-             diagnostic = COALESCE(diagnostic, ?)
+             diagnostic = CASE
+               WHEN diagnostic IS NULL THEN ?
+               WHEN json_extract(diagnostic, '$.retry') IS NULL THEN json_patch(diagnostic, ?)
+               ELSE diagnostic
+             END
          WHERE status IN ('pending','in_flight')
            AND run_id IN (SELECT id FROM runs WHERE status NOT IN ('running','queued'))`,
       )
-      .run(now, writeJson(orphanRequestDiagnostic))
+      .run(now, orphanDiagnosticJson, orphanDiagnosticJson)
   })
 
   return { recovered: rows.length, ambiguous, heldByOthers, corruptSteps }

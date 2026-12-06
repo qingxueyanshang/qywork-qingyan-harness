@@ -36,8 +36,15 @@ export async function* driveLoop(
     run,
     userMessageId,
   } = ask
-  const { anchor, compacted, history, imagesRejected, preserveAssistantReasoning, videosRejected } =
-    input
+  const {
+    anchor,
+    compacted,
+    history,
+    imagesRejected,
+    preserveAssistantReasoning,
+    previousWirePrefix,
+    videosRejected,
+  } = input
   /*
    * 标题与 `updated_at` 刚被写入，需要广播：不广播时侧栏须等到下次重新获取才更新。
    *
@@ -117,6 +124,7 @@ export async function* driveLoop(
     ...(compacted ? { contextEstimate: compacted } : {}),
     ...(imagesRejected ? { imagesRejected: true as const } : {}),
     ...(videosRejected ? { videosRejected: true as const } : {}),
+    ...(previousWirePrefix ? { previousWirePrefix } : {}),
   })) {
     if (ev.type === 'run.error') ask.failure = { message: ev.message, code: ev.code }
     if (ev.type === 'usage') session.modelUsage.set(run.id, ev.usage)

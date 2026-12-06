@@ -229,15 +229,32 @@ export function settleProviderRequest(
     )
 }
 
-/** 失败诊断与重试裁决写回同一请求行；不另建重试状态。 */
+/** 协议前缀诊断与失败／重试裁决合并写回同一请求行；不另建状态表，避免后写覆盖先写字段。 */
 export function recordProviderRequestDiagnostic(
   store: Store,
   id: ProviderRequestId,
   diagnostic: ProviderRequestDiagnostic,
 ): void {
+  const row = store.db
+    .query<{ diagnostic: string | null }, [string]>(
+      'SELECT diagnostic FROM provider_requests WHERE id = ?',
+    )
+    .get(id)
+  const existing = row
+    ? readJson<ProviderRequestDiagnostic | null>(
+        row.diagnostic,
+        null,
+        'provider_requests.diagnostic',
+      )
+    : null
+  const merged: ProviderRequestDiagnostic = {
+    ...(existing ?? {}),
+    ...diagnostic,
+    ...(existing?.prefix && !diagnostic.prefix ? { prefix: existing.prefix } : {}),
+  }
   store.db
     .query('UPDATE provider_requests SET diagnostic = ? WHERE id = ?')
-    .run(writeJson(diagnostic), id)
+    .run(writeJson(merged), id)
 }
 
 /**
@@ -398,5 +415,73 @@ export function providerFinishRates(store: Store, since: number): ModelFinishRat
       uncertain: r.uncertain,
       rejected: r.rejected,
       topErrorCode: r.top_error,
+    }))
+}
+
+/** 同一路线既有成功实报与发出前未校准测量的样本，仅供换路后的面板估算校准使用。 */
+export interface RouteCalibrationSample {
+  measuredInputTokens: number
+  actualInputTokens: number
+  sentAt: number
+}
+
+/**
+ * 读取同一路线（接口名 × 协议 × 模型）近期带真值锚点的主请求样本，按会话去重并按发送时刻倒序。
+ *
+ * 每条会话至多取最近一条锚定样本：同一长会话的连续请求高度自相关，不按会话去重时，
+ * 单条异常会话会占满样本槽并压低离散度，导致跨会话切路估算被单条会话带偏。
+ * 同时过滤低令牌小样本与非锚定请求，避免固定协议封装开销或残缺回执扭曲长上下文比例。
+ */
+export function recentRouteCalibrationSamples(
+  store: Store,
+  route: { providerName: string; providerKind: ProviderKind; model: string; fingerprint: string },
+  opts?: { minMeasuredTokens?: number; maxAgeMs?: number; limit?: number; now?: number },
+): RouteCalibrationSample[] {
+  const minMeasured = opts?.minMeasuredTokens ?? 2_000
+  const maxAgeMs = opts?.maxAgeMs ?? 7 * 86_400_000
+  const limit = opts?.limit ?? 20
+  const since = (opts?.now ?? Date.now()) - maxAgeMs
+  return store.db
+    .query<
+      { measured_input_tokens: number; actual_input_tokens: number; sent_at: number },
+      [string, string, string, string, number, number, number]
+    >(
+      `SELECT measured_input_tokens, actual_input_tokens, sent_at
+         FROM (
+           SELECT pr.measured_input_tokens,
+                  pr.provider_input_tokens + COALESCE(pr.provider_cached_tokens, 0) + COALESCE(pr.provider_cache_write_tokens, 0) AS actual_input_tokens,
+                  pr.sent_at,
+                  ROW_NUMBER() OVER (PARTITION BY r.conversation_id ORDER BY pr.sent_at DESC, pr.id DESC) AS conv_rank
+             FROM provider_requests pr
+             JOIN runs r ON r.id = pr.run_id
+            WHERE pr.purpose = 'turn'
+              AND pr.status = 'received'
+              AND pr.anchored = 1
+              AND pr.provider_name = ?
+              AND pr.provider_kind = ?
+              AND pr.model = ?
+              AND pr.cache_route_fingerprint = ?
+              AND pr.measured_input_tokens >= ?
+              AND pr.provider_input_tokens IS NOT NULL
+              AND pr.sent_at IS NOT NULL
+              AND pr.sent_at >= ?
+         )
+        WHERE conv_rank = 1
+        ORDER BY sent_at DESC
+        LIMIT ?`,
+    )
+    .all(
+      route.providerName,
+      route.providerKind,
+      route.model,
+      route.fingerprint,
+      minMeasured,
+      since,
+      limit,
+    )
+    .map((r) => ({
+      measuredInputTokens: r.measured_input_tokens,
+      actualInputTokens: r.actual_input_tokens,
+      sentAt: r.sent_at,
     }))
 }

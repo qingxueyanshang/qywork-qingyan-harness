@@ -320,6 +320,7 @@ export {
   PROVIDER_KINDS,
   type ProviderFailureCause,
   type ProviderKind,
+  type ProviderPrefixDiagnostic,
   type ProviderRequest,
   type ProviderRequestConfiguration,
   type ProviderRequestContentKind,
@@ -367,6 +368,9 @@ export {
   type UsageKind,
   type UsageLedgerRow,
   type UsageTotals,
+  type WirePrefixChangeKind,
+  type WirePrefixComparison,
+  type WirePrefixFingerprint,
   type Workspace,
 } from './domain/model.ts'
 // 逐项估算与分组值对齐：store 的信封明细与 runtime 的消息条目重建共用

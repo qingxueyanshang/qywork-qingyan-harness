@@ -3,8 +3,14 @@
  */
 
 import type { ProviderEvent, WireMessage } from '@qywork/ai'
-import { failureDiagnostics, ProviderError, providerContentKind } from '@qywork/ai'
-import type { AgentEvent, ProviderRetryDecision, StepId } from '@qywork/core'
+import {
+  compareWirePrefix,
+  failureDiagnostics,
+  ProviderError,
+  providerContentKind,
+  wirePrefixRouteKey,
+} from '@qywork/ai'
+import type { AgentEvent, ProviderRequestId, ProviderRetryDecision, StepId } from '@qywork/core'
 import {
   log,
   RECOVERY_WAITS_MS,
@@ -762,6 +768,23 @@ async function* consumeStream(
         }
         break
       case 'request_prepared': {
+        if (ev.wirePrefix) {
+          const routeKey = wirePrefixRouteKey(host.deps.providerName, adapter.kind, adapter.spec.id)
+          const comparison = compareWirePrefix(run.lastWirePrefix, {
+            routeKey,
+            fingerprint: ev.wirePrefix.fingerprint,
+            itemHashes: ev.wirePrefix.itemHashes,
+          })
+          persist.recordRequestDiagnostic(turn.requestId, {
+            prefix: { fingerprint: ev.wirePrefix.fingerprint, comparison },
+          })
+          run.lastWirePrefix = {
+            requestId: turn.requestId as ProviderRequestId,
+            routeKey,
+            fingerprint: ev.wirePrefix.fingerprint,
+            itemHashes: ev.wirePrefix.itemHashes,
+          }
+        }
         yield contextEvent(host, run, turn, ev.measuredInputTokens)
         break
       }

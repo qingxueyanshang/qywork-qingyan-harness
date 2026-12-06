@@ -311,6 +311,7 @@ export function exportConversationDiagnostics(
         intermediateResources: 'metadata_and_references',
         attachmentBytes: 'references_only',
         toolResultMedia: 'metadata_only',
+        wirePrefixDiagnostics: 'bounded_hashes_only',
         rawProviderBodies: 'not_persisted',
         configuredCredentials: 'redacted',
       },
@@ -342,9 +343,11 @@ export function exportConversationDiagnostics(
             failedRequestsWithoutDiagnostics: run.providerRequests
               .filter(
                 (r) =>
-                  (r.status === 'rejected' || r.status === 'uncertain') && r.diagnostic === null,
+                  (r.status === 'rejected' || r.status === 'uncertain') &&
+                  r.diagnostic?.retry == null,
               )
               .map((r) => r.id),
+            wirePrefixChanges: summarizeWirePrefixChanges(run.providerRequests),
             compactions: run.steps
               .filter((s) => s.kind === 'compaction')
               .map((s) => ({ stepId: s.id, ...s.payload })),
@@ -543,4 +546,80 @@ function clip(text: string, limit: number): string {
 
 function iso(ms: number): string {
   return new Date(ms).toISOString().replace('T', ' ').slice(0, 19)
+}
+
+/** 汇总一次 run 内主请求的协议前缀比对结果，供会话诊断包直接消费。 */
+function summarizeWirePrefixChanges(requests: readonly ProviderRequest[]) {
+  const counts = {
+    identical: 0,
+    appendOnly: 0,
+    cacheBreakpointRolled: 0,
+    systemChanged: 0,
+    toolsChanged: 0,
+    priorItemMutated: 0,
+    prefixReplacedOrShrunk: 0,
+    prefixTruncated: 0,
+    incomparable: 0,
+  }
+  const changedSlots: { requestId: string; status: string; firstChangedSlot: string | null }[] = []
+  for (const r of requests) {
+    if (r.purpose !== 'turn') continue
+    const cmp = r.diagnostic?.prefix?.comparison
+    if (!cmp) continue
+    switch (cmp.status) {
+      case 'identical':
+        counts.identical++
+        break
+      case 'append_only':
+        counts.appendOnly++
+        break
+      case 'cache_breakpoint_rolled':
+        counts.cacheBreakpointRolled++
+        break
+      case 'system_changed':
+        counts.systemChanged++
+        changedSlots.push({
+          requestId: r.id,
+          status: cmp.status,
+          firstChangedSlot: cmp.firstChangedSlot,
+        })
+        break
+      case 'tools_changed':
+        counts.toolsChanged++
+        changedSlots.push({
+          requestId: r.id,
+          status: cmp.status,
+          firstChangedSlot: cmp.firstChangedSlot,
+        })
+        break
+      case 'prior_item_mutated':
+        counts.priorItemMutated++
+        changedSlots.push({
+          requestId: r.id,
+          status: cmp.status,
+          firstChangedSlot: cmp.firstChangedSlot,
+        })
+        break
+      case 'prefix_replaced_or_shrunk':
+        counts.prefixReplacedOrShrunk++
+        changedSlots.push({
+          requestId: r.id,
+          status: cmp.status,
+          firstChangedSlot: cmp.firstChangedSlot,
+        })
+        break
+      case 'prefix_truncated':
+        counts.prefixTruncated++
+        changedSlots.push({
+          requestId: r.id,
+          status: cmp.status,
+          firstChangedSlot: cmp.firstChangedSlot,
+        })
+        break
+      case 'incomparable':
+        counts.incomparable++
+        break
+    }
+  }
+  return { counts, changedSlots }
 }

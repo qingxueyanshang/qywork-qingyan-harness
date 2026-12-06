@@ -48,6 +48,7 @@ import type {
 } from '../types.ts'
 import { imageData, outputCap, PROVIDER_HEADERS, PROVIDER_HTTP, settleUsage } from '../types.ts'
 import { mergeContextIntoUsers } from './context.ts'
+import { fingerprintWireBody } from './prefix-fingerprint.ts'
 import { collectToolCalls } from './tool-calls.ts'
 
 /**
@@ -101,7 +102,11 @@ export class AnthropicAdapter implements LlmAdapter {
 
     // 此数值是字符估算，不是实测：Anthropic 提供 count_tokens，但热路径不调用它，
     // 因为每轮会多一次往返，而上下文读数在首次回报之后即以 provider 的真实值为准。
-    yield { type: 'request_prepared', measuredInputTokens: estimateRequestForSpec(req, this.spec) }
+    yield {
+      type: 'request_prepared',
+      measuredInputTokens: estimateRequestForSpec(req, this.spec),
+      wirePrefix: fingerprintWireBody(this.kind, body),
+    }
 
     const usage: ProviderUsage = {
       inputTokens: 0,

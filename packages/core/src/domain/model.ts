@@ -1697,7 +1697,66 @@ export interface ProviderTransportReading {
 }
 
 /**
- * 一次失败请求的可导出诊断。它属于 `provider_requests` 中的对应行，不另建重试状态表。
+ * 协议请求体的有界分段前缀指纹（不含原文、签名、媒体字节或凭证）。
+ *
+ * 条目哈希按步长归并，单条记录最多保存 64 段；步长为 1 时每段对应单条协议消息，
+ * 跨请求比较可直接定位到首个发生变化的下标。
+ */
+export interface WirePrefixFingerprint {
+  protocol: ProviderKind
+  systemHash: string
+  toolsHash: string
+  /** 归一化后的协议消息条目数（不含系统段）。 */
+  itemCount: number
+  /** 每段归并的协议条目数（≥ 1）；条目数不超过 64 时为 1。 */
+  itemStride: number
+  /** 归一化分段哈希（剥离临时 `cache_control` 及其引起的单文本块包装差异）。 */
+  segmentHashes: string[]
+  /** 原始协议条目序列的整体哈希（含 `cache_control`），用于识别断点滚动。 */
+  rawItemsHash: string
+  /** 协议消息中附带 `cache_control` 的条目下标（上限 8 项，非断点协议为空数组）。 */
+  cacheControlSlots: number[]
+}
+
+/**
+ * 与同会话同路线上一笔主请求的协议前缀比对结论。
+ *
+ * 区分正常追加、缓存断点滚动、系统段变更、工具表变更、前序消息改写、前缀替换或截断，以及不可比。
+ */
+export type WirePrefixChangeKind =
+  | 'identical'
+  | 'append_only'
+  | 'cache_breakpoint_rolled'
+  | 'system_changed'
+  | 'tools_changed'
+  | 'prior_item_mutated'
+  | 'prefix_replaced_or_shrunk'
+  | 'prefix_truncated'
+  | 'incomparable'
+
+export interface WirePrefixComparison {
+  previousRequestId: ProviderRequestId | null
+  status: WirePrefixChangeKind
+  /** 首个发生变化的协议段位置，如 `system`、`tools`、`item[2]`、`items[4..7]`；无变化或不可比时为 null。 */
+  firstChangedSlot: string | null
+  /** 保持一致的前缀条目数；不可比时为 null。 */
+  sharedPrefixItems: number | null
+  previousItemCount: number | null
+  currentItemCount: number
+  /** 前一笔请求的缓存断点下标在本次请求中是否发生滚动或移除。 */
+  cacheBreakpointsRolled: boolean
+}
+
+/** 写入 `ProviderRequestDiagnostic.prefix` 的协议前缀诊断。 */
+export interface ProviderPrefixDiagnostic {
+  fingerprint: WirePrefixFingerprint
+  comparison: WirePrefixComparison
+}
+
+/**
+ * 一次请求的可导出诊断，属于 `provider_requests` 中的对应行，不另建独立状态表。
+ *
+ * 成功与失败的主请求均可记录 `prefix`（协议前缀诊断）；失败与重试字段仅在失败路径写入。
  */
 export interface ProviderRequestDiagnostic {
   provider?: {
@@ -1706,14 +1765,14 @@ export interface ProviderRequestDiagnostic {
     type: string | null
     param: string | null
   }
-  causes: ProviderFailureCause[]
-  providerEvents: number | null
-  silentMs: number | null
+  causes?: ProviderFailureCause[]
+  providerEvents?: number | null
+  silentMs?: number | null
   /** 适配器未接入传输读数的路径（本地拒绝、子进程）为 null。 */
-  transport: ProviderTransportReading | null
-  assistantChars: number | null
-  toolCallCount: number | null
-  retry: {
+  transport?: ProviderTransportReading | null
+  assistantChars?: number | null
+  toolCallCount?: number | null
+  retry?: {
     decision: ProviderRetryDecision
     /** 即将进行第几次自动重发，从 1 起；不重发时为 null。 */
     attempt: number | null
@@ -1727,6 +1786,8 @@ export interface ProviderRequestDiagnostic {
      */
     at: number | null
   }
+  /** 协议最终请求体的有界前缀指纹与同路线跨请求比对结果。 */
+  prefix?: ProviderPrefixDiagnostic
 }
 
 // ─────────────────────────────── 上下文压缩 ───────────────────────────────

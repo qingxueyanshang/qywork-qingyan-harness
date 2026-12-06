@@ -4,7 +4,12 @@
  */
 
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from 'bun:test'
-import { openBatchBudget, type ToolContext } from '@qywork/agent'
+import {
+  condenseMessage,
+  openBatchBudget,
+  type ToolContext,
+  toolMessageContent,
+} from '@qywork/agent'
 import { DEFAULT_DENSITY } from '@qywork/ai'
 import * as netSafety from '../net-safety.ts'
 import { webSearchTool } from '../web.ts'
@@ -594,25 +599,81 @@ describe('web_search 的结果说明', () => {
     }
   }
 
-  test('写明来源；站点名称与日期写在链接之后', async () => {
+  test('写明来源且不在 message 重复列出清单；模型信封中完整保留全部字段且仅出现一次', async () => {
+    const hits = [
+      { ...HIT, site: '示例站', date: '2026-12-01T12:00:00Z' },
+      { title: '无元数据', url: 'https://b.dev', snippet: '' },
+    ]
     const r = await webSearchTool.fn(
       { query: '天气' },
+      ctx({ ok: true, source: 'cloud', failures: [], hits }),
+    )
+    expect(r.status).toBe('success')
+    expect(r.message).toBe('找到 2 条。来源：云端搜索')
+    expect(r.data).toEqual({ results: hits, query: '天气', source: 'cloud' })
+    const wire = toolMessageContent('web_search', {
+      status: r.status,
+      executed: true,
+      message: r.message ?? '',
+      ...(r.data ? { data: r.data } : {}),
+    })
+    expect(typeof wire).toBe('string')
+    const text = String(wire)
+    expect(text.split('https://example.com')).toHaveLength(2)
+    expect(text.split('https://b.dev')).toHaveLength(2)
+    expect(text).toContain('2026-12-01T12:00:00Z')
+    expect(text).toContain('示例站')
+    expect(text).toContain(HIT.snippet)
+  })
+
+  test('含日期、站点与摘录的 15 条结果无截断无遗漏，模型仅收一份且收纳后保留来源与回查地址', async () => {
+    const hits = Array.from({ length: 15 }, (_, i) => {
+      const no = String(i + 1).padStart(2, '0')
+      return {
+        title: `规范文档标题 ${no}`,
+        url: `https://docs.example.com/guide-${no}`,
+        site: `文档站${no}`,
+        date: `2026-11-${no}T08:00:00Z`,
+        snippet: `第 ${no} 条完整摘录，含关键结论与参数细节。`,
+      }
+    })
+    const r = await webSearchTool.fn(
+      { query: '规范指南', limit: 15 },
       ctx({
         ok: true,
-        source: 'cloud',
-        failures: [],
-        hits: [
-          { ...HIT, site: '示例站', date: '2026-12-01T12:00:00Z' },
-          { title: '无元数据', url: 'https://b.dev', snippet: '' },
-        ],
+        source: 'deepseek',
+        failures: [{ source: 'cloud', reason: '请求超时', timeout: true }],
+        hits,
       }),
     )
     expect(r.status).toBe('success')
-    expect(r.message).toBe(
-      '找到 2 条。来源：云端搜索\n' +
-        '1. 示例\n   https://example.com\n   示例站 · 2026-12-01\n' +
-        '2. 无元数据\n   https://b.dev',
+    expect(r.message).toBe('找到 15 条。来源：DeepSeek 搜索（云端搜索失败：请求超时）')
+    expect((r.data as { results: unknown[] }).results).toEqual(hits)
+    const wire = String(
+      toolMessageContent('web_search', {
+        status: r.status,
+        executed: true,
+        message: r.message ?? '',
+        ...(r.data ? { data: r.data } : {}),
+      }),
     )
+    for (const h of hits) {
+      expect(wire.split(h.url)).toHaveLength(2)
+      expect(wire.split(h.title)).toHaveLength(2)
+      expect(wire).toContain(h.snippet)
+      expect(wire).toContain(h.date)
+      expect(wire).toContain(h.site)
+    }
+    const condensed = condenseMessage({
+      role: 'tool',
+      toolCallId: 'call_ws_1',
+      content: wire,
+      _record: 'rn_1:st_ws_1',
+    })
+    const env = JSON.parse(String(condensed.content)) as Record<string, unknown>
+    expect(env.step_id).toBe('rn_1:st_ws_1')
+    expect(env.summary).toBe('找到 15 条。来源：DeepSeek 搜索（云端搜索失败：请求超时）')
+    expect(env.result_omitted).toBe(true)
   })
 
   test('切换过来源时写明之前失败的来源与原因', async () => {
@@ -679,19 +740,18 @@ describe('web_search 的结果说明', () => {
   })
 
   test('内置浏览器取得结果时写明来源与之前失败的来源', async () => {
+    const hits = [{ ...HIT, site: 'example.com' }]
     const r = await webSearchTool.fn(
       { query: 'q' },
       ctx({
         ok: true,
         source: 'browser',
-        hits: [{ ...HIT, site: 'example.com' }],
+        hits,
         failures: [{ source: 'duckduckgo', reason: '请求超时', timeout: true }],
       }),
     )
-    expect(r.message).toBe(
-      '找到 1 条。来源：必应（内置浏览器）（DuckDuckGo失败：请求超时）\n' +
-        '1. 示例\n   https://example.com\n   example.com',
-    )
+    expect(r.message).toBe('找到 1 条。来源：必应（内置浏览器）（DuckDuckGo失败：请求超时）')
+    expect(r.data).toEqual({ results: hits, query: 'q', source: 'browser' })
   })
 
   test('多个来源失败时逐个列出，不附带启用说明；全部超时记为 timeout', async () => {

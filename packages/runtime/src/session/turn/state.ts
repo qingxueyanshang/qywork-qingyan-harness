@@ -6,7 +6,7 @@
  */
 
 import type { AgentLoop } from '@qywork/agent'
-import type { LlmAdapter, ProviderProfile, WireMessage } from '@qywork/ai'
+import type { LlmAdapter, PreviousWirePrefix, ProviderProfile, WireMessage } from '@qywork/ai'
 import type { Conversation, ConversationId, EffortLevel, Run } from '@qywork/core'
 import type { ModelRef, resolveModel } from '../../config.ts'
 import type { contextBasis } from '../../context-panel.ts'
@@ -61,4 +61,5 @@ export interface RunHistory {
   readonly anchor: NonNullable<Parameters<AgentLoop['run']>[0]['anchor']> | null
   readonly imagesRejected: boolean
   readonly videosRejected: boolean
+  readonly previousWirePrefix: PreviousWirePrefix | null
 }

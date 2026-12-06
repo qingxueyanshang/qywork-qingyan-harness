@@ -3,7 +3,7 @@
 import type { CompactionRunInput } from '@qywork/agent'
 import { assembleMessages, mediaCapabilitiesOf, runDensity } from '@qywork/agent'
 import type { LlmAdapter, WireMessage } from '@qywork/ai'
-import { estimateMessages, reasoningReplay } from '@qywork/ai'
+import { estimateMessages, reasoningReplay, wirePrefixRouteKey } from '@qywork/ai'
 import type { Attachment, ConversationId, MessageId } from '@qywork/core'
 import { envelopeHeadTokens } from '@qywork/core'
 import {
@@ -139,6 +139,18 @@ export async function buildRunHistory(session: SessionState, ask: AskState): Pro
         measured: anchored.measuredInputTokens,
       }
     : null
+  const latestSent = latestSentProviderRequest(store, conversationId)
+  const previousWirePrefix = latestSent?.diagnostic?.prefix
+    ? {
+        requestId: latestSent.id,
+        routeKey: wirePrefixRouteKey(
+          latestSent.providerName,
+          latestSent.providerKind,
+          latestSent.model,
+        ),
+        fingerprint: latestSent.diagnostic.prefix.fingerprint,
+      }
+    : null
   return {
     preserveAssistantReasoning,
     history,
@@ -146,5 +158,6 @@ export async function buildRunHistory(session: SessionState, ask: AskState): Pro
     anchor,
     imagesRejected,
     videosRejected,
+    previousWirePrefix,
   }
 }

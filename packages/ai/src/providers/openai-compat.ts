@@ -48,6 +48,7 @@ import {
   videoData,
 } from '../types.ts'
 import { mergeContextIntoUsers } from './context.ts'
+import { fingerprintWireBody } from './prefix-fingerprint.ts'
 import { ArgumentsScanner, collectToolCalls } from './tool-calls.ts'
 
 /** 同一序号内可容纳的调用次数，用于组成调用的排序键。 */
@@ -133,7 +134,11 @@ export class OpenAICompatAdapter implements LlmAdapter {
       throw classifyProviderError('openai_chat_completions', err)
     }
 
-    yield { type: 'request_prepared', measuredInputTokens: estimateRequestForSpec(req, this.spec) }
+    yield {
+      type: 'request_prepared',
+      measuredInputTokens: estimateRequestForSpec(req, this.spec),
+      wirePrefix: fingerprintWireBody(this.kind, body),
+    }
 
     const counts: ChatUsageCounts = {}
     let usage: ProviderUsage

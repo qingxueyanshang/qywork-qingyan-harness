@@ -15,6 +15,8 @@
 import {
   DelegatePort,
   definePort,
+  type SubagentHandoff,
+  type SubagentHandoffFile,
   type SubagentSummary,
   TodoPort,
   type ToolContext,
@@ -54,6 +56,108 @@ export async function resolveSubagentRef(
   }
 }
 
+const MAX_HANDOFF_CONCLUSIONS = 20
+const MAX_HANDOFF_FILES = 20
+
+/**
+ * 校验并整理 `handoff` 参数。只有显式声明 `mode: 'continuation'` 且至少包含一条结论或一个文件时才通过，
+ * 避免未意图交接的调用或畸形结构进入派发通道。
+ */
+function parseHandoff(
+  raw: unknown,
+): { ok: true; handoff?: SubagentHandoff } | { ok: false; error: string } {
+  if (raw === undefined || raw === null) return { ok: true }
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: 'handoff 必须是对象' }
+  }
+  const obj = raw as Record<string, unknown>
+  if (obj.mode !== 'continuation') {
+    return {
+      ok: false,
+      error: 'handoff.mode 必须为 continuation；独立评审或非接续任务不得填写 handoff',
+    }
+  }
+  let conclusions: string[] | undefined
+  if (obj.conclusions !== undefined) {
+    if (!Array.isArray(obj.conclusions)) {
+      return { ok: false, error: 'handoff.conclusions 必须是字符串数组' }
+    }
+    if (obj.conclusions.length > MAX_HANDOFF_CONCLUSIONS) {
+      return {
+        ok: false,
+        error: `handoff.conclusions 最多填写 ${MAX_HANDOFF_CONCLUSIONS} 条`,
+      }
+    }
+    const items: string[] = []
+    for (const item of obj.conclusions) {
+      if (typeof item !== 'string') {
+        return { ok: false, error: 'handoff.conclusions 的每一项都必须是字符串' }
+      }
+      const trimmed = item.trim()
+      if (trimmed) items.push(trimmed)
+    }
+    if (items.length) conclusions = items
+  }
+  let files: SubagentHandoffFile[] | undefined
+  if (obj.files !== undefined) {
+    if (!Array.isArray(obj.files)) {
+      return { ok: false, error: 'handoff.files 必须是数组' }
+    }
+    if (obj.files.length > MAX_HANDOFF_FILES) {
+      return {
+        ok: false,
+        error: `handoff.files 最多填写 ${MAX_HANDOFF_FILES} 个文件`,
+      }
+    }
+    const entries: SubagentHandoffFile[] = []
+    for (const entry of obj.files) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        return { ok: false, error: 'handoff.files 的每一项都必须是对象' }
+      }
+      const rec = entry as Record<string, unknown>
+      const path = typeof rec.path === 'string' ? rec.path.trim() : ''
+      if (!path) {
+        return { ok: false, error: 'handoff.files 的每一项都必须填写非空 path' }
+      }
+      const optionalText = (
+        field: 'lines' | 'version' | 'summary',
+      ): { ok: true; value?: string } | { ok: false; error: string } => {
+        const val = rec[field]
+        if (val === undefined || val === null) return { ok: true }
+        if (typeof val !== 'string') {
+          return { ok: false, error: `handoff.files.${field} 必须是字符串` }
+        }
+        const trimmed = val.trim()
+        return trimmed ? { ok: true, value: trimmed } : { ok: true }
+      }
+      const lines = optionalText('lines')
+      if (!lines.ok) return lines
+      const version = optionalText('version')
+      if (!version.ok) return version
+      const summary = optionalText('summary')
+      if (!summary.ok) return summary
+      entries.push({
+        path,
+        ...(lines.value ? { lines: lines.value } : {}),
+        ...(version.value ? { version: version.value } : {}),
+        ...(summary.value ? { summary: summary.value } : {}),
+      })
+    }
+    if (entries.length) files = entries
+  }
+  if (!conclusions?.length && !files?.length) {
+    return { ok: false, error: 'handoff 至少需要提供一条结论或一个文件' }
+  }
+  return {
+    ok: true,
+    handoff: {
+      mode: 'continuation',
+      ...(conclusions ? { conclusions } : {}),
+      ...(files ? { files } : {}),
+    },
+  }
+}
+
 /** 可分配模型的本轮只读清单，含显示名称、接口、型号与窗口。 */
 export const AssignableModelsPort = definePort<string>('assignableModels')
 
@@ -74,7 +178,7 @@ export const subagentTool: ToolSpec = {
     '向正在执行的角色或临时子 agent 派发时，任务作为补充指令送入它正在执行的一轮，在它的下一步生效；' +
     '它结束前未读取的补充指令在回执中列出。外部 CLI 执行中再次派发返回「正在执行」，收到其回执后再派发。' +
     '一次只派发一个，两个及以上用 workflow。' +
-    '子 agent 无法读取本会话的内容，背景需写入 task。',
+    '子 agent 无法读取本会话的内容，背景需写入 task；仅当有意交由同模型内置子 agent 接续当前任务时，可用 handoff 显式交接已核实的结论以及当前工作区内的文件路径与版本（服务端会核对同模型、同工作区与磁盘版本；独立评审、其他模型与外部 CLI 禁止填写 handoff）。',
   parameters: {
     type: 'object',
     properties: {
@@ -127,6 +231,51 @@ export const subagentTool: ToolSpec = {
           '不填时，子 agent 使用角色的模型时取角色设定的档位，否则取模型配置中该模型的档位。' +
           '所用模型不支持该档位时派发被拒绝并列出可选档位；外部 CLI 按其命令行参数传入，没有该参数的 CLI 拒绝。',
       },
+      handoff: {
+        type: 'object',
+        description:
+          '仅在有意将当前工作交由同模型内置子 agent 接续时填写：显式交接已核实的结论以及工作区内的文件路径与版本。' +
+          '独立评审、审查、复核、其他模型与外部 CLI 禁止填写（传入会被拒绝）；不填时不共享父会话结论。' +
+          '服务端会按当前工作区与磁盘哈希核对每个文件：版本变化或无法核实时要求子 agent 重读并作废对应文件要点；' +
+          '即使版本未变，也不代表子 agent 已掌握文件全文。',
+        properties: {
+          mode: {
+            type: 'string',
+            enum: ['continuation'],
+            description: '交接模式，固定填 continuation，表明本次为有意接续而非独立评审。',
+          },
+          conclusions: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '父会话已核实的简明结论与约束要点。',
+          },
+          files: {
+            type: 'array',
+            description: '交接给子 agent 的工作区文件位置与版本；不得填写工作区外路径或凭证文件。',
+            items: {
+              type: 'object',
+              properties: {
+                path: { type: 'string', description: '当前工作区内的文件路径。' },
+                lines: { type: 'string', description: '可选：关键行范围或区段说明（如 40-120）。' },
+                version: {
+                  type: 'string',
+                  description:
+                    '可选：预期内容 SHA-256（完整或不少于 8 位前缀，可带 sha256:）；省略时按父会话读取记录核对。',
+                },
+                summary: {
+                  type: 'string',
+                  description:
+                    '可选：对该文件已核实的要点；文件版本变化或无法核实时不会传达给子 agent。',
+                },
+              },
+              required: ['path'],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ['mode'],
+        additionalProperties: false,
+      },
     },
     additionalProperties: false,
   },
@@ -174,6 +323,15 @@ export const subagentTool: ToolSpec = {
     if (!task) return { status: 'failure' as const, message: '需写明交给子 agent 的任务' }
     if (provider && !model) {
       return { status: 'failure' as const, message: '指定 provider 时必须同时指定 model' }
+    }
+    const parsedHandoff = parseHandoff(args.handoff)
+    if (!parsedHandoff.ok) {
+      return {
+        status: 'failure' as const,
+        executed: false,
+        message: parsedHandoff.error,
+        errorKind: 'invalid_args',
+      }
     }
 
     /*
@@ -223,6 +381,7 @@ export const subagentTool: ToolSpec = {
       ...(provider ? { provider } : {}),
       ...(model ? { model } : {}),
       ...(effort ? { effort } : {}),
+      ...(parsedHandoff.handoff ? { handoff: parsedHandoff.handoff } : {}),
       // 进度显示在本次调用的卡片上。无法取得卡片 id 时照常执行，只是没有运行期状态。
       runId: ctx.runId,
       ...(ctx.stepId ? { stepId: ctx.stepId } : {}),

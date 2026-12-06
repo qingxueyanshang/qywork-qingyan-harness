@@ -96,6 +96,129 @@ import { publishGitState } from './http-util.ts'
 import { makePluginPort } from './plugin-port.ts'
 import type { GoalArm } from './runs.ts'
 
+function topLevelPorts(
+  deps: Omit<CommandDeps, 'ws'>,
+  ws: Workspace,
+  conversationId: ConversationId,
+  runProvider: string | undefined,
+  officePorts: Awaited<ReturnType<typeof officePortsOf>>,
+): Ports {
+  // 子 agent 与后台命令的回执可能在本轮结束较长时间之后才到达，此时该 Session 已经 dispose：
+  // 投递经由会话级路径，与用户发送消息使用同一个函数。
+  const deliverReceipt = (followUp: FollowUp): void => {
+    void submitMessage(conversationId, followUp, deps).catch((err) => {
+      deps.bus.publish(
+        {
+          type: 'run.error',
+          runId: '' as RunId,
+          code: 'internal_error',
+          message: err instanceof Error ? err.message : String(err),
+        },
+        conversationId,
+      )
+    })
+  }
+  return new Ports([
+    // 任务派发通道只提供给顶层会话。成员会话（`team-run.ts`）不提供，因此成员会话中
+    // 不注册 `subagent` 工具：子 agent 再派发任务没有终止条件。
+    provide(
+      DelegatePort,
+      makeDelegate({
+        deps,
+        workspaceRoot: ws.rootPath,
+        conversationId,
+        deliver: deliverReceipt,
+      }),
+    ),
+    // 顶层会话的后台命令回执经 `submitMessage` 发起一轮；成员会话使用同一个任务表，回执在派发内执行（`team-run.ts`）。
+    ...(deps.commands
+      ? [
+          provide(
+            CommandPort,
+            commandPortOf(deps.commands, deps.runs, conversationId, deliverReceipt),
+          ),
+        ]
+      : []),
+    // 插件安装端口同样只提供给顶层会话：成员会话不应为整台机器安装插件。
+    provide(PluginPort, makePluginPort({ workspaceRoot: ws.rootPath })),
+    // 创作广场同样只提供给顶层会话：发布与下架以用户的账号进行，成员会话没有面向用户的入口。
+    ...squarePortOf(deps, ws.rootPath),
+    // 新开会话只提供给顶层会话：用户要求另开的会话由用户直接对话，成员会话没有面向用户的入口。
+    provide(
+      ConversationPort,
+      conversationPortOf(deps, conversationId, (to, text) =>
+        submitMessage(to, { id: crypto.randomUUID(), content: text, steer: false }, deps),
+      ),
+    ),
+    /*
+     * 浏览器控制**按当前宿主状态实时判定**，不缓存。
+     *
+     * 宿主未连接或运行时版本不满足要求时不提供端口，本轮不注册浏览器工具；
+     * 若先提供端口、调用时再报错，模型会得到一个必然失败的能力。
+     * 联网搜索的内置浏览器来源同一判定：不提供时该来源不列出。
+     */
+    ...(deps.browser?.available()
+      ? [
+          provide(BrowserPort, deps.browser.portFor(conversationId, ws.id)),
+          provide(BrowserSearchPort, deps.browser.searchPortFor(conversationId, ws.id)),
+        ]
+      : []),
+    /*
+     * 电脑控制同样**实时判定**：用户的启用开关、宿主连接、worker 就绪与系统授权四项
+     * 由协调器一次判定，缺少任一项时不提供端口，本轮不注册桌面工具。
+     *
+     * 端口按执行者分配，顶层会话与其派发的成员各持有一个：停止只撤销本会话的
+     * 排队请求，不会撤销其他会话正在执行的动作。
+     */
+    ...(deps.desktop?.available()
+      ? [provide(DesktopPort, deps.desktop.portFor(conversationId))]
+      : []),
+    // Office 同样实时判定：开关关闭或本机缺少 Python 与文档库时不提供端口，本轮没有 `office`。
+    ...officePorts,
+    // 内置技能只在本轮经云端接口发送时提供。
+    ...builtinSkillPortOf(deps, runProvider),
+    // 设计稿渲染使用内置浏览器的隐藏页，与浏览器端口同样实时判定；宿主不可用时画布端口不提供渲染。
+    ...(deps.canvas
+      ? [
+          provide(
+            CanvasPort,
+            canvasPort(
+              deps.canvas,
+              { id: ws.id, root: ws.rootPath },
+              deps.browser?.available()
+                ? artRenderOf(deps.browser, conversationId, ws.id, ws.rootPath)
+                : undefined,
+            ),
+          ),
+        ]
+      : []),
+    // 皮肤库与宠物库只交给顶层会话：切换由界面在当前会话执行，成员会话（`team-run.ts`）不提供。
+    provide(PersonalizationPort, personalizationPort(deps.bus)),
+    provide(PetPort, petPort(deps.bus)),
+  ])
+}
+
+/** 仅装配用于估算的工具定义，不执行工具，也不保留本次分配的控制端口。 */
+export async function topLevelPanelEnvelope(
+  deps: Omit<CommandDeps, 'ws'>,
+  ws: Workspace,
+  conversationId: ConversationId,
+  options: Parameters<typeof panelEnvelopeFor>[0],
+) {
+  const ports = topLevelPorts(
+    deps,
+    ws,
+    conversationId,
+    options.providerName,
+    await officePortsOf(deps),
+  )
+  try {
+    return panelEnvelopeFor({ ...options, ports, workspaceRoot: ws.rootPath })
+  } finally {
+    await Promise.all([ports.get(BrowserPort)?.release(), ports.get(DesktopPort)?.release()])
+  }
+}
+
 /**
  * 本轮的发起方。
  *
@@ -300,107 +423,13 @@ export async function startRun(
           log.warn('cloud', `同步云端价格失败，沿用已保存的价格：${String(err)}`)
         })
       }
-      const officePorts = await officePortsOf(deps)
-
-      // 子 agent 与后台命令的回执可能在本轮结束较长时间之后才到达，此时该 Session 已经 dispose：
-      // 投递经由会话级路径，与用户发送消息使用同一个函数。
-      const deliverReceipt = (followUp: FollowUp): void => {
-        void submitMessage(conversationId, followUp, deps).catch((err) => {
-          deps.bus.publish(
-            {
-              type: 'run.error',
-              runId: '' as RunId,
-              code: 'internal_error',
-              message: err instanceof Error ? err.message : String(err),
-            },
-            conversationId,
-          )
-        })
-      }
       session = new Session({
         store: deps.store,
         config: deps.config,
         content: deps.content,
         workspaceRoot: ws.rootPath,
         signal: controller.signal,
-        ports: new Ports([
-          // 任务派发通道只提供给顶层会话。成员会话（`team-run.ts`）不提供，因此成员会话中
-          // 不注册 `subagent` 工具：子 agent 再派发任务没有终止条件。
-          provide(
-            DelegatePort,
-            makeDelegate({
-              deps,
-              workspaceRoot: ws.rootPath,
-              conversationId,
-              deliver: deliverReceipt,
-            }),
-          ),
-          // 顶层会话的后台命令回执经 `submitMessage` 发起一轮；成员会话使用同一个任务表，回执在派发内执行（`team-run.ts`）。
-          ...(deps.commands
-            ? [
-                provide(
-                  CommandPort,
-                  commandPortOf(deps.commands, deps.runs, conversationId, deliverReceipt),
-                ),
-              ]
-            : []),
-          // 插件安装端口同样只提供给顶层会话：成员会话不应为整台机器安装插件。
-          provide(PluginPort, makePluginPort({ workspaceRoot: ws.rootPath })),
-          // 创作广场同样只提供给顶层会话：发布与下架以用户的账号进行，成员会话没有面向用户的入口。
-          ...squarePortOf(deps, ws.rootPath),
-          // 新开会话只提供给顶层会话：用户要求另开的会话由用户直接对话，成员会话没有面向用户的入口。
-          provide(
-            ConversationPort,
-            conversationPortOf(deps, conversationId, (to, text) =>
-              submitMessage(to, { id: crypto.randomUUID(), content: text, steer: false }, deps),
-            ),
-          ),
-          /*
-           * 浏览器控制**按当前宿主状态实时判定**，不缓存。
-           *
-           * 宿主未连接或运行时版本不满足要求时不提供端口，本轮不注册浏览器工具；
-           * 若先提供端口、调用时再报错，模型会得到一个必然失败的能力。
-           * 联网搜索的内置浏览器来源同一判定：不提供时该来源不列出。
-           */
-          ...(deps.browser?.available()
-            ? [
-                provide(BrowserPort, deps.browser.portFor(conversationId, ws.id)),
-                provide(BrowserSearchPort, deps.browser.searchPortFor(conversationId, ws.id)),
-              ]
-            : []),
-          /*
-           * 电脑控制同样**实时判定**：用户的启用开关、宿主连接、worker 就绪与系统授权四项
-           * 由协调器一次判定，缺少任一项时不提供端口，本轮不注册桌面工具。
-           *
-           * 端口按执行者分配，顶层会话与其派发的成员各持有一个：停止只撤销本会话的
-           * 排队请求，不会撤销其他会话正在执行的动作。
-           */
-          ...(deps.desktop?.available()
-            ? [provide(DesktopPort, deps.desktop.portFor(conversationId))]
-            : []),
-          // Office 同样实时判定：开关关闭或本机缺少 Python 与文档库时不提供端口，本轮没有 `office`。
-          ...officePorts,
-          // 内置技能只在本轮经云端接口发送时提供。
-          ...builtinSkillPortOf(deps, runProvider),
-          // 设计稿渲染使用内置浏览器的隐藏页，与浏览器端口同样实时判定；宿主不可用时画布端口不提供渲染。
-          ...(deps.canvas
-            ? [
-                provide(
-                  CanvasPort,
-                  canvasPort(
-                    deps.canvas,
-                    { id: ws.id, root: ws.rootPath },
-                    deps.browser?.available()
-                      ? artRenderOf(deps.browser, conversationId, ws.id, ws.rootPath)
-                      : undefined,
-                  ),
-                ),
-              ]
-            : []),
-          // 皮肤库与宠物库只交给顶层会话：切换由界面在当前会话执行，成员会话（`team-run.ts`）不提供。
-          provide(PersonalizationPort, personalizationPort(deps.bus)),
-          provide(PetPort, petPort(deps.bus)),
-        ]),
+        ports: topLevelPorts(deps, ws, conversationId, runProvider, await officePortsOf(deps)),
         // 用户插入的消息在本会话的 step 边界注入；成员会话的队列由 `team-run.ts` 接入，只接收父会话派发的补充指令。
         followUps: (id) => deps.runs.takeSteered(id),
       })
@@ -1143,6 +1172,7 @@ async function compactReserved(
         route,
         compactPercent,
         prepareEnvelope,
+        { calibrateSwitchedEstimate: true },
       )
       emit({
         type: 'context',

@@ -167,7 +167,7 @@ describe('崩溃恢复', () => {
     expect(after?.providerCachedTokens).toBeNull()
     expect(after?.providerCacheWriteTokens).toBeNull()
     expect(after?.completedAt).not.toBeNull()
-    expect(after?.diagnostic?.retry.decision).toBe('process_exit')
+    expect(after?.diagnostic?.retry?.decision).toBe('process_exit')
     store.close()
   })
 

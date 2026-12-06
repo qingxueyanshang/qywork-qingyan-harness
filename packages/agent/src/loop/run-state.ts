@@ -8,6 +8,7 @@
 import type {
   ChatRequest,
   LlmAdapter,
+  PreviousWirePrefix,
   ProviderEvent,
   ProviderUsage,
   TokenDensity,
@@ -99,6 +100,8 @@ export class RunState {
   anchor: ContextAnchor | null
   /** 来自压缩 manifest 的估算基准，不冒充 provider 真值。 */
   contextEstimate: RunInput['contextEstimate']
+  /** 本会话上一笔已发送主请求的协议前缀指纹；同一 run 内保留内存逐条哈希，跨 run 由 RunInput 注入。 */
+  lastWirePrefix: PreviousWirePrefix | null
 
   // 无限循环没有自然结束的分支。默认值按失败闭合处理，所有合法出口都必须显式设置终态；
   // 若误加一条裸 `break`，也不会把未完成的 run 报告为 completed。
@@ -185,6 +188,7 @@ export class RunState {
         : {}),
     }
     this.contextEstimate = input.contextEstimate
+    this.lastWirePrefix = input.previousWirePrefix ?? null
     this.imagesRejected = input.imagesRejected === true
     this.usage = {
       inputTokens: 0,

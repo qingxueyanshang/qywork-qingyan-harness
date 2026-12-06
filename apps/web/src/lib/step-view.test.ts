@@ -21,6 +21,7 @@ import {
   requestOutcome,
   resultImages,
   sanitizeTarget,
+  searchResultsOf,
   statusWord,
   stopReasonLabel,
   TARGET_MAX,
@@ -326,6 +327,33 @@ describe('结果取值', () => {
     // 混入非字符串时不符合「每行一条」的形状。
     expect(listOf({ files: ['a', 1] })).toBeNull()
     expect(listOf({ other: ['a'] })).toBeNull()
+  })
+
+  test('搜索结果按结构化 results 渲染来源首行与完整标题、网址、站点、日期与摘录', () => {
+    const hits = Array.from({ length: 15 }, (_, i) => ({
+      title: `搜索条目 ${i + 1}`,
+      url: `https://example.com/item-${i + 1}`,
+      site: `站点${i + 1}`,
+      date: `2026-12-${String((i % 9) + 1).padStart(2, '0')}T12:00:00Z`,
+      snippet: `第 ${i + 1} 条完整摘录正文。`,
+    }))
+    const header = '找到 15 条。来源：DuckDuckGo（云端搜索失败：请求超时）'
+    const rendered = searchResultsOf({ results: hits, query: 'q', source: 'duckduckgo' }, header)
+    expect(rendered).not.toBeNull()
+    expect(rendered![0]).toBe(header)
+    expect(rendered).toHaveLength(16)
+    expect(rendered![1]).toContain('1. 搜索条目 1')
+    expect(rendered![1]).toContain('https://example.com/item-1')
+    expect(rendered![1]).toContain('站点1 · 2026-12-01')
+    expect(rendered![1]).toContain('第 1 条完整摘录正文。')
+    expect(rendered![15]).toContain('15. 搜索条目 15')
+    expect(rendered![15]).toContain('第 15 条完整摘录正文。')
+    // 空结果返回 null，由调用方回退显示空结果 message。
+    expect(searchResultsOf({ results: [] }, '未找到「x」的结果。来源：云端搜索')).toBeNull()
+    // 多行 message 只取首行，避免界面重复渲染。
+    const fromLegacy = searchResultsOf({ results: [hits[0]] }, `${header}\n1. 搜索条目 1`)
+    expect(fromLegacy![0]).toBe(header)
+    expect(fromLegacy).toHaveLength(2)
   })
 
   test('图片结果只接受落盘协议中的四种栅格格式', () => {

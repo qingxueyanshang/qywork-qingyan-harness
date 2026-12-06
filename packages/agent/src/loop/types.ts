@@ -6,6 +6,7 @@ import type {
   ChatRequest,
   ContentBlock,
   LlmAdapter,
+  PreviousWirePrefix,
   TokenDensity,
   WireMessage,
   WireToolCall,
@@ -455,4 +456,6 @@ export interface RunInput {
    * 因此 run 内新增的内容无法被压缩，而占用增长的正是这部分内容。
    */
   userMessageId?: string
+  /** 本会话上一笔已发送主请求的协议前缀指纹，供跨 run 缓存诊断比对。 */
+  previousWirePrefix?: PreviousWirePrefix
 }

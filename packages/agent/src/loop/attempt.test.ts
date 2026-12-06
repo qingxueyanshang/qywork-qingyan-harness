@@ -980,8 +980,8 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
       retry: { decision: 'resend', attempt: 1, max: RESEND_LIMIT },
     })
     // 传输失败同样先等待：立即重发不能加快恢复，只会在数毫秒内耗尽五次额度。
-    expectBackoff(rec.diagnostics[0]?.retry.backoffMs, 0)
-    expect(backoffs).toEqual([rec.diagnostics[0]!.retry.backoffMs!])
+    expectBackoff(rec.diagnostics[0]?.retry?.backoffMs, 0)
+    expect(backoffs).toEqual([rec.diagnostics[0]!.retry!.backoffMs!])
     expect(events.find((e) => e.type === 'run.error')).toBeUndefined()
     const finished = events.find((e) => e.type === 'run.finished')
     expect(finished?.type === 'run.finished' && finished.stopReason).toBe('completed')
@@ -1048,7 +1048,7 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
     expect(calls).toBe(2)
     // 原始失败形状：第三方接口在 200 之后的流内报告并发超限，账本中 1,657 行被记为结果不明。
     expect(rec.settled.map((r) => r.status)).toEqual(['rejected', 'received'])
-    expect(rec.diagnostics[0]?.retry.decision).toBe('resend')
+    expect(rec.diagnostics[0]?.retry?.decision).toBe('resend')
     const finished = events.find((e) => e.type === 'run.finished')
     expect(finished?.type === 'run.finished' && finished.stopReason).toBe('completed')
   })
@@ -1087,7 +1087,7 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
       attempt: 1,
       max: RESEND_LIMIT,
     })
-    expectBackoff(rec.diagnostics[0]?.retry.backoffMs, 0)
+    expectBackoff(rec.diagnostics[0]?.retry?.backoffMs, 0)
     expect(events.filter((e) => e.type === 'run.retrying')).toEqual([
       expect.objectContaining({ attempt: 1, max: RESEND_LIMIT }),
     ])
@@ -1200,7 +1200,7 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
 
     expect(rec.opened).toEqual([0])
     expect(events.filter((e) => e.type === 'run.retrying')).toEqual([])
-    expect(rec.diagnostics[0]?.retry.decision).toBe('not_retryable')
+    expect(rec.diagnostics[0]?.retry?.decision).toBe('not_retryable')
     const err = events.find((e) => e.type === 'run.error')
     expect(err?.type === 'run.error' && err.code).toBe('invalid_request')
     expect(err?.type === 'run.error' && err.message).toContain('image_url is not supported')
@@ -1340,7 +1340,7 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
     const { rec, events } = await collect(adapter)
 
     expect(rec.opened).toEqual([0, 0])
-    expect(rec.diagnostics[0]?.retry.decision).toBe('resend')
+    expect(rec.diagnostics[0]?.retry?.decision).toBe('resend')
     expect(events.filter((e) => e.type === 'run.retrying')).toHaveLength(1)
     expect(events.find((e) => e.type === 'run.error')).toBeUndefined()
     const second = adapter.requests[1] ?? []
@@ -1384,7 +1384,7 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
     const { rec, events } = await collect(scriptedAdapter(['connect-timeout', 'ok']))
 
     expect(rec.opened).toEqual([0, 1])
-    expect(rec.diagnostics[0]?.retry.decision).toBe('resend')
+    expect(rec.diagnostics[0]?.retry?.decision).toBe('resend')
     expect(events.filter((e) => e.type === 'run.retrying')).toHaveLength(1)
     expect(events.find((e) => e.type === 'run.error')).toBeUndefined()
   })
@@ -1456,7 +1456,7 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
       [1, RECOVERY_WAITS_MS.length, true],
       [2, RECOVERY_WAITS_MS.length, true],
     ])
-    expect(rec.diagnostics.map((d) => d.retry.decision)).toEqual([
+    expect(rec.diagnostics.map((d) => d.retry?.decision)).toEqual([
       ...Array(RESEND_LIMIT).fill('resend'),
       'recovery_wait',
       'recovery_wait',

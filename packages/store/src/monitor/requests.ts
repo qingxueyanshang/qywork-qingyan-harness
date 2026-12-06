@@ -296,6 +296,7 @@ export function conversationRequestDetails(
         toolMs: toolMs.get(r.id) ?? null,
         retryWaitMs: retryWaitMs.get(r.id) ?? null,
         cost: costOf(r, usageByRun.get(r.runId)),
+        ...(r.diagnostic?.prefix ? { prefixComparison: r.diagnostic.prefix.comparison } : {}),
       }),
     ),
   }

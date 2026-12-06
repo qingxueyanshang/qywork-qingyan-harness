@@ -28,6 +28,7 @@ import type {
   UsageBucket,
   UsageLedgerRow,
   UsageTotals,
+  WirePrefixComparison,
 } from '../domain/model.ts'
 import type { CacheMissAttribution } from '../domain/monitor/cache-miss.ts'
 import type { SubagentKind } from '../domain/workflow.ts'
@@ -540,6 +541,8 @@ export interface MonitorRequestDetail {
   retryWaitMs: number | null
   /** 金额。只在带用量且状态为 `received` 的行上有值；该轮的用量账中没有对应记录时为 null。 */
   cost: { amount: number; currency: Currency } | null
+  /** 与同会话同路线上一笔主请求的协议前缀比对结果；缺失前缀诊断的早期请求无此字段。 */
+  prefixComparison?: WirePrefixComparison
 }
 
 /**

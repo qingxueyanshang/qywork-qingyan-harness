@@ -176,7 +176,7 @@ test('退避重发的阶段事件：退避 → 发出 → 响应头 → 内容�
     expect(retrying.backoffMs).toBe(60_000)
     expect(retrying.requestId).toBe(rows[0]!.id)
     expect(retrying.reason).toBe('HTTP 503 服务不可用：No available accounts')
-    expect(retrying.reason).toBe(rows[0]!.diagnostic?.causes[0]?.message)
+    expect(retrying.reason).toBe(rows[0]!.diagnostic?.causes?.[0]?.message)
     expect(retrying.at).toBeGreaterThanOrEqual(rows[0]!.sentAt!)
     expect(rows[0]!.diagnostic?.retry).toMatchObject({
       decision: 'resend',

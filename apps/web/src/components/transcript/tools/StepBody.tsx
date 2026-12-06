@@ -6,6 +6,7 @@ import {
   diffFrom,
   firstString,
   listOf,
+  searchResultsOf,
   todosOf,
 } from '../../../lib/step-view.ts'
 import type { TranscriptItem } from '../../../lib/store/index.ts'
@@ -168,6 +169,8 @@ function Result(props: {
     }
     const list = listOf(data)
     if (list) return list.join(NEWLINE)
+    const search = searchResultsOf(data, props.item.outcome?.message)
+    if (search) return search.join(NEWLINE)
     return props.noMessage || props.item.status === 'failure'
       ? ''
       : (props.item.outcome?.message ?? '')

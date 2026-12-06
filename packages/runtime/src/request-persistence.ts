@@ -76,11 +76,15 @@ export function requestPersistence(store: Store, config: QyConfig) {
               },
             }
           : {}),
-        causes: diagnostic.causes.map((cause) => ({
-          name: clean(cause.name),
-          code: cause.code === null ? null : clean(cause.code),
-          message: clean(cause.message),
-        })),
+        ...(diagnostic.causes
+          ? {
+              causes: diagnostic.causes.map((cause) => ({
+                name: clean(cause.name),
+                code: cause.code === null ? null : clean(cause.code),
+                message: clean(cause.message),
+              })),
+            }
+          : {}),
       }),
   } satisfies Pick<
     LoopPersistence,

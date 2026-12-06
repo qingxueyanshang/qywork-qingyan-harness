@@ -73,6 +73,18 @@ const FACTS_BUDGET_SHARE = 0.5
 const KEPT_SUMMARIES_SHARE = 0.5
 
 /**
+ * 旧摘要与新增记录单次合并的输入上限（token）。
+ * 避免在大窗口模型上把过长的旧摘要与新增记录一次性混入单次改写，导致遗漏或地址丢失。
+ */
+const MAX_SINGLE_SHOT_INPUT_TOKENS = 60_000
+
+/** 单次合并所需的最小可用输出空间（token），低于该值时退回分段路径。 */
+const MIN_SINGLE_SHOT_SUMMARY_TOKENS = 400
+
+/** 单次合并中，去重原文地址占有效输出预算的比例上限；超过时退回分段合并以免挤占叙事空间。 */
+const MAX_SINGLE_SHOT_ADDRESS_SHARE = 0.5
+
+/**
  * 可折单元的戳记。
  *
  * 字典序即产生顺序：run id 与 step seq 都单调递增，seq 定宽补零。
@@ -414,7 +426,7 @@ export interface CompactionInput {
   projectionBudget: number
   /** 超长摘要全文写入本轮的正文库，当前投影只携带有界的节选与取回地址。 */
   summarySink?: Pick<SinkPort, 'land'>
-  /** 当前模型窗口，用于判断能否将必须改写的单块旧摘要与新增记录一次交接。 */
+  /** 当前模型窗口，用于判断能否将本就全部需要改写的旧摘要与新增记录一次交接。 */
   contextWindow?: number
   /** 摘要输出长度的常态观测值（token，p95）。无观测时为 null，此时预算等于 headroom。 */
   typicalSummaryTokens: number | null
@@ -550,25 +562,63 @@ export async function compact(
 
   const keptLimit = Math.floor(room * KEPT_SUMMARIES_SHARE)
   const segments = buildSegments(input.messages, input.actions, facts, previous?.facts)
-  // 旧单块已经挤占新块全部空间时，两者都必须改写。合计输入较短则一次写完，避免串行等待两次推理。
-  const prior = kept[0]
+  const replaced =
+    (previous ? estimateMessages(projectManifest(previous), input.density) : 0) +
+    input.condensedRegionTokens
+  const keptHeadroom = headroomAfter(room, kept, fold, input.density)
+  const overKeptLimit =
+    keptLimit > 0 && estimateText(summariesText(kept), input.density) > keptLimit
+  const mergeCount = overKeptLimit
+    ? selectMergeCount(kept, keptLimit, input.density)
+    : keptHeadroom <= 0
+      ? kept.length
+      : 0
+  // 只有当既有旧块本就全部需要改写（不存在可原样保留的近端尾块）且输入、输出与地址余量均有界时，
+  // 才把旧摘要与新增记录在同一次调用中交接；否则沿用原路径，确保近端块与缓存前缀不被多余改写。
   const combined =
-    prior &&
-    kept.length === 1 &&
-    headroomAfter(room, kept, fold, input.density) <= 0 &&
-    input.contextWindow
-      ? `旧摘要（与以下新增记录合成一段，新事实优先）：\n${prior.text}`
+    kept.length > 0 &&
+    input.contextWindow &&
+    (keptHeadroom <= 0 || overKeptLimit) &&
+    mergeCount === kept.length
+      ? formatCombinedPrior(kept)
       : null
+  const singleShotHeadroom = combined ? headroomAfter(room, [], fold, input.density) : 0
+  const singleShotNetRoom = combined
+    ? singleShotHeadroom - Math.max(0, input.projectionBudget - replaced + 1)
+    : 0
+  const singleShotBudget = combined
+    ? input.typicalSummaryTokens === null
+      ? singleShotHeadroom
+      : Math.min(singleShotHeadroom, input.typicalSummaryTokens)
+    : 0
+  const uniqueAddressTokens = combined
+    ? estimateText(
+        [
+          ...new Set(
+            [...kept.map((block) => block.text), ...segments].join('\n').match(ADDRESS) ?? [],
+          ),
+        ].join(' '),
+        input.density,
+      )
+    : 0
+  const singleShotInputLimit = input.contextWindow
+    ? Math.min(Math.floor(input.contextWindow / 2), MAX_SINGLE_SHOT_INPUT_TOKENS)
+    : 0
   const combine =
     !!combined &&
+    singleShotHeadroom >= MIN_SINGLE_SHOT_SUMMARY_TOKENS &&
+    singleShotNetRoom >= MIN_SINGLE_SHOT_SUMMARY_TOKENS &&
+    singleShotBudget >= MIN_SINGLE_SHOT_SUMMARY_TOKENS &&
+    uniqueAddressTokens <=
+      Math.floor(Math.min(singleShotBudget, singleShotNetRoom) * MAX_SINGLE_SHOT_ADDRESS_SHARE) &&
     estimateText(
-      combined + segments.join('\n') + factsContent(facts) + (input.todos ?? ''),
+      `${combined}\n${segments.join('\n')}${factsContent(facts)}${input.todos ?? ''}`,
       input.density,
     ) +
       2048 <
-      (input.contextWindow ?? 0) / 2
+      singleShotInputLimit
   const retained = () => (combine ? [] : kept)
-  if (!combine && keptLimit > 0 && estimateText(summariesText(kept), input.density) > keptLimit) {
+  if (!combine && overKeptLimit) {
     const merged = await mergeEarliest(
       kept,
       keptLimit,
@@ -615,17 +665,33 @@ export async function compact(
   // 落库端另有一道检查，两处依据同一个信号。
   if (signal?.aborted) return { status: 'aborted' }
   if (!summary?.trim()) return summaryFailed('summary_empty', '摘要为空或被输出上限截断')
-  const replaced =
-    (previous ? estimateMessages(projectManifest(previous), input.density) : 0) +
-    input.condensedRegionTokens
   const netRoom = headroom - Math.max(0, input.projectionBudget - replaced + 1)
   if (netRoom <= 0) return summaryFailed('not_smaller', '新投影不小于被替换的内容')
+  const oldAddresses =
+    combine && kept.length > 1
+      ? [...new Set(kept.flatMap(({ text }) => text.match(ADDRESS) ?? []))].filter(
+          (address) => !address.includes('…') && !address.includes('...'),
+        )
+      : []
+  // 被替换的旧块可能含有模型未引用的原文地址；裁剪前补齐缺项，使完整摘要也可回查。
+  const factsAddresses = new Set(factsContent(facts).match(ADDRESS) ?? [])
+  const missingAddresses = (text: string) => {
+    const present = new Set(text.match(ADDRESS) ?? [])
+    return oldAddresses.filter((address) => !factsAddresses.has(address) && !present.has(address))
+  }
+  if (oldAddresses.length) {
+    const missing = missingAddresses(summary)
+    if (missing.length) summary += `\n\n原文地址：${missing.join(' ')}`
+  }
   try {
     summary = fitSummaryDraft(summary, netRoom, input.density, fold, input.summarySink)
   } catch (err) {
     return summaryFailed('summary_error', err instanceof Error ? err.message : String(err))
   }
   if (summary === null) return summaryFailed('no_headroom', '可用空间不足以保留摘要引用')
+  if (!input.summarySink && oldAddresses.length && missingAddresses(summary).length) {
+    return summaryFailed('no_headroom', '摘要节选无法容纳旧记录的回查地址，已保留原摘要块')
+  }
 
   const candidate: CompactionManifest = {
     revision: (previous?.revision ?? 0) + 1,
@@ -715,6 +781,48 @@ export function advanceCondense(
  * 合并失败同样保留原块，不阻止追加新块。中断时返回 null。
  * 合并后的块覆盖到被合并的最后一块的位置，摘要线不变。
  */
+/**
+ * 计算超标旧块中需要合并的最早块数；返回 0 表示未超标或无需合并。
+ * 常态下合并最早一半以上（至少两块）且令剩余尾段低于目标上限；尾段本身不小于上限时扩大至全部旧块。
+ */
+function selectMergeCount(
+  blocks: readonly CompactionSummaryBlock[],
+  targetTokens: number,
+  density: TokenDensity,
+): number {
+  if (blocks.length === 0 || targetTokens <= 0) return 0
+  const sizes = blocks.map((block) => estimateText(block.text, density))
+  const total = sizes.reduce((sum, size) => sum + size, 0)
+  if (total <= targetTokens) return 0
+  if (blocks.length === 1) return 1
+  let count = 0
+  let merged = 0
+  while (count < blocks.length) {
+    merged += sizes[count]!
+    count++
+    const restTokens =
+      count < blocks.length ? estimateText(summariesText(blocks.slice(count)), density) : 0
+    if (count >= 2 && merged * 2 >= total && restTokens < targetTokens) break
+  }
+  return count
+}
+
+/** 单次交接时把本需全部改写的旧摘要块组织为带地址保留规则的前置材料。 */
+function formatCombinedPrior(blocks: readonly CompactionSummaryBlock[]): string {
+  const rule =
+    '以下旧摘要须与下方新增执行记录合并为同一份交接摘要，同一事项以较晚记录为准；' +
+    '生效约束、用户更正、待办归属、精确数值与文件路径原样保留。' +
+    '旧摘要中的 `[message:…]` 与 `[action:…]` 是原文地址，合并之后原文只能凭这些地址用 read_history 取回；' +
+    '每个保留条目附上原段中的对应地址，多条合并为一条时附上这几条的全部地址。'
+  if (blocks.length === 1) {
+    return `旧摘要（${rule}）：\n${blocks[0]!.text}`
+  }
+  return (
+    `按时间先后排列的 ${blocks.length} 段旧摘要（${rule}）：\n\n` +
+    blocks.map((block, i) => `### 第 ${i + 1} 段\n${block.text}`).join('\n\n')
+  )
+}
+
 async function mergeEarliest(
   blocks: CompactionSummaryBlock[],
   targetTokens: number,
@@ -725,27 +833,11 @@ async function mergeEarliest(
   sink: CompactionInput['summarySink'],
   signal?: AbortSignal,
 ): Promise<CompactionSummaryBlock[] | Extract<CompactionOutcome, { status: 'failed' }> | null> {
-  if (blocks.length === 0 || targetTokens <= 0) return blocks
-  const sizes = blocks.map((block) => estimateText(block.text, density))
-  const total = sizes.reduce((sum, size) => sum + size, 0)
-  if (total <= targetTokens) return blocks
-
-  let count = 0
-  let merged = 0
-  if (blocks.length === 1) {
-    count = 1
-    merged = sizes[0]!
-  } else {
-    while (count < blocks.length) {
-      merged += sizes[count]!
-      count++
-      const restTokens =
-        count < blocks.length ? estimateText(summariesText(blocks.slice(count)), density) : 0
-      if (count >= 2 && merged * 2 >= total && restTokens < targetTokens) break
-    }
-  }
+  const count = selectMergeCount(blocks, targetTokens, density)
+  if (count === 0) return blocks
   const earliest = blocks.slice(0, count)
   const rest = blocks.slice(count)
+  const merged = earliest.reduce((sum, block) => sum + estimateText(block.text, density), 0)
   const restWithSep =
     rest.length > 0
       ? estimateText(

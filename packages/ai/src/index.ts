@@ -164,6 +164,17 @@ export {
 // 模型网关透传上游响应时读取用量：分帧与接口地址的补全规则须与适配器相同，否则网关与客户端对同一地址得出不同的请求路径
 export { applyUsage as applyGeminiUsage, geminiBaseUrl } from './providers/gemini.ts'
 export { normalizeBaseUrl } from './providers/openai-compat.ts'
+// 最终协议请求体的有界分段前缀指纹与跨请求比对，供 agent 与 runtime 写入及核对账本诊断
+export {
+  type CurrentWirePrefix,
+  compareWirePrefix,
+  fingerprintWireBody,
+  MAX_CACHE_CONTROL_SLOTS,
+  MAX_PREFIX_SEGMENTS,
+  type PreparedWirePrefix,
+  type PreviousWirePrefix,
+  wirePrefixRouteKey,
+} from './providers/prefix-fingerprint.ts'
 // 拉取模型：设置页的「拉取模型」按钮
 export {
   type PullChannel,
@@ -263,5 +274,4 @@ export type {
   WireMessage,
   WireToolCall,
 } from './types.ts'
-
 export { diagnosticEndpoint, PROVIDER_HTTP, providerContentKind } from './types.ts'

@@ -36,6 +36,7 @@ import {
   effortIsTransmittable,
   estimateMessage,
   estimateRequestForSpec,
+  estimateSchemasForSpec,
   type LlmAdapter,
   type ModelSpec,
   modelContextPolicy,
@@ -48,20 +49,26 @@ import type {
   ConversationId,
   ProviderRequest,
 } from '@qywork/core'
-import { emptyBreakdown, emptyOmitted, reconcileBreakdown } from '@qywork/core'
+import { CLOUD_PROVIDER, emptyBreakdown, emptyOmitted, reconcileBreakdown } from '@qywork/core'
 import {
   conversationRejectsImages,
   conversationRejectsVideos,
   getConversation,
   latestAnchoredProviderRequest,
   latestSentProviderRequest,
+  type RouteCalibrationSample,
+  recentRouteCalibrationSamples,
   type Store,
   workspaceOf,
 } from '@qywork/store'
 import { RuntimeCompaction } from './compaction.ts'
 import type { QyConfig } from './config.ts'
 import { withAttachments } from './session/attachments.ts'
-import { buildSessionSystemPrompt, registerSessionBuiltinTools } from './session.ts'
+import {
+  buildSessionSystemPrompt,
+  registerSessionBuiltinTools,
+  workspaceSessionPorts,
+} from './session.ts'
 import { buildHistory } from './transcript.ts'
 
 export interface ContextPanel {
@@ -180,6 +187,47 @@ type PanelModel = ContextModel & {
   economicSoftCapTokens?: number | null
 }
 
+export interface ContextPanelOptions {
+  /**
+   * 仅在界面面板查询切换后的新路线估算时启用同路线近期样本校准。
+   * 默认关闭，确保轮次提示词快照与压缩触发依据不受校准系数影响。
+   */
+  calibrateSwitchedEstimate?: boolean
+}
+
+const MIN_CALIBRATION_SAMPLES = 3
+const MIN_CALIBRATION_RATIO = 0.5
+const MAX_CALIBRATION_RATIO = 2.5
+const MAX_CALIBRATION_IQR_RATIO = 1.35
+
+/**
+ * 根据同一路线近期成功锚定请求的「实报输入 / 本地未校准测量」比值中位数计算面板校准系数。
+ *
+ * 样本来自目标型号相同的系统指令与工具定义；长度不相近的请求不用于推算本次历史。
+ */
+export function routeEstimateFactor(
+  samples: readonly Pick<RouteCalibrationSample, 'measuredInputTokens' | 'actualInputTokens'>[],
+  measured: number,
+): number | null {
+  const ratios: number[] = []
+  for (const s of samples) {
+    if (s.measuredInputTokens <= 0 || s.actualInputTokens <= 0) continue
+    const ratio = s.actualInputTokens / s.measuredInputTokens
+    if (!(ratio >= MIN_CALIBRATION_RATIO && ratio <= MAX_CALIBRATION_RATIO)) continue
+    if (s.measuredInputTokens >= measured / 2 && s.measuredInputTokens <= measured * 2)
+      ratios.push(ratio)
+  }
+  if (ratios.length < MIN_CALIBRATION_SAMPLES) return null
+  ratios.sort((a, b) => a - b)
+  const quantile = (p: number) =>
+    ratios[Math.min(ratios.length - 1, Math.floor((ratios.length - 1) * p))]!
+  const q25 = quantile(0.25)
+  const q50 = quantile(0.5)
+  const q75 = quantile(0.75)
+  if (q75 / q25 > MAX_CALIBRATION_IQR_RATIO) return null
+  return q50
+}
+
 /** 系统与工具正文不在账本中。由会话装配方提供当前角色实际使用的信封，不以旧路线的计数换算。 */
 export type CurrentEnvelope = Pick<ChatRequest, 'system' | 'tools'> & {
   adapter: Pick<LlmAdapter, 'spec' | 'transmits' | 'kind'>
@@ -217,13 +265,16 @@ export function panelEnvelopeFor(opts: {
   spec: ModelSpec
   kind: LlmAdapter['kind']
   providerName: string
+  workspaceRoot?: string
   ports?: Ports
   allowedTools?: readonly string[]
   member?: boolean
   extraSystem?: string
 }): CurrentEnvelope {
   const registry = new ToolRegistry()
-  const ports = opts.ports ?? new Ports()
+  const ports = opts.workspaceRoot
+    ? workspaceSessionPorts(opts.workspaceRoot, opts.ports)
+    : (opts.ports ?? new Ports())
   registerSessionBuiltinTools(registry, ports, {
     config: opts.config,
     ...(opts.allowedTools !== undefined ? { allowedTools: opts.allowedTools } : {}),
@@ -246,6 +297,7 @@ async function estimateNext(
   model: PanelModel,
   compactAt: number,
   head: CurrentEnvelope,
+  calibrate: boolean,
 ): Promise<ContextPanel> {
   const { adapter } = head
   if (
@@ -303,7 +355,31 @@ async function estimateNext(
     messages,
     maxOutputTokens: null,
   }
-  const total = estimateRequestForSpec(req, { ...adapter.spec, density })
+  const spec = { ...adapter.spec, density }
+  const measured = estimateRequestForSpec(req, spec)
+  let total = measured
+  if (calibrate) {
+    const profile = model.providerName === CLOUD_PROVIDER ? spec.cloudSwitchInput : undefined
+    if (profile?.protocol === model.providerKind) {
+      // 只调整已标定的请求开销或工具项，正文、图像与历史仍取目标型号的实际投影。
+      const toolDelta =
+        profile.toolScale === undefined
+          ? 0
+          : estimateSchemasForSpec(req.tools, spec) * (profile.toolScale - 1)
+      total = Math.max(1, Math.round(measured + (profile.fixedTokens ?? 0) + toolDelta))
+    } else {
+      const factor = routeEstimateFactor(
+        recentRouteCalibrationSamples(store, {
+          providerName: model.providerName,
+          providerKind: model.providerKind,
+          model: model.id,
+          fingerprint: head.fingerprint,
+        }),
+        measured,
+      )
+      if (factor !== null) total = Math.max(1, Math.round(measured * factor))
+    }
+  }
   const limit = model.contextWindow
   const omitted = emptyOmitted()
   for (const [list, sign] of [
@@ -322,7 +398,7 @@ async function estimateNext(
   omitted.historyOriginal = Math.max(0, omitted.historyOriginal)
   return {
     total,
-    measured: total,
+    measured,
     limit,
     compactAt,
     source: 'estimated',
@@ -345,6 +421,7 @@ export function contextPanel(
   model: PanelModel,
   compactPercent: number,
   prepare: () => CurrentEnvelope | Promise<CurrentEnvelope>,
+  options?: ContextPanelOptions,
 ): ContextPanel | Promise<ContextPanel>
 export function contextPanel(
   store: Store,
@@ -364,6 +441,7 @@ export function contextPanel(
   /** 窗口所在档的触发比例，按当前设置解析（`compactPercentFor`）。只在没有可用的请求行触发线时使用。 */
   compactPercent: number,
   prepare?: () => CurrentEnvelope | Promise<CurrentEnvelope>,
+  options?: ContextPanelOptions,
 ): ContextPanel | Promise<ContextPanel> {
   const limit = Math.max(1, model.contextWindow)
 
@@ -404,7 +482,18 @@ export function contextPanel(
     if (!prepare)
       throw new Error('当前路线没有可用的上下文快照，重估需要本会话的系统提示词与工具定义')
     return Promise.resolve(prepare()).then((head) =>
-      estimateNext(store, conversationId, model, compactAt, head),
+      estimateNext(
+        store,
+        conversationId,
+        model,
+        compactAt,
+        head,
+        options?.calibrateSwitchedEstimate === true &&
+          sent !== null &&
+          (sent.model !== model.id ||
+            sent.providerName !== model.providerName ||
+            sent.providerKind !== model.providerKind),
+      ),
     )
   }
   if (!sent) {

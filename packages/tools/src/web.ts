@@ -252,13 +252,11 @@ export const webSearchTool: ToolSpec = {
         data: { results: [], query, source: outcome.source },
       }
     }
-    const lines = outcome.hits.map((h, i) => {
-      const meta = [h.site, h.date ? localDate(h.date) : undefined].filter(Boolean).join(' · ')
-      return `${i + 1}. ${h.title}\n   ${h.url}${meta ? `\n   ${meta}` : ''}`
-    })
+    // 命中条目的完整标题、网址、站点、日期与摘录已位于 data.results，message 仅保留计数与来源，
+    // 避免同一批结果在发给模型的信封中出现两份；界面展开区直接从 data.results 渲染可读详情。
     return {
       status: 'success',
-      message: `找到 ${outcome.hits.length} 条。${via}\n${lines.join('\n')}`,
+      message: `找到 ${outcome.hits.length} 条。${via}`,
       data: { results: outcome.hits, query, source: outcome.source },
     }
   },
@@ -284,14 +282,6 @@ function failureMessage(failures: readonly SearchFailure[], aborted: boolean): s
       ? '登录账号，或在模型库中添加 DeepSeek 官方接口的 API Key 后，可使用 DeepSeek 搜索。'
       : '')
   )
-}
-
-/** RFC 3339 时间按本机时区写为年月日：DeepSeek 以 UTC 零点前后的时刻表示日期，直接截取前十位会差一天。 */
-function localDate(iso: string): string | undefined {
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return undefined
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 
 /** `safeFetch` 的请求超时（`AbortSignal.timeout`）以 `TimeoutError` 拒绝，记为 `timeout`；其余网络错误为 `network_error`。 */

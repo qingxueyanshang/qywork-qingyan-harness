@@ -76,6 +76,7 @@ export {
 // 上下文面板：按会话实时计算，切换会话或刷新后仍可查询
 export {
   type ContextPanel,
+  type ContextPanelOptions,
   type CurrentEnvelope,
   contextPanel,
   envelopeFromRegistry,

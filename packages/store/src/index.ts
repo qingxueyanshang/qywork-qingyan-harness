@@ -72,6 +72,8 @@ export {
   markProviderRequestSent,
   openProviderRequest,
   providerFinishRates,
+  type RouteCalibrationSample,
+  recentRouteCalibrationSamples,
   recordProviderRequestDiagnostic,
   settleProviderRequest,
 } from './repos/provider-requests.ts'

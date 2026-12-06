@@ -92,7 +92,7 @@ import { servePluginUi } from './plugin-ui.ts'
 import { type PowerPort, startPowerGuard } from './power.ts'
 import { sanitizeProcessExitObservation } from './process-exit.ts'
 import { RenderQueue } from './render/queue.ts'
-import { compactConversation, submitMessage } from './run-control.ts'
+import { compactConversation, submitMessage, topLevelPanelEnvelope } from './run-control.ts'
 import { RunManager } from './runs.ts'
 import { startScheduler } from './scheduler.ts'
 import { squarePort } from './square/port.ts'
@@ -454,6 +454,22 @@ export function serve(opts: ServeOptions) {
         }
       : {}
 
+  const sessionDeps = {
+    store: opts.store,
+    content,
+    config: opts.config,
+    bus,
+    runs,
+    subagents,
+    commands,
+    canvas,
+    office,
+    renders,
+    ...(browser ? { browser } : {}),
+    ...(desktop ? { desktop } : {}),
+    ...cloudDeps,
+  }
+
   /*
    * 交付一次定时触发：认领时新建的会话先广播，再把 prompt 作为一条用户消息发送。
    *
@@ -474,21 +490,7 @@ export function serve(opts: ServeOptions) {
     return submitMessage(
       claim.conversationId,
       { id: crypto.randomUUID(), content: claim.schedule.prompt, steer: false },
-      {
-        store: opts.store,
-        content,
-        config: opts.config,
-        bus,
-        runs,
-        subagents,
-        commands,
-        canvas,
-        office,
-        renders,
-        ...(browser ? { browser } : {}),
-        ...(desktop ? { desktop } : {}),
-        ...cloudDeps,
-      },
+      sessionDeps,
     )
   }
 
@@ -776,6 +778,8 @@ export function serve(opts: ServeOptions) {
                 )
               })
             },
+            topLevelEnvelope: (id, workspace, options) =>
+              topLevelPanelEnvelope(sessionDeps, workspace, id, options),
             watchGit: () => gitWatch.retarget(),
             collectGarbage,
             loadToolImages: (steps) => loadToolImages(opts.store, content, steps),
@@ -867,19 +871,7 @@ export function serve(opts: ServeOptions) {
         try {
           await handleCommand(cmd, {
             ws,
-            store: opts.store,
-            content,
-            config: opts.config,
-            bus,
-            runs,
-            subagents,
-            commands,
-            canvas,
-            office,
-            renders,
-            ...(browser ? { browser } : {}),
-            ...(desktop ? { desktop } : {}),
-            ...cloudDeps,
+            ...sessionDeps,
           })
         } catch (err) {
           const detail = err instanceof Error ? err.message : String(err)

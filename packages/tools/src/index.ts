@@ -78,6 +78,8 @@ export {
 export { FileReadPort } from './files/port.ts'
 // 附件说明按读取工具的投递格式写出估算大小，两处共用同一个函数
 export { readTokens } from './files/read-size.ts'
+// 文件内容版本哈希：与 read_file / edit_file / read_office 写入 file_reads 的口径一致，供同模型父子交接核对
+export { fileVersionHash } from './files.ts'
 export { fontRoots, userFontDir } from './fonts/roots.ts'
 export { type MediaCall, type MediaCallResult, MediaPort } from './generate/port.ts'
 // 生成工具按类别查询：runtime 据此判断本轮快照是否列出该类别的模型。

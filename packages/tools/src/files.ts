@@ -333,6 +333,33 @@ function timeRange(args: Record<string, unknown>): { start?: number; end?: numbe
 const OFFICE_FILE = /\.(docx|dotx|xlsx|xltx|pptx|potx)$/i
 
 /**
+ * 计算磁盘文件的内容版本哈希（十六进制 SHA-256），与 `read_file`、`edit_file`、`write_file`
+ * 及 `read_office` 写入 `file_reads` 的规则一致，供写入校验与同模型父子交接共用。
+ */
+export async function fileVersionHash(abs: string): Promise<string> {
+  if (OFFICE_FILE.test(abs)) {
+    const hasher = new Bun.CryptoHasher('sha256')
+    for await (const chunk of createReadStream(abs)) {
+      hasher.update(chunk as Buffer)
+    }
+    return hasher.digest('hex')
+  }
+  const hashStream = async (chunks: AsyncIterable<string>): Promise<string> => {
+    const hasher = new Bun.CryptoHasher('sha256')
+    for await (const text of chunks) hasher.update(text)
+    return hasher.digest('hex')
+  }
+  const invalid = { found: false }
+  const digest = await hashStream(decodeFile(abs, invalid))
+  const charset = localCharset()
+  if (invalid.found && charset !== 'utf-8') {
+    const again = await hashStream(decodeCodePage(abs, charset)).catch(() => null)
+    if (again !== null) return again
+  }
+  return digest
+}
+
+/**
  * 读取一段视频。使用原生视频还是抽帧由 `agent` 的 `videoDelivery` 按本轮密度（`ctx.density.video`）判定，与发送时使用同一判据：
  * 原生时返回路径引用，由请求装配在发出前内联或上传（`videosOf` 与 `materialize`），
  * 按时长与画面尺寸扣除投递额度（`chargeVideo`）。
