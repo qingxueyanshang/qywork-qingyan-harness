@@ -587,6 +587,7 @@ describe('视频输入', () => {
         'openai_chat_completions:glm-4.6v',
         'openai_chat_completions:glm-5.3-flash',
         'openai_chat_completions:glm-5.3-flashx',
+        'openai_chat_completions:glm-5.4',
         'openai_chat_completions:glm-5v-turbo',
         'openai_chat_completions:kimi-k3',
         'openai_chat_completions:kimi-k3.1-pro',
@@ -1131,6 +1132,36 @@ describe('目录中的价格与档位', () => {
       output: 1.5,
       cacheRead: 0.012,
     })
+  })
+
+  test('GLM-5.4 三种官方协议共用模型规格，按各自协议选择思考档位和视频输入', () => {
+    const entries = builtinCatalog().filter((m) => m.id === 'glm-5.4')
+    expect(entries.map((m) => m.provider).sort()).toEqual([
+      'anthropic_messages',
+      'openai_chat_completions',
+      'openai_responses',
+    ])
+    for (const m of entries) {
+      expect(m).toMatchObject({
+        displayName: 'GLM-5.4',
+        vendor: 'zhipu',
+        contextWindow: 1_048_576,
+        maxOutputTokens: 131_072,
+        vision: true,
+        video: m.provider === 'openai_chat_completions',
+        thinksByDefault: true,
+        effortLevels: m.provider === 'openai_responses' ? ['high', 'max'] : ['low', 'high', 'max'],
+        pricing: { input: 8, cacheRead: 2, output: 28, currency: 'CNY' },
+      })
+      expect(reasoningReplay(m).text).toBe('all')
+    }
+    expect(officialBaseUrl(spec('glm-5.4'))).toBe('https://open.bigmodel.cn/api/paas/v4')
+    expect(officialBaseUrl(lookupModel('glm-5.4', 'openai_responses'))).toBe(
+      'https://open.bigmodel.cn/api/v1',
+    )
+    expect(officialBaseUrl(spec('glm-5.4', 'anthropic_messages'))).toBe(
+      'https://open.bigmodel.cn/api/anthropic',
+    )
   })
 
   test('GLM-5.3 Flash 按原价计价', () => {

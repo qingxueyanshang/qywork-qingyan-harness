@@ -463,7 +463,11 @@ export const VENDORS: readonly Vendor[] = [
   {
     id: 'zhipu',
     displayName: '智谱',
-    baseUrls: { openai_chat_completions: 'https://open.bigmodel.cn/api/paas/v4' },
+    baseUrls: {
+      openai_chat_completions: 'https://open.bigmodel.cn/api/paas/v4',
+      openai_responses: 'https://open.bigmodel.cn/api/v1',
+      anthropic_messages: 'https://open.bigmodel.cn/api/anthropic',
+    },
   },
   {
     id: 'minimax',
@@ -2161,6 +2165,7 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
      *
      * | 模型 | 输入 | 缓存命中 | 输出 |
      * |---|---|---|---|
+     * | glm-5.4 | 8 | 2 | 28 |
      * | glm-5.3 | 8 | 2 | 28 |
      * | glm-5.3-flash | 0.8 | 0.23 | 2.8 |
      * | glm-5.3-flashx | 2 | 0.57 | 7 |
@@ -2168,6 +2173,9 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
      * | glm-4.7 | 2 | 0.4 | 8 |
      * | glm-5v-turbo | 5 | 1.2 | 22 |
      * | glm-4.6v | 1 | 0.2 | 3 |
+     *
+     * 5.4 的规格与价格按智谱模型页、国内站价目表核对（2026-12-06）。官方 Codex 模型目录
+     * 写明窗口为 1,048,576；建议的客户端窗口 512,000 不是模型上限。
      *
      * 4.7 还按输入 32K、输出 200 双轴分档；两款视觉模型按输入 32K 分档。
      * 这些档位必须纳入计价，不能只将价目首行录入目录。
@@ -2187,6 +2195,13 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
      * 思考为开关而非档位。glm-4.6v：128K 窗口、32K 最大输出。
      */
     ...[
+      {
+        id: 'glm-5.4',
+        displayName: 'GLM-5.4',
+        contextWindow: 1_048_576,
+        vision: true,
+        pricing: cny(8, 28, 2),
+      },
       { id: 'glm-5.3', displayName: 'GLM-5.3', vision: false, pricing: cny(8, 28, 2) },
       {
         id: 'glm-5.3-flash',
@@ -2205,17 +2220,17 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
       const chat: ModelSpec = {
         ...base,
         ...effort(['low', 'high', 'max']),
+        contextWindow: 1_000_000,
         ...model,
         vendor: 'zhipu',
         video: model.vision,
-        contextWindow: 1_000_000,
         maxOutputTokens: 131_072,
         chatReasoningProtocol: 'glm_preserved',
         // 保留原生 required/optional；Flash 实测会把 strict 的 null 采样为字符串。
         chatToolSchema: 'native',
         cacheRouting: 'none',
       }
-      return [
+      const specs: ModelSpec[] = [
         chat,
         {
           ...chat,
@@ -2228,6 +2243,16 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
           video: false,
         },
       ]
+      if (model.id === 'glm-5.4') {
+        specs.push({
+          ...chat,
+          provider: 'anthropic_messages',
+          thinking: 'always_on',
+          chatReasoningProtocol: 'preserved',
+          video: false,
+        })
+      }
+      return specs
     }),
     {
       ...base,
