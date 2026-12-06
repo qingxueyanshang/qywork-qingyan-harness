@@ -361,6 +361,8 @@ async function withCliOutput(
 /** 以一段 Node 脚本替换指定厂商的本机入口。 */
 async function withCliScript(id: string, code: string, check: () => Promise<void>) {
   const bin = await mkdtemp(join(dir, 'receipt-cli-'))
+  // POSIX 直接运行无扩展名的入口，不能继承仓库根的 ES module 类型；它与 .cmd 入口均执行 CommonJS 脚本。
+  await writeFile(join(bin, 'package.json'), JSON.stringify({ type: 'commonjs' }))
   await mkdir(join(bin, 'node_modules', 'fake-cli'), { recursive: true })
   await writeFile(join(bin, 'node_modules', 'fake-cli', 'index.js'), code)
   await writeFile(join(bin, id), `#!/usr/bin/env node\n${code}\n`, { mode: 0o755 })
@@ -479,7 +481,7 @@ describe('已结束的子 agent 的会话分支', () => {
       expect(first.status).toBe('success')
       const original = first.data?.subagentId as ConversationId
       const originalHandle = getConversation(store, original)!.externalSession
-      expect(originalHandle).toBeTruthy()
+      expect(originalHandle, receipts.at(-1)?.content).toBeTruthy()
       await dispatch(parent, { cli: 'claude', name: '核对', task: '同名成员独有指令' })
       const fork = ledger.forkConversation(store, parent, '核对分支', { content }).id
       expect(await calls()).toHaveLength(2)
