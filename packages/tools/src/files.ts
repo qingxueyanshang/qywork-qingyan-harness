@@ -47,6 +47,7 @@ import { FileReadPort } from './files/port.ts'
 import { matchQuoteStyle, quoteInsensitive, straightQuotes } from './files/quotes.ts'
 import { readTokens } from './files/read-size.ts'
 import { fitBudget, SCAN_LIMITS, truncationNote } from './files/scan.ts'
+import { previousSearchLine } from './files/search-handoff.ts'
 import {
   downscaleNote,
   type ImageRegion,
@@ -491,11 +492,11 @@ export const readFileTool: ToolSpec = withSubject(
   {
     name: 'read_file',
     description:
-      '读取工作区文件。文本带行号，默认按页读取，offset/limit 可指定范围；超出可投递范围时返回可容纳的部分和续读位置。' +
+      '读取工作区文件。仅传路径时，上一批检索已定位到该文件的明确候选则读该行，否则从开头按页读取。要从头通读请指定 offset=1；offset/limit 指定的范围优先。' +
       'PNG/JPG/GIF/WebP 按图片返回，长边超过 1568 时缩小并报告原图与发送尺寸。判断细线、小字或截图圈选处等细节时，用 region 从原图截取并放大。' +
       'MP4/MOV/WebM/MKV 在模型支持时按视频返回，否则抽帧并列出已查看时间点与未查看区间，按 start/end（秒）续读。' +
       'PDF 只提取正文，无文字层则失败；不保留版式，中文可能同形异码，不宜逐字匹配。' +
-      '修改已有文件前必须先用本工具读取；write_file 和 edit_file 均校验内容仍为最新。',
+      '修改已有文件前，读取要改的区间即可登记文件版本；write_file 和 edit_file 均校验整个文件仍为最新。',
     parameters: {
       type: 'object',
       properties: {
@@ -686,34 +687,48 @@ export const readFileTool: ToolSpec = withSubject(
           errorKind: 'invalid_args',
         }
       }
-      const offset = Math.max(1, rawOffset)
-      const limit = Math.max(1, rawLimit)
+      let anchor =
+        pdf === null && args.offset == null && args.limit == null
+          ? previousSearchLine(ctx, abs, info)
+          : undefined
+      let offset = anchor?.line ?? Math.max(1, rawOffset)
+      let limit = anchor ? 1 : Math.max(1, rawLimit)
 
       // 只保留本轮额度能容纳的行：保留量取余量折算为字节后的上界，计量后不超额度的前缀必然在其范围内。
       const cap = deliveryCap(ctx)
       const defaultPage = args.offset == null && args.limit == null
       const defaultInlineCap = defaultPage ? firstPageCap(ctx) : cap
       const keepBytes = Math.max(MIN_DELIVERY_BYTES, tokensToMaxBytes(defaultInlineCap))
-      const invalid = { found: false }
-      let scan = await scanLines(
-        pdf === null ? decodeFile(abs, invalid) : oneChunk(pdf),
-        offset,
-        limit,
-        keepBytes,
-      )
-      if (scan === 'binary') return notText(String(args.path), ctx.port(OfficePort) !== null)
-      // 不是 UTF-8 时按本机代码页重新读取，判定顺序与 `decodeText` 相同；代码页同样无法解码时保留 UTF-8 的有损结果。
-      let encodingNote = ''
-      const charset = localCharset()
-      if (invalid.found && charset !== 'utf-8') {
-        const again = await scanLines(decodeCodePage(abs, charset), offset, limit, keepBytes).catch(
-          () => null,
+      const readRange = async () => {
+        const invalid = { found: false }
+        const result = await scanLines(
+          pdf === null ? decodeFile(abs, invalid) : oneChunk(pdf),
+          offset,
+          limit,
+          keepBytes,
         )
-        if (again !== null && again !== 'binary') {
-          scan = again
-          encodingNote = `，${charset} 编码`
+        const charset = localCharset()
+        if (result !== 'binary' && invalid.found && charset !== 'utf-8') {
+          const again = await scanLines(
+            decodeCodePage(abs, charset),
+            offset,
+            limit,
+            keepBytes,
+          ).catch(() => null)
+          if (again !== null && again !== 'binary')
+            return { scan: again, encodingNote: `，${charset} 编码` }
         }
+        return { scan: result, encodingNote: '' } as const
       }
+      let { scan, encodingNote } = await readRange()
+      // 在搜索与读取之间变化的文件不能继续沿用已经失效的位置。
+      if (anchor && (scan === 'binary' || scan.lines[0]?.trim() !== anchor.text)) {
+        anchor = undefined
+        offset = 1
+        limit = Math.max(1, rawLimit)
+        ;({ scan, encodingNote } = await readRange())
+      }
+      if (scan === 'binary') return notText(String(args.path), ctx.port(OfficePort) !== null)
       const slice = scan.lines
       const totalLines = scan.total
       const shown = displayPath(ctx.workspaceRoot, abs)
@@ -757,13 +772,13 @@ export const readFileTool: ToolSpec = withSubject(
             ? '先返回开头部分'
             : '超出上下文剩余空间'
         return {
-          message: `读取 ${shown}${encodingNote}${range ? `；${range}${sizeNote()}` : ''}`,
+          message: `读取 ${shown}${encodingNote}${anchor ? `；按上一批检索定位返回第 ${offset} 行，从头读取请指定 offset=1` : ''}${range ? `；${range}${sizeNote()}` : ''}`,
           data: {
             content: redactSecrets(numbered, secrets),
             startLine: offset,
             endLine: end,
             totalLines,
-            truncated: end < totalLines,
+            truncated: !complete,
             ...(end < totalLines ? { nextOffset: end + 1 } : {}),
           },
         }

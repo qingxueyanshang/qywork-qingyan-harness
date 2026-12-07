@@ -240,10 +240,10 @@ test('自动压缩后的发送读数与请求账采用 manifest 估算，回执�
 })
 
 /**
- * 压缩计量回收量（`CompactionRunInput.measure`）与发送的请求是同一装配：较早的截图按换出后的缩略图计，
+ * 压缩计量回收量（`CompactionRunInput.measure`）与发送的请求是同一装配：普通请求的截图按原图计，
  * 不发送的思考正文不计。按账本原样估算时两者都按原样计入，回收量偏高，压缩后的读数低于下一次请求的估算。
  */
-test('压缩计量的装配与发送的请求相同：缩略图与推理裁剪一并计入', async () => {
+test('压缩计量的装配与发送的请求相同：保留原图并排除不回放的推理', async () => {
   const spec = lookupModel('claude-opus-5', 'anthropic_messages')
   const system = '系统提示。'
   const history: WireMessage[] = [{ role: 'user', content: '逐页截图', _messageId: 'ms_shots' }]
@@ -341,8 +341,8 @@ test('压缩计量的装配与发送的请求相同：缩略图与推理裁剪�
     spec.density,
   )
   expect(seen!.measured + header).toBe(seen!.estimated)
-  // 前提：换出与推理裁剪确实发生，账本原样的估算明显高于请求。
-  expect(estimateMessages(history, spec.density)).toBeGreaterThan(seen!.measured + 10_000)
+  const withoutReasoning = history.map(({ reasoningContent: _discarded, ...rest }) => rest)
+  expect(seen!.measured).toBe(estimateMessages(withoutReasoning, spec.density))
 })
 
 /**

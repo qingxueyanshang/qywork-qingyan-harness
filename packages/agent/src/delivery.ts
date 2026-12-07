@@ -24,6 +24,11 @@ import type { SinkPort, ToolContext, ToolOutcome } from './registry.ts'
 import { videoMetaOf } from './video-meta.ts'
 
 const SPENT_KEY = 'ctx.batchSpent'
+const SEQUENCE_KEY = 'ctx.batchSequence'
+/** 当前投递批次的序号；尚未开账时没有上一批可沿用的结果。 */
+export function batchSequence(state: Map<string, unknown>): number | undefined {
+  return state.get(SEQUENCE_KEY) as number | undefined
+}
 const ROOM_KEY = 'ctx.batchRoom'
 const RESERVE_KEY = 'ctx.batchReserve'
 const CAPPED_KEY = 'ctx.batchCapped'
@@ -41,6 +46,7 @@ export function openBatchBudget<T extends Map<string, unknown>>(
   room: number,
   reserve: number,
 ): T {
+  state.set(SEQUENCE_KEY, (batchSequence(state) ?? 0) + 1)
   state.set(ROOM_KEY, Math.max(0, Math.floor(room)))
   state.set(RESERVE_KEY, Math.max(0, Math.floor(reserve)))
   state.set(SPENT_KEY, 0)

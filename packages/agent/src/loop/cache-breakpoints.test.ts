@@ -17,7 +17,6 @@ import { recordCappedSpent } from '../delivery.ts'
 import { ToolRegistry } from '../registry.ts'
 import { baseCtx, call, fakeAdapter, noopPersistence } from './fixtures.test-helper.ts'
 import { AgentLoop } from './index.ts'
-import { IMAGES_REDUCED, MEDIA_RETAIN_HIGH_BYTES, THUMBNAIL_RETAIN_BYTES } from './request.ts'
 
 /** 1×1 的 PNG。 */
 const PNG =
@@ -198,7 +197,7 @@ const LARGE_PNG = await (async () => {
 })()
 const LARGE = () => ({ data: LARGE_PNG, mime: 'image/png' })
 
-test('媒体超过保留上限：只有换出的那一步改写前缀，之后恢复整段命中', async () => {
+test('普通请求累积多张大图时保持原图和缓存前缀', async () => {
   const seen = await shootSteps(7, LARGE)
   expect(seen).toHaveLength(7)
   const tools = (seen[6] ?? []).filter((m) => m.role === 'tool')
@@ -206,14 +205,14 @@ test('媒体超过保留上限：只有换出的那一步改写前缀，之后�
   for (const m of tools.slice(0, 5)) {
     const [text, image] = m.content as ContentBlock[]
     const env = JSON.parse(text?.type === 'text' ? text.text : '') as { images_reduced?: string }
-    expect(env.images_reduced).toBe(IMAGES_REDUCED)
+    expect(env.images_reduced).toBeUndefined()
     const data = image?.type === 'image' && image.source.kind === 'base64' ? image.source.data : ''
     expect(data.length).toBeGreaterThan(0)
-    expect(data.length).toBeLessThan(LARGE_PNG.length)
+    expect(data).toBe(LARGE_PNG)
   }
   const changes = seen.slice(1).map((cur, k) => firstChange(seen[k]!, cur))
   const rewrites = changes.filter((at, k) => at < seen[k]!.length)
-  expect(rewrites).toHaveLength(1)
+  expect(rewrites).toHaveLength(0)
   expect(cachedPrefixes(seen).slice(1)).toEqual(changes)
   // 每一步都构造超过保留上限的媒体内容，全部是计算，没有按真实时间的等待；较慢的构建机上超过默认的 5 秒上限。
 }, 60_000)
@@ -233,11 +232,7 @@ test('逐步追加约 300 KB 的截图：改写前缀的步之间至少相隔余
   expect(seen).toHaveLength(80)
   const changes = seen.slice(1).map((cur, k) => firstChange(seen[k]!, cur))
   const rewrites = changes.flatMap((at, k) => (at < seen[k]!.length ? [k + 1] : []))
-  const room = Math.floor((MEDIA_RETAIN_HIGH_BYTES - THUMBNAIL_RETAIN_BYTES) / SHOT)
-  const gaps = rewrites.slice(1).map((k, i) => k - rewrites[i]!)
-  // 第 49 步缩略图合计超过下限，此后每次换出都把保护区之前的原图全部缩小。
-  expect(rewrites.length).toBeGreaterThan(3)
-  expect(Math.min(...gaps)).toBeGreaterThanOrEqual(room)
+  expect(rewrites).toEqual([])
   // 不改写的步是上一步的严格前缀，整段命中上一步。
   const hits = cachedPrefixes(seen).slice(1)
   for (let k = 0; k < changes.length; k++) {

@@ -39,6 +39,7 @@ import { IMAGES_OMITTED } from '../compaction.ts'
 import type { SinkPort } from '../registry.ts'
 import { videoMetaOf } from '../video-meta.ts'
 import { THUMBNAIL_BYTES, thumbnailOf } from './thumbnail.ts'
+import { projectVisibleReads } from './visible-reads.ts'
 
 /** 与装配的请求一同写入请求账；之后修改模型设置不会改写本次申报。 */
 export function requestConfiguration(
@@ -737,6 +738,7 @@ export type MediaLevel = 'thumbnail' | 'omitted'
 export function evictedMedia(
   messages: readonly WireMessage[],
   caps: InputMediaCapabilities,
+  highBytes = MEDIA_RETAIN_HIGH_BYTES,
 ): Map<number, MediaLevel> {
   const levels = new Map<number, MediaLevel>()
   const originals: { index: number; bytes: number }[] = []
@@ -746,8 +748,9 @@ export function evictedMedia(
   /** 当前判定点之前最后一条 assistant 消息的下标；下标更小的媒体已随得到响应的请求发出。 */
   let answered = 0
   const settle = (): void => {
-    if (total <= MEDIA_RETAIN_HIGH_BYTES) return
-    while (total > MEDIA_RETAIN_LOW_BYTES && originals.length && originals[0]!.index < answered) {
+    if (total <= highBytes) return
+    const target = Math.min(MEDIA_RETAIN_LOW_BYTES, Math.floor(highBytes / 2))
+    while (total > target && originals.length && originals[0]!.index < answered) {
       const out = originals.shift()!
       const thumb = thumbnailBytes(messages[out.index]!, caps)
       total -= out.bytes - thumb
@@ -792,7 +795,7 @@ export const ATTACHMENT_IMAGES_REDUCED = `（本条消息附带的图片此前�
  *
  * 写明这是缩略图与原图的取回方式：缺少说明时模型会把缩略图当作原图，把无法看清的细线、描边、小字判为不存在。
  */
-export const IMAGES_REDUCED = `此图像此前已按原尺寸随请求发送给你，现为长边 ${THUMBNAIL_EDGE} 像素的缩略图：请求中的图像与视频合计超过约 ${MEDIA_RETAIN_HIGH_BYTES / 1024 / 1024} MB 时，较早的图片从最早的一批起缩小。需要原尺寸的细节时，用 read_file 的 region 截取局部，或用 read_history 按 step_id 取回原图，取回的原图计入同一上限。`
+export const IMAGES_REDUCED = `此图像此前已按原尺寸随请求发送给你。请求体被接口拒绝后，本次提供长边 ${THUMBNAIL_EDGE} 像素的缩略图。需要原尺寸细节时，用 read_file 的 region 截取局部，或用 read_history 按 step_id 取回原图。`
 
 /**
  * 按 `evictedMedia` 的结果改写一条消息的媒体。
@@ -908,14 +911,32 @@ export function assembleMessages(
    * 原生推理，模型失去查看图片时得出的判断，只能反复取回，实测因连续无进展而停止。
    */
   const visible = project(raw)
-  const evicted = evictedMedia(visible, rules.caps)
+  const mediaCaps =
+    rules.caps.recoveryBytes === undefined ? { ...rules.caps, image: false } : rules.caps
+  const evicted = evictedMedia(visible, mediaCaps, rules.caps.recoveryBytes)
   const scoped = evicted.size
     ? visible.map((m, i) => {
         const level = evicted.get(i)
-        return level ? omitImages(m, level) : m
+        if (!level) return m
+        if (
+          rules.caps.recoveryBytes === undefined &&
+          Array.isArray(m.content) &&
+          m.content.some((b) => b.type === 'image')
+        ) {
+          // 混合结果在普通请求中只换出视频，保留同条消息中的图片与文字。
+          return {
+            ...m,
+            content: m.content.map((b) =>
+              b.type === 'video'
+                ? { type: 'text' as const, text: '历史视频已移出，需要时按原路径重新读取。' }
+                : b,
+            ),
+          }
+        }
+        return omitImages(m, level)
       })
     : visible
-  const projected = projectLoadResults(scoped)
+  const projected = projectVisibleReads(projectLoadResults(scoped), rules.caps.image !== false)
   return { projected, messages: replayReasoning(projected, rules.replay, rules.envelope) }
 }
 
@@ -938,6 +959,7 @@ export function imagesOf(
         source: {
           kind: 'resource',
           resourceId: item.resourceId,
+          ...(item.contentHash ? { contentHash: item.contentHash } : {}),
           bytes: item.bytes,
           size: item.size ?? null,
         },
@@ -977,6 +999,8 @@ export function envelopeResult(
  * 以地址发送。由 `AgentLoop` 按当前适配器计算一次，换出预算与发送前物化使用同一份结果。
  */
 export interface InputMediaCapabilities {
+  /** 仅本轮实际收到请求体超限后用于缩小历史媒体；普通请求不按累计字节数缩小图片。 */
+  recoveryBytes?: number
   image: boolean | null
   /** 接口拒绝了包含图片的请求（`RunState.imagesRejected`）。为 true 时 `image` 同为 false，替换说明不同。 */
   imageRejected?: true
@@ -998,11 +1022,17 @@ export interface InputMediaCapabilities {
  */
 export function mediaCapabilitiesOf(
   adapter: Pick<LlmAdapter, 'spec' | 'transmits'>,
-  run: { density: TokenDensity; imagesRejected: boolean; videosRejected: boolean },
+  run: {
+    density: TokenDensity
+    imagesRejected: boolean
+    videosRejected: boolean
+    recoveryBytes?: number | undefined
+  },
 ): InputMediaCapabilities {
   const upload = adapter.transmits.mediaUploadAbove
   return {
     image: run.imagesRejected ? false : adapter.spec.vision,
+    ...(run.recoveryBytes !== undefined ? { recoveryBytes: run.recoveryBytes } : {}),
     ...(run.imagesRejected ? { imageRejected: true as const } : {}),
     video: run.density.video,
     ...(run.videosRejected ? { videoRejected: true as const } : {}),

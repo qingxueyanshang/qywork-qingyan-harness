@@ -32,6 +32,8 @@ import { getResource, registerResource } from './resources.ts'
  */
 export interface StoredToolImage {
   resourceId: string
+  /** 观察时写入的正文摘要；旧记录缺省，不据此判断两张图相同。 */
+  contentHash?: string
   mime: string
   bytes: number
   size?: ImageSize | null
@@ -98,7 +100,13 @@ export function storeToolImages(
         sizeBytes: blob.originalBytes,
         mimeType: entry.mime,
       })
-      return { ...rest, resourceId: res.id, bytes: blob.originalBytes, size: imageSizeOf(raw) }
+      return {
+        ...rest,
+        resourceId: res.id,
+        contentHash: blob.contentHash,
+        bytes: blob.originalBytes,
+        size: imageSizeOf(raw),
+      }
     }),
   }
 }
@@ -125,7 +133,7 @@ export function loadToolImages(store: Store, content: ContentStore, steps: Step[
         missing++
         return []
       }
-      const { resourceId: _id, bytes: _bytes, size: _size, ...rest } = entry
+      const { resourceId: _id, contentHash: _hash, bytes: _bytes, size: _size, ...rest } = entry
       return [{ ...rest, data: Buffer.from(bytes).toString('base64') }]
     })
     if (missing) {

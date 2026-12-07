@@ -460,6 +460,7 @@ describe('历史装配', () => {
       source: {
         kind: 'resource',
         resourceId: expect.any(String),
+        contentHash: expect.stringMatching(/^sha256:/),
         bytes: shot.byteLength,
         size: null,
       },

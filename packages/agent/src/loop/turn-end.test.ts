@@ -596,6 +596,9 @@ describe('正常响应结束不等于任务完成', () => {
    */
   test('派发子 agent 之后 end_turn 照常结束', async () => {
     const delegate: DelegatePort = {
+      compact: async () => {
+        throw new Error('本用例不应压缩子会话')
+      },
       resolveModel: (name) => ({ provider: 'p', model: name, effortLevels: [] }),
       targets: async () => ({ roles: [], clis: [] }),
       subagents: async () => [],
@@ -634,6 +637,9 @@ describe('正常响应结束不等于任务完成', () => {
       },
     }
     const delegate: DelegatePort = {
+      compact: async () => {
+        throw new Error('本用例不应压缩子会话')
+      },
       resolveModel: (name) => ({ provider: 'p', model: name, effortLevels: [] }),
       targets: async () => ({ roles: [], clis: [] }),
       subagents: async () => [],

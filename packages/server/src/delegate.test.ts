@@ -70,6 +70,7 @@ import {
 import { EventBus } from './bus.ts'
 import { makeDelegate } from './delegate.ts'
 import { prepareSubagentHandoff } from './delegate-handoff.ts'
+import { compactConversation } from './run-control.ts'
 import { RunManager } from './runs.ts'
 import { SubagentRegistry } from './subagents.ts'
 
@@ -252,14 +253,70 @@ function conversation(): ConversationId {
   }).id
 }
 
+function compactMember(id: ConversationId, signal: AbortSignal) {
+  return compactConversation(id, { store, content, config, bus, runs, subagents }, { signal })
+}
+
 function delegate(conversationId: ConversationId) {
   return makeDelegate({
+    compact: compactMember,
     deps: { store, content, config, bus, runs, subagents },
     workspaceRoot: dir,
     conversationId,
     deliver: (followUp) => receipts.push(followUp),
   })
 }
+
+test('父会话直接压缩内置成员，只在子会话记录维护结果', async () => {
+  const parent = conversation()
+  const other = conversation()
+  const makeChild = (source: 'temp' | 'cli') =>
+    createConversation(store, {
+      workspaceId: workspaceId as never,
+      parentConversationId: parent,
+      source,
+      provider: 'fake',
+      model: 'deepseek-v4-flash',
+      title: '待压缩',
+    }).id
+  const child = makeChild('temp')
+  const cli = makeChild('cli')
+  const d = delegate(parent)
+  const signal = new AbortController().signal
+  expect((await delegate(other).compact(child, signal)).ok).toBe(false)
+  expect((await d.compact(parent, signal)).ok).toBe(false)
+  expect((await d.compact(cli, signal)).ok).toBe(false)
+  expect(runs.reserve(child, new AbortController())).toBe(true)
+  try {
+    expect(await d.compact(child, signal)).toMatchObject({ ok: false })
+    expect(listRuns(store, child)).toHaveLength(0)
+  } finally {
+    runs.release(child)
+  }
+  const skipped = await d.compact(child, signal)
+  expect(skipped).toMatchObject({ ok: true, phase: 'skipped', reasonCode: 'nothing_to_fold' })
+  for (let i = 0; i < 8; i++)
+    appendMessage(store, {
+      conversationId: child,
+      role: 'user',
+      content: `材料 ${i}：${'待核对事项。'.repeat(300)}`,
+    })
+  const messages = listMessages(store, child).length
+  router = say('已整理既有材料。')
+  const result = await d.compact(child, signal)
+  expect(result).toMatchObject({ ok: true, phase: 'done' })
+  if (!result.ok) throw new Error(result.message)
+  expect(
+    listSteps(store, result.runId as RunId).some(
+      (s) =>
+        s.kind === 'compaction' && s.payload?.kind === 'compaction' && s.payload.phase === 'done',
+    ),
+  ).toBe(true)
+  expect(listMessages(store, child)).toHaveLength(messages)
+  expect(listMessages(store, parent)).toHaveLength(0)
+  expect(listRuns(store, parent)).toHaveLength(0)
+  expect(receipts).toHaveLength(0)
+})
 
 /** 派发后立即返回，因此每条断言前都须等待对应事件实际发生。 */
 async function until(check: () => boolean, label: string, timeoutMs = 3000): Promise<void> {
@@ -1453,6 +1510,7 @@ describe('运行表按会话管理', () => {
     /** 父轮在运行：回执经由 `deliver` 排入父会话的队列，与 `submitMessage` 在父轮运行时的路径相同。 */
     const queued = (cid: ConversationId) =>
       makeDelegate({
+        compact: compactMember,
         deps: { store, content, config, bus, runs, subagents },
         workspaceRoot: dir,
         conversationId: cid,
@@ -2538,6 +2596,7 @@ test('成员装配抛出时子会话的占位随之释放，再次派发照常�
     },
   }
   const d = makeDelegate({
+    compact: compactMember,
     deps: { store, content, config, bus, runs, subagents, desktop: desktop as never },
     workspaceRoot: dir,
     conversationId: cid,

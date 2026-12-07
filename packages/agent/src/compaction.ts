@@ -194,7 +194,39 @@ export function condenseMessage(m: WireMessage, pruneReasoning = false): WireMes
  * 修改上限时一并修改（有测试核对）。写明「取回的画面计入同一上限」：模型在读取本说明时决定是否取回。
  */
 export const IMAGES_OMITTED =
-  '此图像或视频此前已随请求发送给你，现已从请求中移出。请求中的图像与视频合计超过约 8 MB 时，较早的图片先缩小为缩略图；缩略图合计超过约 5 MB 时，从最早的一批起移出；视频直接移出；上下文压缩时同样移出。需要画面时，用 read_history 按 step_id 取回，取回的画面计入同一上限。'
+  '此图像或视频此前已随请求发送给你，现已从请求中移出。已记录的观察结论仍可沿用；需要核实画面时，用 read_history 按 step_id 取回。'
+
+export function toolEvidence(tool: unknown, result: unknown): string | undefined {
+  if (!result || typeof result !== 'object') return undefined
+  const d = result as Record<string, unknown>
+  if (
+    tool === 'read_file' &&
+    typeof d.startLine === 'number' &&
+    typeof d.endLine === 'number' &&
+    typeof d.totalLines === 'number'
+  ) {
+    const range = `已返回第 ${d.startLine}–${d.endLine} 行，共 ${d.totalLines} 行。`
+    // 短小的定位片段原样交接，保留缩进；长段、整文件及预览只交接读取范围。
+    const partial = d.startLine > 1 || d.endLine < d.totalLines
+    return partial &&
+      !d.preview &&
+      typeof d.content === 'string' &&
+      d.content.length > 0 &&
+      d.content.length <= EXCERPT
+      ? `${range}\n${d.content}`
+      : range
+  }
+  if (tool === 'grep' && Array.isArray(d.matches)) {
+    const matches = d.matches.slice(0, 3).filter((x): x is string => typeof x === 'string')
+    if (matches.length)
+      return `命中摘录：${excerpt(matches.map((x) => excerpt(x, 160)).join('\n'), EXCERPT)}`
+  }
+  if (tool === 'run_command' && typeof d.exitCode === 'number') {
+    const output = d.exitCode === 0 ? d.stdout : d.stderr || d.stdout
+    return `退出码 ${d.exitCode}${typeof output === 'string' && output.trim() ? `；输出摘录：${excerpt(output.trim(), EXCERPT)}` : ''}`
+  }
+  return undefined
+}
 
 function condenseToolResult(
   content: WireMessage['content'],
@@ -230,6 +262,7 @@ function condenseToolResult(
   }
   const env = parseEnvelope(content)
   if (!env) return content
+  const evidence = env.evidence ?? toolEvidence(env.tool, env.result)
   // 地址只在收纳后写入：正文仍在请求中时不需要取回地址，接口生成的调用编号不进入模型可见的正文。
   return JSON.stringify({
     ...(record ? { step_id: record } : {}),
@@ -244,6 +277,7 @@ function condenseToolResult(
       env.summary.length > EXCERPT
         ? env.summary.split('\n', 1)[0]
         : env.summary,
+    ...(evidence ? { evidence } : {}),
     ...(env.resources ? { resources: env.resources } : {}),
     ...(env.images_omitted ? { images_omitted: IMAGES_OMITTED } : {}),
     // 已收纳的内容再次收纳必须逐字相同：每次构造请求都执行投影，产物一旦变化，缓存全部失效。
@@ -380,6 +414,8 @@ export interface CompactionAction {
   category: ToolCategory | null
   target: string | null
   summary: string
+  /** 回执中实际交付的定位与检查结果，不据此推定文件已修改或图像已核实。 */
+  evidence?: string
   errorCode?: string | null
   /** 本次调用落盘的正文 id。压缩后依靠它从内容库读取原文。 */
   resourceIds?: readonly string[]
@@ -928,6 +964,7 @@ function buildSegments(
     }
     if (a.errorCode) parts.push(`错误=${a.errorCode}`)
     if (a.summary) parts.push(`结果=${excerpt(a.summary, EXCERPT)}`)
+    if (a.evidence) parts.push(a.evidence)
     out.push(`[action:${a.stepId}] ${parts.join('；')}`)
   }
   while (cursor < dialogue.length) out.push(dialogue[cursor++]!)
@@ -1205,6 +1242,7 @@ const SUMMARY_SECTIONS =
   `## 已完成与产出\n注明产出路径及不可重复的编辑、提交、任务编号。已验收事项写明检查范围、结果与证据地址，对应的版本或修改记录，以及此后影响该结论的变化。` +
   `记录不足就注明未知，不推定已通过或版本未变；写明尚需验证的部分和重验条件。\n\n` +
   `## 关键发现与结论\n查明了什么、确定了什么、为何如此确定。保留判断理由；` +
+  `视觉核对须保留已经明确写出的观察结果、对应画面或区域及仍待确认的细节。仅有图片读取记录不表示已核实画面，不推断其中的内容。` +
   `缺少理由会导致下一轮重复讨论。\n\n` +
   `## 当前状态与未解决\n正在进行什么、尚在运行的后台任务编号及其状态、在何处受阻、有哪些已知失败。未结束的任务不得记为已完成，也不得重复启动。\n\n` +
   `## 未完成的目标\n待办清单中没有的、尚未完成的目标，每条附原文地址。\n\n`

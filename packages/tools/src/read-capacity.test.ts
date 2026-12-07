@@ -147,6 +147,8 @@ describe('大 JSON 默认预览', () => {
       expect(outcomeTokens(page, flash.density)).toBeLessThan(outcomeTokens(raw, flash.density) / 4)
       const next = await r.execute('read_file', { path, offset: end + 1, limit: 1 }, c)
       expect(contentOf(next)).toBe(`${end + 1}\t${source.split('\n')[end]}`)
+      expect(next.data?.truncated).toBe(false)
+      expect(next.data?.nextOffset).toBe(end + 2)
       expect(
         (await r.execute('write_file', { path, mode: 'overwrite', content: '[]' }, c)).status,
       ).toBe('success')

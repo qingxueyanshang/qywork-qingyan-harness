@@ -27,7 +27,10 @@ import {
   breakdownOf,
   envelopeHashOf,
   envelopeItemsOf,
+  evictedMedia,
   measureRequest,
+  mediaBytes,
+  mediaCapabilitiesOf,
   mergeUsage,
   payloadSnapshotOf,
   reasoningPrefix,
@@ -349,6 +352,30 @@ export async function* sendTurn(
       if (interrupted) {
         recordDecision('interrupted')
         throw err
+      }
+
+      if (
+        pe?.status === 413 &&
+        !turn.assistantText &&
+        !turn.calls.length &&
+        run.recoveryBytes === undefined &&
+        turn.req.messages.some(hasImage)
+      ) {
+        const caps = mediaCapabilitiesOf(run.adapter, run)
+        const bytes = turn.req.messages.reduce((n, m) => n + mediaBytes(m, caps), 0)
+        const budget = Math.floor(bytes / 2)
+        if (
+          budget > 0 &&
+          [...evictedMedia(turn.req.messages, caps, budget)].some(([i]) =>
+            hasImage(turn.req.messages[i]!),
+          )
+        ) {
+          run.recoveryBytes = budget
+          turn.req = host.buildRequest(run)
+          turn.breakdown = breakdownOf(turn.req, run.density, run.adapter.spec)
+          recordDecision('resend')
+          continue
+        }
       }
 
       if (code === 'context_overflow' && pe?.capacity && !run.overflowRecovered) {

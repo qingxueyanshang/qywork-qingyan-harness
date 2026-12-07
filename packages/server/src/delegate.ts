@@ -186,6 +186,7 @@ export function makeDelegate(ctx: {
    * 而它需要调用 `startRun`，直接 import 会使 `run-control` ↔ `delegate` 成环。
    */
   deliver: (followUp: FollowUp) => void
+  compact: (child: ConversationId, signal: AbortSignal) => ReturnType<DelegatePort['compact']>
 }): DelegatePort {
   const { deps, workspaceRoot, conversationId, deliver } = ctx
 
@@ -680,7 +681,12 @@ export function makeDelegate(ctx: {
        * 不写入节点状态：子 agent 的状态按最后一次出现在卡片上的节点判定（`listSubagents`），本次调用不开始也不结束任何执行。
        * 外部 CLI 没有队列，图节点按节点推进，两者仍拒绝。
        */
-      if (!deps.runs.updating && !resolved.cli && !at.workflow) {
+      if (
+        !deps.runs.updating &&
+        !resolved.cli &&
+        !at.workflow &&
+        deps.subagents.listOf(conversationId).some((entry) => entry.subagentId === id)
+      ) {
         deps.runs.enqueue(id, {
           id: `rc_${crypto.randomUUID()}`,
           content: dispatchTask,
@@ -1181,6 +1187,15 @@ export function makeDelegate(ctx: {
         const left = deadline - Date.now()
         if (left <= 0 || !(await deps.runs.changed(conversationId, left, signal))) return 'timeout'
       }
+    },
+
+    async compact(subagentId, signal) {
+      const child = getConversation(deps.store, subagentId as ConversationId)
+      if (!child || child.parentConversationId !== conversationId)
+        return { ok: false, message: `本会话中没有子 agent ${subagentId}` }
+      if (child.source === 'cli')
+        return { ok: false, message: '外部 CLI 自行管理会话上下文，不支持此压缩命令' }
+      return ctx.compact(child.id, signal)
     },
 
     stop(subagentId) {

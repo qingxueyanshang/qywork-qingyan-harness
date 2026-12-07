@@ -114,6 +114,9 @@ function toolContext(s: Session, runId: string, target: string, conv: string): T
 }
 
 const delegate: DelegatePort = {
+  compact: async () => {
+    throw new Error('本用例不应压缩子会话')
+  },
   resolveModel: (name, provider) => ({ provider: provider ?? 'p', model: name, effortLevels: [] }),
   targets: async () => ({
     roles: [{ id: 'reviewer', name: '审查员', description: '看代码', provider: 'p', model: 'm' }],

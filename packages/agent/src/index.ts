@@ -25,12 +25,14 @@ export {
   stepStamp,
   summaryCutOf,
   summaryHeadroom,
+  toolEvidence,
   unitKey,
 } from './compaction.ts'
 // 投递额度：一次 provider 决策共用一份额度，超出时保存正文并续读
 export {
   batchCapped,
   batchRemaining,
+  batchSequence,
   boundExecutedOutcome,
   COMPACTION_PROJECTION_FLOOR_TOKENS,
   COMPACTION_TARGET_TOKENS,

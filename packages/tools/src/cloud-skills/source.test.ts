@@ -466,6 +466,8 @@ describe('目录列举、通配与检索', () => {
         'cloud-skill://demo-pkg/references/cards/a.md',
         'cloud-skill://demo-pkg/references/guide.md',
       ],
+      total: 3,
+      scanComplete: true,
       truncated: false,
     })
   })
@@ -482,6 +484,8 @@ describe('目录列举、通配与检索', () => {
         'cloud-skill://demo-pkg/references/cards/a.md:2',
         'cloud-skill://demo-pkg/references/guide.md:2',
       ],
+      total: 2,
+      scanComplete: true,
       truncated: false,
       engine: 'cloud',
     })
@@ -502,6 +506,28 @@ describe('目录列举、通配与检索', () => {
       c,
     )
     expect(ci.errorKind).toBe('invalid_args')
+  })
+
+  test('云端检索已知位置可分页，协议截断不报告为完整扫描', async () => {
+    const root = await workspace()
+    const port = fakePort({ 'references/long.md': 'needle\n'.repeat(220) })
+    const args = { pattern: 'needle', path: 'cloud-skill://demo-pkg' }
+    const first = await grepTool.fn(args, ctx(root, port))
+    expect(first.data?.total).toBe(220)
+    expect(first.data?.scanComplete).toBe(true)
+    expect(typeof first.data?.next_cursor).toBe('string')
+    const second = await grepTool.fn({ ...args, cursor: first.data?.next_cursor }, ctx(root, port))
+    const rows = (second.data?.matches as string[])[0]!.split('\n')
+    expect(rows.slice(1)).toEqual(Array.from({ length: 20 }, (_, i) => String(i + 201)))
+    expect(second.data?.truncated).toBe(false)
+    const limited: CloudSkillPort = {
+      ...port,
+      search: async () => ({ ok: true, value: { matches: [], truncated: true } }),
+    }
+    const partial = await grepTool.fn(args, ctx(root, limited))
+    expect(partial.data?.scanComplete).toBe(false)
+    expect(partial.data?.truncated).toBe(true)
+    expect(partial.message).toContain('云端检索结果不完整')
   })
 
   test('写入类工具拒绝云端技能路径', async () => {

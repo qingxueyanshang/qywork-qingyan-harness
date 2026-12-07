@@ -1,0 +1,300 @@
+/** 覆盖 search.ts 的全范围检索、线索排序、分页及长行定位。 */
+import { describe, expect, test } from 'bun:test'
+import { mkdir, mkdtemp, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { openBatchBudget, type ToolContext } from '@qywork/agent'
+import { DEFAULT_DENSITY } from '@qywork/ai'
+import { MAX_LINE_CHARS } from './files/search-lines.ts'
+import { editFileTool, readFileTool } from './files.ts'
+import { globTool, grepTool } from './search.ts'
+
+function ctx(root: string): ToolContext {
+  return {
+    workspaceRoot: root,
+    conversationId: 'cv_search',
+    runId: 'rn_search',
+    model: 'test',
+    contextWindow: 200_000,
+    density: DEFAULT_DENSITY,
+    vision: null,
+    state: openBatchBudget(new Map(), Number.POSITIVE_INFINITY, 0),
+    sink: null,
+    port: () => null,
+    signal: new AbortController().signal,
+    emit: () => {},
+    requestPermission: async () => ({ allowed: true }),
+  }
+}
+
+async function fixture(work: (root: string) => Promise<void>) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'qy-search-')))
+  try {
+    await work(root)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+}
+
+async function put(root: string, path: string, text: string) {
+  const abs = join(root, path)
+  await mkdir(dirname(abs), { recursive: true })
+  await writeFile(abs, text)
+}
+
+function locations(matches: string[]): string[] {
+  return matches.flatMap((item) => {
+    const [first, ...rows] = item.split('\n')
+    if (rows.length === 0) return [first!.match(/^(.*?:\d+):/)![1]!]
+    return rows.flatMap((row) => (/^\d+:/.test(row) ? [`${first}:${row.split(':')[0]}`] : []))
+  })
+}
+
+const engines = [
+  { pattern: 'needle', engine: Bun.which('rg') ? 'ripgrep' : 'builtin' },
+  { pattern: 'needle(?= )', engine: 'builtin' },
+]
+
+describe('全范围精准定位', () => {
+  test('只有上一批已定位且未变更的版本才沿用命中行，显式通读与区间不受影响', async () => {
+    await fixture(async (root) => {
+      const path = 'catalog/shard.jsonl'
+      const rows = Array.from({ length: 100 }, (_, i) =>
+        JSON.stringify({
+          kind: 'settlement_fee',
+          binding: i === 90 ? 'active-XYZ' : `archive-${i}`,
+          rate: 13,
+        }),
+      )
+      await put(root, path, `${rows.join('\n')}\n`)
+      const shared = ctx(root)
+      let current = 1
+      const at = (decision: number) => {
+        while (current < decision) {
+          openBatchBudget(shared.state, Number.POSITIVE_INFINITY, 0)
+          current++
+        }
+        return shared
+      }
+      const locate = async (turn: number) =>
+        grepTool.fn({ path: '.', pattern: 'settlement_fee', hints: ['active-XYZ'] }, at(turn))
+      await locate(1)
+      expect((await readFileTool.fn({ path }, at(1))).data?.startLine).toBe(1)
+      const hit = await readFileTool.fn({ path }, at(2))
+      expect(hit.data).toMatchObject({
+        startLine: 91,
+        endLine: 91,
+        totalLines: 101,
+        truncated: false,
+      })
+      expect(hit.message).toContain('上一批检索')
+      expect(hit.data?.content).toBe(`91\t${rows[90]}`)
+      expect((await readFileTool.fn({ path, offset: 1 }, at(2))).data).toMatchObject({
+        startLine: 1,
+        endLine: 101,
+      })
+      expect((await readFileTool.fn({ path, offset: 89, limit: 5 }, at(2))).data).toMatchObject({
+        startLine: 89,
+        endLine: 93,
+      })
+      expect((await readFileTool.fn({ path }, at(3))).data?.startLine).toBe(1)
+      await locate(3)
+      await put(root, path, `first\n${rows.join('\n')}\n`)
+      expect((await readFileTool.fn({ path }, at(4))).data?.startLine).toBe(1)
+      await locate(5)
+      await readFileTool.fn({ path }, at(6))
+      const edit = await editFileTool.fn(
+        { path, edits: [{ old_string: rows[90], new_string: 'updated' }] },
+        at(7),
+      )
+      expect(edit.status).toBe('success')
+    })
+  })
+
+  for (const { pattern, engine } of engines) {
+    test(`${pattern}：晚出现的目标按多项线索排序，其余命中可逐页取回`, async () => {
+      await fixture(async (root) => {
+        for (let i = 0; i < 5; i++) {
+          await put(root, `a${i}/same.txt`, 'needle billing\n'.repeat(70))
+        }
+        await put(
+          root,
+          'z/same.txt',
+          `${'needle billing\n'.repeat(70)}checkout\nneedle settlement\n`,
+        )
+        const args = { pattern, hints: ['checkout', 'settlement', 'z/same.txt'] }
+        const first = await grepTool.fn(args, ctx(root))
+        expect(first.status).toBe('success')
+        expect(first.data?.engine).toBe(engine)
+        expect(locations(first.data?.matches as string[])[0]).toBe('z/same.txt:72')
+        expect(first.data?.total).toBe(421)
+        expect(first.data?.read_file_args).toEqual({ path: 'z/same.txt', offset: 72, limit: 1 })
+        const found = new Set<string>()
+        let cursor: unknown
+        for (let i = 0; i < 10; i++) {
+          const out = i === 0 ? first : await grepTool.fn({ ...args, cursor }, ctx(root))
+          expect(out.data?.scanComplete).toBe(true)
+          for (const loc of locations(out.data?.matches as string[])) {
+            expect(found.has(loc)).toBe(false)
+            found.add(loc)
+          }
+          cursor = out.data?.next_cursor
+          if (!cursor) break
+        }
+        expect(found.size).toBe(421)
+        expect(cursor).toBeUndefined()
+      })
+    })
+
+    test(`${pattern}：大文件不跳过，长行片段包含实际命中`, async () => {
+      await fixture(async (root) => {
+        await put(
+          root,
+          'large.txt',
+          `${'ordinary text\n'.repeat(170_000)}${'界'.repeat(50_000)}needle target end\n`,
+        )
+        const out = await grepTool.fn({ pattern, hints: ['target'], path: 'large.txt' }, ctx(root))
+        expect(out.data?.engine).toBe(engine)
+        expect(out.data?.matches).toHaveLength(1)
+        const match = (out.data?.matches as string[])[0]!
+        expect(match).toStartWith('large.txt:170001:')
+        expect(match).toContain('needle target end')
+        expect(match.length).toBeLessThan(600)
+        expect(out.data?.scanComplete).toBe(true)
+      })
+    })
+    test(`${pattern}：上下文段按相关性排序，范围与分页不丢失命中`, async () => {
+      await fixture(async (root) => {
+        await put(
+          root,
+          'context.txt',
+          `needle first\n${'separator\n'.repeat(25)}checkout\nneedle settlement\n`,
+        )
+        const out = await grepTool.fn(
+          { pattern, context: 1, hints: ['checkout', 'settlement'] },
+          ctx(root),
+        )
+        expect(locations(out.data?.matches as string[])).toEqual([
+          'context.txt:28',
+          'context.txt:1',
+        ])
+        await put(root, 'dense.txt', 'needle ordinary\n'.repeat(220))
+        const args = { pattern, path: 'dense.txt', context: 3 }
+        const all: string[] = []
+        let cursor: unknown
+        for (let i = 0; i < 20; i++) {
+          const c = { ...ctx(root), state: openBatchBudget(new Map(), 1000, 25_000) }
+          const page = await grepTool.fn({ ...args, cursor }, c)
+          expect(page.data?.scanComplete).toBe(true)
+          expect(page.data?.total).toBe(220)
+          expect(page.data?.read_file_args).toBeUndefined()
+          all.push(...locations(page.data?.matches as string[]))
+          cursor = page.data?.next_cursor
+          if (!cursor) break
+        }
+        expect(all).toEqual(Array.from({ length: 220 }, (_, i) => `dense.txt:${i + 1}`))
+        expect(cursor).toBeUndefined()
+      })
+    })
+
+    test(`${pattern}：范围内检索、路径及长行先脱敏，游标不得用于不同范围`, async () => {
+      await fixture(async (root) => {
+        const secret = 'sample-sensitive-value-1234'
+        await put(
+          root,
+          `scope/${secret}.txt`,
+          `${'x'.repeat(5000)}needle ${secret} target\n${'needle ordinary\n'.repeat(210)}`,
+        )
+        await put(root, 'neighbor/other.txt', 'needle target\n')
+        await symlink(
+          join(root, 'neighbor'),
+          join(root, 'scope', 'link'),
+          process.platform === 'win32' ? 'junction' : 'dir',
+        )
+        const c = () => ({ ...ctx(root), secrets: { values: [secret] } })
+        const args = { pattern, path: 'scope', glob: '*.txt', hints: ['target'] }
+        const out = await grepTool.fn(args, c())
+        expect(out.data?.total).toBe(211)
+        const shown = JSON.stringify(out.data)
+        expect(shown).not.toContain(secret)
+        expect(shown).not.toContain('other.txt')
+        expect(shown).toContain('needle [REDACTED] target')
+        const cursor = out.data?.next_cursor as string
+        expect(typeof cursor).toBe('string')
+        expect(Buffer.from(cursor, 'base64url').toString()).not.toContain(secret)
+        const mismatched = await grepTool.fn({ ...args, path: '.', cursor }, c())
+        expect(mismatched.errorKind).toBe('invalid_args')
+        const glob = await globTool.fn({ pattern: '**/*.txt', path: 'scope' }, c())
+        expect(glob.data?.total).toBe(1)
+        expect(JSON.stringify(glob.data)).not.toContain(secret)
+        expect(JSON.stringify(glob.data)).not.toContain('other.txt')
+      })
+    })
+
+    test(`${pattern}：空结果与超长记录未完整检索有不同状态`, async () => {
+      await fixture(async (root) => {
+        await put(root, 'empty.txt', 'ordinary\n')
+        const empty = await grepTool.fn({ pattern, path: 'empty.txt' }, ctx(root))
+        expect(empty.data?.total).toBe(0)
+        expect(empty.data?.scanComplete).toBe(true)
+        await put(
+          root,
+          'oversize.txt',
+          `${'x'.repeat(MAX_LINE_CHARS)}needle hidden\nneedle visible\n`,
+        )
+        const partial = await grepTool.fn({ pattern, path: 'oversize.txt' }, ctx(root))
+        expect(partial.data?.scanComplete).toBe(false)
+        expect(partial.data?.truncated).toBe(true)
+        expect(partial.data?.matches).toEqual(['oversize.txt:2:needle visible'])
+        expect(partial.message).toContain('未能完整检索')
+      })
+    })
+
+    test(`${pattern}：执行中取消不会返回完整检索`, async () => {
+      await fixture(async (root) => {
+        await put(root, 'many.txt', 'needle ordinary\n'.repeat(300_000))
+        const controller = new AbortController()
+        const timer = setTimeout(() => controller.abort(), 5)
+        try {
+          await expect(
+            grepTool.fn({ pattern, path: 'many.txt' }, { ...ctx(root), signal: controller.signal }),
+          ).rejects.toThrow()
+        } finally {
+          clearTimeout(timer)
+        }
+      })
+    })
+  }
+
+  test('glob 搜遍整个范围，晚出现的最新文件及多项线索优先，余项可以续取', async () => {
+    await fixture(async (root) => {
+      const count = 825
+      for (let i = 0; i < count; i++) {
+        await put(root, `a${String(i).padStart(4, '0')}/same.txt`, '')
+      }
+      await put(root, 'z/checkout/settlement/same.txt', '')
+      const future = new Date(Date.now() + 60_000)
+      await utimes(join(root, 'z/checkout/settlement/same.txt'), future, future)
+      const recent = await globTool.fn({ pattern: '**/same.txt' }, ctx(root))
+      expect((recent.data?.files as string[])[0]).toBe('z/checkout/settlement/same.txt')
+      await utimes(join(root, 'z/checkout/settlement/same.txt'), new Date(0), new Date(0))
+      const args = { pattern: '**/same.txt', hints: ['checkout', 'settlement'] }
+      const first = await globTool.fn(args, ctx(root))
+      expect((first.data?.files as string[])[0]).toBe('z/checkout/settlement/same.txt')
+      expect(first.data?.total).toBe(count + 1)
+      const found = new Set<string>()
+      let cursor: unknown
+      for (let i = 0; i < 10; i++) {
+        const out = i === 0 ? first : await globTool.fn({ ...args, cursor }, ctx(root))
+        for (const file of out.data?.files as string[]) {
+          expect(found.has(file)).toBe(false)
+          found.add(file)
+        }
+        cursor = out.data?.next_cursor
+        if (!cursor) break
+      }
+      expect(found.size).toBe(count + 1)
+      expect(cursor).toBeUndefined()
+    })
+  }, 30_000)
+})

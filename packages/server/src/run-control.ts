@@ -128,6 +128,7 @@ function topLevelPorts(
         workspaceRoot: ws.rootPath,
         conversationId,
         deliver: deliverReceipt,
+        compact: (child, signal) => compactConversation(child, deps, { signal }),
       }),
     ),
     // 顶层会话的后台命令回执经 `submitMessage` 发起一轮；成员会话使用同一个任务表，回执在派发内执行（`team-run.ts`）。
@@ -931,20 +932,26 @@ function runErrorOf(err: unknown): { code: ErrorCode; message: string } {
 export async function compactConversation(
   conversationId: ConversationId,
   deps: Omit<CommandDeps, 'ws'> & { ws?: CommandDeps['ws'] },
-  options?: { trigger?: 'manual' | 'automatic' },
-): Promise<{ ok: true } | { ok: false; message: string }> {
+  options?: { trigger?: 'manual' | 'automatic'; signal?: AbortSignal },
+): ReturnType<DelegatePort['compact']> {
+  if (options?.signal?.aborted) return { ok: false, reasonCode: 'aborted', message: '压缩已中断' }
   const controller = new AbortController()
   if (!deps.runs.reserve(conversationId, controller)) {
-    return { ok: false, message: '该会话正在执行，请先中断再压缩' }
+    return { ok: false, reasonCode: 'busy', message: '该会话正在执行，请先中断再压缩' }
   }
   const recordTrigger = options?.trigger ?? 'manual'
   let stopReason: StopReason | null = null
   try {
-    stopReason = await compactReserved(conversationId, deps, controller.signal, recordTrigger)
+    const signal = options?.signal
+      ? AbortSignal.any([controller.signal, options.signal])
+      : controller.signal
+    const finished = await compactReserved(conversationId, deps, signal, recordTrigger)
+    stopReason = finished.stopReason
+    return finished.receipt
   } finally {
     deps.runs.release(conversationId)
     deps.runs.resetSteer(conversationId)
-    const interrupted = controller.signal.aborted
+    const interrupted = controller.signal.aborted || options?.signal?.aborted === true
     const fired =
       !interrupted &&
       !!stopReason &&
@@ -959,11 +966,10 @@ export async function compactConversation(
       skipResume: fired,
     })
   }
-  return { ok: true }
 }
 
 /**
- * 在已占用的会话上执行一次手动压缩，返回写入压缩 run 行的停止原因；未写入 run 行时返回 null。
+ * 在已占用的会话上执行一次手动压缩，返回实际终态与同一次维护的回执。
  *
  * 事件经由总线广播，而不是只返回给发起方：压缩改变了会话此后的行为，
  * 在另一端打开的同一会话必须同步显示。
@@ -973,7 +979,10 @@ async function compactReserved(
   deps: Omit<CommandDeps, 'ws'>,
   signal: AbortSignal,
   recordTrigger: 'manual' | 'automatic',
-): Promise<StopReason | null> {
+): Promise<{
+  stopReason: StopReason | null
+  receipt: Awaited<ReturnType<DelegatePort['compact']>>
+}> {
   const emit = (ev: AgentEvent) => deps.bus.publish(ev, conversationId)
   const conversation = getConversation(deps.store, conversationId)
   if (!conversation) throw new Error('会话不存在')
@@ -986,7 +995,10 @@ async function compactReserved(
       code: 'internal_error',
       message: '本会话未找到对应的项目目录，无法压缩',
     })
-    return null
+    return {
+      stopReason: null,
+      receipt: { ok: false, message: '本会话未找到对应的项目目录，无法压缩' },
+    }
   }
   /*
    * 接口、模型与压缩比例在写入 run 之前解析，与轮次启动（`Session.ask`）的顺序相同：配置不合法时没有发生压缩，
@@ -1008,8 +1020,16 @@ async function compactReserved(
       idleMinTokens = idleCompactionMinTokensFor(deps.config, adapter.spec.provider)
     }
   } catch (err) {
-    emit({ type: 'run.error', runId: '' as RunId, ...runErrorOf(err) })
-    return null
+    const error = runErrorOf(err)
+    emit({ type: 'run.error', runId: '' as RunId, ...error })
+    return {
+      stopReason: null,
+      receipt: {
+        ok: false,
+        message: redactSecrets(error.message, collectSecrets(deps.config)),
+        reasonCode: error.code,
+      },
+    }
   }
   // 用户发起的维护操作也有真实的 run，摘要与压缩结果因此写入同一份会话账本。
   const run = createRun(deps.store, {
@@ -1193,7 +1213,29 @@ async function compactReserved(
     } else {
       emit({ type: 'compaction', runId, stepSeq, phase: 'failed', reasonCode: outcome.reasonCode })
     }
-    return stopReason
+    const reason =
+      'reasonCode' in outcome && outcome.reasonCode ? { reasonCode: outcome.reasonCode } : {}
+    if (outcome.status === 'compacted' || outcome.status === 'skipped') {
+      return {
+        stopReason,
+        receipt: {
+          ok: true,
+          phase: outcome.status === 'compacted' ? 'done' : 'skipped',
+          runId,
+          ...reason,
+        },
+      }
+    }
+    return {
+      stopReason,
+      receipt: {
+        ok: false,
+        runId,
+        ...reason,
+        ...(outcome.status === 'aborted' ? { reasonCode: 'aborted' } : {}),
+        message: outcome.status === 'aborted' ? '压缩已中断' : clean(outcome.message ?? '压缩失败'),
+      },
+    }
   } catch (err) {
     // `reasonCode` 是**错误码**，不是消息。写入 `err.message.slice(0, 80)` 时，
     // 前端会把该字段直接显示在括号中，异常原文（英文、被截断、带内部标识）
@@ -1223,7 +1265,7 @@ async function compactReserved(
       phase: 'failed',
       reasonCode,
     })
-    return 'provider_error'
+    return { stopReason: 'provider_error', receipt: { ok: false, runId, reasonCode, message } }
   } finally {
     clearInterval(heartbeat)
     // 与普通轮次一样只在结束时记录一次用量；请求明细与长期费用账各自保持原有职责。

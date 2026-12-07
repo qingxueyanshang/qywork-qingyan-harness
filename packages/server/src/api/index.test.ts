@@ -1937,6 +1937,7 @@ describe('会话历史分页接口', () => {
       {
         mime: 'image/png',
         resourceId: expect.any(String),
+        contentHash: expect.stringMatching(/^sha256:/),
         bytes: Buffer.from(bytes, 'base64').byteLength,
         size: null,
       },

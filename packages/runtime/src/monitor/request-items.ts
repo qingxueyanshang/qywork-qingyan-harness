@@ -244,11 +244,14 @@ export function requestItems(
     const withEnvelope = (current.envelope === null) === (prior.envelope === null)
     const now = [...current.messages, ...(withEnvelope ? (current.envelope ?? []) : [])]
     const before = [...prior.messages, ...(withEnvelope ? (prior.envelope ?? []) : [])]
-    const nowIds = new Set(now.map((item) => item.id))
-    const beforeIds = new Set(before.map((item) => item.id))
+    // 同一条消息可在压缩后从执行记录归入历史对话。分组变化影响占用，但不是新增或移除了这条消息。
+    const identity = (item: RequestItem) =>
+      item.messageId === null ? item.id : item.id.slice(0, item.id.lastIndexOf(':'))
+    const nowIds = new Set(now.map(identity))
+    const beforeIds = new Set(before.map(identity))
     diff = {
-      added: now.filter((item) => !beforeIds.has(item.id)),
-      removed: before.filter((item) => !nowIds.has(item.id)),
+      added: now.filter((item) => !beforeIds.has(identity(item))),
+      removed: before.filter((item) => !nowIds.has(identity(item))),
     }
   }
 

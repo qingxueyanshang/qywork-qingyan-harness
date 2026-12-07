@@ -963,8 +963,7 @@ test('正文库引用与等价的 base64 计入相同的媒体字节与请求体
   expect(payloadSnapshotOf(req([stored])).bytes).toBe(payloadSnapshotOf(req([inline])).bytes)
 })
 
-/** 移出说明中写给模型的容量必须与实际上限一致：说明写错时，模型按错误的容量安排对比。 */
-test('移出说明中的容量与保留上限一致', () => {
-  expect(IMAGES_OMITTED).toContain(`约 ${MEDIA_RETAIN_HIGH_BYTES / 1024 / 1024} MB`)
-  expect(IMAGES_OMITTED).toContain(`约 ${THUMBNAIL_RETAIN_BYTES / 1024 / 1024} MB`)
+test('移出说明提供历史回查地址，不将固定字节数表述为普通请求的图片限制', () => {
+  expect(IMAGES_OMITTED).toContain('read_history 按 step_id')
+  expect(IMAGES_OMITTED).not.toContain('MB')
 })

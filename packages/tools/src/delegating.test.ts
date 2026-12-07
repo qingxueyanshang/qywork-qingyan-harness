@@ -77,6 +77,9 @@ const KNOWN: SubagentSummary[] = [
 function stub(result: DispatchResult) {
   const calls: DispatchInput[] = []
   const port: Port = {
+    compact: async () => {
+      throw new Error('本用例不应压缩子会话')
+    },
     resolveModel: (name, provider) => ({
       provider: provider ?? 'fake',
       model: name,
@@ -113,6 +116,38 @@ const sent = (extra: Partial<DispatchResult> = {}): DispatchResult => ({
  * 或把名称作为 id，报错只说「本会话中没有子 agent X」，模型继续推测 id。
  */
 describe('按 id 或名称引用子 agent', () => {
+  test('控制命令与任务文本分流，目标按本会话名称或 id 解析', async () => {
+    const { port, calls } = stub(sent())
+    const compacted: string[] = []
+    port.compact = async (id) => {
+      compacted.push(id)
+      return { ok: true, phase: 'skipped', runId: 'maintenance', reasonCode: 'nothing_to_fold' }
+    }
+    const send = (args: Record<string, unknown>) => subagentTool.fn(args, ctx(port))
+    for (const args of [
+      { subagent: '写手', task: '/compact', command: 'compact' },
+      { subagent: 'cv_1', command: 'unknown' },
+      { subagent: '非本会话成员', command: 'compact' },
+      { subagent: '审查员', command: 'compact' },
+      { name: '新建', command: 'compact' },
+    ])
+      expect((await send(args)).status).toBe('failure')
+    expect(await send({ subagent: '写手', command: 'compact' })).toMatchObject({
+      status: 'success',
+      subject: '写手',
+      data: {
+        subagentId: 'cv_1',
+        name: '写手',
+        phase: 'skipped',
+        runId: 'maintenance',
+        reasonCode: 'nothing_to_fold',
+      },
+    })
+    expect(calls).toHaveLength(0)
+    expect((await send({ subagent: 'cv_1', task: '/compact' })).status).toBe('success')
+    expect(calls[0]?.task).toBe('/compact')
+    expect(compacted).toEqual(['cv_1'])
+  })
   test('名称唯一时解析为 id 后派发；id 原样派发', async () => {
     const s = stub(sent({ subagentId: 'cv_1', name: '写手', created: false }))
     expect((await subagentTool.fn({ subagent: '写手', task: '接着写' }, ctx(s.port))).status).toBe(
@@ -533,6 +568,9 @@ describe('推进编排图', () => {
   const graphPort = (result: GraphResult) => {
     const seen: { goal: string; count: number; stepId: string }[] = []
     const port: Port = {
+      compact: async () => {
+        throw new Error('本用例不应压缩子会话')
+      },
       resolveModel: (name) => ({ provider: 'fake', model: name, effortLevels: [] }),
       targets: async () => ({ roles: [], clis: [] }),
       subagents: async () => [],
@@ -685,6 +723,9 @@ describe('推进编排图', () => {
   test('节点的种类字段原样解析为派发目标', async () => {
     const seen: unknown[] = []
     const port: Port = {
+      compact: async () => {
+        throw new Error('本用例不应压缩子会话')
+      },
       resolveModel: (name) => ({ provider: 'fake', model: name, effortLevels: [] }),
       targets: async () => ({ roles: [], clis: [] }),
       subagents: async () => [],

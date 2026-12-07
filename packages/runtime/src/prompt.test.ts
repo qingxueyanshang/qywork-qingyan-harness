@@ -855,7 +855,8 @@ describe('工具图像的生命周期', () => {
     expect(prompt).toContain(
       '图像和视频保留在后续请求中，需要时直接查看历史中的原图和视频，无需重新读取',
     )
-    expect(prompt).toContain('最早的一批替换为标注 images_omitted 的说明')
+    expect(prompt).toContain('普通请求不按图片的累计大小缩小历史图片')
+    expect(prompt).toContain('移出后标注 images_omitted')
     expect(prompt).toContain('read_history 按工具结果中的 step_id 取回')
     expect(prompt).not.toContain('只随紧接着的一次请求发送给你')
     expect(prompt).not.toContain('表示你已看过')

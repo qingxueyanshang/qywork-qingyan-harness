@@ -75,7 +75,9 @@ export const controlCommands = handlers({
         return
       }
       const result = await compactConversation(cmd.conversationId, deps)
-      if (!result.ok) reject(deps.ws, cmd.type, 'conflict', result.message)
+      // 已受理的维护由 run.error 或 compaction 广播终态，只对未占到会话的命令回送冲突。
+      if (!result.ok && result.reasonCode === 'busy')
+        reject(deps.ws, cmd.type, 'conflict', result.message)
     },
   },
 })

@@ -86,7 +86,13 @@ describe('工具结果的图像写入正文库，账本只存引用', () => {
 
     for (const id of ids) {
       expect(imagesOf(store, run.id, id)).toEqual([
-        { mime: 'image/jpeg', resourceId: expect.any(String), bytes: PAGE_BYTES, size: null },
+        {
+          mime: 'image/jpeg',
+          resourceId: expect.any(String),
+          contentHash: `sha256:${new Bun.CryptoHasher('sha256').update(Buffer.from(PAGE, 'base64')).digest('hex')}`,
+          bytes: PAGE_BYTES,
+          size: null,
+        },
       ])
     }
     expect(
@@ -239,7 +245,13 @@ describe('迁移 70：已有执行记录中的图像字节移入正文库', () =
         expect(store.migrateInBackground(content)).toBe(false)
         for (const id of old) {
           expect(imagesOf(store, run.id, id)).toEqual([
-            { mime: 'image/jpeg', resourceId: expect.any(String), bytes: PAGE_BYTES, size: null },
+            {
+              mime: 'image/jpeg',
+              resourceId: expect.any(String),
+              contentHash: `sha256:${new Bun.CryptoHasher('sha256').update(Buffer.from(PAGE, 'base64')).digest('hex')}`,
+              bytes: PAGE_BYTES,
+              size: null,
+            },
           ])
         }
         expect(listSteps(store, run.id).find((s) => s.id === textual.id)).toEqual(
@@ -315,6 +327,7 @@ describe('迁移 72：工具图片的引用补充像素宽高', () => {
       expect(imagesOf(setup, run.id, shot)).toEqual([
         {
           mime: 'image/png',
+          contentHash: expect.stringMatching(/^sha256:/),
           resourceId: expect.any(String),
           bytes: 30_000,
           size: { width: 1440, height: 900 },
@@ -326,7 +339,10 @@ describe('迁移 72：工具图片的引用补充像素宽高', () => {
           .query<{ payload: string }, [string]>('SELECT payload FROM steps WHERE id = ?')
           .get(id)!
         const payload = JSON.parse(row.payload)
-        for (const image of payload.outcome.data.images) delete image.size
+        for (const image of payload.outcome.data.images) {
+          delete image.size
+          delete image.contentHash
+        }
         setup.db.query('UPDATE steps SET payload = ? WHERE id = ?').run(JSON.stringify(payload), id)
       }
       setup.db.exec('DELETE FROM _migrations WHERE id = 72')

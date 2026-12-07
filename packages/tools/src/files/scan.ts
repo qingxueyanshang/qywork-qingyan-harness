@@ -2,9 +2,9 @@
  * 遍历目录的工具（list_dir、glob、grep）共用的上限、遍历与截断说明。
  *
  * 读取范围不限于根目录，起点可以是家目录或整个盘。三个工具在任意大的目录上都必须在有界的时间与内存内返回：
- * - glob 与 grep 的遍历（`walkFiles`）：条数达到上限即停止，不遍历完再截断；超过时限即停止，返回已得结果；
- *   每读取一个目录、每处理一个条目之前检查停止信号；无法读取的目录跳过，不使整次调用失败。
- * - grep 的 rg 子进程使用同一个时限（`Scan.remainingMs`），输出足够时即终止。
+ * - glob 与 grep 遍历完整范围，分页与投递额度不影响遍历；超过时限即停止，返回已得结果。
+ *   每读取一个目录、每处理一个条目之前检查停止信号；无法读取的目录跳过并记录不完整状态。
+ * - grep 的 rg 子进程使用同一个时限（`Scan.remainingMs`）。
  * - list_dir 只读取一个目录，返回量不超过 `SCAN_LIMITS.entries`。
  * 结果不完整时回执写明原因与缩小范围的方法（`truncationNote`），并按投递额度裁剪（`fitBudget`）。
  */
@@ -20,7 +20,7 @@ import {
 } from '@qywork/agent'
 
 export const SCAN_LIMITS = {
-  /** glob 与 grep 返回的最多条数。 */
+  /** glob 与 grep 单页返回的最多条数。 */
   results: 200,
   /** list_dir 返回的最多条目数。工作区中的目录通常远少于该数，系统目录可达数万项。 */
   entries: 1000,
@@ -37,8 +37,12 @@ export type ScanStop = 'limit' | 'time'
 /** 一次调用的遍历状态。每次调用开始时由 `startScan` 建立，rg 与内置遍历共用同一个时限。 */
 export interface Scan {
   readonly signal: AbortSignal
+  readonly timeMs: number
   /** 遍历停止的原因；完整遍历时为 null。 */
   readonly stopped: ScanStop | null
+  /** 无法完整检索的记录数，不终止后续遍历。 */
+  readonly skipped: number
+  skip(): void
   /** 处理下一个条目之前调用。停止信号已触发时抛出；已停止或超过时限时返回 false。 */
   next(): boolean
   /** 记录停止原因。先记录的原因保留。 */
@@ -47,11 +51,23 @@ export interface Scan {
   remainingMs(): number
 }
 
-export function startScan(signal: AbortSignal, now: () => number = () => performance.now()): Scan {
-  const deadline = now() + SCAN_LIMITS.timeMs
+export function startScan(
+  signal: AbortSignal,
+  now: () => number = () => performance.now(),
+  timeMs: number = SCAN_LIMITS.timeMs,
+): Scan {
+  const deadline = now() + timeMs
   let stopped: ScanStop | null = null
+  let skipped = 0
   return {
     signal,
+    timeMs,
+    get skipped() {
+      return skipped
+    },
+    skip() {
+      skipped++
+    },
     get stopped() {
       return stopped
     },
@@ -109,7 +125,10 @@ async function* walkDir(
   readDir: ReadDir,
 ): AsyncGenerator<ScanEntry> {
   if (!scan.next()) return
-  const entries = await readDir(dir).catch(() => null)
+  const entries = await readDir(dir).catch((err: NodeJS.ErrnoException) => {
+    if (err.code !== 'ENOENT') scan.skip()
+    return null
+  })
   if (entries === null) return
   for (const e of entries) {
     if (!scan.next()) return
@@ -136,10 +155,11 @@ export function truncationNote(
   trimmed: boolean,
   cap: number,
   narrow: string,
+  timeMs: number = SCAN_LIMITS.timeMs,
 ): string {
   const reason =
     stopped === 'time'
-      ? `遍历超过 ${SCAN_LIMITS.timeMs / 1000} 秒时限后停止，只返回已找到的部分`
+      ? `遍历超过 ${timeMs / 1000} 秒时限后停止，只返回已找到的部分`
       : stopped === 'limit'
         ? `结果超过 ${cap} 条上限，只返回其中一部分`
         : trimmed

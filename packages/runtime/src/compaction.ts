@@ -32,6 +32,7 @@ import {
   summaryCutOf,
   summaryHeadroom,
   tailRetain,
+  toolEvidence,
   unitKey,
   videoMetaOf,
 } from '@qywork/agent'
@@ -1058,6 +1059,7 @@ function actionOf(runId: string, step: Step): CompactionAction {
   const target = payload?.action?.target ?? null
   const summary = payload?.outcome?.message ?? ''
   const task = taskOf(tool, step.status, target, summary, payload?.args, payload?.outcome?.data)
+  const evidence = toolEvidence(tool, payload?.outcome?.data)
   return {
     stepId: recordAddress(runId, step.id),
     tool,
@@ -1066,6 +1068,7 @@ function actionOf(runId: string, step: Step): CompactionAction {
     category: categoryOfHead(payload?.action?.head),
     target,
     summary,
+    ...(evidence ? { evidence } : {}),
     errorCode: payload?.outcome?.errorKind ?? null,
     resourceIds: (payload?.outcome?.resources ?? []).flatMap((r) =>
       typeof r.resourceId === 'string' && r.resourceId.trim() ? [r.resourceId] : [],

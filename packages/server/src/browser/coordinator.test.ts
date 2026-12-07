@@ -1150,6 +1150,9 @@ test('停止指令收回每个成员的控制槽，页面保留在宿主上供�
     ...(handle.browser ? { browser: handle.browser } : {}),
   }
   const dispatcher = makeDelegate({
+    compact: async () => {
+      throw new Error('本用例不应压缩子会话')
+    },
     deps,
     workspaceRoot: dir,
     conversationId: parent,

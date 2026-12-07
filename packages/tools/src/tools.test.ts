@@ -1798,28 +1798,20 @@ describe('搜索与命令', () => {
     expect(out.message).not.toContain('执行出错')
   })
 
-  /**
-   * 单个文件命中过多时必须报告截断，且两种引擎使用同一个上界。
-   *
-   * 原始失败：ripgrep 路径有每文件上限，而 `truncated` 只按总条数（200）计算。
-   * 实测在本仓库 `packages/ai` 中搜索 `cache`：实际 168 行、取回 159 行、报告 `truncated: false`，
-   * 丢失 9 行，模型据此认为搜索完整。降级路径则完全没有每文件上限，
-   * 同一查询在是否安装 rg 的机器上结果不同。
-   *
-   * 第二个模式带前瞻断言：rg 的引擎不支持（退出码 2），因此必然使用降级遍历。
-   */
-  test('单个文件命中超过每文件上限时报告截断，两种引擎使用同一个上界', async () => {
+  test('单个文件超过 50 条命中仍完整返回，两种引擎一致', async () => {
     const root = await workspace()
     const many = Array.from({ length: 60 }, (_, i) => `needle ${i}`).join('\n')
     await writeFile(join(root, 'many.txt'), many, 'utf8')
-    const sizes: number[] = []
+    const results: string[][] = []
     for (const pattern of ['needle', 'needle(?= )']) {
       const out = await registry().execute('grep', { pattern, path: 'many.txt' }, ctx(root))
       expect(out.status).toBe('success')
-      expect(out.data?.truncated).toBe(true)
-      sizes.push((out.data?.matches as string[]).length)
+      expect(out.data?.truncated).toBe(false)
+      expect(out.data?.total).toBe(60)
+      expect(out.data?.scanComplete).toBe(true)
+      results.push(out.data?.matches as string[])
     }
-    expect(sizes[0]).toBe(sizes[1])
+    expect(results[0]).toEqual(results[1])
   })
 
   /**
@@ -2632,6 +2624,7 @@ describe('grep 的单条上界', () => {
       expect(longest, name).toBeLessThan(600)
       // 路径与行号必须完整保留：模型依据它们调用 read_file 读取原文。
       expect(matches[0], name).toMatch(/^vendor\.min\.js:\d+:/)
+      expect(matches[0], name).toContain('bug')
     }
   })
 })
@@ -2724,7 +2717,7 @@ describe('grep 同文件分组', () => {
     expect(shapes[0]).toEqual(shapes[1])
   })
 
-  test('单文件上限的截断标记与命中行数不变', async () => {
+  test('同一文件超过 50 行时仍按实际命中行数分组', async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), 'qy-grep-group-')))
     await writeFile(
       join(root, 'many.txt'),
@@ -2732,12 +2725,12 @@ describe('grep 同文件分组', () => {
     )
     const { viaRg, viaBuiltin } = await bothEngines(root, { path: 'many.txt' })
     for (const out of [viaRg, viaBuiltin]) {
-      expect(out.message).toStartWith('命中 50 行')
-      expect((out.data as { truncated: boolean }).truncated).toBe(true)
+      expect(out.message).toStartWith('命中 60 行')
+      expect((out.data as { truncated: boolean }).truncated).toBe(false)
       const [item] = (out.data as { matches: string[] }).matches
       const rows = item!.split('\n')
       expect(rows[0]).toBe('many.txt')
-      expect(rows.slice(1)).toEqual(Array.from({ length: 50 }, (_, i) => `${i + 1}:needle ${i}`))
+      expect(rows.slice(1)).toEqual(Array.from({ length: 60 }, (_, i) => `${i + 1}:needle ${i}`))
     }
   })
 

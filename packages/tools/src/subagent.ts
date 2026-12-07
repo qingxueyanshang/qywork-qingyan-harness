@@ -41,11 +41,12 @@ const STATUS_LABEL: Record<SubagentSummary['status'], string> = {
 export async function resolveSubagentRef(
   delegate: DelegatePort,
   ref: string,
-): Promise<{ id: string } | { error: string }> {
+): Promise<{ id: string; name: string } | { error: string }> {
   const all = await delegate.subagents()
-  if (all.some((s) => s.id === ref)) return { id: ref }
+  const byId = all.find((s) => s.id === ref)
+  if (byId) return { id: byId.id, name: byId.name }
   const named = all.filter((s) => s.name === ref)
-  if (named.length === 1) return { id: named[0]!.id }
+  if (named.length === 1) return { id: named[0]!.id, name: named[0]!.name }
   const listing = all.length
     ? `本会话的子 agent：${all.map((s) => `${s.name}（${s.id}，${STATUS_LABEL[s.status]}）`).join('；')}`
     : '本会话还没有子 agent'
@@ -168,9 +169,10 @@ export function deferredAssignment(brief: string): NonNullable<ToolSpec['deferre
 export const subagentTool: ToolSpec = {
   name: 'subagent',
   deferred: deferredAssignment(
-    '委派单项任务或续接已有子 agent，两个及以上用 workflow；点名模型时按可分配模型清单选取接口与型号',
+    '委派单项任务或向已有子 agent 发送压缩命令；多个任务用 workflow，点名模型时按可分配模型清单选取接口与型号',
   ),
   description:
+    '控制已有内置子 agent 时，只填 subagent 和 command。compact 直接整理子会话上下文并等待执行结果，不发送对话；摘要可能产生费用。' +
     '把一项任务委派给一个子 agent。派发后立即返回，子 agent 完成后回执会作为一条消息送到本会话，不要为了等待回执反复调用。' +
     '目标由填写的字段决定：填 role 按角色新建，填 cli 派给外部 CLI，只填 name 新建临时子 agent，填 subagent 续接本会话已有的子 agent；' +
     '这几项只填写其中一项，新建时返回 subagentId。' +
@@ -201,6 +203,11 @@ export const subagentTool: ToolSpec = {
         description:
           '本会话已有子 agent 的 id 或名称（上一次派发返回的 subagentId，或运行上下文「本会话的子 agent」清单中的 id 与名称）。' +
           '填写后在该子 agent 的上下文中继续，不再填 role、cli；本次任务与其现有名称不符时同时填写 name。',
+      },
+      command: {
+        type: 'string',
+        enum: ['compact'],
+        description: '压缩指定的内置子会话。仅与 subagent 同用，不能与 task 或派发参数同用。',
       },
       task: {
         type: 'string',
@@ -279,7 +286,7 @@ export const subagentTool: ToolSpec = {
     },
     additionalProperties: false,
   },
-  verb: '派发',
+  verb: (a) => (a.command === 'compact' ? '压缩' : '派发'),
   category: 'collab',
   facet: '协作',
   summary: '派发子 agent 执行任务',
@@ -305,6 +312,43 @@ export const subagentTool: ToolSpec = {
     if (!delegate) {
       // 正常情况下不会执行到此处：没有派发通道时本工具不注册。
       return { status: 'failure' as const, message: '当前执行不支持子 agent' }
+    }
+
+    if (args.command != null) {
+      const ref = idArg(args.subagent)
+      if (
+        args.command !== 'compact' ||
+        !ref ||
+        Object.entries(args).some(
+          ([key, value]) => value != null && key !== 'command' && key !== 'subagent',
+        )
+      ) {
+        return {
+          status: 'failure',
+          executed: false,
+          errorKind: 'invalid_args',
+          message: '压缩命令只接受 subagent 与 command: compact，不可同时派发任务。',
+        }
+      }
+      const target = await resolveSubagentRef(delegate, ref)
+      if ('error' in target) return { status: 'failure', executed: false, message: target.error }
+      const receipt = await delegate.compact(target.id, ctx.signal)
+      const data = { subagentId: target.id, name: target.name, command: 'compact', ...receipt }
+      if (!receipt.ok) {
+        return {
+          status: 'failure',
+          executed: !!receipt.runId,
+          subject: target.name,
+          message: receipt.message,
+          data,
+        }
+      }
+      return {
+        status: 'success',
+        subject: target.name,
+        message: receipt.phase === 'done' ? '子会话上下文已压缩' : '子会话本次未执行压缩',
+        data,
+      }
     }
 
     const target = parseSubagentTarget(args)

@@ -19,12 +19,11 @@ import type {
   WireMessage,
   WireToolCall,
 } from '@qywork/ai'
-import { DEFAULT_DENSITY, estimateRequest, lookupModel } from '@qywork/ai'
+import { DEFAULT_DENSITY, estimateRequest, lookupModel, ProviderError } from '@qywork/ai'
 import { condenseMessage, IMAGES_OMITTED } from '../compaction.ts'
 import { AgentLoop } from '../index.ts'
 import type { SinkPort, ToolContextBase } from '../registry.ts'
 import { ToolRegistry } from '../registry.ts'
-import { IMAGES_REDUCED } from './request.ts'
 import type { LoopPersistence } from './types.ts'
 
 function persistence(): LoopPersistence {
@@ -202,8 +201,7 @@ test('总量在上限内时更早批次的图片均保留在请求中', async ()
   expect(imagesIn(adapter.seen[0])).toEqual(['FIRSTA', 'FIRSTB', 'SECONDA', 'SECONDB'])
 })
 
-/** 超过上限时从最早的一批起整批缩小为缩略图，信封标记 images_reduced；最后一批（尚未得到响应）始终保留原图。 */
-test('超过上限时最早的批次缩小为缩略图，最后一批保留原图', async () => {
+test('没有请求体拒绝时，四批共十一兆字节的图片全部按原精度发送', async () => {
   const adapter = capturingAdapter()
   await askOnce(
     adapter,
@@ -217,15 +215,37 @@ test('超过上限时最早的批次缩小为缩略图，最后一批保留原�
     ],
     'rn_evict',
   )
-  // 第 3 张使总量达到约 8.4 MB，前两张缩小后降至约 2.9 MB；第 4 张之后约 5.7 MB，未再超过上限。
-  // 夹具字节不是可解码的图片，缩小的两张替换为说明，原图只剩后两张。
-  expect(imagesIn(adapter.seen[0]).map(tagOf)).toEqual(['three', 'four'])
-  const tools = (adapter.seen[0]?.messages ?? []).filter((m) => m.role === 'tool')
-  for (const t of tools.slice(0, 2)) {
-    const text = (t.content as ContentBlock[])[0]
-    expect(JSON.parse(text?.type === 'text' ? text.text : '')).toMatchObject({
-      images_reduced: IMAGES_REDUCED,
-    })
+  expect(imagesIn(adapter.seen[0]).map(tagOf)).toEqual(['one', 'two', 'three', 'four'])
+})
+
+test('实际 413 才缩减已发送的历史画面；保留最新画面，连续拒绝不无限重发', async () => {
+  for (const alwaysReject of [false, true]) {
+    const adapter = capturingAdapter()
+    const next = adapter.stream.bind(adapter)
+    let attempts = 0
+    adapter.stream = async function* (req) {
+      attempts++
+      if (attempts === 1 || alwaysReject) {
+        adapter.seen.push(req)
+        throw new ProviderError({
+          provider: 'anthropic_messages',
+          status: 413,
+          code: 'invalid_request',
+          message: 'Request Entity Too Large',
+        })
+      }
+      yield* next(req)
+    }
+    await askOnce(
+      adapter,
+      persistence(),
+      [USER, ...bigWave('pr_one', 'one', 1.2), ...bigWave('pr_two', 'two', 1.2)],
+      'rn_recovery',
+    )
+    expect(attempts).toBe(2)
+    expect(imagesIn(adapter.seen[0]).map(tagOf)).toEqual(['one', 'two'])
+    expect(imagesIn(adapter.seen[1]).map(tagOf)).toEqual(['two'])
+    expect(JSON.stringify(adapter.seen[1]?.messages[2]?.content)).toContain('images_reduced')
   }
 })
 
@@ -334,12 +354,11 @@ test('正文库中的工具图片：发送前只读取请求中保留的图片',
     undefined,
     sink,
   )
-  // 换出边界与 base64 形态相同：前两张缩小，读取原图后生成缩略图；后两张保留原图。
+  // 未发生拒绝，正文库中的历史图片按原精度交付。
   expect(sink.reads).toEqual(['rs_one', 'rs_two', 'rs_three', 'rs_four'])
-  expect(imagesIn(adapter.seen[0])).toEqual([
-    bodies.get('rs_three')!.toString('base64'),
-    bodies.get('rs_four')!.toString('base64'),
-  ])
+  expect(imagesIn(adapter.seen[0])).toEqual(
+    tags.map((t) => bodies.get(`rs_${t}`)!.toString('base64')),
+  )
   const sent = (adapter.seen[0]?.messages ?? []).flatMap((m) =>
     typeof m.content === 'string' ? [] : m.content,
   )

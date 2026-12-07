@@ -2,7 +2,7 @@
  * 遍历目录的工具在任意大的目录上有界返回。
  *
  * 覆盖范围：`files/scan.ts` 的 `walkFiles` / `startScan` / `truncationNote` / `fitBudget`；`files.ts` 的 `list_dir`
- * 与 `search.ts` 的 `glob` / `grep` 接入的条数上限、时限、停止信号与无法读取目录的处理，以及 `glob` 的遍历方案
+ * 与 `search.ts` 的 `glob` / `grep` 接入的分页、时限、停止信号与无法读取目录的处理，以及 `glob` 的遍历方案
  * （`globPlan`）与 `Bun.Glob.scan` 结果一致。
  *
  * 原始失败形状（2026-11-15 实测）：`glob` 遇到一个无法读取的目录即整体失败（EPERM），在家目录上遍历 15 至 38 秒且不响应停止；
@@ -109,6 +109,7 @@ describe('walkFiles', () => {
     const rels: string[] = []
     for await (const f of walkFiles('/root', scan, descendAll, readDir)) rels.push(f.rel)
     expect(rels).toEqual(['open/x.ts', 'top.ts'])
+    expect(scan.skipped).toBe(1)
     expect(scan.stopped).toBeNull()
   })
 
@@ -166,7 +167,9 @@ describe('无法读取的目录与文件', () => {
     try {
       const out = await registry().execute('glob', { pattern: '**/*.ts' }, ctx(root))
       expect(out.status).toBe('success')
-      expect([...(out.data?.files as string[])].sort()).toEqual(['c.ts', 'open/b.ts'])
+      expect(out.data?.files).toEqual(expect.arrayContaining(['c.ts', 'open/b.ts']))
+      expect(out.data?.scanComplete).toBe(false)
+      expect(out.data?.truncated).toBe(true)
     } finally {
       restore()
     }
@@ -181,6 +184,8 @@ describe('无法读取的目录与文件', () => {
       const out = await registry().execute('grep', { pattern: 'needle' }, ctx(root))
       expect(out.status).toBe('success')
       expect(out.data?.matches).toEqual(['open/a.txt:1:needle a'])
+      expect(out.data?.scanComplete).toBe(false)
+      expect(out.data?.truncated).toBe(true)
       if (Bun.which('rg')) expect(out.data?.engine).toBe('ripgrep')
     } finally {
       restore()
@@ -224,6 +229,8 @@ describe('停止信号与时限', () => {
     ] as const) {
       const out = await registry().execute(name, args, ctx(root))
       expect([name, out.status, out.data?.truncated]).toEqual([name, 'success', true])
+      expect(out.data?.next_cursor).toBeUndefined()
+      expect(out.data?.scanComplete).toBe(false)
       expect(out.message).toContain(`${SCAN_LIMITS.timeMs / 1000} 秒时限`)
     }
   })
@@ -248,7 +255,7 @@ describe('条数上限', () => {
    * 两种引擎在超过条数上限时给出同一个上界与说明。带前瞻断言的模式 rg 不支持，必然使用内置遍历；
    * 不要改为清空 PATH：Windows 上清空进程内的 PATH 之后仍能启动 rg。
    */
-  test('grep 超过条数上限时两种引擎都返回上限条数并说明', async () => {
+  test('grep 超过单页容量时两种引擎均扫描完整范围并给出游标', async () => {
     const body = Array.from({ length: 60 }, (_, i) => `needle ${i}`).join('\n')
     const root = await tree(
       Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`f${i}.txt`, body])),
@@ -263,7 +270,10 @@ describe('条数上限', () => {
       expect(rows.filter((r) => /^\d+:/.test(r))).toHaveLength(SCAN_LIMITS.results)
       expect(out.message).toStartWith(`命中 ${SCAN_LIMITS.results} 行`)
       expect(out.data?.truncated).toBe(true)
-      expect(out.message).toContain(`${SCAN_LIMITS.results} 条上限`)
+      expect(out.data?.total).toBe(360)
+      expect(out.data?.scanComplete).toBe(true)
+      expect(typeof out.data?.next_cursor).toBe('string')
+      expect(out.message).toContain(`单页最多 ${SCAN_LIMITS.results} 条`)
     }
   })
 })

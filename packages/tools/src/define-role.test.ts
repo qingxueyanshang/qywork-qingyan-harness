@@ -38,6 +38,9 @@ function withModels(
   models: { provider: string; model: string; effortLevels?: EffortLevel[] }[],
 ): ToolContext {
   const delegate: DelegatePort = {
+    compact: async () => {
+      throw new Error('本用例不应压缩子会话')
+    },
     resolveModel: (name, provider) => {
       const hits = models.filter(
         (item) => item.model === name && (!provider || item.provider === provider),

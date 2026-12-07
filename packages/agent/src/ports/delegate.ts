@@ -105,11 +105,15 @@ export interface DelegatePort {
     timeoutMs: number,
     signal: AbortSignal,
   ): Promise<'received' | 'message' | 'timeout' | 'idle'>
-  /**
-   * 停止本会话中一个正在执行的子 agent，只停止本次执行：子 agent 的会话保留，之后按 id 再次派发即在原会话中继续。
-   * 停止后不发送回执；图中的节点写入中断，其余节点照常执行，检查点在上游全部落终态后到达。
-   * `dropped` 为子 agent 尚未读取、随停止作废的补充指令。
-   */
+  /** 对本会话已有的内置子 agent 执行压缩并等待结果，不向子会话投递任务。 */
+  compact(
+    subagentId: string,
+    signal: AbortSignal,
+  ): Promise<
+    | { ok: true; phase: 'done' | 'skipped'; runId: string; reasonCode?: string }
+    | { ok: false; message: string; runId?: string; reasonCode?: string }
+  >
+  /** 只停止该成员当前执行；dropped 是一并撤销的补充指令。 */
   stop(
     subagentId: string,
   ): { ok: true; name: string; dropped: string[] } | { ok: false; error: string }
