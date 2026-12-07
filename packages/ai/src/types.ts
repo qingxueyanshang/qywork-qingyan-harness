@@ -230,7 +230,13 @@ export type MediaSource =
    * 不要在装配历史时把它解码为 base64：请求只携带约 8 MB 的媒体，长任务的历史中有数百 MB 图像，
    * 全部解码后在整个 run 期间常驻内存。
    */
-  | { kind: 'resource'; resourceId: string; bytes: number; size: ImageSize | null }
+  | {
+      kind: 'resource'
+      resourceId: string
+      bytes: number
+      size: ImageSize | null
+      contentHash?: string
+    }
   | { kind: 'url'; url: string }
 
 export type ImageSource = MediaSource
