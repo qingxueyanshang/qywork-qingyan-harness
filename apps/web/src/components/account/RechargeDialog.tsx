@@ -1,6 +1,7 @@
 import type { CloudRechargeOrder, CloudRechargeStatus } from '@qywork/core'
 import { createSignal, For, Match, onCleanup, onMount, Show, Switch } from 'solid-js'
 import { encode, renderSVG } from 'uqr'
+import { closeOnBack } from '../../lib/back-stack.ts'
 import { touchPrimary } from '../../lib/long-press.ts'
 import {
   cloudState,
@@ -72,6 +73,10 @@ export default function RechargeDialog(props: { onClose: () => void; pollMs?: nu
   let disposed = false
   const clock = setInterval(() => setNow(Date.now()), 1000)
 
+  closeOnBack(
+    () => true,
+    () => props.onClose(),
+  )
   onMount(() => dialog.showModal())
   onCleanup(() => {
     disposed = true

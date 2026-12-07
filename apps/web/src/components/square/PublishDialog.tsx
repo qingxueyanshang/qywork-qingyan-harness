@@ -1,5 +1,6 @@
 import type { SquareKind } from '@qywork/core'
 import { For, type JSX, Match, onCleanup, onMount, Show, Switch } from 'solid-js'
+import { closeOnBack } from '../../lib/back-stack.ts'
 import { loaded } from '../../lib/resource.ts'
 import { explainApiError } from '../../lib/store/index.ts'
 import {
@@ -10,7 +11,7 @@ import {
   publishTask,
 } from '../../lib/store/square.ts'
 import { ConfirmDialog } from '../ConfirmDialog.tsx'
-import { IconCheck, IconSearch, IconX } from '../Icons.tsx'
+import { IconCheck, IconChevron, IconSearch, IconX } from '../Icons.tsx'
 import { Skeleton } from '../settings/LoadState.tsx'
 import { EmptyBox } from '../settings/Page.tsx'
 import { KIND_VIEW } from './kinds.tsx'
@@ -27,7 +28,7 @@ import {
 /**
  * 发布窗口，打开在创作广场之上。固定尺寸（B9），依次承接填写、上传进度与提交成功确认三种状态。
  * - 作品与画布支持自定义封面；视频作品支持拖动选帧或上传自定义封面；插件、技能与 MCP 支持上传图标。
- * - 关闭只有右上角的叉（与 Escape），底栏不再放「取消」「继续浏览」「转入后台」：
+ * - 宽屏关闭使用右上角的叉（与 Escape），窄屏铺满全屏并由左上角返回按钮退出；底栏不再放「取消」「继续浏览」「转入后台」：
  *   上传期间关闭即转入后台继续上传，底栏只保留不同于关闭的「取消上传」（经确认后中止请求并保留表单）。
  * - 校验或云端拒绝时保留表单内容，并在窗口内完整显示多行错误说明。
  */
@@ -75,6 +76,10 @@ export function PublishDialog(props: {
     props.onDone()
   }
 
+  closeOnBack(
+    () => true,
+    () => closeSafely(),
+  )
   onCleanup(enterPublishDialog())
   onMount(() => {
     dialog.showModal()
@@ -106,6 +111,14 @@ export function PublishDialog(props: {
       }}
     >
       <header class="square-publish-head">
+        <button
+          class="icon-btn square-publish-back"
+          type="button"
+          aria-label="返回"
+          onClick={closeSafely}
+        >
+          <IconChevron dir="left" size={16} stroke={1.8} />
+        </button>
         <h2 class="square-publish-title">{heading()}</h2>
         <button
           class="icon-btn square-publish-close"

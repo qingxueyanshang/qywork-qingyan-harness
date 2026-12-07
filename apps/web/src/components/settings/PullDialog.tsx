@@ -1,5 +1,6 @@
 import { MEDIA_OUTPUTS, type MediaOutput } from '@qywork/core'
 import { createSignal, For, Match, onCleanup, onMount, Show, Switch } from 'solid-js'
+import { closeOnBack } from '../../lib/back-stack.ts'
 import { modelCatalog, type PullResult, pullModels } from '../../lib/store/index.ts'
 import { config, replaceConfig } from './configStore.ts'
 import { Skeleton } from './LoadState.tsx'
@@ -41,6 +42,10 @@ export function PullDialog(props: { provider: string; onClose: () => void }) {
   const [bases, setBases] = createSignal<Record<string, string>>({})
   const [categories, setCategories] = createSignal<Record<string, Category>>({})
   let open = true
+  closeOnBack(
+    () => true,
+    () => props.onClose(),
+  )
 
   const owner = () => config()?.providers[props.provider]
   const added = (id: string) => {

@@ -2,7 +2,7 @@
  * 看板中 Office 一行的文件选择框：打开即列出工作区中该格式的文件，输入时按名称筛选，选中一个即交给调用方。
  *
  * 筛选由服务端的预览分类判定（`/api/files/find` 的 `office`），本组件不持有扩展名清单。
- * 尺寸固定，结果在框内滚动；样式为独立的 `.office-picker` 规则，不与其他浮层共用选择器。
+ * 宽屏下尺寸固定，结果在框内滚动；窄屏下铺满全屏并由左上角返回按钮退出。样式为独立的 `.office-picker` 规则，不与其他浮层共用选择器。
  */
 
 import { For, onCleanup, onMount, Show } from 'solid-js'
@@ -11,6 +11,13 @@ import { createFileSearch, type OfficeFormat } from '../../lib/file-search.ts'
 import { touchPrimary } from '../../lib/long-press.ts'
 import { holdOverlay } from '../../lib/store/index.ts'
 import FileTypeIcon from '../FileTypeIcon.tsx'
+import { IconChevron } from '../Icons.tsx'
+
+const FORMAT_TITLE: Record<OfficeFormat, string> = {
+  docx: 'Word',
+  pptx: 'PPT',
+  xlsx: 'Excel',
+}
 
 export function OfficePicker(props: {
   format: OfficeFormat
@@ -41,6 +48,17 @@ export function OfficePicker(props: {
       <button class="backdrop-close" type="button" aria-label="取消" onClick={props.onClose} />
       <div class="sheet-backdrop pass-through">
         <div class="office-picker" role="dialog" aria-modal="true" aria-label="选择文件">
+          <header class="office-picker-head">
+            <button
+              class="icon-btn office-picker-back"
+              type="button"
+              aria-label="返回"
+              onClick={props.onClose}
+            >
+              <IconChevron dir="left" size={16} stroke={1.8} />
+            </button>
+            <h2>{FORMAT_TITLE[props.format]}</h2>
+          </header>
           <input
             type="search"
             placeholder="搜索文件"

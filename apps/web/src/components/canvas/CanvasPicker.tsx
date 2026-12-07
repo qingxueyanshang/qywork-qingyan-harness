@@ -8,7 +8,7 @@
  * - 新建的画布位于工作区根目录：输入了文字时以它命名，否则按时间命名。画布只按所在工作区识别，不记录会话。
  * - 打开时不聚焦输入框：多数情况是点选已有画布，输入框在用户点击它之后才显示光标与聚焦高亮。
  * - Enter 打开第一个匹配的画布，没有匹配时新建。
- * 尺寸固定，结果在框内滚动；样式为独立的 `.canvas-entry-picker` 规则，不与其他浮层共用选择器。
+ * 宽屏下尺寸固定，结果在框内滚动；窄屏下铺满全屏并由左上角返回按钮退出。样式为独立的 `.canvas-entry-picker` 规则，不与其他浮层共用选择器。
  */
 
 import type { ConversationBoardResponse } from '@qywork/core'
@@ -28,7 +28,7 @@ import {
   state,
 } from '../../lib/store/index.ts'
 import { fmtWhen } from '../../lib/when.ts'
-import { IconCanvas, IconPlus, IconX } from '../Icons.tsx'
+import { IconCanvas, IconChevron, IconPlus, IconX } from '../Icons.tsx'
 import { Skeleton } from '../settings/LoadState.tsx'
 
 interface Row {
@@ -137,6 +137,14 @@ export function CanvasPicker(props: { onClose: () => void }) {
             <IconX size={15} />
           </button>
           <header class="canvas-entry-picker-head">
+            <button
+              class="icon-btn canvas-entry-picker-back"
+              type="button"
+              aria-label="返回"
+              onClick={props.onClose}
+            >
+              <IconChevron dir="left" size={16} stroke={1.8} />
+            </button>
             <h2>无限画布</h2>
           </header>
           <input

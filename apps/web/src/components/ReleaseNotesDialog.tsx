@@ -1,5 +1,6 @@
 import type { ReleaseNotes } from '@qywork/core'
 import { onCleanup, onMount } from 'solid-js'
+import { closeOnBack } from '../lib/back-stack.ts'
 import { renderMarkdown } from '../lib/markdown.ts'
 import { holdOverlay } from '../lib/store/index.ts'
 import { closeReleaseNotes } from '../lib/store/release-notes.ts'
@@ -10,6 +11,10 @@ import { closeReleaseNotes } from '../lib/store/release-notes.ts'
  */
 export default function ReleaseNotesDialog(props: { notes: ReleaseNotes }) {
   holdOverlay(() => true)
+  closeOnBack(
+    () => true,
+    () => closeReleaseNotes(),
+  )
   let dialog!: HTMLDialogElement
 
   // 打开后焦点放在窗口本身：`showModal` 把焦点交给第一个可聚焦的子元素，Chromium 中可滚动的正文区可聚焦，

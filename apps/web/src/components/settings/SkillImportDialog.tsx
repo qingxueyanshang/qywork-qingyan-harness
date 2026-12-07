@@ -1,4 +1,5 @@
 import { createSignal, For, onCleanup, onMount, Show } from 'solid-js'
+import { closeOnBack } from '../../lib/back-stack.ts'
 import { listSkillSources, type SkillSourceListing } from '../../lib/store/index.ts'
 import { IconChevron, IconFile, IconFolder } from '../Icons.tsx'
 import { Skeleton } from './LoadState.tsx'
@@ -16,6 +17,12 @@ export function SkillImportDialog(props: {
   const [busy, setBusy] = createSignal(false)
   const [error, setError] = createSignal<string | null>(null)
   let revision = 0
+  closeOnBack(
+    () => true,
+    () => {
+      if (!busy()) props.onClose()
+    },
+  )
 
   const browse = async (path?: string) => {
     const request = ++revision

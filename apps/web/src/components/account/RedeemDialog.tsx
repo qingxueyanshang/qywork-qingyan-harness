@@ -1,4 +1,5 @@
 import { createSignal, onCleanup, onMount } from 'solid-js'
+import { closeOnBack } from '../../lib/back-stack.ts'
 import { cloudState, redeemCode } from '../../lib/store/cloud.ts'
 import { explainApiError } from '../../lib/store/index.ts'
 import { IconX } from '../Icons.tsx'
@@ -14,6 +15,10 @@ export default function RedeemDialog(props: { onClose: () => void }) {
   const [busy, setBusy] = createSignal(false)
   const [result, setResult] = createSignal<{ ok: boolean; text: string } | null>(null)
 
+  closeOnBack(
+    () => true,
+    () => props.onClose(),
+  )
   onMount(() => dialog.showModal())
   onCleanup(() => dialog.close())
 

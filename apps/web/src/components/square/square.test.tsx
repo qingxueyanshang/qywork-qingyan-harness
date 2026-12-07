@@ -1085,3 +1085,29 @@ test('作品按名称搜索文件：空查询列不到的深层文件可以搜�
   expect((publishedCover as Blob).size).toBe(5)
   view.close()
 })
+
+test('窄屏顶栏返回按钮关闭创作广场；详情页触发浏览器后退先回到列表', async () => {
+  const prevMatchMedia = globalThis.matchMedia
+  globalThis.matchMedia = ((query: string) =>
+    ({ matches: query === '(max-width: 820px)', media: query }) as MediaQueryList) as never
+  try {
+    const { default: SquareDialog } = await import('./SquareDialog.tsx')
+    squareStore.setSquareOpen(true)
+    const view = await mount(() => <SquareDialog />)
+    await until(() => view.host.querySelector('.square-tile') !== null)
+    view.host.querySelector<HTMLButtonElement>('.square-tile')!.click()
+    await until(() => view.host.querySelector('.square-detail-title') !== null)
+    expect(view.host.querySelector('.square-dialog')?.classList.contains('in-item')).toBe(true)
+
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    await until(() => view.host.querySelector('.square-tile') !== null)
+    expect(view.host.querySelector('.square-dialog')?.classList.contains('in-item')).toBe(false)
+    expect(squareStore.squareOpen()).toBe(true)
+
+    view.host.querySelector<HTMLButtonElement>('.square-mobile-back')!.click()
+    expect(squareStore.squareOpen()).toBe(false)
+    view.close()
+  } finally {
+    globalThis.matchMedia = prevMatchMedia
+  }
+})

@@ -1,5 +1,6 @@
 import type { SupportAttachment, SupportMessage } from '@qywork/core'
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from 'solid-js'
+import { closeOnBack } from '../../lib/back-stack.ts'
 import { touchPrimary } from '../../lib/long-press.ts'
 import { explainApiError } from '../../lib/store/index.ts'
 import {
@@ -12,7 +13,7 @@ import {
   supportFileUrl,
   supportMessages,
 } from '../../lib/store/support.ts'
-import { IconFile, IconHeadset, IconPlus, IconSend, IconX } from '../Icons.tsx'
+import { IconChevron, IconFile, IconHeadset, IconPlus, IconSend, IconX } from '../Icons.tsx'
 import { LoadState } from '../settings/LoadState.tsx'
 import { AccountAvatar } from './Avatar.tsx'
 
@@ -188,6 +189,11 @@ export default function SupportDialog(props: { self: SupportSelf }) {
     }
   }
 
+  closeOnBack(
+    () => true,
+    () => closeSupport(),
+  )
+
   return (
     <dialog
       ref={dialog}
@@ -203,6 +209,14 @@ export default function SupportDialog(props: { self: SupportSelf }) {
       }}
     >
       <header class="support-head">
+        <button
+          class="icon-btn support-back"
+          type="button"
+          aria-label="返回"
+          onClick={closeSupport}
+        >
+          <IconChevron dir="left" size={16} stroke={1.8} />
+        </button>
         <h2 class="support-title">联系客服</h2>
         <button
           class="icon-btn support-close"

@@ -35,7 +35,7 @@ import {
   setAccountOpen,
 } from '../../lib/store/index.ts'
 import { openSupport, supportOpen, supportUnread } from '../../lib/store/support.ts'
-import { IconBell, IconHeadset, IconHome, IconLogOut, IconX } from '../Icons.tsx'
+import { IconBell, IconChevron, IconHeadset, IconHome, IconLogOut, IconX } from '../Icons.tsx'
 import PairPanel from '../PairPanel.tsx'
 import { config, configBusy, ensureConfig, replaceConfig } from '../settings/configStore.ts'
 import { DefaultToggle, withoutActive, withoutMediaDefault } from '../settings/DefaultToggle.tsx'
@@ -63,7 +63,7 @@ const close = () => setAccountOpen(false)
 /**
  * 账号弹窗：已登录时显示账号（头像、可修改的用户名、邮箱）、联系客服、兑换码与充值入口、统计、Token 活动与使用记录，数据全部取自云端；
  * 未登录时显示登录表单。
- * 两种状态各为固定尺寸（B9），内容在弹窗内滚动。未登录时是窄的登录框（`.signin`）：尺寸只在登录成功、
+ * 宽屏下两种状态各为固定尺寸（B9），内容在弹窗内滚动；窄屏铺满全屏，顶部提供返回按钮。未登录时宽屏是窄的登录框（`.signin`）：尺寸只在登录成功、
  * 内容整体换成账号页时改变一次，此时登录表单的按钮已不存在，不会移动用户正在瞄准的目标。
  */
 export default function AccountDialog(props: { retryMs?: number }) {
@@ -95,6 +95,17 @@ export default function AccountDialog(props: { retryMs?: number }) {
           aria-modal="true"
           aria-label="账号"
         >
+          <header class="account-mobile-bar">
+            <button
+              class="icon-btn account-mobile-back"
+              type="button"
+              aria-label="返回"
+              onClick={close}
+            >
+              <IconChevron dir="left" size={16} stroke={1.8} />
+            </button>
+            <span class="account-mobile-title">账号</span>
+          </header>
           <button class="icon-btn account-close" type="button" aria-label="关闭" onClick={close}>
             <IconX size={15} />
           </button>

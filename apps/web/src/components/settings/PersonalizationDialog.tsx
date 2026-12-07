@@ -16,6 +16,7 @@ import {
   revealBackdrop,
 } from '@qywork/core'
 import { createSignal, For, type JSX, onCleanup, onMount, Show } from 'solid-js'
+import { closeOnBack } from '../../lib/back-stack.ts'
 import {
   currentPersonalization,
   editPersonalization,
@@ -264,6 +265,11 @@ export function PersonalizationDialog(props: { onClose: () => void }) {
       </>
     )
   }
+
+  closeOnBack(
+    () => true,
+    () => props.onClose(),
+  )
 
   return (
     <dialog

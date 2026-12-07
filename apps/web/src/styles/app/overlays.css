@@ -472,3 +472,20 @@
   align-items: center;
   gap: 14px;
 }
+
+@media (max-width: 820px) {
+  .pair-toggle {
+    gap: var(--s-2);
+    padding: 10px var(--s-3);
+    font-size: var(--fs-sm);
+  }
+  .pair-status {
+    max-width: 38%;
+    font-size: var(--fs-xs);
+  }
+  .release-notes-dialog,
+  .announcements-dialog {
+    width: calc(100vw - 24px);
+    padding: var(--s-3);
+  }
+}

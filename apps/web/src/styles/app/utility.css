@@ -111,11 +111,12 @@
   .app.with-panel {
     grid-template-columns: minmax(0, 1fr);
   }
-  /* 底部同样避让：画布的工具条、运行页的账本入口与终端底栏都贴在面板底边，位于手势条上会与返回手势冲突。 */
+  /* 底部同样避让：画布的工具条、运行页的账本入口与终端底栏都贴在面板底边，位于手势条上会与返回手势冲突。
+     层级高于浮动抽屉（z-index: 50）：从抽屉入口打开画布或网页后面板显示在最前。 */
   .side-panel {
     position: fixed;
     inset: 0;
-    z-index: 45;
+    z-index: 55;
     padding-bottom: var(--safe-bottom);
     border: none;
     background: var(--bg-sunken);
@@ -138,8 +139,8 @@
   .panel-max-btn {
     display: none;
   }
-  /* 关闭按钮只在窄屏需要：`inset: 0` 使面板覆盖顶栏及其中的开合按钮，
-     缺少该按钮时面板打开后无法关闭。 */
+  /* 收起按钮只在窄屏需要：`inset: 0` 使面板覆盖顶栏及其中的开合按钮，
+     缺少该按钮时面板打开后无法通过顶栏收起。 */
   .panel-close-btn {
     display: grid;
   }

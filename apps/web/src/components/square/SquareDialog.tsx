@@ -1,5 +1,6 @@
 import { SQUARE_KIND_LABEL, SQUARE_KINDS, type SquareKind } from '@qywork/core'
 import { createEffect, createSignal, For, onCleanup, onMount, Show } from 'solid-js'
+import { closeOnBack } from '../../lib/back-stack.ts'
 import { holdOverlay } from '../../lib/store/index.ts'
 import {
   dismissSquarePublish,
@@ -49,7 +50,7 @@ const SEARCH_DELAY_MS = 250
  * 创作广场弹窗：左栏为类型与底部的发布记录（转入后台的发布任务显示在其上方），右栏为标题行与内容。
  * 尺寸固定（B9），标题行高度固定，内容在右栏内滚动。
  *
- * 每个功能在界面上只有一个入口：发布只在标题行右侧；关闭只有右上角的叉；
+ * 每个功能在界面上只有一个入口：发布只在标题行右侧；宽屏由右上角按钮关闭，窄屏铺满全屏并由左上角返回按钮退出；
  * 条目名称只在详情的信息区。安装进度与结果显示在发起操作的行或详情中，不在左栏重复。
  */
 export default function SquareDialog() {
@@ -60,6 +61,10 @@ export default function SquareDialog() {
   const [query, setQuery] = createSignal('')
   const [view, setView] = createSignal<View>({ type: 'list' })
   const [publishing, setPublishing] = createSignal<Publishing | null>(null)
+  closeOnBack(
+    () => view().type === 'item',
+    () => setView({ type: 'list' }),
+  )
 
   let searchTimer: ReturnType<typeof setTimeout> | undefined
   onCleanup(() => clearTimeout(searchTimer))
@@ -151,7 +156,24 @@ export default function SquareDialog() {
     <>
       <button class="backdrop-close" type="button" aria-label="关闭创作广场" onClick={close} />
       <div class="sheet-backdrop pass-through">
-        <div class="square-dialog" role="dialog" aria-modal="true" aria-label="创作广场">
+        <div
+          class="square-dialog"
+          classList={{ 'in-item': view().type === 'item', 'in-mine': view().type === 'mine' }}
+          role="dialog"
+          aria-modal="true"
+          aria-label="创作广场"
+        >
+          <header class="square-mobile-bar">
+            <button
+              class="icon-btn square-mobile-back"
+              type="button"
+              aria-label="返回"
+              onClick={close}
+            >
+              <IconChevron dir="left" size={16} stroke={1.8} />
+            </button>
+            <span class="square-mobile-title">创作广场</span>
+          </header>
           <nav class="square-nav" aria-label="类型">
             <ul class="nav-list">
               <For each={SQUARE_KINDS}>

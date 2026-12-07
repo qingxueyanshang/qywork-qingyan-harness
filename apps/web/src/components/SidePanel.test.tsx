@@ -2209,3 +2209,20 @@ describe('面板中的回执', () => {
     }
   })
 })
+
+test('窄屏面板顶栏的收起按钮使用面板收起图标与文案，点击后收起侧面板', async () => {
+  const store = await import('../lib/store/index.ts')
+  store.setWorkspace({ id: 'ws_panel_collapse', root: 'C:work', name: 'work' })
+  store.setSidePanel('todos')
+  const { render } = await import('solid-js/web')
+  const { default: SidePanel } = await import('./SidePanel.tsx')
+  const host = document.createElement('div')
+  document.body.append(host)
+  dispose = render(() => <SidePanel />, host as unknown as HTMLElement)
+
+  const collapse = host.querySelector<HTMLButtonElement>('.panel-close-btn')
+  expect(collapse?.getAttribute('aria-label')).toBe('收起侧面板')
+  expect(collapse?.querySelector('rect')).not.toBeNull()
+  collapse?.click()
+  expect(store.sidePanel()).toBeNull()
+})

@@ -35,6 +35,7 @@ import {
   IconExpand,
   IconFile,
   IconGlobe,
+  IconPanel,
   IconPlug,
   IconPlus,
   IconTerminal,
@@ -444,16 +445,17 @@ export default function SidePanel() {
             >
               <IconExpand size={15} collapse={panelMaximized()} />
             </button>
-            {/* 关闭按钮只在窄屏显示（样式见 utility.css）。宽屏由顶栏的开关控制，
+            {/* 收起按钮只在窄屏显示（样式见 utility.css）。宽屏由顶栏的开关控制，
                 此处再放一个会形成同一操作的第二个入口；窄屏下面板覆盖全屏并遮住顶栏，
-                没有该按钮将无法关闭面板。 */}
+                由该按钮承担收起操作。 */}
             <button
               class="icon-btn panel-close-btn"
               type="button"
-              aria-label="关闭面板"
+              aria-label="收起侧面板"
+              data-tip="收起侧面板"
               onClick={closePanel}
             >
-              <IconX size={15} />
+              <IconPanel size={15} />
             </button>
           </div>
         </header>

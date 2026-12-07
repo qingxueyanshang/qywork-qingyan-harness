@@ -193,3 +193,12 @@ test('新建：未输入时由服务端按时间命名，新建后打开该画�
   expect(view.closed()).toBe(1)
   view.dispose()
 })
+
+test('窄屏顶栏带返回按钮，点击即关闭画布检索界面', async () => {
+  const view = await mount()
+  const back = view.host.querySelector<HTMLButtonElement>('.canvas-entry-picker-back')
+  expect(back?.getAttribute('aria-label')).toBe('返回')
+  back!.click()
+  expect(view.closed()).toBe(1)
+  view.dispose()
+})

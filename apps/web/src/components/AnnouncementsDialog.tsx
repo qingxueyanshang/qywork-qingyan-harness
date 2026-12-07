@@ -1,5 +1,6 @@
 import type { Announcement } from '@qywork/core'
 import { For, onCleanup, onMount } from 'solid-js'
+import { closeOnBack } from '../lib/back-stack.ts'
 import { renderMarkdown } from '../lib/markdown.ts'
 import { announcements, closeAnnouncements } from '../lib/store/announcements.ts'
 import { holdOverlay } from '../lib/store/index.ts'
@@ -20,6 +21,10 @@ export function publishedDate(iso: string): string {
  */
 export default function AnnouncementsDialog() {
   holdOverlay(() => true)
+  closeOnBack(
+    () => true,
+    () => closeAnnouncements(),
+  )
   let dialog!: HTMLDialogElement
 
   // 打开后焦点放在窗口本身：`showModal` 把焦点交给第一个可聚焦的子元素，Chromium 中可滚动的列表可聚焦，

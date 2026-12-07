@@ -1394,3 +1394,20 @@ test('使用记录的型号名称取自记录：已下架的型号标出「（�
   expect(model('Claude Sonnet 5.5')).toEqual(['Claude Sonnet 5.5'])
   view.close()
 })
+
+test('窄屏顶栏返回按钮可分别退出联系客服与账号窗口', async () => {
+  cloud = SIGNED_IN
+  await cloudStore.refreshCloudState()
+  store.setAccountOpen(true)
+  const view = await dialog()
+  await until(() => view.host.querySelector('[aria-label="联系客服"]') !== null)
+  view.host.querySelector<HTMLButtonElement>('[aria-label="联系客服"]')!.click()
+  await until(() => view.host.querySelector('.support-dialog') !== null)
+  view.host.querySelector<HTMLButtonElement>('.support-back')!.click()
+  await until(() => view.host.querySelector('.support-dialog') === null)
+  expect(store.accountOpen()).toBe(true)
+
+  view.host.querySelector<HTMLButtonElement>('.account-mobile-back')!.click()
+  expect(store.accountOpen()).toBe(false)
+  view.close()
+})

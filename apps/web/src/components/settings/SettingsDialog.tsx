@@ -1,7 +1,7 @@
 import { createEffect, lazy, Match, onCleanup, Switch } from 'solid-js'
 import { closeSettings, holdOverlay, settingsPage } from '../../lib/store/index.ts'
 import { HoldSwitch } from '../HoldSwitch.tsx'
-import { IconX } from '../Icons.tsx'
+import { IconChevron, IconX } from '../Icons.tsx'
 import { AccessSettings } from './AccessSettings.tsx'
 import { GeneralSettings } from './GeneralSettings.tsx'
 import { ModelSettings } from './ModelSettings.tsx'
@@ -32,8 +32,7 @@ const SchedulesPanel = lazy(() =>
  * 修改单个设置项也需要切换整个页面，顶栏的会话导出与面板开关须随之隐藏，返回时还需要点击「返回」。
  * 弹窗左侧一栏即可容纳类目导航。
  *
- * 不设通栏标题栏：类目栏直达弹窗顶部，弹窗标题即当前类目名称。顶部再放一条「设置」
- * 会重复显示同一信息，并使类目栏下移一行。
+ * 宽屏不设通栏标题栏：类目栏直达弹窗顶部，弹窗标题即当前类目名称；窄屏铺满全屏，顶部提供返回按钮与标题。
  *
  * 标题在此处渲染，且位于滚动区之外。放入滚动区时，滚动条轨道会从对话框顶边
  * 延伸到标题旁，而标题本身不随滚动移动。
@@ -62,6 +61,17 @@ export function SettingsDialog() {
       <button class="backdrop-close" type="button" aria-label="关闭设置" onClick={closeSettings} />
       <div class="sheet-backdrop pass-through">
         <div class="settings-dialog" role="dialog" aria-modal="true" aria-label="设置">
+          <header class="settings-mobile-bar">
+            <button
+              class="icon-btn settings-mobile-back"
+              type="button"
+              aria-label="返回"
+              onClick={closeSettings}
+            >
+              <IconChevron dir="left" size={16} stroke={1.8} />
+            </button>
+            <span class="settings-mobile-title">系统设置</span>
+          </header>
           <SettingsNav />
 
           <div class="settings-pane">

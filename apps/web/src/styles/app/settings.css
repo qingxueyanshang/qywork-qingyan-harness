@@ -38,6 +38,9 @@
 /* 关闭按钮固定在右上角，**不占用标题行**：它关闭整个弹窗，不属于当前页的操作。
    定位基准是内容区而不是弹窗，因此窄屏时（类目栏位于顶部）它随内容区位于
    类目栏下方，不会覆盖最后一个类目。 */
+.settings-mobile-bar {
+  display: none;
+}
 .settings-close {
   position: absolute;
   top: var(--dialog-close-inset);
@@ -412,46 +415,7 @@
  * **该断点必须写在本文件中**，不能放入 `utility.css`：该文件先于本文件引入，
  * 写在其中的同名选择器会被上方的基准规则覆盖，弹窗高度仍为 700px。
  */
-@media (max-width: 820px) {
-  .settings-dialog {
-    height: 100%;
-    flex-direction: column;
-    border-radius: var(--r-lg) var(--r-lg) 0 0;
-    /* 铺满全屏后需自行留出安全区：否则类目栏与状态栏重叠，底部被主屏幕指示条遮挡。 */
-    padding-top: var(--safe-top);
-    padding-bottom: var(--safe-bottom);
-  }
-  .settings-nav {
-    width: auto;
-    flex-direction: row;
-    overflow-x: auto;
-    overflow-y: hidden;
-    padding: var(--s-2);
-    border-right: none;
-    border-bottom: 1px solid var(--border-subtle);
-  }
-  .settings-nav .nav-list {
-    flex-direction: row;
-  }
-  .settings-nav .nav-item {
-    width: auto;
-    white-space: nowrap;
-  }
-  /* 组间分隔线随之旋转 90 度：竖排时位于上方，横排时位于左侧。 */
-  .settings-nav .nav-group-split {
-    margin: 0 0 0 var(--s-2);
-    padding: 0 0 0 var(--s-2);
-    border-top: none;
-    border-left: 1px solid var(--border-subtle);
-  }
-  .settings-pane {
-    --settings-inset: var(--s-3);
-  }
-  /* 右内距与左内距相同：关闭按钮位于页头，不与内容同行，宽屏为它预留的右内距在窄屏只留下右侧空白。 */
-  .settings-inner {
-    padding: var(--s-3) var(--settings-inset) var(--s-6);
-  }
-}
+/* 窄屏断点统一放在本文件末尾：覆盖下方定义的全部基准规则，避免同特异性的基准规则反过来覆盖窄屏样式。 */
 
 /* ───────────────────────── 浮层 ───────────────────────── */
 
@@ -863,7 +827,10 @@ textarea.code-area::placeholder {
   font-size: var(--fs-xs);
 }
 .model-id {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: var(--fs-sm);
   font-family: var(--font-mono);
   white-space: nowrap;
@@ -1447,12 +1414,7 @@ textarea.code-area::placeholder {
   border: none;
   background: none;
 }
-/* 窄屏收窄滑块：160px 的滑块与数值占去一行的大半，「界面不透明度」在 44px 的行内折成两行。 */
-@media (max-width: 820px) {
-  .setting-row .personal-slider input[type="range"] {
-    width: 100px;
-  }
-}
+/* 滑块的窄屏宽度一并见文件末尾的窄屏断点。 */
 .personal-slider-value {
   width: 44px;
   text-align: right;
@@ -1977,4 +1939,156 @@ textarea.code-area::placeholder {
   padding-top: 1px;
   padding-bottom: 1px;
   font-size: var(--fs-xs);
+}
+
+/* 窄屏：设置改为铺满全屏的独立界面，顶部提供返回按钮，类目栏横排滚动，表单控件按窄屏比例收紧以保持单行排布。 */
+@media (max-width: 820px) {
+  .settings-dialog {
+    width: 100%;
+    height: 100%;
+    flex-direction: column;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    padding-top: var(--safe-top);
+    padding-bottom: var(--safe-bottom);
+  }
+  .settings-close {
+    display: none;
+  }
+  .settings-mobile-bar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--s-1);
+    min-height: 44px;
+    padding: 0 var(--s-3);
+    background: var(--bg-sunken);
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  .settings-mobile-back {
+    margin-left: -6px;
+  }
+  .settings-mobile-title {
+    font-size: var(--fs-md);
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+  .settings-nav {
+    width: auto;
+    flex-direction: row;
+    align-items: center;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    padding: 6px var(--s-3);
+    border-right: none;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  .settings-nav::-webkit-scrollbar {
+    display: none;
+  }
+  .settings-nav .nav-list {
+    flex: none;
+    flex-direction: row;
+  }
+  .settings-nav .nav-item {
+    width: auto;
+    padding: 5px 10px;
+    font-size: var(--fs-sm);
+    white-space: nowrap;
+  }
+  .settings-nav .nav-group-split {
+    margin: 0 0 0 var(--s-2);
+    padding: 0 0 0 var(--s-2);
+    border-top: none;
+    border-left: 1px solid var(--border-subtle);
+  }
+  .settings-pane {
+    --settings-inset: var(--s-3);
+  }
+  .settings-scroll {
+    scrollbar-gutter: auto;
+  }
+  .page-head {
+    padding: var(--s-3) var(--settings-inset) var(--s-2);
+  }
+  .page-title {
+    font-size: var(--fs-lg);
+  }
+  .page-desc {
+    font-size: var(--fs-xs);
+  }
+  .settings-inner {
+    padding: var(--s-1) var(--settings-inset) var(--s-6);
+  }
+  .app-update-notes {
+    padding: var(--s-3) var(--settings-inset) var(--s-4);
+  }
+  .settings-inner .setting-row,
+  .personal-editor .setting-row {
+    gap: var(--s-3);
+    padding-left: var(--s-3);
+    padding-right: var(--s-3);
+  }
+  .app-update-section .setting-row {
+    padding-left: 0;
+    padding-right: 0;
+  }
+  .setting-row-label {
+    font-size: var(--fs-sm);
+  }
+  .setting-row-control .seg-item {
+    padding: 4px var(--s-2);
+    font-size: var(--fs-xs);
+    white-space: nowrap;
+  }
+  .setting-row-control select,
+  .model-access select {
+    width: 128px;
+  }
+  .setting-row .personal-slider input[type="range"] {
+    width: 88px;
+  }
+  .personal-slider-value {
+    width: 36px;
+    font-size: var(--fs-xs);
+  }
+  .pet-pick {
+    width: 144px;
+  }
+  .model-row {
+    padding: var(--s-2) var(--s-3);
+  }
+  .entry-card {
+    padding: 10px var(--s-3);
+  }
+  .usage-chips {
+    gap: var(--s-3);
+  }
+  .personal-dialog {
+    width: calc(100vw - 24px);
+    padding: var(--s-3);
+  }
+  .personal-editor {
+    scrollbar-gutter: auto;
+  }
+  .skill-import-dialog {
+    width: calc(100vw - 24px);
+    padding: var(--s-4);
+  }
+  .skill-import-locations {
+    flex-wrap: wrap;
+  }
+  .pull-dialog {
+    width: calc(100vw - 24px);
+    padding: var(--s-3);
+  }
+  .pull-list {
+    column-gap: var(--s-2);
+  }
+  .pull-base {
+    width: 116px;
+    max-width: 116px;
+  }
 }
