@@ -67,6 +67,8 @@ test('原先显示错误的工具得到描述实际动作的标题', () => {
   expect(title('enable_mcp_server', { name: 'github' })).toBe('MCP 管理 · 启用 github')
   expect(title('write_file', { path: 'a.ts', mode: 'overwrite' })).toBe('文件读写 · 覆盖 a.ts')
   expect(title('wait_subagents', {})).toBe('任务派发 · 等待 回执')
+  expect(title('subagent', { name: '写手', task: '起草' })).toBe('任务派发 · 派发 写手')
+  expect(title('subagent', { subagent: 'cv_1', command: 'compact' })).toBe('任务派发 · 压缩 cv_1')
 })
 
 test('在面板中打开的文件不计入上下文压缩的「涉及的文件」：动作不是读取或写入', () => {

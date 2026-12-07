@@ -10,10 +10,13 @@
 
 import {
   CHECKPOINT_LABEL,
+  type NodeState,
   type ProviderRequestStatus,
   type ProviderRetryDecision,
   type StopReason,
+  SUBAGENT_KIND_LABEL,
   SUBAGENT_NODE_ID,
+  type SubagentKind,
   TODO_BLOCKERS,
   TODO_FAILURES,
   TODO_STATUSES,
@@ -495,6 +498,10 @@ export interface GraphNode {
   key: string
   /** 主行。 */
   title: string
+  /** 调用参数是否显式提供了新名称；续接已有子会话且未提供新名称时使用已有名称。 */
+  explicitName?: boolean
+  /** 续接参数中的 subagent 引用，供尚未写入节点状态时按本会话记录查找身份。 */
+  subagentRef?: string
   /** 会话端点不可点开，也没有执行者。 */
   kind: 'session' | 'agent'
   /** 次行显示的指令内容：任务的第一行。 */
@@ -564,9 +571,14 @@ function childNodes(item: {
         }
       }
       // 主行是节点名称，次行是其指令；节点 id 只用于连线与认领进度。
+      const subagentRef =
+        typeof o.subagent === 'string' && o.subagent.trim() ? o.subagent.trim() : undefined
+      const explicitName = typeof o.name === 'string' && o.name.trim().length > 0
       return {
         key: id,
         title: targetTitle(o),
+        ...(explicitName ? { explicitName: true } : {}),
+        ...(subagentRef ? { subagentRef } : {}),
         kind: 'agent' as const,
         task: firstLine(typeof o.task === 'string' ? o.task : ''),
         needs,
@@ -574,10 +586,15 @@ function childNodes(item: {
     })
   }
   const args = item.args ?? {}
+  const subagentRef =
+    typeof args.subagent === 'string' && args.subagent.trim() ? args.subagent.trim() : undefined
+  const explicitName = typeof args.name === 'string' && args.name.trim().length > 0
   return [
     {
       key: SUBAGENT_NODE_ID,
       title: targetTitle(args),
+      ...(explicitName ? { explicitName: true } : {}),
+      ...(subagentRef ? { subagentRef } : {}),
       kind: 'agent',
       task: firstLine(typeof args.task === 'string' ? args.task : ''),
       needs: [],
@@ -585,13 +602,91 @@ function childNodes(item: {
   ]
 }
 
+const CONVERSATION_ID_RE = /^cv_[0-9a-z]+$/
+
 /**
  * 节点名称，仅凭调用参数即可计算：刷新后回放、进度事件到达之前都使用它。
- * 临时子 agent 为创建时指定的名称，角色为角色 id（状态到达后替换为角色名），外部 CLI 为 CLI id。
+ * 显式名称优先；续接参数为内部会话编号时不直接作为标题，由卡片按会话已记录的子会话身份补齐。
  */
 function targetTitle(o: Record<string, unknown>): string {
   const pick = (key: string) => (typeof o[key] === 'string' ? (o[key] as string).trim() : '')
-  return pick('subagent') || pick('name') || pick('role') || pick('cli') || '子 agent'
+  const subagent = pick('subagent')
+  return (
+    pick('name') ||
+    (subagent && !CONVERSATION_ID_RE.test(subagent) ? subagent : '') ||
+    pick('role') ||
+    pick('cli') ||
+    '子 agent'
+  )
+}
+
+export interface KnownSubagent {
+  subagentId: string
+  label: string
+  kind?: SubagentKind
+}
+
+function isSubagentKind(value: unknown): value is SubagentKind {
+  return typeof value === 'string' && Object.hasOwn(SUBAGENT_KIND_LABEL, value)
+}
+
+/** 从 `subagent` 工具回执 `outcome.data` 提取服务端已解析的子会话身份（补充指令不写 `nodes`，身份由此返回）。 */
+export function subagentOutcomeMeta(data: unknown): KnownSubagent | null {
+  if (!data || typeof data !== 'object') return null
+  const row = data as Record<string, unknown>
+  const subagentId = typeof row.subagentId === 'string' ? row.subagentId.trim() : ''
+  if (!subagentId) return null
+  const label = typeof row.name === 'string' ? row.name.trim() : ''
+  return {
+    subagentId,
+    label,
+    ...(isSubagentKind(row.kind) ? { kind: row.kind } : {}),
+  }
+}
+
+/**
+ * 汇总当前会话流中已出现过的子会话身份（按 `subagentId` 索引，保留最新名称与种类）。
+ * 供尚未写入 `nodes` 的续接节点（等待批准的下游节点、补充指令卡片）读取真实名称与种类。
+ */
+export function collectKnownSubagents(
+  items: readonly {
+    toolName?: string | undefined
+    nodes?: Record<string, NodeState> | undefined
+    workflow?: { states: Record<string, NodeState> } | undefined
+    outcome?: { data?: unknown } | undefined
+  }[],
+): Map<string, KnownSubagent> {
+  const byId = new Map<string, KnownSubagent>()
+  for (const item of items) {
+    const states = item.workflow?.states ?? item.nodes
+    if (states) {
+      for (const s of Object.values(states)) {
+        if (!s.subagentId) continue
+        const prev = byId.get(s.subagentId)
+        const label = s.label || prev?.label || ''
+        const kind = s.kind ?? prev?.kind
+        byId.set(s.subagentId, {
+          subagentId: s.subagentId,
+          label,
+          ...(kind ? { kind } : {}),
+        })
+      }
+    }
+    if (item.toolName === 'subagent') {
+      const meta = subagentOutcomeMeta(item.outcome?.data)
+      if (meta) {
+        const prev = byId.get(meta.subagentId)
+        const label = meta.label || prev?.label || ''
+        const kind = meta.kind ?? prev?.kind
+        byId.set(meta.subagentId, {
+          subagentId: meta.subagentId,
+          label,
+          ...(kind ? { kind } : {}),
+        })
+      }
+    }
+  }
+  return byId
 }
 
 /** 按依赖分层：节点位于其全部上游中最深一层的下一层。 */

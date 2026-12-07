@@ -2004,6 +2004,189 @@ describe('编排画布', () => {
       host.remove()
     }
   })
+
+  test('子会话压缩命令渲染为普通工具折叠行，不渲染为补充说明派发卡', async () => {
+    const { render } = await import('solid-js/web')
+    const { TranscriptRows } = await import('./transcript/TranscriptRows.tsx')
+    const host = document.createElement('div')
+    const dispose = render(
+      () => (
+        <TranscriptRows
+          items={
+            [
+              {
+                id: 'st_compact',
+                kind: 'tool',
+                text: '',
+                toolName: 'subagent',
+                args: { subagent: 'cv_0mxcyjxj700004abkrf', command: 'compact' },
+                action: {
+                  kind: 'edit',
+                  head: '任务派发',
+                  verb: '压缩',
+                  object: 'cv_0mxcyjxj700004abkrf',
+                  target: 'cv_0mxcyjxj700004abkrf',
+                },
+                status: 'success',
+                outcome: {
+                  status: 'success',
+                  executed: true,
+                  subject: 'Neon 新版盲测',
+                  message: '子会话上下文已压缩',
+                  data: {
+                    subagentId: 'cv_0mxcyjxj700004abkrf',
+                    name: 'Neon 新版盲测',
+                    command: 'compact',
+                  },
+                },
+              },
+            ] as never
+          }
+        />
+      ),
+      host as unknown as HTMLElement,
+    )
+
+    try {
+      expect(host.querySelector('.wf-card')).toBeNull()
+      expect(host.textContent).not.toContain('补充说明')
+      expect(host.textContent).toContain('任务派发')
+      expect(host.textContent).toContain('压缩 Neon 新版盲测')
+    } finally {
+      dispose()
+    }
+  })
+
+  test('向执行中的子会话追加补充指令时显示真实名称并可打开该子会话', async () => {
+    const { delegateEvents, render } = await import('solid-js/web')
+    const { TranscriptRows } = await import('./transcript/TranscriptRows.tsx')
+    const { closePanelTab, panelTabs } = await import('../lib/store/index.ts')
+    const host = document.createElement('div')
+    document.body.append(host)
+    delegateEvents(['click'])
+    const dispose = render(
+      () => (
+        <TranscriptRows
+          items={
+            [
+              {
+                id: 'st_steer',
+                kind: 'tool',
+                text: '',
+                toolName: 'subagent',
+                args: { subagent: 'cv_0mxcyjxj700004abkrf', task: '补充核对标点' },
+                status: 'success',
+                outcome: {
+                  status: 'success',
+                  executed: true,
+                  message: '已作为补充指令送入',
+                  data: {
+                    subagentId: 'cv_0mxcyjxj700004abkrf',
+                    kind: 'temp',
+                    name: 'Neon 新版盲测',
+                  },
+                },
+              },
+            ] as never
+          }
+        />
+      ),
+      host as unknown as HTMLElement,
+    )
+
+    try {
+      expect(host.querySelector('.wf-goal')?.textContent).toBe('补充说明')
+      const cell = host.querySelector<HTMLButtonElement>('button.wf-node')
+      expect(cell?.querySelector('.wf-node-name')?.textContent).toBe('Neon 新版盲测')
+      expect(cell?.querySelector('.wf-node-kind')?.textContent).toBe('临时')
+      expect(cell?.disabled).toBe(false)
+      cell?.click()
+      expect(panelTabs().map((t) => [t.id, t.kind, t.title])).toEqual([
+        ['conversation-cv_0mxcyjxj700004abkrf', 'conversation', 'Neon 新版盲测'],
+      ])
+    } finally {
+      for (const tab of panelTabs()) closePanelTab(tab.id)
+      dispose()
+      host.remove()
+    }
+  })
+
+  test('等待批准的续接节点从本会话已有记录读取名称与种类，不显示内部会话编号', async () => {
+    const { render } = await import('solid-js/web')
+    const { TranscriptRows } = await import('./transcript/TranscriptRows.tsx')
+    const host = document.createElement('div')
+    const dispose = render(
+      () => (
+        <TranscriptRows
+          items={
+            [
+              {
+                id: 'st_prev',
+                kind: 'tool',
+                text: '',
+                toolName: 'subagent',
+                args: { name: 'Neon 新版盲测', task: '阶段一' },
+                status: 'success',
+                nodes: {
+                  child: {
+                    label: 'Neon 新版盲测',
+                    phase: 'done',
+                    kind: 'temp',
+                    subagentId: 'cv_0mxcyjxj700004abkrf',
+                  },
+                },
+              },
+              {
+                id: 'st_wf',
+                kind: 'tool',
+                text: '',
+                toolName: 'workflow',
+                args: {
+                  goal: '两阶段验收',
+                  nodes: [
+                    { id: 'prep', name: '准备脚本', task: '准备' },
+                    { id: 'cp1', kind: 'checkpoint', label: '核对准备', needs: ['prep'] },
+                    {
+                      id: 'resume',
+                      subagent: 'cv_0mxcyjxj700004abkrf',
+                      task: '换图续测',
+                      needs: ['cp1'],
+                    },
+                    { id: 'cp2', kind: 'checkpoint', label: '核对续测', needs: ['resume'] },
+                  ],
+                },
+                status: 'success',
+                nodes: {
+                  prep: {
+                    label: '准备脚本',
+                    phase: 'working',
+                    kind: 'temp',
+                    subagentId: 'cv_prep',
+                  },
+                },
+                outcome: {
+                  status: 'success',
+                  executed: true,
+                  message: '已开始执行',
+                  data: { workflowId: 'st_wf', dispatched: ['prep'] },
+                },
+              },
+            ] as never
+          }
+        />
+      ),
+      host as unknown as HTMLElement,
+    )
+
+    try {
+      const wfCards = host.querySelectorAll('.wf-card')
+      const waitingNode = wfCards[1]?.querySelector('button.wf-node.waiting')
+      expect(waitingNode?.querySelector('.wf-node-name')?.textContent).toBe('Neon 新版盲测')
+      expect(waitingNode?.querySelector('.wf-node-kind')?.textContent).toBe('临时')
+    } finally {
+      dispose()
+    }
+  })
 })
 
 describe('子会话与主会话共用流式外壳', () => {

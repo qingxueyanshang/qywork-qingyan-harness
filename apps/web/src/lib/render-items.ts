@@ -10,10 +10,10 @@
  *   工具组之前与之后的思考单独成条。末尾的思考尤其不得并入工具折叠：它是回答正文之前的思考，
  *   折叠后用户无法找到。
  * - 少于 2 个工具时不生成工具组卡片：为单个工具添加折叠只会多一次点击。
- * - 派发任务的两个工具不进入工具组（见 `STANDALONE`）。
+ * - 派发任务的两个工具不进入工具组（见 `isDelegateCardItem`）。
  */
 
-import { foldWorkflow, type NodeState, workflowGroupId } from '@qywork/core'
+import { foldWorkflow, type NodeState, workflowGroupId, workflowTransitionOf } from '@qywork/core'
 import { resultImages } from './step-view.ts'
 import type { TranscriptItem } from './store/index.ts'
 
@@ -27,15 +27,16 @@ export type RenderItem =
   | { kind: 'group'; id: string; members: TranscriptItem[] }
 
 /**
- * 不参与分组的工具：卡片上有需要直接看到或点击的内容，并入工具组的折叠后不可见。
+ * 是否渲染为派发任务图卡片并独立成条。
  *
- * - `workflow` 的图与 `subagent` 的产出：每个都是一整条子会话的入口，是本轮中最需要首先看到的内容。
- *   实测实例：一张四节点的图被并入一个工具组，图的节点全部不可见。
- *
- * 本表只决定是否并入工具组，用哪种卡片渲染由 `ToolCard.tsx` 的 `TOOL_CARDS` 决定，两者互不推导：
- * 工具组的成员同样经 `ToolCard` 渲染，有专用卡片的工具（如 `open_in_panel`）可以位于工具组中。
+ * `workflow` 的图与 `subagent` 的任务派发各自是子会话入口，并入工具组的折叠后不可见；
+ * `subagent` 携带 `command` 时是对已有子会话的控制操作（如上下文压缩），不启动新派发，按普通工具行归组。
  */
-const STANDALONE = new Set(['subagent', 'workflow'])
+export function isDelegateCardItem(item: Pick<TranscriptItem, 'toolName' | 'args'>): boolean {
+  if (item.toolName === 'workflow') return true
+  if (item.toolName === 'subagent') return item.args?.command == null
+  return false
+}
 
 /** 只有生产者明确要求内联展示、且结果中确有合法图片时，图片工具才独立成条。 */
 function carriesPresentedImages(item: TranscriptItem): boolean {
@@ -112,10 +113,7 @@ export function buildRenderItems(transcript: TranscriptItem[]): RenderItem[] {
       out.push({ kind: 'run', id: item.id, item })
       continue
     }
-    if (
-      item.kind === 'tool' &&
-      (STANDALONE.has(item.toolName ?? '') || carriesPresentedImages(item))
-    ) {
+    if (item.kind === 'tool' && (isDelegateCardItem(item) || carriesPresentedImages(item))) {
       flush()
       out.push({ kind: 'tool', id: item.id, item })
       continue
@@ -157,12 +155,24 @@ export function collapseWorkflowItems(transcript: TranscriptItem[]): TranscriptI
     const folded = foldWorkflow(records, workflowId)
     if (!folded.ok) continue
     const first = rows[0]!.item
-    const last = rows.at(-1)!
-    for (const row of rows.slice(0, -1)) hidden.add(row.index)
-    replacements.set(last.index, {
-      ...last.item,
+    let anchor = rows[0]!
+    const cliOutput: Record<string, string> = {}
+    let hasCliOutput = false
+    for (const row of rows) {
+      if (dispatchesWorkflowNodes(row.item)) anchor = row
+      if (row.item.cliOutput) {
+        Object.assign(cliOutput, row.item.cliOutput)
+        hasCliOutput = true
+      }
+    }
+    for (const row of rows) {
+      if (row !== anchor) hidden.add(row.index)
+    }
+    replacements.set(anchor.index, {
+      ...anchor.item,
       id: workflowId,
       ...(first.args ? { args: first.args } : {}),
+      ...(hasCliOutput ? { cliOutput } : {}),
       workflow: folded.projection,
     })
   }
@@ -173,12 +183,21 @@ export function collapseWorkflowItems(transcript: TranscriptItem[]): TranscriptI
   })
 }
 
+/** 该次 workflow 调用是否实际派发了节点：未派发节点的收尾批准只原地更新卡片状态，不搬移卡片位置。 */
+function dispatchesWorkflowNodes(item: TranscriptItem): boolean {
+  if (!item.args?.workflowId) return true
+  if (item.args.decision === 'revise') return true
+  const transition = workflowTransitionOf(item.outcome)
+  if (transition) return transition.dispatched.length > 0
+  return Object.keys(item.nodes ?? {}).length > 0
+}
+
 /** 会话流末尾的后台任务摘要与派发任务卡片共用节点状态；再次派发时只取每个子会话的最新状态。 */
 export function delegationStatus(transcript: TranscriptItem[]): string | null {
   const states = new Map<string, NodeState>()
   const reviews: string[] = []
   for (const item of collapseWorkflowItems(transcript)) {
-    if (item.kind !== 'tool' || !STANDALONE.has(item.toolName ?? '')) continue
+    if (item.kind !== 'tool' || !isDelegateCardItem(item)) continue
     for (const [id, state] of Object.entries(item.workflow?.states ?? item.nodes ?? {})) {
       states.set(state.subagentId ?? `${item.id}:${id}`, state)
     }

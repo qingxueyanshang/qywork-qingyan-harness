@@ -1,7 +1,13 @@
 import type { SubagentKind } from '@qywork/core'
 import { SUBAGENT_KIND_LABEL, SUBAGENT_NODE_ID } from '@qywork/core'
-import { createMemo, createSignal, For, Index, onCleanup, Show } from 'solid-js'
-import { delegateGraph, firstLine, type GraphNode } from '../../../lib/step-view.ts'
+import { createMemo, createSignal, For, Index, onCleanup, Show, useContext } from 'solid-js'
+import {
+  collectKnownSubagents,
+  delegateGraph,
+  firstLine,
+  type GraphNode,
+  subagentOutcomeMeta,
+} from '../../../lib/step-view.ts'
 import type { TranscriptItem } from '../../../lib/store/index.ts'
 import { openCliTab, openConversationTab } from '../../../lib/store/ui.ts'
 import {
@@ -14,6 +20,7 @@ import {
   workflowLayerStyle,
   workflowRailWidth,
 } from '../../../lib/workflow-layout.ts'
+import { RowStream } from '../row-stream.ts'
 
 /**
  * 任务派发的图卡片。派发单个任务与派发工作流图共用该卡片：单个任务即只有一个节点的图，
@@ -32,6 +39,8 @@ export function DelegateCard(props: { item: TranscriptItem }) {
    * `() => delegateGraph(props.item)`：折叠后的 workflow 条目随每个进度事件重新生成，
    * `props.item` 每次都是新对象，图随之重新计算，每个节点按钮的 DOM 被替换，连线重新测量。
    */
+  const stream = useContext(RowStream)
+  const known = createMemo(() => collectKnownSubagents(stream.items()))
   const shape = createMemo(
     () => ({ toolName: props.item.toolName, args: props.item.args }),
     undefined,
@@ -71,12 +80,29 @@ export function DelegateCard(props: { item: TranscriptItem }) {
     const state = props.item.workflow
       ? props.item.workflow.states[n.key]
       : props.item.nodes?.[n.key]
+    if (state) {
+      return {
+        phase: state.phase,
+        label: state.label,
+        ...(state.kind ? { kind: state.kind } : {}),
+        ...(state.durationMs ? { durationMs: state.durationMs } : {}),
+        ...(state.subagentId ? { conversationId: state.subagentId } : {}),
+      }
+    }
+    const direct =
+      props.item.toolName === 'subagent' ? subagentOutcomeMeta(props.item.outcome?.data) : null
+    const ref = direct?.subagentId ?? n.subagentRef
+    const prior = ref ? known().get(ref) : undefined
+    const label = n.explicitName ? '' : direct?.label || prior?.label || ''
+    const kind = direct?.kind ?? prior?.kind
+    const conversationId =
+      kind && kind !== 'cli' ? (direct?.subagentId ?? prior?.subagentId) : undefined
+    const injectedDone = props.item.toolName === 'subagent' && props.item.status === 'success'
     return {
-      phase: state?.phase ?? 'waiting',
-      label: state?.label ?? '',
-      ...(state?.kind ? { kind: state.kind } : {}),
-      ...(state?.durationMs ? { durationMs: state.durationMs } : {}),
-      ...(state?.subagentId ? { conversationId: state.subagentId } : {}),
+      phase: injectedDone ? 'done' : 'waiting',
+      label,
+      ...(kind ? { kind } : {}),
+      ...(conversationId ? { conversationId } : {}),
     }
   }
 

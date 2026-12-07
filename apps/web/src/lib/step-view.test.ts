@@ -586,6 +586,31 @@ describe('派发任务图', () => {
     expect(bare.nodes[1]?.title).toBe('子 agent')
   })
 
+  test('续接已有子会话时优先取显式名称，内部会话编号不直接作为标题', () => {
+    const renamed = delegateGraph({
+      toolName: 'subagent',
+      args: { subagent: 'cv_0mxcyjxj700004abkrf', name: 'Neon 验收记录核算', task: '继续' },
+    })
+    expect(renamed.nodes[1]).toMatchObject({
+      title: 'Neon 验收记录核算',
+      explicitName: true,
+      subagentRef: 'cv_0mxcyjxj700004abkrf',
+    })
+    const byId = delegateGraph({
+      toolName: 'subagent',
+      args: { subagent: 'cv_0mxcyjxj700004abkrf', task: '继续' },
+    })
+    expect(byId.nodes[1]).toMatchObject({
+      title: '子 agent',
+      subagentRef: 'cv_0mxcyjxj700004abkrf',
+    })
+    const byName = delegateGraph({
+      toolName: 'subagent',
+      args: { subagent: '写手', task: '继续' },
+    })
+    expect(byName.nodes[1]?.title).toBe('写手')
+  })
+
   /** 图的形状只来自参数，参数中可识别的只有名称：种类由状态提供，此处不做推测。 */
   test('派发单项任务：外部 CLI 节点显示 CLI 名称', () => {
     const g = delegateGraph({

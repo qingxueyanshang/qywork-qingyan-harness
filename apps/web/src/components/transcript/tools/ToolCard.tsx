@@ -1,4 +1,5 @@
 import type { Component } from 'solid-js'
+import { isDelegateCardItem } from '../../../lib/render-items.ts'
 import type { TranscriptItem } from '../../../lib/store/index.ts'
 import { DelegateCard } from './DelegateCard.tsx'
 import { GenericToolCard } from './GenericToolCard.tsx'
@@ -23,6 +24,9 @@ const TOOL_CARDS: ReadonlyMap<string, Component<{ item: TranscriptItem }>> = new
 ])
 
 export function ToolCard(props: { item: TranscriptItem }) {
-  const Card = TOOL_CARDS.get(props.item.toolName ?? '') ?? GenericToolCard
+  const Card =
+    props.item.toolName === 'subagent' && !isDelegateCardItem(props.item)
+      ? GenericToolCard
+      : (TOOL_CARDS.get(props.item.toolName ?? '') ?? GenericToolCard)
   return <Card item={props.item} />
 }

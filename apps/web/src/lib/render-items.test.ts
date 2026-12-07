@@ -80,6 +80,18 @@ describe('分组规则', () => {
     expect(kinds(out)).toEqual(['tool', 'group'])
   })
 
+  test('子会话压缩命令按普通工具并入工具组，不单独拆出派发卡', () => {
+    const out = buildRenderItems([
+      tool('a.ts'),
+      tool('cv_1', 'edit', {
+        toolName: 'subagent',
+        args: { subagent: 'cv_1', command: 'compact' },
+      }),
+      tool('b.ts'),
+    ])
+    expect(kinds(out)).toEqual(['group'])
+  })
+
   test('模型视觉输入默认仍是普通工具结果，不显示为会话图片', () => {
     const out = buildRenderItems([
       tool('文件'),
@@ -329,6 +341,78 @@ describe('workflow 始终是一张卡片', () => {
       nodes: cell('二'),
     }
     expect(buildRenderItems([one, two]).map((row) => row.id)).toEqual(['st_one', 'st_two'])
+  })
+
+  test('未派发节点的收尾批准原地更新卡片状态，不将卡片移到等待与思考之后', () => {
+    const out = buildRenderItems([
+      {
+        ...workflow(
+          'st_root',
+          { goal: '目标', nodes },
+          { workflowId: 'st_root', dispatched: ['a'] },
+        ),
+        nodes: cell('初稿'),
+      },
+      tool('check.py'),
+      tool('回执', 'read', { toolName: 'wait_subagents' }),
+      item('thinking', { text: '全部节点已返回' }),
+      workflow(
+        'st_close',
+        { workflowId: 'st_root', checkpointId: 'cp', decision: 'approve', note: '通过' },
+        {
+          workflowId: 'st_root',
+          dispatched: [],
+          review: { checkpointId: 'cp', decision: 'approve', note: '通过' },
+        },
+      ),
+    ])
+    expect(out.map((row) => row.kind)).toEqual(['tool', 'group', 'thinking'])
+    const card = out[0]
+    if (card?.kind !== 'tool') throw new Error('未找到 workflow 卡片')
+    expect(card.id).toBe('st_root')
+    expect(card.item.workflow?.phase).toBe('completed')
+  })
+
+  test('派发下一批节点的中间批准将卡片移到新执行位置', () => {
+    const staged = [
+      { id: 'a', kind: 'role', role: 'dev', task: '阶段一' },
+      { id: 'cp1', kind: 'checkpoint', label: '阶段一审查', needs: ['a'] },
+      { id: 'b', kind: 'role', role: 'dev', task: '阶段二', needs: ['cp1'] },
+      { id: 'cp2', kind: 'checkpoint', label: '阶段二审查', needs: ['b'] },
+    ]
+    const out = buildRenderItems([
+      {
+        ...workflow(
+          'st_staged',
+          { goal: '分批执行', nodes: staged },
+          { workflowId: 'st_staged', dispatched: ['a'] },
+        ),
+        nodes: cell('阶段一产出'),
+      },
+      item('text', { text: '阶段一核对完成，继续阶段二' }),
+      {
+        ...workflow(
+          'st_next',
+          { workflowId: 'st_staged', checkpointId: 'cp1', decision: 'approve', note: '继续' },
+          {
+            workflowId: 'st_staged',
+            dispatched: ['b'],
+            review: { checkpointId: 'cp1', decision: 'approve', note: '继续' },
+          },
+        ),
+        nodes: {
+          b: {
+            phase: 'done',
+            label: '开发二',
+            output: '阶段二产出',
+            durationMs: 12,
+            subagentId: 'cv_b' as never,
+          },
+        },
+      },
+    ])
+    expect(out.map((row) => row.kind)).toEqual(['text', 'tool'])
+    expect(out[1]?.id).toBe('st_staged')
   })
 
   test('outcome.data.nodes 不作为渲染结果来源', () => {

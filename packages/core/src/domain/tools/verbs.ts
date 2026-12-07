@@ -34,6 +34,7 @@ export const VERB_KINDS = {
   重置: 'edit',
   取消: 'edit',
   停止: 'edit',
+  压缩: 'edit',
   删除: 'delete',
   下架: 'delete',
   运行: 'run',
