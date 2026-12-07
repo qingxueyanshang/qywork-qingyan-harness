@@ -473,6 +473,49 @@ describe('Gemini 原生协议', () => {
     )
   })
 
+  /**
+   * 接口以 HTTP 400 报告提示词被拦截时同样以拒绝结束：归为参数错误时，带图片的请求会被按接口拒绝图片重发并移除图片。
+   * 两种措辞分别是官方接口的说明与 2026-12-06 会话记录中的说明。
+   */
+  test('提示词被拦截以 400 报告时同样以拒绝结束，说明取接口原文；其余 400 仍按参数错误抛出', async () => {
+    const reason =
+      "The prompt could not be submitted. The prompt contains sensitive words that violate Google's Generative AI Prohibited Use policy. Try rephrasing the prompt."
+    const messages = [
+      `Input blocked: ${reason}`,
+      `A response attempt was blocked by content safety filters: ${reason}`,
+      'Unable to submit request because it has an empty text parameter.',
+    ]
+    await serve(
+      (_, index) =>
+        Response.json(
+          { error: { code: 400, message: messages[index], status: 'INVALID_ARGUMENT' } },
+          { status: 400 },
+        ),
+      async (base) => {
+        const adapter = adapterAt(base)
+        const send = () =>
+          Array.fromAsync(adapter.stream(request([{ role: 'user', content: '你好' }])))
+        for (const message of messages.slice(0, 2)) {
+          const events = await send()
+          expect(events.map((e) => e.type)).toEqual([
+            'request_prepared',
+            'response_started',
+            'done',
+          ])
+          expect(events.at(-1)).toEqual({
+            type: 'done',
+            stopReason: 'refusal',
+            rawStopReason: 'prompt_blocked:HTTP_400',
+            refusal: { category: null, explanation: message },
+          })
+        }
+        const other = await send().catch((e: unknown) => e as ProviderError)
+        expect(other).toBeInstanceOf(ProviderError)
+        expect(other).toMatchObject({ code: 'invalid_request', status: 400 })
+      },
+    )
+  })
+
   test('流在终止原因之前结束记为传输失败', async () => {
     await serve(
       () => sse([chunk([{ text: '未完' }])]),

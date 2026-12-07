@@ -278,6 +278,8 @@ export async function runChatGeneration(
   let text = ''
   let usage: ProviderUsage | null = null
   let truncated = false
+  /** 接口拒答时附带的说明。拒答的回复没有可用的正文，生成失败时以它作为原因。 */
+  let refusal: string | null = null
   for (let resends = 0; ; resends++) {
     let failed: ProviderError | null = null
     // 与对话请求取得同一个在途名额：第三方接口的并发按请求方计算（`sendLimiter`）。
@@ -288,7 +290,10 @@ export async function runChatGeneration(
       for await (const ev of adapter.stream(req)) {
         if (ev.type === 'text_delta') text += ev.delta
         else if (ev.type === 'usage') usage = ev.usage
-        else if (ev.type === 'done') truncated = ev.stopReason === 'max_tokens'
+        else if (ev.type === 'done') {
+          truncated = ev.stopReason === 'max_tokens'
+          refusal = ev.stopReason === 'refusal' ? (ev.refusal?.explanation ?? null) : null
+        }
       }
       granted('completed')
     } catch (err) {
@@ -343,7 +348,7 @@ export async function runChatGeneration(
   }
 
   const reply = generation.reply(text, truncated)
-  if (!reply.ok) return { ok: false, message: `${label}：${reply.message}` }
+  if (!reply.ok) return { ok: false, message: `${label}：${refusal ?? reply.message}` }
   return {
     ok: true,
     provider: target.provider,

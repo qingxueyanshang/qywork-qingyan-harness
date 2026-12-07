@@ -81,11 +81,39 @@ function text(content: string): Response {
   ])
 }
 
+/** Gemini 协议的一次 `read_file` 调用。 */
+function geminiToolCall(): Response {
+  return sse([
+    {
+      candidates: [
+        {
+          content: {
+            role: 'model',
+            parts: [{ functionCall: { name: 'read_file', args: { path: 'shot.png' } } }],
+          },
+          finishReason: 'STOP',
+        },
+      ],
+      usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 10, totalTokenCount: 110 },
+    },
+  ])
+}
+
+/** 被测接口的协议、Base URL 路径与型号。 */
+interface Relay {
+  kind: 'openai_chat_completions' | 'gemini_generate_content'
+  path: string
+  model: string
+}
+
+const OPENAI: Relay = { kind: 'openai_chat_completions', path: '/v1', model: 'claude-opus-5-5' }
+const GEMINI: Relay = { kind: 'gemini_generate_content', path: '/v1beta', model: 'gemini-4-carbon' }
+
 /**
  * 经真实 `Session` 执行的夹具。端点对每个请求调用 `respond`，参数是请求体原文；
- * 每次 `ask` 前新建 `Session`，状态只能从同一个 `Store` 中的会话记录推导。
+ * 每次 `ask` 前新建 `Session`，状态只能从同一个 `Store` 中的会话记录推导。`relay` 默认为 OpenAI 兼容协议。
  */
-async function harness(respond: (body: string) => Response) {
+async function harness(respond: (body: string) => Response, relay: Relay = OPENAI) {
   const bodies: string[] = []
   const provider = Bun.serve({
     port: 0,
@@ -97,13 +125,13 @@ async function harness(respond: (body: string) => Response) {
   })
   const store = new Store({ path: ':memory:' })
   const config: QyConfig = {
-    active: { provider: 'relay', model: 'claude-opus-5-5' },
+    active: { provider: 'relay', model: relay.model },
     providers: {
       relay: {
-        kind: 'openai_chat_completions',
+        kind: relay.kind,
         apiKey: 'test-key',
-        baseUrl: `http://127.0.0.1:${provider.port}/v1`,
-        models: { 'claude-opus-5-5': {} },
+        baseUrl: `http://127.0.0.1:${provider.port}${relay.path}`,
+        models: { [relay.model]: {} },
       },
     },
   }
@@ -145,7 +173,8 @@ function finished(events: AgentEvent[]) {
   )
 }
 
-const hasImage = (body: string) => body.includes('"image_url"')
+/** 两种协议的图像块：OpenAI 兼容协议为 `image_url`，Gemini 为 `inlineData`。 */
+const hasImage = (body: string) => body.includes('"image_url"') || body.includes('"inlineData"')
 
 test('接口拒绝图片后本轮移除图片重发，同一会话之后不再发送图片', async () => {
   /*
@@ -304,6 +333,50 @@ test('带图片的请求被 413 拒绝时不按接口拒绝图片处理', async 
     expect(
       conversationRejectsImages(h.store, h.runs()[0]!.conversationId, 'relay', 'claude-opus-5-5'),
     ).toBe(false)
+  } finally {
+    await h.close()
+  }
+}, 20_000)
+
+/**
+ * 原始失败形状（2026-12-06 会话记录）：Gemini 协议的接口以 400 报告提示词被内容安全策略拦截。归为参数错误时，
+ * 带图片的请求被按接口拒绝图片原样重发、移除图片后再发，同一内容发送三次。
+ * 拦截按拒绝结束：只发送一次，报错是接口原文，图片不移除、不写入记录。
+ */
+test('Gemini 协议以 400 报告提示词被拦截时按拒绝结束，带图片的请求只发送一次', async () => {
+  const blocked =
+    "A response attempt was blocked by content safety filters: The prompt could not be submitted. The prompt contains sensitive words that violate Google's Generative AI Prohibited Use policy. Try rephrasing the prompt."
+  let first = true
+  const h = await harness(() => {
+    if (first) {
+      first = false
+      return geminiToolCall()
+    }
+    return Response.json(
+      {
+        error: { message: blocked, type: 'invalid_request', code: 'invalid_request', param: null },
+      },
+      { status: 400 },
+    )
+  }, GEMINI)
+  try {
+    const events = await h.ask('看图')
+    const run = h.runs()[0]!
+    expect(finished(events)?.status).toBe('failed')
+    expect(events.filter((e) => e.type === 'run.error')).toEqual([
+      { type: 'run.error', runId: run.id, code: 'provider_unavailable', message: blocked },
+    ])
+    expect(h.bodies.map(hasImage)).toEqual([false, true])
+    const rows = listProviderRequests(h.store, run.id).filter((r) => r.purpose === 'turn')
+    expect(rows.map((r) => [r.status, r.finishReason])).toEqual([
+      ['received', 'STOP'],
+      ['received', 'prompt_blocked:HTTP_400'],
+    ])
+    expect(rows.some((r) => r.diagnostic?.retry)).toBe(false)
+    expect(events.some((e) => e.type === 'tool.images_undelivered')).toBe(false)
+    expect(conversationRejectsImages(h.store, run.conversationId, 'relay', GEMINI.model)).toBe(
+      false,
+    )
   } finally {
     await h.close()
   }

@@ -147,6 +147,44 @@ describe('文本生成', () => {
     })
     expect(spends).toHaveLength(1)
   })
+
+  /** 拒答的回复没有正文：失败原因取接口的说明，不显示「回复为空」；拦截不重发。 */
+  test('接口以 400 报告提示词被拦截时失败原因是接口原文，只发送一次', async () => {
+    const blocked =
+      "Input blocked: The prompt could not be submitted. The prompt contains sensitive words that violate Google's Generative AI Prohibited Use policy. Try rephrasing the prompt."
+    let requests = 0
+    const gemini = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch() {
+        requests++
+        return Response.json(
+          { error: { code: 400, message: blocked, status: 'INVALID_ARGUMENT' } },
+          { status: 400 },
+        )
+      },
+    })
+    try {
+      const result = await makeMediaPort({
+        active: { provider: 'relay', model: 'gemini-4-carbon' },
+        providers: {
+          relay: {
+            kind: 'gemini_generate_content',
+            apiKey: 'test-key',
+            baseUrl: `http://127.0.0.1:${gemini.port}/v1beta`,
+            models: { 'gemini-4-carbon': {} },
+          },
+        },
+      }).generate(
+        { type: 'text', prompt: '为图1写三句旁白', inputs: [], params: {} },
+        new AbortController().signal,
+      )
+      expect(result).toEqual({ ok: false, message: `relay / gemini-4-carbon：${blocked}` })
+      expect(requests).toBe(1)
+    } finally {
+      await gemini.stop(true)
+    }
+  })
 })
 
 describe('文本生成：参考视频', () => {

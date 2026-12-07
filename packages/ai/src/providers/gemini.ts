@@ -20,6 +20,7 @@ import { randomUUID } from 'node:crypto'
 import { type ChannelVendor, channelVendorOf } from '@qywork/core'
 import { effortIsTransmittable, type ModelSpec } from '../catalog.ts'
 import {
+  bodyMessage,
   classifyProviderError,
   classifyStreamError,
   ProviderError,
@@ -165,16 +166,32 @@ export class GeminiAdapter implements LlmAdapter {
       clearTimeout(timer)
     }
 
+    const started: ProviderEvent = {
+      type: 'response_started',
+      headersAt: trace.headersAt!,
+      ...(trace.cloudRequestId ? { cloudRequestId: trace.cloudRequestId } : {}),
+    }
     if (!res.ok) {
-      // 须读取错误体后再分类：上下文超限的判据在响应正文中。
+      // 须先读取错误体：上下文超限与提示词拦截的判据都在响应正文中。
       const text = await res.text().catch(() => '')
-      throw classifyProviderError(
-        KIND,
-        asError(res.status, text, res.headers),
-        readTransport(trace),
-        null,
-        this.vendor,
-      )
+      const blocked = res.status === 400 ? promptBlockedMessage(text) : null
+      if (blocked === null) {
+        throw classifyProviderError(
+          KIND,
+          asError(res.status, text, res.headers),
+          readTransport(trace),
+          null,
+          this.vendor,
+        )
+      }
+      yield started
+      yield {
+        type: 'done',
+        stopReason: 'refusal',
+        rawStopReason: 'prompt_blocked:HTTP_400',
+        refusal: { category: null, explanation: blocked },
+      }
+      return
     }
     if (!res.body) {
       throw new ProviderError({
@@ -185,11 +202,7 @@ export class GeminiAdapter implements LlmAdapter {
       })
     }
 
-    yield {
-      type: 'response_started',
-      headersAt: trace.headersAt!,
-      ...(trace.cloudRequestId ? { cloudRequestId: trace.cloudRequestId } : {}),
-    }
+    yield started
 
     try {
       for await (const frame of readSse(res.body)) {
@@ -506,4 +519,18 @@ function normalizeFinish(reason: string): ProviderStopReason {
   if (reason === 'MAX_TOKENS') return 'max_tokens'
   if (REFUSALS.has(reason)) return 'refusal'
   return 'end_turn'
+}
+
+const PROMPT_BLOCKED = /^(?:[^:]+:\s*)?The prompt could not be submitted\./
+
+/**
+ * 提示词被内容安全策略拦截、接口以 HTTP 400 报告时的说明；其余正文返回 null。
+ *
+ * 说明以「The prompt could not be submitted.」开头，前面可带一段以冒号结尾的标签（如「Input blocked:」）。
+ * 拦截按拒绝结束，与 `promptFeedback.blockReason` 相同。不要交给 `classifyProviderError`：归为 `invalid_request` 后，
+ * 带图片或视频的请求被按「接口拒绝该媒体」原样重发并移除媒体，同一内容再次触发拦截。只匹配这一句，其余 400 照常归类。
+ */
+function promptBlockedMessage(body: string): string | null {
+  const message = bodyMessage(body)
+  return message !== null && PROMPT_BLOCKED.test(message) ? message : null
 }
