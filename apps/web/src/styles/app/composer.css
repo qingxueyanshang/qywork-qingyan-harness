@@ -67,6 +67,7 @@
   left: 0;
   right: 0;
   margin-bottom: var(--composer-stack-gap);
+  padding: 0 var(--s-5);
   display: flex;
   justify-content: center;
   pointer-events: none;
@@ -78,9 +79,13 @@
   display: inline-flex;
   align-items: center;
   gap: var(--s-2);
+  max-width: 100%;
+  min-width: 0;
   /* 固定高度，不由内容决定：会话流底部按该值预留位置，使其上下两侧间隙等宽。 */
   height: var(--run-status-h);
   padding: 0 var(--s-3);
+  overflow: hidden;
+  white-space: nowrap;
   /* 与工具栏上的 chip 使用同一圆角档位。不使用胶囊形：tokens.css 的圆角阶梯规定
      「带文字的标签一律不用 `--r-full`」。 */
   border-radius: var(--r-sm);
@@ -93,19 +98,41 @@
   font-size: var(--fs-sm);
   font-variant-numeric: tabular-nums;
 }
+.changes-chip > svg {
+  flex: none;
+}
+.run-target {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 /* 分隔点调暗：它是标点而非内容，与两侧同等醒目时会把一条读数分割为三段。 */
 .changes-chip .sep {
+  flex: none;
   color: var(--text-tertiary);
 }
 /* 待办与文件两段读数是按钮（点击打开对应面板），但不绘制为按钮样式：绘制边框或底色会使整条
-   读数被误认为一个控件附带若干数字。 */
+   读数被误认为一个控件附带若干数字。块级盒配合单行省略，空间不足时截断而不分块折行。 */
 .run-jump {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: inherit;
   font: inherit;
   font-variant-numeric: tabular-nums;
+}
+/* 目标应用在场时优先收缩目标应用名；待办与文件并列时待办数保持完整，避免亚像素收缩触发省略号。 */
+.run-jump:has(~ .run-jump),
+.changes-chip:has(.run-target) .run-jump {
+  flex: none;
+}
+.changes-chip .add,
+.changes-chip .del {
+  margin-left: 6px;
 }
 .changes-chip .add {
   color: var(--success);
@@ -891,6 +918,14 @@
  * 截断模型名、间距归零。模型名是此处唯一长度不可控的项。
  */
 @media (max-width: 820px) {
+  .run-status {
+    padding: 0 var(--s-3);
+  }
+  .changes-chip {
+    gap: 6px;
+    padding: 0 var(--s-2);
+    font-size: var(--fs-xs);
+  }
   .composer-bar {
     gap: 0;
   }

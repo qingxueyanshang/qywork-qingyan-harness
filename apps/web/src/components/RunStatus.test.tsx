@@ -314,12 +314,29 @@ describe('整轮状态条随轮次显示，不随忙碌状态显示', () => {
           runId: 'run_now',
         },
       } as never)
+      store.setState('desktopTargets', [
+        {
+          conversationId: CV,
+          app: 'Microsoft Visual Studio Code - Workspace',
+          foreground: true,
+        },
+      ])
+      const chip = host.querySelector<HTMLElement>('.changes-chip')!
+      const chipCss = window.getComputedStyle(chip)
+      expect(chipCss.whiteSpace).toBe('nowrap')
+      expect(chipCss.overflow).toBe('hidden')
+      expect(chipCss.maxWidth).toBe('100%')
+      const target = host.querySelector<HTMLElement>('.changes-chip .run-target')!
+      expect(window.getComputedStyle(target).textOverflow).toBe('ellipsis')
+      expect(window.getComputedStyle(target).whiteSpace).toBe('nowrap')
       const buttons = [...host.querySelectorAll<HTMLElement>('.changes-chip button')]
       expect(buttons.map((b) => b.textContent)).toEqual(['已完成 1 / 2', '1 个文件+2-1'])
       for (const b of buttons) {
         const css = window.getComputedStyle(b)
         expect(css.opacity).not.toBe('0')
         expect(css.width).not.toBe('18px')
+        expect(css.whiteSpace).toBe('nowrap')
+        expect(css.textOverflow).toBe('ellipsis')
       }
     } finally {
       dispose()

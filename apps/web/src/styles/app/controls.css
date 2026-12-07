@@ -208,6 +208,14 @@ select::picker(select)::-webkit-scrollbar-thumb:hover {
   background: var(--border-strong);
   background-clip: content-box;
 }
+@media (max-width: 820px), (pointer: coarse) {
+  /* biome-ignore lint/correctness/noUnknownPseudoElement: 浏览器支持标准的可样式化 select 伪元素。 */
+  select::picker(select)::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+}
 
 /* biome-ignore lint/correctness/noUnknownPseudoElement: 浏览器支持标准的可样式化 select 伪元素。 */
 select::picker-icon {

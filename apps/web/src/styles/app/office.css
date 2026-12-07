@@ -249,6 +249,21 @@
   color: var(--danger);
   font-size: var(--fs-sm);
 }
+@media (max-width: 820px), (pointer: coarse) {
+  .sheet-tabs {
+    scrollbar-width: none;
+  }
+  .sheet-tabs::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+  .slide-scroll,
+  .doc-scroll {
+    scrollbar-gutter: auto;
+  }
+}
+
 @media (max-width: 820px) {
   .office-picker {
     width: 100%;
@@ -264,8 +279,10 @@
     display: flex;
     align-items: center;
     gap: var(--s-1);
-    min-height: 44px;
+    height: var(--header-h);
+    min-height: var(--header-h);
     padding: 0 var(--s-3);
+    background: var(--bg-sunken);
     border-bottom: 1px solid var(--border-subtle);
   }
   .office-picker-back {
@@ -278,10 +295,10 @@
   }
   .office-picker > input {
     margin: var(--s-3) var(--s-3) var(--s-2);
-    padding: 8px 10px;
+    padding: 7px 10px;
   }
   .office-picker-list {
-    padding: 0 var(--s-2) var(--s-3);
+    padding: 0 var(--s-3) var(--s-3);
   }
   .office-picker-list > button {
     height: 38px;

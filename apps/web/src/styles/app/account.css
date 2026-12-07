@@ -51,7 +51,8 @@
   box-shadow: var(--shadow-lg);
   overflow: hidden;
 }
-.account-mobile-bar {
+.account-mobile-bar,
+.account-mobile-back {
   display: none;
 }
 /* 固定在右上角，不占用头部行。 */
@@ -902,6 +903,8 @@
   .account-dialog.signin {
     width: 100%;
     height: 100%;
+    min-width: 0;
+    min-height: 0;
     max-height: none;
     margin-top: 0;
     border: 0;
@@ -918,12 +921,14 @@
     display: flex;
     align-items: center;
     gap: var(--s-1);
-    min-height: 44px;
+    height: var(--header-h);
+    min-height: var(--header-h);
     padding: 0 var(--s-3);
     background: var(--bg-sunken);
     border-bottom: 1px solid var(--border-subtle);
   }
   .account-mobile-back {
+    display: grid;
     margin-left: -6px;
   }
   .account-mobile-title {
@@ -935,43 +940,50 @@
     padding: var(--s-4);
   }
   .account-head {
-    flex-wrap: wrap;
-    row-gap: 5px;
-    column-gap: var(--s-2);
-    padding: var(--s-3) var(--s-4);
-  }
-  .account-head::after {
-    content: "";
-    flex-basis: 100%;
-    height: 0;
-    order: 1;
+    flex-wrap: nowrap;
+    gap: 6px;
+    min-height: var(--header-h);
+    padding: 4px var(--s-3);
+    background: var(--bg-sunken);
+    border-bottom: 1px solid var(--border-subtle);
   }
   .account-head .account-avatar-edit .account-avatar {
-    width: 36px;
-    height: 36px;
-    font-size: var(--fs-md);
+    width: 28px;
+    height: 28px;
+    font-size: var(--fs-sm);
   }
   .account-id {
     flex: 1 1 0;
     min-width: 0;
+    gap: 0;
   }
   .account-name,
   .account-name-input,
   .account-name-sizer {
-    font-size: var(--fs-md);
+    height: 18px;
+    line-height: 18px;
+    font-size: var(--fs-sm);
   }
-  .account-support,
+  .account-email {
+    font-size: var(--fs-xs);
+    line-height: 14px;
+  }
+  .account-actions {
+    gap: 0;
+  }
+  .account-actions .icon-btn,
+  .account-support {
+    width: 26px;
+    height: 26px;
+  }
   .account-redeem,
   .account-recharge {
-    order: 2;
-  }
-  .account-redeem,
-  .account-recharge {
-    height: 28px;
+    height: 26px;
+    padding: 0 var(--s-2);
   }
   .account-scroll {
     scrollbar-gutter: auto;
-    padding: 0 var(--s-4) var(--s-5);
+    padding: var(--s-3) var(--s-3) var(--s-5);
   }
   .account-stats {
     grid-template-columns: repeat(2, 1fr);
@@ -992,8 +1004,11 @@
     font-size: var(--fs-md);
   }
   .account-section {
-    margin: var(--s-5) 0 var(--s-2);
+    margin: var(--s-4) 0 var(--s-2);
     font-size: var(--fs-base);
+  }
+  .lib-table.account-table {
+    min-width: 0;
   }
   .account-activity {
     --activity-gap: 2px;
@@ -1039,8 +1054,10 @@
     display: flex;
     align-items: center;
     gap: var(--s-1);
-    min-height: 44px;
+    height: var(--header-h);
+    min-height: var(--header-h);
     padding: 0 var(--s-3);
+    background: var(--bg-sunken);
     border-bottom: 1px solid var(--border-subtle);
   }
   .support-list {

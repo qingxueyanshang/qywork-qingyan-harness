@@ -1407,7 +1407,9 @@ test('窄屏顶栏返回按钮可分别退出联系客服与账号窗口', async
   await until(() => view.host.querySelector('.support-dialog') === null)
   expect(store.accountOpen()).toBe(true)
 
-  view.host.querySelector<HTMLButtonElement>('.account-mobile-back')!.click()
+  expect(view.host.querySelector('.account-mobile-bar')).toBeNull()
+  expect(view.host.querySelector('.account-head .account-mobile-back')).not.toBeNull()
+  view.host.querySelector<HTMLButtonElement>('.account-head .account-mobile-back')!.click()
   expect(store.accountOpen()).toBe(false)
   view.close()
 })

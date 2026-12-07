@@ -95,17 +95,19 @@ export default function AccountDialog(props: { retryMs?: number }) {
           aria-modal="true"
           aria-label="账号"
         >
-          <header class="account-mobile-bar">
-            <button
-              class="icon-btn account-mobile-back"
-              type="button"
-              aria-label="返回"
-              onClick={close}
-            >
-              <IconChevron dir="left" size={16} stroke={1.8} />
-            </button>
-            <span class="account-mobile-title">账号</span>
-          </header>
+          <Show when={cloudState()?.state !== 'signed_in'}>
+            <header class="account-mobile-bar">
+              <button
+                class="icon-btn account-mobile-back"
+                type="button"
+                aria-label="返回"
+                onClick={close}
+              >
+                <IconChevron dir="left" size={16} stroke={1.8} />
+              </button>
+              <span class="account-mobile-title">账号</span>
+            </header>
+          </Show>
           <button class="icon-btn account-close" type="button" aria-label="关闭" onClick={close}>
             <IconX size={15} />
           </button>
@@ -204,6 +206,14 @@ function AccountView(props: { signed: SignedIn; retryMs: number }) {
   return (
     <>
       <header class="account-head">
+        <button
+          class="icon-btn account-mobile-back"
+          type="button"
+          aria-label="返回"
+          onClick={close}
+        >
+          <IconChevron dir="left" size={16} stroke={1.8} />
+        </button>
         <label class="account-avatar-edit" data-tip="更换头像">
           <AccountAvatar
             label={props.signed.name || props.signed.email}

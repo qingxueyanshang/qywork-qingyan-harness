@@ -1362,6 +1362,8 @@ button.overview-row:hover {
   gap: var(--s-2);
   flex: none;
   height: 31px;
+  overflow: hidden;
+  white-space: nowrap;
   /* 与下面的行对齐：行的折叠符号从 6（清单外边距）+ 2（第 0 层内距）= 8px 起，
      行尾读数止于 6 + 8（行内距）= 14px。 */
   padding: 0 14px 0 8px;
@@ -1479,4 +1481,19 @@ button.overview-row:hover {
 }
 .change-more:not(:empty) {
   min-height: 24px;
+}
+
+@media (max-width: 820px), (pointer: coarse) {
+  .preview-board,
+  .child-cv,
+  .change-panel > .tree {
+    scrollbar-gutter: auto;
+  }
+  .term-host .xterm-scrollable-element > .scrollbar,
+  .term-host .xterm-scrollable-element > .scrollbar.vertical.fade,
+  .term-host .xterm-scrollable-element > .scrollbar.vertical.visible {
+    display: none;
+    opacity: 0;
+    pointer-events: none;
+  }
 }

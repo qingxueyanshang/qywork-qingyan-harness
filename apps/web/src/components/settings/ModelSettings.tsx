@@ -591,7 +591,7 @@ export function ModelSettings() {
                                   <span class="model-delisted">已下架</span>
                                 </Show>
                                 <label class="model-access">
-                                  接入方式
+                                  <span class="model-access-label">接入方式</span>
                                   <select
                                     aria-label={`接入方式 ${id}`}
                                     value={m.kind}

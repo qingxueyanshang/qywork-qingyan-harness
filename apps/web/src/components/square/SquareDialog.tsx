@@ -163,17 +163,6 @@ export default function SquareDialog() {
           aria-modal="true"
           aria-label="创作广场"
         >
-          <header class="square-mobile-bar">
-            <button
-              class="icon-btn square-mobile-back"
-              type="button"
-              aria-label="返回"
-              onClick={close}
-            >
-              <IconChevron dir="left" size={16} stroke={1.8} />
-            </button>
-            <span class="square-mobile-title">创作广场</span>
-          </header>
           <nav class="square-nav" aria-label="类型">
             <ul class="nav-list">
               <For each={SQUARE_KINDS}>
@@ -275,9 +264,19 @@ export default function SquareDialog() {
               <Show
                 when={view().type === 'item'}
                 fallback={
-                  <h2 class="page-title">
-                    {view().type === 'mine' ? '发布记录' : SQUARE_KIND_LABEL[kind()]}
-                  </h2>
+                  <>
+                    <button
+                      class="icon-btn square-mobile-back"
+                      type="button"
+                      aria-label="返回"
+                      onClick={close}
+                    >
+                      <IconChevron dir="left" size={16} stroke={1.8} />
+                    </button>
+                    <h2 class="page-title">
+                      {view().type === 'mine' ? '发布记录' : SQUARE_KIND_LABEL[kind()]}
+                    </h2>
+                  </>
                 }
               >
                 <button

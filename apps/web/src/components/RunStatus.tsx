@@ -56,11 +56,15 @@ export function RunStatus() {
         <div class="changes-chip">
           {/* 目标应用没有可跳转的页面，因此显示为文字而不是按钮。 */}
           <Show when={activeDesktopTarget()}>
-            {(target) => (
-              <span>
-                {target().foreground ? '正在前台操作' : '正在后台操作'} {target().app}
-              </span>
-            )}
+            {(target) => {
+              const label = () =>
+                `${target().foreground ? '正在前台操作' : '正在后台操作'} ${target().app}`
+              return (
+                <span class="run-target" data-tip={label()}>
+                  {label()}
+                </span>
+              )
+            }}
           </Show>
           <Show when={activeDesktopTarget() && (inProgress() || files().length > 0)}>
             <span class="sep" aria-hidden="true">

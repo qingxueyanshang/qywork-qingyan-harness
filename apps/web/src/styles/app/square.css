@@ -144,10 +144,11 @@
   position: relative;
   flex: 1;
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
 }
-.square-mobile-bar {
+.square-mobile-back {
   display: none;
 }
 .square-close {
@@ -233,6 +234,7 @@
   min-height: 0;
   min-width: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   scrollbar-gutter: stable;
 }
 .square-inner {
@@ -736,6 +738,7 @@
   font-size: var(--fs-xs);
   font-weight: 500;
   line-height: 1.4;
+  white-space: nowrap;
 }
 .square-status-pill.pending {
   background: var(--accent-soft);
@@ -1595,48 +1598,72 @@
   .square-dialog {
     width: 100%;
     height: 100%;
-    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: var(--header-h) var(--header-h) minmax(0, 1fr);
     border: 0;
     border-radius: 0;
     box-shadow: none;
     padding-top: var(--safe-top);
     padding-bottom: var(--safe-bottom);
   }
+  .square-dialog.in-item {
+    grid-template-rows: var(--header-h) minmax(0, 1fr);
+  }
+  .square-pane {
+    display: contents;
+  }
   .square-close {
     display: none;
   }
-  .square-mobile-bar {
-    flex: none;
-    display: flex;
-    align-items: center;
-    gap: var(--s-1);
-    min-height: 44px;
+  .square-mobile-back {
+    display: grid;
+    margin-left: -6px;
+  }
+  .square-head {
+    grid-row: 1;
+    height: var(--header-h);
+    min-height: var(--header-h);
+    flex-wrap: nowrap;
     padding: 0 var(--s-3);
     background: var(--bg-sunken);
     border-bottom: 1px solid var(--border-subtle);
   }
-  .square-mobile-back {
-    margin-left: -6px;
-  }
-  .square-mobile-title {
+  .square-head > .page-title {
+    flex: none;
     font-size: var(--fs-md);
-    font-weight: 600;
-    color: var(--text-primary);
+    transform: none;
+  }
+  .square-crumb-back {
+    font-size: var(--fs-md);
+  }
+  .square-head-actions {
+    flex: 1;
+    justify-content: flex-end;
+    min-width: 0;
+  }
+  .square-search {
+    flex: 0 1 180px;
+    width: auto;
+    min-width: 0;
   }
   .square-nav {
+    grid-row: 2;
     width: auto;
+    height: var(--header-h);
     flex-direction: row;
     align-items: center;
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: none;
-    padding: 6px var(--s-3);
+    padding: 0 var(--s-3);
     border-bottom: 1px solid var(--border-subtle);
   }
   .square-nav::-webkit-scrollbar {
     display: none;
   }
-  .square-dialog.in-item .square-mobile-bar,
   .square-dialog.in-item .square-nav {
     display: none;
   }
@@ -1646,7 +1673,8 @@
   }
   .square-nav .nav-item {
     width: auto;
-    padding: 5px 10px;
+    height: 26px;
+    padding: 0 var(--s-2);
     font-size: var(--fs-sm);
     white-space: nowrap;
   }
@@ -1665,36 +1693,21 @@
     align-items: center;
     width: auto;
     max-width: 180px;
-    padding: 4px 8px;
+    height: 26px;
+    padding: 0 var(--s-2);
   }
   .square-nav-task .square-bar {
     width: 36px;
   }
-  .square-head {
-    height: 44px;
-    min-height: 44px;
-    flex-wrap: nowrap;
-    padding: 0 var(--s-3);
+  .square-scroll {
+    grid-row: 3;
+    scrollbar-gutter: auto;
   }
-  .square-head > .page-title {
-    display: none;
-  }
-  .square-dialog:not(.in-item):not(.in-mine) .square-head-actions {
-    flex: 1;
-    min-width: 0;
-    margin-left: 0;
-  }
-  .square-dialog.in-item .square-head {
-    margin-bottom: var(--s-3);
-    border-bottom: 1px solid var(--border-subtle);
-  }
-  .square-search {
-    flex: 1;
-    width: auto;
-    min-width: 0;
+  .square-dialog.in-item .square-scroll {
+    grid-row: 2;
   }
   .square-inner {
-    padding: 0 var(--s-3) var(--s-5);
+    padding: var(--s-3) var(--s-3) var(--s-5);
   }
   .square-gallery {
     grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
@@ -1705,6 +1718,17 @@
   }
   .square-detail-top {
     gap: var(--s-3);
+  }
+  .square-mine-tags {
+    flex: none;
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+  .square-status-pill {
+    padding: 1px 5px;
+  }
+  .square-mine-actions {
+    gap: 4px;
   }
   .square-publish-dialog {
     width: 100vw;
@@ -1729,14 +1753,17 @@
     display: flex;
     align-items: center;
     gap: var(--s-1);
-    min-height: 44px;
+    height: var(--header-h);
+    min-height: var(--header-h);
     padding: 0 var(--s-3);
+    background: var(--bg-sunken);
     border-bottom: 1px solid var(--border-subtle);
   }
   .square-publish-title {
     font-size: var(--fs-md);
   }
   .square-publish-body {
+    scrollbar-gutter: auto;
     padding: var(--s-3);
   }
   .square-publish-foot {

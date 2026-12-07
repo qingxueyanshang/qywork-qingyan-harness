@@ -1104,7 +1104,9 @@ test('窄屏顶栏返回按钮关闭创作广场；详情页触发浏览器后�
     expect(view.host.querySelector('.square-dialog')?.classList.contains('in-item')).toBe(false)
     expect(squareStore.squareOpen()).toBe(true)
 
-    view.host.querySelector<HTMLButtonElement>('.square-mobile-back')!.click()
+    expect(view.host.querySelector('.square-mobile-bar')).toBeNull()
+    expect(view.host.querySelector('.square-head .square-mobile-back')).not.toBeNull()
+    view.host.querySelector<HTMLButtonElement>('.square-head .square-mobile-back')!.click()
     expect(squareStore.squareOpen()).toBe(false)
     view.close()
   } finally {

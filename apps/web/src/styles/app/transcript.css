@@ -629,6 +629,7 @@
 /* 只有失败行的状态词标红，与分组标题只给失败计数着色一致；「部分完成」「图片未发送」不是失败。 */
 .fold-word {
   flex: none;
+  white-space: nowrap;
 }
 .fold.failed .fold-word {
   color: var(--danger);
@@ -1420,4 +1421,10 @@
   margin-top: var(--s-3);
   color: var(--danger);
   font-size: var(--fs-sm);
+}
+
+@media (max-width: 820px), (pointer: coarse) {
+  .transcript {
+    scrollbar-gutter: auto;
+  }
 }

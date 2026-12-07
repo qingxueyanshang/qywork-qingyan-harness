@@ -15,6 +15,7 @@
  * baseUrl 等长值无法完整显示；高度取固定值，内容超出时在右栏内滚动。
  */
 .settings-dialog {
+  position: relative;
   width: min(1040px, 100%);
   height: min(700px, 100%);
   display: flex;
@@ -29,6 +30,7 @@
   position: relative;
   flex: 1;
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   /* 左内距的唯一定义处。页头在滚动区外、内容在滚动区内，两处必须取同一值才能
@@ -38,7 +40,7 @@
 /* 关闭按钮固定在右上角，**不占用标题行**：它关闭整个弹窗，不属于当前页的操作。
    定位基准是内容区而不是弹窗，因此窄屏时（类目栏位于顶部）它随内容区位于
    类目栏下方，不会覆盖最后一个类目。 */
-.settings-mobile-bar {
+.settings-mobile-back {
   display: none;
 }
 .settings-close {
@@ -437,8 +439,10 @@
   flex-direction: column;
   align-items: flex-start;
   gap: var(--s-3);
+  min-width: 0;
   font-size: var(--fs-sm);
   color: var(--danger);
+  overflow-wrap: anywhere;
 }
 
 /* 同一页中的第二组：模型档案。以分隔线与小标题分段，
@@ -722,11 +726,13 @@ textarea.code-area::placeholder {
  * 标签在左，落盘路径位于行尾。 */
 .scope-tabs {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--s-2) var(--s-4);
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--s-3);
+  min-width: 0;
 }
 .scope-tab-strip {
+  flex: none;
   display: flex;
   gap: var(--s-4);
 }
@@ -1000,6 +1006,10 @@ textarea.code-area::placeholder {
   /* 生成表格的五列共用紧凑留白，使型号、操作和参数按钮在设置弹窗内完整显示。 */
   padding: 2px 6px;
   white-space: nowrap;
+}
+.lib-table.media thead th {
+  padding-top: 5px;
+  padding-bottom: 5px;
 }
 /* 覆盖对话表按列序固定的列宽。 */
 .lib-table.media th:nth-child(n) {
@@ -1304,10 +1314,13 @@ textarea.code-area::placeholder {
   display: flex;
   flex-direction: column;
   gap: var(--s-2);
+  min-width: 0;
   margin: 0;
   font-size: var(--fs-xs);
   color: var(--text-tertiary);
   line-height: 1.6;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .settings-notices.bad {
   color: var(--danger);
@@ -1613,11 +1626,23 @@ textarea.code-area::placeholder {
   display: flex;
   align-items: center;
   gap: var(--s-3);
+  min-width: 0;
+}
+.schedule-meta > .field-hint {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.schedule-meta > .field-hint:first-child {
+  flex: none;
 }
 .schedule-actions {
+  flex: none;
   margin-left: auto;
   display: flex;
   gap: var(--s-2);
+  white-space: nowrap;
 }
 
 /* ── 用量账本 ── */
@@ -1664,26 +1689,28 @@ textarea.code-area::placeholder {
   border-radius: var(--r-lg);
 }
 .usage-table {
+  --usage-cell-px: var(--s-3);
+  --usage-edge-px: var(--s-4);
   width: 100%;
   border-collapse: collapse;
   font-size: var(--fs-sm);
 }
 .usage-table th,
 .usage-table td {
-  padding: 4px var(--s-3);
+  padding: 4px var(--usage-cell-px);
   text-align: left;
   white-space: nowrap;
 }
 .usage-table th:first-child,
 .usage-table td:first-child {
-  padding-left: var(--s-4);
+  padding-left: var(--usage-edge-px);
 }
 .usage-table th:last-child,
 .usage-table td:last-child {
-  padding-right: var(--s-4);
+  padding-right: var(--usage-edge-px);
 }
 .usage-table thead th {
-  padding: 5px var(--s-3);
+  padding: 5px var(--usage-cell-px);
   border-bottom: 1px solid var(--border-default);
   background: var(--bg-inset);
   color: var(--text-tertiary);
@@ -1946,42 +1973,60 @@ textarea.code-area::placeholder {
   .settings-dialog {
     width: 100%;
     height: 100%;
-    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: var(--header-h) var(--header-h) minmax(0, 1fr);
     border: 0;
     border-radius: 0;
     box-shadow: none;
     padding-top: var(--safe-top);
     padding-bottom: var(--safe-bottom);
   }
+  .settings-pane {
+    display: contents;
+    --settings-inset: var(--s-3);
+  }
   .settings-close {
     display: none;
   }
-  .settings-mobile-bar {
-    flex: none;
+  .settings-mobile-back {
+    display: grid;
+    margin-left: -6px;
+  }
+  .page-head {
+    grid-row: 1;
     display: flex;
     align-items: center;
-    gap: var(--s-1);
-    min-height: 44px;
-    padding: 0 var(--s-3);
+    height: var(--header-h);
+    padding: 0 var(--settings-inset);
     background: var(--bg-sunken);
     border-bottom: 1px solid var(--border-subtle);
   }
-  .settings-mobile-back {
-    margin-left: -6px;
+  .page-head-row {
+    width: 100%;
+    min-width: 0;
+    gap: var(--s-2);
   }
-  .settings-mobile-title {
+  .page-title {
+    flex: none;
     font-size: var(--fs-md);
-    font-weight: 600;
-    color: var(--text-primary);
+    transform: none;
+  }
+  .page-desc {
+    font-size: var(--fs-xs);
   }
   .settings-nav {
+    grid-row: 2;
     width: auto;
+    height: var(--header-h);
     flex-direction: row;
     align-items: center;
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: none;
-    padding: 6px var(--s-3);
+    padding: 0 var(--settings-inset);
     border-right: none;
     border-bottom: 1px solid var(--border-subtle);
   }
@@ -1994,7 +2039,8 @@ textarea.code-area::placeholder {
   }
   .settings-nav .nav-item {
     width: auto;
-    padding: 5px 10px;
+    height: 26px;
+    padding: 0 var(--s-2);
     font-size: var(--fs-sm);
     white-space: nowrap;
   }
@@ -2004,30 +2050,27 @@ textarea.code-area::placeholder {
     border-top: none;
     border-left: 1px solid var(--border-subtle);
   }
-  .settings-pane {
-    --settings-inset: var(--s-3);
-  }
   .settings-scroll {
+    grid-row: 3;
     scrollbar-gutter: auto;
   }
-  .page-head {
-    padding: var(--s-3) var(--settings-inset) var(--s-2);
-  }
-  .page-title {
-    font-size: var(--fs-lg);
-  }
-  .page-desc {
-    font-size: var(--fs-xs);
-  }
   .settings-inner {
-    padding: var(--s-1) var(--settings-inset) var(--s-6);
+    padding: var(--s-3) var(--settings-inset) var(--s-5);
+    gap: var(--s-3);
+  }
+  .settings-block {
+    gap: var(--s-2);
   }
   .app-update-notes {
     padding: var(--s-3) var(--settings-inset) var(--s-4);
   }
-  .settings-inner .setting-row,
+  .settings-inner .setting-row {
+    gap: var(--s-2);
+    padding: 9px var(--s-3);
+  }
   .personal-editor .setting-row {
-    gap: var(--s-3);
+    height: 40px;
+    gap: var(--s-2);
     padding-left: var(--s-3);
     padding-right: var(--s-3);
   }
@@ -2038,14 +2081,55 @@ textarea.code-area::placeholder {
   .setting-row-label {
     font-size: var(--fs-sm);
   }
+  .settings-inner .field input,
+  .settings-inner .field textarea,
+  .settings-inner .setting-row input,
+  .settings-inner .setting-row textarea,
+  .model-row.add input {
+    padding: 4px var(--s-2);
+    font-size: var(--fs-sm);
+  }
+  .settings-inner .setting-row:not(.stack) .setting-row-control input {
+    width: 132px;
+  }
+  .settings-inner .setting-row.stack textarea {
+    max-height: 112px;
+  }
+  textarea.code-area {
+    padding: var(--s-2);
+    max-height: 220px;
+    font-size: var(--fs-xs);
+    line-height: 1.6;
+  }
   .setting-row-control .seg-item {
     padding: 4px var(--s-2);
     font-size: var(--fs-xs);
     white-space: nowrap;
   }
-  .setting-row-control select,
+  .setting-row-control select {
+    width: 132px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+  .scope-tab,
+  .tab-chip,
+  .provider-tab-measure,
+  .provider-more-measure,
+  .usage-chip,
+  .lib-tab {
+    padding-bottom: 5px;
+    font-size: var(--fs-sm);
+  }
+  .module-tool {
+    gap: var(--s-2);
+  }
+  .module-name,
+  .module-summary {
+    font-size: var(--fs-xs);
+  }
   .model-access select {
-    width: 128px;
+    width: 96px;
+    padding: 2px 22px 2px 6px;
   }
   .setting-row .personal-slider input[type="range"] {
     width: 88px;
@@ -2060,11 +2144,82 @@ textarea.code-area::placeholder {
   .model-row {
     padding: var(--s-2) var(--s-3);
   }
+  .model-row-main {
+    gap: 6px;
+  }
+  .model-row-main:has(.model-access) {
+    flex-wrap: nowrap;
+  }
+  .model-id {
+    font-size: var(--fs-xs);
+  }
+  .model-pick {
+    min-width: calc(4em + 8px);
+    padding: 2px 4px;
+  }
+  .model-access {
+    flex: none;
+    margin-left: auto;
+    gap: var(--s-1);
+    white-space: nowrap;
+  }
+  .model-access-label {
+    display: none;
+  }
+  .model-row-main:has(.model-access) .icon-btn {
+    margin-left: 0;
+  }
   .entry-card {
     padding: 10px var(--s-3);
   }
+  .entry-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--fs-sm);
+  }
+  .entry-desc {
+    font-size: var(--fs-xs);
+  }
+  .empty-box {
+    min-height: 112px;
+    max-height: 112px;
+    font-size: var(--fs-xs);
+  }
+  .lib-table {
+    min-width: 600px;
+    font-size: var(--fs-xs);
+  }
+  .lib-table thead .vendor,
+  .lib-params-toggle {
+    font-size: var(--fs-xs);
+  }
+  .schedule-card {
+    padding: var(--s-3);
+  }
+  .schedule-meta {
+    gap: var(--s-2);
+  }
+  .schedule-actions {
+    gap: 6px;
+  }
+  .usage-bar {
+    flex-wrap: nowrap;
+    gap: var(--s-2);
+  }
   .usage-chips {
-    gap: var(--s-3);
+    gap: 10px;
+  }
+  .usage-chip {
+    white-space: nowrap;
+  }
+  .usage-total-cost {
+    font-size: var(--fs-lg);
+  }
+  .usage-table {
+    --usage-cell-px: 6px;
+    --usage-edge-px: 10px;
+    font-size: var(--fs-xs);
   }
   .personal-dialog {
     width: calc(100vw - 24px);

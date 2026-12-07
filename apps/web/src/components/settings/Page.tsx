@@ -1,6 +1,6 @@
 import type { JSX } from 'solid-js'
 import { Show } from 'solid-js'
-import { IconFile } from '../Icons.tsx'
+import { IconChevron, IconFile } from '../Icons.tsx'
 
 /**
  * 设置页的版面构件：页头、分区、条目卡、空态框。
@@ -20,12 +20,35 @@ import { IconFile } from '../Icons.tsx'
  * 说明与标题位于同一行：页头固定在顶部，另起一行会使每一页多占一行高度，
  * 而说明的信息量不足以占用一行。超出宽度时截断（`.page-desc`）。
  */
-export function PageHead(props: { title: string; desc?: string; actions?: JSX.Element }) {
+export function PageHead(props: {
+  title: string
+  desc?: string
+  actions?: JSX.Element
+  onBack?: () => void
+}) {
   return (
     <header class="page-head">
       <div class="page-head-row">
+        <Show when={props.onBack}>
+          {(back) => (
+            <button
+              class="icon-btn settings-mobile-back"
+              type="button"
+              aria-label="返回"
+              onClick={() => back()()}
+            >
+              <IconChevron dir="left" size={16} stroke={1.8} />
+            </button>
+          )}
+        </Show>
         <h2 class="page-title">{props.title}</h2>
-        <Show when={props.desc}>{(d) => <p class="page-desc">{d()}</p>}</Show>
+        <Show when={props.desc}>
+          {(d) => (
+            <p class="page-desc" data-tip={d()}>
+              {d()}
+            </p>
+          )}
+        </Show>
         <Show when={props.actions}>
           <div class="page-head-actions">{props.actions}</div>
         </Show>
