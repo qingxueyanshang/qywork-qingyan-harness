@@ -3346,6 +3346,46 @@ describe('检查点节点', () => {
   })
 })
 
+test('画布编辑的部分完成状态只显示在具体调用上，组标题仍统计失败次数', async () => {
+  const { render } = await import('solid-js/web')
+  const { TranscriptRows } = await import('./transcript/TranscriptRows.tsx')
+  const items = (['success', 'failure'] as const).map((status) => ({
+    id: `canvas-${status}`,
+    kind: 'tool' as const,
+    text: '',
+    toolName: 'edit_canvas',
+    action: {
+      kind: 'write' as const,
+      head: '画布控制',
+      verb: '修改',
+      object: '示例.canvas.json',
+      target: '示例.canvas.json',
+    },
+    status,
+    outcome: {
+      status,
+      executed: true,
+      message: '',
+      ...(status === 'success' ? { resultState: 'partial' as const } : {}),
+    },
+  }))
+  const host = document.createElement('div')
+  const dispose = render(() => <TranscriptRows items={items} />, host as unknown as HTMLElement)
+  try {
+    const group = host.querySelector<HTMLDetailsElement>('details.fold')!
+    const title = group.querySelector(':scope > summary')!.textContent
+    expect(title).toContain('画布控制 2 次，失败 1 次')
+    expect(title).not.toContain('部分完成')
+    group.open = true
+    group.dispatchEvent(new Event('toggle'))
+    await Promise.resolve()
+    const call = group.querySelector('.fold-group > details > summary')
+    expect(call?.textContent).toContain('部分完成')
+  } finally {
+    dispose()
+  }
+})
+
 /** 原始失败形状：收起的工具组标题行尾显示组内合计的「+311 −0」。增删行数只在展开后的各文件行显示。 */
 test('工具组收起时标题行不显示增删行数，展开后文件行显示', async () => {
   const { render } = await import('solid-js/web')

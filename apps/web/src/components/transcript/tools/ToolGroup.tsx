@@ -8,16 +8,16 @@ import { ToolCard } from './ToolCard.tsx'
 
 export function ToolGroup(props: { id: string; members: TranscriptItem[] }) {
   /**
-   * 有问题的调用按状态词计数，与各行行尾的状态词相同（「失败 1 次」「已中断 1 次」「部分完成 1 次」），
-   * 按首次出现的顺序排列。失败类状态单独着色，其余保持默认颜色。
+   * 标题统计调用失败与图片未发送的次数。部分完成是一次批量调用的结果，只在该调用的明细中显示。
    */
   const states = () => {
     const counts = new Map<string, { n: number; failed: boolean }>()
     for (const m of props.members) {
       if (m.kind !== 'tool') continue
-      const word = statusWord(m.status, m.outcome, m.imagesUndelivered)
+      const failed = m.status === 'failure'
+      const word = statusWord(m.status, failed ? m.outcome : undefined, m.imagesUndelivered)
       if (!word) continue
-      const c = counts.get(word) ?? { n: 0, failed: m.status === 'failure' }
+      const c = counts.get(word) ?? { n: 0, failed }
       c.n += 1
       counts.set(word, c)
     }
