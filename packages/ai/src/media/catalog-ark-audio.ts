@@ -84,6 +84,7 @@ export const SEED_AUDIO: MediaModelSpec = {
   ],
   price: {
     currency: 'CNY',
+    schedule: { unit: 'minute', items: [{ rate: 1 }] },
     usageCap: () => ({ seconds: 360 }),
     cost: (u) => (u.seconds === undefined ? null : u.seconds / 60),
   },

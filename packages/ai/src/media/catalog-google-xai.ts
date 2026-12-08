@@ -148,6 +148,14 @@ const xaiVideoParams: MediaParamSpec[] = [
 function tokenPrice(input: number, text: number, media: number): MediaPrice {
   return {
     currency: 'USD',
+    schedule: {
+      unit: '1m_tokens',
+      items: [
+        { label: '输入', rate: input },
+        { label: '文本输出', rate: text },
+        { label: '媒体输出', rate: media },
+      ],
+    },
     cost: (u) =>
       u.inputTokens === undefined ||
       u.outputTextTokens === undefined ||
@@ -160,6 +168,10 @@ function tokenPrice(input: number, text: number, media: number): MediaPrice {
 function veoPrice(rates: Record<string, number>): MediaPrice {
   return {
     currency: 'USD',
+    schedule: {
+      unit: 'second',
+      items: Object.entries(rates).map(([label, rate]) => ({ label, rate })),
+    },
     cost(u) {
       const rate = rates[u.resolution ?? '']
       return rate === undefined || u.seconds === undefined ? null : rate * u.seconds
@@ -174,6 +186,15 @@ function veoPrice(rates: Record<string, number>): MediaPrice {
 /** xAI 成功响应的实际扣费由适配器读取；目录只提供已明确规格的发送前报价。 */
 const xaiImagePrice: MediaPrice = {
   currency: 'USD',
+  schedule: {
+    unit: 'image',
+    items: [
+      { label: '1k 低', rate: 0.04 },
+      { label: '1k 中 / 2k 低', rate: 0.06 },
+      { label: '2k 中', rate: 0.08 },
+      { label: '参考图', rate: 0.01 },
+    ],
+  },
   cost(u) {
     const rate = (
       { '1k:low': 0.04, '2k:low': 0.06, '1k:medium': 0.06, '2k:medium': 0.08 } as Record<
@@ -196,6 +217,15 @@ const xaiVideoUsage: NonNullable<MediaPrice['usageOf']> = (p, inputs) =>
     : null
 const xaiVideoPrice: MediaPrice = {
   currency: 'USD',
+  schedule: {
+    unit: 'second',
+    items: [
+      { label: '480p', rate: 0.08 },
+      { label: '720p', rate: 0.14 },
+      { label: '1080p', rate: 0.25 },
+      { label: '参考图（每张）', rate: 0.01 },
+    ],
+  },
   cost(u) {
     const rate = ({ '480p': 0.08, '720p': 0.14, '1080p': 0.25 } as Record<string, number>)[
       u.resolution ?? ''
@@ -210,6 +240,10 @@ const xaiVideoPrice: MediaPrice = {
 // 只对默认的 480p 且没有输入图片的请求报价，其余金额不明。
 const xaiVideoLitePrice: MediaPrice = {
   currency: 'USD',
+  schedule: {
+    unit: 'second',
+    items: [{ label: '480p', rate: 0.02 }],
+  },
   cost: (u) =>
     u.resolution === '480p' && u.seconds !== undefined && u.inputImages === 0
       ? 0.02 * u.seconds
@@ -274,6 +308,16 @@ const GEMINI_TTS_PROMO_ENDS = Date.UTC(2027, 0, 1)
 function speechPrice(input: number, audio: number): MediaPrice {
   return {
     currency: 'USD',
+    schedule: (at = Date.now()) => {
+      const scale = at < GEMINI_TTS_PROMO_ENDS ? 1 : 2
+      return {
+        unit: '1m_tokens',
+        items: [
+          { label: '输入', rate: input * scale },
+          { label: '音频输出', rate: audio * scale },
+        ],
+      }
+    },
     cost(u) {
       if (u.inputTokens === undefined || u.outputMediaTokens === undefined) return null
       const scale = Date.now() < GEMINI_TTS_PROMO_ENDS ? 1 : 2

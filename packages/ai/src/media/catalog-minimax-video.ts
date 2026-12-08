@@ -29,8 +29,22 @@ function price(
   rates: Record<string, readonly [number, number]>,
   image: { rate: number; free: number },
 ): MediaPrice {
+  const same = Object.values(rates).every(([out, ref]) => out === ref)
   return {
     currency: 'CNY',
+    schedule: {
+      unit: 'second',
+      items: [
+        ...Object.entries(rates).map(([label, [out]]) => ({ label, rate: out })),
+        ...(same
+          ? []
+          : Object.entries(rates).map(([label, [, ref]]) => ({
+              label: `参考视频 ${label}`,
+              rate: ref,
+            }))),
+        { label: `参考图（第 ${image.free + 1} 张起，每张）`, rate: image.rate },
+      ],
+    },
     cost(u) {
       const r = u.resolution === undefined ? undefined : rates[u.resolution]
       if (u.seconds === undefined || !r) return null

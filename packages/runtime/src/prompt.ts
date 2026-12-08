@@ -5,7 +5,7 @@ import {
   type EffortLevel,
   MEDIA_OUTPUTS,
   type MediaOutput,
-  type MediaUnit,
+  type MediaScheduleUnit,
   type MentionStyle,
   type RunContextSegment,
   retryScheduleText,
@@ -413,11 +413,13 @@ export function todoListText(todos: readonly TodoItem[]): string {
 
 const MEDIA_LABEL: Record<MediaOutput, string> = { image: '图像', video: '视频', audio: '音频' }
 
-const BILLING_UNIT: Record<MediaUnit, { mode: string; per: string }> = {
+const BILLING_UNIT: Record<MediaScheduleUnit, { mode: string; per: string }> = {
   image: { mode: '按张计费', per: '张' },
   second: { mode: '按秒计费', per: '秒' },
   request: { mode: '按次计费', per: '次' },
   '10k_chars': { mode: '按万字符计费', per: '万字符' },
+  minute: { mode: '按分钟计费', per: '分钟' },
+  '1m_tokens': { mode: '按百万 token 计费', per: '百万 token' },
 }
 
 /** 积分单价：至多 6 位小数，不补尾零。 */
@@ -429,7 +431,19 @@ function creditRate(n: number): string {
 function mediaBillingNote(spec: MediaModelEntry['spec']): string {
   if (!spec || !('cloud' in spec)) return ''
   const { unit, unitPrice } = spec.cloud
-  if (unit === null) return `官方价 × ${spec.cloud.ratio}，按实际用量计费`
+  if (unit === null) {
+    const schedule = spec.cloud.schedule
+    if (!schedule) return `官方价 × ${spec.cloud.ratio}，按实际用量计费`
+    const { mode, per } = BILLING_UNIT[schedule.unit]
+    const items = schedule.items
+      .map((item) =>
+        item.label
+          ? `${item.label} ${creditRate(item.rate)} 积分`
+          : `${creditRate(item.rate)} 积分/${per}`,
+      )
+      .join('、')
+    return `${mode}，${items}`
+  }
   const { mode, per } = BILLING_UNIT[unit]
   const price =
     typeof unitPrice === 'number'

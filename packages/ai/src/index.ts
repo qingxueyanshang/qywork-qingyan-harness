@@ -81,8 +81,10 @@ export {
   mediaCatalog,
   mediaCost,
   mediaKindsOf,
+  mediaPriceSchedule,
   meterParamsFor,
   quoteMedia,
+  scaleMediaSchedule,
 } from './media/catalog.ts'
 // 内置协议之外的生成协议与渠道：使用方启动时登记；登记的适配器使用下方的请求、任务与结果步骤，与内置适配器同一套
 export {

@@ -66,8 +66,22 @@ export const isCloudMediaKind = (kind: MediaKind): kind is CloudMediaKind =>
 /** 生成型号的计费单位：每张、每秒、每次、每万字符。 */
 export const MEDIA_UNITS = ['image', 'second', 'request', '10k_chars'] as const
 export type MediaUnit = (typeof MEDIA_UNITS)[number]
+/** 官方计价型号的计费基准：四类计费单位，以及每分钟、每百万 token。 */
+export const MEDIA_SCHEDULE_UNITS = [...MEDIA_UNITS, 'minute', '1m_tokens'] as const
+export type MediaScheduleUnit = (typeof MEDIA_SCHEDULE_UNITS)[number]
 /** 单价：一个数，或按分辨率档位的「档位 → 单价」。 */
 export type UnitPrice = number | Readonly<Record<string, number>>
+
+export interface MediaPriceTerm {
+  label?: string
+  rate: number
+}
+
+/** 官方计价型号的价目表：计费基准与各计价项单价。 */
+export interface MediaPriceSchedule {
+  unit: MediaScheduleUnit
+  items: readonly MediaPriceTerm[]
+}
 
 /**
  * 第三方接口公布的价格。金额按站点充值价与分组倍率折算，币种为站点的计价币种。图像每次请求生成一张，按次即按张。
@@ -145,10 +159,10 @@ export interface CloudModelSpec {
   meter: MediaMeterParams
 }
 
-/** 两种售价互斥：单价按单位或档位，在电脑端计量；官方价随实际用量计算，由云端报价。 */
+/** 两种售价互斥：单价按单位或档位，在电脑端计量；官方价随实际用量计算，由云端报价，清单附折算后的价目表供展示。 */
 export type CloudMediaPricing =
   | { unit: MediaUnit; unitPrice: UnitPrice }
-  | { unit: null; unitPrice: null; ratio: number }
+  | { unit: null; unitPrice: null; ratio: number; schedule?: MediaPriceSchedule }
 
 export interface CloudMediaSpec {
   cloud: { spec: CloudModelSpec } & CloudMediaPricing
@@ -411,8 +425,29 @@ export function cloudMediaSpecProblem(value: unknown, kind: MediaKind): string |
   const spec = cloudModelSpecProblem(c.spec, mediaKindOutput(kind))
   if (spec) return spec
   const positive = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && n > 0
-  if (c.unit === null && c.unitPrice === null)
-    return positive(c.ratio) ? null : '官方价的售价倍率须为正数'
+  if (c.unit === null && c.unitPrice === null) {
+    if (!positive(c.ratio)) return '官方价的售价倍率须为正数'
+    if (c.schedule !== undefined) {
+      const s = c.schedule
+      if (
+        !s ||
+        typeof s !== 'object' ||
+        !MEDIA_SCHEDULE_UNITS.includes(s.unit as MediaScheduleUnit) ||
+        !Array.isArray(s.items) ||
+        !s.items.length ||
+        !s.items.every(
+          (item) =>
+            item &&
+            typeof item === 'object' &&
+            (item.label === undefined ||
+              (typeof item.label === 'string' && item.label.trim() !== '')) &&
+            positive(item.rate),
+        )
+      )
+        return '官方价目表不合法'
+    }
+    return null
+  }
   if (!MEDIA_UNITS.includes(c.unit as MediaUnit)) return '计费单位不是有效值'
   const price = c.unitPrice
   if (

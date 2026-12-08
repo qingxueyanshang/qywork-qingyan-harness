@@ -221,6 +221,22 @@ beforeAll(async () => {
             price: { input: 100, output: 200, cacheRead: 0.0175, cacheWrite: 0 },
           },
           {
+            output: 'image',
+            id: 'doubao-seedream-5-5-261028',
+            unit: null,
+            unitPrice: null,
+            ratio: 0.8,
+            schedule: {
+              unit: 'image',
+              items: [
+                { label: '1K/1.5K', rate: 0.104 },
+                { label: '2K', rate: 0.184 },
+                { label: '4K', rate: 0.416 },
+                { label: '参考图', rate: 0.04 },
+              ],
+            },
+          },
+          {
             output: 'video',
             id: 'doubao-seedance-2-0-260128',
             unit: 'second',
@@ -445,7 +461,13 @@ test('登录表单：密码错误时显示原因；登录成功后弹窗显示�
   expect(
     [...(relay?.querySelectorAll('td') ?? [])].slice(2, 6).map((td) => td.textContent),
   ).toEqual(['100', '200', '0.0175', '0'])
-  // 生成型号按类别单独成表：参数、计费单位与逐档单价；模型目录中没有该型号时参数为「—」。
+  // 生成型号按类别单独成表：参数、计费单位与逐档单价；官方价按倍率换算为具体积分，不显示「官方价」「×倍率」。
+  const seedream = [...view.host.querySelectorAll('tr')].find((r) =>
+    r.textContent?.includes('doubao-seedream-5-5-261028'),
+  )
+  expect(
+    [...(seedream?.querySelectorAll('td') ?? [])].slice(1, 4).map((td) => td.textContent),
+  ).toEqual(['—', '每张', '1K/1.5K 0.104 · 2K 0.184 · 4K 0.416 · 参考图 0.04'])
   expect(view.text()).toContain('视频')
   const seedance = [...view.host.querySelectorAll('tr')].find((r) =>
     r.textContent?.includes('doubao-seedance-2-0-260128'),

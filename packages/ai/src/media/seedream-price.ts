@@ -34,6 +34,15 @@ const tierPixels: Readonly<Record<string, number>> = {
 
 export const seedream55Price: MediaPrice = {
   currency: 'CNY',
+  schedule: {
+    unit: 'image',
+    items: [
+      { label: '1K/1.5K', rate: 0.13 },
+      { label: '2K', rate: 0.23 },
+      { label: '4K', rate: 0.52 },
+      { label: '参考图', rate: 0.05 },
+    ],
+  },
   usageCap: (_, inputs) => ({ images: 1, inputImages: inputs.images, outputPixels: [8_294_400] }),
   cost(u) {
     if (!u.images || u.inputImages === undefined) return null

@@ -79,7 +79,12 @@ type CatalogMediaModel = CloudMediaPricing & {
 /** 不向本地配置复制清单中计价之外的字段。 */
 function mediaPricing(m: CatalogMediaModel): CloudMediaPricing {
   return m.unit === null
-    ? { unit: null, unitPrice: null, ratio: m.ratio }
+    ? {
+        unit: null,
+        unitPrice: null,
+        ratio: m.ratio,
+        ...(m.schedule ? { schedule: m.schedule } : {}),
+      }
     : { unit: m.unit, unitPrice: m.unitPrice }
 }
 

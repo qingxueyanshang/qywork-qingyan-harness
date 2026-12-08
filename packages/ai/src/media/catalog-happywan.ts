@@ -110,8 +110,21 @@ const INPUTS: MediaModelSpec['inputs'] = {
 
 /** 每档分别列出输入与输出秒价。百炼的 duration 已含输入时长，不能再叠加输入秒数。 */
 function price(rates: Readonly<Record<string, readonly [number, number]>>): MediaPrice {
+  const same = Object.values(rates).every(([input, output]) => input === output)
   return {
     currency: 'CNY',
+    schedule: {
+      unit: 'second',
+      items: same
+        ? Object.entries(rates).map(([label, [, output]]) => ({ label, rate: output }))
+        : [
+            ...Object.entries(rates).map(([label, [, output]]) => ({ label, rate: output })),
+            ...Object.entries(rates).map(([label, [input]]) => ({
+              label: `参考视频 ${label}`,
+              rate: input,
+            })),
+          ],
+    },
     usageCap(p, inputs) {
       const inputSeconds = inputs.videos ? 45 : 0
       const seconds = typeof p.duration === 'number' && p.duration > 0 ? p.duration : 45

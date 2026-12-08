@@ -8,6 +8,13 @@ const price = (input: number): MediaPrice => {
   return {
     currency: 'CNY',
     tokenRates,
+    schedule: {
+      unit: '1m_tokens',
+      items: [
+        { label: '输入', rate: input },
+        { label: '输出', rate: 12 },
+      ],
+    },
     // Next 当前文档只返回 duration；缺少任一 Token 计量时金额未知，不按时长推算。
     cost: (u) =>
       u.inputTokens === undefined || u.outputTokens === undefined
@@ -58,6 +65,7 @@ const watermark: MediaParamSpec = {
 // Plus 按输入字符计价，每万字符 ¥1.4；接口未回报字符数时金额不明。
 const plusPrice: MediaPrice = {
   currency: 'CNY',
+  schedule: { unit: '10k_chars', items: [{ rate: 1.4 }] },
   cost: (u) => (u.characters === undefined ? null : (u.characters / 10_000) * 1.4),
 }
 // 音色列表中 Plus 只有四个系统音色，使用列表之外的音色时接口返回 InvalidParameter。

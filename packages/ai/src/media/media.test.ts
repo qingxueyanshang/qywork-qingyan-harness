@@ -10,7 +10,15 @@
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
 import { activeMediaParams, BUILTIN_MEDIA_KINDS, type MediaKind } from '@qywork/core'
-import { findMediaModel, lookupMediaModel, mediaCost, quoteMedia } from './catalog.ts'
+import {
+  findMediaModel,
+  lookupMediaModel,
+  mediaCatalog,
+  mediaCost,
+  mediaPriceSchedule,
+  quoteMedia,
+  scaleMediaSchedule,
+} from './catalog.ts'
 import { buildMediaAdapter } from './index.ts'
 import { validateMediaCall } from './params.ts'
 import { MediaError, type MediaUsage } from './types.ts'
@@ -876,5 +884,37 @@ describe('计价', () => {
   /** 经第三方接口调用的价格以该接口为准，回退时不保留目录中的官方价。 */
   test('按 id 回退到其他协议时不带单价', () => {
     expect(lookupMediaModel('doubao-seedance-2-5-260628', 'openai_videos').price).toBeUndefined()
+  })
+
+  test('目录中有官方价的生成型号均具备结构化价目表，并可按倍率换算为积分单价', () => {
+    const priced = mediaCatalog().filter((m) => m.price !== undefined)
+    expect(priced.length).toBeGreaterThan(0)
+    for (const m of priced) {
+      const schedule = mediaPriceSchedule(m.price)
+      expect(schedule).not.toBeNull()
+      expect(schedule!.items.length).toBeGreaterThan(0)
+      for (const item of schedule!.items) {
+        expect(item.rate).toBeGreaterThan(0)
+      }
+    }
+    const sd55 = mediaPriceSchedule(findMediaModel('doubao-seedream-5-5-261028')?.price)!
+    expect(sd55).toEqual({
+      unit: 'image',
+      items: [
+        { label: '1K/1.5K', rate: 0.13 },
+        { label: '2K', rate: 0.23 },
+        { label: '4K', rate: 0.52 },
+        { label: '参考图', rate: 0.05 },
+      ],
+    })
+    expect(scaleMediaSchedule(sd55, 0.8)).toEqual({
+      unit: 'image',
+      items: [
+        { label: '1K/1.5K', rate: 0.104 },
+        { label: '2K', rate: 0.184 },
+        { label: '4K', rate: 0.416 },
+        { label: '参考图', rate: 0.04 },
+      ],
+    })
   })
 })

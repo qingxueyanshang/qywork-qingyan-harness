@@ -5,6 +5,8 @@ import {
   type CloudState,
   MEDIA_OUTPUTS,
   type MediaOutput,
+  type MediaPriceSchedule,
+  type MediaScheduleUnit,
   type MediaUnit,
   type UnitPrice,
 } from '@qywork/core'
@@ -420,6 +422,11 @@ const UNIT_LABEL: Record<MediaUnit, string> = {
   request: '每次',
   '10k_chars': '每万字符',
 }
+const SCHEDULE_UNIT_LABEL: Record<MediaScheduleUnit, string> = {
+  ...UNIT_LABEL,
+  minute: '每分钟',
+  '1m_tokens': '每百万 token',
+}
 
 /** 计量单位的名称：「30 秒」「2 张」「0.12 万字符」。 */
 const METER_UNIT: Record<MediaUnit, string> = {
@@ -440,6 +447,15 @@ function unitPriceText(p: UnitPrice): string {
   if (typeof p === 'number') return formatUnitPrice(p)
   return Object.entries(p)
     .map(([tier, credits]) => `${tier} ${formatUnitPrice(credits)}`)
+    .join(' · ')
+}
+
+/** 官方价按倍率折算后的积分价目表：一个数，或逐项「项目 单价」。 */
+function schedulePriceText(s: MediaPriceSchedule): string {
+  return s.items
+    .map((item) =>
+      item.label ? `${item.label} ${formatUnitPrice(item.rate)}` : formatUnitPrice(item.rate),
+    )
     .join(' · ')
 }
 
@@ -482,9 +498,19 @@ function MediaTables(props: {
                       <tr>
                         <td>{modelName(props.provider, m.id)}</td>
                         <td>{mediaParams(props.provider, m.id)}</td>
-                        <td>{m.unit === null ? '官方价' : UNIT_LABEL[m.unit]}</td>
+                        <td>
+                          {m.unit === null
+                            ? m.schedule
+                              ? SCHEDULE_UNIT_LABEL[m.schedule.unit]
+                              : '—'
+                            : UNIT_LABEL[m.unit]}
+                        </td>
                         <td class="num">
-                          {m.unit === null ? `×${m.ratio}` : unitPriceText(m.unitPrice)}
+                          {m.unit === null
+                            ? m.schedule
+                              ? schedulePriceText(m.schedule)
+                              : formatRatio(m.ratio)
+                            : unitPriceText(m.unitPrice)}
                         </td>
                         <td class="account-default">
                           <DefaultToggle

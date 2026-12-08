@@ -29,6 +29,8 @@ import {
   type MediaMeterParams,
   type MediaOperation,
   type MediaParamSpec,
+  type MediaPriceSchedule,
+  type MediaPriceTerm,
   type MediaQuote,
   type MediaUnit,
   type MentionStyle,
@@ -141,6 +143,8 @@ export interface MediaPrice {
   currency: Currency
   /** 每百万输入、输出 Token 单价，与实际用量计价共用。 */
   tokenRates?: { input: number; output: number }
+  /** 公布的结构化价目表，供云端后台与账号界面按倍率折算展示。 */
+  schedule?: MediaPriceSchedule | ((at?: number) => MediaPriceSchedule)
   /** 缺少计价所需的计量时返回 null。 */
   cost(u: MediaUsage): number | null
   /**
@@ -178,6 +182,29 @@ export function quoteMedia(
   const usage = price.usageOf({ ...defaults, ...params }, inputs)
   const cost = usage ? price.cost(usage) : null
   return cost !== null && cost > 0 ? { cost, currency: price.currency } : null
+}
+
+/** 读取官方价的结构化价目表；未声明时返回 null。 */
+export function mediaPriceSchedule(
+  price: MediaPrice | undefined,
+  at = Date.now(),
+): MediaPriceSchedule | null {
+  if (!price?.schedule) return null
+  return typeof price.schedule === 'function' ? price.schedule(at) : price.schedule
+}
+
+/** 按倍率折算价目表中的各项单价，保留最多 6 位小数。 */
+export function scaleMediaSchedule(
+  schedule: MediaPriceSchedule,
+  ratio: number,
+): MediaPriceSchedule {
+  return {
+    unit: schedule.unit,
+    items: schedule.items.map((item) => ({
+      ...(item.label !== undefined ? { label: item.label } : {}),
+      rate: Math.round(item.rate * ratio * 1e6) / 1e6,
+    })),
+  }
 }
 
 /**
@@ -260,6 +287,14 @@ const imageTokenPrice = (
   output: number,
 ): MediaPrice => ({
   currency,
+  schedule: {
+    unit: '1m_tokens',
+    items: [
+      { label: '文字输入', rate: text },
+      { label: '图片输入', rate: image },
+      { label: '图片输出', rate: output },
+    ],
+  },
   cost: (u) =>
     u.outputTokens === undefined
       ? null
@@ -267,6 +302,10 @@ const imageTokenPrice = (
           (u.inputImageTokens ?? 0) * image +
           u.outputTokens * output) /
         1e6,
+})
+const flatImagePrice = (currency: Currency, rate: number): MediaPrice => ({
+  ...perImage(currency, () => rate),
+  schedule: { unit: 'image', items: [{ rate }] },
 })
 const gptImagePrice = imageTokenPrice('USD', 5, 8, 30)
 // MiniMax 价格页（2026-11-11 核对）：H3-Image 文本输入 ¥15、图片输入 ¥10、图片输出 ¥25，每百万 token；
@@ -277,8 +316,8 @@ const seedreamTieredPrice = (
   low: number,
   high: number,
   input: { rate: number; firstInputFree?: boolean },
-) =>
-  perImage(
+): MediaPrice => ({
+  ...perImage(
     'CNY',
     (u) =>
       u.outputTokens === undefined || !u.images
@@ -287,32 +326,61 @@ const seedreamTieredPrice = (
           ? low
           : high,
     input,
-  )
+  ),
+  schedule: {
+    unit: 'image',
+    items: [
+      { label: '1K/1.5K', rate: low },
+      { label: '2K', rate: high },
+      { label: input.firstInputFree ? '参考图（第 2 张起）' : '参考图', rate: input.rate },
+    ],
+  },
+})
 const seedreamFlashPrice: MediaPrice = {
-  ...perImage('CNY', () => 0.12),
+  ...flatImagePrice('CNY', 0.12),
   // 每次生成一张，输入图免费。
   usageOf: (_params, inputs) => ({ images: 1, inputImages: inputs.images }),
 }
 // 百炼「模型调用价格」：千问图像 3.0 Pro 输出 1k ¥0.25、2k ¥0.5，3.0 输出 ¥0.18，输入均 ¥0.02 每张；
 // 发送前按指定尺寸计算档位，成功后仍按接口回报的 `output_image_type` 记账。
-const qwenImagePrice = (rates: Record<string, number>): MediaPrice => ({
-  ...perImage('CNY', (u) => tier(rates, u.imageTier), { rate: 0.02 }),
-  usageOf: (p, inputs) => {
-    const size = typeof p.size === 'string' ? /^(\d+)\*(\d+)$/.exec(p.size) : null
-    if (!size) return null
-    const pixels = Number(size[1]) * Number(size[2])
-    if (!(pixels > 0)) return null
-    return {
-      images: Number(p.n),
-      inputImages: inputs.images,
-      imageTier: pixels <= 2_250_000 ? 'qima_output_1k' : 'qima_output_2k',
-    }
-  },
-})
+const qwenImagePrice = (rates: Record<string, number>): MediaPrice => {
+  const r1 = rates.qima_output_1k
+  const r2 = rates.qima_output_2k
+  return {
+    ...perImage('CNY', (u) => tier(rates, u.imageTier), { rate: 0.02 }),
+    schedule: {
+      unit: 'image',
+      items:
+        r1 !== undefined && r2 !== undefined && r1 === r2
+          ? [
+              { label: '输出', rate: r1 },
+              { label: '参考图', rate: 0.02 },
+            ]
+          : [
+              ...Object.entries(rates).map(([k, rate]) => ({
+                label: k === 'qima_output_1k' ? '1K' : k === 'qima_output_2k' ? '2K' : k,
+                rate,
+              })),
+              { label: '参考图', rate: 0.02 },
+            ],
+    },
+    usageOf: (p, inputs) => {
+      const size = typeof p.size === 'string' ? /^(\d+)\*(\d+)$/.exec(p.size) : null
+      if (!size) return null
+      const pixels = Number(size[1]) * Number(size[2])
+      if (!(pixels > 0)) return null
+      return {
+        images: Number(p.n),
+        inputImages: inputs.images,
+        imageTier: pixels <= 2_250_000 ? 'qima_output_1k' : 'qima_output_2k',
+      }
+    },
+  }
+}
 // 千问图像 2.1 Pro（2026-10-14 核对官方型号页）：北京地域每张输出 ¥0.25，参考图不另计费。
 // 2.1 Turbo（2026-11-11 核对价格页）：北京地域每张输出 ¥0.1。
 const qwenImage21Price = (rate: number): MediaPrice => ({
-  ...perImage('CNY', () => rate),
+  ...flatImagePrice('CNY', rate),
   usageOf: (p) => ({ images: Number(p.n) }),
 })
 // 万相图像 2.7 Pro ¥0.50、2.7 ¥0.20 每张，只按输出计费。
@@ -320,6 +388,10 @@ const qwenImage21Price = (rate: number): MediaPrice => ({
 // 3.0 原价 ¥0.3、¥0.6、¥1.2，价目页标「限时 7 折」且未写截止日期（2026-11-11 核对），目录按折后价填写。
 const wanVideoPrice = (rates: Record<string, number>): MediaPrice => ({
   ...perSecond('CNY', (u) => tier(rates, u.resolution)),
+  schedule: {
+    unit: 'second',
+    items: Object.entries(rates).map(([label, rate]) => ({ label, rate })),
+  },
   // 有参考视频时计费秒数含输入视频时长，发送前无法确定，不估算；-1（由模型决定）同样不估算。
   usageOf: (p, inputs) => {
     const seconds = Number(p.duration)
@@ -329,29 +401,50 @@ const wanVideoPrice = (rates: Record<string, number>): MediaPrice => ({
 })
 // 火山方舟「模型价格」：Seedance 每百万 token，按输出分辨率与输入是否含视频分档；480p 与 720p 同价。
 // 2.5 的 4K 与 2.5 Flash 于 2026-11-20 核对。
-const seedancePrice = (rates: Record<string, [number, number]>) =>
-  perMillionOutputTokens('CNY', (u) => {
+const seedancePrice = (rates: Record<string, [number, number]>): MediaPrice => ({
+  ...perMillionOutputTokens('CNY', (u) => {
     const pair = rates[seedanceTier(u.resolution) ?? '']
     return pair ? pair[u.videoInput ? 1 : 0] : undefined
-  })
+  }),
+  schedule: {
+    unit: '1m_tokens',
+    items: Object.entries(rates).flatMap(([tierName, [plain, withVideo]]) => {
+      const label = tierName === '720p' ? '480p/720p' : tierName
+      return [
+        { label, rate: plain },
+        { label: `${label}（含视频）`, rate: withVideo },
+      ]
+    }),
+  },
+})
 // 百炼「模型调用价格」：千问语音合成 3 按输入字符 ¥0.8 每万字符（一个汉字计 2 个字符，接口回报值已按此计算），输出不计费。
 const qwenSpeechPrice: MediaPrice = {
   currency: 'CNY',
+  schedule: { unit: '10k_chars', items: [{ rate: 0.8 }] },
   cost: (u) => (u.characters === undefined ? null : (u.characters / 10_000) * 0.8),
 }
 // 百炼「模型调用价格」：可灵 3.0 按秒，按清晰度（std 720P / pro 1080P / 4k）、有无声音、有无参考视频分档。
 // 无声 ¥0.6 / ¥0.8 / ¥3.0，有声 ¥0.9 / ¥1.2 / ¥3.0；Omni 有参考视频（仅支持无声）时与有声同价；Turbo 固定有声 ¥0.8 / ¥1.0。
 const KLING_SILENT = { '720p': 0.6, '1080p': 0.8, '4k': 3.0 }
 const KLING_SOUND = { '720p': 0.9, '1080p': 1.2, '4k': 3.0 }
+const KLING_ITEMS: readonly MediaPriceTerm[] = [
+  { label: '无声 720p', rate: 0.6 },
+  { label: '无声 1080p', rate: 0.8 },
+  { label: '有声 720p', rate: 0.9 },
+  { label: '有声 1080p', rate: 1.2 },
+  { label: '4k', rate: 3.0 },
+]
 /** 百炼上可灵的清晰度档位与接口回报的 `SR` 的对应关系（`videoUsage` 将 `SR` 规整为 `720p` / `1080p` / `4k`）。 */
 const KLING_MODE_RESOLUTION: Record<string, string> = { std: '720p', pro: '1080p', '4k': '4k' }
 const klingBailianPrice = (
   rates: (u: MediaUsage) => Record<string, number> | undefined,
+  items: readonly MediaPriceTerm[],
 ): MediaPrice => ({
   ...perSecond('CNY', (u) => {
     const table = rates(u)
     return table ? tier(table, u.resolution) : undefined
   }),
+  schedule: { unit: 'second', items },
   // 有参考视频时时长由输入视频决定（编辑）或另有上限，不估算。
   usageOf: (p, inputs) => {
     const seconds = Number(p.duration)
@@ -1462,7 +1555,7 @@ const SEEDS: readonly MediaModelSpec[] = [
     ['generate'],
     { maxImages: 0, maxVideos: 0, transport: 'json' },
     museImageParams,
-    { ...perImage('USD', () => 0.01), usageOf: (p) => ({ images: Number(p.n) }) },
+    { ...flatImagePrice('USD', 0.01), usageOf: (p) => ({ images: Number(p.n) }) },
   ),
   spec(
     'MiniMax-H3-Image',
@@ -1570,7 +1663,7 @@ const SEEDS: readonly MediaModelSpec[] = [
     IMAGE_OPERATIONS,
     { maxImages: 9, maxVideos: 0, transport: 'json' },
     wanImageParams(true),
-    perImage('CNY', () => 0.5),
+    flatImagePrice('CNY', 0.5),
     undefined,
     { openai_images: { params: compatibleImageParams(wanImageParams(true)) } },
   ),
@@ -1582,7 +1675,7 @@ const SEEDS: readonly MediaModelSpec[] = [
     IMAGE_OPERATIONS,
     { maxImages: 9, maxVideos: 0, transport: 'json' },
     wanImageParams(false),
-    perImage('CNY', () => 0.2),
+    flatImagePrice('CNY', 0.2),
     undefined,
     { openai_images: { params: compatibleImageParams(wanImageParams(false)) } },
   ),
@@ -1694,8 +1787,9 @@ const SEEDS: readonly MediaModelSpec[] = [
       ],
     },
     [...klingBailianParams({ modes: ['std', 'pro', '4k'], audio: true }), klingBailianVideoType],
-    klingBailianPrice((u) =>
-      u.videoInput || u.audio ? KLING_SOUND : u.audio === false ? KLING_SILENT : undefined,
+    klingBailianPrice(
+      (u) => (u.videoInput || u.audio ? KLING_SOUND : u.audio === false ? KLING_SILENT : undefined),
+      KLING_ITEMS,
     ),
   ),
   spec(
@@ -1706,8 +1800,9 @@ const SEEDS: readonly MediaModelSpec[] = [
     ['text_to_video', 'image_to_video', 'first_last_frame'],
     { ...NO_INPUTS, inlineImages: false },
     klingBailianParams({ modes: ['std', 'pro', '4k'], audio: true }),
-    klingBailianPrice((u) =>
-      u.audio ? KLING_SOUND : u.audio === false ? KLING_SILENT : undefined,
+    klingBailianPrice(
+      (u) => (u.audio ? KLING_SOUND : u.audio === false ? KLING_SILENT : undefined),
+      KLING_ITEMS,
     ),
   ),
   spec(
@@ -1718,7 +1813,13 @@ const SEEDS: readonly MediaModelSpec[] = [
     ['text_to_video', 'image_to_video'],
     { ...NO_INPUTS, inlineImages: false },
     klingBailianParams({ modes: ['std', 'pro'], audio: false }),
-    klingBailianPrice(() => ({ '720p': 0.8, '1080p': 1.0 })),
+    klingBailianPrice(
+      () => ({ '720p': 0.8, '1080p': 1.0 }),
+      [
+        { label: '720p', rate: 0.8 },
+        { label: '1080p', rate: 1.0 },
+      ],
+    ),
   ),
   spec(
     'kling-4.0',

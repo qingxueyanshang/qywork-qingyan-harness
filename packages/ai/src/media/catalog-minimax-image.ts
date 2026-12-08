@@ -11,6 +11,7 @@ const RATIOS = ['1:1', '16:9', '4:3', '3:2', '2:3', '3:4', '9:16']
 // 价格页「图像」：image-01 与 image-01-live 每张 ¥0.025，参考图不另计费。
 const price: MediaPrice = {
   currency: 'CNY',
+  schedule: { unit: 'image', items: [{ rate: 0.025 }] },
   cost: (u) => (u.images === undefined ? null : u.images * 0.025),
   usageOf: (p) => ({ images: Number(p.n) }),
 }

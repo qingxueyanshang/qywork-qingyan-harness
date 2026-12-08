@@ -20,6 +20,7 @@ export const MINIMAX_VOICE: MediaParamSpec = {
 // 定价页「语音合成（TTS）」：按输入字符计费，1 个汉字计 2 个字符，接口回报的 usage_characters 已按此计算。
 const price = (perTenThousand: number): MediaPrice => ({
   currency: 'CNY',
+  schedule: { unit: '10k_chars', items: [{ rate: perTenThousand }] },
   cost: (u) => (u.characters === undefined ? null : (u.characters / 10_000) * perTenThousand),
 })
 
