@@ -1140,6 +1140,7 @@ export function GeneratePanel(props: {
             inputs: {
               images: roles.filter((r) => r !== 'video' && r !== 'audio').length,
               videos: roles.filter((r) => r === 'video').length,
+              audios: roles.filter((r) => r === 'audio').length,
             },
           }).then(
             (q) => mine === quoteSeq && setPrice(q),

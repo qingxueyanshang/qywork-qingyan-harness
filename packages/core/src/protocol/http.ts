@@ -12,7 +12,7 @@
  */
 
 import type { ConversationId, MessageId, ProviderRequestId, RunId } from '../domain/ids.ts'
-import type { MediaOutput, MediaUnit, UnitPrice } from '../domain/media.ts'
+import type { CloudMediaPricing, MediaOutput, MediaUnit } from '../domain/media.ts'
 import type {
   ContextBreakdown,
   ContextGroup,
@@ -340,12 +340,7 @@ export type CloudModel =
       official: boolean
       price: { input: number; output: number; cacheRead: number; cacheWrite: number } | null
     }
-  | {
-      output: MediaOutput
-      id: string
-      unit: MediaUnit
-      unitPrice: UnitPrice
-    }
+  | ({ output: MediaOutput; id: string } & CloudMediaPricing)
 
 /** `GET /api/cloud/requests`：云端的一条请求记录，按时间倒序分页。 */
 export interface CloudRequest {

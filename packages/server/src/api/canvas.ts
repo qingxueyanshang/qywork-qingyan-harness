@@ -8,7 +8,7 @@
 
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { lookupMediaModel, MediaError, quoteMedia } from '@qywork/ai'
+import { MediaError } from '@qywork/ai'
 import {
   type CanvasListResponse,
   type CanvasOp,
@@ -21,6 +21,7 @@ import {
 import { makeMediaPort, resolveMediaModel } from '@qywork/runtime'
 import { recordUsage } from '@qywork/store'
 import { CanvasFailure, type CanvasStep } from '../canvas/docs.ts'
+import { canvasMediaQuote } from '../canvas/quote.ts'
 import { type ApiHandler, type ApiRequestDeps, json } from './types.ts'
 
 /** `POST /api/canvas/ops` 的响应体：应用后的画布与本批操作的名称对照表。 */
@@ -246,17 +247,17 @@ export const handleCanvasApi: ApiHandler = async (url, req, d) => {
         provider && model ? { provider, model } : undefined,
       )
       const params = b.params && typeof b.params === 'object' ? b.params : {}
-      const inputs = b.inputs as { images?: unknown; videos?: unknown } | undefined
+      const inputs = b.inputs as { images?: number; videos?: number; audios?: number } | undefined
+      const counts = {
+        images: inputs?.images ?? 0,
+        videos: inputs?.videos ?? 0,
+        audios: inputs?.audios ?? 0,
+      }
+      if (!Object.values(counts).every((n) => Number.isSafeInteger(n) && n >= 0))
+        return invalid('素材数量不合法')
       const res: CanvasQuoteResponse = {
         quote: target
-          ? quoteMedia(
-              lookupMediaModel(target.model, target.kind, target.spec),
-              params as Record<string, unknown>,
-              {
-                images: Number(inputs?.images) || 0,
-                videos: Number(inputs?.videos) || 0,
-              },
-            )
+          ? await canvasMediaQuote(target, params as Record<string, unknown>, counts, req.signal)
           : null,
       }
       return json(res)

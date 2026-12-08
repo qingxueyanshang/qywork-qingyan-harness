@@ -211,6 +211,7 @@ export {
   CLOUD_MEDIA_KIND,
   CLOUD_MEDIA_KINDS,
   type CloudMediaKind,
+  type CloudMediaPricing,
   type CloudMediaSpec,
   type CloudModelSpec,
   catalogPrefixOf,

@@ -284,6 +284,66 @@ describe('画布接口', () => {
     expect(sized.quote).toEqual({ cost: 0.38, currency: 'CNY' })
   })
 
+  test('官方价由云端按当前素材数报价，不发送提示词、素材内容或生成任务', async () => {
+    const { d } = await setup()
+    const calls: unknown[] = []
+    const site = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      async fetch(req) {
+        calls.push([
+          req.method,
+          new URL(req.url).pathname,
+          req.headers.get('authorization'),
+          await req.json(),
+        ])
+        return Response.json({ quote: { currency: 'CREDIT', cost: 0.39 } })
+      },
+    })
+    try {
+      const model = 'qy-0123456789abcdef'
+      d.config.providers.qywork = {
+        kind: 'openai_chat_completions',
+        apiKey: 'device-test',
+        baseUrl: site.url.origin,
+        models: {},
+        media: {
+          [model]: {
+            kind: 'qywork_images',
+            spec: {
+              cloud: {
+                spec: {
+                  operations: ['edit'],
+                  inputs: { maxImages: 2, maxVideos: 0, transport: 'json' },
+                  params: [],
+                  meter: {},
+                },
+                unit: null,
+                unitPrice: null,
+                ratio: 1.5,
+              },
+            },
+          },
+        },
+      }
+      const inputs = { images: 2, videos: 0, audios: 0 }
+      const res = await call(d, '/api/canvas/quote', {
+        output: 'image',
+        model,
+        provider: 'qywork',
+        params: {},
+        inputs,
+        prompt: '私有提示词',
+      })
+      expect(await res.json()).toEqual({ quote: { cost: 0.39, currency: 'CREDIT' } })
+      expect(calls).toEqual([
+        ['POST', '/v1/media/quote', 'Bearer device-test', { model, params: {}, inputs }],
+      ])
+    } finally {
+      await site.stop(true)
+    }
+  })
+
   test('Qwen Audio 生成前提供 Token 单价，不将未知用量显示为零费用', async () => {
     const { d } = await setup()
     d.config.providers.ds!.media!['qwen-audio-3.1-tts-flash'] = { kind: 'dashscope_speech' }

@@ -1045,6 +1045,10 @@ describe('生成模型', () => {
       cloud: { spec: cloudSpec(), unit: 'request', unitPrice: { '480p': 1, '720p': 2 } },
     }
     expect(diagnoseConfig(withCloud(ok))).toEqual([])
+    const official = { spec: cloudSpec(), unit: null, unitPrice: null, ratio: 1.25 }
+    expect(diagnoseConfig(withCloud({ cloud: official }))).toEqual([])
+    for (const bad of [{ ratio: 0 }, { ratio: null }, { unit: 'image' }, { unitPrice: 0.5 }])
+      expect(diagnoseConfig(withCloud({ cloud: { ...official, ...bad } }))).not.toEqual([])
     const problem = (change: (s: ReturnType<typeof cloudSpec>) => unknown, unit = 'request') =>
       diagnoseConfig(withCloud({ cloud: { spec: change(cloudSpec()), unit, unitPrice: 1 } }))[0]
     expect(problem(() => undefined)).toContain('缺少 spec')

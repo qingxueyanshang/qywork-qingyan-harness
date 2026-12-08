@@ -15,7 +15,7 @@ export { MEDIA_UNITS, type MediaUnit, type UnitPrice } from '@qywork/core'
 
 /** 各类别可选的计费单位，第一项为默认值。 */
 export const UNITS_BY_OUTPUT: Readonly<Record<MediaOutput, readonly MediaUnit[]>> = {
-  image: ['image'],
+  image: ['image', 'request'],
   video: ['second', 'request'],
   audio: ['10k_chars', 'request'],
 }

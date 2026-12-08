@@ -85,7 +85,7 @@ export async function quoteCard(input: {
   provider?: string
   model?: string
   params: Record<string, unknown>
-  inputs: { images: number; videos: number }
+  inputs: { images: number; videos: number; audios: number }
 }): Promise<CanvasQuote | null> {
   return (await post<{ quote: CanvasQuote | null }>('/api/canvas/quote', input)).quote
 }

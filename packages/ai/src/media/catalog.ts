@@ -2180,7 +2180,11 @@ export function resolveMediaModel(
       ...(spec.mention ? { mention: spec.mention } : {}),
       ...(spec.resolutionBySize ? { resolutionBySize: spec.resolutionBySize } : {}),
     }
-    return resolved({ ...model, price: unitMediaPrice(model, spec.meter, unit, unitPrice) })
+    return resolved(
+      unit === null
+        ? model
+        : { ...model, price: unitMediaPrice(model, spec.meter, unit, unitPrice) },
+    )
   }
   if (saved && 'base' in saved) {
     const { price: _price, ...rest } = lookupMediaModel(saved.base, kind)

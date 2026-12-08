@@ -144,13 +144,13 @@ export interface CloudModelSpec {
   meter: MediaMeterParams
 }
 
-/** 云端生成型号保存的规格：云端下发的规格，以及计费单位与单价（积分）。由云端型号清单写入。 */
+/** 两种售价互斥：单价按单位或档位，在电脑端计量；官方价随实际用量计算，由云端报价。 */
+export type CloudMediaPricing =
+  | { unit: MediaUnit; unitPrice: UnitPrice }
+  | { unit: null; unitPrice: null; ratio: number }
+
 export interface CloudMediaSpec {
-  cloud: {
-    spec: CloudModelSpec
-    unit: MediaUnit
-    unitPrice: UnitPrice
-  }
+  cloud: { spec: CloudModelSpec } & CloudMediaPricing
 }
 
 /** 生成型号保存的规格来源：渠道规格、对应的目录型号或云端规格。三者互斥，保存在同一字段（`spec`）中。 */
@@ -408,8 +408,10 @@ export function cloudMediaSpecProblem(value: unknown, kind: MediaKind): string |
   if (!c || typeof c !== 'object') return '缺少 cloud'
   const spec = cloudModelSpecProblem(c.spec, mediaKindOutput(kind))
   if (spec) return spec
-  if (!MEDIA_UNITS.includes(c.unit as MediaUnit)) return '计费单位不是有效值'
   const positive = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && n > 0
+  if (c.unit === null && c.unitPrice === null)
+    return positive(c.ratio) ? null : '官方价的售价倍率须为正数'
+  if (!MEDIA_UNITS.includes(c.unit as MediaUnit)) return '计费单位不是有效值'
   const price = c.unitPrice
   if (
     !positive(price) &&

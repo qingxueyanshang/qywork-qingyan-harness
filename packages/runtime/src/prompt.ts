@@ -429,6 +429,7 @@ function creditRate(n: number): string {
 function mediaBillingNote(spec: MediaModelEntry['spec']): string {
   if (!spec || !('cloud' in spec)) return ''
   const { unit, unitPrice } = spec.cloud
+  if (unit === null) return `官方价 × ${spec.cloud.ratio}，按实际用量计费`
   const { mode, per } = BILLING_UNIT[unit]
   const price =
     typeof unitPrice === 'number'

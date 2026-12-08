@@ -31,6 +31,7 @@ import {
   CLOUD_PROTOCOLS_HEADER,
   CLOUD_PROVIDER,
   type CloudAccountOverview,
+  type CloudMediaPricing,
   type CloudModel,
   type CloudModelSpec,
   type CloudRechargeOrder,
@@ -42,11 +43,9 @@ import {
   type CloudUsage,
   log,
   type MediaOutput,
-  type MediaUnit,
   PROVIDER_KINDS,
   type ProviderKind,
   type ReleaseNotes,
-  type UnitPrice,
 } from '@qywork/core'
 import {
   catalogKey,
@@ -68,15 +67,20 @@ const DEFAULT_KIND = 'anthropic_messages'
  * 云端 `/v1/catalog` 中的一个生成型号：对外编号、显示名称、云端下发的规格、计费单位与单价（积分 / 单位）。
  * 清单中的上游协议与规格来源（`protocol`、`spec`）不读取：配置中不保存上游协议与渠道规格。
  */
-interface CatalogMediaModel {
+type CatalogMediaModel = CloudMediaPricing & {
   id: string
   /** 后台填写的显示名称。 */
   displayName: string
   output: MediaOutput
   /** 参数表、能力与计量参数名，不含上游协议与渠道。 */
   cloudSpec: CloudModelSpec
-  unit: MediaUnit
-  unitPrice: UnitPrice
+}
+
+/** 不向本地配置复制清单中计价之外的字段。 */
+function mediaPricing(m: CatalogMediaModel): CloudMediaPricing {
+  return m.unit === null
+    ? { unit: null, unitPrice: null, ratio: m.ratio }
+    : { unit: m.unit, unitPrice: m.unitPrice }
 }
 
 /** 云端 `/v1/catalog`；`media` 在云端未提供生成任务时为空。 */
@@ -95,7 +99,7 @@ function storedMedia(list: readonly CatalogMediaModel[]): Record<string, StoredM
   for (const m of list) {
     media[m.id] = {
       kind: CLOUD_MEDIA_KIND[m.output],
-      spec: { cloud: { spec: m.cloudSpec, unit: m.unit, unitPrice: m.unitPrice } },
+      spec: { cloud: { spec: m.cloudSpec, ...mediaPricing(m) } },
       displayName: m.displayName,
     }
   }
@@ -297,8 +301,7 @@ function cloudModels(list: Catalog): CloudModel[] {
   const media: CloudModel[] = (list.media ?? []).map((m) => ({
     output: m.output,
     id: m.id,
-    unit: m.unit,
-    unitPrice: m.unitPrice,
+    ...mediaPricing(m),
   }))
   return list.models
     .map(

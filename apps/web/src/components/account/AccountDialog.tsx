@@ -471,8 +471,8 @@ function MediaTables(props: {
                   <tr>
                     <th>模型</th>
                     <th>参数</th>
-                    <th>计费单位</th>
-                    <th class="num">单价</th>
+                    <th>计费方式</th>
+                    <th class="num">价格</th>
                     <th />
                   </tr>
                 </thead>
@@ -482,8 +482,10 @@ function MediaTables(props: {
                       <tr>
                         <td>{modelName(props.provider, m.id)}</td>
                         <td>{mediaParams(props.provider, m.id)}</td>
-                        <td>{UNIT_LABEL[m.unit]}</td>
-                        <td class="num">{unitPriceText(m.unitPrice)}</td>
+                        <td>{m.unit === null ? '官方价' : UNIT_LABEL[m.unit]}</td>
+                        <td class="num">
+                          {m.unit === null ? `×${m.ratio}` : unitPriceText(m.unitPrice)}
+                        </td>
                         <td class="account-default">
                           <DefaultToggle
                             on={isDefault(output, m.id)}
