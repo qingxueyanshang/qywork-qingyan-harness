@@ -15,7 +15,8 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { type ToolContext, type ToolOutcome, ToolRegistry } from '@qywork/agent'
+import { openBatchBudget, type ToolContext, type ToolOutcome, ToolRegistry } from '@qywork/agent'
+import { DEFAULT_DENSITY } from '@qywork/ai'
 import type {
   ConversationChangesPageResponse,
   ConversationId,
@@ -113,7 +114,7 @@ async function changesPage(
  */
 async function turn(conversationId: ConversationId, text: string, tags: string[]) {
   if (!runCommand) throw new Error('本机未安装 bash / pwsh / powershell，无法运行本测试')
-  const state = new Map<string, unknown>()
+  const state = openBatchBudget(new Map<string, unknown>(), 200_000, 0)
   const outcomes: ToolOutcome[] = []
   for (const tag of tags) {
     const outcome = await runCommand.fn({ command: command(tag) }, {
@@ -123,6 +124,8 @@ async function turn(conversationId: ConversationId, text: string, tags: string[]
       emit: () => {},
       sink: null,
       port: () => null,
+      density: DEFAULT_DENSITY,
+      contextWindow: 200_000,
       state,
     } as unknown as ToolContext)
     expect(outcome.status).toBe('success')

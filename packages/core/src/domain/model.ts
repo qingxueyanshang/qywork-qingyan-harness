@@ -1257,8 +1257,8 @@ export interface FileChange {
   /** 观察器判定的 created 是估算值：原子保存（先写临时文件再重命名）同样会产生窗口内的创建时间。 */
   changeType: 'created' | 'modified' | 'deleted' | 'renamed'
   /**
-   * 增删行数。文件类工具一定提供；工作区观察器判定的写入（shell、外部 CLI）
-   * 无法取得改动前的内容，两个字段同时缺失。缺失不等于 0：消费方只累加已知的数值，
+   * 增删量。文本按行计数，媒体生成工具每保存一个新文件计为新增 1。
+   * 观察器无法取得改动前的内容时可省略两个字段。缺失不等于 0：消费方只累加已知的数值，
    * 界面上这类行不显示增删数。
    */
   additions?: number
@@ -1266,7 +1266,7 @@ export interface FileChange {
   renamedFrom?: string
 }
 
-/** 一轮中单个文件的净效果。`counted` 表示本轮至少有一次记录带有行数；均未带行数时不显示增删数。 */
+/** 一轮中单个文件的净效果。`counted` 表示本轮至少有一次记录带有增删量。 */
 export interface FoldedFileChange {
   path: string
   changeType: FileChange['changeType']

@@ -119,7 +119,9 @@ describe('generate_image', () => {
     })
     const [name] = await readdir(join(root, 'generated'))
     expect(name).toMatch(/^\d{8}-\d{6}\.png$/)
-    expect(out.fileChanges).toEqual([{ path: `generated/${name}`, changeType: 'created' }])
+    expect(out.fileChanges).toEqual([
+      { path: `generated/${name}`, changeType: 'created', additions: 1, deletions: 0 },
+    ])
     expect(JSON.stringify(out.data)).not.toContain('base64')
     expect(new Uint8Array(await readFile(join(root, 'generated', name!)))).toEqual(PNG)
   })
@@ -166,13 +168,17 @@ describe('generate_image', () => {
       ok: true,
       provider: 'qwen',
       model: 'qwen-image-3.0',
-      files: [
-        { bytes: PNG, mime: 'image/png' },
-        { bytes: PNG, mime: 'image/png' },
-      ],
+      files: Array.from({ length: 4 }, () => ({ bytes: PNG, mime: 'image/png' })),
     }
     const out = await run(root, { prompt: 'x', output: 'out/a.png' })
-    expect(out.fileChanges?.map((c) => c.path)).toEqual(['out/a.png', 'out/a-3.png'])
+    expect(out.fileChanges).toEqual(
+      ['out/a.png', 'out/a-3.png', 'out/a-4.png', 'out/a-5.png'].map((path) => ({
+        path,
+        changeType: 'created',
+        additions: 1,
+        deletions: 0,
+      })),
+    )
     expect(await readFile(join(root, 'out', 'a-2.png'), 'utf8')).toBe('taken')
   })
 

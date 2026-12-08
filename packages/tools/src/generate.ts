@@ -845,7 +845,12 @@ function receipt(
       files,
       ...(outcome.warning ? { warning: outcome.warning } : {}),
     },
-    fileChanges: outcome.files.map((f) => ({ path: f.path, changeType: 'created' as const })),
+    fileChanges: outcome.files.map((f) => ({
+      path: f.path,
+      changeType: 'created' as const,
+      additions: 1,
+      deletions: 0,
+    })),
   }
 }
 

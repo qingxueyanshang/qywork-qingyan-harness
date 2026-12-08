@@ -267,6 +267,33 @@ describe('整轮状态条随轮次显示，不随忙碌状态显示', () => {
     dispose()
   })
 
+  test('生成四张图片时原有的文件按钮显示四个文件及增删量', async () => {
+    const store = await afterPreviousRun()
+    store.setState('todos', [])
+    const { host, dispose } = await mount()
+    store.sendMessage('生成四张图片')
+    store.applyEvent(startedFrame('run_now'))
+    store.applyEvent({
+      seq: 3,
+      at: 0,
+      conversationId: CV,
+      event: {
+        type: 'file.changed',
+        changes: Array.from({ length: 4 }, (_, i) => ({
+          path: `out/${i}.png`,
+          changeType: 'created',
+          additions: 1,
+          deletions: 0,
+        })),
+        runId: 'run_now',
+      },
+    } as never)
+    const buttons = host.querySelectorAll('.changes-chip button')
+    expect(buttons.length).toBe(1)
+    expect(buttons[0]?.textContent).toBe('4 个文件+4-0')
+    dispose()
+  })
+
   /** 原始失败形状：本轮只生成了一份 Office 文档，状态条显示「1 个文件 +0 -0」，变更页对同一文件不显示行数。 */
   test('本轮写入的文件都没有行数时，状态条只显示文件数', async () => {
     const store = await afterPreviousRun()
