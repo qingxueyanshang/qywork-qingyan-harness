@@ -1702,7 +1702,10 @@ describe('画布：生成卡与生成面板', () => {
     )
     expect(node(host, id).querySelector('video')?.src).toContain('completed.mp4')
     expect(node(host, id).querySelector('.canvas-live')).toBeNull()
-    expect(node(host, id).querySelector('[role="alert"]')?.textContent).toContain('生成请求被拒绝')
+    expect(node(host, id).querySelector('[role="alert"]')).toBeNull()
+    const notice = host.querySelector<HTMLDetailsElement>('.canvas-panel .canvas-result-notice')
+    expect(notice?.open).toBe(false)
+    expect(notice?.textContent).toContain('生成请求被拒绝')
     expect(server.runs).toHaveLength(1)
   })
 
@@ -4177,7 +4180,7 @@ describe('画布：生成卡与生成面板', () => {
     expect(host.textContent).not.toContain('内容审核未通过')
   })
 
-  test('一次返回四张图片可逐版切换，部分返回与再次失败都在图片节点内提示', async () => {
+  test('一次返回四张图片可逐版切换，部分返回与再次失败的详情在生成面板中折叠', async () => {
     const core = await import('@qywork/core')
     const store = await import('../../lib/store/index.ts')
     const { host, server, refs } = await mount([
@@ -4227,15 +4230,16 @@ describe('画布：生成卡与生成面板', () => {
     store.setState('canvasVersion', 2)
     await waitFor(
       () =>
-        node(host, id)
-          .querySelector('.canvas-media .canvas-media-notice')
+        host
+          .querySelector('.canvas-result-notice')
           ?.textContent?.includes('请求 4 张，实际返回 1 张') === true,
       () => host.textContent ?? '',
     )
     const panel = host.querySelector<HTMLElement>('.canvas-panel')!
     const editor = panel.querySelector<HTMLElement>('.canvas-prompt')!
-    expect(panel.querySelector('.canvas-media-notice')).toBeNull()
-    expect(host.querySelector('.canvas-result-notice')).toBeNull()
+    const notice = () => panel.querySelector<HTMLDetailsElement>('details.canvas-result-notice')
+    expect(node(host, id).querySelector('.canvas-media-notice')).toBeNull()
+    expect(notice()?.open).toBe(false)
     expect(editor.textContent).toBe('海报')
     expect(host.querySelector('.canvas-badge.version')).toBeNull()
 
@@ -4244,15 +4248,12 @@ describe('画布：生成卡与生成面板', () => {
     })
     store.setState('canvasVersion', 3)
     await waitFor(
-      () =>
-        node(host, id)
-          .querySelector('.canvas-media .canvas-media-notice')
-          ?.textContent?.includes('本次生成失败，已保留原结果') === true,
+      () => notice()?.querySelector('summary')?.textContent === '本次生成失败',
       () => host.textContent ?? '',
     )
-    expect(node(host, id).querySelector('.canvas-media-notice')?.getAttribute('role')).toBe('alert')
+    expect(node(host, id).querySelector('.canvas-media-notice')).toBeNull()
     expect(node(host, id).querySelector('.canvas-bitmap')).not.toBeNull()
-    expect(panel.textContent).not.toContain('HTTP 400')
+    expect(notice()?.textContent).toContain('HTTP 400')
     expect(editor.textContent).toBe('海报')
     panel.querySelector<HTMLButtonElement>('.send-btn')!.click()
     await waitFor(
@@ -4260,6 +4261,68 @@ describe('画布：生成卡与生成面板', () => {
       () => JSON.stringify(server.runs),
     )
     expect(server.runs[0]?.ops).toEqual([])
+  })
+
+  test('再次生成失败后仍可播放原视频，查看或收起失败原因不重建播放器', async () => {
+    const { addVersions } = await import('@qywork/core')
+    const store = await import('../../lib/store/index.ts')
+    const { host, server, refs } = await mount(CARD)
+    const id = refs.$v!
+    const result = addVersions(server.doc(), id, [
+      {
+        id: 'v1',
+        path: 'generated/1.mp4',
+        made: {
+          prompt: '回头',
+          provider: 'qwen',
+          model: 'wan3.0-video',
+          params: {},
+          inputs: [],
+          at: '2026-09-29T10:00:00Z',
+        },
+      },
+    ])
+    if (!result.ok) throw new Error(result.error)
+    server.setView({
+      doc: result.doc,
+      states: { [id]: { state: 'failed', message: '远端任务失败' } },
+    })
+    store.setState('canvasVersion', 1)
+    const card = node(host, id)
+    await waitFor(
+      () => !!card.querySelector('.canvas-bitmap'),
+      () => card.innerHTML,
+    )
+    expect(card.textContent).not.toContain('远端任务失败')
+    await select(host, id)
+    const video = card.querySelector('video')!
+    expect(video.src).toContain('1.mp4')
+    const details = host.querySelector<HTMLDetailsElement>(
+      '.canvas-panel details.canvas-result-notice',
+    )!
+    expect(details.open).toBe(false)
+    const summary = details.querySelector('summary')!
+    summary.click()
+    expect(details.open).toBe(true)
+    expect(details.textContent).toContain('远端任务失败')
+    summary.click()
+    expect(details.open).toBe(false)
+    expect(card.querySelector('video')).toBe(video)
+    const play = spyOn(video, 'play').mockResolvedValue(undefined)
+    try {
+      card.querySelector<HTMLButtonElement>('[aria-label="播放"]')!.click()
+      expect(play).toHaveBeenCalledTimes(1)
+    } finally {
+      play.mockRestore()
+    }
+    server.setView({ states: { [id]: { state: 'normal' } } })
+    store.setState('canvasVersion', 2)
+    await waitFor(
+      () => !host.querySelector('.canvas-result-notice'),
+      () => host.textContent ?? '',
+    )
+    expect(card.querySelector('video')).toBe(video)
+    expect(server.runs).toHaveLength(0)
   })
 
   test('选中工具条只保留视频的取帧：已有结果的生成卡不显示「生成参数」「打开」', async () => {

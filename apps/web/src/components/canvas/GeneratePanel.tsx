@@ -365,6 +365,16 @@ export function GeneratePanel(props: {
       : edges().length
         ? modeOf(props.view.doc, props.node.id)
         : emptyMode()
+  const resultNotice = () => {
+    const version = props.node.versions.find((v) => v.id === props.node.current)
+    if (!version || version.path.endsWith('.task.json')) return null
+    const state = props.state
+    if (state?.state === 'failed') return { title: '本次生成失败', message: state.message }
+    if (state?.state === 'unknown') return { title: '本次结果未确认', message: state.message }
+    return (!state || state.state === 'normal') && version.warning
+      ? { title: '生成结果与设置不符', message: version.warning }
+      : null
+  }
   const running = () => props.state?.state === 'running'
   /** 停止请求尚未返回：停止键禁用，避免重复撤销。 */
   const [stopping, setStopping] = createSignal(false)
@@ -1284,6 +1294,16 @@ export function GeneratePanel(props: {
         </pre>
       </Show>
 
+      <Show when={resultNotice()}>
+        {(notice) => (
+          <details class="canvas-result-notice">
+            <summary classList={{ failed: props.state?.state === 'failed' }}>
+              {notice().title}
+            </summary>
+            <div>{notice().message}</div>
+          </details>
+        )}
+      </Show>
       <Show when={stopping() || stopNotice()}>
         <output class="canvas-stop-notice" id={`canvas-stop-${nodeId}`}>
           {stopping() ? '正在停止…' : stopNotice()}

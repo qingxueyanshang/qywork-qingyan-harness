@@ -48,15 +48,6 @@ export function GenerateBody(p: { node: CanvasGenerateNode; selected: boolean })
       ? canvas.taskInfo(p.node.id, version).message
       : undefined
   }
-  const notice = () => {
-    const s = st()
-    if (s?.state === 'unknown')
-      return { failed: false, title: '本次结果未确认，已保留原结果', message: s.message }
-    if (s?.state === 'failed')
-      return { failed: true, title: '本次生成失败，已保留原结果', message: s.message }
-    const warning = current()?.warning
-    return warning ? { failed: false, title: '生成结果与设置不符', message: warning } : null
-  }
   const index = () => p.node.versions.findIndex((v) => v.id === p.node.current) + 1
   return (
     <div class="canvas-generate-body">
@@ -152,19 +143,6 @@ export function GenerateBody(p: { node: CanvasGenerateNode; selected: boolean })
                 h={p.node.h}
                 controls={p.selected}
               />
-              <Show when={notice()}>
-                {(n) => (
-                  <div
-                    class="canvas-media-notice"
-                    classList={{ failed: n().failed }}
-                    role={n().failed ? 'alert' : 'status'}
-                    onPointerDown={(e) => e.stopPropagation()}
-                  >
-                    <strong>{n().title}</strong>
-                    <span>{n().message}</span>
-                  </div>
-                )}
-              </Show>
             </div>
           )}
         </Match>
