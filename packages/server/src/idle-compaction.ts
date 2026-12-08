@@ -3,8 +3,8 @@
  *
  * 用户在系统设置中开启 `idleCompaction` 后生效（默认关闭）。
  * 定时扫描近期活跃、当前空闲的主会话：当该会话最近一次已完成主请求距今超过缓存有效期
- * （1 小时缓存档取 65 分钟，5 分钟缓存档取 6 分钟）且上下文占用达到门槛、尚未针对该请求
- * 压缩过时，经由 `compactConversation` 在后台执行同一套压缩与广播流程，前台界面直接显示
+ * （1 小时缓存档取 65 分钟，5 分钟缓存档取 6 分钟）且上下文占用超过门槛、请求未被既有压缩覆盖时，
+ * 经由 `compactConversation` 在后台执行同一套压缩与广播流程，前台界面直接显示
  * 既有的压缩状态与完成文案，不新增状态或第二套压缩路径。
  */
 
@@ -67,7 +67,9 @@ function alreadyCompactedFor(manifestJson: string | null, requestId: string): bo
   if (!manifestJson) return false
   try {
     const manifest = JSON.parse(manifestJson) as CompactionManifest
-    return manifest.contextAfter?.basedOnProviderRequestId === requestId
+    // 压缩以最近发送的请求为界；该请求中断时，最近成功请求可能早于此界限。
+    const boundary = manifest.contextAfter?.basedOnProviderRequestId
+    return boundary != null && requestId <= boundary
   } catch {
     return false
   }

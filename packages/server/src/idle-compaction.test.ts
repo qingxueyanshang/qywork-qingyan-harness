@@ -17,6 +17,7 @@ import {
 } from '@qywork/store'
 import {
   createIdleCompactionState,
+  findIdleCompactionCandidate,
   IDLE_1H_TTL_MS,
   IDLE_5M_TTL_MS,
   tickIdleCompaction,
@@ -49,9 +50,8 @@ function seedConversation(opts: {
     messageIdUpperBound: null,
     contextSnapshot: [],
   })
-  const { id: reqId } = openProviderRequest(opts.store, {
+  const request = {
     runId: run.id,
-    turnIndex: 0,
     retryIndex: 0,
     purpose: 'turn',
     providerName: 'p',
@@ -64,7 +64,8 @@ function seedConversation(opts: {
     cacheRouteFingerprint: 'route',
     sentCategories: emptyBreakdown(),
     omittedCategories: emptyOmitted(),
-  })
+  } as const
+  const { id: reqId } = openProviderRequest(opts.store, { ...request, turnIndex: 0 })
   settleProviderRequest(opts.store, reqId, 'received', {
     inputTokens: opts.inputTokens,
     outputTokens: 100,
@@ -91,10 +92,46 @@ function seedConversation(opts: {
       },
     })
   }
-  return { conv, reqId }
+  return { conv, reqId, request }
 }
 
 describe('后台闲时压缩调度', () => {
+  test('手动压缩已覆盖中断请求时不按更早的成功请求触发；之后的新成功请求仍可触发', () => {
+    const store = new Store({ path: ':memory:' })
+    const now = Date.now()
+    const scanAt = now + IDLE_5M_TTL_MS + 10_000
+    const candidate = () => findIdleCompactionCandidate(store, scanAt, () => false, new Set())
+    try {
+      const { conv, request } = seedConversation({ store, completedAt: now, inputTokens: 299_295 })
+      const { id: interrupted } = openProviderRequest(store, { ...request, turnIndex: 1 })
+      settleProviderRequest(store, interrupted, 'uncertain', null)
+      setCompactionManifest(store, conv.id, {
+        revision: 1,
+        createdAt: Date.now(),
+        compactedMessageCount: 1,
+        summaries: [],
+        facts: { filesTouched: [], openItems: [], userConstraints: [] },
+        contextAfter: {
+          total: 36_759,
+          measured: 35_438,
+          model: 'm',
+          basedOnProviderRequestId: interrupted,
+        },
+      })
+      expect(candidate()).toBeNull()
+
+      const { id: next } = openProviderRequest(store, { ...request, turnIndex: 2 })
+      settleProviderRequest(store, next, 'received', {
+        inputTokens: 299_295,
+        outputTokens: 100,
+        cachedTokens: 0,
+        cacheWriteTokens: 0,
+      })
+      expect(candidate()).toEqual({ conversationId: conv.id, requestId: next })
+    } finally {
+      store.close()
+    }
+  })
   test('按最新上下文总量而非新增量判断，默认 20 万以内不触发', async () => {
     for (const total of [33_844, 100_000, 199_999, 200_000, 200_001]) {
       const store = new Store({ path: ':memory:' })
