@@ -1,4 +1,4 @@
-import { createMemo, createSignal, Match, onCleanup, Switch } from 'solid-js'
+import { createMemo, createSignal, Match, onCleanup, onMount, Switch } from 'solid-js'
 import { suspendUntil } from '../../lib/resource.ts'
 
 const MEDIA_ERRORS: Readonly<Record<number, string>> = {
@@ -14,13 +14,9 @@ export function MediaView(props: { kind: 'video' | 'audio'; src: string }) {
     const [state, setState] = createSignal<'loading' | 'ready' | 'failed'>('loading')
     // JSX 模板的克隆在插入前属于非活动文档；在页面文档中创建元素才可在挂起期间加载。
     const media = document.createElement(props.kind)
-    let view: HTMLElement = media
     if (media instanceof HTMLVideoElement) {
       media.playsInline = true
       media.className = 'preview-media'
-      view = document.createElement('div')
-      view.className = 'preview-video'
-      view.append(media)
     } else {
       media.className = 'preview-audio'
     }
@@ -35,12 +31,22 @@ export function MediaView(props: { kind: 'video' | 'audio'; src: string }) {
       media.removeAttribute('src')
       media.load()
     })
-    return { state, view, failure: () => MEDIA_ERRORS[media.error?.code ?? 0] ?? '无法播放此文件' }
+    return { state, media, failure: () => MEDIA_ERRORS[media.error?.code ?? 0] ?? '无法播放此文件' }
   })
   suspendUntil(() => current().state() !== 'loading', null)
   return (
     <Switch fallback={<div class="preview-loading" role="progressbar" aria-label="正在加载预览" />}>
-      <Match when={current().state() === 'ready'}>{current().view}</Match>
+      <Match when={current().state() === 'ready' && current().media} keyed>
+        {(media) => (
+          <div
+            classList={{ 'preview-video': media instanceof HTMLVideoElement }}
+            ref={(host) => {
+              // 先挂载容器，再插入播放器。移入未挂载的模板文档会重置已解码的首帧与固有尺寸。
+              onMount(() => host.append(media))
+            }}
+          />
+        )}
+      </Match>
       <Match when={current().state() === 'failed'}>
         <div class="preview-note">{current().failure()}</div>
       </Match>

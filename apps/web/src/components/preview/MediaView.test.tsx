@@ -59,6 +59,43 @@ test('有首帧前只显示加载条，成功后显示已加载的播放器，�
   expect(media.every((el) => !el.hasAttribute('src'))).toBe(true)
 })
 
+test('首帧已解码但预览仍挂起时不把播放器移入模板，显示时挂载同一元素', async () => {
+  const { createSignal, render, MediaView, HoldSwitch, host, media } = await setup()
+  const { suspendUntil } = await import('../../lib/resource.ts')
+  const [key, setKey] = createSignal('text')
+  const [ready, setReady] = createSignal(false)
+  let body!: HTMLDivElement
+  const Preview = () => {
+    suspendUntil(ready, null)
+    return (
+      <div ref={body}>
+        <MediaView kind="video" src="clip.mp4" />
+      </div>
+    )
+  }
+  document.body.append(host)
+  const dispose = render(
+    () => <HoldSwitch key={key()}>{(k) => (k === 'text' ? <p>文字</p> : <Preview />)}</HoldSwitch>,
+    host,
+  )
+  try {
+    await flush()
+    setKey('video')
+    const player = media[0]!
+    player.dispatchEvent(new Event('loadeddata'))
+    await flush()
+    expect(host.textContent).toBe('文字')
+    expect(body.querySelector('video')).toBeNull()
+    setReady(true)
+    await flush()
+    expect(host.querySelector<HTMLMediaElement>('.preview-video video')).toBe(player)
+    expect(player.isConnected).toBe(true)
+  } finally {
+    dispose()
+    host.remove()
+  }
+})
+
 test.each([
   [1, '媒体加载已中止'],
   [2, '媒体加载发生网络错误'],
