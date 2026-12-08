@@ -140,7 +140,7 @@ test('纯等待收到消息时结束等待并返回下一步，不登记任务',
   const tool = slowTool()
   const out = await endsOnMessage(tool.spec, '先用 browser_observe 确认页面状态').fn({}, ctx)
   expect(out.status).toBe('success')
-  expect(out.message).toBe('等待期间用户发来新消息，已结束等待；先用 browser_observe 确认页面状态')
+  expect(out.message).toBe('已有消息待处理，已结束等待；先用 browser_observe 确认页面状态')
   expect(tool.signal().aborted).toBe(true)
   expect(adopted).toEqual([])
 })

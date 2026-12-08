@@ -17,10 +17,10 @@ import type { FileChange } from '@qywork/core'
  */
 export interface CommandPort {
   /**
-   * 本会话的投递队列中出现用户发来的「调整方向」消息（`FollowUp.steer` 为真且没有 `origin`）后兑现；
-   * 已存在时立即兑现。「排队」的消息不使它兑现。`signal` 中止时以中止原因拒绝。信号来源与 `DelegatePort.awaitReceipt` 相同。
+   * 本会话有待注入本轮的用户消息时兑现；`includeReceipts` 为真时，任务回执同样结束等待。
+   * 已入队时立即兑现，不取出消息。「排队」的消息不结束等待。`signal` 中止时以中止原因拒绝。
    */
-  steered(signal: AbortSignal): Promise<void>
+  steered(signal: AbortSignal, includeReceipts?: boolean): Promise<void>
   /** 登记一条转入后台的任务，返回任务编号。登记之后本轮停止不再影响该任务。 */
   adopt(task: {
     /** 任务说明：命令原文，或工具写明的说明（如「运行生成卡「封面」」）。显示在任务列表、回执与工具行中。 */

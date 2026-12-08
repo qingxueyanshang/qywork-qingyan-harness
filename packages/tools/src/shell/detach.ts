@@ -97,7 +97,7 @@ function detachedOutcome(name: string, id: string): ToolOutcome {
 }
 
 /**
- * 纯等待的工具（浏览器等待、电脑等待）：等待期间本会话收到用户的「调整方向」消息时结束等待并返回，
+ * 纯等待的工具（浏览器等待、电脑等待）：本轮收到用户调整方向的消息或任务回执时结束等待，
  * 与等待子 agent 一致。等待本身不产生结果，没有可转入后台的任务。`advice` 是返回后的下一步（重新观察）。
  */
 export function endsOnMessage(spec: ToolSpec, advice: string): ToolSpec {
@@ -115,7 +115,7 @@ export function endsOnMessage(spec: ToolSpec, advice: string): ToolSpec {
       try {
         const first = await Promise.race([
           running.then((outcome) => ({ outcome })),
-          port.steered(watch.signal).then(
+          port.steered(watch.signal, true).then(
             () => ({ steered: true }),
             () => new Promise<never>(() => {}),
           ),
@@ -126,7 +126,7 @@ export function endsOnMessage(spec: ToolSpec, advice: string): ToolSpec {
         running.catch(() => {})
         return {
           status: 'success',
-          message: `等待期间用户发来新消息，已结束等待；${advice}`,
+          message: `已有消息待处理，已结束等待；${advice}`,
         }
       } finally {
         watch.abort()

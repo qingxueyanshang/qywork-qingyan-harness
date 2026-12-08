@@ -765,6 +765,45 @@ describe('删除会话', () => {
 })
 
 describe('在本轮内等待后台命令', () => {
+  test('等待一条任务时，另一条任务的失败回执进入下一次请求，不等待也不停止前一条任务', async () => {
+    const cv = conversation()
+    script.push(
+      callsTurn([
+        run('call_slow', { command: hold('Slow'), background: true }),
+        run('call_fail', { command: `${hold('Fail')} && exit 7`, background: true }),
+      ]),
+      () =>
+        callsTurn([
+          {
+            id: 'call_wait_slow',
+            name: 'background_command',
+            args: {
+              task_id: commands.listOf(cv).find((t) => t.command === hold('Slow'))!.id,
+              wait_seconds: 600,
+            },
+          },
+        ]),
+      textTurn('已收到另一条任务的失败结果。'),
+    )
+    void startRun(cv, '启动两条任务并等待第一条', undefined, deps())
+    await until(
+      () =>
+        events.some(
+          (f) => f.event.type === 'tool.started' && f.event.toolCallId === 'call_wait_slow',
+        ),
+      '开始等待第一条任务',
+    )
+    const failed = commands.listOf(cv).find((t) => t.command.endsWith('exit 7'))!
+    await writeFile(join(dir, 'Fail.go'), '')
+    await until(() => bodies.length === 3, '失败回执送达模型')
+    expect(bodies[2]).toContain(`[后台任务回执] 任务 ${failed.id} 已结束：命令退出码 7`)
+    expect(bodies[2]).toContain('仍在运行')
+    expect(commands.listOf(cv).map((t) => t.command)).toEqual([hold('Slow')])
+    const [slow] = commands.listOf(cv)
+    commands.stop(cv, slow!.id)
+    await commands.ended(cv, slow!.id)
+    await idle(cv)
+  }, 30_000)
   test('background_command 带 wait_seconds 时等到命令结束才返回，回执在同一轮作为下一条消息送达', async () => {
     const cv = conversation()
     // 任务编号在登记时生成：第一批中的前台命令 W2 使本轮停留到编号可读，再写入后续的脚本。

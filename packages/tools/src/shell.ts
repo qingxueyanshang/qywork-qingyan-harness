@@ -1013,7 +1013,7 @@ const MAX_WAIT_SECONDS = 1800
 const FOREGROUND_WAIT_SECONDS = 120
 
 /**
- * 在本轮内等待一条后台命令结束：命令结束、用户发来「调整方向」消息、到达 `timeoutMs` 三者中最先发生的一项。
+ * 在本轮内等待一条后台命令结束：命令结束、本轮有待送达的消息或任务回执、到达 `timeoutMs` 三者中最先发生的一项。
  * `signal` 中止时以中止原因拒绝。端口的 `steered` 因其他原因拒绝时继续等待其余两项。
  */
 async function endedFirst(
@@ -1029,7 +1029,7 @@ async function endedFirst(
   try {
     return await Promise.race([
       ended.then((receipt) => (receipt ? ('receipt' as const) : ('stopped' as const))),
-      port.steered(done.signal).then(
+      port.steered(done.signal, true).then(
         () => 'message' as const,
         () => new Promise<never>(() => {}),
       ),
@@ -1122,7 +1122,7 @@ export const backgroundCommandTool: ToolSpec = {
         type: 'number',
         description:
           `最长等待秒数，上限 ${MAX_WAIT_SECONDS}。提供时等待该命令结束后返回，回执作为下一条消息送达；` +
-          '用户发来消息或到达该秒数时返回至今的输出，命令继续运行。不能与 stop 同时使用',
+          '收到其他任务回执、用户调整方向或到达该秒数时返回至今的输出，命令继续运行。不能与 stop 同时使用',
       },
       input: {
         type: 'string',
@@ -1281,7 +1281,9 @@ export const backgroundCommandTool: ToolSpec = {
     if (typeof wait === 'number') {
       const seconds = Math.min(wait, MAX_WAIT_SECONDS)
       const ended = port.ended(id)
-      const result = ended ? await endedFirst(port, ended, seconds * 1000, ctx.signal) : 'receipt'
+      let result = ended ? await endedFirst(port, ended, seconds * 1000, ctx.signal) : 'receipt'
+      const current = port.output(id)
+      if (!current && ended) result = (await ended) ? 'receipt' : 'stopped'
       if (result === 'receipt') {
         return {
           status: 'success',
@@ -1296,10 +1298,10 @@ export const backgroundCommandTool: ToolSpec = {
           data: { taskId: id },
         }
       }
-      latest = port.output(id) ?? found
+      latest = current ?? found
       state =
         result === 'message'
-          ? '仍在运行，用户发来新消息，内容见下一条消息；输出为至今的内容'
+          ? '仍在运行，已有消息待处理；输出为至今的内容'
           : `在等待的 ${seconds} 秒内没有结束，仍在运行，输出为至今的内容`
     }
     if (stopping) port.stop(id)

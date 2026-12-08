@@ -158,14 +158,11 @@ export class CommandTaskTable {
     )
   }
 
-  /**
-   * 其中由前台等待转入后台的命令：启动时没有输入管道（`CommandPort.adopt` 的 `input` 为 null，端口契约规定只有以
-   * background 启动的命令有输入管道）。这类命令预期自行结束，以 background 启动的服务与监听进程不在其中。
-   */
-  handedOffOf(conversationId: ConversationId): BackgroundCommand[] {
-    return [...(this.byConversation.get(conversationId) ?? new Map<string, Task>())]
-      .filter(([, task]) => task.input === null)
-      .map(([id, task]) => ({ id, command: task.command }))
+  /** 是否仍有由前台转入后台、预期自行结束的任务。 */
+  hasHandedOff(conversationId: ConversationId): boolean {
+    return [...(this.byConversation.get(conversationId)?.values() ?? [])].some(
+      (t) => t.input === null,
+    )
   }
 
   output(conversationId: ConversationId, id: string): ReturnType<CommandPort['output']> {
@@ -259,7 +256,7 @@ export class CommandTaskTable {
  * 无人接收回执的会话（`qy exec` 与子 agent）一轮结束之后的后台命令处理。两者的回执只在本次执行内作为下一轮的消息执行，
  * 不发起顶层会话的一轮；执行结束之后没有人读取后台命令的输出与回执。
  *
- * 由前台等待转入后台的命令预期自行结束：等到其中一条结束（回执随之投递，`hasReceipts` 变为真），或其中一条长时间
+ * 有由前台转入后台的命令时，等到本会话任一后台任务结束，或有任务长时间
  * 没有输出而投递了消息（`CommandTaskTable.notify`）之后返回空数组，调用方以回执或该消息执行下一轮，由模型决定继续等待或停止。
  * 不要省去后一个条件：命令不再因没有输出而被终止，阻塞于等待的命令永不结束，只等待结束时本次执行不再返回。
  * 不要改为直接停止：转入后台只交回控制权，不改变命令的结局，直接停止时超过等待上限的构建在本轮结束时被终止。
@@ -276,12 +273,11 @@ export async function settleAfterRound(
     signal.addEventListener('abort', resolve, { once: true }),
   )
   while (!hasReceipts() && !signal.aborted) {
-    const finishing = table.handedOffOf(conversationId)
-    if (finishing.length === 0) break
+    if (!table.hasHandedOff(conversationId)) break
     const waiting = new AbortController()
     try {
       await Promise.race([
-        ...finishing.map((c) => table.ended(conversationId, c.id)),
+        ...table.listOf(conversationId).map((c) => table.ended(conversationId, c.id)),
         table.noticed(conversationId, waiting.signal),
         aborted,
       ])
@@ -302,8 +298,8 @@ export async function settleAfterRound(
  * 其他会话的后台命令因此不可见。
  *
  * `steered` 与 `DelegatePort.awaitReceipt` 读取同一个信号来源：`RunManager` 的跟进队列与其变化通知。
- * 判据是用户发来的「调整方向」消息（`steer` 为真且没有 `origin`）：回执同样以 `steer` 入队，
- * 回执到达不结束等待。「排队」的消息不结束等待：它在本轮结束后才送达，不改变当前这一步。
+ * 纯等待接受本轮可注入的用户消息与回执。执行中的前台操作只因用户调整方向而转入后台，
+ * 不因其他任务结束而改变同批后续操作的执行顺序。
  */
 export function commandPortOf(
   table: CommandTaskTable,
@@ -312,9 +308,10 @@ export function commandPortOf(
   deliver: (followUp: FollowUp) => void,
 ): CommandPort {
   return {
-    async steered(signal) {
+    async steered(signal, includeReceipts = false) {
       for (;;) {
-        if (runs.queueOf(conversationId).some((f) => f.steer && !f.origin)) return
+        if (runs.queueOf(conversationId).some((f) => f.steer && (includeReceipts || !f.origin)))
+          return
         await runs.changed(conversationId, RECHECK_MS, signal)
       }
     },
