@@ -108,6 +108,8 @@ export type PullSpecOf = (
 export interface PullChannel {
   /** 接口地址属于该渠道。只按接口地址判定，不按返回的字段判定：其他站点可能返回同名字段。 */
   matches(baseUrl: string): boolean
+  /** 仅对清单中完全同名的生成型号指定协议；不改变站点的默认协议，也不补入清单外的型号。 */
+  mediaKinds?: ReadonlyMap<string, MediaKind>
   pull?(ctx: PullContext): Promise<PullResult>
   specs?(ctx: PullContext): Promise<PullSpecOf>
 }
@@ -309,6 +311,11 @@ function contextOf(target: PullTarget, signal: AbortSignal): PullContext {
   }
 }
 
+function channelModel(id: string, channel: PullChannel | undefined): PulledModel | undefined {
+  const kind = channel?.mediaKinds?.get(id)
+  return kind && { id, kind, output: mediaKindOutput(kind), known: true }
+}
+
 async function fromPricing(
   entries: NewApiPricingEntry[],
   pricing: unknown,
@@ -326,6 +333,11 @@ async function fromPricing(
   for (const entry of entries) {
     const id = entry.model_name
     if (models.has(id)) continue
+    const registered = channelModel(id, channel)
+    if (registered) {
+      models.set(id, registered)
+      continue
+    }
     const types = entry.supported_endpoint_types ?? []
     const media = identifyMediaModel(id, mediaLibrary(), ctx.target.baseUrl)
     const kind = chatKindOf(types, ctx.target.kind)
@@ -356,6 +368,8 @@ async function fromPricing(
 function ownProtocolModels(baseUrl: string): PulledModel[] {
   return mediaCatalog().flatMap((m): PulledModel[] => {
     const output = mediaKindOutput(m.kind)
+    // 方舟音频按账号可见的版本列表提供，不补入列表外的型号。
+    if (m.kind === 'ark_audio') return []
     const own = defaultMediaKind(output, baseUrl)
     if (own !== m.kind || own === defaultMediaKind(output, undefined)) return []
     return [{ id: m.id, output, kind: m.kind, known: true }]
@@ -385,10 +399,16 @@ const MODALITY_OUTPUT: Record<string, 'chat' | MediaOutput> = {
  * 返回 null 表示不列出（含 `status` 为 `Shutdown` 的已下线型号）；undefined 表示条目只有名称，由调用方按名称识别。
  * 方舟的条目带这些字段，但部分条目 `domain` 为空或缺少输出模态，因此两者依次读取。
  */
-function declaredOutput(entry: Record<string, unknown>): 'chat' | MediaOutput | null | undefined {
+function declaredOutput(
+  entry: Record<string, unknown>,
+  catalogKind: MediaKind | undefined,
+): PulledModel['output'] | null | undefined {
   if (entry.status === 'Shutdown') return null
   const domain = typeof entry.domain === 'string' ? DOMAIN_OUTPUT[entry.domain] : undefined
   if (domain !== undefined) return domain
+  // 方舟 Audio 领域还包括识别、合成等不同协议；可选的视频产物也不决定生成协议。
+  if (catalogKind === 'ark_audio') return 'audio'
+  if (entry.domain === 'Audio') return 'unknown'
   const out = record(entry.modalities)?.output_modalities
   if (!Array.isArray(out) || !out.length) return undefined
   const outputs = out.flatMap((m) =>
@@ -406,15 +426,21 @@ function fromModelList(
   entries: Record<string, unknown>[],
   target: PullTarget,
   prices: ReadonlyMap<string, PulledPrice> | null,
+  channel: PullChannel | undefined,
 ): PullResult {
   const listed = new Map<string, PulledModel>()
   for (const entry of entries) {
     const id = entry.id
     if (typeof id !== 'string' || listed.has(id)) continue
-    const declared = declaredOutput(entry)
-    if (declared === null) continue
-    const types = endpointTypesOf(entry)
     const media = identifyMediaModel(id, mediaLibrary(), target.baseUrl)
+    const declared = declaredOutput(entry, media?.base ? undefined : media?.kind)
+    if (declared === null) continue
+    const registered = channelModel(id, channel)
+    if (registered) {
+      listed.set(id, registered)
+      continue
+    }
+    const types = endpointTypesOf(entry)
     const kind = chatKindOf(types, target.kind)
     const chat = chatFields(id, kind ?? target.kind)
     const output = declared ?? categoryOf(types, media, chat)
@@ -495,5 +521,5 @@ export async function pullModels(target: PullTarget, signal: AbortSignal): Promi
     target.kind === 'gemini_generate_content' ? geminiModelList(ctx) : openAiModelList(ctx),
     optional(ctx.getJson(`${ctx.origin}/api/v1/model-plaza`, {})),
   ])
-  return fromModelList(models, target, plaza ? plazaPrices(plaza, target.kind) : null)
+  return fromModelList(models, target, plaza ? plazaPrices(plaza, target.kind) : null, channel)
 }

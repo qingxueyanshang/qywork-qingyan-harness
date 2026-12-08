@@ -27,6 +27,7 @@ export const MEDIA_KIND_LABEL: Record<MediaKind, string> = {
   xai_images: 'xAI',
   kling_images: '可灵',
   openai_videos: 'OpenAI 兼容视频',
+  ark_audio: '火山方舟',
   ark_videos: '火山方舟',
   dashscope_videos: '百炼',
   kling_videos: '可灵',

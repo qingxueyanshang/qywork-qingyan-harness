@@ -8,11 +8,12 @@
  * **不发送 `response_format`**：GPT Image 不接受该字段，发送后整个请求被拒绝；其余两家默认返回 url，直接读取即可。
  */
 
-import { channelVendorOf } from '@qywork/core'
+import { channelVendorOf, imageSizeOf } from '@qywork/core'
 import { normalizeBaseUrl } from '../../providers/openai-compat.ts'
 import type { MediaModelSpec } from '../catalog.ts'
 import { count, dataUri, defined, postJson, sendJson, uploadName } from '../http.ts'
 import { resolveImages } from '../image-result.ts'
+import { imagePixels } from '../seedream-price.ts'
 import {
   type MediaAdapter,
   MediaError,
@@ -71,11 +72,20 @@ export class OpenAIImagesAdapter implements MediaAdapter {
     }
     const result = readImages(body)
     result.usage = readUsage(body, result.sources.length)
-    return resolveImages(result, opts)
+    result.usage.inputImages ??= req.inputs.length
+    return this.resumeImage(result, opts)
   }
 
-  resumeImage(result: MediaImageResult, opts: MediaRunOptions): Promise<MediaResult> {
-    return resolveImages(result, opts)
+  async resumeImage(result: MediaImageResult, opts: MediaRunOptions): Promise<MediaResult> {
+    const done = await resolveImages(result, opts)
+    if (done.usage && !done.usage.outputPixels) {
+      const pixels = done.files.flatMap((f) => {
+        const size = imageSizeOf(f.bytes)
+        return size && size.width > 0 && size.height > 0 ? [size.width * size.height] : []
+      })
+      if (pixels.length === done.files.length) done.usage.outputPixels = pixels
+    }
+    return done
   }
 }
 
@@ -87,7 +97,14 @@ export class OpenAIImagesAdapter implements MediaAdapter {
 function readUsage(body: Record<string, unknown>, received: number): MediaUsage {
   const u = (body.usage ?? {}) as Record<string, unknown>
   const input = (u.input_tokens_details ?? {}) as Record<string, unknown>
+  const pixels = Array.isArray(body.data)
+    ? body.data.flatMap((item) => {
+        const px = (item.url || item.b64_json) && imagePixels(item.size)
+        return typeof px === 'number' ? [px] : []
+      })
+    : []
   return defined<MediaUsage>({
+    outputPixels: pixels.length === received && received > 0 ? pixels : undefined,
     images: count(u.generated_images) ?? count(u.image_count) ?? received,
     inputImages: count(u.input_images),
     inputTextTokens: count(input.text_tokens),

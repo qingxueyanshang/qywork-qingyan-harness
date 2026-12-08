@@ -132,6 +132,7 @@ function videoUsage(raw: unknown): MediaUsage {
   const sr = String(u.SR ?? '').toLowerCase()
   return defined<MediaUsage>({
     seconds: count(u.duration),
+    inputSeconds: count(u.input_video_duration),
     resolution: sr ? (sr.endsWith('k') || sr.endsWith('p') ? sr : `${sr}p`) : undefined,
     audio: typeof u.audio === 'boolean' ? u.audio : undefined,
   })
@@ -330,7 +331,10 @@ export class DashScopeVideosAdapter implements MediaAdapter {
     const videoInput = req.inputs.some((i) => i.role === 'video')
     return afterSubmit(id, signal, async () => {
       const done = await waitTask(() => this.check(origin, id, auth, signal), opts)
-      return { files: [await download(done.url, signal)], usage: { ...done.usage, videoInput } }
+      const files = await Promise.all(
+        [done.url, ...(done.extra ?? [])].map((url) => download(url, signal)),
+      )
+      return { files, usage: { ...done.usage, videoInput } }
     })
   }
 
@@ -374,7 +378,12 @@ export class DashScopeVideosAdapter implements MediaAdapter {
     const status = String(out.task_status ?? '')
     if (status === 'SUCCEEDED') {
       if (typeof out.video_url === 'string') {
-        return { state: 'done', url: out.video_url, usage: videoUsage(body.usage) }
+        return {
+          state: 'done',
+          url: out.video_url,
+          ...(typeof out.last_frame_url === 'string' ? { extra: [out.last_frame_url] } : {}),
+          usage: videoUsage(body.usage),
+        }
       }
       throw new MediaError('任务成功但没有返回视频地址')
     }

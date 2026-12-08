@@ -6,6 +6,7 @@
 
 import { isBuiltinMediaKind } from '@qywork/core'
 
+import { ArkAudioAdapter } from './adapters/ark-audio.ts'
 import { ArkVideosAdapter } from './adapters/ark-videos.ts'
 import {
   DashScopeImagesAdapter,
@@ -60,6 +61,8 @@ function construct(profile: MediaProfile): MediaAdapter {
       return new DashScopeImagesAdapter(profile, spec)
     case 'openai_videos':
       return new OpenAIVideosAdapter(profile, spec)
+    case 'ark_audio':
+      return new ArkAudioAdapter(profile, spec)
     case 'ark_videos':
       return new ArkVideosAdapter(profile, spec)
     case 'dashscope_videos':

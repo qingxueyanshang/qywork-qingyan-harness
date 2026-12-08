@@ -454,6 +454,8 @@ test('条目带类别时按类别归类：向量、3D 与已下线型号不列�
     ...(out ? { modalities: { output_modalities: out } } : {}),
     ...(status ? { status } : {}),
   })
+  const audioId = 'doubao-seed-audio-1-5-261128'
+  let audioEntries = [entry(audioId, 'Audio', ['video', 'audio'])]
   const original = globalThis.fetch
   const spy = spyOn(globalThis, 'fetch').mockImplementation((async (url, init) => {
     const u = new URL(String(url))
@@ -465,6 +467,11 @@ test('条目带类别时按类别归类：向量、3D 与已下线型号不列�
         entry('doubao-seed-2-1-pro-260915', 'VLM', ['text']),
         entry('qwen3-8b-20250429', '', undefined),
         entry('doubao-pro-32k-240828', 'LLM', ['text'], 'Shutdown'),
+        ...audioEntries,
+        // 产品目录中的 Audio 也包括 OpenSpeech 的语音合成、识别与音频生成。
+        entry('doubao-seed-tts-3-0', 'Audio', ['audio']),
+        entry('seedasr-streaming', 'Audio', ['text']),
+        entry('doubao-seed-audio-1-0', 'Audio', undefined),
         entry('doubao-seedream-5-0-flash-260915', 'ImageGeneration', undefined),
         entry('doubao-seedream-4-5-251128', 'ImageGeneration', ['image'], 'Retiring'),
         entry('doubao-seedance-1-0-pro-250528', 'VideoGeneration', ['video'], 'Retiring'),
@@ -475,14 +482,16 @@ test('条目带类别时按类别归类：向量、3D 与已下线型号不列�
     })
   }) as typeof fetch)
   try {
-    const result = await pullModels(
-      {
-        kind: 'openai_chat_completions',
-        baseUrl: 'https://ark.cn-beijing.volces.com/api/v3/',
-        apiKey: 'sk',
-      },
-      signal(),
-    )
+    const pull = () =>
+      pullModels(
+        {
+          kind: 'openai_chat_completions',
+          baseUrl: 'https://ark.cn-beijing.volces.com/api/v3/',
+          apiKey: 'sk',
+        },
+        signal(),
+      )
+    const result = await pull()
     const by = new Map(result.models.map((m) => [m.id, m]))
     expect(by.get('doubao-seed-2-1-pro-260915')).toMatchObject({ output: 'chat' })
     // 条目没有类别、名称也未收录时归为未知。
@@ -491,6 +500,14 @@ test('条目带类别时按类别归类：向量、3D 与已下线型号不列�
       id: 'doubao-seedream-5-0-flash-260915',
       output: 'image',
       kind: 'openai_images',
+      known: true,
+    })
+    for (const id of ['doubao-seed-tts-3-0', 'seedasr-streaming', 'doubao-seed-audio-1-0']) {
+      expect(by.get(id)).toEqual({ id, output: 'unknown' })
+    }
+    expect(by.get(audioId)).toMatchObject({
+      output: 'audio',
+      kind: 'ark_audio',
       known: true,
     })
     expect(by.get('doubao-seedream-4-5-251128')).toEqual({
@@ -512,6 +529,10 @@ test('条目带类别时按类别归类：向量、3D 与已下线型号不列�
       'doubao-seed3d-2-0-260328',
     ])
       expect(by.has(id)).toBe(false)
+    for (const unavailable of [[], [entry(audioId, 'Audio', ['audio'], 'Shutdown')]]) {
+      audioEntries = unavailable
+      expect((await pull()).models.some((m) => m.id === audioId)).toBe(false)
+    }
   } finally {
     spy.mockRestore()
   }

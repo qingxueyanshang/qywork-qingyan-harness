@@ -36,13 +36,16 @@ import {
   type StoredMediaSpec,
   type UnitPrice,
 } from '@qywork/core'
+import { ARK_AUDIO_DEFAULT, SEED_AUDIO } from './catalog-ark-audio.ts'
 import { GOOGLE_XAI_DEFAULTS, GOOGLE_XAI_MODELS } from './catalog-google-xai.ts'
+import { HAPPYWAN_MODELS } from './catalog-happywan.ts'
 import { MIMO_AUDIO_MODELS, MIMO_SPEECH_DEFAULT } from './catalog-mimo-audio.ts'
 import { MINIMAX_AUDIO_MODELS, MINIMAX_VOICE } from './catalog-minimax-audio.ts'
 import { MINIMAX_IMAGE_DEFAULT, MINIMAX_IMAGE_MODELS } from './catalog-minimax-image.ts'
 import { MINIMAX_VIDEO_DEFAULT, MINIMAX_VIDEO_MODELS } from './catalog-minimax-video.ts'
 import { QWEN_AUDIO_MODELS } from './catalog-qwen-audio.ts'
 import { type MediaAdapterFactory, mediaChannelOf, mediaProtocolOf } from './extension.ts'
+import { seedream55Price } from './seedream-price.ts'
 import type { MediaUsage } from './types.ts'
 
 /**
@@ -146,6 +149,8 @@ export interface MediaPrice {
    * 推算的计量必须与接口成功后回报的计量口径一致，否则发送前显示的金额与账本不一致。
    */
   usageOf?(params: Record<string, unknown>, inputs: MediaInputCount): MediaUsage | null
+  /** 无确定报价时，为预留积分提供有依据的用量上限；不用于展示花费或实际结算。 */
+  usageCap?(params: Record<string, unknown>, inputs: MediaInputCount): MediaUsage
 }
 
 /** 一次请求中参考图与参考视频的数量（首尾帧计入图）。 */
@@ -267,7 +272,6 @@ const gptImagePrice = imageTokenPrice('USD', 5, 8, 30)
 // MiniMax 价格页（2026-11-11 核对）：H3-Image 文本输入 ¥15、图片输入 ¥10、图片输出 ¥25，每百万 token；
 // Highspeed 的图片输入 ¥20、图片输出 ¥50。4K 的限时五折截至 2026-11-18，不计入。
 // 火山方舟「模型价格」：Seedream 5.0 Pro 单图 ≤ 261 万像素 ¥0.30、> 261 万像素 ¥0.60，输入图首张免费、第 2 张起 ¥0.02；
-// Seedream 5.5（2026-11-20 核对）单图 ≤ 261 万像素 ¥0.13、> 261 万像素 ¥0.23，输入图每张 ¥0.05。
 // 像素按 `output_tokens`（像素总数 / 256）折算每张。Flash 每张 ¥0.12，输入图免费。
 const seedreamTieredPrice = (
   low: number,
@@ -649,10 +653,20 @@ const seedreamParams: readonly MediaParamSpec[] = [
   },
 ]
 
-// Seedream 5.5（2026-11-20 核对方舟「图片生成 API」与「Seedream 5.5」教程）：尺寸与水印同 5.0，输出格式默认 png。
+// Seedream 5.5 的 4K 规格使用明确宽高，不发送 4K 档位简写；输出格式默认 png。
 // 透明背景不限输入：文生图与参考图生图均可，参考图不需要透明通道；auto 由模型按提示词与输出格式决定。
 // jpeg 与 transparent 同时出现时接口报错。不支持组图与流式输出。
 const seedream55Params: readonly MediaParamSpec[] = seedreamParams.map((p): MediaParamSpec => {
+  if (p.name === 'size')
+    return {
+      ...p,
+      sizeLimits: { ...p.sizeLimits!, maxPixels: 8_294_400 },
+      shapes: [
+        ...p.shapes!,
+        { tier: '4K', ratio: '16:9', value: '3840x2160' },
+        { tier: '4K', ratio: '9:16', value: '2160x3840' },
+      ],
+    }
   if (p.name === 'output_format') return { ...p, default: 'png' }
   if (p.name !== 'background') return p
   const { operations: _operations, available: _available, ...rest } = p
@@ -1383,6 +1397,7 @@ const WAN_MENTION: MentionStyle = { image: '图{n}', video: '视频{n}', audio: 
 const KLING_IMAGE_MENTION: MentionStyle = { image: '@ref_{n}' }
 
 const SEEDS: readonly MediaModelSpec[] = [
+  SEED_AUDIO,
   ...GOOGLE_XAI_MODELS,
   ...QWEN_AUDIO_MODELS,
   ...MINIMAX_AUDIO_MODELS,
@@ -1477,7 +1492,7 @@ const SEEDS: readonly MediaModelSpec[] = [
     IMAGE_OPERATIONS,
     { maxImages: 10, maxVideos: 0, transport: 'json' },
     seedream55Params,
-    seedreamTieredPrice(0.13, 0.23, { rate: 0.05 }),
+    seedream55Price,
   ),
   spec(
     'doubao-seedream-5-0-pro-260628',
@@ -1571,6 +1586,7 @@ const SEEDS: readonly MediaModelSpec[] = [
     undefined,
     { openai_images: { params: compatibleImageParams(wanImageParams(false)) } },
   ),
+  ...HAPPYWAN_MODELS,
   spec(
     'wan3.0-video',
     'Wan 3.0 Video',
@@ -1943,6 +1959,7 @@ const PROTOCOL_DEFAULTS: Record<BuiltinMediaKind, Omit<MediaModelSpec, 'id' | 'd
   },
   minimax_images: MINIMAX_IMAGE_DEFAULT,
   minimax_videos: MINIMAX_VIDEO_DEFAULT,
+  ark_audio: ARK_AUDIO_DEFAULT,
   mimo_speech: MIMO_SPEECH_DEFAULT,
   dashscope_videos: {
     vendor: null,
@@ -1978,6 +1995,7 @@ const METER_PARAMS: Readonly<Record<BuiltinMediaKind, MediaMeterParams>> = {
   openai_speech: {},
   dashscope_speech: {},
   minimax_speech: {},
+  ark_audio: {},
   mimo_speech: {},
   gemini_speech: {},
   // 云端协议的计量参数名在云端规格中（`CloudModelSpec.meter`）。

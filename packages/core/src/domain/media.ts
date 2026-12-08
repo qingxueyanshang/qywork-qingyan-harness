@@ -32,6 +32,7 @@ export const BUILTIN_MEDIA_KINDS = [
   'xai_videos',
   'minimax_videos',
   'openai_speech',
+  'ark_audio',
   'dashscope_speech',
   'minimax_speech',
   'mimo_speech',
@@ -280,6 +281,7 @@ const BUILTIN_KIND_OUTPUT: Readonly<Record<BuiltinMediaKind, MediaOutput>> = {
   xai_videos: 'video',
   minimax_videos: 'video',
   openai_speech: 'audio',
+  ark_audio: 'audio',
   dashscope_speech: 'audio',
   minimax_speech: 'audio',
   mimo_speech: 'audio',
@@ -459,6 +461,7 @@ export function defaultMediaKind(
       if (vendor === 'volcengine') return 'ark_videos'
       return vendor === 'kling' ? 'kling_videos' : 'openai_videos'
     case 'audio':
+      if (vendor === 'volcengine') return 'ark_audio'
       if (vendor === 'alibaba') return 'dashscope_speech'
       if (vendor === 'xiaomi') return 'mimo_speech'
       if (vendor === 'google') return 'gemini_speech'

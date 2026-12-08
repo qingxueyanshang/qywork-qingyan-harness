@@ -199,9 +199,9 @@ describe('界面参数', () => {
       side: 3840,
     },
     'doubao-seedream-5-5-261028': {
-      area: [921600, 4624220],
+      area: [921600, 8294400],
       ratio: 16,
-      tiers: ['1K', '1.5K', '2K'],
+      tiers: ['1K', '1.5K', '2K', '4K'],
     },
     'doubao-seedream-5-0-pro-260628': {
       area: [921600, 4624220],
@@ -439,6 +439,7 @@ describe('openai_images', () => {
       })
     expect((await run('gpt-image-2.5-flare')).usage).toEqual({
       images: 1,
+      inputImages: 0,
       inputTextTokens: 50,
       inputImageTokens: 10,
       outputTokens: 1756,
@@ -566,7 +567,10 @@ describe('Qwen-Image-2.1-Pro', () => {
             : { model: id, prompt, ...(images.length ? { image: images } : {}), ...params },
         )
         expect(out.files).toEqual([{ bytes: PNG, mime: 'image/png' }])
-        expect(out.usage).toEqual({ images: 2 })
+        expect(out.usage).toEqual({
+          images: 2,
+          ...(kind === 'openai_images' ? { inputImages: inputs.length } : {}),
+        })
       })
     }
   }
@@ -759,7 +763,7 @@ describe('计价', () => {
     const high = cost('doubao-seedream-5-5-261028', 'openai_images', {
       images: 2,
       inputImages: 2,
-      outputTokens: (2 * 2048 * 2048) / 256,
+      outputPixels: [2048 * 2048, 2048 * 2048],
     })
     expect(high).toEqual({ cost: expect.closeTo(0.56, 10), currency: 'CNY' })
     const low = cost('doubao-seedream-5-5-261028', 'openai_images', {
@@ -768,6 +772,22 @@ describe('计价', () => {
       outputTokens: (1536 * 1536) / 256,
     })
     expect(low).toEqual({ cost: expect.closeTo(0.18, 10), currency: 'CNY' })
+    const id = 'doubao-seedream-5-5-261028'
+    for (const [images, expected] of [
+      [0, 0.52],
+      [1, 0.57],
+      [5, 0.77],
+    ] as const)
+      expect(
+        quoteMedia(findMediaModel(id)!, { size: '3840x2160' }, { images, videos: 0 })?.cost,
+      ).toBeCloseTo(expected, 10)
+    expect(
+      cost(id, 'openai_images', {
+        images: 2,
+        inputImages: 1,
+        outputPixels: [1536 ** 2, 3840 * 2160],
+      }).cost,
+    ).toBeCloseTo(0.7, 10)
   })
 
   test('千问图像按接口回报的输出档位计价，档位缺失时金额不明', () => {

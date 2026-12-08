@@ -235,6 +235,73 @@ describe('dashscope_videos', () => {
     expect(out.usage).toEqual({ seconds: 2, resolution: '480p', videoInput: false })
   })
 
+  test.each(['happywan', 'happywan-prime'])(
+    '%s 使用百炼任务请求体并取回视频、尾帧与分项计量',
+    async (model) => {
+      captureUpload(MP4)
+      const a = buildMediaAdapter({
+        kind: 'dashscope_videos',
+        model,
+        apiKey: 'test',
+        baseUrl: origin(),
+      })
+      submit = () => Response.json({ output: { task_id: 'hw-task', task_status: 'PENDING' } })
+      polls = [
+        () =>
+          Response.json({
+            output: {
+              task_status: 'SUCCEEDED',
+              video_url: `${origin()}/files/out.mp4`,
+              last_frame_url: `${origin()}/files/last.jpg`,
+            },
+            usage: {
+              duration: 7.75,
+              input_video_duration: 2.5,
+              output_video_duration: 5.25,
+              SR: 720,
+            },
+          }),
+      ]
+      const params = {
+        reference_task_type: 'extend',
+        ratio: 'adaptive',
+        duration: -1,
+        resolution: '720P',
+        return_last_frame: true,
+      }
+      const out = await a.run(
+        {
+          operation: 'video_to_video',
+          prompt: '向后延长视频1',
+          inputs: [{ role: 'video', bytes: MP4, mime: 'video/mp4', path: join(inputDir, 'a.mp4') }],
+          params,
+        },
+        opts(),
+      )
+      const post = seen.find(
+        (s) => s.path === '/api/v1/services/aigc/video-generation/video-synthesis',
+      )!
+      expect(post.headers['x-dashscope-async']).toBe('enable')
+      expect(post.json).toEqual({
+        model,
+        input: {
+          prompt: '向后延长视频1',
+          media: [{ type: 'reference_video', url: expect.stringMatching(/^oss:\/\//) }],
+        },
+        parameters: params,
+      })
+      expect(seen.some((s) => s.method === 'GET' && s.path === '/api/v1/tasks/hw-task')).toBe(true)
+      expect(out.files.map((f) => f.bytes)).toEqual([MP4, JPEG])
+      expect(out.usage).toEqual({
+        seconds: 7.75,
+        inputSeconds: 2.5,
+        resolution: '720p',
+        videoInput: true,
+      })
+      expect(a.spec.price!.cost(out.usage!)).toBeCloseTo(model === 'happywan' ? 4.65 : 6.075, 10)
+    },
+  )
+
   test('接续取回只查询与下载，不再提交', async () => {
     polls = [
       () =>

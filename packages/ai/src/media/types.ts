@@ -55,13 +55,15 @@ export interface MediaFile {
 export interface MediaUsage {
   /** 成功输出的图片张数。 */
   images?: number
+  /** 方舟返回的每张成功输出图的像素数，用于逐张分档。 */
+  outputPixels?: number[]
   /** 计费的输入图片张数。 */
   inputImages?: number
   /** 接口给出的输出档位，如百炼千问图像的 `qima_output_2k`。 */
   imageTier?: string
   /** 计费秒数，口径以接口为准（百炼万相含输入视频时长）。 */
   seconds?: number
-  /** 参考视频的计费秒数。仅在接口分开回报、按不同单价计费时填写（MiniMax H3）。 */
+  /** 接口单独回报的参考视频计费秒数。百炼的总时长已包含此项。 */
   inputSeconds?: number
   /**
    * 输出分辨率档位。视频统一写为 `480p` / `720p` / `1080p` / `4k`；第三方接口按目录中的档位写，
