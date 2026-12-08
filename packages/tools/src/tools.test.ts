@@ -1653,6 +1653,37 @@ describe('文件工具', () => {
     expect(again.status).toBe('success')
   })
 
+  test('编辑缺少字段时保留对应原文，显式空字符串才删除', async () => {
+    const root = await workspace()
+    const path = 'a.txt'
+    const r = registry()
+    const c = ctx(root)
+    await r.execute('read_file', { path }, c)
+    for (const edit of [
+      { old_string: 'hello' },
+      { new_string: 'X' },
+      { old_string: 'hello', new_string: null },
+    ]) {
+      const out = await r.execute('edit_file', { path, edits: [edit] }, c)
+      expect(out).toMatchObject({ status: 'failure', errorKind: 'invalid_tool_arguments' })
+      expect(out.message).toContain('old_string' in edit ? 'new_string' : 'old_string')
+      expect(out.fileChanges).toBeUndefined()
+      expect(await readFile(join(root, path), 'utf8')).toBe('hello\nworld\n')
+    }
+    const partial = await r.execute(
+      'edit_file',
+      { path, edits: [{ old_string: 'hello' }, { old_string: 'world', new_string: '' }] },
+      c,
+    )
+    expect(partial).toMatchObject({
+      status: 'failure',
+      errorKind: 'invalid_tool_arguments',
+      fileChanges: [{ path }],
+    })
+    expect(partial.message).toContain('已写入第 2 项')
+    expect(await readFile(join(root, path), 'utf8')).toBe('hello\n\n')
+  })
+
   test('部分项未命中时写入其余项，回执写明已写入与未写入的项', async () => {
     const root = await workspace()
     await writeFile(join(root, 'units.md'), 'a1\nb1\nc1\nc1\n')
@@ -2678,7 +2709,10 @@ describe('grep 的上下文行', () => {
   test('context 超出 0–10 时不执行搜索，报告参数错误', async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), 'qy-grep-ctx-')))
     const { grepTool } = await import('./search.ts')
-    const out = await grepTool.fn!({ pattern: 'needle', context: 11 }, ctx(root))
+    expect(grepTool.parameters).toMatchObject({
+      properties: { context: { type: 'integer', minimum: 0, maximum: 10 } },
+    })
+    const out = await grepTool.fn!({ pattern: 'needle', context: 12 }, ctx(root))
     expect(out.status).toBe('failure')
     expect(out.errorKind).toBe('invalid_args')
   })

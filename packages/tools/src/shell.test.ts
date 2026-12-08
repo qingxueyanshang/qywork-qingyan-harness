@@ -100,10 +100,16 @@ describe('run_command 参数校验', () => {
       signal: new AbortController().signal,
       port: () => null,
     } as unknown as ToolContext
-    expect(await tool.fn({ command: 'echo ok', files: 'a.txt' }, ctx)).toMatchObject({
+    expect(
+      await tool.fn(
+        { command: 'echo ok', files: '[{"path":"check.py","content":"print(1)"}]' },
+        ctx,
+      ),
+    ).toMatchObject({
       status: 'failure',
       executed: false,
-      message: 'files 必须是数组，每项为 {path, content}',
+      message:
+        '命令未启动：files 收到字符串，需要数组，例如 [{"path":"check.py","content":"print(1)"}]。',
       errorKind: 'bad_request',
     })
     expect(
@@ -474,6 +480,16 @@ describe('run_command 的管道退出码', () => {
     expect(out.status).toBe('failure')
     expect(out.data?.exitCode).toBe(3)
     expect(out.message).toContain('命令退出码 3（管道各段退出码依次为 3、0）')
+  })
+
+  test.skipIf(!bash)('复合命令保留真实退出码与标准错误，不以最后一步替代文件检查', async () => {
+    const masked = await run('cp absent.txt output.txt; test ! -e output.txt')
+    expect(masked.status).toBe('success')
+    expect(masked.message).toBe('命令退出码 0')
+    expect(String(masked.data?.stderr)).toContain('absent.txt')
+    const chained = await run('cp absent.txt output.txt && echo subsequent')
+    expect(chained.status).toBe('failure')
+    expect(String(chained.data?.stdout)).not.toContain('subsequent')
   })
 
   test.skipIf(!bash)('前段失败时 && 之后的命令不执行', async () => {
@@ -989,7 +1005,7 @@ describe('run_command 的 files', () => {
     )
     expect(first.status).toBe('success')
     expect(String(first.data?.stdout).trim()).toBe('v1')
-    expect(first.message).toStartWith('创建 tools/show.ts\n创建 data.txt\n命令执行成功')
+    expect(first.message).toStartWith('创建 tools/show.ts\n创建 data.txt\n命令退出码 0')
 
     // 本会话写入过的文件可以覆盖。
     const second = await r.execute(
@@ -999,7 +1015,7 @@ describe('run_command 的 files', () => {
     )
     expect(second.status).toBe('success')
     expect(String(second.data?.stdout).trim()).toBe('v2\nmore')
-    expect(second.message).toStartWith('写入 data.txt\n命令执行成功')
+    expect(second.message).toStartWith('写入 data.txt\n命令退出码 0')
 
     // 同一组写入经 write_file 执行，变更明细逐项相同。
     const oc = ctx(await mkdtemp(join(tmpdir(), 'qywork-shell-files-')))

@@ -275,7 +275,7 @@ export function resolveCommandShell(deps: ShellProbeDeps): CommandShell | null {
       hint:
         '命令由 `bash -c` 执行（POSIX 语法；Windows 上是 Git for Windows 自带的 bash，' +
         '不是 cmd/PowerShell，也不是 WSL）：`&&`、`||`、管道、`2>/dev/null` 都可用；路径用 `/` 分隔。' +
-        '已开启 pipefail：管道中任一段失败即整条失败。',
+        '已开启 pipefail：管道中任一段失败即整条失败。后一步依赖前一步时用 `&&`，不要用 `;` 继续执行。',
     }
   }
 

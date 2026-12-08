@@ -493,7 +493,7 @@ export const readFileTool: ToolSpec = withSubject(
   {
     name: 'read_file',
     description:
-      '读取工作区文件。已知命中行时用 line 核对局部原文；仅传路径时沿用上一批检索的文件内定位，并列候选返回行号供选择，否则从开头按页读取。显式 offset/limit 按指定范围读取。' +
+      '读取工作区文件。已知命中行时用 line 核对局部原文；仅传路径时沿用上一批检索的文件内定位，并列候选返回行号供选择，否则从开头按页读取。显式指定起始行和行数时使用 offset + limit，不传 line。' +
       'PNG/JPG/GIF/WebP 按图片返回，长边超过 1568 时缩小并报告原图与发送尺寸。判断细线、小字或截图圈选处等细节时，用 region 从原图截取并放大。' +
       'MP4/MOV/WebM/MKV 在模型支持时按视频返回，否则抽帧并列出已查看时间点与未查看区间，按 start/end（秒）续读。' +
       'PDF 只提取正文，无文字层则失败；不保留版式，中文可能同形异码，不宜逐字匹配。' +
@@ -551,10 +551,24 @@ export const readFileTool: ToolSpec = withSubject(
           args.offset != null ||
           args.limit != null)
       ) {
+        const fixedRange =
+          typeof focus === 'number' &&
+          Number.isSafeInteger(focus) &&
+          focus > 0 &&
+          args.offset == null &&
+          typeof args.limit === 'number' &&
+          Number.isSafeInteger(args.limit) &&
+          args.limit > 0
+            ? { path: args.path, offset: focus, limit: args.limit }
+            : undefined
         return {
           status: 'failure',
+          executed: false,
           errorKind: 'invalid_args',
-          message: 'line 须为正整数，不能与 offset、limit 同时指定',
+          message: fixedRange
+            ? `指定行数时请用 offset 和 limit，不传 line：${JSON.stringify(fixedRange)}`
+            : 'line 须为正整数，不能与 offset、limit 同时指定',
+          ...(fixedRange ? { data: { read_file_args: fixedRange } } : {}),
         }
       }
       const cloud = cloudTarget(ctx, args.path)
@@ -1174,7 +1188,10 @@ export const editFileTool: ToolSpec = {
           type: 'object',
           properties: {
             old_string: { type: 'string', description: '要被替换的原文，需含足够上下文以保证唯一' },
-            new_string: { type: 'string', description: '替换后的文本' },
+            new_string: {
+              type: 'string',
+              description: '替换后的文本，必须显式提供；空字符串表示删除命中的原文',
+            },
             replace_all: { type: 'boolean', description: '为 true 时替换全部出现处' },
           },
           required: ['old_string', 'new_string'],
@@ -1242,16 +1259,29 @@ export const editFileTool: ToolSpec = {
      */
     const eol = dominantEol(current)
     let next = current
-    const skipped: { index: number; message: string; errorKind: 'no_match' | 'ambiguous_match' }[] =
-      []
+    const skipped: {
+      index: number
+      message: string
+      errorKind: 'no_match' | 'ambiguous_match' | 'invalid_tool_arguments'
+    }[] = []
     edits.forEach((edit, index) => {
-      const oldStr = String(edit.old_string ?? '')
+      const oldStr = edit?.old_string
+      const newStr = edit?.new_string
+      if (typeof oldStr !== 'string' || oldStr.length === 0 || typeof newStr !== 'string') {
+        skipped.push({
+          index,
+          message:
+            typeof oldStr !== 'string' || oldStr.length === 0
+              ? '必须提供非空字符串 old_string'
+              : '必须提供字符串 new_string；删除原文时请显式传入空字符串',
+          errorKind: 'invalid_tool_arguments',
+        })
+        return
+      }
       const replaceAll = edit.replace_all === true
-      const hits = oldStr
-        ? [...next.matchAll(new RegExp(quoteInsensitive(eolInsensitivePattern(oldStr)), 'g'))].map(
-            (m) => ({ at: m.index, text: m[0] }),
-          )
-        : []
+      const hits = [
+        ...next.matchAll(new RegExp(quoteInsensitive(eolInsensitivePattern(oldStr)), 'g')),
+      ].map((m) => ({ at: m.index, text: m[0] }))
       if (hits.length === 0) {
         skipped.push({
           index,
@@ -1269,7 +1299,7 @@ export const editFileTool: ToolSpec = {
         return
       }
       // 替换片段按文件的主导行尾编码。从后向前拼接：从前向后拼接时，前一次替换会使后续下标全部偏移。
-      const replacement = fromLf(String(edit.new_string ?? ''), eol)
+      const replacement = fromLf(newStr, eol)
       for (let i = (replaceAll ? hits.length : 1) - 1; i >= 0; i--) {
         const hit = hits[i]
         if (!hit) continue

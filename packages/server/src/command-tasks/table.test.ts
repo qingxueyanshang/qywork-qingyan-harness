@@ -381,7 +381,7 @@ describe('前台命令照常等待', () => {
 
     void startRun(cv, '运行一次构建', undefined, deps())
     await until(() => bodies.length === 2, '工具结果送达')
-    expect(bodies[1]).toContain('命令执行成功')
+    expect(bodies[1]).toContain('命令退出码 0')
     expect(bodies[1]).toContain('F finished')
     expect(bodies[1]).not.toMatch(/cmd_[0-9a-f]{8}/)
     await idle(cv)
@@ -415,7 +415,7 @@ describe('前台命令照常等待', () => {
 
     await writeFile(join(dir, 'Q.go'), '')
     await until(() => bodies.length === 2, '工具结果送达')
-    expect(bodies[1]).toContain('命令执行成功')
+    expect(bodies[1]).toContain('命令退出码 0')
     expect(bodies[1]).toContain('Q finished')
     expect(bodies[1]).not.toMatch(/cmd_[0-9a-f]{8}/)
     expect(bodies[1]).not.toContain('构建完再看文档')
@@ -534,7 +534,7 @@ describe('前台命令超过等待上限转入后台', () => {
 
     await writeFile(join(dir, 'Q2.go'), '')
     await until(() => bodies.length === 3, 'Q2 的回执发起的一轮')
-    expect(bodies[2]).toContain(`[后台任务回执] 任务 ${ids.Q2} 已结束：命令执行成功`)
+    expect(bodies[2]).toContain(`[后台任务回执] 任务 ${ids.Q2} 已结束：命令退出码 0`)
     expect(alive(pidQ2)).toBe(false)
     await idle(cv)
 
@@ -592,7 +592,7 @@ describe('子 agent 会话中的后台命令', () => {
     await writeFile(join(dir, 'M1.go'), '')
     await until(() => bodies.length >= 4, '回执发起的子 agent 下一轮')
     expect(bodies[3]).toContain('[后台任务回执] 任务 cmd_')
-    expect(bodies[3]).toContain('已结束：命令执行成功')
+    expect(bodies[3]).toContain('已结束：命令退出码 0')
     await until(() => bodies.length === 5, '父会话收到子 agent 回执后的请求')
     expect(bodies[4]).toContain('[子 agent 回执]')
     expect(bodies[4]).toContain('查询仍在后台运行。')
@@ -630,7 +630,7 @@ describe('子 agent 会话中的后台命令', () => {
 
     await writeFile(join(dir, 'M3.go'), '')
     await until(() => bodies.length >= 5, '回执发起的子 agent 下一轮')
-    expect(bodies[4]).toContain('已结束：命令执行成功')
+    expect(bodies[4]).toContain('已结束：命令退出码 0')
     await until(() => bodies.length === 6, '父会话收到子 agent 回执后的请求')
     expect(bodies[5]).toContain('[子 agent 回执]')
     expect(bodies[5]).toContain('查询已完成。')
@@ -724,7 +724,7 @@ describe('后台命令结束时的回执', () => {
     await writeFile(join(dir, 'B.go'), '')
     await until(() => bodies.length === 3, '回执发起的一轮')
     const third = bodies[2]!
-    expect(third).toContain(`[后台任务回执] 任务 ${task!.id} 已结束：命令执行成功`)
+    expect(third).toContain(`[后台任务回执] 任务 ${task!.id} 已结束：命令退出码 0`)
     expect(third).toContain('B finished')
     await idle(cv)
     expect(commands.listOf(cv)).toEqual([])
@@ -800,7 +800,7 @@ describe('在本轮内等待后台命令', () => {
     await until(() => bodies.length === 3, '等待结束后的请求')
     const third = bodies[2]!
     expect(third).toContain(`后台命令 ${task!.id} 已结束，结果见下一条回执消息`)
-    expect(third).toContain(`[后台任务回执] 任务 ${task!.id} 已结束：命令执行成功`)
+    expect(third).toContain(`[后台任务回执] 任务 ${task!.id} 已结束：命令退出码 0`)
     expect(third).toContain('W finished')
     await idle(cv)
     expect(commands.listOf(cv)).toEqual([])
@@ -1067,7 +1067,7 @@ describe('后台命令的输出上限', () => {
     await writeFile(join(dir, '.tmp', 'F.go'), '')
     await until(() => bodies.length === 3, '回执发起的一轮')
     const receipt = bodies[2]!
-    expect(receipt).toContain(`[后台任务回执] 任务 ${task!.id} 已结束：命令执行成功`)
+    expect(receipt).toContain(`[后台任务回执] 任务 ${task!.id} 已结束：命令退出码 0`)
     expect(receipt).toMatch(/stdout 已丢弃最早的 \d+ 个字符/)
     expect(receipt).toContain('F finished')
     await idle(cv)

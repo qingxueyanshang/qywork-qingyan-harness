@@ -344,6 +344,8 @@ export const grepTool: ToolSpec = {
       case_insensitive: { type: 'boolean', description: '忽略大小写' },
       context: {
         type: 'integer',
+        minimum: 0,
+        maximum: MAX_CONTEXT,
         description: `命中行前后各返回的行数，0–${MAX_CONTEXT}。省略时可附定位所需的声明或子项；指定 0 只返回命中行。上下文行写作 行号-内容`,
       },
       ...pageParameters,

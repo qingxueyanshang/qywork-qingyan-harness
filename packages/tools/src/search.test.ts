@@ -151,6 +151,19 @@ describe('全范围精准定位', () => {
       })
       expect(String(focus.data?.content)).not.toContain('wide')
       expect((await readFileTool.fn({ path: name, line: 250 }, c)).status).toBe('failure')
+      const mixed = await readFileTool.fn({ path: name, line: 200, limit: 3 }, c)
+      expect(mixed).toMatchObject({
+        status: 'failure',
+        executed: false,
+        errorKind: 'invalid_args',
+        data: { read_file_args: { path: name, offset: 200, limit: 3 } },
+      })
+      expect(mixed.message).toContain('"offset":200')
+      const retried = await readFileTool.fn(
+        mixed.data?.read_file_args as Record<string, unknown>,
+        c,
+      )
+      expect(retried.data).toMatchObject({ startLine: 200, endLine: 202 })
       expect((await readFileTool.fn({ path: name, line: 200, offset: 1 }, c)).errorKind).toBe(
         'invalid_args',
       )

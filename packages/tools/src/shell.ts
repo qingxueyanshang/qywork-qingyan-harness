@@ -410,7 +410,10 @@ interface FileToWrite {
 /** 解析 `files` 参数，未提供时为空数组。不合法时返回说明。 */
 function filesArg(value: unknown): FileToWrite[] | string {
   if (value === undefined) return []
-  if (!Array.isArray(value)) return 'files 必须是数组，每项为 {path, content}'
+  if (!Array.isArray(value)) {
+    const received = typeof value === 'string' ? '字符串' : value === null ? 'null' : typeof value
+    return `命令未启动：files 收到${received}，需要数组，例如 [{"path":"check.py","content":"print(1)"}]。`
+  }
   const files: FileToWrite[] = []
   for (const [i, item] of value.entries()) {
     const { path, content } = (item ?? {}) as Record<string, unknown>
@@ -529,7 +532,8 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
       // 这一句放在此处而不是三档 hint 中：它与 shell 种类无关，
       // 三档各写一遍必然出现偏差。bash 直接执行 `.ps1`、PowerShell 直接执行 `.sh`、
       // 两者直接执行 `.py`，都会失败并报告命令未找到。
-      '执行其他解释器的脚本需显式调用对应解释器。' +
+      '有依赖的步骤仅在前一步成功后执行。跨解释器的多行代码或含变量、反引号的脚本用 files 写入，再通过对应解释器执行。' +
+      '退出码来自进程；修改文件后核对目标内容，不仅检查文件存在。SQL 提示表或字段不存在时，先查实际表结构，核对查询涉及的全部字段再执行。' +
       '在工作区执行构建、测试等命令，流式返回 stdout/stderr 和退出码。脚本或配置需写入后立即执行时使用 files；仅在全部写入成功后执行。' +
       (opts.background
         ? '默认在前台等待；超过 wait_seconds、用户发来消息或连续 timeout_ms 无输出且进程树空闲时转入后台，返回任务编号与已有输出。' +
@@ -547,7 +551,7 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
         files: {
           type: 'array',
           description:
-            '执行命令前依次写入的文件，路径与 write_file 相同（工作区相对路径，不受 cwd 影响）。' +
+            '文件对象数组，不传序列化后的字符串。执行前依次写入，路径相对工作区，不受 cwd 影响。' +
             '路径不存在时新建；已存在时覆盖，要求本会话此前读取或写入过该文件且之后未被修改，与 write_file 的 overwrite 相同。' +
             '任一文件写入失败时不执行命令，结果写明失败的文件与原因。',
           items: {
@@ -961,11 +965,7 @@ function settledSummary(
   return {
     ok: exit.exitCode === 0,
     exitCode: exit.exitCode,
-    message:
-      (exit.exitCode === 0
-        ? `命令执行成功${exit.note}`
-        : `命令退出码 ${exit.exitCode}${exit.note}${failureNote(exit.exitCode, got.stderr, failure)}`) +
-      held,
+    message: `命令退出码 ${exit.exitCode}${exit.note}${exit.exitCode === 0 ? '' : failureNote(exit.exitCode, got.stderr, failure)}${held}`,
   }
 }
 
