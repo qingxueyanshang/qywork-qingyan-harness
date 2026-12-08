@@ -21,8 +21,13 @@ export const pageParameters = {
 
 type SortKey = [score: number, mtime: number, path: string, line: number]
 
+// 前两项决定相关性；路径与行号只用于稳定分页，不用于选择读取目标。
+export function comparePriority(a: SortKey, b: SortKey): number {
+  return b[0] - a[0] || b[1] - a[1]
+}
+
 function compare(a: SortKey, b: SortKey): number {
-  return b[0] - a[0] || b[1] - a[1] || (a[2] < b[2] ? -1 : a[2] > b[2] ? 1 : 0) || a[3] - b[3]
+  return comparePriority(a, b) || (a[2] < b[2] ? -1 : a[2] > b[2] ? 1 : 0) || a[3] - b[3]
 }
 
 function digest(value: string): string {
@@ -102,15 +107,24 @@ export function relevance(
   path: readonly boolean[],
   row: readonly boolean[],
   nearby: readonly (readonly boolean[])[],
+  owners: readonly (readonly boolean[])[],
 ): number {
   let count = 0
   let specificity = 0
   for (let i = 0; i < path.length; i++) {
-    const weight = row[i] ? 3 : nearby.some((ns) => ns[i]) ? 2 : path[i] ? 1 : 0
+    const weight = row[i]
+      ? 4
+      : owners.some((s) => s[i])
+        ? 3
+        : nearby.some((ns) => ns[i])
+          ? 2
+          : path[i]
+            ? 1
+            : 0
     if (weight) count++
     specificity += weight
   }
-  return count * (3 * path.length + 1) + specificity
+  return count * (4 * path.length + 1) + specificity
 }
 
 interface Entry<T> {

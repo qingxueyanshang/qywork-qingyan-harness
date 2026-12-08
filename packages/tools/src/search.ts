@@ -3,7 +3,10 @@ import { realpath, stat } from 'node:fs/promises'
 import { basename, dirname, relative, resolve } from 'node:path'
 import {
   batchSequence,
+  deliveredTokens,
+  deliveryCap,
   isOutsideRelative,
+  recordBatchSpent,
   type ToolContext,
   type ToolOutcome,
   type ToolSpec,
@@ -17,7 +20,7 @@ import {
   hiddenPath,
 } from './cloud-skills/source.ts'
 import { fitBudget, type Scan, startScan, walkFiles } from './files/scan.ts'
-import { offerSearchLine } from './files/search-handoff.ts'
+import { offerSearchLines } from './files/search-handoff.ts'
 import {
   type GrepHit,
   GrepWindow,
@@ -28,6 +31,7 @@ import {
 } from './files/search-lines.ts'
 import {
   clueMatches,
+  comparePriority,
   invalidPage,
   pageNote,
   pageOptions,
@@ -48,10 +52,20 @@ function contextArg(raw: unknown): number | null {
 /** 相邻结果按文件分组。只合并已选中的命中，避免邻域中的未选命中被误计入当前页。 */
 function formatHits(hits: readonly GrepHit[], context: number, secrets: SecretSet): string[] {
   const groups: GrepHit[][] = []
+  const byPath = new Map<string, GrepHit[]>()
+  let score: number | undefined
   for (const hit of hits) {
-    const last = groups.at(-1)
-    if (last?.[0]?.path === hit.path) last.push(hit)
-    else groups.push([hit])
+    if (score !== hit.hintScore) {
+      byPath.clear()
+      score = hit.hintScore
+    }
+    let group = byPath.get(hit.path)
+    if (!group) {
+      group = []
+      byPath.set(hit.path, group)
+      groups.push(group)
+    }
+    group.push(hit)
   }
   return groups.map((group) => {
     const path = redactSecrets(group[0]!.path, secrets)
@@ -65,7 +79,8 @@ function formatHits(hits: readonly GrepHit[], context: number, secrets: SecretSe
       return body === undefined ? String(line) : `${line}${selected.has(line) ? ':' : '-'}${body}`
     }
     let lines: string[]
-    if (context === 0) lines = group.map((hit) => rowText(hit.line))
+    if (context === 0 && group.every((hit) => hit.rows.length <= 1))
+      lines = group.map((hit) => rowText(hit.line))
     else {
       // 邻域内按行号显示，互不相邻的段仍按相关性排列。
       const rank = new Map(group.map((hit, i) => [hit.line, i]))
@@ -113,23 +128,59 @@ async function deliverGrep(
     leading &&
     engine !== 'cloud' &&
     meta.scanComplete &&
-    (meta.total === 1 || (ranked.length > 1 && ranked[0]!.key[0] > ranked[1]!.key[0])) &&
+    (meta.total === 1 ||
+      (ranked.length > 1 && comparePriority(ranked[0]!.key, ranked[1]!.key) < 0)) &&
     redactSecrets(leading.path, secrets) === leading.path
-      ? { path: leading.path, offset: leading.line, limit: 1 }
+      ? { path: leading.path, line: leading.line }
       : undefined
-  const body = leading?.rows.find((row) => row.line === leading.line)?.body
-  if (nextRead && batchSequence(ctx.state) !== undefined && body && !body.includes('…')) {
-    const abs = await resolveInWorkspace(rootsOf(ctx), nextRead.path, { mustExist: true }).catch(
-      () => null,
+  // 用户按路径选择文件时，只比较该文件内的候选。同分时交接所有位置，由调用方选择。
+  if (engine !== 'cloud' && meta.scanComplete && batchSequence(ctx.state) !== undefined) {
+    const files = new Map<
+      string,
+      { priority: (typeof ranked)[number]['key']; lines: { line: number; text: string }[] }
+    >()
+    for (const entry of page.entries.slice(0, kept.length)) {
+      const { path, line, rows } = entry.value
+      if (kept.length < meta.total && !(nextRead?.path === path && nextRead.line === line)) continue
+      const local = files.get(path) ?? { priority: entry.key, lines: [] }
+      if (comparePriority(entry.key, local.priority) !== 0) continue
+      const body = rows.find((r) => r.line === line)?.body
+      if (!body) continue
+      local.lines.push({ line, text: body })
+      files.set(path, local)
+    }
+    for (const [path, { lines }] of files) {
+      ctx.signal.throwIfAborted()
+      if (redactSecrets(path, secrets) !== path) continue
+      const abs = await resolveInWorkspace(rootsOf(ctx), path, { mustExist: true }).catch(
+        () => null,
+      )
+      const info = abs ? await stat(abs).catch(() => null) : null
+      if (abs && info?.isFile()) offerSearchLines(ctx, abs, lines, info)
+    }
+  }
+  let matches = formatHits(kept, context, secrets)
+  if (nextRead && leading?.opening?.length && !meta.truncated) {
+    const expanded = formatHits(
+      [{ ...leading, rows: [...leading.rows, ...leading.opening] }, ...kept.slice(1)],
+      context,
+      secrets,
     )
-    const info = abs ? await stat(abs).catch(() => null) : null
-    if (abs && info?.isFile()) offerSearchLine(ctx, abs, nextRead.offset, body, info)
+    const extra = Math.max(
+      0,
+      deliveredTokens(expanded.join('\n'), ctx.density) -
+        deliveredTokens(matches.join('\n'), ctx.density),
+    )
+    if (extra <= deliveryCap(ctx)) {
+      recordBatchSpent(ctx, extra)
+      matches = expanded
+    }
   }
   return {
     status: 'success',
-    message: `命中 ${kept.length} 行${engine === 'cloud' ? '（云端技能，只返回位置，内容用 read_file 按行号读取）' : ''}${pageNote(scan, meta, fit.trimmed, upstreamIncomplete)}${nextRead ? '；核对首个候选可按 read_file_args 读取该行，需上下文时可扩大范围' : ''}`,
+    message: `命中 ${kept.length} 行${engine === 'cloud' ? '（云端技能，只返回位置，内容用 read_file 按行号读取）' : ''}${pageNote(scan, meta, fit.trimmed, upstreamIncomplete)}${nextRead ? '；需要更多源码时，按 read_file_args 核对该位置的局部实现' : ''}`,
     data: {
-      matches: formatHits(kept, context, secrets),
+      matches,
       ...(nextRead ? { read_file_args: nextRead } : {}),
       ...meta,
       engine,
@@ -282,7 +333,7 @@ function globPlan(pattern: string): GlobPlan {
 export const grepTool: ToolSpec = {
   name: 'grep',
   description:
-    '按正则搜索文件内容，返回命中的 文件:行号:内容；同一文件的相邻结果按文件分组。' +
+    '按正则搜索，返回文件、行号及命中片段。代码块入口可显示相邻的首个子项；指定 context 可控制邻域。选定候选后，read_file 的 line 参数从命中行核对局部正文。' +
     '可用 glob 限定文件类型；hints 按命中位置、邻域和路径排序，不作过滤。单页不限制扫描范围，使用 next_cursor 续取。',
   parameters: {
     type: 'object',
@@ -293,7 +344,7 @@ export const grepTool: ToolSpec = {
       case_insensitive: { type: 'boolean', description: '忽略大小写' },
       context: {
         type: 'integer',
-        description: `命中行前后各返回的行数，0–${MAX_CONTEXT}，缺省 0。上下文行写作 行号-内容，不相邻的段之间以 -- 分隔`,
+        description: `命中行前后各返回的行数，0–${MAX_CONTEXT}。省略时可附定位所需的声明或子项；指定 0 只返回命中行。上下文行写作 行号-内容`,
       },
       ...pageParameters,
       hints: {
@@ -328,7 +379,7 @@ export const grepTool: ToolSpec = {
     const ci = args.case_insensitive === true
     const fileGlob = typeof args.glob === 'string' ? args.glob : undefined
     const options = pageOptions(args, [
-      'grep',
+      'grep-by-definition',
       ctx.workspaceRoot,
       target,
       pattern,
@@ -350,7 +401,14 @@ export const grepTool: ToolSpec = {
     const scan = startScan(ctx.signal, undefined, options.timeMs)
     const page = new SearchPage<GrepHit>(options)
     const windowFor = (abs: string) =>
-      new GrepWindow(displayPath(ctx.workspaceRoot, abs), context, options.hints, secrets, page)
+      new GrepWindow(
+        displayPath(ctx.workspaceRoot, abs),
+        context,
+        options.hints,
+        secrets,
+        page,
+        args.context == null,
+      )
     const allowed = async (abs: string) => {
       const real = await realpath(abs).catch(() => null)
       if (real === null) {
@@ -367,7 +425,7 @@ export const grepTool: ToolSpec = {
       pattern,
       ci,
       fileGlob,
-      Math.max(context, options.hints.length ? 2 : 0),
+      Math.max(context, options.hints.length ? MAX_CONTEXT : args.context == null ? 2 : 0),
       scan,
       allowed,
       windowFor,

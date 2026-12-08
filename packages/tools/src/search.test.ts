@@ -111,7 +111,184 @@ describe('全范围精准定位', () => {
     })
   })
 
+  test('同分命中交给调用方选择，能用局部原文编辑，显式范围不变', async () => {
+    await fixture(async (root) => {
+      const name = 'panel.css'
+      const prefix = 'ordinary\n'.repeat(199)
+      await put(
+        root,
+        name,
+        `${prefix}@media narrow {\n  .target {\n    overflow: auto;\n  }\n}\n@media wide {\n  .other { display: none; }\n}`,
+      )
+      const c = ctx(root)
+      const search = await grepTool.fn({ pattern: '@media' }, c)
+      expect(search.data?.total).toBe(2)
+      expect(String(search.data?.matches)).toContain('201-.target {')
+      openBatchBudget(c.state, Infinity, 0)
+      const index = await readFileTool.fn({ path: name }, c)
+      expect(index.data).toMatchObject({
+        preview: true,
+        matches: ['200:@media narrow {', '205:@media wide {'],
+      })
+      expect(index.data?.content).toBeUndefined()
+      expect(
+        (
+          await editFileTool.fn(
+            {
+              path: name,
+              edits: [{ old_string: 'overflow: auto;', new_string: 'overflow: scroll;' }],
+            },
+            c,
+          )
+        ).status,
+      ).toBe('failure')
+      const focus = await readFileTool.fn({ path: name, line: 200 }, c)
+      expect(focus.data).toMatchObject({
+        startLine: 200,
+        endLine: 204,
+        focusLine: 200,
+        nextOffset: 205,
+      })
+      expect(String(focus.data?.content)).not.toContain('wide')
+      expect((await readFileTool.fn({ path: name, line: 250 }, c)).status).toBe('failure')
+      expect((await readFileTool.fn({ path: name, line: 200, offset: 1 }, c)).errorKind).toBe(
+        'invalid_args',
+      )
+      expect((await readFileTool.fn({ path: name, offset: 1, limit: 3 }, c)).data?.endLine).toBe(3)
+      expect(
+        (
+          await editFileTool.fn(
+            {
+              path: name,
+              edits: [{ old_string: 'overflow: auto;', new_string: 'overflow: scroll;' }],
+            },
+            c,
+          )
+        ).status,
+      ).toBe('success')
+    })
+  })
+
+  test('领先的窄屏入口附带实际布局声明，并列命中和显式零邻域不扩展', async () => {
+    await fixture(async (root) => {
+      const sheet =
+        '@media (max-width: 820px) {\n  .dialog {\n    width: 100%;\n    height: 100%;\n    flex-direction: column;\n  }\n  .second {\n    color: red;\n  }\n}'
+      await put(root, 'settings.css', sheet)
+      await put(root, 'other.css', sheet)
+      const args = { pattern: '@media', hints: ['settings'] }
+      const initial = await grepTool.fn(args, ctx(root))
+      const ms = initial.data?.matches as string[]
+      expect(locations(ms)).toEqual(['settings.css:1', 'other.css:1'])
+      expect(ms[0]).toContain('5-flex-direction: column;')
+      expect(ms[0]).not.toContain('.second')
+      expect(ms[1]).not.toContain('flex-direction:')
+      expect(initial.data?.read_file_args).toEqual({ path: 'settings.css', line: 1 })
+      const follow = await readFileTool.fn(
+        initial.data!.read_file_args as Record<string, unknown>,
+        ctx(root),
+      )
+      expect(follow.data?.content).toContain('5\t    flex-direction: column;')
+      expect(
+        String((await grepTool.fn({ ...args, context: 0 }, ctx(root))).data?.matches),
+      ).not.toContain('flex-direction:')
+      expect(
+        String((await grepTool.fn({ pattern: '@media' }, ctx(root))).data?.matches),
+      ).not.toContain('flex-direction:')
+    })
+  })
+
+  test('按符号查找时定义优先于装配、测试引用，线索仍优先，所有调用点仍可达', async () => {
+    await fixture(async (root) => {
+      await put(root, 'a.test.ts', "check('openPicker')")
+      await put(root, 'b.ts', "import { openPicker } from './z'")
+      await put(root, 'z.ts', 'export function openPicker() {\n  return true\n}')
+      const args = { pattern: 'openPicker', context: 2 }
+      const found = await grepTool.fn(args, ctx(root))
+      expect(locations(found.data?.matches as string[])).toEqual([
+        'z.ts:1',
+        'b.ts:1',
+        'a.test.ts:1',
+      ])
+      const specific = await grepTool.fn({ ...args, hints: ['a.test.ts'] }, ctx(root))
+      expect(locations(specific.data?.matches as string[])[0]).toBe('a.test.ts:1')
+    })
+  })
+
+  test('函数定义唯一领先时交接同一定位，显式行段优先，两个定义并列不代选', async () => {
+    await fixture(async (root) => {
+      const path = 'x.ts'
+      const code = [
+        '/* Locate */',
+        'export function Locate(props: {',
+        '  id: string',
+        '}) {',
+        '  return props.id',
+        '}',
+        'Locate({ id: "1" })',
+      ].join('\n')
+      await put(root, path, code)
+      await put(root, 'use.ts', "import { Locate } from './x'")
+      const context = ctx(root)
+      const query = { pattern: 'Locate', context: 3 }
+      const first = await grepTool.fn(query, context)
+      expect(first.data?.read_file_args).toEqual({ path, line: 2 })
+      openBatchBudget(context.state, Infinity, 0)
+      const follow = await readFileTool.fn({ path }, context)
+      const explicit = await readFileTool.fn({ path, line: 2 }, context)
+      expect(follow.data).toEqual(explicit.data)
+      expect(follow.data).toMatchObject({ startLine: 2, endLine: 6 })
+      expect((await readFileTool.fn({ path, offset: 1, limit: 3 }, context)).data?.endLine).toBe(3)
+      await put(root, 'other.ts', code)
+      expect((await grepTool.fn(query, context)).data?.read_file_args).toBeUndefined()
+    })
+  })
+
+  test('已知位置的跨行签名函数按明确边界读取，普通上下文与指定行段不扩大', async () => {
+    await fixture(async (root) => {
+      const path = 'a.ts'
+      await put(
+        root,
+        path,
+        [
+          'export function inside(',
+          '  x: number,',
+          '): number {',
+          ...Array.from({ length: 60 }, () => '  x++'),
+          '  return x',
+          '}',
+          'export function unrelated() {}',
+        ].join('\n'),
+      )
+      const focused = await readFileTool.fn({ path, line: 1 }, ctx(root))
+      expect(focused.data).toMatchObject({
+        startLine: 1,
+        endLine: 65,
+        truncated: false,
+        nextOffset: 66,
+      })
+      expect(focused.data?.content).not.toContain('unrelated')
+      expect((await readFileTool.fn({ path, offset: 1, limit: 24 }, ctx(root))).data?.endLine).toBe(
+        24,
+      )
+    })
+  })
+
   for (const { pattern, engine } of engines) {
+    test(`${pattern}：用所属声明区分相同命中，不借用前一同级声明的线索`, async () => {
+      await fixture(async (root) => {
+        const block = (name: string) =>
+          `.${name} {\n  width: auto;\n  height: auto;\n  gap: 0;\n  padding: 0;\n  needle value;\n}`
+        await put(root, 'ui.css', `${block('irrelevant')}\n${block('owner')}\n${block('neighbor')}`)
+        const result = await grepTool.fn({ pattern, hints: ['.owner'] }, ctx(root))
+        expect(result.data?.engine).toBe(engine)
+        expect(locations(result.data?.matches as string[])).toEqual([
+          'ui.css:13',
+          'ui.css:6',
+          'ui.css:20',
+        ])
+        expect(result.data?.total).toBe(3)
+      })
+    })
     test(`${pattern}：晚出现的目标按多项线索排序，其余命中可逐页取回`, async () => {
       await fixture(async (root) => {
         for (let i = 0; i < 5; i++) {
@@ -128,7 +305,7 @@ describe('全范围精准定位', () => {
         expect(first.data?.engine).toBe(engine)
         expect(locations(first.data?.matches as string[])[0]).toBe('z/same.txt:72')
         expect(first.data?.total).toBe(421)
-        expect(first.data?.read_file_args).toEqual({ path: 'z/same.txt', offset: 72, limit: 1 })
+        expect(first.data?.read_file_args).toEqual({ path: 'z/same.txt', line: 72 })
         const found = new Set<string>()
         let cursor: unknown
         for (let i = 0; i < 10; i++) {

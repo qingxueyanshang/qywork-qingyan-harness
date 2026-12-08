@@ -48,13 +48,39 @@ interface Row {
   line: number
   body: string
   clues: boolean[]
+  indent: number
   hit: boolean
+  role: number
+}
+
+// 仅用实际命中所在的位置区分定义、装配引用与其他文本；同名字符串与属性值不算定义。
+function locationRole(path: string, raw: string, at: number): number {
+  if (/\.css$/iu.test(path)) {
+    const start = raw.trimStart()
+    const brace = raw.indexOf('{')
+    const property = /^\s*([\w-]+)\s*:/u.exec(raw)
+    if (property && at >= raw.length - start.length && at < property[0].length) return 3
+    if (/^(?:[.#@:\w-]|\[)/u.test(start) && brace > at && !raw.slice(0, brace).includes(';'))
+      return 2
+  } else if (/\.[cm]?[jt]sx?$/iu.test(path)) {
+    const decl =
+      /^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function\*?|class|interface|enum|type|const|let)\s+([\w$]+)/u.exec(
+        raw,
+      )
+    if (decl && at >= decl[0].length - decl[1]!.length && at < decl[0].length) {
+      return /\b(?:function|class|interface|enum|type)\s/u.test(decl[0]) ? 3 : 2
+    }
+    if (/^\s*import\s/u.test(raw) || /<[A-Z][\w.$]*$/u.test(raw.slice(0, at + 1))) return 1
+  }
+  return 0
 }
 
 export interface GrepHit {
   path: string
   line: number
   rows: { line: number; body: string }[]
+  opening?: { line: number; body: string }[]
+  hintScore?: number
 }
 
 function snippet(text: string, offset: number): string {
@@ -81,8 +107,9 @@ export class GrepWindow {
     private readonly hints: readonly string[],
     private readonly secrets: SecretSet,
     private readonly page: SearchPage<GrepHit>,
+    private readonly showChild = false,
   ) {
-    this.radius = Math.max(context, hints.length ? 2 : 0)
+    this.radius = Math.max(context, hints.length ? MAX_CONTEXT : showChild ? 2 : 0)
     this.pathClues = clueMatches(redactSecrets(path, secrets), hints)
     this.key = pathKey(path, secrets)
   }
@@ -100,7 +127,14 @@ export class GrepWindow {
         : text === raw
           ? match
           : redactSecrets(raw.slice(0, match), this.secrets).length
-    this.rows.push({ line, body: snippet(text, offset), clues, hit: match !== null })
+    this.rows.push({
+      line,
+      body: snippet(text, offset),
+      indent: raw.length - raw.trimStart().length,
+      clues,
+      hit: match !== null,
+      role: match === null ? 0 : locationRole(this.path, raw, match),
+    })
     while (this.next < this.rows.length - this.radius) this.advance()
   }
 
@@ -117,16 +151,53 @@ export class GrepWindow {
         Math.max(0, this.next - this.radius),
         this.next + this.radius + 1,
       )
+      // 缩进退回同级后，前一个声明不再是当前行的外层。远处的普通正文不参与邻域评分。
+      let depth = row.indent
+      const owners: Row[] = []
+      for (let i = this.next - 1; this.hints.length && depth > 0 && i >= 0; i--) {
+        const prior = this.rows[i]!
+        if (!prior.body || prior.indent >= depth) continue
+        depth = prior.indent
+        if (/[{:]$/u.test(prior.body) && prior.clues.some(Boolean)) owners.push(prior)
+      }
       const score = relevance(
         this.pathClues,
         row.clues,
-        near.map((r) => r.clues),
+        near
+          .filter((r) => Math.abs(r.line - row.line) <= Math.max(2, this.context))
+          .map((r) => r.clues),
+        owners.map((r) => r.clues),
       )
-      this.page.add([score, 0, this.key, row.line], {
+      // 相同的块入口可能散落在不同文件；首个子选择器或声明比再显示一段任意邻域更有辨识度。
+      const child =
+        this.showChild && row.body.endsWith('{')
+          ? near.find((r) => r.line > row.line && r.body.length > 0)
+          : undefined
+      // 评分窗口已有块开头的正文；只在投递时为明确领先的候选展开，不扩大扫描范围。
+      const opening: { line: number; body: string }[] = []
+      if (child && child.indent > row.indent) {
+        for (const r of near) {
+          if (r.line <= child.line) continue
+          if (r.body && r.indent <= row.indent) break
+          if (r.body && child.body.endsWith('{') && r.indent <= child.indent) {
+            if (r.body.startsWith('}')) opening.push({ line: r.line, body: r.body })
+            break
+          }
+          opening.push({ line: r.line, body: r.body })
+        }
+      }
+      this.page.add([score, row.role, this.key, row.line], {
         path: this.path,
         line: row.line,
+        hintScore: score,
+        ...(opening.length ? { opening } : {}),
         rows: near
-          .filter((r) => Math.abs(r.line - row.line) <= this.context)
+          .filter(
+            (r) =>
+              Math.abs(r.line - row.line) <= this.context ||
+              r === child ||
+              (this.showChild && owners.includes(r)),
+          )
           .map((r) => ({ line: r.line, body: r.body })),
       })
     }

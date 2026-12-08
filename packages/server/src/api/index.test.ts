@@ -1494,6 +1494,7 @@ describe('工具清单', () => {
     const row = (await tools()).find((t) => t.name === 'read_file')
     expect(row?.params).toEqual([
       { name: 'path', required: true },
+      { name: 'line', required: false },
       { name: 'offset', required: false },
       { name: 'limit', required: false },
       { name: 'start', required: false },

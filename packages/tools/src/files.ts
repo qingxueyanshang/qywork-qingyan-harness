@@ -43,11 +43,12 @@ import {
   undecodableMessage,
   unencodableMessage,
 } from './files/encoding.ts'
+import { focusLength } from './files/focus-range.ts'
 import { FileReadPort } from './files/port.ts'
 import { matchQuoteStyle, quoteInsensitive, straightQuotes } from './files/quotes.ts'
 import { readTokens } from './files/read-size.ts'
 import { fitBudget, SCAN_LIMITS, truncationNote } from './files/scan.ts'
-import { previousSearchLine } from './files/search-handoff.ts'
+import { previousSearchLines } from './files/search-handoff.ts'
 import {
   downscaleNote,
   type ImageRegion,
@@ -492,7 +493,7 @@ export const readFileTool: ToolSpec = withSubject(
   {
     name: 'read_file',
     description:
-      '读取工作区文件。仅传路径时，上一批检索已定位到该文件的明确候选则读该行，否则从开头按页读取。要从头通读请指定 offset=1；offset/limit 指定的范围优先。' +
+      '读取工作区文件。已知命中行时用 line 核对局部原文；仅传路径时沿用上一批检索的文件内定位，并列候选返回行号供选择，否则从开头按页读取。显式 offset/limit 按指定范围读取。' +
       'PNG/JPG/GIF/WebP 按图片返回，长边超过 1568 时缩小并报告原图与发送尺寸。判断细线、小字或截图圈选处等细节时，用 region 从原图截取并放大。' +
       'MP4/MOV/WebM/MKV 在模型支持时按视频返回，否则抽帧并列出已查看时间点与未查看区间，按 start/end（秒）续读。' +
       'PDF 只提取正文，无文字层则失败；不保留版式，中文可能同形异码，不宜逐字匹配。' +
@@ -501,6 +502,12 @@ export const readFileTool: ToolSpec = withSubject(
       type: 'object',
       properties: {
         path: { type: 'string', description: '工作区相对路径' },
+        line: {
+          type: 'integer',
+          minimum: 1,
+          description:
+            '本地文本的定位行。返回该行及紧随的局部代码，保留真实行号；与 offset/limit 不同时使用。',
+        },
         offset: { type: 'integer', description: '起始行号（1 起），默认 1' },
         limit: { type: 'integer', description: '最多读取行数，默认读取到文件末尾' },
         start: {
@@ -535,7 +542,28 @@ export const readFileTool: ToolSpec = withSubject(
     parallelSafe: true,
     resourceKeys: (a) => (typeof a.path === 'string' ? [`file:${a.path}`] : []),
     async fn(args, ctx) {
+      const focus = args.line
+      if (
+        focus != null &&
+        (typeof focus !== 'number' ||
+          !Number.isSafeInteger(focus) ||
+          focus < 1 ||
+          args.offset != null ||
+          args.limit != null)
+      ) {
+        return {
+          status: 'failure',
+          errorKind: 'invalid_args',
+          message: 'line 须为正整数，不能与 offset、limit 同时指定',
+        }
+      }
       const cloud = cloudTarget(ctx, args.path)
+      if (cloud && focus != null)
+        return {
+          status: 'failure',
+          errorKind: 'invalid_args',
+          message: '云端文件请用 offset 和 limit 指定范围',
+        }
       if (cloud) return 'status' in cloud ? cloud : readCloudFile(ctx, cloud, args)
       const abs = await resolveInWorkspace(rootsOf(ctx), String(args.path), { mustExist: true })
       const info = await stat(abs)
@@ -549,6 +577,8 @@ export const readFileTool: ToolSpec = withSubject(
        */
       // PDF 提取缓存的键：文件修改后即为另一份内容，缓存不会命中。
       const fingerprint = `${Math.trunc(info.mtimeMs)}:${info.size}`
+      if (focus != null && (isInlineImage(abs) || isInlineVideo(abs)))
+        return { status: 'failure', errorKind: 'invalid_args', message: 'line 仅用于文本行定位' }
       const region = regionArg(args.region)
       if (typeof region === 'string') {
         return { status: 'failure', executed: false, message: region, errorKind: 'invalid_args' }
@@ -687,17 +717,34 @@ export const readFileTool: ToolSpec = withSubject(
           errorKind: 'invalid_args',
         }
       }
-      let anchor =
-        pdf === null && args.offset == null && args.limit == null
-          ? previousSearchLine(ctx, abs, info)
-          : undefined
-      let offset = anchor?.line ?? Math.max(1, rawOffset)
-      let limit = anchor ? 1 : Math.max(1, rawLimit)
+      const locations =
+        pdf === null && focus == null && args.offset == null && args.limit == null
+          ? previousSearchLines(ctx, abs, info)
+          : []
+      if (locations.length > 1) {
+        const fit = fitBudget(
+          ctx,
+          locations.map((r) => `${r.line}:${r.text}`),
+        )
+        return {
+          status: 'success',
+          message: `${args.path}：上一批检索有 ${locations.length} 个并列位置，尚未读取正文；用 line 核对所需位置，或指定 offset/limit。`,
+          data: {
+            matches: fit.items,
+            total: locations.length,
+            truncated: fit.trimmed,
+            preview: true,
+          },
+        }
+      }
+      let anchor = locations[0]
+      let offset = focus ?? anchor?.line ?? Math.max(1, rawOffset)
+      const limit = Math.max(1, rawLimit)
 
       // 只保留本轮额度能容纳的行：保留量取余量折算为字节后的上界，计量后不超额度的前缀必然在其范围内。
       const cap = deliveryCap(ctx)
-      const defaultPage = args.offset == null && args.limit == null
-      const defaultInlineCap = defaultPage ? firstPageCap(ctx) : cap
+      const defaultPage = focus == null && args.offset == null && args.limit == null
+      const defaultInlineCap = defaultPage || focus != null ? firstPageCap(ctx) : cap
       const keepBytes = Math.max(MIN_DELIVERY_BYTES, tokensToMaxBytes(defaultInlineCap))
       const readRange = async () => {
         const invalid = { found: false }
@@ -725,11 +772,18 @@ export const readFileTool: ToolSpec = withSubject(
       if (anchor && (scan === 'binary' || scan.lines[0]?.trim() !== anchor.text)) {
         anchor = undefined
         offset = 1
-        limit = Math.max(1, rawLimit)
         ;({ scan, encodingNote } = await readRange())
       }
       if (scan === 'binary') return notText(String(args.path), ctx.port(OfficePort) !== null)
-      const slice = scan.lines
+      if (focus != null && focus > scan.total)
+        return {
+          status: 'failure',
+          errorKind: 'invalid_args',
+          message: `第 ${focus} 行超出文件范围（共 ${scan.total} 行），请重新检索。`,
+        }
+      const focusLine = focus ?? anchor?.line
+      const slice =
+        focusLine != null ? scan.lines.slice(0, focusLength(abs, scan.lines, !!anchor)) : scan.lines
       const totalLines = scan.total
       const shown = displayPath(ctx.workspaceRoot, abs)
       const secrets = ctx.secrets ?? EMPTY_SECRETS
@@ -763,7 +817,7 @@ export const readFileTool: ToolSpec = withSubject(
           .map((l, i) => `${offset + i}\t${l}`)
           .join('\n')
         const end = offset - 1 + n
-        const complete = n === slice.length && scan.complete
+        const complete = n === slice.length && (scan.complete || slice.length < scan.lines.length)
         const range = complete
           ? end < totalLines
             ? '指定范围已完整返回'
@@ -772,10 +826,11 @@ export const readFileTool: ToolSpec = withSubject(
             ? '先返回开头部分'
             : '超出上下文剩余空间'
         return {
-          message: `读取 ${shown}${encodingNote}${anchor ? `；按上一批检索定位返回第 ${offset} 行，从头读取请指定 offset=1` : ''}${range ? `；${range}${sizeNote()}` : ''}`,
+          message: `读取 ${shown}${encodingNote}${anchor ? `；按上一批检索定位返回第 ${offset}–${end} 行，从头读取请指定 offset=1` : focus != null ? `；定位第 ${focus} 行，本段返回 ${offset}–${end} 行` : ''}${range ? `；${range}${sizeNote()}` : ''}`,
           data: {
             content: redactSecrets(numbered, secrets),
             startLine: offset,
+            ...(focusLine != null ? { focusLine } : {}),
             endLine: end,
             totalLines,
             truncated: !complete,

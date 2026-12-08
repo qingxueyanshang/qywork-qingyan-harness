@@ -207,6 +207,10 @@ export function toolEvidence(tool: unknown, result: unknown): string | undefined
   ) {
     const range = `已返回第 ${d.startLine}–${d.endLine} 行，共 ${d.totalLines} 行。`
     // 短小的定位片段原样交接，保留缩进；长段、整文件及预览只交接读取范围。
+    if (d.focusLine === d.startLine && !d.preview && typeof d.content === 'string') {
+      const first = d.content.split('\n', 3).join('\n')
+      return `${range}\n${first.length <= EXCERPT ? first : `${first.slice(0, EXCERPT)}…`}`
+    }
     const partial = d.startLine > 1 || d.endLine < d.totalLines
     return partial &&
       !d.preview &&
@@ -217,9 +221,24 @@ export function toolEvidence(tool: unknown, result: unknown): string | undefined
       : range
   }
   if (tool === 'grep' && Array.isArray(d.matches)) {
-    const matches = d.matches.slice(0, 3).filter((x): x is string => typeof x === 'string')
-    if (matches.length)
-      return `命中摘录：${excerpt(matches.map((x) => excerpt(x, 160)).join('\n'), EXCERPT)}`
+    const matches = d.matches.filter((x): x is string => typeof x === 'string')
+    const text = matches.join('\n')
+    if (text && text.length <= EXCERPT) return `命中摘录：${text}`
+    // 长列表优先保留各文件的实际命中行，而不是仅保存排在前面的几段正文。上下文行不是命中。
+    const groups = new Map<string, string[]>()
+    for (const item of matches) {
+      const [head, ...rows] = item.split('\n')
+      const single = rows.length ? null : /^(.*?):(\d+)(?::|$)/u.exec(head ?? '')
+      const path = single?.[1] ?? head
+      const nums = single ? [single[2]!] : rows.flatMap((r) => /^(\d+)(?::|$)/u.exec(r)?.[1] ?? [])
+      if (!path || !nums.length) continue
+      const group = groups.get(path) ?? []
+      group.push(...nums)
+      groups.set(path, group)
+    }
+    if (groups.size)
+      return `命中位置：${excerpt(Array.from(groups, ([path, lines]) => `${path}:${lines.join(',')}`).join('；'), EXCERPT * 5)}`
+    if (text) return `命中摘录：${excerpt(text, EXCERPT)}`
   }
   if (tool === 'run_command' && typeof d.exitCode === 'number') {
     const output = d.exitCode === 0 ? d.stdout : d.stderr || d.stdout

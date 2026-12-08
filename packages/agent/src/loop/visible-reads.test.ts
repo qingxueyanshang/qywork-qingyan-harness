@@ -68,6 +68,86 @@ test('收纳后的文件回执保留实际返回区间与回查地址，不能�
   expect(condenseMessage(sent[1]!)).toEqual(sent[1]!)
 })
 
+test('grep 的命中保留原文，只有当前可见且逐行相同的邻域才引用；压缩和文件变化不产生错误引用', () => {
+  const body = 'x'.repeat(500)
+  const data = {
+    startLine: 4,
+    endLine: 6,
+    totalLines: 20,
+    content: `4\t  ${body}\n5\t${body}\n6\tneedle`,
+  }
+  const first = read('origin', data)
+  const g = { matches: [`a\n4-${body}\n5-${body}\n6:needle\n7-new`], scanComplete: true, total: 1 }
+  const later = read('query', g, { path: 'a', pattern: 'needle', context: 2 }, 'grep')
+  const last = (ms: WireMessage[]) => JSON.parse(String(ms.at(-1)?.content)).result
+  const projected = assemble([...first, ...later])
+  expect(last(projected).matches).toEqual(['a\n@1:4–5\n6:needle\n7-new'])
+  expect(last(projected).context_sources).toEqual(['run:origin'])
+  expect(projected.slice(0, 2)).toEqual(assemble(first))
+  expect(
+    last(
+      assemble([...first, ...later], (items) =>
+        items.map((m, i) => (i < 2 ? condenseMessage(m) : m)),
+      ),
+    ),
+  ).toEqual(g)
+  const change = read(
+    'query2',
+    { matches: [`a\n4-${body}changed\n5-${body}\n6:needle`] },
+    { path: 'a', pattern: 'needle' },
+    'grep',
+  )
+  expect(last(assemble([...first, ...change])).matches[0]).toContain('changed')
+})
+
+test('部分重叠只引用实际可见且相同的行，其他行逐字发送且不改变原请求前缀', () => {
+  const span = (id: string, start: number, values: string[]) =>
+    read(
+      id,
+      {
+        content: values.map((v, i) => `${start + i}\t${v.repeat(120)}`).join('\n'),
+        startLine: start,
+        endLine: start + values.length - 1,
+        totalLines: 15,
+      },
+      { path: 'a', offset: start, limit: values.length },
+    )
+  const first = span('one', 4, ['A', 'B', 'C', 'D']),
+    second = span('two', 5, ['B', 'X', 'D', 'E'])
+  const body = (messages: WireMessage[]) => JSON.parse(String(messages.at(-1)?.content)).result
+  const sent = assemble([...first, ...second])
+  expect(sent.slice(0, 2)).toEqual(assemble(first))
+  expect(body(sent).same_ranges).toEqual([
+    { startLine: 5, endLine: 5, step_id: 'run:one' },
+    { startLine: 7, endLine: 7, step_id: 'run:one' },
+  ])
+  expect(body(sent).content).toBe(`6\t${'X'.repeat(120)}\n8\t${'E'.repeat(120)}`)
+  const third = span('three', 5, ['B', 'X', 'D', 'E'])
+  const all = assemble([...first, ...second, ...third])
+  expect(body(all).content).toBeUndefined()
+  expect(body(all).same_ranges.map((r: { step_id: string }) => r.step_id)).toEqual([
+    'run:one',
+    'run:two',
+    'run:one',
+    'run:two',
+  ])
+  const folded = assemble([...first, ...second], (rows) =>
+    rows.map((r, i) => (i < 2 ? condenseMessage(r) : r)),
+  )
+  expect(body(folded)).toEqual(body(second))
+})
+
+test('收纳保留较晚出现的文件与实际命中行，不把相邻展示行标成命中', () => {
+  const groups = Array.from(
+    { length: 15 },
+    (_, i) => `dir/file${i}.css\n${100 * i + 1}:@media screen {\n${100 * i + 2}-.pane${i} {`,
+  )
+  const evidence = toolEvidence('grep', { matches: groups })
+  expect(evidence).toContain('dir/file14.css:1401')
+  expect(evidence).not.toContain('1402')
+  expect(evidence!.length).toBeLessThan(groups.join('\n').length)
+})
+
 test('同一图片内容在相同视图中可复用；更换像素、改区域、已有图被缩小或移出时新图仍可用', () => {
   const first = read('one', pic('rs1', 'sha1'))
   const fresh = read('two', pic('rs2', 'sha1'))
