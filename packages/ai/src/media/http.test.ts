@@ -1615,51 +1615,51 @@ test('百炼临时上传取凭证得到 403：按鉴权失败处理，不重新�
  * 原始失败形状：静默计时只在发出请求与收到响应头时重置，上传本身超过 5 分钟即被判定为连接失效。
  */
 test('素材上传按进展计时：读取持续进行时不中止，表单按声明的长度完整到达', async () => {
-  const MB = 1024 * 1024
-  const idleMs = 1800
-  const targetMs = 2000
-  const slow = Bun.serve({
-    port: 0,
-    hostname: '127.0.0.1',
-    idleTimeout: 0,
-    async fetch(req) {
-      const reader = req.body!.getReader()
-      const started = Date.now()
-      // 按字节速率限流（约 4 MB/s），不按单次 read 睡眠；总时长超过静默上限后全速排空剩余缓冲。
-      const rateBytesPerMs = (4 * MB) / 1000
-      let size = 0
-      let head = ''
-      for (;;) {
-        const { done, value } = await reader.read()
-        if (done) break
-        if (!head) head = new TextDecoder().decode(value.subarray(0, 512))
-        size += value.byteLength
-        const elapsed = Date.now() - started
-        if (elapsed < targetMs) {
-          const ahead = size / rateBytesPerMs - elapsed
-          if (ahead >= 20) await Bun.sleep(Math.min(ahead, 100))
-        }
-      }
-      return Response.json({ size, length: Number(req.headers.get('content-length')), head })
-    },
-  })
+  const idleMs = 1000
+  const bytes = Uint8Array.from({ length: 16 }, (_, i) => i)
+  const form = new FormData()
+  form.set('key', 'dir/a.mp4')
+  form.set('file', new File([bytes], 'a.mp4', { type: 'video/mp4' }))
+  let offset = 0
+  jest.useFakeTimers()
+  // 每次读取素材推进半个静默期限。真实 HTTP 传输不依赖系统缓冲区容量或本机吞吐量。
+  const stream = spyOn(Blob.prototype, 'stream').mockImplementation(
+    () =>
+      new ReadableStream<Uint8Array<ArrayBuffer>>(
+        {
+          pull(controller) {
+            if (offset === bytes.length) return controller.close()
+            jest.advanceTimersByTime(idleMs / 2)
+            controller.enqueue(bytes.slice(offset, ++offset))
+          },
+        },
+        { highWaterMark: 0 },
+      ),
+  )
   try {
-    const form = new FormData()
-    form.set('key', 'dir/a.mp4')
-    form.set('file', new File([new Uint8Array(24 * MB)], 'a.mp4', { type: 'video/mp4' }))
+    reply = async (req) => {
+      const body = await req.arrayBuffer()
+      const parsed = await new Response(body, { headers: req.headers }).formData()
+      const received = parsed.get('file') as File
+      return Response.json({
+        size: body.byteLength,
+        length: Number(req.headers.get('content-length')),
+        key: parsed.get('key'),
+        bytes: [...new Uint8Array(await received.arrayBuffer())],
+      })
+    }
     const started = Date.now()
-    const res = await send(
-      `http://127.0.0.1:${slow.port}/oss`,
-      { method: 'POST', body: form },
-      signal(),
-      { stage: 'upload', idleMs },
-    )
-    const got = (await res.json()) as { size: number; length: number; head: string }
+    const res = await send(url(), { method: 'POST', body: form }, signal(), {
+      stage: 'upload',
+      idleMs,
+    })
+    const got = (await res.json()) as { size: number; length: number; key: string; bytes: number[] }
     expect(got.size).toBe(got.length)
-    expect(got.length).toBeGreaterThan(24 * MB)
-    expect(got.head).toContain('name="key"')
-    expect(Date.now() - started).toBeGreaterThanOrEqual(idleMs)
+    expect(got.key).toBe('dir/a.mp4')
+    expect(got.bytes).toEqual([...bytes])
+    expect(Date.now() - started).toBeGreaterThan(idleMs)
   } finally {
-    await slow.stop(true)
+    stream.mockRestore()
+    jest.useRealTimers()
   }
 })
