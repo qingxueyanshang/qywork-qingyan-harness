@@ -1703,7 +1703,7 @@ describe('画布：生成卡与生成面板', () => {
     expect(node(host, id).querySelector('video')?.src).toContain('completed.mp4')
     expect(node(host, id).querySelector('.canvas-live')).toBeNull()
     expect(node(host, id).querySelector('[role="alert"]')).toBeNull()
-    const notice = host.querySelector<HTMLDetailsElement>('.canvas-panel .canvas-result-notice')
+    const notice = node(host, id).querySelector<HTMLDetailsElement>('.canvas-retry-failure')
     expect(notice?.open).toBe(false)
     expect(notice?.textContent).toContain('生成请求被拒绝')
     expect(server.runs).toHaveLength(1)
@@ -4247,13 +4247,15 @@ describe('画布：生成卡与生成面板', () => {
       states: { [id]: { state: 'failed', message: 'HTTP 400：rejected by the safety system' } },
     })
     store.setState('canvasVersion', 3)
+    const failure = () => node(host, id).querySelector<HTMLDetailsElement>('.canvas-retry-failure')
     await waitFor(
-      () => notice()?.querySelector('summary')?.textContent === '本次生成失败',
+      () => failure()?.querySelector('summary')?.textContent === '本次生成失败',
       () => host.textContent ?? '',
     )
     expect(node(host, id).querySelector('.canvas-media-notice')).toBeNull()
     expect(node(host, id).querySelector('.canvas-bitmap')).not.toBeNull()
-    expect(notice()?.textContent).toContain('HTTP 400')
+    expect(notice()).toBeNull()
+    expect(failure()?.textContent).toContain('HTTP 400')
     expect(editor.textContent).toBe('海报')
     panel.querySelector<HTMLButtonElement>('.send-btn')!.click()
     await waitFor(
@@ -4293,12 +4295,13 @@ describe('画布：生成卡与生成面板', () => {
       () => !!card.querySelector('.canvas-bitmap'),
       () => card.innerHTML,
     )
-    expect(card.textContent).not.toContain('远端任务失败')
+    expect(card.querySelector('details.canvas-retry-failure')?.hasAttribute('open')).toBe(false)
     await select(host, id)
     const video = card.querySelector('video')!
     expect(video.src).toContain('1.mp4')
-    const details = host.querySelector<HTMLDetailsElement>(
-      '.canvas-panel details.canvas-result-notice',
+    expect(host.querySelector('.canvas-panel')?.textContent).not.toContain('本次生成失败')
+    const details = card.querySelector<HTMLDetailsElement>(
+      '.canvas-generate-body > details.canvas-retry-failure',
     )!
     expect(details.open).toBe(false)
     const summary = details.querySelector('summary')!
@@ -4318,7 +4321,7 @@ describe('画布：生成卡与生成面板', () => {
     server.setView({ states: { [id]: { state: 'normal' } } })
     store.setState('canvasVersion', 2)
     await waitFor(
-      () => !host.querySelector('.canvas-result-notice'),
+      () => !card.querySelector('.canvas-retry-failure'),
       () => host.textContent ?? '',
     )
     expect(card.querySelector('video')).toBe(video)

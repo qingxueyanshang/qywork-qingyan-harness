@@ -369,7 +369,6 @@ export function GeneratePanel(props: {
     const version = props.node.versions.find((v) => v.id === props.node.current)
     if (!version || version.path.endsWith('.task.json')) return null
     const state = props.state
-    if (state?.state === 'failed') return { title: '本次生成失败', message: state.message }
     if (state?.state === 'unknown') return { title: '本次结果未确认', message: state.message }
     return (!state || state.state === 'normal') && version.warning
       ? { title: '生成结果与设置不符', message: version.warning }
@@ -1297,9 +1296,7 @@ export function GeneratePanel(props: {
       <Show when={resultNotice()}>
         {(notice) => (
           <details class="canvas-result-notice">
-            <summary classList={{ failed: props.state?.state === 'failed' }}>
-              {notice().title}
-            </summary>
+            <summary>{notice().title}</summary>
             <div>{notice().message}</div>
           </details>
         )}

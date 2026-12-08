@@ -41,6 +41,13 @@ export function GenerateBody(p: { node: CanvasGenerateNode; selected: boolean })
     return (s?.state === 'failed' || s?.state === 'unknown') && !p.node.versions.length ? s : null
   }
   const current = () => currentOf(p.node)
+  const retryFailure = () => {
+    const state = st()
+    const version = current()
+    return state?.state === 'failed' && version && !version.path.endsWith('.task.json')
+      ? state
+      : null
+  }
   const retrievalMessage = () => {
     const s = running()
     const version = s?.version ?? p.node.current
@@ -147,6 +154,19 @@ export function GenerateBody(p: { node: CanvasGenerateNode; selected: boolean })
           )}
         </Match>
       </Switch>
+      <Show when={retryFailure()}>
+        {(failure) => (
+          <details
+            class="canvas-badge canvas-retry-failure"
+            on:pointerdown={(e) => e.stopPropagation()}
+            on:dblclick={(e) => e.stopPropagation()}
+            on:click={(e) => e.stopPropagation()}
+          >
+            <summary>本次生成失败</summary>
+            <div>{failure().message}</div>
+          </details>
+        )}
+      </Show>
       <Show when={p.node.versions.length > 1}>
         <button
           class="canvas-badge version"

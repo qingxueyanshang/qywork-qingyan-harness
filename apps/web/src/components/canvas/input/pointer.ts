@@ -333,7 +333,12 @@ export const startLink = (canvas: CanvasController, e: PointerEvent, from: strin
 }
 
 export const onWheel = (canvas: CanvasController, e: WheelEvent) => {
-  if ((e.target as Element).closest('.canvas-panel, .canvas-picker, .canvas-media-notice')) return
+  if (
+    (e.target as Element).closest(
+      '.canvas-panel, .canvas-picker, .canvas-media-notice, .canvas-retry-failure[open]',
+    )
+  )
+    return
   e.preventDefault()
   const r = canvas.stage.getBoundingClientRect()
   const mx = e.clientX - r.left

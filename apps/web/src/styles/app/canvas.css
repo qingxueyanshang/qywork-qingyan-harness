@@ -1659,8 +1659,29 @@ button.canvas-input:hover {
   color: var(--warning);
   cursor: pointer;
 }
-.canvas-result-notice > summary.failed {
+.canvas-retry-failure {
+  top: 6px;
+  left: 6px;
+  max-width: calc(100% - 12px);
+}
+.canvas-retry-failure > summary {
+  width: fit-content;
   color: var(--danger);
+  cursor: pointer;
+}
+.canvas-retry-failure[open] {
+  max-height: calc(100% - 36px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--bg-raised);
+  color: var(--text-primary);
+}
+.canvas-retry-failure > div {
+  padding-top: 4px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
 }
 .canvas-result-notice > div {
   max-height: 4.5em;
