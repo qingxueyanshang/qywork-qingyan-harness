@@ -58,3 +58,6 @@ scripts/dist/
 # `ARCHITECTURE.md`（为什么这么做）与代码注释（用途与坑）里。
 ROADMAP.md
 docs/plans/
+
+# 本机审计材料含会话与运行记录，不进入公开仓库。
+/reports/
