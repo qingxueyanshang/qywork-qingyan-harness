@@ -64,7 +64,7 @@ import type { CommandShell } from './process/command-shell.ts'
 import { defaultReadablePaths, type SandboxPolicy } from './process/sandbox.ts'
 import { spawnGuarded } from './process/spawn.ts'
 import { killTree, treeBusy } from './process/tree.ts'
-import type { ProcessInput } from './runner.ts'
+import type { ProcessInput, ProcessLike } from './runner.ts'
 import { createStreamRedactor, scrubEnv } from './secrets.ts'
 import { type FailureContext, failureNote } from './shell/failure-notes.ts'
 import { type CommandOutput, CommandPort, PythonPort } from './shell/port.ts'
@@ -1476,7 +1476,7 @@ const PROBE_INTERVAL_MS = 200
  */
 async function probeThenKill(
   url: URL,
-  proc: { pid: number; kill(): void },
+  proc: ProcessLike,
   timeoutMs: number,
   signal: AbortSignal,
 ): Promise<{ ok: boolean; message: string; data: Record<string, unknown> }> {
@@ -1485,6 +1485,14 @@ async function probeThenKill(
   let lastError = ''
   try {
     while (Date.now() < deadline && !signal.aborted) {
+      const exitCode = proc.exitCode
+      if (exitCode !== null && exitCode !== 0) {
+        return {
+          ok: false,
+          message: `启动命令已退出，退出码 ${exitCode}，未取得服务响应`,
+          data: { exitCode, probe: { url: url.href, status: null, attempts } },
+        }
+      }
       attempts += 1
       try {
         // 单次请求也需要上限，否则一个不响应的端口会耗尽全部等待时间。

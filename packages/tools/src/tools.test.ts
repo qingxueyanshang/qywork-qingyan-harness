@@ -2424,20 +2424,19 @@ describe('probe_url', () => {
    * 端口被占用、模块缺失等原因只输出到服务器的 stderr；只报告「无法连接」
    * 时模型只能推测，而它通常推测为应当重试。
    */
-  test('探测失败带回进程输出', async () => {
+  test('启动命令失败退出时立即结束探测，返回退出码与进程输出', async () => {
     const root = await workspace()
-    // 三层引号（shell / JS 源码 / 字符串字面量）嵌套极易出错，
-    // 因此使用不含引号的消息，经 process.stderr.write 输出。
-    const marker = 'PORT_TAKEN_MARKER'
-    const cmd =
-      process.platform === 'win32'
-        ? `node -e "process.stderr.write('${marker}')"`
-        : `node -e "process.stderr.write('${marker}')"`
-    const out = await run(root, cmd, 'http://127.0.0.1:19809/', 2000)
+    const out = await run(
+      root,
+      'echo startup-failed >&2; exit 7',
+      'http://127.0.0.1:19809/',
+      60_000,
+    )
     expect(out.status).toBe('failure')
     expect(out.errorKind).toBe('probe_failed')
-    expect(JSON.stringify(out.data)).toContain(marker)
-  }, 20_000)
+    expect(out.data?.exitCode).toBe(7)
+    expect(out.data?.stderr).toContain('startup-failed')
+  }, 10_000)
 })
 
 /**
