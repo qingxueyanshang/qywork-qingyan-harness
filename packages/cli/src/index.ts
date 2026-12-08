@@ -17,7 +17,7 @@ import { mkdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { isatty } from 'node:tty'
 import { Ports, provide } from '@qywork/agent'
-import type { AgentEvent, ConversationId, FollowUp } from '@qywork/core'
+import type { AgentEvent, ConversationId } from '@qywork/core'
 import { formatMoney, log, setLogSink } from '@qywork/core'
 import {
   collectResourceGarbage,
@@ -39,6 +39,7 @@ import {
   commandPortOf,
   directoryAssets,
   embeddedAssets,
+  execFollowUps,
   fileSource,
   processExitObservationOf,
   serve,
@@ -202,25 +203,6 @@ ${USAGE}`)
 /** `qy exec` 的任务表中本会话的键。任务表按会话分组，本进程只执行一个会话；该键只在进程内使用，不写入账本。 */
 const EXEC_CONVERSATION = 'cv_exec' as ConversationId
 
-/** `qy exec` 执行期间用户不会发来消息：跟进队列恒为空，等待队列变化时只在到期或中止时返回。 */
-const NO_FOLLOW_UPS = {
-  queueOf: (): FollowUp[] => [],
-  changed: (_conversationId: ConversationId, timeoutMs: number, signal: AbortSignal) => {
-    if (signal.aborted) return Promise.reject(signal.reason)
-    return new Promise<boolean>((resolve, reject) => {
-      const onAbort = () => {
-        clearTimeout(timer)
-        reject(signal.reason)
-      }
-      const timer = setTimeout(() => {
-        signal.removeEventListener('abort', onAbort)
-        resolve(false)
-      }, timeoutMs)
-      signal.addEventListener('abort', onAbort, { once: true })
-    })
-  },
-}
-
 async function runExec(args: string[]): Promise<number> {
   const flags = parseFlags(args)
   const bad = rejectUnknown(flags)
@@ -283,13 +265,13 @@ async function runExec(args: string[]): Promise<number> {
   const office = createOfficeHost(() => config)
   await office.refresh()
   const officePort = office.port()
-  // 后台命令与 `qy serve` 使用同一个任务表与端口。命令结束时的回执在本轮结束之后作为下一轮的消息执行，
-  // 与 `qy serve` 中会话空闲时收到回执相同。
+  // 命令端口与工具步骤读取同一队列；本进程只有一个会话，均使用任务表的键。
   const commands = new CommandTaskTable(() => {}, store)
-  const receipts: FollowUp[] = []
-  const commandPort = commandPortOf(commands, NO_FOLLOW_UPS, EXEC_CONVERSATION, (f) =>
-    receipts.push(f),
+  const followUps = execFollowUps(store)
+  const commandPort = commandPortOf(commands, followUps, EXEC_CONVERSATION, (f) =>
+    followUps.enqueue(EXEC_CONVERSATION, f),
   )
+  const takeReceipts = () => followUps.takeSteered(EXEC_CONVERSATION)
   const session = new Session({
     store,
     config,
@@ -300,13 +282,8 @@ async function runExec(args: string[]): Promise<number> {
       ...(officePort ? [provide(OfficePort, officePort)] : []),
       provide(CommandPort, commandPort),
     ]),
+    followUps: takeReceipts,
   })
-  /** 取出已投递的回执，合为下一轮的消息。 */
-  const takeReceipts = () =>
-    receipts
-      .splice(0)
-      .map((r) => r.content)
-      .join('\n\n')
 
   let exitCode = 0
   try {
@@ -326,11 +303,11 @@ async function runExec(args: string[]): Promise<number> {
       }
       if (controller.signal.aborted) break
       origin = { origin: 'command' }
-      // 回执作为下一轮的消息执行，与 `qy serve` 中回执发起一轮相同；以 background 启动的命令在退出前停止，其输出与回执进程退出后无人接收。
+      // 轮末只处理尚未在工具步骤送达的回执；停止的后台命令按原命令列出。
       const stopped = await settleAfterRound(
         commands,
         EXEC_CONVERSATION,
-        () => receipts.length > 0,
+        () => followUps.queueOf(EXEC_CONVERSATION).length > 0,
         controller.signal,
       )
       if (controller.signal.aborted) break
@@ -339,8 +316,9 @@ async function runExec(args: string[]): Promise<number> {
           `[qy] 已停止仍在运行的后台命令：${stopped.map((c) => `${c.id}（${c.command}）`).join('、')}\n`,
         )
       }
+      const receipts = takeReceipts()
       if (receipts.length === 0) break
-      message = takeReceipts()
+      message = receipts.map((r) => r.content).join('\n\n')
     }
   } catch (err) {
     process.stderr.write(`\n[qy] ${err instanceof Error ? err.message : String(err)}\n`)

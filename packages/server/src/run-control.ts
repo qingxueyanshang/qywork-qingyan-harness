@@ -431,7 +431,7 @@ export async function startRun(
         workspaceRoot: ws.rootPath,
         signal: controller.signal,
         ports: topLevelPorts(deps, ws, conversationId, runProvider, await officePortsOf(deps)),
-        // 用户插入的消息在本会话的 step 边界注入；成员会话的队列由 `team-run.ts` 接入，只接收父会话派发的补充指令。
+        // 本会话排入的回执与「调整方向」消息在工具步骤结束后注入。
         followUps: (id) => deps.runs.takeSteered(id),
       })
 

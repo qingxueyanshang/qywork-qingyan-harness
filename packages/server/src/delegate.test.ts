@@ -1317,6 +1317,7 @@ describe('运行表按会话管理', () => {
     await until(() => slow.arrived(), '子 agent 的请求已发出')
     // 尚未读取的补充指令随停止返回给父会话，不在完成回调中静默丢弃。
     await delegate(cid).dispatch({ target: { subagent: id }, task: '补充：改用第一人称', ...where })
+    runs.enqueue(id, { id: 'cmd-receipt', content: '命令已结束', origin: 'command', steer: true })
 
     expect(delegate(cid).stop(id)).toEqual({
       ok: true,

@@ -570,6 +570,49 @@ describe('子 agent 会话中的后台命令', () => {
       { id: 'call_w', name: 'wait_subagents', args: { timeout_seconds: 25 } },
     ])
 
+  test('子 agent 等待的命令结束：同一轮的下一次请求收到回执，未送达的补充指令仍返回父会话', async () => {
+    const cv = conversation()
+    const instruction = '补充：检查输出格式'
+    script.push(
+      dispatch('运行查询 M5'),
+      callsTurn([run('call_m', { command: hold('M5'), background: true })]),
+      () => {
+        const child = subagents.listOf(cv)[0]!.subagentId as ConversationId
+        const [task] = commands.listOf(child)
+        return callsTurn([
+          {
+            id: 'call_wait',
+            name: 'background_command',
+            args: { task_id: task!.id, wait_seconds: 30 },
+          },
+        ])
+      },
+      () => {
+        // 最后一次请求已发出，补充指令没有可注入的工具步骤。
+        const child = subagents.listOf(cv)[0]!.subagentId as ConversationId
+        runs.enqueue(child, { id: 'm5-instruction', content: instruction, steer: true })
+        return textTurn('查询已完成。')
+      },
+      textTurn('子 agent 已完成。'),
+    )
+
+    void startRun(cv, '派发查询', undefined, deps())
+    await until(() => bodies.length === 3, '子 agent 等待命令')
+    const child = subagents.listOf(cv)[0]!.subagentId as ConversationId
+    await writeFile(join(dir, 'M5.go'), '')
+    await idle(cv)
+    expect(bodies[3]?.match(/\[后台任务回执\] 任务 cmd_/g)).toHaveLength(1)
+    expect(bodies[3]).toContain('M5 finished')
+    expect(bodies[4]).toContain('以下 1 条补充指令在子 agent 结束前未送达')
+    expect(bodies[4]).toContain(instruction)
+    expect(bodies).toHaveLength(5)
+    const childEvents = events.filter((f) => f.conversationId === child).map((f) => f.event)
+    expect(childEvents.filter((e) => e.type === 'run.started')).toHaveLength(1)
+    expect(
+      childEvents.filter((e) => e.type === 'message.injected' && e.origin === 'command'),
+    ).toHaveLength(1)
+  }, 30_000)
+
   test('前台命令超过等待上限时交回子 agent；本轮结束后等到命令结束，以回执执行下一轮，再向父会话回执', async () => {
     const cv = conversation()
     script.push(

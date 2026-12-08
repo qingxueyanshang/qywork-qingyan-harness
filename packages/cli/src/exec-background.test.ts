@@ -1,5 +1,5 @@
 /**
- * `qy exec` 的后台命令：覆盖 `index.ts` 的 `runExec` 装配后台命令端口、本轮结束后执行回执、等待由前台转入后台的命令
+ * `qy exec` 的后台命令：覆盖 `index.ts` 的 `runExec` 装配后台命令端口、工具步骤与轮末的回执投递、等待由前台转入后台的命令
  * 与停止仍在运行的命令。
  * 任务表与端口本身由 `server/src/command-tasks/table.test.ts` 覆盖。
  *
@@ -86,8 +86,8 @@ const HOLD =
  * 创建执行命令的子进程，Windows 上 `taskkill /T` 因此遗漏随后创建的子进程。
  */
 const WAIT = "while (!(await Bun.file(process.argv[2] + '.pid').exists())) await Bun.sleep(10)"
-/** 输出一行后 300 毫秒退出。 */
-const SHORT = "console.log('short done'); setTimeout(() => process.exit(0), 300)"
+/** 关闭输入后输出一行并退出，确保回执在等待工具执行期间到达。 */
+const SHORT = "await Bun.stdin.text(); console.log('short done')"
 /** 3 秒后输出一行并退出。 */
 const SLOW = "setTimeout(() => { console.log('slow done'); process.exit(0) }, 3000)"
 
@@ -160,25 +160,26 @@ test('本轮结束时仍在运行的后台命令被停止并列出，进程不�
   expect(bodies).toHaveLength(3)
 }, 60_000)
 
-test('本轮中结束的后台命令的回执在本轮结束后作为下一轮的消息执行', async () => {
+test('后台命令在等待工具执行期间结束：同一轮的下一次请求收到回执，不另起一轮', async () => {
   script = [
     callTurn('call_bg', 'run_command', { command: `"${BUN}" short.ts`, background: true }),
     // 任务编号在启动之后才知道，取自上一次请求中的工具结果。
     (seen) =>
       callTurn('call_wait', 'background_command', {
         task_id: /cmd_[0-9a-f]{8}/.exec(seen.at(-1) ?? '')?.[0] ?? '',
+        close_input: true,
         wait_seconds: 30,
       }),
-    textTurn('等待结果。'),
     textTurn('已收到结果。'),
   ]
   bodies = []
   const r = await exec('启动并等待结果')
   expect(r.code).toBe(0)
-  expect(bodies).toHaveLength(4)
+  expect(bodies).toHaveLength(3)
   expect(bodies[2]).toContain('已结束，结果见下一条回执消息')
-  expect(bodies[3]).toContain('[后台任务回执]')
-  expect(bodies[3]).toContain('short done')
+  expect(bodies[2]?.match(/\[后台任务回执\] 任务 cmd_/g)).toHaveLength(1)
+  expect(bodies[2]).toContain('short done')
+  expect(r.out.match(/"type":"run.started"/g)).toHaveLength(1)
   expect(r.err).not.toContain('已停止仍在运行的后台命令')
 }, 60_000)
 

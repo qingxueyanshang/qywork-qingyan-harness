@@ -18,7 +18,8 @@
 import type { ConversationId, FollowUp, RunId } from '@qywork/core'
 import type { Store } from '@qywork/store'
 import { listConversations } from '@qywork/store'
-import type { EventBus } from './bus.ts'
+import { EventBus } from './bus.ts'
+import { SubagentRegistry } from './subagents.ts'
 
 /** 忙态需要向运行表查询的两项。完整的运行表位于 `subagents.ts`，此处只需要这两项查询。 */
 export interface SubagentInflight {
@@ -352,13 +353,18 @@ export class RunManager {
 
   /** 取出全部标记为「调整方向」的条目，按入队顺序。由 run 内的 step 边界调用。 */
   takeSteered(conversationId: ConversationId): FollowUp[] {
-    const list = this.queues.get(conversationId) ?? []
-    const taken = list.filter((f) => f.steer)
-    if (!taken.length) return []
-    this.setQueue(
-      conversationId,
-      list.filter((f) => !f.steer),
-    )
+    return this.takeMatching(conversationId, (f) => f.steer)
+  }
+
+  /** 按入队顺序取出符合条件的条目，其他条目保留原有的顺序和去向。 */
+  takeMatching(conversationId: ConversationId, matches: (f: FollowUp) => boolean): FollowUp[] {
+    const taken: FollowUp[] = []
+    const rest: FollowUp[] = []
+    for (const f of this.queues.get(conversationId) ?? []) {
+      if (matches(f)) taken.push(f)
+      else rest.push(f)
+    }
+    if (taken.length) this.setQueue(conversationId, rest)
     return taken
   }
 
@@ -419,4 +425,11 @@ export class RunManager {
   conversationsOf(workspaceId: string): ConversationId[] {
     return listConversations(this.store, workspaceId as never).map((c) => c.id)
   }
+}
+
+/** `qy exec` 在本进程内使用与服务端相同的跟进队列，不向客户端广播。 */
+export function execFollowUps(
+  store: Store,
+): Pick<RunManager, 'queueOf' | 'changed' | 'enqueue' | 'takeSteered'> {
+  return new RunManager(store, new EventBus(), new SubagentRegistry())
 }

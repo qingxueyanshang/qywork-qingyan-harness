@@ -16,5 +16,6 @@ export { directoryAssets, embeddedAssets, fileSource } from './http-util.ts'
 export { systemPowerPort } from './power.ts'
 // 桌面外壳异常重启后的单次退出信息；CLI 从标准输入的那一行解析后交给 serve 的恢复路径。
 export { processExitObservationOf } from './process-exit.ts'
+export { execFollowUps } from './runs.ts'
 // 服务入口
 export { serve } from './server.ts'

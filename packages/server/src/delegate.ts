@@ -868,6 +868,14 @@ export function makeDelegate(ctx: {
     }
   }
 
+  /** 派发结束或被父会话停止时清空成员队列；只有未处理的父会话指令需要返回。 */
+  function takeUnreadInstructions(child: ConversationId): string[] {
+    return deps.runs
+      .takeMatching(child, () => true)
+      .filter((f) => !f.origin)
+      .map((f) => f.content)
+  }
+
   /**
    * 子 agent 进入终态：写入节点状态、发送回执、继续派发图上的后续节点。
    *
@@ -890,9 +898,7 @@ export function makeDelegate(ctx: {
     const label = resolved.conversation.title
     const kindOf = resolved.conversation.source ? { kind: resolved.conversation.source } : {}
     const nodeId = at.nodeId ?? SUBAGENT_NODE_ID
-    // 子 agent 结束时仍在其队列中的补充指令已无处注入：取出并在回执中列出，由父会话决定是否再次派发。
-    const missed: string[] = []
-    for (let f = deps.runs.takeNext(id); f; f = deps.runs.takeNext(id)) missed.push(f.content)
+    const missed = takeUnreadInstructions(id)
     deps.subagents.remove(conversationId, id, controller)
     deps.runs.announce(conversationId)
 
@@ -1205,11 +1211,7 @@ export function makeDelegate(ctx: {
         return { ok: false, error: `本会话中没有正在执行的子 agent ${subagentId}` }
       }
       // 停止由父会话发起、不发送回执，尚未读取的补充指令在停止的结果中返回给父会话，不在完成回调中静默丢弃。
-      const dropped: string[] = []
-      const child = subagentId as ConversationId
-      for (let f = deps.runs.takeNext(child); f; f = deps.runs.takeNext(child))
-        dropped.push(f.content)
-      return { ok: true, name, dropped }
+      return { ok: true, name, dropped: takeUnreadInstructions(subagentId as ConversationId) }
     },
 
     /**

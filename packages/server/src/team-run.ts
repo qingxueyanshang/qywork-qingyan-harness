@@ -256,8 +256,7 @@ export async function runBuiltinMember(
   let code: ErrorCode | null = null
   const usage: DispatchUsage = { promptTokens: 0, cachedTokens: 0, outputTokens: 0 }
   let session: Session | null = null
-  /** 本次派发中后台命令的回执：作为成员的下一轮消息执行，不发起顶层会话的一轮（`settleAfterRound`）。 */
-  const receipts: FollowUp[] = []
+  const isCommandReceipt = (f: FollowUp) => f.origin === 'command'
   /** 本次派发结束时被停止的后台命令，写入返回给父会话的产出。 */
   let stopped: BackgroundCommand[] = []
 
@@ -333,18 +332,20 @@ export async function runBuiltinMember(
           : []),
         /*
          * 后台命令与顶层会话使用同一个任务表与端口：前台命令超过等待上限时转入后台，控制权交回成员。
-         * 回执在本次派发内作为成员的下一轮消息执行，与 `qy exec` 相同；不经由 `submitMessage`，那条入口发起的是顶层会话的一轮。
+         * 命令回执进入成员自己的跟进队列，不经由启动顶层会话的 `submitMessage`。
          */
         ...(deps.commands
           ? [
               provide(
                 CommandPort,
-                commandPortOf(deps.commands, deps.runs, conversationId, (f) => receipts.push(f)),
+                commandPortOf(deps.commands, deps.runs, conversationId, (f) =>
+                  deps.runs.enqueue(conversationId, f),
+                ),
               ),
             ]
           : []),
       ]),
-      // 父会话向正在执行的成员派发的任务排入成员自己的队列（`delegate.ts`），在成员的 step 边界注入。
+      // 父会话的补充指令与命令回执按入队顺序在成员的工具步骤结束后注入。
       followUps: (id) => deps.runs.takeSteered(id),
     })
 
@@ -389,14 +390,14 @@ export async function runBuiltinMember(
       stopped = await settleAfterRound(
         deps.commands,
         conversationId,
-        () => receipts.length > 0,
+        () => deps.runs.queueOf(conversationId).some(isCommandReceipt),
         input.signal,
       )
-      if (input.signal.aborted || receipts.length === 0) break
-      message = receipts
-        .splice(0)
-        .map((r) => r.content)
-        .join(ROUND_SEPARATOR)
+      if (input.signal.aborted) break
+      // 父会话的补充指令不作为命令回执另起一轮，未送达的指令由派发方收回。
+      const receipts = deps.runs.takeMatching(conversationId, isCommandReceipt)
+      if (!receipts.length) break
+      message = receipts.map((r) => r.content).join(ROUND_SEPARATOR)
       origin = { origin: 'command' }
       if (text) text += ROUND_SEPARATOR
     }
