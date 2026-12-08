@@ -379,6 +379,16 @@ describe('预览', () => {
     expect(out.content).toBe(line.repeat(512))
   })
 
+  test('含二进制内容的 Markdown 与 HTML 只返回二进制说明，不指定文本渲染器', async () => {
+    const dir = await workspace()
+    for (const name of ['a.md', 'a.html']) {
+      await writeFile(join(dir, name), new Uint8Array([0, 1, 2, 3]))
+      const result = await preview(join(dir, name), name)
+      expect(result).toMatchObject({ kind: 'binary', note: '二进制内容，无法以文本预览' })
+      expect(result.language).toBeUndefined()
+    }
+  })
+
   test('上限以内原样返回，不标记截断', async () => {
     const dir = await workspace()
     const out = await preview(join(dir, 'a.ts'), 'a.ts')

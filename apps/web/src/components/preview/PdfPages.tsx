@@ -23,8 +23,17 @@ import {
   TextLayer,
 } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import workerSrc from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'
-import { createEffect, createMemo, createSignal, on, onCleanup, Show } from 'solid-js'
+import {
+  createComputed,
+  createEffect,
+  createMemo,
+  createSignal,
+  on,
+  onCleanup,
+  Show,
+} from 'solid-js'
 import { rawFilePath } from '../../lib/client.ts'
+import { suspendUntil } from '../../lib/resource.ts'
 import { client } from '../../lib/store/index.ts'
 import {
   createPageViewport,
@@ -203,7 +212,8 @@ export default function PdfPages(props: { path: string; mtime: number }) {
   const source = createMemo(() => JSON.stringify([props.path, props.mtime]))
   /** 只采用最后一次打开的结果：文件连续改写时，先发出的请求可能后完成。 */
   let generation = 0
-  createEffect(
+  let nextPosition: ViewPosition | null = null
+  createComputed(
     on(source, () => {
       const mine = ++generation
       const path = props.path
@@ -260,14 +270,22 @@ export default function PdfPages(props: { path: string; mtime: number }) {
             failed: new Set(),
           }
           const previous = current()
-          const at =
-            previous?.path === path ? viewport?.position() : (readView<ViewPosition>(path) ?? null)
+          nextPosition =
+            (previous?.path === path ? viewport?.position() : readView<ViewPosition>(path)) ?? null
           setError(null)
           setCurrent(next)
           if (previous) release(previous)
-          viewport ??= createPageViewport({ scroller, extent, onChange }, { prepare, paint, layer })
-          viewport.show(next.sizes, at ?? null)
         }, fail)
+    }),
+  )
+
+  suspendUntil(() => current() !== null || error() !== null, null)
+  // 页面宽度取自已挂载的滚动容器，不能在首次读取解除挂起之前测量。
+  createEffect(
+    on(current, (doc) => {
+      if (!doc) return
+      viewport ??= createPageViewport({ scroller, extent, onChange }, { prepare, paint, layer })
+      viewport.show(doc.sizes, nextPosition)
     }),
   )
 

@@ -70,7 +70,7 @@ function normalizePath(path: string): string | null {
 }
 
 /** 根目录与不带协议的 Windows 路径是文件系统字面值，其中的百分号、问号与井号不是 URL 分隔符。 */
-function fileUrl(path: string): URL {
+export function fileUrl(path: string): URL {
   const normalized = path.replaceAll('\\', '/')
   const encoded = encodeURI(normalized).replaceAll('?', '%3F').replaceAll('#', '%23')
   return new URL(

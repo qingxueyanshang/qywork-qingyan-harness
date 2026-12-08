@@ -430,28 +430,28 @@ export function FileBrowser() {
         </Show>
       </div>
 
-      {/*
-       * **按路径重新挂载**（`HoldSwitch` 以路径为键）：点击另一个文件时，上一个文件保留到新文件的代码与预览
-       * 读取完成，再在同一次更新中替换，超过 `SLOW_MS` 时显示新文件的加载态。
-       * 不要改为同一个 `FileView` 随路径重新读取：重新获取期间 `loaded()` 返回上一个文件的结果，
-       * 上一个文件的错误、源码切换与缩放都会带到新文件。刷新同一个文件时不重新挂载，阅读位置保留。
-       */}
-      <HoldSwitch key={openFile()}>
-        {(path) => (
-          <Show when={path}>
-            {(p) => (
-              <FileView
-                path={p()}
-                refresh={manualRefresh() + refreshKey().revision}
-                onClose={() => {
-                  setOpenFile(null)
-                  forgetViewing(p())
-                }}
-              />
-            )}
-          </Show>
-        )}
-      </HoldSwitch>
+      <Show when={openFile() !== null}>
+        <div class="file-preview-pane">
+          <HoldSwitch
+            key={openFile()!}
+            fallback={<div class="preview-loading" role="progressbar" aria-label="正在加载预览" />}
+          >
+            {(path) => <FileView path={path} refresh={manualRefresh() + refreshKey().revision} />}
+          </HoldSwitch>
+          <button
+            class="icon-btn file-preview-close"
+            type="button"
+            aria-label="关闭"
+            onClick={() => {
+              const path = openFile()
+              setOpenFile(null)
+              if (path) forgetViewing(path)
+            }}
+          >
+            <IconX size={14} />
+          </button>
+        </div>
+      </Show>
 
       <Show when={menuAt()}>
         {(at) => (

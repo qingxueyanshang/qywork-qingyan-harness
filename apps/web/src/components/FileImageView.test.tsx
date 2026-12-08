@@ -134,6 +134,37 @@ test('加载失败时显示错误并禁用缩放，切换到有效图片后恢�
   expect(image.style.height).toBe('80px')
 })
 
+test('解码完成时直接显示原图尺寸，已取消的解码失败不覆盖当前图片', async () => {
+  const pending: { image: HTMLImageElement; done: () => void; fail: () => void }[] = []
+  const native = HTMLImageElement.prototype.decode
+  HTMLImageElement.prototype.decode = function () {
+    return new Promise<void>((done, fail) => pending.push({ image: this, done, fail }))
+  }
+  try {
+    const { host, image, setPreview } = await mount()
+    expect(host.querySelector('[role="progressbar"]')).not.toBeNull()
+    setPreview({ path: 'current.png', src: '/current.png' })
+    const second = pending[1]!
+    Object.defineProperties(second.image, {
+      naturalWidth: { value: 400 },
+      naturalHeight: { value: 300 },
+    })
+    second.done()
+    pending[0]!.fail()
+    await Promise.resolve()
+    expect(host.querySelector('[role="progressbar"]')).toBeNull()
+    expect(host.querySelector('.preview-note')).toBeNull()
+    expect(image.style.width).toBe('400px')
+    setPreview({ path: 'broken.png', src: '/broken.png' })
+    pending[2]!.fail()
+    await Promise.resolve()
+    expect(host.querySelector('[role="progressbar"]')).toBeNull()
+    expect(host.querySelector('.preview-note')?.textContent).toBe('无法加载图片')
+  } finally {
+    HTMLImageElement.prototype.decode = native
+  }
+})
+
 /** 原始失败形状：图片只能用按钮缩放，Ctrl+滚轮与 Ctrl+加减号没有反应。 */
 test('Ctrl+滚轮缩放图片，未按 Ctrl 的滚轮不缩放', async () => {
   const { host, load } = await mount()
@@ -206,6 +237,18 @@ test('图片被改写后按路径保留缩放与阅读位置', async () => {
   load(1000, 10000)
   await new Promise((resolve) => requestAnimationFrame(resolve))
   expect(viewport.scrollTop).toBe(3000)
+})
+
+test('桌面端直接加载本机原图，不等待服务端生成缩图', async () => {
+  const shell = globalThis as Record<string, unknown>
+  const saved = shell.__TAURI_INTERNALS__
+  shell.__TAURI_INTERNALS__ = { metadata: { currentWebview: { label: 'main' } } }
+  try {
+    const { image } = await mount({ w: 4761, h: 6735 })
+    expect(image.getAttribute('src')).toBe('/long.png?v=1')
+  } finally {
+    shell.__TAURI_INTERNALS__ = saved
+  }
 })
 
 /**

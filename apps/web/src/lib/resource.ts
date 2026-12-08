@@ -24,14 +24,15 @@ export const SLOW_MS = 200
 export const RegionPending = createContext<Accessor<boolean>>()
 
 /**
- * 挂起所在的 Suspense，直到 `ready()` 首次为真或经过 `SLOW_MS`。只生效一次：此后 `ready()` 再变为假不再挂起，
+ * 挂起所在的 Suspense，直到 `ready()` 首次为真或超过 `maxWait`。有独立加载提示且读取不依赖挂载时，可传 null 等到就绪。
+ * 只生效一次：此后 `ready()` 再变为假不再挂起，
  * 重新读取期间界面保持原样。不在 Suspense 之内调用、所在区域已显示（`RegionPending`）时没有作用。
  *
  * 供 `HoldSwitch` 中的内容声明首次读取：挂起期间 `HoldSwitch` 保留上一项。超时后解除挂起，
  * 显示内容自身的读取中状态，因此读取一直不返回时切换不会停在上一项。
  * 对 resource 写作 `suspendUntil(() => !data.loading)`。
  */
-export function suspendUntil(ready: Accessor<boolean>): void {
+export function suspendUntil(ready: Accessor<boolean>, maxWait: number | null = SLOW_MS): void {
   const pending = useContext(RegionPending)
   if (untrack(ready) || (pending !== undefined && !untrack(pending))) return
   let release = () => {}
@@ -41,7 +42,7 @@ export function suspendUntil(ready: Accessor<boolean>): void {
         release = () => resolve(true)
       }),
   )
-  const timer = setTimeout(() => release(), SLOW_MS)
+  const timer = maxWait === null ? undefined : setTimeout(() => release(), maxWait)
   onCleanup(() => {
     clearTimeout(timer)
     release()

@@ -15,18 +15,19 @@ import { RegionPending, suspendUntil } from '../lib/resource.ts'
  * 新一项解除挂起时两者在同一次更新中替换，界面不经过「已切换、无内容」的中间状态。
  *
  * 每一项各有一个 Suspense，项内的挂起不影响其他项。等待期间又切换到第三项时，等待中的一项随即卸载。
- * 挂起最长 `SLOW_MS`（见 `suspendUntil`），超时后显示新一项自身的读取中状态。
+ * 默认最多挂起 `SLOW_MS`（见 `suspendUntil`）；等待就绪的区域可通过 `fallback` 在旧内容上方显示加载条。
  *
  * 首次显示的内容解除挂起之前，同样挂起外层的 Suspense：嵌套在另一个 `HoldSwitch` 中时，
  * 外层切换会等待内层的首次内容。
  *
- * 边界：上一项在保留期间仍响应全局状态，不是静态快照；保留时长不超过 `SLOW_MS`。
+ * 边界：上一项在保留期间仍响应全局状态，不是静态快照。
  * `key` 按 `Object.is` 比较，取字符串等原始值。
  * `onShow` 在某一项成为显示项时调用（包括首次显示），供不在本组件中渲染的内容跟随显示项。
  */
 export function HoldSwitch<K>(props: {
   key: K
   children: (key: K) => JSX.Element
+  fallback?: JSX.Element
   onShow?: (key: K) => void
 }): JSX.Element {
   const [shown, setShown] = createSignal<K>(untrack(() => props.key))
@@ -37,6 +38,7 @@ export function HoldSwitch<K>(props: {
     <For each={keys()}>
       {(key) => (
         <Region
+          fallback={props.fallback}
           onShow={() => {
             setFirst(true)
             setShown(() => key)

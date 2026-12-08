@@ -1,4 +1,5 @@
 import {
+  createComputed,
   createEffect,
   createMemo,
   createSignal,
@@ -10,6 +11,7 @@ import {
 } from 'solid-js'
 import { scaledFileUrl } from '../lib/client.ts'
 import { suspendUntil } from '../lib/resource.ts'
+import { isDesktopShell } from '../lib/store/shell.ts'
 import { usePreviewTools } from './preview/tools.ts'
 import { readView, writeView } from './preview/view-state.ts'
 import ZoomControl from './preview/ZoomControl.tsx'
@@ -39,8 +41,8 @@ function tierOf(px: number): number {
  * 图片的缩放只依赖原始尺寸与预览区尺寸，文件树和路径栏不参与计算。缩放控件经 `usePreviewTools` 放在文件页的标题行中。
  * `src` 带有修改时间作为版本，文件改写后变化；视图状态按 `path` 记录，改写后保留缩放与位置。
  *
- * `pixels` 为原图宽高（预览接口读取文件头所得）。给出时按显示所需的设备像素取缩小的版本（`scaledFileUrl`），
- * 远程访问时原图只在放大到超过缩小版本时传输；更高一档的版本在另建的图片上加载并解码完成后才替换，替换时不变空。
+ * `pixels` 为预览接口取得的原图宽高。桌面端直接读取本机原图；远程访问时按显示所需的设备像素取缩小的版本。
+ * 更高一档的版本在另建的图片上解码完成后才替换。
  * 缩放比例按原图宽高计算，不按显示中版本的 `naturalWidth`。
  */
 export default function FileImageView(props: {
@@ -72,29 +74,43 @@ export default function FileImageView(props: {
   /** 打开时按记录的缩放模式估计所需宽度：适应窗口与适应宽度不超过窗口宽度。`Infinity` 为原图。 */
   const initialTier = () => {
     const pixels = props.pixels
-    if (!pixels) return Number.POSITIVE_INFINITY
+    // 桌面端通过本机服务读取原图，无须为减少网络传输而等待缩图编码。
+    if (!pixels || isDesktopShell()) return Number.POSITIVE_INFINITY
     const saved = readView<ViewRecord>(props.path)?.mode
     const css = typeof saved === 'number' ? pixels.w * saved : Math.min(pixels.w, innerWidth)
     const t = tierOf(css * devicePixelRatio)
     return t >= pixels.w ? Number.POSITIVE_INFINITY : t
   }
   /** 显示中版本的宽度档位。 */
+  const original = createMemo(() => props.src)
   const [tier, setTier] = createSignal(untrack(initialTier))
-  const urlOf = (t: number) => (Number.isFinite(t) ? scaledFileUrl(props.src, t) : props.src)
-  /*
-   * 首次加载与解码声明为首次读取：切换文件时文件页保留上一个文件，到图片可以显示。
-   * 加载与解码在页面文档中另建的图片上进行，完成后写入尺寸：下方的 `<img>` 由 JSX 模板克隆，属于模板的文档，
-   * 所在区域挂起期间不加载，区域显示后才开始加载。另建的图片完成后，`<img>` 显示时从缓存取得。
-   */
-  const first = new Image()
-  first.src = urlOf(tier())
-  first.decode().then(
-    () => {
-      if (size().width === 0 && first.naturalWidth > 0) setSize(natural(first))
-    },
-    () => undefined,
+  const urlOf = (t: number) => (Number.isFinite(t) ? scaledFileUrl(original(), t) : original())
+  // Suspense 中的模板不加载图片。先在页面文档中解码，成功或失败后才替换上一项。
+  createComputed(
+    on(original, () => {
+      restoring = readView<ViewRecord>(props.path) ?? null
+      setTier(initialTier())
+      setSize({ width: 0, height: 0 })
+      setMode(restoring?.mode ?? 'fit')
+      setFailed(false)
+      if (viewport) resetScroll()
+      const first = new Image()
+      let current = true
+      onCleanup(() => {
+        current = false
+      })
+      first.src = urlOf(tier())
+      first.decode().then(
+        () => {
+          if (current && first.naturalWidth > 0) setSize(natural(first))
+        },
+        () => {
+          if (current) setFailed(true)
+        },
+      )
+    }),
   )
-  suspendUntil(() => size().width > 0 || failed())
+  suspendUntil(() => size().width > 0 || failed(), null)
   const source = createMemo(() => urlOf(tier()))
   const scale = createMemo(() => {
     const current = mode()
@@ -109,6 +125,13 @@ export default function FileImageView(props: {
         : Math.min(1, available.width / width, available.height / height),
     )
   })
+
+  // ResizeObserver 首次回报前，按同一视口的内容框确定首帧尺寸。
+  const imageWidth = () => {
+    const { width, height } = size()
+    if (!width || scale()) return `${width * scale()}px`
+    return mode() === 'width' ? '100cqw' : `min(${width}px, 100cqw, ${(100 * width) / height}cqh)`
+  }
 
   onMount(() => {
     const observer = new ResizeObserver(([entry]) => {
@@ -141,18 +164,6 @@ export default function FileImageView(props: {
     viewport.scrollLeft = 0
     viewport.scrollTop = 0
   }
-  // 经 memo 取值：预览结果刷新时 `src` 不变，不重置缩放与位置。
-  const original = createMemo(() => props.src)
-  createEffect(
-    on(original, () => {
-      restoring = readView<ViewRecord>(props.path) ?? null
-      setTier(initialTier())
-      setSize({ width: 0, height: 0 })
-      setMode(restoring?.mode ?? 'fit')
-      setFailed(false)
-      resetScroll()
-    }),
-  )
   // 放大到超过当前版本时取更高一档：在另建的图片上加载并解码，完成后再替换显示中的版本。
   let upgrading: HTMLImageElement | null = null
   createEffect(() => {
@@ -165,6 +176,9 @@ export default function FileImageView(props: {
     const img = new Image()
     upgrading = img
     img.src = urlOf(next)
+    onCleanup(() => {
+      if (upgrading === img) upgrading = null
+    })
     img.decode().then(
       () => {
         if (upgrading === img) setTier(next)
@@ -251,6 +265,9 @@ export default function FileImageView(props: {
 
   return (
     <div class="image-preview">
+      <Show when={!size().width && !failed()}>
+        <div class="preview-loading" role="progressbar" aria-label="正在加载预览" />
+      </Show>
       <div class="image-preview-viewport" ref={viewport} data-mode={mode()} onScroll={save}>
         <Show when={failed()}>
           <div class="preview-note">无法加载图片</div>
@@ -265,9 +282,9 @@ export default function FileImageView(props: {
             // 绘制前完成解码：异步解码时，图片显示的第一帧中该区域为空白。
             decoding="sync"
             style={{
-              width: `${size().width * scale()}px`,
-              height: `${size().height * scale()}px`,
-              visibility: scale() ? 'visible' : 'hidden',
+              width: imageWidth(),
+              height: scale() ? `${size().height * scale()}px` : 'auto',
+              visibility: size().width && !failed() ? 'visible' : 'hidden',
             }}
             onLoad={(event) => {
               setSize(natural(event.currentTarget))

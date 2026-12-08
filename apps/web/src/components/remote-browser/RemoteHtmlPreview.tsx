@@ -6,7 +6,8 @@
  */
 
 import { createEffect, createSignal, on, onCleanup, Show } from 'solid-js'
-import { localHtmlUrl } from '../../lib/links.ts'
+import { fileUrl } from '../../lib/links.ts'
+import { suspendUntil } from '../../lib/resource.ts'
 import {
   absPath,
   closeRemotePage,
@@ -20,16 +21,14 @@ export default function RemoteHtmlPreview(props: { path: string; mtime: number }
   const [error, setError] = createSignal('')
   let unmounted = false
 
-  const target = localHtmlUrl(absPath(props.path), '/')
-  if (target) {
-    createRemotePage(target, true).then(
-      (tab) => {
-        if (unmounted) void closeRemotePage(tab.tabId).catch(() => {})
-        else setTabId(tab.tabId)
-      },
-      (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
-    )
-  }
+  createRemotePage(fileUrl(absPath(props.path)).href, true).then(
+    (tab) => {
+      if (unmounted) void closeRemotePage(tab.tabId).catch(() => {})
+      else setTabId(tab.tabId)
+    },
+    (e: unknown) => setError((e instanceof Error ? e.message : String(e)) || '无法打开页面'),
+  )
+  suspendUntil(() => tabId() !== null || error() !== '', null)
 
   onCleanup(() => {
     unmounted = true
@@ -51,7 +50,9 @@ export default function RemoteHtmlPreview(props: { path: string; mtime: number }
   return (
     <div class="html-preview">
       <Show when={error()}>{(e) => <div class="preview-note">{e()}</div>}</Show>
-      <Show when={tabId()}>{(id) => <RemoteView tabId={id()} />}</Show>
+      <Show when={tabId()} fallback={!error() && <div class="preview-loading" />}>
+        {(id) => <RemoteView tabId={id()} />}
+      </Show>
     </div>
   )
 }

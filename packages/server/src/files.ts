@@ -461,7 +461,6 @@ export async function preview(abs: string, relPath: string): Promise<PreviewResu
     size: info.size,
     mtime: info.mtimeMs,
     truncated: false,
-    ...(language ? { language } : {}),
     ...(office ? { office } : {}),
   }
 
@@ -484,7 +483,12 @@ export async function preview(abs: string, relPath: string): Promise<PreviewResu
     if (looksBinary(text)) {
       return { ...base, kind: 'binary', truncated: false, note: '二进制内容，无法以文本预览' }
     }
-    return { ...base, content: text, truncated: info.size > MAX_TEXT_BYTES }
+    return {
+      ...base,
+      ...(language ? { language } : {}),
+      content: text,
+      truncated: info.size > MAX_TEXT_BYTES,
+    }
   }
 
   if (kind === 'archive') return { ...base, ...(await archiveEntries(abs, info.size)) }

@@ -18,14 +18,16 @@ import {
   viewRect,
   zoomBrowserPage,
 } from '../../lib/browser.ts'
-import { localHtmlUrl } from '../../lib/links.ts'
+import { fileUrl } from '../../lib/links.ts'
 import { suspendUntil } from '../../lib/resource.ts'
 import {
   absPath,
   browserPresentation,
   browserTab,
+  browserUnavailableText,
   openLinkInPanel,
   overlayOpen,
+  state,
   workspace,
 } from '../../lib/store/index.ts'
 import { usePreviewTools } from './tools.ts'
@@ -37,7 +39,7 @@ const MIN_ZOOM = 0.25
 const MAX_ZOOM = 5
 
 export default function HtmlPreview(props: { path: string; mtime: number }) {
-  const url = () => localHtmlUrl(absPath(props.path), '/')
+  const url = () => fileUrl(absPath(props.path)).href
   const [tabId, setTabId] = createSignal<string | null>(null)
   const [error, setError] = createSignal('')
   let slot!: HTMLDivElement
@@ -51,12 +53,12 @@ export default function HtmlPreview(props: { path: string; mtime: number }) {
   let opening = false
   // 宿主的显示方式在其连接服务端后才取得，可能晚于挂载：取得后打开一次。
   // 创建时即打开（`createComputed`），并声明为首次读取：宿主在页面加载完成后才返回，切换文件时文件页保留上一个文件到
-  // 页面可以摆放。不要改为 `createEffect`：所在的 Suspense 挂起期间 effect 推迟执行，打开要等挂起超时后才开始。
+  // 页面可以摆放。打开页面不依赖挂载；所在的 Suspense 挂起期间不会执行 `createEffect`。
   createComputed(
     on(browserPresentation, (presentation) => {
       const ws = workspace()?.id
       const target = url()
-      if (presentation !== 'embedded' || opening || !ws || !target) return
+      if (presentation !== 'embedded' || opening || !ws) return
       opening = true
       openBrowserPage(target, ws, true).then(
         (tab) => {
@@ -66,11 +68,18 @@ export default function HtmlPreview(props: { path: string; mtime: number }) {
           }
           setTabId(tab.tabId)
         },
-        (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
+        (e: unknown) => setError((e instanceof Error ? e.message : String(e)) || '无法打开页面'),
       )
     }),
   )
-  suspendUntil(() => tabId() !== null || error() !== '' || browserPresentation() !== 'embedded')
+  const note = () =>
+    error() ||
+    (browserPresentation() === null && state.capabilities?.browser.connected === false
+      ? (browserUnavailableText() ?? '内置浏览器尚未连接，请稍后重试。')
+      : '')
+  const ready = () => tabId() !== null || note() !== '' || browserPresentation() === 'window'
+  // 只等待已发出的打开请求；宿主尚未报告显示方式时仍允许显示当前状态。
+  suspendUntil(ready, opening ? null : undefined)
 
   onMount(() => {
     // 页面内的 Ctrl+滚轮由引擎处理；焦点在文件树等界面元素上时，按键经此缩放页面。
@@ -141,10 +150,13 @@ export default function HtmlPreview(props: { path: string; mtime: number }) {
 
   return (
     <div class="html-preview">
-      <Show when={error()}>{(e) => <div class="preview-note">{e()}</div>}</Show>
+      <Show when={note()}>{(e) => <div class="preview-note">{e()}</div>}</Show>
+      <Show when={!ready()}>
+        <div class="preview-loading" />
+      </Show>
       <Show when={browserPresentation() === 'window'}>
         <div class="html-preview-window">
-          <button class="btn-ghost" type="button" onClick={() => openLinkInPanel(url() ?? '')}>
+          <button class="btn-ghost" type="button" onClick={() => openLinkInPanel(url())}>
             在浏览器中打开
           </button>
         </div>

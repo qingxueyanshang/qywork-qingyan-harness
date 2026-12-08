@@ -127,7 +127,7 @@
   }
   /* 窄屏只有一列，文件树与内容并排时各占一半。此时内容占满宽度，隐藏文件树；
      关闭文件后文件树恢复显示（标题栏的 × 始终可见）。 */
-  .file-browser:has(> .preview) > .file-tree-col {
+  .file-browser:has(> .file-preview-pane) > .file-tree-col {
     display: none;
   }
   .side-head {

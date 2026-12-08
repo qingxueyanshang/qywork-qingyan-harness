@@ -37,8 +37,8 @@ import {
 } from '../lib/store/index.ts'
 import FileImageView from './FileImageView.tsx'
 import { HoldBoundary } from './HoldSwitch.tsx'
-import { IconX } from './Icons.tsx'
 import HtmlPreview from './preview/HtmlPreview.tsx'
+import { MediaView } from './preview/MediaView.tsx'
 import { type PreviewTools, PreviewToolsContext, type ToolsRender } from './preview/tools.ts'
 import { patchView, readView } from './preview/view-state.ts'
 import ZoomControl from './preview/ZoomControl.tsx'
@@ -79,17 +79,15 @@ interface PreviewResult {
  *
  * 默认导出供 `lazy()` 使用：`CodeView` 依赖约 300 kB 的 CodeMirror 核心，
  * 只使用聊天功能的用户不应为它承担首屏加载成本。
- *
- * `onClose` 只在文件页中提供：文件预览页（页签）由页签上的 × 关闭，标题条不再放第二个关闭按钮。
  */
-export default function FileView(props: { path: string; refresh?: number; onClose?: () => void }) {
+export default function FileView(props: { path: string; refresh?: number }) {
   // 路径与文件页的统一失效序号直接作为资源判据。失效序号不在 `run.started` 时清空，
   // 因此发起新一轮不会把「摘要从非空变为空」误判为一次磁盘改动。
   const [result] = createResource(
     () => `${props.path}:${props.refresh ?? 0}`,
     () => client.api<PreviewResult>(`/api/files/preview?path=${encodeURIComponent(props.path)}`),
   )
-  suspendUntil(() => !result.loading)
+  suspendUntil(() => !result.loading, null)
 
   /**
    * Markdown 与 SVG 显示源码而不是渲染结果。文件页按路径重新挂载本组件，切换文件后回到渲染结果；
@@ -202,16 +200,6 @@ export default function FileView(props: { path: string; refresh?: number; onClos
           </Show>
           {viewTools()?.()}
         </span>
-        <Show when={props.onClose}>
-          <button
-            class="icon-btn"
-            type="button"
-            aria-label="关闭"
-            onClick={() => props.onClose?.()}
-          >
-            <IconX size={14} />
-          </button>
-        </Show>
       </header>
 
       <PreviewToolsContext.Provider value={previewTools}>
@@ -309,38 +297,6 @@ export default function FileView(props: { path: string; refresh?: number; onClos
   )
 }
 
-/** 视频与音频。无法解码时显示说明，不留下一个无法播放的空播放器。 */
-function MediaView(props: { kind: 'video' | 'audio'; src: string }) {
-  const [failed, setFailed] = createSignal(false)
-  createEffect(
-    on(
-      () => props.src,
-      () => setFailed(false),
-      { defer: true },
-    ),
-  )
-  return (
-    <Show when={!failed()} fallback={<div class="preview-note">无法播放此文件</div>}>
-      <Show
-        when={props.kind === 'video'}
-        fallback={
-          <audio class="preview-audio" src={props.src} controls onError={() => setFailed(true)} />
-        }
-      >
-        <div class="preview-video">
-          <video
-            class="preview-media"
-            src={props.src}
-            controls
-            playsinline
-            onError={() => setFailed(true)}
-          />
-        </div>
-      </Show>
-    </Show>
-  )
-}
-
 /** SVG 的源码：预览接口对图片只返回类型，源码另行读取原始字节。 */
 function SvgSource(props: { path: string; mtime: number; zoom: number }) {
   const [text] = createResource(
@@ -413,7 +369,7 @@ function CodeView(props: { content: string; path: string; wrap: boolean; zoom: n
    * 预览显示之后才开始读取，代码区先空白、再出现正文。
    */
   const [lang] = createResource(() => props.path, languageFor)
-  suspendUntil(() => !lang.loading)
+  suspendUntil(() => !lang.loading, null)
 
   /** 执行指向本文件的选中请求（`fileSelectRequest`）。请求可能先于编辑器装配完成到达，装配后再执行一次。 */
   const applySelect = () => {

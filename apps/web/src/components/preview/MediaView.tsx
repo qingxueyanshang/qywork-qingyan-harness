@@ -1,0 +1,49 @@
+import { createMemo, createSignal, Match, onCleanup, Switch } from 'solid-js'
+import { suspendUntil } from '../../lib/resource.ts'
+
+const MEDIA_ERRORS: Readonly<Record<number, string>> = {
+  1: '媒体加载已中止',
+  2: '媒体加载发生网络错误',
+  3: '媒体解码失败',
+  4: '播放器无法使用此媒体源',
+}
+
+/** 当前帧可用后显示播放器。加载不能依赖挂载：未显示的分栏要等待同一个播放器就绪。 */
+export function MediaView(props: { kind: 'video' | 'audio'; src: string }) {
+  const current = createMemo(() => {
+    const [state, setState] = createSignal<'loading' | 'ready' | 'failed'>('loading')
+    // JSX 模板的克隆在插入前属于非活动文档；在页面文档中创建元素才可在挂起期间加载。
+    const media = document.createElement(props.kind)
+    let view: HTMLElement = media
+    if (media instanceof HTMLVideoElement) {
+      media.playsInline = true
+      media.className = 'preview-media'
+      view = document.createElement('div')
+      view.className = 'preview-video'
+      view.append(media)
+    } else {
+      media.className = 'preview-audio'
+    }
+    media.controls = true
+    media.preload = 'auto'
+    media.onloadeddata = () => setState('ready')
+    media.onerror = () => setState('failed')
+    media.src = props.src
+    onCleanup(() => {
+      media.onloadeddata = null
+      media.onerror = null
+      media.removeAttribute('src')
+      media.load()
+    })
+    return { state, view, failure: () => MEDIA_ERRORS[media.error?.code ?? 0] ?? '无法播放此文件' }
+  })
+  suspendUntil(() => current().state() !== 'loading', null)
+  return (
+    <Switch fallback={<div class="preview-loading" role="progressbar" aria-label="正在加载预览" />}>
+      <Match when={current().state() === 'ready'}>{current().view}</Match>
+      <Match when={current().state() === 'failed'}>
+        <div class="preview-note">{current().failure()}</div>
+      </Match>
+    </Switch>
+  )
+}

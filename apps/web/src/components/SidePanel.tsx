@@ -558,7 +558,15 @@ function TabPanes(props: { visible: string | null }) {
           {(tab) => (
             <Show when={tab.kind === 'terminal' || tab.kind === 'cli' || shown().has(id)}>
               <div class="tab-pane" classList={{ active: props.visible === id }}>
-                <HoldBoundary fallback={<div class="pane-loading" />}>
+                <HoldBoundary
+                  fallback={
+                    tab.kind === 'file' ? (
+                      <div class="preview-loading" role="progressbar" aria-label="正在加载预览" />
+                    ) : (
+                      <div class="pane-loading" />
+                    )
+                  }
+                >
                   <Dynamic component={tabView(tab)} tab={tab} visible={props.visible === id} />
                 </HoldBoundary>
               </div>

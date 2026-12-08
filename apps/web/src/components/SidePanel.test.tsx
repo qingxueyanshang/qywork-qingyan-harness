@@ -24,6 +24,16 @@ beforeAll(async () => {
 
 let dispose: (() => void) | undefined
 let restoreApi: (() => void) | undefined
+function observeVideoCreation() {
+  const create = jest.spyOn(document, 'createElement')
+  return {
+    get video() {
+      return create.mock.results.map((r) => r.value).find((el) => el instanceof HTMLVideoElement)
+    },
+    [Symbol.dispose]: () => create.mockRestore(),
+  }
+}
+
 let restoreShell: (() => void) | undefined
 
 beforeEach(async () => {
@@ -1664,13 +1674,7 @@ describe('从可多开的页切换到固定页签', () => {
 })
 
 describe('文件预览的切换与 PDF', () => {
-  /**
-   * 原始失败形状有两种，分别锁定：
-   * - 点击另一个文件后正文先换为新文件的加载态，预览取回后再显示正文，正文区先收缩再展开（逐帧实测 1608 → 10 → 72 个元素）；
-   * - 点击后正文一直显示上一个文件，直到新文件的预览取回，加载较慢的文件看起来像点击没有响应。
-   * 预览在 `SLOW_MS` 内取回时两者在同一次更新中替换；超过时显示新文件的加载态，不再显示上一个文件的正文。
-   */
-  test('切换文件时保留上一个文件直到新文件预览取回，超过 SLOW_MS 显示新文件的加载态', async () => {
+  test('慢文件在原预览上方显示加载条，预览就绪后一次替换路径和正文', async () => {
     const store = await import('../lib/store/index.ts')
     const { SLOW_MS } = await import('../lib/resource.ts')
     const originalApi = store.client.api
@@ -1711,7 +1715,7 @@ describe('文件预览的切换与 PDF', () => {
     dispose = render(() => <SidePanel />, host as unknown as HTMLElement)
     const body = () => host.querySelector('.cm-content')?.textContent ?? ''
     const head = () => host.querySelector('.preview-head')?.textContent ?? ''
-    const loading = () => host.querySelector('.preview .preview-loading') !== null
+    const loading = () => host.querySelector('.file-preview-pane > [role="progressbar"]') !== null
     const flush = async () => {
       for (let i = 0; i < 20; i++) await Promise.resolve()
     }
@@ -1728,13 +1732,13 @@ describe('文件预览的切换与 PDF', () => {
       expect(releaseB).toBeDefined()
       expect(head()).toContain('a.md')
       expect(body()).toContain('甲文件正文')
-      expect(loading()).toBe(false)
-
-      jest.advanceTimersByTime(SLOW_MS)
-      await flush()
-      expect(head()).toContain('b.md')
       expect(loading()).toBe(true)
-      expect(host.textContent).not.toContain('甲文件正文')
+
+      jest.advanceTimersByTime(SLOW_MS * 2)
+      await flush()
+      expect(head()).toContain('a.md')
+      expect(loading()).toBe(true)
+      expect(body()).toContain('甲文件正文')
     } finally {
       jest.useRealTimers()
     }
@@ -1744,7 +1748,8 @@ describe('文件预览的切换与 PDF', () => {
       () => host.innerHTML.slice(0, 400),
     )
 
-    // 预览立即返回的文件：每个微任务检查点上都只有一个文件的正文，不出现加载态。
+    expect(loading()).toBe(false)
+    // 快速切换时也不显示空正文，不将旧路径与新正文组合。
     const states: string[] = []
     const observer = new MutationObserver(() =>
       states.push(`${head().includes('a.md') ? 'a' : 'b'}|${loading()}|${body()}`),
@@ -1757,9 +1762,11 @@ describe('文件预览的切换与 PDF', () => {
         () => host.innerHTML.slice(0, 400),
       )
       expect(states.length).toBeGreaterThan(0)
-      expect(states.every((st) => st === 'b|false|乙文件正文' || st === 'a|false|甲文件正文')).toBe(
-        true,
-      )
+      expect(
+        states.every(
+          (st) => /^b\|(true|false)\|乙文件正文$/.test(st) || st === 'a|false|甲文件正文',
+        ),
+      ).toBe(true)
     } finally {
       observer.disconnect()
     }
@@ -1890,11 +1897,20 @@ describe('文件预览的切换与 PDF', () => {
       () => `html=${host.innerHTML.slice(0, 300)}`,
     )
 
+    using created = observeVideoCreation()
     setPath('generated/b.mp4')
     await waitFor(
-      () => src('video.preview-media').includes(encodeURIComponent('generated/b.mp4')),
+      () => created.video?.src.includes(encodeURIComponent('generated/b.mp4')) ?? false,
       () => `html=${host.innerHTML.slice(0, 300)}`,
     )
+    expect(host.querySelector('video')).toBeNull()
+    expect(host.querySelector('.preview-loading')).not.toBeNull()
+    created.video!.dispatchEvent(new Event('loadeddata'))
+    const player = host.querySelector('video.preview-media')
+    expect(player).toBe(created.video!)
+    expect(src('video.preview-media')).toContain('/api/files/raw?')
+    expect(src('video.preview-media')).toContain('&v=2')
+    expect(src('video.preview-media')).toContain('token=')
     expect(rawCalls).toEqual([])
   })
 })
@@ -2142,6 +2158,7 @@ describe('文件预览的 Markdown 与归档', () => {
 
   /** 原始失败形状：无法解码的视频只留下一个空的播放器，没有任何说明。 */
   test('视频无法解码时显示说明', async () => {
+    using created = observeVideoCreation()
     const host = await mount({
       path: 'bad.mp4',
       kind: 'video',
@@ -2151,15 +2168,17 @@ describe('文件预览的 Markdown 与归档', () => {
       truncated: false,
     })
     await waitFor(
-      () => host.querySelector('video') !== null,
+      () => created.video?.src.includes('bad.mp4') ?? false,
       () => `html=${host.innerHTML.slice(0, 300)}`,
     )
-    host.querySelector('video')?.dispatchEvent(new Event('error'))
+    expect(host.querySelector('video')).toBeNull()
+    Object.defineProperty(created.video!, 'error', { value: { code: 3 } })
+    created.video!.dispatchEvent(new Event('error'))
     await waitFor(
-      () => host.querySelector('video') === null,
+      () => host.querySelector('.preview-note')?.textContent === '媒体解码失败',
       () => `html=${host.innerHTML.slice(0, 300)}`,
     )
-    expect(host.querySelector('.preview-note')?.textContent).toBe('无法播放此文件')
+    expect(host.querySelector('video, .preview-loading')).toBeNull()
   })
 
   test('ZIP 归档列出成员', async () => {
