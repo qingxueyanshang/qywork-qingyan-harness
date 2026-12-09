@@ -1,10 +1,12 @@
 /**
- * 云端技能端口的 HTTP 实现：请求形状、标记校验与错误分类。
+ * 云端技能端口的 HTTP 实现：请求形状、传输超时、标记校验与错误分类。
  *
  * 覆盖范围：`cloud/skills/port.ts`。云端由 `fake-cloud.test-helper.ts` 在本进程内提供。
  */
 
 import { afterEach, describe, expect, test } from 'bun:test'
+import { createServer, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { parseSkillMarker, textFeatures } from '@qywork/ai'
 import { CLOUD_PROVIDER } from '@qywork/core'
 import type { QyConfig } from '@qywork/runtime'
@@ -26,11 +28,15 @@ function setup(apiKey = 'qyd_device') {
     packages: { 'flow-demo': { 'SKILL.md': '# 流程\n', 'references/guide.md': GUIDE } },
   })
   clouds.push(cloud)
+  return { cloud, ...connect(cloud.origin, apiKey) }
+}
+
+function connect(origin: string, apiKey: string, timeoutMs?: number) {
   const config: QyConfig = {
     providers: {
       [CLOUD_PROVIDER]: {
         kind: 'openai_chat_completions',
-        baseUrl: cloud.origin,
+        baseUrl: origin,
         apiKey,
         models: {},
       },
@@ -38,11 +44,72 @@ function setup(apiKey = 'qyd_device') {
   }
   const port = cloudSkillPort({
     config,
-    origin: cloud.origin,
+    origin,
+    ...(timeoutMs === undefined ? {} : { timeoutMs }),
     packages: [{ id: 'flow-demo', name: '流程', description: '演示流程', version: 3 }],
   })
-  return { cloud, config, port }
+  return { config, port }
 }
+
+/** 通过真实 HTTP 连接控制响应头、分块和断流时机。 */
+async function fetchScript(reply: (res: ServerResponse) => void, timeoutMs: number) {
+  const server = createServer((_req, res) => reply(res))
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    return await connect(origin, 'qyd_device', timeoutMs).port.script(
+      'flow-demo',
+      'scripts/demo.py',
+    )
+  } finally {
+    server.closeAllConnections()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+}
+
+describe('脚本响应传输', () => {
+  test('分块下载总时长超过静默上限时仍取得完整脚本包', async () => {
+    const result = await fetchScript((res) => {
+      res.write('{"main":"demo.py","modules":{"demo.py":"')
+      let sent = 0
+      const timer = setInterval(() => {
+        res.write('字')
+        if (++sent === 12) res.end('"}}')
+      }, 50)
+      res.on('close', () => clearInterval(timer))
+    }, 400)
+    expect(result).toEqual({
+      ok: true,
+      value: { main: 'demo.py', modules: { 'demo.py': '字'.repeat(12) } },
+    })
+  })
+
+  test('等待响应头和正文停滞均报告无进展', async () => {
+    for (const reply of [() => {}, (res: ServerResponse) => res.write('{')]) {
+      const result = await fetchScript(reply, 500)
+      expect(result).toMatchObject({ ok: false, code: 'unavailable' })
+      if (!result.ok) expect(result.message).toContain('没有进展')
+    }
+  })
+
+  test('响应正文中途断开与完整但无效的 JSON 分别报告', async () => {
+    const broken = await fetchScript((res) => {
+      res.writeHead(200, { 'content-length': '100' })
+      res.end('{')
+      res.socket?.end()
+    }, 1_000)
+    expect(broken).toMatchObject({ ok: false, code: 'unavailable' })
+    if (!broken.ok) expect(broken.message).toContain('读取云端响应失败')
+
+    for (const text of ['{', '{"main":"demo.py","modules":{}}']) {
+      expect(await fetchScript((res) => res.end(text), 1_000)).toEqual({
+        ok: false,
+        code: 'unavailable',
+        message: '云端技能接口的响应无法解析',
+      })
+    }
+  })
+})
 
 describe('读取接口', () => {
   test('列举、读取与检索；读取的特征计数取标记中的计数，版本随请求发送', async () => {

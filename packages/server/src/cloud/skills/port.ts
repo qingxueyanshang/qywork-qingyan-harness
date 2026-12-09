@@ -10,7 +10,7 @@
  *   归为 `unavailable`，说明取云端的错误说明或本地的一句话。
  */
 
-import { httpStatusName, parseSkillMarker } from '@qywork/ai'
+import { fetchWithIdle, httpStatusName, parseSkillMarker } from '@qywork/ai'
 import type { CloudSkill } from '@qywork/core'
 import type { QyConfig } from '@qywork/runtime'
 import type { CloudSkillErrorCode, CloudSkillPort, CloudSkillResult } from '@qywork/tools'
@@ -32,7 +32,7 @@ export interface CloudSkillPortOptions {
   origin: string
   /** 本会话可用的技能包；`version` 缺省时读取最新版本。 */
   packages: readonly (CloudSkill & { version?: number })[]
-  /** 每次请求的超时，默认 20 秒。 */
+  /** 等待响应头或下一块正文的时限，默认 20 秒；持续接收数据时不限制总时长。 */
   timeoutMs?: number
 }
 
@@ -45,12 +45,12 @@ const unavailable = (message: string) => ({
 export function cloudSkillPort(opts: CloudSkillPortOptions): CloudSkillPort {
   const timeoutMs = opts.timeoutMs ?? 20_000
 
-  /** 以设备密钥请求云端技能接口；成功时返回响应，失败按错误码归类。 */
-  async function request(
+  /** 按传输进展计时，完整接收正文后再解析云端结果。 */
+  async function call(
     pkg: string,
     action: 'files' | 'read' | 'search' | 'script',
     params: Record<string, string>,
-  ): Promise<CloudSkillResult<Response>> {
+  ): Promise<CloudSkillResult<Record<string, unknown>>> {
     const key = cloudProviderOf(opts.config, opts.origin)?.apiKey
     if (!key) return unavailable('未登录云端账号')
     const version = opts.packages.find((p) => p.id === pkg)?.version
@@ -60,34 +60,37 @@ export function cloudSkillPort(opts: CloudSkillPortOptions): CloudSkillPort {
     })
     let res: Response
     try {
-      res = await fetch(`${opts.origin}/v1/skills/${encodeURIComponent(pkg)}/${action}?${query}`, {
-        headers: { authorization: `Bearer ${key}` },
-        signal: AbortSignal.timeout(timeoutMs),
-      })
+      res = await fetchWithIdle(
+        `${opts.origin}/v1/skills/${encodeURIComponent(pkg)}/${action}?${query}`,
+        { headers: { authorization: `Bearer ${key}` } },
+        timeoutMs,
+      )
     } catch (err) {
       return unavailable(`无法连接云端：${err instanceof Error ? err.message : String(err)}`)
     }
-    if (res.ok) return { ok: true, value: res }
-    const body = (await res.json().catch(() => null)) as Record<string, unknown> | null
+    const httpError = `云端返回 ${res.status} ${httpStatusName(res.status)}`
+    let text: string
+    try {
+      text = await res.text()
+    } catch (err) {
+      const message = `读取云端响应失败：${err instanceof Error ? err.message : String(err)}`
+      return unavailable(res.ok ? message : `${httpError}：${message}`)
+    }
+    let body: Record<string, unknown> | null
+    try {
+      body = JSON.parse(text)
+    } catch {
+      body = null
+    }
+    if (res.ok) {
+      return body ? { ok: true, value: body } : unavailable('云端技能接口的响应无法解析')
+    }
     const error = (body?.error ?? null) as { code?: unknown; message?: unknown } | null
     const message = typeof error?.message === 'string' ? error.message : ''
     if (typeof error?.code === 'string' && SKILL_ERRORS.has(error.code)) {
       return { ok: false, code: error.code as CloudSkillErrorCode, message }
     }
-    return unavailable(
-      `云端返回 ${res.status} ${httpStatusName(res.status)}${message ? `：${message}` : ''}`,
-    )
-  }
-
-  async function call(
-    pkg: string,
-    action: 'files' | 'read' | 'search' | 'script',
-    params: Record<string, string>,
-  ): Promise<CloudSkillResult<Record<string, unknown>>> {
-    const r = await request(pkg, action, params)
-    if (!r.ok) return r
-    const body = (await r.value.json().catch(() => null)) as Record<string, unknown> | null
-    return body ? { ok: true, value: body } : unavailable('云端技能接口的响应无法解析')
+    return unavailable(message ? `${httpError}：${message}` : httpError)
   }
 
   return {
