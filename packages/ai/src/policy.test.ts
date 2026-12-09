@@ -51,7 +51,7 @@ const EXPECTED_CLIFFS: Record<string, number> = {
 }
 
 describe('modelContextPolicy 阶梯价阈值', () => {
-  test('全目录阶梯价阈值与经济软上限精确导出，且不改写 contextWindow', () => {
+  test('全目录阶梯价阈值精确导出，且不改写 contextWindow', () => {
     for (const spec of builtinCatalog()) {
       const windowBefore = spec.contextWindow
       const policy = modelContextPolicy(spec)
@@ -61,9 +61,6 @@ describe('modelContextPolicy 阶梯价阈值', () => {
         provider: spec.provider,
         cliff: expectedCliff,
       })
-      expect(policy.economicSoftCapTokens).toBe(
-        expectedCliff === null ? null : Math.floor(expectedCliff * 0.92),
-      )
       expect(spec.contextWindow).toBe(windowBefore)
     }
   })
@@ -72,18 +69,15 @@ describe('modelContextPolicy 阶梯价阈值', () => {
     const glm = lookupModel('glm-4.7', 'openai_chat_completions')
     const policy = modelContextPolicy(glm)
     expect(policy.priceCliffTokens).toBe(32_000)
-    expect(policy.economicSoftCapTokens).toBe(Math.floor(32_000 * 0.92))
   })
 
   test('手动单价覆盖清除阶梯价阈值，倍率覆盖保留阶梯价阈值', () => {
     const sol = lookupModel('gpt-6.2-sol', 'openai_responses')
     const manual = applySpecOverride(sol, { input: 1, output: 5, cacheRead: 0.1 })
     expect(modelContextPolicy(manual).priceCliffTokens).toBeNull()
-    expect(modelContextPolicy(manual).economicSoftCapTokens).toBeNull()
 
     const scaled = applySpecOverride(sol, { scale: 0.5, currency: 'CREDIT' })
     expect(modelContextPolicy(scaled).priceCliffTokens).toBe(272_001)
-    expect(modelContextPolicy(scaled).economicSoftCapTokens).toBe(Math.floor(272_001 * 0.92))
   })
 
   test('单价未上涨的档位不视为阶梯价悬崖', () => {
@@ -95,7 +89,6 @@ describe('modelContextPolicy 阶梯价阈值', () => {
       ],
     }
     expect(modelContextPolicy(base).priceCliffTokens).toBeNull()
-    expect(modelContextPolicy(base).economicSoftCapTokens).toBeNull()
   })
 })
 

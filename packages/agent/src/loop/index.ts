@@ -130,6 +130,7 @@ export class AgentLoop {
 
         yield* injectFollowUps(this.deps, run)
         await this.deps.beforeRequest?.()
+        run.refreshThreshold()
 
         // 每轮装配一次请求体，携带本轮的中断信号 `input.signal`；同一轮的重发复用这份请求体。
         const req = this.buildRequest(run)

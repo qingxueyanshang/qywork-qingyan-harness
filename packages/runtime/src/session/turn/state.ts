@@ -26,7 +26,6 @@ export interface TurnPlan {
   readonly profile: ProviderProfile
   readonly adapter: LlmAdapter
   readonly compactPercent: number
-  readonly economicSoftCapTokens: number | null
   readonly known: KnownContext
   readonly assignmentTable: string | undefined
   readonly contextSnapshot: ReturnType<typeof buildTailNotes>

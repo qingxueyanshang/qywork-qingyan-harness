@@ -20,10 +20,12 @@ import type {
 } from '@qywork/agent'
 import {
   advanceCondense,
+  COMPACTION_HARD_CAP_TOKENS,
   COMPACTION_PROJECTION_FLOOR_TOKENS,
   COMPACTION_TARGET_TOKENS,
   compact,
   condenseCutOf,
+  condensedLedger,
   condenseMessage,
   cutKey,
   projectManifest,
@@ -121,6 +123,13 @@ type ProjectionManifest = CompactionManifest & {
    * 以保持两次压缩之间的投影严格只追加、避免破坏压后前缀缓存。
    */
   pinnedTodoKeys?: string[]
+  /**
+   * 收纳区（摘要线之后、收纳线以内）中仍逐字保留参数与结果的调用 id：定向保留选出的工作集已读正文
+   * 与余量内补回的近期结果。压缩时一次选定并固定在 manifest 中，两次压缩之间投影保持不变。
+   */
+  keptCalls?: string[]
+  /** 摘要线与收纳线之间已完成的步骤。仅在压缩时生成。 */
+  condensedSteps?: string
 }
 
 /** 可折单元在账本侧的形态。切分边界只位于单元之间。 */
@@ -266,6 +275,7 @@ export class RuntimeCompaction implements CompactionPort {
     const boundKey = maxKey(summaryKey, condenseKey)
     const todoFacts = resolvePinnedTodoFacts(m, messageUnits(history), boundKey)
     const todoTable = todoFacts.find((fact) => fact.pinned.size > 0)
+    const kept = m.keptCalls?.length ? new Set(m.keptCalls) : null
 
     const activeUser = history.findLast((msg) => msg.role === 'user' && !msg._step)?._messageId
     const prune = (msg: WireMessage) =>
@@ -275,6 +285,9 @@ export class RuntimeCompaction implements CompactionPort {
       !!pruneBeforeUser &&
       msg._messageId < pruneBeforeUser &&
       msg._messageId < activeUser
+    let ledgerOwner = -1
+    let lastUser = -1
+    let hasLedgerRegion = false
     let folded = 0
     const out: WireMessage[] = []
     for (const msg of history) {
@@ -292,20 +305,45 @@ export class RuntimeCompaction implements CompactionPort {
         }
         continue
       }
+      if (
+        !hasLedgerRegion &&
+        m.condensedSteps &&
+        condenseKey !== null &&
+        key <= condenseKey &&
+        msg.role === 'assistant' &&
+        msg.toolCalls?.length
+      ) {
+        hasLedgerRegion = true
+        ledgerOwner = lastUser
+      }
+      if (msg.role === 'user') lastUser = out.length
       out.push(
         condenseKey !== null && key <= condenseKey
-          ? condenseExcept(msg, pinsAt(key, todoTable), prune(msg))
+          ? condenseExcept(msg, withKept(pinsAt(key, todoTable), kept), prune(msg))
           : msg,
       )
     }
 
     // 一条都未折叠说明摘要线与当前历史不一致（切换了会话、消息被删除）。
     // 此时插入两条摘要只会增加两条无用的消息。
-    if (folded === 0) return out
+    if (folded === 0) {
+      // 内部上下文必须归属用户消息，不得放在 assistant 工具调用或其结果之前。
+      if (ledgerOwner >= 0 && m.condensedSteps) {
+        out.splice(ledgerOwner, 0, {
+          role: 'context',
+          _group: 'summary',
+          content: m.condensedSteps,
+        })
+      }
+      return out
+    }
 
     const manifest = projectManifest(m).map((p) => ({
       role: p.role,
-      content: p.content,
+      content:
+        p.role === 'assistant' && hasLedgerRegion && m.condensedSteps
+          ? `${p.content}\n\n${m.condensedSteps}`
+          : p.content,
       _group: 'summary' as const,
     }))
     const pinnedTodos =
@@ -344,9 +382,6 @@ export class RuntimeCompaction implements CompactionPort {
     const threshold = {
       contextWindow: input.contextWindow,
       compactPercent: input.compactPercent,
-      ...(input.economicSoftCapTokens !== undefined
-        ? { economicSoftCapTokens: input.economicSoftCapTokens }
-        : {}),
     }
     const limit = softLimit(threshold)
     const deliveryRetain = tailRetain(threshold)
@@ -417,6 +452,14 @@ export class RuntimeCompaction implements CompactionPort {
     const rawTodoFacts = currentTodoFacts(units)
     const todoFacts = rawTodoFacts[0] && hasOpenTodos(rawTodoFacts[0]) ? rawTodoFacts : []
     const todoTable = todoFacts[0]
+    // 各单元发生时进行中的待办，供执行记录按待办归属。单元内的整表从下一单元起生效。
+    const todoAt = new Map<string, string | null>()
+    let currentTodo: string | null = null
+    for (const u of units) {
+      todoAt.set(u.key, currentTodo)
+      const next = inProgressTodoOf(u.messages)
+      if (next !== undefined) currentTodo = next
+    }
 
     // 收纳段：折叠线以内的工具正文替换为信封。不调用模型，回收量可当场估算。
     const messages: CompactionInput['messages'] = []
@@ -446,7 +489,9 @@ export class RuntimeCompaction implements CompactionPort {
           })
         }
       }
-      for (const a of u.actions) actions.push({ ...a, afterMessages: messages.length })
+      for (const a of u.actions) {
+        actions.push({ ...a, afterMessages: messages.length, todo: todoAt.get(u.key) ?? null })
+      }
 
       const pinned = pinsAt(u.key, todoTable)
       const condensed = estimateMessages(
@@ -472,10 +517,19 @@ export class RuntimeCompaction implements CompactionPort {
       const cut = tools && tools.key > fold.key ? tools : fold
       return condense && condenseKey > cut.key ? condense : cut.cut
     }
+    const ledgerFor = (from: string, to: string) =>
+      condensedLedger(
+        units
+          .filter((u) => u.key > from && u.key <= to)
+          .flatMap((u) => u.actions.map((a) => ({ ...a, todo: todoAt.get(u.key) ?? null }))),
+        Math.min(3000, Math.floor(targetTotal / 32)),
+        input.density,
+      )
     const localTotal = (fold: Unit) => {
       const through = condenseThrough(fold)
       const condenseCandidate: ProjectionManifest = {
         ...advanceCondense(previous, previous?.summaries ?? [], through),
+        condensedSteps: ledgerFor(summaryKey, cutKey(through)),
         recentDialogueKeys,
         pinnedTodoKeys: pinnedTodoKeysFor(todoFacts, maxKey(summaryKey || null, cutKey(through))),
       }
@@ -552,6 +606,13 @@ export class RuntimeCompaction implements CompactionPort {
     }
     // 先确定只收纳工具是否足够。需要摘要时，两条线分别选取：较新的大工具结果
     // 可以收纳，不因此连带摘要它之前仍有空间发送的问答和参数说明。
+    /*
+     * 定向保留：存在工作集候选（本会话写过且之后未再修改的文件、反复读取的文件）时，收纳线按
+     * 「目标减预留」选取，压缩后在目标以内先保留候选的已读正文，余量按时间由近及远补回其余结果。
+     * 没有候选时不预留，选界与此前完全相同。
+     */
+    const keep = keepCandidates(units, summaryKey)
+    const keepReserve = keep.length ? Math.floor(targetTotal * KEEP_RESERVE_SHARE) : 0
     let condenseOnly = false
     if (input.trigger !== 'manual') {
       // 已被拒绝的请求即使符合常规目标也不能原样重发。此时用已读工具正文实际可回收的空间恢复，
@@ -569,7 +630,16 @@ export class RuntimeCompaction implements CompactionPort {
         const first = units.findIndex((u) => u.key > condenseKey && u.key > summaryKey)
         if (first < 0 || first > lastFoldable)
           return { status: 'skipped', reasonCode: 'nothing_to_fold' }
-        foldIndex = belowTargetRecovery ? upper : firstFit(first, Math.max(first, upper), localFits)
+        // 是否只收纳按目标判定；收纳线再按「目标减预留」选取，达不到时收纳全部可折单元。
+        foldIndex = belowTargetRecovery
+          ? upper
+          : keepReserve > 0
+            ? firstFit(
+                first,
+                Math.max(first, lastFoldable),
+                (i) => localTotal(units[i]!) <= localTarget - keepReserve,
+              )
+            : firstFit(first, Math.max(first, upper), localFits)
       } else {
         condenseIndex = lastFoldable
         foldIndex = lastFoldable
@@ -591,12 +661,28 @@ export class RuntimeCompaction implements CompactionPort {
       recentDialogueKeys.splice(recentDialogueKeys.indexOf(reply.key), 1)
       plan = planFor(units[foldIndex]!)
     }
+    /*
+     * 硬顶：助手答复可折叠、其余内容全部折叠后，压后请求仍超过硬顶时，未读末批按已读处理，同样可以收纳。
+     * 只在这种情形下收纳未读末批：收纳后模型需要按回放地址重读，硬顶以内始终逐字保留。
+     */
+    if (
+      !input.latestUnitSeen &&
+      input.trigger !== 'manual' &&
+      planFor(units[lastFoldable]!).target > COMPACTION_HARD_CAP_TOKENS
+    ) {
+      return this.run({ ...input, latestUnitSeen: true })
+    }
     if (condenseIndex >= 0 && plan.target <= targetTotal) {
       // 保留完整折叠点已算出的可行投影预算，不按保底值钳制，避免常规压缩反复把摘要空间压窄到触发旧块合并。
       const reserve = plan.projectionBudget
       const fits = (p: typeof plan) => p.target <= targetTotal && p.projectionBudget >= reserve
+      // 收纳线另为定向保留留出预留；摘要线仍按目标选取，不因预留多摘要问答。
+      const fitsCondense = (p: typeof plan) =>
+        fits(p) && p.baseTotal + Math.floor(p.projectionBudget * scale) <= targetTotal - keepReserve
       foldIndex = firstFit(firstNew, lastFoldable, (i) => fits(planFor(units[i]!)))
-      condenseIndex = firstFit(foldIndex, lastFoldable, (i) => fits(planFor(units[foldIndex]!, i)))
+      condenseIndex = firstFit(foldIndex, lastFoldable, (i) =>
+        fitsCondense(planFor(units[foldIndex]!, i)),
+      )
       plan = planFor(units[foldIndex]!)
     }
     // 只收纳时 compact 不读取摘要材料，也不需要查询历史摘要的输出分位数。
@@ -648,6 +734,9 @@ export class RuntimeCompaction implements CompactionPort {
         fold: fold.cut,
         condenseThrough: condenseThrough(fold),
         condenseOnly,
+        ...(!condenseOnly && keep.length
+          ? { selectedEvidence: selectedSourceText(units, keep, fold.key) }
+          : {}),
         density: input.density,
         projectionBudget,
         contextWindow: input.contextWindow,
@@ -691,9 +780,44 @@ export class RuntimeCompaction implements CompactionPort {
       )
       const next: ProjectionManifest = {
         ...outcome.manifest,
+        ...(savedCondense
+          ? {
+              condensedSteps: ledgerFor(
+                savedSummary ? cutKey(savedSummary) : '',
+                cutKey(savedCondense),
+              ),
+            }
+          : {}),
         recentDialogueKeys,
         ...(activeUser ? { pruneBeforeUser: activeUser } : {}),
         pinnedTodoKeys: pinnedTodoKeysFor(todoFacts, savedBound),
+      }
+      // 定向保留在压缩结果确定后选取：摘要正文的长度此时已知，保留量不会使压后总量超出目标。
+      if (keepReserve > 0 && savedCondense) {
+        const unkept =
+          input.occupancy -
+          Math.round((beforeMessages - input.measure((h) => this.projectWith(next, h))) * scale)
+        const kept = selectKept(
+          units,
+          keep,
+          savedSummary ? cutKey(savedSummary) : '',
+          cutKey(savedCondense),
+          Math.floor((targetTotal - unkept) / scale),
+          input.density,
+        )
+        // 单项差值不含同批调用参数及装配开销，按完整请求复核候选前缀，不放宽总量目标。
+        let low = 0
+        let high = kept.length
+        while (low < high) {
+          const mid = Math.ceil((low + high) / 2)
+          const measured = input.measure((h) =>
+            this.projectWith({ ...next, keptCalls: kept.slice(0, mid) }, h),
+          )
+          if (input.occupancy - Math.round((beforeMessages - measured) * scale) <= targetTotal)
+            low = mid
+          else high = mid - 1
+        }
+        if (low) next.keptCalls = kept.slice(0, low)
       }
       const recovered = beforeMessages - input.measure((history) => this.projectWith(next, history))
       const latestSent = latestSentProviderRequest(store, conversationId)
@@ -901,6 +1025,21 @@ function hasOpenTodos(table: TodoFact): boolean {
   return todoItemsOf(table).some((item) => item.status !== 'completed')
 }
 
+/**
+ * 单元内最后一次成功的 `write_todos` 整表中进行中的条目。整表没有进行中的项时为 null，
+ * 单元内没有成功的整表时为 undefined（沿用此前的归属）。
+ */
+function inProgressTodoOf(messages: readonly WireMessage[]): string | null | undefined {
+  const id = successfulCallIds(messages, 'write_todos').at(-1)
+  if (!id) return undefined
+  const todos = messages
+    .flatMap((message) => (message.role === 'assistant' ? (message.toolCalls ?? []) : []))
+    .find((call) => call.id === id)?.arguments.todos
+  if (!Array.isArray(todos)) return null
+  const item = (todos as TodoItem[]).find((todo) => todo.status === 'in_progress')
+  return typeof item?.content === 'string' ? item.content : null
+}
+
 function maxKey(a: string | null, b: string | null): string | null {
   if (a === null) return b
   if (b === null) return a
@@ -951,6 +1090,224 @@ function resolvePinnedTodoFacts(
 /** 单元在收纳区中逐字保留的调用 id。只有最近整表所在的单元有此项。 */
 function pinsAt(key: string, table: TodoFact | undefined): ReadonlySet<string> {
   return table?.key === key ? table.pinned : NO_PINS
+}
+
+/** 待办置顶与定向保留的并集；没有定向保留时原样返回，投影不重建集合。 */
+function withKept(
+  pins: ReadonlySet<string>,
+  kept: ReadonlySet<string> | null,
+): ReadonlySet<string> {
+  if (!kept) return pins
+  if (pins.size === 0) return kept
+  return new Set([...pins, ...kept])
+}
+
+/**
+ * 定向保留预留的比例（相对压后总量目标）。
+ *
+ * 实测压后空转中的读取多数是本会话自己写过的文件与反复读取的技能文件，而旧的收纳只按时间先后保留尾部，
+ * 这些正文在压缩后全部变为一行信封。预留只改变目标以内保留谁，不增加压后总量。
+ */
+const KEEP_RESERVE_SHARE = 0.2
+
+/** 定向保留的候选工具：读取文件、技能、文档、画布、记忆与落盘正文。 */
+const KEEP_READ_TOOLS: ReadonlySet<string> = new Set([
+  'read_file',
+  'read_skill',
+  'read_office',
+  'read_canvas',
+  'read_memory',
+  'read_resource',
+])
+
+/** 修改文件的工具：修改之前读取的正文可能已失效，不保留。 */
+const FILE_WRITE_TOOLS: ReadonlySet<string> = new Set([
+  'edit_file',
+  'write_file',
+  'write_office',
+  'edit_canvas',
+])
+
+interface KeepCandidate {
+  callId: string
+  key: string
+  /** 0：本会话写过的文件；1：反复读取的文件。数值小的先保留。 */
+  priority: number
+  order: number
+}
+
+/** 调用所指的对象：文件路径、技能名、记忆键或落盘编号。 */
+function subjectOf(args: Record<string, unknown>): string {
+  const value = args.path ?? args.name ?? args.key ?? args.resource_id
+  return typeof value === 'string' ? value : ''
+}
+
+/** 一组消息中结果为成功的全部调用 id。 */
+function successfulIds(messages: readonly WireMessage[]): Set<string> {
+  const ids = new Set<string>()
+  for (const message of messages) {
+    if (message.role !== 'tool' || !message.toolCallId) continue
+    if (toolEnvelopeStatus(message.content) === 'success') ids.add(message.toolCallId)
+  }
+  return ids
+}
+
+/**
+ * 定向保留的候选：摘要线之后各对象最近一次成功的读取，且读取之后该对象未再修改。
+ * 本会话写过的对象优先，其次是重复读取的对象；同级的较新者优先。
+ *
+ * 按行读取时，只有行段与此前的读取重叠才算重复：分段顺序读完一个大文件不是重读，
+ * 保留上一段只会挤占下一段的投递空间。
+ */
+function keepCandidates(units: readonly Unit[], afterKey: string): KeepCandidate[] {
+  const calls: {
+    callId: string
+    key: string
+    name: string
+    subject: string
+    lines: [number, number] | null
+    order: number
+  }[] = []
+  for (const u of units) {
+    const ok = successfulIds(u.messages)
+    for (const message of u.messages) {
+      if (message.role !== 'assistant') continue
+      for (const call of message.toolCalls ?? []) {
+        if (!ok.has(call.id)) continue
+        const subject = subjectOf(call.arguments)
+        if (!subject) continue
+        const result = u.messages.find((m) => m.role === 'tool' && m.toolCallId === call.id)
+        const source = result ? readResult(result.content) : null
+        // 并列命中只有索引；它没有交付文件正文，不能将上一次真正读取的片段挤出工作集。
+        if (
+          call.name === 'read_file' &&
+          source?.preview === true &&
+          typeof source.content !== 'string'
+        )
+          continue
+        calls.push({
+          callId: call.id,
+          key: u.key,
+          name: call.name,
+          subject,
+          lines:
+            typeof source?.startLine === 'number' && typeof source.endLine === 'number'
+              ? [source.startLine, source.endLine]
+              : null,
+          order: calls.length,
+        })
+      }
+    }
+  }
+  const lastWrite = new Map<string, number>()
+  const repeated = new Set<string>()
+  const seen = new Map<string, ([number, number] | null)[]>()
+  for (const c of calls) {
+    if (FILE_WRITE_TOOLS.has(c.name)) lastWrite.set(c.subject, c.order)
+    if (!KEEP_READ_TOOLS.has(c.name)) continue
+    const earlier = seen.get(c.subject) ?? []
+    const lines = c.lines
+    if (earlier.some((range) => !range || !lines || (range[0] <= lines[1] && lines[0] <= range[1])))
+      repeated.add(c.subject)
+    seen.set(c.subject, [...earlier, lines])
+  }
+  const latest = new Map<string, KeepCandidate | null>()
+  for (const c of calls) {
+    if (!KEEP_READ_TOOLS.has(c.name)) continue
+    const written = lastWrite.get(c.subject)
+    const stale = written !== undefined && written > c.order
+    const priority = written !== undefined ? 0 : repeated.has(c.subject) ? 1 : null
+    // 较新的读取替代较旧的；摘要线以内的读取只用于判定，不作为候选。
+    latest.set(
+      c.subject,
+      stale || priority === null || c.key <= afterKey
+        ? null
+        : { callId: c.callId, key: c.key, priority, order: c.order },
+    )
+  }
+  return [...latest.values()]
+    .filter((c): c is KeepCandidate => c !== null)
+    .sort((a, b) => a.priority - b.priority || b.order - a.order)
+}
+
+/** 摘要器接收工作集内已投递的原文，不从磁盘重新读取文件。只选本次摘要线以内的文本。 */
+function selectedSourceText(
+  units: readonly Unit[],
+  candidates: readonly KeepCandidate[],
+  through: string,
+): string[] {
+  let chars = 6000
+  const out: string[] = []
+  const byKey = new Map(units.map((u) => [u.key, u]))
+  for (const c of candidates) {
+    if (c.key > through || chars <= 0) continue
+    const m = byKey
+      .get(c.key)
+      ?.messages.find((msg) => msg.role === 'tool' && msg.toolCallId === c.callId)
+    if (!m?._record || typeof m.content !== 'string') continue
+    try {
+      const text: unknown = JSON.parse(m.content).result?.content
+      if (typeof text !== 'string' || !text.trim()) continue
+      const excerpt = text.slice(0, Math.min(chars, 1500))
+      out.push(`[action:${m._record}]\n${excerpt}`)
+      chars -= excerpt.length
+    } catch {
+      /* 非文本信封不进入摘要材料。 */
+    }
+  }
+  return out
+}
+
+/** 读取工具信封中实际投递的结果，索引回执和文件正文都来自同一层。 */
+function readResult(
+  content: WireMessage['content'],
+): { preview?: unknown; content?: unknown; startLine?: unknown; endLine?: unknown } | null {
+  const text =
+    typeof content === 'string' ? content : content.find((block) => block.type === 'text')?.text
+  if (!text) return null
+  try {
+    return JSON.parse(text).result ?? null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 在余量内选出收纳区中逐字保留的调用：先保留落在本次收纳区中的候选，再按时间由近及远补回其余结果。
+ * 每一项的代价是逐字正文与信封的差，超过余量的项不再选取。
+ */
+function selectKept(
+  units: readonly Unit[],
+  candidates: readonly KeepCandidate[],
+  fromKey: string,
+  throughKey: string,
+  room: number,
+  density: TokenDensity,
+): string[] {
+  const results = new Map<string, { key: string; message: WireMessage }>()
+  for (const u of units) {
+    if (u.key <= fromKey || u.key > throughKey) continue
+    for (const message of u.messages) {
+      if (message.role !== 'tool' || !message.toolCallId) continue
+      if (toolEnvelopeStatus(message.content) !== 'success') continue
+      results.set(message.toolCallId, { key: u.key, message })
+    }
+  }
+  const costOf = (message: WireMessage) =>
+    estimateMessages([message], density) - estimateMessages([condenseMessage(message)], density)
+  const kept: string[] = []
+  let left = room
+  const take = (callId: string) => {
+    const hit = results.get(callId)
+    if (!hit || kept.includes(callId)) return
+    const cost = costOf(hit.message)
+    if (cost <= 0 || cost > left) return
+    left -= cost
+    kept.push(callId)
+  }
+  for (const c of candidates) take(c.callId)
+  for (const callId of [...results.keys()].reverse()) take(callId)
+  return kept
 }
 
 /**

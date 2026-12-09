@@ -287,7 +287,7 @@ describe('内置工具分档', () => {
       .filter((s) => s.deferred)
       .map((s) => s.name)
       .sort()
-    expect(registry.schemas()).toHaveLength(70)
+    expect(registry.schemas()).toHaveLength(71)
     expect(deferred).toEqual(
       [
         'browser_act',
@@ -360,6 +360,7 @@ describe('内置工具分档', () => {
       'read_resource',
       'read_history',
       'write_todos',
+      'pause_run',
       'web_search',
       'web_fetch',
       'load_tool',

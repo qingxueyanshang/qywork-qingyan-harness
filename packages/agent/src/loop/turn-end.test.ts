@@ -1037,6 +1037,17 @@ describe('模型服务计入的输入量低于锚点请求', () => {
     expect(r.message).toBeNull()
   })
 
+  /**
+   * 原始失败形状（2026-12-07 15:43 日志）：锚点请求计入约为估算的 1.4 倍，下一次请求如实计入，为估算的 1.16 倍，
+   * 仍低于锚点下限，被判为未送达并触发压缩。本次回报不低于按本地估算的完整送达线时，不按锚点判定。
+   */
+  test('锚点请求多计、本次回报与估算相当：照常执行，本次回报作为新锚点', async () => {
+    const r = await run((estimated, _head, i) => Math.round(estimated * (i === 0 ? 1.4 : 0.99)))
+    expect(r.executed).toEqual(['edit', 'edit'])
+    expect(r.anchored).toEqual([true, true, true])
+    expect(r.message).toBeNull()
+  })
+
   test('跨轮的锚点同样适用：本轮第一次请求的回报低于前一轮锚点请求时停止', async () => {
     const r = await run((estimated) => Math.round(estimated * 0.48), {
       prompt: 200_000,

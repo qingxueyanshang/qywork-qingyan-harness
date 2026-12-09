@@ -184,7 +184,6 @@ export function contextBasis(store: Store, conversationId: ConversationId, model
 
 type PanelModel = ContextModel & {
   contextWindow: number
-  economicSoftCapTokens?: number | null
 }
 
 export interface ContextPanelOptions {
@@ -436,7 +435,6 @@ export function contextPanel(
     /** 真值锚点必须与当前接口路线完全一致。 */
     providerName: string
     providerKind: Exclude<ProviderRequest['providerKind'], null>
-    economicSoftCapTokens?: number | null
   },
   /** 窗口所在档的触发比例，按当前设置解析（`compactPercentFor`）。只在没有可用的请求行触发线时使用。 */
   compactPercent: number,
@@ -455,14 +453,7 @@ export function contextPanel(
   const compactAt =
     (sent && onRoute(sent, model) && sent.configuration?.contextWindow === model.contextWindow
       ? sent.configuration.compactAt
-      : undefined) ??
-    softLimit({
-      contextWindow: limit,
-      compactPercent,
-      ...(model.economicSoftCapTokens !== undefined
-        ? { economicSoftCapTokens: model.economicSoftCapTokens }
-        : {}),
-    })
+      : undefined) ?? softLimit({ contextWindow: limit, compactPercent })
   /*
    * 手动压缩后没有紧随其后的 provider 请求，逐请求账仍是压缩前的数值。
    * manifest 上的派生快照只在它仍基于当前最后一次请求且模型未更换时生效；

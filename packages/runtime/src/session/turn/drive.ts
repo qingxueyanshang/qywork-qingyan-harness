@@ -6,7 +6,7 @@ import type { AgentEvent } from '@qywork/core'
 import { getConversation } from '@qywork/store'
 import { redactSecrets } from '@qywork/tools'
 import { RuntimeCompaction } from '../../compaction.ts'
-import { collectSecrets, resolveModel } from '../../config.ts'
+import { collectSecrets, compactPercentFor, resolveModel } from '../../config.ts'
 import { buildSessionSystemPrompt } from '../../session.ts'
 import { RuntimeSink } from '../../sink.ts'
 import { makeSummarizer } from '../../summarizer.ts'
@@ -109,9 +109,8 @@ export async function* driveLoop(
     runId: run.id,
     history,
     compactPercent,
-    ...(ask.economicSoftCapTokens !== null
-      ? { economicSoftCapTokens: ask.economicSoftCapTokens }
-      : {}),
+    // 设置页保存时就地替换进程内的配置对象，此处读取到的即是最新设置。
+    currentCompactPercent: () => compactPercentFor(session.opts.config, ask.adapter.spec),
     ...(effort ? { effort } : {}),
     cacheKey: conversationId,
     ...(userMessageId ? { userMessageId } : {}),

@@ -19,7 +19,6 @@ import {
   lookupModel,
   type MediaModelSpec,
   type ModelSpec,
-  modelContextPolicy,
   type OffPeakDiscount,
   ProviderError,
   type ProviderProfile,
@@ -34,7 +33,6 @@ import {
   cloudMediaSpecProblem,
   compactPercentOf,
   compactPercentProblems,
-  compactTierOf,
   EFFORT_ORDER,
   type EffortLevel,
   type GenerateOutput,
@@ -833,16 +831,6 @@ export function idleCompactionMinTokensFor(
     })
   }
   return idleCompactionMinTokensOf(cfg.idleCompactionMinTokens)
-}
-
-/**
- * 模型所在档位未由用户显式设置自动压缩比例时，返回阶梯价派生的经济软上限；
- * 用户已显式设置该档比例或模型无阶梯价时返回 null，不覆盖用户设置。
- */
-export function defaultEconomicCapFor(cfg: QyConfig, spec: ModelSpec): number | null {
-  const key = compactTierOf(spec.contextWindow).key
-  if (cfg.compactPercent?.[key] !== undefined) return null
-  return modelContextPolicy(spec).economicSoftCapTokens
 }
 
 /** 一次生成请求所需的全部信息。派生值，不落盘。 */

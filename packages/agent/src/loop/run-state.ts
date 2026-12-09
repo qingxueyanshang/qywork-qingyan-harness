@@ -78,8 +78,8 @@ export class RunState {
    * 接口拒绝视频后 `video` 置为 null（`attempt.ts` 的 `removeVideos`），之后不复位。
    */
   density: TokenDensity
-  /** 本轮的触发线参数：窗口与 `RunInput.compactPercent`。触发判定、投递额度与上下文事件都取这一份。 */
-  readonly threshold: CompactThreshold
+  /** 当前请求的触发线参数：窗口与比例。触发判定、投递额度与上下文事件都取这一份，每次装配请求前由 `refreshThreshold` 更新。 */
+  threshold: CompactThreshold
   readonly usage: RunUsage
   readonly fileChanges: FileChange[] = []
   /** transcript = 本 run 内新产生的对话，与传入的 history 拼接后发给模型。 */
@@ -185,9 +185,6 @@ export class RunState {
     this.threshold = {
       contextWindow: deps.adapter.spec.contextWindow,
       compactPercent: input.compactPercent,
-      ...(input.economicSoftCapTokens !== undefined
-        ? { economicSoftCapTokens: input.economicSoftCapTokens }
-        : {}),
     }
     this.contextEstimate = input.contextEstimate
     this.lastWirePrefix = input.previousWirePrefix ?? null
@@ -303,6 +300,16 @@ export class RunState {
     const seq = this.nextSeq()
     this.persist.landUserStep(this.input.runId, seq, { text, notice: true })
     this.pushNotice(text, seq)
+  }
+
+  /**
+   * 按当前设置更新触发线参数。每次装配请求之前调用一次，同一次请求之内不变：设置在轮次进行中修改时，
+   * 从下一次请求起生效，不等待本轮结束（一轮可以持续数小时）。
+   */
+  refreshThreshold(): void {
+    const compactPercent = this.input.currentCompactPercent?.()
+    if (compactPercent === undefined) return
+    this.threshold = { contextWindow: this.adapter.spec.contextWindow, compactPercent }
   }
 
   /**

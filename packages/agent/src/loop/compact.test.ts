@@ -150,94 +150,108 @@ const okOutcome: CompactionOutcome = {
   },
 }
 
-test('自动压缩后的发送读数与请求账采用 manifest 估算，回执到达后切换为真值', async () => {
-  const spec = lookupModel('claude-opus-5', 'anthropic_messages')
-  // 本地估算约 22 万：回报的输入量不超过估算的 1.5 倍加 2 万时，回执才作为锚点。
-  const system = '系统提示。'.repeat(40_000)
-  let compressed = false
-  const recorded: number[] = []
-  const persist = noopPersistence()
-  persist.openRequest = (r) => {
-    recorded.push(r.occupancyTokens!)
-    return 'pr_compacted'
-  }
-  const loop = new AgentLoop({
-    adapter: {
-      kind: 'anthropic_messages',
-      spec,
-      transmits: { effort: true },
-      async *stream(req) {
-        expect(req.messages).toEqual([])
-        yield { type: 'request_prepared', measuredInputTokens: estimateRequest(req, spec.density) }
-        yield {
-          type: 'usage',
-          usage: {
-            source: 'provider',
-            inputTokens: 177_506,
-            outputTokens: 3907,
-            cachedTokens: 0,
-            cacheWriteTokens: null,
-            reasoningTokens: 0,
-          },
-        }
-        yield { type: 'done', stopReason: 'end_turn', rawStopReason: 'end_turn' }
-      },
-    },
-    registry: new ToolRegistry(),
-    systemPrompt: system,
-    persist,
-    makeToolContext: () => makeCtx(),
-    compaction: {
-      project: (messages) => (compressed ? [] : messages),
-      async run() {
-        compressed = true
-        return {
-          ...okOutcome,
-          manifest: {
-            ...okOutcome.manifest,
-            contextAfter: {
-              basedOnProviderRequestId: null,
-              model: spec.id,
-              total: 184_162,
-              measured: estimateRequest(
-                {
-                  model: spec.id,
-                  system: [{ text: system }],
-                  messages: [],
-                  tools: [],
-                  maxOutputTokens: spec.maxOutputTokens,
-                },
-                spec.density,
-              ),
+test.each([145_000, 150_000, 150_001])(
+  '压后首请求按 manifest 估算 %i token：在硬顶内发送并切换真值，超过硬顶不发送',
+  async (estimatedTotal) => {
+    const spec = lookupModel('claude-opus-5', 'anthropic_messages')
+    // 本地估算约 22 万：回报的输入量不超过估算的 1.5 倍加 2 万时，回执才作为锚点。
+    const system = '系统提示。'.repeat(40_000)
+    let compressed = false
+    const recorded: number[] = []
+    const persist = noopPersistence()
+    persist.openRequest = (r) => {
+      recorded.push(r.occupancyTokens!)
+      return 'pr_compacted'
+    }
+    const loop = new AgentLoop({
+      adapter: {
+        kind: 'anthropic_messages',
+        spec,
+        transmits: { effort: true },
+        async *stream(req) {
+          expect(req.messages).toEqual([])
+          yield {
+            type: 'request_prepared',
+            measuredInputTokens: estimateRequest(req, spec.density),
+          }
+          yield {
+            type: 'usage',
+            usage: {
+              source: 'provider',
+              inputTokens: 177_506,
+              outputTokens: 3907,
+              cachedTokens: 0,
+              cacheWriteTokens: null,
+              reasoningTokens: 0,
             },
-          },
-        }
+          }
+          yield { type: 'done', stopReason: 'end_turn', rawStopReason: 'end_turn' }
+        },
       },
-    },
-  })
-  const readings: Extract<AgentEvent, { type: 'context' }>[] = []
-  for await (const ev of loop.run({
-    compactPercent: 80,
-    runId: 'rn_compacted' as never,
-    history: [{ role: 'user', content: '旧历史', _messageId: 'ms_old' }],
-    anchor: {
-      tokens: 900_000,
-      throughMessageId: 'ms_old',
-      model: spec.id,
-      headTokens: 0,
-      prompt: 0,
-      measured: 0,
-      envelopeFingerprint: null,
-    },
-    signal: new AbortController().signal,
-  }))
-    if (ev.type === 'context') readings.push(ev)
-  expect(recorded).toEqual([184_162])
-  expect(readings.map(({ tokens, source }) => ({ tokens, source }))).toEqual([
-    { tokens: 184_162, source: 'estimated' },
-    { tokens: 181_413, source: 'actual' },
-  ])
-})
+      registry: new ToolRegistry(),
+      systemPrompt: system,
+      persist,
+      makeToolContext: () => makeCtx(),
+      compaction: {
+        project: (messages) => (compressed ? [] : messages),
+        async run() {
+          compressed = true
+          return {
+            ...okOutcome,
+            manifest: {
+              ...okOutcome.manifest,
+              contextAfter: {
+                basedOnProviderRequestId: null,
+                model: spec.id,
+                total: estimatedTotal,
+                measured: estimateRequest(
+                  {
+                    model: spec.id,
+                    system: [{ text: system }],
+                    messages: [],
+                    tools: [],
+                    maxOutputTokens: spec.maxOutputTokens,
+                  },
+                  spec.density,
+                ),
+              },
+            },
+          }
+        },
+      },
+    })
+    const readings: Extract<AgentEvent, { type: 'context' }>[] = []
+    const errors: string[] = []
+    for await (const ev of loop.run({
+      compactPercent: 80,
+      runId: 'rn_compacted' as never,
+      history: [{ role: 'user', content: '旧历史', _messageId: 'ms_old' }],
+      anchor: {
+        tokens: 900_000,
+        throughMessageId: 'ms_old',
+        model: spec.id,
+        headTokens: 0,
+        prompt: 0,
+        measured: 0,
+        envelopeFingerprint: null,
+      },
+      signal: new AbortController().signal,
+    })) {
+      if (ev.type === 'context') readings.push(ev)
+      if (ev.type === 'run.error') errors.push(ev.message)
+    }
+    if (estimatedTotal > 150_000) {
+      expect(recorded).toEqual([])
+      expect(errors.join(' ')).toContain('未发送')
+      return
+    }
+    expect(recorded).toEqual([estimatedTotal])
+    expect(readings.map(({ tokens, source }) => ({ tokens, source }))).toEqual([
+      { tokens: estimatedTotal, source: 'estimated' },
+      { tokens: 181_413, source: 'actual' },
+    ])
+  },
+)
 
 /**
  * 压缩计量回收量（`CompactionRunInput.measure`）与发送的请求是同一装配：普通请求的截图按原图计，
@@ -1270,7 +1284,7 @@ function capturingAdapter(spec: LlmAdapter['spec']) {
  * 1M 窗口在比例 50 时触发线为 50 万（越线），在比例 80 时为 80 万（不越线）。
  */
 describe('触发线取本轮的比例', () => {
-  async function runAt(compactPercent: number) {
+  async function runAt(compactPercent: number, refreshed?: number) {
     const comp = fakeCompaction(okOutcome)
     const opened: Parameters<LoopPersistence['openRequest']>[0][] = []
     const persist: LoopPersistence = {
@@ -1291,6 +1305,7 @@ describe('触发线取本轮的比例', () => {
     const events: AgentEvent[] = []
     for await (const ev of loop.run({
       compactPercent,
+      ...(refreshed !== undefined ? { currentCompactPercent: () => refreshed } : {}),
       runId: `rn_percent_${compactPercent}` as never,
       history: [],
       anchor: {
@@ -1323,6 +1338,14 @@ describe('触发线取本轮的比例', () => {
 
   test('比例为 80 时同一占用不越线', async () => {
     const { comp, opened, contextLines } = await runAt(80)
+    expect(comp.state.runs).toBe(0)
+    expect(opened.map((r) => r.configuration?.compactAt)).toEqual([800_000])
+    expect(contextLines).toEqual(contextLines.map(() => 800_000))
+  })
+
+  /** 设置保存后不等待本轮结束：轮次开始时为 50，请求前取到的当前设置为 80。 */
+  test('设置在轮次开始后改为 80：请求前按 80 判定，同一占用不压缩', async () => {
+    const { comp, opened, contextLines } = await runAt(50, 80)
     expect(comp.state.runs).toBe(0)
     expect(opened.map((r) => r.configuration?.compactAt)).toEqual([800_000])
     expect(contextLines).toEqual(contextLines.map(() => 800_000))

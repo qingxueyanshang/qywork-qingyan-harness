@@ -42,7 +42,6 @@ import {
   catalogKey,
   compactPercentFor,
   contextPanel,
-  defaultEconomicCapFor,
   exportConversationDiagnostics,
   listMediaModels,
   mediaModelLabel,
@@ -796,12 +795,11 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
       return json({ error: err instanceof Error ? err.message : String(err) }, 409)
     }
     const providerName = conv.provider
-    const economicSoftCapTokens = defaultEconomicCapFor(d.config, spec)
     return json({
       context: await contextPanel(
         d.store,
         id,
-        { ...spec, providerName, providerKind: stored.kind, economicSoftCapTokens },
+        { ...spec, providerName, providerKind: stored.kind },
         compactPercent,
         () => {
           const options = {

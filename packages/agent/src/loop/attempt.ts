@@ -19,6 +19,7 @@ import {
   TRANSIENT_RETRY_DELAYS_MS,
   transientRetryDelay,
 } from '@qywork/core'
+import { COMPACTION_HARD_CAP_TOKENS } from '../delivery.ts'
 import { concurrencyRejected, type SendOutcome, sendLane, sendLimiter } from '../send-limit.ts'
 import { videoMetaOf } from '../video-meta.ts'
 import { recoverFromOverflow } from './compact.ts'
@@ -243,6 +244,17 @@ export async function* sendTurn(
     // 读取 `run.density` 而不是循环外的副本：接口拒绝视频后本轮密度随之改变（`removeVideos`）。
     const measured = measureRequest(turn.req, adapter.spec, run.density)
     turn.measured = measured
+    // 压后首次发送按最终装配校验。固定开销本身超限时不发送，也不删除本人指令。
+    const occupancy = run.meter(measured).tokens
+    if (
+      !run.anchor &&
+      run.contextEstimate?.model === adapter.spec.id &&
+      occupancy > COMPACTION_HARD_CAP_TOKENS
+    ) {
+      throw new Error(
+        `压后首个请求预计 ${occupancy.toLocaleString('en-US')} token，超过 150,000 token，未发送。请减少必须保留的输入后继续。`,
+      )
+    }
     turn.requestId = persist.openRequest({
       runId: input.runId,
       turnIndex: run.requestTurn,
@@ -253,7 +265,7 @@ export async function* sendTurn(
       model: adapter.spec.id,
       measuredInputTokens: measured,
       // 与 `request_prepared` 时提供给界面的读数采用同一估算口径、同一数值。
-      occupancyTokens: run.meter(measured).tokens,
+      occupancyTokens: occupancy,
       // 触发线随主请求写入：面板事后显示的刻度取自该值，不按读取时的设置重算。摘要请求不写。
       configuration: {
         ...requestConfiguration(turn.req, adapter),

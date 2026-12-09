@@ -1861,6 +1861,50 @@ describe('编排画布', () => {
     }
   })
 
+  /** 原始形状：派发参数校验失败时，报错逐条列出全部未完成待办，整段换行占满卡片。 */
+  test('失败原因与读数条的停止原因同一做法：单行显示，悬停提示全文，不加展开按钮', async () => {
+    const { render } = await import('solid-js/web')
+    const { TranscriptRows } = await import('./transcript/TranscriptRows.tsx')
+    const host = document.createElement('div')
+    const message = `parentTodo 不在当前未完成清单中：${'「某一项未完成待办」、'.repeat(12)}`
+    const dispose = render(
+      () => (
+        <TranscriptRows
+          items={
+            [
+              {
+                id: 'sub-long',
+                kind: 'tool',
+                text: '',
+                toolName: 'subagent',
+                action: {
+                  kind: 'run',
+                  head: '任务派发',
+                  verb: '运行',
+                  object: '评审',
+                  target: '评审',
+                },
+                args: { kind: 'temp', name: '评审', task: '评审方案' },
+                status: 'failure',
+                outcome: { status: 'failure', executed: true, message },
+              },
+            ] as never
+          }
+        />
+      ),
+      host as unknown as HTMLElement,
+    )
+
+    try {
+      const error = host.querySelector('.wf-error') as HTMLElement
+      expect(error.textContent).toBe(message)
+      expect(error.getAttribute('data-tip')).toBe(message)
+      expect(error.querySelector('button')).toBeNull()
+    } finally {
+      dispose()
+    }
+  })
+
   test('排队的节点只通过样式调暗，次行仍显示其指令', async () => {
     const { render } = await import('solid-js/web')
     const { TranscriptRows } = await import('./transcript/TranscriptRows.tsx')

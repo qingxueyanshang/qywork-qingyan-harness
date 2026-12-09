@@ -133,9 +133,25 @@ export function historyPortFor(
               }
               continue
             }
-            const body = `${st.toolName ?? ''} ${JSON.stringify(st.payload ?? {})}`
-            if (body.toLowerCase().includes(needle)) {
-              hits.push({ id: `${run.id}:${st.id}`, kind: 'step', line: body })
+            if (st.kind !== 'tool_action') continue
+            // 已返回的正文优先于参数信封；仍可按参数、路径或错误消息查到原步骤。
+            const p = st.payload as {
+              args?: { path?: string }
+              outcome?: { data?: Record<string, unknown> }
+            } | null
+            const data = p?.outcome?.data
+            const delivered = [data?.content, data?.stdout, data?.stderr].filter(
+              (s): s is string => typeof s === 'string' && s.length > 0,
+            )
+            const result = delivered.find((s) => s.toLowerCase().includes(needle))
+            const path = p?.args?.path
+            const line =
+              result ??
+              (typeof path === 'string' && path.toLowerCase().includes(needle) && delivered.length
+                ? `${path}\n${delivered[0]}`
+                : `${st.toolName ?? ''} ${JSON.stringify(st.payload ?? {})}`)
+            if (line.toLowerCase().includes(needle)) {
+              hits.push({ id: `${run.id}:${st.id}`, kind: 'step', line })
             }
           }
         }

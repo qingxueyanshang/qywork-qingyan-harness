@@ -159,14 +159,14 @@ test('父会话与子会话使用不同档的型号时各按自己的档位', as
   }
 })
 
-test('未配置比例时 1M 档默认 40%，256K 档默认 80%', async () => {
+test('未配置比例时 1M 档默认 60%，256K 档默认 80%', async () => {
   const h = await harness(undefined)
   try {
     const opus = await h.ask('第一轮')
-    expect(stateLine(h.store, opus.conversationId)).toContain('约 40% 时自动压缩')
+    expect(stateLine(h.store, opus.conversationId)).toContain('约 60% 时自动压缩')
     expect(
       mainRequests(h.store, opus.conversationId).map((r) => r.configuration?.compactAt),
-    ).toEqual([400_000])
+    ).toEqual([600_000])
 
     const haiku = await h.ask('第一轮', { model: 'claude-haiku-4-5' })
     expect(stateLine(h.store, haiku.conversationId)).toContain('约 80% 时自动压缩')

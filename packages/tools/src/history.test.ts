@@ -242,6 +242,25 @@ describe('搜索', () => {
     expect(hits[0]).toContain('[message:ms_1]')
   })
 
+  test('长回执的摘录围绕命中而不是信封开头，原地址不变', async () => {
+    const history = memHistory()
+    const query = 'Receipt-417'
+    history.search = () => [
+      {
+        id: 'rn_1:7',
+        kind: 'step',
+        line: `${'无关前缀'.repeat(300)}receipt-417 已完成并写入清单${'无关后缀'.repeat(200)}`,
+      },
+    ]
+    const r = await readHistoryTool.fn({ query }, ctx(history))
+    const hits = r.data?.hits as string[]
+    expect(hits).toHaveLength(1)
+    expect(hits[0]).toContain('[action:rn_1:7] …')
+    expect(hits[0]).toContain('receipt-417 已完成并写入清单')
+    expect(hits[0]!.length).toBeLessThan(225)
+    expect(history.step('rn_1:7')?.args).toBe('{"path":"a.ts"}')
+  })
+
   test('未命中不视为失败', async () => {
     const r = await run({ query: '这段话不存在' })
     expect(r.status).toBe('success')

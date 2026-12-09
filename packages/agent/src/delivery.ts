@@ -105,8 +105,18 @@ export function tailRetain(threshold: CompactThreshold): number {
   return Math.floor((thresholdBasis(threshold) * 5) / 1600)
 }
 
-/** 压后完整请求的总量目标（token），含固定头、当前环境与受保护的历史。 */
+/**
+ * 压后完整请求的总量目标（token），含固定头、当前环境与受保护的历史。能压到目标时不超出目标：
+ * 定向保留与尾部只在目标以内选取。超出目标只因必须保留的内容（固定开销、最近两条本人指令、尚未读取的末批结果），
+ * 此时只多留摘要所需的空间。不要为了压低总量收纳尚未读取的末批：模型会把同一段重新读取一遍。
+ */
 export const COMPACTION_TARGET_TOKENS = 100_000
+
+/**
+ * 压后首个请求的硬顶（token）。不是填充目标：压缩端只按 `COMPACTION_TARGET_TOKENS` 选取。
+ * 其余内容全部折叠后仍超过硬顶时，尚未读取的末批同样收纳；固定开销本身超过硬顶时如实报告超支。
+ */
+export const COMPACTION_HARD_CAP_TOKENS = 150_000
 
 /**
  * 受保护内容已越过软线时，在物理窗口余量内给摘要保留的预算（token）。

@@ -1416,9 +1416,13 @@
   margin-left: auto;
   font-variant-numeric: tabular-nums;
 }
-/* 失败原因。节点的红色边框表示失败，本行说明原因，因此不截断：截断后的文字无法完整说明原因。 */
+/* 失败原因。节点的红色边框表示失败，本行说明原因。与读数条的 `.run-reason` 同一做法：
+   单行显示开头、超出部分省略，悬停提示（`data-tip`）显示全文。原因可能是整段校验报错，整段换行会占满卡片。 */
 .wf-error {
   margin-top: var(--s-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--danger);
   font-size: var(--fs-sm);
 }

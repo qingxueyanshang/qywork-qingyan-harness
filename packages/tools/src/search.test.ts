@@ -56,6 +56,22 @@ const engines = [
 ]
 
 describe('全范围精准定位', () => {
+  test('枚举行不制造并列定位；同一查询有区分线索时仍沿用命中行', async () => {
+    await fixture(async (root) => {
+      const path = 'SKILL.md'
+      await put(root, path, '# 工作流程\n\n普通条目\n\n唯一目标\n结束\n')
+      const c = ctx(root)
+      const before = await grepTool.fn({ path, pattern: '^', context: 0 }, c)
+      expect(before.data?.total).toBe(6)
+      openBatchBudget(c.state, Infinity, 0)
+      const page = await readFileTool.fn({ path }, c)
+      expect(page.data?.content).toContain('5\t唯一目标')
+      expect(page.data?.preview).not.toBe(true)
+      await grepTool.fn({ path, pattern: '^', hints: ['唯一目标'] }, c)
+      openBatchBudget(c.state, Infinity, 0)
+      expect((await readFileTool.fn({ path }, c)).data?.focusLine).toBe(5)
+    })
+  })
   test('只有上一批已定位且未变更的版本才沿用命中行，显式通读与区间不受影响', async () => {
     await fixture(async (root) => {
       const path = 'catalog/shard.jsonl'
@@ -210,6 +226,27 @@ describe('全范围精准定位', () => {
     })
   })
 
+  test('业务词命中声明注释时带回声明与首个成员，不把邻域计作命中或覆盖显式零邻域', async () => {
+    await fixture(async (root) => {
+      await put(root, 'a.ts', `button('官方价')`)
+      await put(
+        root,
+        'z.ts',
+        '/** 官方价随用量计算。 */\nexport type CloudMediaPricing =\n  | { unit: MediaUnit; unitPrice: UnitPrice }\n  | { ratio: number }',
+      )
+      const res = await grepTool.fn({ pattern: '官方价' }, ctx(root))
+      expect(res.data?.total).toBe(2)
+      const groups = res.data?.matches as string[]
+      expect(groups[0]).toContain('z.ts\n1:')
+      expect(groups[0]).toContain('2-export type CloudMediaPricing')
+      expect(groups[0]).toContain('3-| { unit: MediaUnit; unitPrice: UnitPrice }')
+      expect(groups[0]).not.toContain('ratio:')
+      expect(
+        String((await grepTool.fn({ pattern: '官方价', context: 0 }, ctx(root))).data?.matches),
+      ).not.toContain('CloudMediaPricing')
+    })
+  })
+
   test('按符号查找时定义优先于装配、测试引用，线索仍优先，所有调用点仍可达', async () => {
     await fixture(async (root) => {
       await put(root, 'a.test.ts', "check('openPicker')")
@@ -224,6 +261,31 @@ describe('全范围精准定位', () => {
       ])
       const specific = await grepTool.fn({ ...args, hints: ['a.test.ts'] }, ctx(root))
       expect(locations(specific.data?.matches as string[])[0]).toBe('a.test.ts:1')
+    })
+  })
+
+  test('Rust 声明优先于注册、调用及签名中的引用，同分声明仍由调用方选择', async () => {
+    await fixture(async (root) => {
+      await put(root, 'a.rs', 'register("open_view");\nfn dispatch() { open_view(); }')
+      await put(root, 'b.rs', 'pub const DENIED: &str = "open_view";')
+      const path = 'z.rs'
+      await put(root, path, 'fn other(open_view: bool) {}\npub(crate) async fn open_view() {}')
+      for (const pattern of ['open_view', 'open_view(?=\\W)']) {
+        const c = ctx(root)
+        const result = await grepTool.fn({ pattern, context: 0 }, c)
+        expect(result.data?.total).toBe(5)
+        expect(result.data?.read_file_args).toEqual({ path, line: 2 })
+        openBatchBudget(c.state, Infinity, 0)
+        expect((await readFileTool.fn({ path }, c)).data?.focusLine).toBe(2)
+      }
+      const both = await grepTool.fn(
+        { pattern: 'fn open_view|DENIED|register', context: 0 },
+        ctx(root),
+      )
+      expect(locations(both.data?.matches as string[])).toEqual(['b.rs:1', 'z.rs:2', 'a.rs:1'])
+      expect(both.data?.read_file_args).toBeUndefined()
+      const hinted = await grepTool.fn({ pattern: 'open_view', hints: ['register'] }, ctx(root))
+      expect((hinted.data?.matches as string[])[0]).toStartWith('a.rs')
     })
   })
 

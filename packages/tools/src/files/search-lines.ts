@@ -62,6 +62,16 @@ function locationRole(path: string, raw: string, at: number): number {
     if (property && at >= raw.length - start.length && at < property[0].length) return 3
     if (/^(?:[.#@:\w-]|\[)/u.test(start) && brace > at && !raw.slice(0, brace).includes(';'))
       return 2
+  } else if (/\.rs$/iu.test(path)) {
+    const item =
+      /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|unsafe|const)\s+)*((?:fn|const)\s+((?:r#)?[_\p{ID_Start}]\p{ID_Continue}*))/u.exec(
+        raw,
+      )
+    if (item) {
+      const end = item[0].length
+      // 命中声明关键字或名称时优先；参数、返回类型与初始值中的同名引用不属于声明。
+      if (at === end - item[1]!.length || (at >= end - item[2]!.length && at < end)) return 3
+    }
   } else if (/\.[cm]?[jt]sx?$/iu.test(path)) {
     const decl =
       /^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function\*?|class|interface|enum|type|const|let)\s+([\w$]+)/u.exec(
@@ -186,7 +196,25 @@ export class GrepWindow {
           opening.push({ line: r.line, body: r.body })
         }
       }
-      this.page.add([score, row.role, this.key, row.line], {
+      // 业务用词常只出现在声明的文档注释中。用已有的两行邻域把文字命中关联到声明，
+      // 不扩展正则的命中范围；显式 context=0 仍只返回命中行。
+      const following = near.find((r) => r.line === row.line + 1)
+      const docDeclaration =
+        this.showChild &&
+        /\.[cm]?[jt]sx?$/iu.test(this.path) &&
+        /^(?:\/\*\*|\*)/u.test(row.body) &&
+        row.body.endsWith('*/') &&
+        following &&
+        /^(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function\b|class\b|interface\b|enum\b|type\b|const\b)/u.test(
+          following.body,
+        )
+          ? following
+          : undefined
+      const firstMember =
+        docDeclaration && /[={]$/u.test(docDeclaration.body)
+          ? near.find((r) => r.line === docDeclaration.line + 1 && r.indent > docDeclaration.indent)
+          : undefined
+      this.page.add([score, Math.max(row.role, docDeclaration ? 2 : 0), this.key, row.line], {
         path: this.path,
         line: row.line,
         hintScore: score,
@@ -196,6 +224,8 @@ export class GrepWindow {
             (r) =>
               Math.abs(r.line - row.line) <= this.context ||
               r === child ||
+              r === docDeclaration ||
+              r === firstMember ||
               (this.showChild && owners.includes(r)),
           )
           .map((r) => ({ line: r.line, body: r.body })),

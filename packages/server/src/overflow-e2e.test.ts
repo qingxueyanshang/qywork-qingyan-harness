@@ -302,7 +302,7 @@ test('容量拒绝 → 无可折叠内容时不重发，如实以 context_overfl
 }, 30_000)
 
 /**
- * 固定下限过大导致压缩后重发仍被容量拒绝时：只压缩一次、不进入重复压缩/恢复循环，
+ * 服务端在可发送的首请求上再次拒绝时：只压缩一次、不进入重复压缩/恢复循环，
  * 如实上报 `context_overflow`。
  */
 test('容量拒绝 → 压缩后重发仍超限时只恢复一次，以 context_overflow 结束', async () => {
@@ -314,7 +314,7 @@ test('容量拒绝 → 压缩后重发仍超限时只恢复一次，以 context_
   } = await runOverflowCase({
     messageCount: 40,
     rejectTimes: 10,
-    systemPrompt: `sys ${'固定系统提示词占位。'.repeat(2000)}`,
+    systemPrompt: 'sys',
     runId: 'rn_persistent_overflow',
   })
 

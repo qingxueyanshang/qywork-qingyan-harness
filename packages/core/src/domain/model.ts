@@ -1894,14 +1894,36 @@ export interface CompactionFacts {
    * 任务经停止调用或结束回执终结后在后续压缩中核销。旧 manifest 没有该键，按空处理。
    */
   activeTasks?: string[]
+  /**
+   * 执行记录：折叠区中已成功的步骤（写入、编辑、删除、命令、生成与派发），按步骤而不是按待办记录：
+   * 一项待办之下有多个步骤，只记待办无法得知做到哪一步。由系统从步骤记录机械提取，不经模型改写；
+   * 随 manifest 落库，每条带执行记录地址，可用 `read_history` 回放该步骤的参数与结果。
+   * 旧 manifest 没有该键，按空处理。
+   */
+  completed?: CompletedStep[]
+}
+
+export interface CompletedStep {
+  /** 动作发生时待办清单中进行中的一项；没有进行中的项时为 null。 */
+  todo: string | null
+  /** 工具名加目标，与未解决项的写法相同；同一待办下同一名称的步骤合并为一条。 */
+  label: string
+  /** 动作的目标（文件路径、命令等）；事实清单据此不在「涉及文件」中重列。 */
+  target: string | null
+  /** 最近一次的结果说明（工具回执的摘要）。 */
+  result: string
+  /** 最近一次的执行记录地址 `<runId>:<stepId>`。 */
+  address: string
+  /** 同一待办下同一名称的步骤成功的次数。 */
+  times: number
 }
 
 export interface FileReadProgress {
   path: string
   /** 文件总行数，取最近一次读取时的值。 */
   totalLines: number
-  /** 已读取的行段 `[起, 止]`（含两端，从 1 开始），升序、互不相邻。 */
-  ranges: [number, number][]
+  /** 已读取的行段与可选执行记录地址（含两端，从 1 开始）。不同来源保留独立地址。 */
+  ranges: [number, number, string?][]
 }
 
 // ─────────────────────────────── 工作区 ───────────────────────────────

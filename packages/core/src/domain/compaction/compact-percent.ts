@@ -1,6 +1,6 @@
 /**
  * 自动压缩的触发比例：按模型窗口分三档，每档一个整数百分比，缺省取各档的 `default`
- * （1M 档为 40，500K 与 256K 档为 80）。
+ * （1M 档为 60，500K 与 256K 档为 80）。
  *
  * 设置页的滑块范围、配置校验与运行侧的解析都取自本文件。不要在别处另写范围：两处分别定义时，
  * 设置页可以保存一个运行侧拒绝的值。
@@ -48,7 +48,7 @@ export const COMPACT_TRIGGER_FLOOR = 150_000
  * 各档下限是这些窗口不低于最低触发线的最小 5 的倍数。其他窗口按所在档取值，同样受最低触发线约束。
  */
 export const COMPACT_TIERS: readonly CompactTier[] = [
-  { key: 'large', label: '1M', minWindow: 800_000, min: 30, max: COMPACT_PERCENT_MAX, default: 40 },
+  { key: 'large', label: '1M', minWindow: 800_000, min: 30, max: COMPACT_PERCENT_MAX, default: 60 },
   {
     key: 'medium',
     label: '500K',

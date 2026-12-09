@@ -499,7 +499,7 @@ describe('完成、停下等待用户与执行失败的判定', () => {
     for (const kind of TODO_BLOCKERS) expect(prompt.split(`- ${kind}：`)).toHaveLength(2)
     expect(prompt).not.toContain('- service：')
     expect(prompt).toContain(
-      '停下等待用户只有一种方式：用 write_todos 把该项标为 blocked（步骤不多于三个的任务同样如此）',
+      '工作受阻需要等待用户时，用 write_todos 把该项标为 blocked（步骤不多于三个的任务同样如此）',
     )
     expect(prompt).toContain('受阻只有以下四类，每一类都是在等待用户')
     expect(prompt).toContain(
@@ -554,12 +554,13 @@ describe('完成、停下等待用户与执行失败的判定', () => {
    * 自述「把你上一句当成了只需解释的问题」。成因是系统提示把这类反问归入「只询问原因，不恢复旧任务」。
    * 另一侧（rn_0mw9ivl4b0000vid6ut）：用户提问后模型不回答即连续执行。
    */
-  test('追问为什么没有执行即要求完成：先回答再执行；只询问信息或无关时只回答', () => {
+  test('在途插问先独立回答再续做；只有明确暂停整个任务才调用 pause_run', () => {
     expect(prompt).toContain(
       '用户追问某项工作为什么没有执行、为什么中止、结果为什么未达到要求时，该追问即要求完成这项工作：先简要说明原因，再在同一轮中执行。',
     )
-    expect(prompt).toContain('用户只询问信息、所问内容与当前任务无关或明确要求暂停时，只作回答。')
-    expect(prompt).toContain('用户的消息包含问题时，先简要作答，再调用工具。')
+    expect(prompt).toContain('先用一条可见回复直接回答，再从断点继续')
+    expect(prompt).toContain('同一次回复中只调用 pause_run，不修改待办')
+    expect(prompt).toContain('讨论或引用暂停指令不等于要求暂停')
     expect(prompt).not.toContain('用户只询问原因、进度或要求暂停时，不恢复旧任务')
   })
 

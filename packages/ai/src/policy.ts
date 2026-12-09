@@ -4,8 +4,7 @@
  * 全部结论仅从 `ModelSpec` 的协议与规格字段计算，不按厂商标识或模型名称前缀分支：
  * 第三方自定义名称与云端编号均经由同一条规则生效。
  *
- * 不修改 `spec.contextWindow`：硬窗口与容量溢出恢复继续以模型规格为准，
- * 经济软上限仅作为默认压缩与投递预算的参考值，不得静默覆盖用户显式配置。
+ * 不修改 `spec.contextWindow`：硬窗口与容量溢出恢复继续以模型规格为准。
  */
 
 import { type ModelSpec, type ReasoningReplay, reasoningReplay } from './catalog.ts'
@@ -19,9 +18,6 @@ import {
 } from './tokens.ts'
 import type { ChatRequest, TextFeatureCounts, ToolSchema } from './types.ts'
 
-/** 经济软上限相对阶梯价阈值的预留系数：在进入高价档前留出单轮余量。 */
-const ECONOMIC_SOFT_CAP_RATIO = 0.92
-
 /** Anthropic Messages 协议显式 `ephemeral` 缓存断点的默认短有效期（5 分钟）。 */
 const ANTHROPIC_DEFAULT_CACHE_TTL_MS = 300_000
 
@@ -32,11 +28,6 @@ export interface ModelContextPolicy {
    * 无此类阶梯价时为 null（忽略 `thresholdTokens === 0` 的纯输出双轴档）。
    */
   readonly priceCliffTokens: number | null
-  /**
-   * 经济软上限（token）：存在 `priceCliffTokens` 时为 `Math.floor(priceCliffTokens * 0.92)`，
-   * 供默认自动压缩与投递预算作为参考上限；硬窗口 `spec.contextWindow` 不变。
-   */
-  readonly economicSoftCapTokens: number | null
   readonly cache: {
     /** 协议是否使用显式 `cache_control` 断点（`anthropic_messages` 为 true，其余为 false）。 */
     readonly explicitBreakpoints: boolean
@@ -109,8 +100,6 @@ function isReasoningPrunableOnRebuild(spec: ModelSpec, replay: ReasoningReplay):
 
 export function modelContextPolicy(spec: ModelSpec): ModelContextPolicy {
   const priceCliffTokens = findPriceCliff(spec)
-  const economicSoftCapTokens =
-    priceCliffTokens === null ? null : Math.floor(priceCliffTokens * ECONOMIC_SOFT_CAP_RATIO)
   const explicitBreakpoints = spec.provider === 'anthropic_messages'
   const hasWriteSurcharge =
     spec.pricing.input !== null &&
@@ -120,7 +109,6 @@ export function modelContextPolicy(spec: ModelSpec): ModelContextPolicy {
 
   return {
     priceCliffTokens,
-    economicSoftCapTokens,
     cache: {
       explicitBreakpoints,
       hasWriteSurcharge,

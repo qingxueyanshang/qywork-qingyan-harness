@@ -146,8 +146,6 @@ export interface CompactionRunInput {
   compactPercent: number
   /** 闲时压缩的触发阈值（token）；仅 `trigger === 'idle'` 时生效，缺省为 `IDLE_COMPACTION_MIN_TOKENS_DEFAULT`。 */
   idleMinTokens?: number
-  /** 用户未显式配置该档比例时的默认经济软上限，与 `RunInput.economicSoftCapTokens` 同源。 */
-  economicSoftCapTokens?: number | null
   /**
    * 会话主模型的估算密度，与 `estimatedOccupancy` 使用的相同。
    *
@@ -388,12 +386,15 @@ export interface RunInput {
    */
   transientResend?: true
   /**
-   * 本轮的自动压缩比例：窗口所在档已解析的设置值（`core` 的 `compactPercentOf`），由调用方在轮次开始时
-   * 解析一次。触发判定、投递额度、压缩端口、请求行的 `compactAt` 与上下文事件都取这一个值，一轮之内不变。
+   * 轮次开始时的自动压缩比例：窗口所在档已解析的设置值（`core` 的 `compactPercentOf`）。触发判定、投递额度、
+   * 压缩端口、请求行的 `compactAt` 与上下文事件都取同一个值；提供 `currentCompactPercent` 时，每次请求前按它更新。
    */
   compactPercent: number
-  /** 模型存在阶梯价且用户未显式配置该档比例时传入，不覆盖用户显式比例。 */
-  economicSoftCapTokens?: number | null
+  /**
+   * 按当前设置重新解析比例。每次装配请求之前调用一次，使设置修改在进行中的轮次里也从下一次请求起生效。
+   * 缺省时整轮沿用 `compactPercent`。
+   */
+  currentCompactPercent?: () => number
   /** 压缩后的派生估算。首个有效 usage 到达前，用同口径的请求估算差额推进读数。 */
   contextEstimate?: CompactionManifest['contextAfter']
   /**

@@ -15,6 +15,7 @@ import { editFileTool, listDirTool, readFileTool, writeFileTool } from './files.
 import { readGoalTool, updateGoalTool } from './goals.ts'
 import { enableMcpServerTool, moveMcpServerTool, writeMcpServerTool } from './mcp-config.ts'
 import { deleteMemoryTool, moveMemoryTool, readMemoryTool, writeMemoryTool } from './memory.ts'
+import { pauseRunTool } from './pause-run.ts'
 import { commandShell } from './process/command-shell.ts'
 import { readResourceTool } from './resources.ts'
 import { createScheduleTool, deleteScheduleTool, listSchedulesTool } from './schedules.ts'
@@ -353,6 +354,7 @@ function builtinCandidates(ports: Ports, opts: BuiltinOptions): ToolSpec[] {
     readResourceTool,
     readHistoryTool,
     writeTodosTool,
+    pauseRunTool,
     readGoalTool,
     updateGoalTool,
     webFetchTool,

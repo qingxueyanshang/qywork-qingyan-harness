@@ -46,7 +46,6 @@ import {
   compactPercentFor,
   configPath,
   contextPanel,
-  defaultEconomicCapFor,
   idleCompactionMinTokensFor,
   makeSummarizer,
   NO_MODEL_MESSAGE,
@@ -1063,12 +1062,10 @@ async function compactReserved(
   try {
     onProgress('preparing')
     const spec = adapter.spec
-    const economicSoftCapTokens = defaultEconomicCapFor(deps.config, spec)
     const route = {
       ...spec,
       providerName,
       providerKind: adapter.kind,
-      economicSoftCapTokens,
     }
     const prepareEnvelope = () =>
       panelEnvelopeFor({
@@ -1134,7 +1131,6 @@ async function compactReserved(
       contextWindow: spec.contextWindow,
       compactPercent,
       ...(idleMinTokens !== undefined ? { idleMinTokens } : {}),
-      economicSoftCapTokens,
       // 与对话循环的压缩相同使用本轮密度：附件中不原生发送的视频不计入。
       density: runDensity(adapter),
       signal,

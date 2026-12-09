@@ -88,7 +88,7 @@ function textTurn(text: string): string {
 }
 
 /** 每次请求取出一项；函数在请求到达时生成应答（用于引用工具结果返回之后才确定的任务编号）。 */
-let script: (string | (() => string))[] = []
+let script: (string | (() => string | Promise<string>))[] = []
 let bodies: string[] = []
 
 const provider = Bun.serve({
@@ -96,7 +96,7 @@ const provider = Bun.serve({
   async fetch(req) {
     bodies.push(await req.text())
     const entry = script.shift()
-    const next = typeof entry === 'function' ? entry() : entry
+    const next = typeof entry === 'function' ? await entry() : entry
     // 脚本耗尽时返回 401（`auth_failed`，立即终止且不重发）：多出的请求由 `bodies` 记录，用例据此断言没有多余的一轮。
     if (!next) return new Response('脚本已用完', { status: 401 })
     return new Response(next, { headers: SSE_HEADERS })
@@ -480,9 +480,14 @@ describe('前台命令超过等待上限转入后台', () => {
 
   test('到达上限时工具返回，命令仍在运行；可经 background_command 读取与停止，被停止的命令没有回执', async () => {
     const cv = conversation()
+    // 先观察转入后台的进程，再允许模拟服务返回下一批操作，避免停止操作抢先完成。
+    const observed = Promise.withResolvers<void>()
     script.push(
       callsTurn([run('call_s', { command: spin('Q1'), timeout_ms: 1000, wait_seconds: 1 })]),
-      () => callsTurn([bg('call_r', { task_id: taskOf(cv) })]),
+      async () => {
+        await observed.promise
+        return callsTurn([bg('call_r', { task_id: taskOf(cv) })])
+      },
       () => callsTurn([bg('call_x', { task_id: taskOf(cv), stop: true })]),
       textTurn('查询过慢，已停止。'),
     )
@@ -491,9 +496,13 @@ describe('前台命令超过等待上限转入后台', () => {
     const pid = await pidOf('Q1')
     await until(() => bodies.length >= 2, '到达等待上限后的第二次请求')
     const [task] = commands.listOf(cv)
-    expect(task?.command).toBe(spin('Q1'))
-    expect(bodies[1]).toContain(`命令在 1 秒内没有结束，已转入后台继续运行，任务编号 ${task!.id}`)
-    expect(alive(pid)).toBe(true)
+    try {
+      expect(task?.command).toBe(spin('Q1'))
+      expect(bodies[1]).toContain(`命令在 1 秒内没有结束，已转入后台继续运行，任务编号 ${task!.id}`)
+      expect(alive(pid)).toBe(true)
+    } finally {
+      observed.resolve()
+    }
 
     await until(() => bodies.length === 4, '读取与停止之后的请求')
     expect(bodies[2]).toContain(`后台命令 ${task!.id}，仍在运行，输出为至今的内容`)

@@ -32,9 +32,16 @@ const MAX_HITS = 40
 /** 单条命中的摘录长度。足以判断是否为目标条目，需要更多内容时按 id 取全文。 */
 const HIT_EXCERPT = 200
 
-function excerpt(value: string, limit: number): string {
-  const flat = value.replace(/\s+/g, ' ').trim()
-  return flat.length <= limit ? flat : `${flat.slice(0, limit)}…`
+function excerpt(value: string, query: string): string {
+  const flat = value.replace(/\s+/gu, ' ').trim()
+  if (flat.length <= HIT_EXCERPT) return flat
+  // 命中可能位于长条目末尾。展示命中本身而不是无关的条目开头。
+  const needle = query.replace(/\s+/gu, ' ').trim().toLowerCase()
+  const at = Math.max(0, flat.toLowerCase().indexOf(needle))
+  const before = Math.min(48, Math.max(0, HIT_EXCERPT - needle.length))
+  const start = Math.min(Math.max(0, at - before), flat.length - HIT_EXCERPT)
+  const end = start + HIT_EXCERPT
+  return `${start ? '…' : ''}${flat.slice(start, end)}${end < flat.length ? '…' : ''}`
 }
 
 export const readHistoryTool: ToolSpec = {
@@ -187,8 +194,7 @@ export const readHistoryTool: ToolSpec = {
       return { status: 'success', message: `历史中没有「${query}」`, data: { hits: [] } }
     }
     const lines = hits.map(
-      (h) =>
-        `[${h.kind === 'message' ? 'message' : 'action'}:${h.id}] ${excerpt(h.line, HIT_EXCERPT)}`,
+      (h) => `[${h.kind === 'message' ? 'message' : 'action'}:${h.id}] ${excerpt(h.line, query)}`,
     )
     // 命中数达到上限时明确说明：模型据此判断是否缩小 query 的范围；
     // 不说明时该结果会被视为全部命中。

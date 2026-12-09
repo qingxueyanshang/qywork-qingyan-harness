@@ -108,6 +108,7 @@ async function deliverGrep(
   secrets: SecretSet,
   engine: string,
   upstreamIncomplete = false,
+  locate = true,
 ): Promise<ToolOutcome> {
   ctx.signal.throwIfAborted()
   const hits = page.entries.map((entry) => entry.value)
@@ -125,6 +126,7 @@ async function deliverGrep(
   const leading = kept[0]
   const ranked = page.entries
   const nextRead =
+    locate &&
     leading &&
     engine !== 'cloud' &&
     meta.scanComplete &&
@@ -134,7 +136,7 @@ async function deliverGrep(
       ? { path: leading.path, line: leading.line }
       : undefined
   // 用户按路径选择文件时，只比较该文件内的候选。同分时交接所有位置，由调用方选择。
-  if (engine !== 'cloud' && meta.scanComplete && batchSequence(ctx.state) !== undefined) {
+  if (locate && engine !== 'cloud' && meta.scanComplete && batchSequence(ctx.state) !== undefined) {
     const files = new Map<
       string,
       { priority: (typeof ranked)[number]['key']; lines: { line: number; text: string }[] }
@@ -433,7 +435,9 @@ export const grepTool: ToolSpec = {
       windowFor,
     )
     ctx.signal.throwIfAborted()
-    if (viaRg) return deliverGrep(ctx, page, scan, context, secrets, 'ripgrep')
+    // 单纯枚举行没有定位意义：保留所有搜索结果，但不要将其伪装成下一次读取的候选位置。
+    const locate = options.hints.length > 0 || !['^', '$', '.*', '^.*$'].includes(pattern)
+    if (viaRg) return deliverGrep(ctx, page, scan, context, secrets, 'ripgrep', false, locate)
 
     // rg 不可用或不支持该表达式时，由内置遍历执行。
     let re: RegExp
@@ -465,7 +469,7 @@ export const grepTool: ToolSpec = {
         if (!file.link) await scanFile(file.abs, file.rel)
       }
     } else await scanFile(target, basename(target))
-    return deliverGrep(ctx, page, scan, context, secrets, 'builtin')
+    return deliverGrep(ctx, page, scan, context, secrets, 'builtin', false, locate)
   },
 }
 

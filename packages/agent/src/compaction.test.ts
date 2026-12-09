@@ -253,7 +253,9 @@ describe('收纳段：只保留信封，保留部分逐字不变', () => {
     if (r.status !== 'compacted') throw new Error(r.status)
     const fact = r.manifest.facts.userConstraints.find((t) => t.includes(ref))!
     expect(fact).toContain('[message:ms_001]')
-    expect(prompt.split('实际保留的事实清单：')[1]?.split('执行记录：')[0]).toContain(fact)
+    expect(prompt.split('实际保留的事实清单：')[1]?.split('执行记录：')[0]).toContain(
+      fact.replace('[message:ms_001]', '[来源#1]'),
+    )
   })
 
   test('没有长字符串时原样返回同一个调用', () => {
@@ -423,11 +425,12 @@ describe('摘要提示词：时态与待办清单', () => {
     return prompt
   }
 
-  test('当前待办清单随提示词传入，「未完成的目标」定义为待办清单中没有的目标', async () => {
+  test('当前待办清单随提示词传入，「下一步」由最新要求推出，与待办不一致时以最新要求为准', async () => {
     const prompt = await promptOf({ todos: '1. [已完成] 任务 A\n2. [进行中] 任务 B' })
     expect(prompt).toContain('当前待办清单：\n1. [已完成] 任务 A\n2. [进行中] 任务 B')
-    expect(prompt).toContain('## 未完成的目标\n待办清单中没有的、尚未完成的目标，每条附原文地址。')
-    expect(prompt).not.toContain('## 下一步')
+    expect(prompt).toContain('## 下一步\n由最新要求推出的下一项可直接执行的动作')
+    expect(prompt).toContain('最新要求与待办清单不一致时以最新要求为准')
+    expect(prompt).not.toContain('## 未完成的目标')
   })
 
   test('没有待办清单时写明「无」', async () => {
@@ -454,7 +457,7 @@ describe('用户消息只保存在事实清单中', () => {
     msg(4, 'user', '日期改用 ISO 格式'),
   ]
 
-  test('摘要提示词不要求逐条列出用户消息，第一节只写更改与长消息中的要求', async () => {
+  test('摘要提示词不要求逐条列出用户消息，第一节只写最新要求与更改后的内容', async () => {
     let prompt = ''
     await compact(input({ messages }), async (p) => {
       prompt = p
@@ -462,8 +465,8 @@ describe('用户消息只保存在事实清单中', () => {
     })
     expect(prompt).not.toContain('逐条列出')
     expect(prompt).not.toContain('## 用户要求\n')
-    expect(prompt).toContain('## 用户要求的更改与补充\n用户消息另行保存在事实清单中')
-    expect(prompt).toContain('更改与选定，写明更改后的内容')
+    expect(prompt).toContain('## 最新要求\n用户最近的要求及其所指对象')
+    expect(prompt).toContain('用户更改过的要求只写更改后的内容')
   })
 
   test('只有在事实清单中被截断的用户消息标注为摘录', async () => {
@@ -473,10 +476,10 @@ describe('用户消息只保存在事实清单中', () => {
       return '摘要'
     })
     if (r.status !== 'compacted') throw new Error('应当压缩成功')
-    expect(prompt).toContain('[message:ms_001] 用户：日期写成月/日/年')
-    expect(prompt).toContain('[message:ms_002] 用户（事实清单只保存摘录）：这是一段很长的背景说明')
-    expect(prompt).toContain('[message:ms_004] 用户：日期改用 ISO 格式')
-    expect(prompt).toContain('[message:ms_003] 助手：收到')
+    expect(prompt).toMatch(/\[来源#\d+\] 用户：日期写成月\/日\/年/u)
+    expect(prompt).toMatch(/\[来源#\d+\] 用户（事实清单只保存摘录）：这是一段很长的背景说明/u)
+    expect(prompt).toMatch(/\[来源#\d+\] 用户：日期改用 ISO 格式/u)
+    expect(prompt).toMatch(/\[来源#\d+\] 助手：收到/u)
     // 事实清单中被截断的正是标注的那一条，短消息逐字保存。
     const facts = r.manifest.facts.userConstraints
     expect(facts).toContain('日期写成月/日/年')
@@ -604,14 +607,11 @@ describe('摘要块：旧块原样保留，新块只覆盖本次折叠的区段'
       expect(prompts[0]).not.toContain('第三段')
       // 合并产物与新块使用同一组节，不沿用被合并各块自身的节。
       expect(prompts[0]).toContain('按下列各节输出')
-      expect(prompts[0]).toContain('## 用户要求的更改与补充\n')
-      expect(prompts[1]).toContain('## 用户要求的更改与补充\n')
+      expect(prompts[0]).toContain('## 最新要求\n')
+      expect(prompts[1]).toContain('## 最新要求\n')
       for (const prompt of prompts) {
-        expect(prompt).toContain('检查范围、结果与证据地址')
-        expect(prompt).toContain('版本或修改记录')
-        expect(prompt).toContain('此后影响该结论的变化')
-        expect(prompt).toContain('不推定已通过或版本未变')
-        expect(prompt).toContain('尚需验证的部分和重验条件')
+        expect(prompt).toContain('被否决的方案或版本各写一句结论与理由')
+        expect(prompt).toContain('不要求重新读取或重新执行')
       }
       expect(r.manifest.summaries).toEqual([
         block('合并后的较早摘要', 'ms_001'),
@@ -621,10 +621,10 @@ describe('摘要块：旧块原样保留，新块只覆盖本次折叠的区段'
     })
 
     /**
-     * 失败形状：地址占被合并各块的三成至五成，按 token 预算的一半换算的字数上限只有原文的 15%–30%，
-     * 小于地址本身的总长，模型只能删去地址。上限须容纳全部地址，其余叙述减半；输出上限取被合并各块之和。
+     * 失败形状：合并时逐个携带旧块地址，实测地址占摘要字数的 63%。地址只保留需要回查的条目所附的一个，
+     * 篇幅上限取被合并各块合计字数的一半；输出上限取被合并各块之和。
      */
-    test('合并提示词写明地址的用途，以粗略篇幅容纳全部地址与减半叙述且不要求逐字计数', async () => {
+    test('合并提示词写明地址的用途与精简规则，以合计字数的一半为粗略篇幅且不要求逐字计数', async () => {
       const address = (i: number) =>
         `[message:rn_0mwfr5j2b${String(i).padStart(4, '0')}kl:st_0mwfr5j2b0001c6p${i}]`
       const dense = (from: number) =>
@@ -652,16 +652,13 @@ describe('摘要块：旧块原样保留，新块只覆盖本次折叠的区段'
       )
       const merge = calls.find((c) => isMerge(c.prompt))!
       const merged = [addressed[0]!.text, addressed[1]!.text]
-      const occurrences = merged.join('\n').match(/\[message:[^\]]+\]/g)!
-      const unique = [...new Set(occurrences)].join('').length
-      const narrative = merged.join('').length - occurrences.join('').length
-      const targetChars = Math.floor((unique + Math.floor(narrative / 2)) / 100) * 100
+      const targetChars = Math.floor(Math.floor(merged.join('\n').length / 2) / 100) * 100
       expect(merge.prompt).toContain(`篇幅大致不超过 ${targetChars} 字，无需逐字计数`)
       expect(merge.prompt).not.toContain('字以内')
       expect(merge.prompt).not.toContain('其中原文地址约')
-      expect(unique).toBeGreaterThan(Math.floor(merged.join('').length * 0.3))
-      expect(merge.prompt).toContain('原文只能凭这些地址用 read_history 取回')
-      expect(merge.prompt).toContain('几个条目合并为一条时，附上这几条的全部地址')
+      expect(merge.prompt).toContain('用于凭 read_history 取回原文')
+      expect(merge.prompt).toContain('不逐句附加')
+      expect(merge.prompt).not.toContain('附上这几条的全部地址')
       expect(merge.budget).toBe(
         estimateText(merged[0]!, DEFAULT_DENSITY) + estimateText(merged[1]!, DEFAULT_DENSITY),
       )
@@ -856,7 +853,7 @@ describe('摘要块：旧块原样保留，新块只覆盖本次折叠的区段'
       expect(prompts[0]).toContain('第一阶段')
       expect(prompts[0]).toContain('第二阶段')
       expect(prompts[0]).toContain('第三阶段')
-      expect(prompts[0]).toContain('只必须保留未完成项、生效约束与最终产物的原文地址')
+      expect(prompts[0]).toContain('已结束或已被较晚阶段覆盖的事项及其地址可以省略')
       expect(r.manifest.summaries).toEqual([
         block('收敛后的历史摘要（仅留生效约束与未完成项）。', 'ms_002'),
         block('本段新摘要', 'ms_004'),
@@ -1026,16 +1023,18 @@ describe('「在预算内」检查', () => {
     expect(prompts).toHaveLength(1)
     expect(prompts[0]).toContain('### 第 1 段')
     expect(prompts[0]).toContain('### 第 2 段')
-    expect(prompts[0]).toContain('[message:ms_1]')
+    expect(prompts[0]).toMatch(/\[来源#\d+\]/u)
+    expect(prompts[0]).not.toContain('[message:ms_1]')
     expect(prompts[0]).toContain('[action:rn_2:1]')
     expect(prompts[0]).toContain('auth/token.ts')
     expect(prompts[0]).toContain('read_history')
     if (r.status !== 'compacted' || !r.summarized) throw new Error(JSON.stringify(r))
     expect(r.manifest.summaries).toHaveLength(1)
     expect(r.manifest.summaries[0]!.through).toEqual({ messageId: 'ms_004' as MessageId })
+    // 合并产物即模型的输出：不在末尾追加旧块的原文地址。
     expect(r.manifest.summaries[0]!.text).toContain('[action:rn_1:1]')
-    expect(r.manifest.summaries[0]!.text).toContain('[action:rn_2:1]')
     expect(r.manifest.summaries[0]!.text.match(/\[action:rn_1:1\]/g)).toHaveLength(1)
+    expect(r.manifest.summaries[0]!.text).not.toContain('原文地址：')
     expect(r.manifest.summaries[0]!.text).not.toContain('[action:…]')
     expect(estimateMessages(projectManifest(r.manifest), DEFAULT_DENSITY)).toBeLessThanOrEqual(
       3_000,
@@ -1141,7 +1140,7 @@ describe('「在预算内」检查', () => {
     ])
   })
 
-  test('新增执行记录包含大量工具地址且历史分位数较小时，仍执行单次合并并补齐单旧块地址', async () => {
+  test('新增执行记录包含大量工具地址且历史分位数较小时，仍执行单次合并，不追加旧块的原文地址', async () => {
     const mk = (idx: number, repeat: number) => ({
       text:
         `## 用户要求的更改与补充\n按 [message:ms_${idx}] 保持阈值 ${idx * 10}。\n` +
@@ -1183,10 +1182,9 @@ describe('「在预算内」检查', () => {
     expect(prompts).toHaveLength(1)
     if (r.status !== 'compacted' || !r.summarized) throw new Error(JSON.stringify(r))
     expect(r.manifest.summaries).toHaveLength(1)
-    expect(r.manifest.summaries[0]!.text).toContain('[action:rn_1:1]')
-    expect(r.manifest.summaries[0]!.text).toContain('[action:rn_2:1]')
+    expect(r.manifest.summaries[0]!.text).toBe('## 已完成与产出\n两段旧结论与新记录已合并。')
 
-    // 单块旧摘要被单次合并替换时同样补齐缺失的真实原文地址。
+    // 单块旧摘要被单次合并替换时同样不追加。
     const singlePrompts: string[] = []
     const single = await compact(
       input({
@@ -1208,11 +1206,10 @@ describe('「在预算内」检查', () => {
     )
     expect(singlePrompts).toHaveLength(1)
     if (single.status !== 'compacted' || !single.summarized) throw new Error(JSON.stringify(single))
-    expect(single.manifest.summaries[0]!.text).toContain('[message:ms_9]')
-    expect(single.manifest.summaries[0]!.text).toContain('[action:rn_9:1]')
+    expect(single.manifest.summaries[0]!.text).toBe('## 已完成与产出\n单旧块与新记录已合并。')
   })
 
-  test('多块旧摘要原文地址占输出预算过半时退回两阶段合并', async () => {
+  test('多块旧摘要含大量原文地址时仍一次合并，不逐个携带旧地址', async () => {
     const addr = (i: number) =>
       `[action:rn_0mx8ubxtw${String(i).padStart(4, '0')}aa:st_0mx8ubxtw0001bb${i}]`
     const denseBlock = (base: number) =>
@@ -1238,11 +1235,11 @@ describe('「在预算内」检查', () => {
         return p.includes('把它们合并为一段') ? '保留关键地址的历史摘要' : '本段新摘要'
       },
     )
-    expect(prompts).toHaveLength(2)
-    expect(prompts[0]).toContain('把它们合并为一段')
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0]).toContain('### 第 1 段')
+    expect(prompts[0]).toContain('不逐句附加')
     if (r.status !== 'compacted' || !r.summarized) throw new Error(JSON.stringify(r))
     expect(r.manifest.summaries).toEqual([
-      { text: '保留关键地址的历史摘要', through: { messageId: 'ms_001' as MessageId } },
       { text: '本段新摘要', through: { messageId: 'ms_004' as MessageId } },
     ])
   })
@@ -1546,6 +1543,7 @@ describe('事实包必须逐字保留，不经过模型', () => {
       input({
         previous,
         actions: [
+          read('rn:old', 1, 100),
           read('rn:1', 1, 100),
           read('rn:2', 101, 200),
           read('rn:3', 301, 350),
@@ -1560,8 +1558,9 @@ describe('事实包必须逐字保留，不经过模型', () => {
         path: 'big.txt',
         totalLines: 500,
         ranges: [
-          [1, 200],
-          [301, 350],
+          [1, 100, 'rn:1'],
+          [101, 200, 'rn:2'],
+          [301, 350, 'rn:3'],
           [401, 450],
         ],
       },
@@ -1569,7 +1568,27 @@ describe('事实包必须逐字保留，不经过模型', () => {
     const projected = projectManifest(r.manifest)
       .map((m) => m.content)
       .join('\n')
-    expect(projected).toContain('big.txt：已读第 1–200、301–350、401–450 行（共 500 行）')
+    expect(projected).toContain(
+      'big.txt：已读第 1–100 [action:rn:1]、101–200 [action:rn:2]、301–350 [action:rn:3]、401–450 行（共 500 行）',
+    )
+  })
+
+  test('许多独立页的地址超出额度时仍保留覆盖范围', async () => {
+    const pages: CompactionAction[] = Array.from({ length: 120 }, (_, i) => ({
+      stepId: `rn_example:st_${String(i).padStart(20, '0')}`,
+      tool: 'read_file',
+      status: 'success',
+      actionKind: 'read',
+      category: 'files',
+      target: 'pages.md',
+      summary: '',
+      lines: { from: i + 1, to: i + 1, total: 120 },
+    }))
+    const r = await compact(input({ actions: pages, projectionBudget: 4000 }), ok)
+    if (r.status !== 'compacted') throw Error('压缩未完成')
+    expect(r.manifest.facts.filesRead?.find((p) => p.path === 'pages.md')?.ranges).toEqual([
+      [1, 120],
+    ])
   })
 
   test('失败的动作进入未解决清单', async () => {
@@ -1750,9 +1769,8 @@ describe('投影', () => {
     expect(projectManifest(manifest)[0]!.content).toBe(
       '[此处是被压缩的早期对话摘要]\n\n重构认证模块，已改完 token.ts\n\n' +
         '（摘要是历史记录，其中的任务状态是被压缩的那一段结束时的状态；摘要分为多段时按时间先后排列，' +
-        '同一事项以最后一段为准；当前要做的事项以待办清单为准。用户消息保存在其后的事实清单中，长消息为摘录；' +
-        '「用户要求的更改与补充」记录更改与摘录未含的要求；发生冲突时以较新的用户原文为准，先后不明时按地址回查；' +
-        '「未完成的目标」是待办清单之外尚未完成的目标。' +
+        '同一事项以较晚记录为准；摘要之后的答复和工具回执记录后续进展，不要按旧摘要重做。用户消息保存在其后的事实清单中，长消息为摘录；' +
+        '发生冲突时以较新的用户原文为准，先后不明时按地址回查。已完成的步骤与产物见事实清单的「已完成」。' +
         '摘要中的 [message:…] / [action:…] 是原文地址，需要原文时用 read_history 取回。）',
     )
   })
@@ -1844,7 +1862,7 @@ describe('要求更正与活动任务恢复保障', () => {
       const who = r.manifest.facts.userConstraints.includes(m.content)
         ? '用户'
         : '用户（未入事实清单）'
-      expect(prompt).toContain(`[message:${m.id}] ${who}：${m.content}`)
+      expect(prompt).toContain(`] ${who}：${m.content}`)
     }
   })
 
@@ -1876,7 +1894,7 @@ describe('要求更正与活动任务恢复保障', () => {
     const records = prompt.split('执行记录：\n').at(-1)!
     expect(records).toContain(older)
     expect(records).not.toContain('不要重启。')
-    expect(records.indexOf(older)).toBeLessThan(records.indexOf('[message:ms_005]'))
+    expect(records.indexOf(older)).toBeLessThan(records.indexOf('印样 P-0 已归档。'))
   })
 
   test('更正后的条件识别为约束并按时间顺序排在旧禁令之后，预算紧张时优先保留新条件', async () => {
@@ -1898,7 +1916,7 @@ describe('要求更正与活动任务恢复保障', () => {
     )
     if (r.status !== 'compacted') throw new Error('应当压缩成功')
     expect(r.manifest.facts.userConstraints).toContain('改为：测试通过后提交')
-    expect(prompt).toContain('生效中的条件与授权优先于已作废的旧禁令')
+    expect(prompt).toContain('已被更正替代的旧要求与旧限制不再写入')
 
     // 预算充足时两条约束均保留且按时间顺序排列：新条件位于旧禁令之后。
     const full = await compact(
@@ -1989,5 +2007,148 @@ describe('要求更正与活动任务恢复保障', () => {
     if (third.status !== 'compacted') throw new Error('应当压缩成功')
     expect(third.manifest.facts.activeTasks).toBeUndefined()
     expect(third.manifest.facts.userConstraints.join('\n')).not.toContain('[后台任务回执]')
+  })
+})
+
+/**
+ * 原始失败形状：事实清单只有涉及文件、落盘产物与未解决项，已完成事项只存在于摘要的自由文本中，
+ * 且只按待办记录；一项待办之下的多个步骤压缩后无法得知做到哪一步，模型重新取证。
+ */
+describe('执行记录：按步骤保留已完成事项', () => {
+  const step = (
+    id: number,
+    over: Partial<CompactionAction> & Pick<CompactionAction, 'tool' | 'actionKind'>,
+  ): CompactionAction => ({
+    stepId: `rn_9:st_${id}`,
+    status: 'success',
+    category: 'files',
+    target: null,
+    summary: '',
+    ...over,
+  })
+  const steps: CompactionAction[] = [
+    step(1, { tool: 'read_file', actionKind: 'read', target: 'a.md', todo: '改写第一集' }),
+    step(2, {
+      tool: 'edit_file',
+      actionKind: 'edit',
+      target: 'a.md',
+      summary: '编辑 a.md（1/1 项已写入）',
+      todo: '改写第一集',
+    }),
+    step(3, {
+      tool: 'run_command',
+      actionKind: 'run',
+      category: 'code',
+      target: 'ls docs',
+      summary: '命令退出码 0',
+      todo: '改写第一集',
+    }),
+    step(4, {
+      tool: 'run_command',
+      actionKind: 'run',
+      category: 'code',
+      target: 'python gate.py a.md',
+      summary: '命令退出码 0',
+      evidence: '退出码 0；输出摘录：门禁通过 12/12',
+      todo: '改写第一集',
+    }),
+    step(5, {
+      tool: 'edit_file',
+      actionKind: 'edit',
+      target: 'a.md',
+      summary: '编辑 a.md（2/2 项已写入）',
+      todo: '改写第一集',
+    }),
+    step(6, {
+      tool: 'write_file',
+      actionKind: 'write',
+      target: 'b.md',
+      summary: '写入 b.md',
+      status: 'failure',
+      todo: '生成分镜',
+    }),
+    step(7, {
+      tool: 'write_todos',
+      actionKind: 'edit',
+      category: null,
+      summary: '第 2/3 步',
+      todo: '生成分镜',
+    }),
+    step(8, {
+      tool: 'generate_image',
+      actionKind: 'write',
+      category: null,
+      target: 'shots/01.png',
+      summary: '已生成 1 张',
+      todo: '生成分镜',
+    }),
+  ]
+
+  test('成功的写入、编辑、执行类步骤按待办归属，同名步骤计次；读取、只读命令、失败与记账不计入', async () => {
+    const r = await compact(input({ actions: steps }), ok)
+    if (r.status !== 'compacted') throw new Error('应当压缩成功')
+    expect(r.manifest.facts.completed).toEqual([
+      {
+        todo: '改写第一集',
+        label: 'run_command python gate.py a.md',
+        target: 'python gate.py a.md',
+        result: '退出码 0；输出摘录：门禁通过 12/12',
+        address: 'rn_9:st_4',
+        times: 1,
+      },
+      {
+        todo: '改写第一集',
+        label: 'edit_file a.md',
+        target: 'a.md',
+        result: '编辑 a.md（2/2 项已写入）',
+        address: 'rn_9:st_5',
+        times: 2,
+      },
+      {
+        todo: '生成分镜',
+        label: 'generate_image shots/01.png',
+        target: 'shots/01.png',
+        result: '已生成 1 张',
+        address: 'rn_9:st_8',
+        times: 1,
+      },
+    ])
+  })
+
+  test('投影中按待办分组列出并附回放地址，已列出的路径不在涉及文件中重列；下一次压缩累计', async () => {
+    const first = await compact(input({ actions: steps }), ok)
+    if (first.status !== 'compacted') throw new Error('应当压缩成功')
+    const facts = projectManifest(first.manifest)[1]!.content
+    expect(facts).toContain(
+      '已完成（按步骤记录，地址可用 read_history 回放；已成功的步骤不必为确认而重做）：\n' +
+        '- 待办「改写第一集」：\n' +
+        '  - run_command python gate.py a.md：退出码 0；输出摘录：门禁通过 12/12 [action:rn_9:st_4]\n' +
+        '  - edit_file a.md（2 次）：编辑 a.md（2/2 项已写入） [action:rn_9:st_5]\n' +
+        '- 待办「生成分镜」：\n' +
+        '  - generate_image shots/01.png：已生成 1 张 [action:rn_9:st_8]',
+    )
+    expect(facts).not.toContain('涉及文件：a.md')
+
+    const second = await compact(
+      input({
+        previous: first.manifest,
+        actions: [
+          step(20, {
+            tool: 'edit_file',
+            actionKind: 'edit',
+            target: 'a.md',
+            summary: '编辑 a.md（1/1 项已写入）',
+            todo: '改写第一集',
+          }),
+        ],
+      }),
+      ok,
+    )
+    if (second.status !== 'compacted') throw new Error('应当压缩成功')
+    expect(second.manifest.facts.completed?.map((s) => [s.label, s.times, s.address])).toEqual([
+      ['run_command python gate.py a.md', 1, 'rn_9:st_4'],
+      ['generate_image shots/01.png', 1, 'rn_9:st_8'],
+      ['edit_file a.md', 3, 'rn_9:st_20'],
+    ])
   })
 })

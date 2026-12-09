@@ -69,6 +69,18 @@ function anchorFloor(run: RunState, turn: TurnState, media: number): number | nu
   return anchor.prompt - envelopeHeadTokens(turn.breakdown) - media - 10_000
 }
 
+/**
+ * 按本地估算的完整送达线：回报的输入量不低于它时，接口已计入本次发送的全部内容，不按锚点判定未送达。
+ *
+ * 扣除项与按锚点的下限相同。锚点请求本身可能多计（不超过 `inputLimit` 即被采信），以它为基准时，下一次如实计数的
+ * 回执也会低于锚点下限。2026-12-08 统计本机日志中 37 次未送达判定：12 次回报为估算的 0.91 至 1.16 倍，均因锚点
+ * 请求多计而被误判（如估算 28.7 万的请求，锚点下限为 37.2 万），每次都触发一次压缩；其余 25 次为估算的 0.07 至
+ * 0.76 倍，仍低于本线。
+ */
+function deliveredFloor(turn: TurnState, media: number): number {
+  return turn.measured - envelopeHeadTokens(turn.breakdown) - media - 10_000
+}
+
 function droppedFromAnchor(previous: number, prompt: number): string {
   return `模型服务计入的输入由 ${previous.toLocaleString('en-US')} token 降至 ${prompt.toLocaleString('en-US')} token，会话历史未完整送达模型`
 }
@@ -111,7 +123,8 @@ export function settleResponse(run: RunState, turn: TurnState): boolean {
   const media = mediaTokens(run, turn)
   const fromAnchor = anchorFloor(run, turn, media)
   const previousPrompt = run.anchor?.prompt ?? 0
-  const belowAnchor = prompt > 0 && fromAnchor !== null && prompt < fromAnchor
+  const belowAnchor =
+    prompt > 0 && fromAnchor !== null && prompt < fromAnchor && prompt < deliveredFloor(turn, media)
   const dropped = belowAnchor || (prompt > 0 && prompt < estimateFloor(turn, media))
   const plausible = prompt <= inputLimit(turn) && !dropped
 

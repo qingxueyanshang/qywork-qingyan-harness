@@ -67,8 +67,6 @@ export function requestConfiguration(
 export interface CompactThreshold {
   contextWindow: number
   compactPercent: number
-  /** 模型存在阶梯价且用户未显式配置该档比例时传入，用于约束默认触发线与投递预算。 */
-  economicSoftCapTokens?: number | null
 }
 
 /** 协议感知估算所需的模型规格子集：允许调用方覆写本轮动态密度（如禁用视频）。 */
@@ -84,24 +82,15 @@ export function measureRequest(
 }
 
 /**
- * 触发线乘以 100 的值，用整数运算避免浮点误差：窗口乘以比例，受可选默认经济软上限约束，
+ * 触发线乘以 100 的值，用整数运算避免浮点误差：窗口乘以比例，
  * 不低于最低触发线；最低触发线不超过窗口乘以所在档的缺省比例，窗口不足 18.75 万时触发线固定为窗口的 80%。
  */
-export function thresholdBasis({
-  contextWindow,
-  compactPercent,
-  economicSoftCapTokens,
-}: CompactThreshold): number {
+export function thresholdBasis({ contextWindow, compactPercent }: CompactThreshold): number {
   const floor = Math.min(
     COMPACT_TRIGGER_FLOOR * 100,
     contextWindow * compactTierOf(contextWindow).default,
   )
-  const raw = contextWindow * compactPercent
-  const capped =
-    economicSoftCapTokens != null && economicSoftCapTokens > 0
-      ? Math.min(raw, economicSoftCapTokens * 100)
-      : raw
-  return Math.max(capped, floor)
+  return Math.max(contextWindow * compactPercent, floor)
 }
 
 /**

@@ -175,6 +175,17 @@ test('压缩留下已取得的定位和检查证据，不根据一次成功读�
   expect(
     toolEvidence('run_command', { exitCode: 1, stdout: '', stderr: 'failed layout test' }),
   ).toContain('退出码 1；输出摘录：failed layout test')
+  const commandEvidence = toolEvidence('run_command', {
+    exitCode: 0,
+    stdout: 'links OK, references count: 9\r\n',
+    stderr:
+      '单项测试结果\n'.repeat(80) +
+      '\nRan 113 tests in 5.529s\n\nOK\n\n[完整输出已保存：rs_123，共 13,788 字节。用 read_resource 读取。]',
+  })!
+  expect(commandEvidence).toContain('references count: 9')
+  expect(commandEvidence).toContain('Ran 113 tests in 5.529s OK')
+  expect(commandEvidence).not.toContain('rs_123')
+  expect(commandEvidence.length).toBeLessThanOrEqual(160)
   const local = '2711\t  .toolbar .filter {\n2712\t    flex: 1 1 auto;'
   expect(
     toolEvidence('read_file', { content: local, startLine: 2711, endLine: 2712, totalLines: 3188 }),

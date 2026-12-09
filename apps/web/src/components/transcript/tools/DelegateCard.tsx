@@ -356,7 +356,13 @@ export function DelegateCard(props: { item: TranscriptItem }) {
             : props.item.status === 'failure') && props.item.outcome?.message
         }
       >
-        {(msg) => <div class="wf-error">{msg()}</div>}
+        {/* 与读数条的停止原因同一做法：单行显示开头、超出部分省略，悬停提示显示全文；
+            全文同时保留在模型上下文的工具结果中。 */}
+        {(msg) => (
+          <div class="wf-error" data-tip={msg()}>
+            {msg()}
+          </div>
+        )}
       </Show>
     </div>
   )

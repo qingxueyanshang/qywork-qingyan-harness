@@ -4,9 +4,9 @@
  */
 
 import type { WireToolCall } from '@qywork/ai'
-import type { AgentEvent, RunId } from '@qywork/core'
+import type { AgentEvent, RunId, ToolOutcomeWire } from '@qywork/core'
 import { recordAddress } from '../compaction.ts'
-import { openBatchBudget, tailRetain } from '../delivery.ts'
+import { COMPACTION_HARD_CAP_TOKENS, openBatchBudget, tailRetain } from '../delivery.ts'
 import type { EventQueue } from '../event-queue.ts'
 import { drainUntil } from '../event-queue.ts'
 import { cycleFingerprint } from '../progress.ts'
@@ -35,19 +35,35 @@ export async function* executeCalls(
   const { input, persist, registry, transcript, fileChanges, ctx, emitQueue } = run
   const { calls, requestId } = turn
 
-  // 压缩检查点必须位于开启第一条工具记录之前，理由见 `compactBeforeTools`。
-  const reading = yield* compactBeforeTools(host, run, turn)
-  if (reading === 'interrupted') return 'stop'
-  /*
-   * 投递额度按决策计算一次，全部波次共用：余量 = 软阈值 − 当前占用，按检查点给出的折算比
-   * 折算为本地估算值（占用是 provider 真值，工具结果按本地估算计量）。折算比只缩小不放大，理由见 `compactBeforeTools`。
-   * 单次投递的预留量取半份尾部保留量，与软阈值出自同一份触发线参数。
-   */
-  openBatchBudget(
-    ctx.state,
-    (softLimit(run.threshold) - reading.occupancy) * reading.scale,
-    Math.floor(tailRetain(run.threshold) / 2),
+  // 暂停只消费本批已收到的决定，不为它发起压缩摘要，也不执行同批其他工具。
+  const pause = calls.find(
+    (call) =>
+      registry.get(call.name)?.interruptsRun &&
+      call.argumentsError === undefined &&
+      Object.keys(call.arguments).length === 0,
   )
+  let paused = false
+  if (!pause) {
+    // 压缩检查点必须位于开启第一条工具记录之前，理由见 `compactBeforeTools`。
+    const reading = yield* compactBeforeTools(host, run, turn)
+    if (reading === 'interrupted') return 'stop'
+    /*
+     * 投递额度按决策计算一次，全部波次共用：余量 = 软阈值 − 当前占用，按检查点给出的折算比
+     * 折算为本地估算值（占用是 provider 真值，工具结果按本地估算计量）。折算比只缩小不放大，理由见 `compactBeforeTools`。
+     * 单次投递的预留量取半份尾部保留量，与软阈值出自同一份触发线参数。
+     */
+    const limit = softLimit(run.threshold)
+    // 工具前刚压缩时，本批尚未投递的结果也计入压后首请求。普通决策不受该限制。
+    const deliveryLimit =
+      !run.anchor && run.contextEstimate?.model === run.adapter.spec.id
+        ? Math.min(limit, COMPACTION_HARD_CAP_TOKENS)
+        : limit
+    openBatchBudget(
+      ctx.state,
+      (deliveryLimit - reading.occupancy) * reading.scale,
+      Math.floor(tailRetain(run.threshold) / 2),
+    )
+  }
 
   /*
    * 名称不在注册表中的调用与参数不是 JSON 对象的调用，一律不进入执行链。
@@ -166,6 +182,14 @@ export async function* executeCalls(
         input.signal,
         Promise.all(
           results.map(async (r) => {
+            if (pause && r.call !== pause) {
+              const outcome: ToolOutcomeWire = {
+                status: 'failure',
+                executed: false,
+                message: '当前任务已暂停，本次调用未执行。',
+              }
+              return { ...r, outcome, durationMs: 0 }
+            }
             const started = Date.now()
             // 必须在调用执行器之前写入「即将执行」时间戳：崩溃恢复以此区分未执行与执行状态不明的调用。
             persist.markExecuting(r.stepId)
@@ -182,6 +206,7 @@ export async function* executeCalls(
 
     for (const s of settled) {
       const status = s.outcome.status === 'success' ? 'success' : 'failure'
+      if (s.call === pause && status === 'success') paused = true
       const recorded = persist.settleTool(
         s.stepId,
         status,
@@ -267,6 +292,11 @@ export async function* executeCalls(
 
   // 波次全部执行完毕后才能确定本单元末尾的 step seq，因此对整段重新标记一次。
   run.stampUnit(turn.unitStart)
+
+  if (paused) {
+    run.stopReason = 'user_interrupt'
+    return 'stop'
+  }
 
   // 重复无进展：调用或参数校验失败的结果重复且没有副作用，连续三个周期。
   // 判定在批次执行完毕之后进行，不在下发之前：提前中断会在 transcript 中留下

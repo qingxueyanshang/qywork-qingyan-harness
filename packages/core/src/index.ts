@@ -282,6 +282,7 @@ export {
   type CompactionManifest,
   type CompactionStage,
   type CompactionSummaryBlock,
+  type CompletedStep,
   type ContextBreakdown,
   type ContextGroup,
   type ContextOmitted,

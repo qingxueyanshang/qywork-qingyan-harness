@@ -138,9 +138,6 @@ async function* compactOverSoftLimit(
         measure: (project) => host.measure(run, project),
         contextWindow: adapter.spec.contextWindow,
         compactPercent: run.threshold.compactPercent,
-        ...(run.threshold.economicSoftCapTokens !== undefined
-          ? { economicSoftCapTokens: run.threshold.economicSoftCapTokens }
-          : {}),
         density,
         onProgress: (stage) => {
           if (!input.signal.aborted) {
@@ -316,9 +313,6 @@ export async function* recoverFromOverflow(
         measure: (project) => host.measure(run, project),
         contextWindow: adapter.spec.contextWindow,
         compactPercent: run.threshold.compactPercent,
-        ...(run.threshold.economicSoftCapTokens !== undefined
-          ? { economicSoftCapTokens: run.threshold.economicSoftCapTokens }
-          : {}),
         density,
         onProgress: (stage) => {
           if (!input.signal.aborted) run.emitQueue.push(compactionProgress(run, stepSeq, stage))

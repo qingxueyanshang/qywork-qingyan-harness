@@ -49,7 +49,6 @@ export {
   configNotices,
   configPath,
   dataPath,
-  defaultEconomicCapFor,
   diagnoseConfig,
   diagnoseRunnable,
   idleCompactionMinTokensFor,

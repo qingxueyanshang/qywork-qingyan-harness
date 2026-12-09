@@ -202,7 +202,7 @@ test('上下文压缩：三档自动压缩比例滑块与闲时自动压缩开�
       return [label, input.min, input.max, input.step, input.value]
     })
     expect(ranges).toEqual([
-      ['1M', '30', '80', '5', '40'],
+      ['1M', '30', '80', '5', '60'],
       ['500K', '30', '80', '5', '80'],
       ['256K', '60', '80', '5', '70'],
     ])

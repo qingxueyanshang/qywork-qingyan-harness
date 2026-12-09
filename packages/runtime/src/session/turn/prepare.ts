@@ -31,7 +31,6 @@ import {
 } from '@qywork/tools'
 import {
   compactPercentFor,
-  defaultEconomicCapFor,
   type ModelRef,
   modelLabel,
   modelSpecOf,
@@ -140,7 +139,6 @@ export async function prepareTurn(
    * 配置不合法时在写入轮次之前抛出配置错误，不改用缺省值。
    */
   const compactPercent = compactPercentFor(config, adapter.spec)
-  const economicSoftCapTokens = defaultEconomicCapFor(config, adapter.spec)
   if (!session.extensions) {
     await loadExtensionTools(session, adapter.spec.density)
   }
@@ -217,7 +215,6 @@ export async function prepareTurn(
       contextWindow: adapter.spec.contextWindow,
       providerName: resolvedTarget?.provider ?? '',
       providerKind: adapter.kind,
-      economicSoftCapTokens,
     },
     compactPercent,
     () =>
@@ -238,7 +235,6 @@ export async function prepareTurn(
       compactAt: softLimit({
         contextWindow: adapter.spec.contextWindow,
         compactPercent,
-        economicSoftCapTokens,
       }),
     },
     tempDir: displayPath(
@@ -273,7 +269,6 @@ export async function prepareTurn(
     profile,
     adapter,
     compactPercent,
-    economicSoftCapTokens,
     known,
     assignmentTable: assignment?.detail,
     contextSnapshot,

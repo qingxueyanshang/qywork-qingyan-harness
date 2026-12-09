@@ -20,6 +20,11 @@
  * `--manifest=clear`（默认）清除会话的压缩记录，按未压缩的历史发送；`keep` 沿用账本中最新一版压缩记录，
  * 只在该记录的摘要线与收纳线都位于该轮之前时有意义。
  *
+ * `--at=<压缩步骤 id>` 从该轮中途的压缩点开始：只删除该步骤所在决策及之后的记录，历史停在之前最后一批工具结果处；
+ * 与 `--manifest=clear` 合用时只适用于会话内第一次压缩（首次压缩之前没有可沿用的历史摘要）。
+ * `--percent=<比例>` 指定触发比例，使压缩在原压缩点触发；省略时按配置。
+ * 环境变量 `REPLAY_ROOT` 指定账本快照目录，多个工作树可共用同一份快照。
+ *
  * 压缩与应用相同：超过触发线时用同一模型与档位写摘要（`RuntimeCompaction` + `makeSummarizer`）。
  * 该轮开始时已超过触发线的场景先执行一次 `--precompact`：只完成发送前的压缩、不发出请求，结果另存为场景账本；
  * 之后各样本以 `--scene` 从同一份压缩结果开始，基线与候选的起点相同。
@@ -29,9 +34,9 @@
  */
 
 import { Database } from 'bun:sqlite'
-import { copyFileSync, existsSync, readFileSync } from 'node:fs'
+import { copyFileSync, existsSync, readFileSync, realpathSync } from 'node:fs'
 import { appendFile, mkdir, rm } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import {
   AgentLoop,
   type CompactionPort,
@@ -72,6 +77,7 @@ import {
   conversationRejectsImages,
   getConversation,
   getRun,
+  getWorkspace,
   latestTodos,
   Store,
 } from '@qywork/store'
@@ -83,14 +89,14 @@ import {
   SkillSourcePaths,
   TodoBroadcast,
 } from '@qywork/tools'
-import { defaultEconomicCapFor } from '../packages/runtime/src/config.ts'
 import { makeSearchPort } from '../packages/runtime/src/search/port.ts'
 import { withAttachments } from '../packages/runtime/src/session/attachments.ts'
 import { historyPortFor } from '../packages/runtime/src/session/history-port.ts'
+import { makePersistence } from '../packages/runtime/src/session/persistence.ts'
 import { buildSessionSystemPrompt } from '../packages/runtime/src/session.ts'
 import { makeLoadToolTool } from '../packages/tools/src/tool-pool.ts'
 
-const ROOT = join(import.meta.dir, '..', '.tmp', 'explore-replay')
+const ROOT = process.env.REPLAY_ROOT ?? join(import.meta.dir, '..', '.tmp', 'explore-replay')
 const LEDGER = join(ROOT, 'ledger.sqlite3')
 const CONTENT = join(ROOT, 'ledger_content.sqlite3')
 const NL = String.fromCharCode(10)
@@ -114,11 +120,15 @@ const READ_TOOLS = new Set([
 ])
 /** 真实执行、但不计入取证次数的工具。 */
 const BOOKKEEPING_TOOLS = new Set(['load_tool', 'write_todos'])
-/** 只执行查询类命令：以这些命令开头，且不含重定向、写入或构建类片段。 */
-const READ_ONLY_COMMAND =
-  /^\s*(git\s+(-C\s+\S+\s+)?(log|show|diff|status|blame|grep|ls-files|rev-parse|branch)\b|ls\b|cat\b|head\b|tail\b|wc\b|rg\b|grep\b|find\b|tasklist\b|pwd\b)/
-const MUTATING_COMMAND =
-  /(>|\brm\b|\bmv\b|\bcp\b|\btee\b|sed\s+-i|\bgit\s+(checkout|reset|commit|push|stash|clean|apply|worktree)\b|\bbun\b|\bnpm\b|\bnode\b|\bpython\b|\bcurl\b|powershell|pwsh|-exec\b|-delete\b)/
+/** 回放只允许固定的快照查询，不接受额外 shell 语句、工作目录或文件写入参数。 */
+const READ_ONLY_COMMANDS = new Set([
+  'pwd',
+  'git status --short',
+  'git status -sb',
+  'git diff --stat',
+  'git rev-parse HEAD',
+  'git ls-files',
+])
 
 interface Patch {
   where: string
@@ -154,6 +164,10 @@ interface Result {
   calls: CallRecord[]
   firstEdit: string | null
   definition: string
+  /** 截断点之前本会话已经读取过的文件。 */
+  prior?: string[]
+  /** 重放开始时这次压缩的记录。 */
+  compaction?: unknown
 }
 
 /** 该轮的场景账本：发送前压缩完成后的会话状态。 */
@@ -184,12 +198,40 @@ function snapshot(): void {
   }
 }
 
-/** 把会话截断到该轮开始处：之后的消息与 run、本轮的全部 step 删除。 */
-function truncate(store: Store, runId: string, manifest: 'clear' | 'keep'): ConversationId {
+/**
+ * 把会话截断到该轮开始处：之后的消息与 run、本轮的全部 step 删除。
+ * 指定 `at` 时只删除该步骤之前最后一条工具记录之后的 step：压缩所在决策的正文与思考一并删除，重放从该决策重新请求。
+ */
+function truncate(
+  store: Store,
+  runId: string,
+  manifest: 'clear' | 'keep',
+  at?: string,
+): ConversationId {
   const run = getRun(store, runId as RunId)
   if (!run) throw new Error(`账本中没有 run ${runId}`)
   const cid = run.conversationId
   const bound = run.messageIdUpperBound ?? run.userMessageId
+  let cutoffTime = run.createdAt
+  let keepThrough = -1
+  if (at) {
+    const point = store.db
+      .query<{ seq: number; created_at: number; rev: number }, [string, string]>(
+        "SELECT seq, created_at, json_extract(payload,'$.manifestRevision') AS rev FROM steps WHERE id = ? AND run_id = ? AND kind='compaction' AND status='success'",
+      )
+      .get(at, runId)
+    if (!point) throw new Error(`run ${runId} 中没有步骤 ${at}`)
+    if (manifest !== 'clear' || point.rev !== 1)
+      throw new Error('--at 只支持会话首次压缩的原始历史')
+    cutoffTime = point.created_at
+    const last = store.db
+      .query<{ seq: number | null }, [string, number]>(
+        "SELECT MAX(seq) AS seq FROM steps WHERE run_id = ? AND seq < ? AND kind = 'tool_action'",
+      )
+      .get(runId, point.seq)
+    if (last?.seq == null) throw new Error(`步骤 ${at} 之前没有工具记录`)
+    keepThrough = last.seq
+  }
   store.tx(() => {
     store.db
       .query('DELETE FROM runs WHERE conversation_id = ? AND created_at > ?')
@@ -197,12 +239,26 @@ function truncate(store: Store, runId: string, manifest: 'clear' | 'keep'): Conv
     if (bound) {
       store.db.query('DELETE FROM messages WHERE conversation_id = ? AND id > ?').run(cid, bound)
     }
-    store.db.query('DELETE FROM steps WHERE run_id = ?').run(runId)
+    store.db
+      .query('DELETE FROM provider_requests WHERE run_id = ? AND created_at >= ?')
+      .run(runId, cutoffTime)
+    store.db.query('DELETE FROM steps WHERE run_id = ? AND seq > ?').run(runId, keepThrough)
     if (manifest === 'clear') {
       store.db.query('UPDATE conversations SET compaction_manifest = NULL WHERE id = ?').run(cid)
     }
   })
   return cid as ConversationId
+}
+
+/** 会话中已保留的记录里成功读取过的文件。 */
+function priorReads(store: Store, cid: string): string[] {
+  return store.db
+    .query<{ path: string | null }, [string]>(
+      "SELECT DISTINCT json_extract(s.payload, '$.args.path') AS path FROM steps s JOIN runs r ON r.id = s.run_id WHERE r.conversation_id = ? AND s.tool_name = 'read_file' AND s.status = 'success'",
+    )
+    .all(cid)
+    .map((row) => row.path)
+    .filter((path): path is string => !!path)
 }
 
 /** 会话记录的接口配置了该模型时使用它；会话中途换过模型时，按模型 id 查找所属接口。 */
@@ -252,6 +308,7 @@ function shortArgs(args: Record<string, unknown>): string {
  */
 function replayRegistry(
   config: QyConfig,
+  savedRoot: string,
   patches: Patch[],
   onCall: (spec: ToolSpec, args: Record<string, unknown>, executed: boolean) => void,
   onEdit: (spec: ToolSpec, args: Record<string, unknown>) => void,
@@ -287,17 +344,33 @@ function replayRegistry(
           READ_TOOLS.has(spec.name) ||
           BOOKKEEPING_TOOLS.has(spec.name) ||
           (spec.name === 'run_command' &&
-            READ_ONLY_COMMAND.test(command) &&
-            !MUTATING_COMMAND.test(command) &&
+            READ_ONLY_COMMANDS.has(command.trim()) &&
+            args.cwd == null &&
+            args.probe_url == null &&
+            args.files == null &&
             args.background !== true)
-        onCall(spec, args, allowed)
         if (!allowed) {
+          onCall(spec, args, false)
           return {
             status: 'failure',
             executed: false,
             message: '重放环境不执行该操作：只执行读取文件、检索与只读的查询命令',
           }
         }
+        if (['read_file', 'grep', 'glob', 'list_dir'].includes(spec.name)) {
+          const root = realpathSync(ctx.workspaceRoot)
+          const path = typeof args.path === 'string' ? args.path : '.'
+          const sub = isAbsolute(path) ? relative(savedRoot, path) : path
+          const target = resolve(root, sub)
+          const rel = relative(root, existsSync(target) ? realpathSync(target) : target)
+          if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+            onCall(spec, args, false)
+            return { status: 'failure', executed: false, message: '快照中没有该路径' }
+          }
+          onCall(spec, args, true)
+          return run({ ...args, path: target }, ctx)
+        }
+        onCall(spec, args, true)
         return run(args, ctx)
       },
     })
@@ -317,13 +390,17 @@ async function replay(
   dry: boolean,
   source: string,
   precompact: boolean,
+  at?: string,
+  percent?: number,
 ): Promise<Result> {
   const ledger = join(dir, `ledger-${sample}.sqlite3`)
   copyFileSync(source, ledger)
   const store = new Store({ path: ledger })
   const content = new ContentStore(CONTENT)
   try {
-    const cid = truncate(store, runId, manifest)
+    const cid = truncate(store, runId, manifest, at)
+    const prior = priorReads(store, cid)
+    let compactionRecord: unknown = null
     const conversation = getConversation(store, cid)
     const run = getRun(store, runId as RunId)
     if (!conversation || !run) throw new Error(`账本中没有 ${runId}`)
@@ -345,8 +422,11 @@ async function replay(
       stop ??= reason
       abort.abort(new Error(STOP))
     }
+    const ws = getWorkspace(store, conversation.workspaceId)
+    if (!ws) throw new Error('账本中没有该会话的工作区')
     const registry = replayRegistry(
       config,
+      ws.rootPath,
       patches,
       (s, args, executed) => {
         calls.push({ request: requests.length, name: s.name, args: shortArgs(args), executed })
@@ -410,7 +490,7 @@ async function replay(
       }
     }
 
-    const replayRunId = `rn_replay_${crypto.randomUUID()}` as RunId
+    const replayRunId = run.id
     // 与应用的装配相同（`session/turn/drive.ts`）：摘要使用本轮的模型规格与档位。
     const runtimeCompaction = new RuntimeCompaction({
       store,
@@ -428,7 +508,6 @@ async function replay(
       pruneOldTurnReasoning: modelContextPolicy(spec).reasoning.prunableOnRebuild,
     })
     const compaction: CompactionPort = runtimeCompaction
-    const economicSoftCapTokens = defaultEconomicCapFor(config, spec)
 
     const recording: LlmAdapter = {
       ...(adapter.endpoint ? { endpoint: adapter.endpoint } : {}),
@@ -477,30 +556,33 @@ async function replay(
       },
     }
 
-    let seq = 1_000_000
+    const lastSeq = store.db
+      .query<{ seq: number }, [string]>(
+        'SELECT COALESCE(MAX(seq), 0) AS seq FROM steps WHERE run_id = ?',
+      )
+      .get(run.id)!.seq
+    const ledgerWrites = makePersistence({
+      opts: { store, content, config, workspaceRoot, signal: abort.signal },
+      seqCounter: new Map([[run.id, lastSeq]]),
+    })
     let failure: string | null = null
+    const lastTurn = store.db
+      .query<{ n: number }, [string]>(
+        'SELECT COALESCE(MAX(turn_index),-1) AS n FROM provider_requests WHERE run_id=?',
+      )
+      .get(run.id)!.n
     const persist: LoopPersistence = {
-      nextSeq: () => seq++,
-      markImagesUndelivered: () => [],
-      markRequestHeaders: () => {},
-      markRequestFirstEvent: () => {},
-      markRequestContent: () => {},
-      recordRequestDiagnostic: () => {},
-      landUserStep: () => crypto.randomUUID(),
-      openTextStep: () => `text-${seq}`,
-      openThinkingStep: () => `thinking-${seq}`,
-      failThinkingSteps: () => {},
-      appendText: () => {},
-      openToolStep: (_run, s) => `tool-${s}`,
-      markExecuting: () => {},
-      settleTool: (_id, _status, outcome) => outcome,
-      saveUsage: () => {},
-      recordCompaction: (...args: unknown[]) => {
-        void log(`压缩：${JSON.stringify(args.at(-1)).slice(0, 300)}`)
+      ...ledgerWrites,
+      openRequest: (row) =>
+        ledgerWrites.openRequest({ ...row, turnIndex: row.turnIndex + lastTurn + 1 }),
+      recordCompaction: (id, n, payload) => {
+        ledgerWrites.recordCompaction(id, n, payload)
+        if (payload.phase === 'done') compactionRecord ??= payload
+        void log(`压缩：${JSON.stringify(payload)}`)
       },
-      openRequest: (input) => `request-${input.turnIndex}-${input.retryIndex}`,
-      markRequestSent: () => {},
-      settleRequest: (_id, status, _usage, code, _finish, message) => {
+      settleRequest: (...args) => {
+        ledgerWrites.settleRequest(...args)
+        const [, status, , code, , message] = args
         if (status !== 'received' && !String(message ?? '').includes(STOP)) {
           failure = `${status} ${code ?? ''} ${message ?? ''}`.trim()
         }
@@ -562,10 +644,10 @@ async function replay(
       for await (const ev of loop.run({
         runId: replayRunId,
         history,
-        compactPercent: compactPercentFor(config, spec),
-        ...(economicSoftCapTokens !== null ? { economicSoftCapTokens } : {}),
+        compactPercent: percent ?? compactPercentFor(config, spec),
         ...(resolved?.effort ? { effort: resolved.effort } : {}),
-        cacheKey: `${cid}-replay-${sample}-${definition}`,
+        // 各方案并行重放同一会话时按 `REPLAY_TAG` 区分缓存键，互不共用上游缓存。
+        cacheKey: `${cid}-replay-${process.env.REPLAY_TAG ?? ''}${sample}-${definition}`,
         signal: abort.signal,
         ...(bound ? { userMessageId: bound } : {}),
         ...(imagesRejected ? { imagesRejected: true as const } : {}),
@@ -589,6 +671,8 @@ async function replay(
       calls,
       firstEdit,
       definition,
+      prior,
+      compaction: compactionRecord,
     }
   } finally {
     store.close()
@@ -606,6 +690,7 @@ function summarize(r: Result) {
       String((JSON.parse(c.args.length < 240 ? c.args : '{}') as { path?: string }).path ?? '?'),
     )
   const distinct = new Set(paths)
+  const prior = new Set(r.prior ?? [])
   const byTool = new Map<string, number>()
   for (const c of reads) byTool.set(c.name, (byTool.get(c.name) ?? 0) + 1)
   const firstText = r.requests[0]?.text.trim() ?? ''
@@ -616,6 +701,7 @@ function summarize(r: Result) {
     readFile: paths.length,
     distinctFiles: distinct.size,
     repeatReads: paths.length - distinct.size,
+    priorRereads: paths.filter((p) => prior.has(p)).length,
     byTool: Object.fromEntries(byTool),
     wallMin: +(r.wallMs / 60_000).toFixed(1),
     modelMin: +(r.modelMs / 60_000).toFixed(1),
@@ -642,10 +728,11 @@ function report(names: string[]): void {
     for (const r of rows) {
       const s = summarize(r)
       line(
-        `  #${r.sample} 停止于 ${s.stop}${r.error ? `（${r.error.slice(0, 100)}）` : ''}：请求 ${s.requests}，取证 ${s.reads}（读文件 ${s.readFile}，不同文件 ${s.distinctFiles}，重复 ${s.repeatReads}），` +
+        `  #${r.sample} 停止于 ${s.stop}${r.error ? `（${r.error.slice(0, 100)}）` : ''}：请求 ${s.requests}，取证 ${s.reads}（读文件 ${s.readFile}，不同文件 ${s.distinctFiles}，重复 ${s.repeatReads}，重读压缩前已读 ${s.priorRereads}），` +
           `耗时 ${s.wallMin} 分（模型 ${s.modelMin} 分），输入 ${s.inputTokens}（缓存 ${s.cachedTokens}），先回答 ${s.answeredFirst ? '是' : '否'}`,
       )
       line(`     ${JSON.stringify(s.byTool)} 第一次修改：${s.firstEdit ?? '无'}`)
+      if (r.compaction) line(`     压缩：${JSON.stringify(r.compaction).slice(0, 300)}`)
       if (s.firstText) line(`     首次正文：${s.firstText.replace(/\s+/g, ' ')}`)
     }
   }
@@ -671,6 +758,8 @@ async function main(): Promise<void> {
   const samples = Number(arg('samples') ?? 1)
   const maxRequests = Number(arg('max-requests') ?? 45)
   const dry = process.argv.includes('--dry')
+  const at = arg('at')
+  const percent = arg('percent') ? Number(arg('percent')) : undefined
 
   await mkdir(ROOT, { recursive: true })
   snapshot()
@@ -735,6 +824,8 @@ async function main(): Promise<void> {
       dry,
       source,
       false,
+      at,
+      percent,
     ).catch(
       (err): Result => ({
         sample: n,

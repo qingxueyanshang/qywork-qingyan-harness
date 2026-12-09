@@ -317,6 +317,8 @@ export interface ToolSpec {
    * 也不应改写后发送。
    */
   strict?: boolean
+  /** 用户明确要求暂停时，独占本次工具批次；成功后结束当前 run，不改待办。 */
+  interruptsRun?: true
   /**
    * 工具行的动词。动作（`ActionKind`）由 `VERB_KINDS` 查表得出，不单独声明。多动作门面从**显式参数**解析，
    * 禁止按工具名或结果文案推测。
