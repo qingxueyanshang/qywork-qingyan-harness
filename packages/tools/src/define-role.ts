@@ -17,6 +17,8 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { DelegatePort, type ToolContext, type ToolSpec } from '@qywork/agent'
 import { EFFORT_ORDER, isEffortLevel } from '@qywork/core'
+import { displayPath, resolveInWorkspace } from './paths.ts'
+import { projectTargetProperty, resolveProjectTarget } from './project-target.ts'
 import { deferredAssignment } from './subagent.ts'
 
 /** 角色配置文件的路径。与 `runtime` 的 `TEAM_CONFIG` 取值相同：`runtime` 负责加载，本文件负责写入。 */
@@ -31,12 +33,13 @@ export const defineRoleTool: ToolSpec = {
     '用户明确要求创建或修改角色时（含 /role 命令），把角色定义写入工作区',
   ),
   description:
-    '用户明确要求创建或修改角色时（/role 命令或明确的文字要求），把角色写入工作区的 .qy/team.json；' +
+    '用户明确要求创建或修改角色时（/role 命令或明确的文字要求），把角色写入所属项目的 .qy/team.json；' +
     '用户未要求时不创建。角色是持久定义：有自己的系统提示词、可选的模型、思考强度与工具范围，' +
     '之后新建子 agent 时按 role id 引用。同名 id 直接覆盖。',
   parameters: {
     type: 'object',
     properties: {
+      target_project: projectTargetProperty,
       id: {
         type: 'string',
         description: '角色 id，之后新建子 agent 时按此 id 引用。只能包含字母、数字与 - _',
@@ -77,7 +80,10 @@ export const defineRoleTool: ToolSpec = {
   category: 'collab',
   facet: '协作',
   summary: '创建角色',
-  targetExtractor: (a) => (typeof a.id === 'string' ? a.id : null),
+  targetExtractor: (a) => {
+    if (typeof a.id !== 'string') return null
+    return typeof a.target_project === 'string' ? `${a.id}（${a.target_project}）` : a.id
+  },
   permissionEffect: 'write',
   parallelSafe: false,
   resourceKeys: (a) => [`role:${String(a.id ?? '*')}`],
@@ -134,7 +140,16 @@ export const defineRoleTool: ToolSpec = {
       resolvedModel = { provider: resolved.provider, model: resolved.model }
     }
 
-    const file = join(ctx.workspaceRoot, ...TEAM_CONFIG.split('/'))
+    const project = await resolveProjectTarget(ctx, args)
+    const file =
+      args.target_project == null
+        ? join(project, TEAM_CONFIG)
+        : await resolveInWorkspace(project, TEAM_CONFIG)
+    const path = displayPath(ctx.workspaceRoot, file)
+    // 专用工具只能修改目标项目的角色文件，不能经链接写入其他配置。
+    if (args.target_project != null && displayPath(project, file) !== TEAM_CONFIG) {
+      return { status: 'failure', message: `角色配置路径已重定向，未写入：${path}` }
+    }
     const raw = await readFile(file, 'utf8').catch(() => null)
     let doc: Record<string, unknown> = {}
     if (raw?.trim()) {
@@ -143,7 +158,7 @@ export const defineRoleTool: ToolSpec = {
         if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
           return {
             status: 'failure' as const,
-            message: `${TEAM_CONFIG} 不是 JSON 对象，需先修复再创建角色`,
+            message: `${path} 不是 JSON 对象，需先修复再创建角色`,
           }
         }
         doc = parsed as Record<string, unknown>
@@ -151,7 +166,7 @@ export const defineRoleTool: ToolSpec = {
         // JSON 无法解析时不覆盖：整份写回会丢失用户手写的规则。
         return {
           status: 'failure' as const,
-          message: `${TEAM_CONFIG} 无法解析，不予覆盖：${e instanceof Error ? e.message : String(e)}`,
+          message: `${path} 无法解析，不予覆盖：${e instanceof Error ? e.message : String(e)}`,
         }
       }
     }
@@ -179,8 +194,8 @@ export const defineRoleTool: ToolSpec = {
     await writeFile(file, `${JSON.stringify(doc, null, 2)}\n`, 'utf8')
     return {
       status: 'success' as const,
-      message: `${replaced ? '已修改' : '已创建'}角色 ${name}（${id}），新建子 agent 时按 role 引用`,
-      data: { id, replaced, path: TEAM_CONFIG },
+      message: `${replaced ? '已修改' : '已创建'}角色 ${name}（${id}）：${path}`,
+      data: { id, replaced, path },
     }
   },
 }

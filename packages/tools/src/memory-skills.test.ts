@@ -148,8 +148,10 @@ describe('记忆', () => {
     expect(required(moveMemoryTool)).toEqual(['key', 'from_scope', 'to_scope'])
   })
 
-  test('读取记忆不经过权限检查，写入与删除各自经过对应的权限检查', () => {
-    expect(readMemoryTool.permissionEffect).toBe('internal_control')
+  test('默认读取记忆不请求授权，指定项目的读取及写入、删除按动作裁决', () => {
+    const effect = readMemoryTool.permissionEffect
+    expect(typeof effect === 'function' ? effect({}) : effect).toBe('internal_control')
+    expect(typeof effect === 'function' ? effect({ target_project: 'B' }) : effect).toBe('read')
     expect(writeMemoryTool.permissionEffect).toBe('write')
     expect(deleteMemoryTool.permissionEffect).toBe('delete')
     expect(moveMemoryTool.permissionEffect).toBe('delete')

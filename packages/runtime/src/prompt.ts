@@ -209,7 +209,7 @@ const CAPABILITY_LINES: { tool: string; with?: string; line: string }[] = [
   },
   {
     tool: 'write_skill',
-    line: '- 技能写入：新建或更新用 write_skill；默认 scope=project，用户明确指定全局时必须传 scope=global。',
+    line: '- 技能写入：新建或更新用 write_skill；默认 scope=project，用户明确指定全局时必须传 scope=global。用户明确指定另一已登记项目时，项目资源工具用 target_project 指定其绝对根路径，不切换会话。',
   },
   {
     tool: 'move_skill',
@@ -229,7 +229,7 @@ const CAPABILITY_LINES: { tool: string; with?: string; line: string }[] = [
   },
   {
     tool: 'define_role',
-    line: '- 角色：用户以 /role 命令或文字明确要求创建或修改角色时，用 define_role 把可长期复用的角色写进当前项目的 Agent Team，用户没有要求时不创建。角色是持久定义，之后建子 agent 时按 role id 引用。',
+    line: '- 角色：用户以 /role 命令或文字明确要求创建或修改角色时，用 define_role 把可长期复用的角色写进指定项目的 Agent Team，未指定项目时写入当前项目；用户没有要求时不创建。角色是持久定义，之后建子 agent 时按 role id 引用。',
   },
   {
     tool: 'new_conversation',

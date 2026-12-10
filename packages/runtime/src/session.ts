@@ -8,17 +8,18 @@
  * `session/` 下一个文件中。一轮的各阶段在 `session/turn/` 中，`ask` 只做编排。
  */
 
-import { basename } from 'node:path'
+import { basename, relative } from 'node:path'
 import { Ports, provide, ToolRegistry } from '@qywork/agent'
 import type { AgentEvent, ConversationId } from '@qywork/core'
 import { log } from '@qywork/core'
-import { upsertWorkspace } from '@qywork/store'
+import { listWorkspaces, type Store, upsertWorkspace } from '@qywork/store'
 import {
   BrowserPort,
   DesktopPort,
   McpConfigPort,
   makeLoadToolTool,
   normalizeAdditionalDirectories,
+  ProjectTargetPort,
   registerBuiltinTools,
 } from '@qywork/tools'
 import { listMediaModels } from './config.ts'
@@ -85,8 +86,22 @@ export function buildSessionSystemPrompt(
   return extraSystem ? `${base}\n\n## 角色\n\n${extraSystem}` : base
 }
 
-export function workspaceSessionPorts(workspaceRoot: string, ports = new Ports()): Ports {
-  return ports.with([provide(McpConfigPort, makeMcpConfigPort(workspaceRoot))])
+export function workspaceSessionPorts(
+  workspaceRoot: string,
+  ports = new Ports(),
+  store?: Store,
+): Ports {
+  return ports.with([
+    provide(McpConfigPort, makeMcpConfigPort(workspaceRoot)),
+    ...(store
+      ? [
+          provide(ProjectTargetPort, {
+            registeredRoot: (path) =>
+              listWorkspaces(store).find((w) => !relative(path, w.rootPath))?.rootPath ?? null,
+          }),
+        ]
+      : []),
+  ])
 }
 
 export class Session {
@@ -96,7 +111,11 @@ export class Session {
   constructor(opts: SessionOptions) {
     const registry = new ToolRegistry()
     const extraDirs = normalizeAdditionalDirectories(opts.config.additionalDirectories).dirs
-    const ports = workspaceSessionPorts(opts.workspaceRoot, opts.ports)
+    const ports = workspaceSessionPorts(
+      opts.workspaceRoot,
+      opts.ports,
+      opts.member ? undefined : opts.store,
+    )
 
     /*
      * 用户按下停止时立即撤销浏览器控制，不等待本轮收尾。

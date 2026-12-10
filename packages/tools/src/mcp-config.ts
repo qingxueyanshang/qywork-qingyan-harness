@@ -5,9 +5,10 @@
  * 同层包，不能在此处复制规则或新增横向依赖。
  */
 
-import type { ToolSpec } from '@qywork/agent'
+import type { ToolContext, ToolSpec } from '@qywork/agent'
 import { jsonArg } from './args.ts'
 import { type McpActivation, McpConfigPort } from './mcp-config/port.ts'
+import { projectTargetProperty, resolveProjectTarget } from './project-target.ts'
 
 function scopeProperty(): Record<string, unknown> {
   return {
@@ -23,11 +24,23 @@ function writableScope(raw: unknown): 'project' | 'global' | null {
   return null
 }
 
+// 迁移和启用的命令核验先于权限裁决。核验与执行必须使用同一会话项目。
+async function requireSessionProject(
+  args: Record<string, unknown>,
+  ctx: ToolContext,
+): Promise<void> {
+  if (args.target_project == null) return
+  const root = await resolveProjectTarget(ctx, args).catch(() => null)
+  if (root !== ctx.workspaceRoot) {
+    throw new Error('迁移或启用 MCP 服务会启动服务，请在目标项目的会话中核对命令并执行')
+  }
+}
+
 export const writeMcpServerTool: ToolSpec = {
   name: 'write_mcp_server',
   deferred: { brief: '新增或更新一个 MCP 服务的配置' },
   description:
-    '新增或更新一个 MCP server。config_json 只写单个 server 的配置对象。默认写项目层；用户明确要求全局时 scope 必须传 global。保存后连接并发现工具，回执区分配置保存与连接结果。',
+    '新增或更新一个 MCP server。config_json 只写单个 server 的配置对象。默认写项目层；用户明确要求全局时 scope 必须传 global。本项目和全局配置保存后连接并发现工具；写入其他项目仅保存配置，不批准或连接服务。',
   parameters: {
     type: 'object',
     properties: {
@@ -37,6 +50,7 @@ export const writeMcpServerTool: ToolSpec = {
         description:
           '单个 server 的 JSON 对象；stdio 使用 command/args/env/cwd，HTTP 使用 url/headers，二者不能混用',
       },
+      target_project: projectTargetProperty,
       scope: scopeProperty(),
     },
     required: ['name', 'config_json'],
@@ -48,7 +62,7 @@ export const writeMcpServerTool: ToolSpec = {
   summary: '新增或更新一个 MCP 服务',
   targetExtractor: (a) => (typeof a.name === 'string' ? a.name : null),
   permissionEffect: 'write',
-  // 写入 stdio 服务即启动其命令：与 `run_command` 经同一个命令判定。HTTP 服务不启动本机进程。
+  // 本项目和全局层的 stdio 配置会启动命令，保留与 `run_command` 相同的命令判定。
   commandLine: (a) => stdioCommandLine(a.config_json),
   parallelSafe: false,
   resourceKeys: (a) => [`mcp-config:${String(a.scope ?? 'project')}`],
@@ -66,13 +80,35 @@ export const writeMcpServerTool: ToolSpec = {
     const port = ctx.port(McpConfigPort)
     if (!port) return { status: 'failure', message: '当前执行不支持修改 MCP 配置' }
 
-    const result = await port.writeServer({ name, configJson, scope })
+    let targetProject: string
+    try {
+      targetProject = await resolveProjectTarget(ctx, args)
+    } catch (error) {
+      return {
+        status: 'failure',
+        executed: false,
+        message: error instanceof Error ? error.message : String(error),
+      }
+    }
+    const result = await port.writeServer({
+      name,
+      configJson,
+      scope,
+      ...(args.target_project != null ? { targetProject } : {}),
+    })
     if (!result.ok)
       return {
         status: 'failure',
         message: result.error ?? '写入 MCP 配置失败',
         data: { ...result },
       }
+    if (result.savedOnly) {
+      return {
+        status: 'success',
+        message: `已${result.replaced ? '更新' : '新增'}目标项目 MCP 服务 ${name} 的配置：${result.path}。本次仅保存配置，未批准或连接服务。`,
+        data: { name, scope, target_project: targetProject, ...result },
+      }
+    }
     return {
       status: result.activation?.connected ? 'success' : 'failure',
       message: `已${result.replaced ? '更新' : '新增'}${scope === 'global' ? '全局' : '项目'} MCP 服务 ${name}；${activationMessage(result.activation)}${result.activation?.effectiveScopes?.[name] && result.activation.effectiveScopes[name] !== scope ? `；当前生效的是 ${result.activation.effectiveScopes[name]} 层同名服务` : ''}`,
@@ -85,11 +121,12 @@ export const moveMcpServerTool: ToolSpec = {
   name: 'move_mcp_server',
   deferred: { brief: '在项目层与全局层之间迁移一个 MCP 服务的配置' },
   description:
-    '把一个 MCP server 从项目层迁移到全局层，或从全局层迁回项目层。成功后只保留目标层配置；目标层已有同名服务时拒绝且不修改来源层。',
+    '把一个 MCP server 从项目层迁移到全局层，或从全局层迁回项目层。成功后只保留目标层配置；目标层已有同名服务时拒绝且不修改来源层。迁移会启动服务，只能在目标项目的会话中执行。',
   parameters: {
     type: 'object',
     properties: {
       name: { type: 'string', description: 'server 名称' },
+      target_project: { type: 'string', description: '仅接受当前会话的项目根目录' },
       from_scope: scopeProperty(),
       to_scope: scopeProperty(),
     },
@@ -103,16 +140,21 @@ export const moveMcpServerTool: ToolSpec = {
   targetExtractor: (a) => (typeof a.name === 'string' ? a.name : null),
   permissionEffect: 'delete',
   // 迁入另一层即在该层启动它：迁入全局层的服务不再需要项目层的启动确认，因此同样经命令判定。
-  commandLine: async (a, ctx) =>
-    (await ctx.port(McpConfigPort)?.commandLineOf({
-      name: String(a.name ?? '').trim(),
-      scope: writableScope(a.from_scope) ?? 'project',
-    })) ?? null,
+  commandLine: async (a, ctx) => {
+    await requireSessionProject(a, ctx)
+    return (
+      (await ctx.port(McpConfigPort)?.commandLineOf({
+        name: String(a.name ?? '').trim(),
+        scope: writableScope(a.from_scope) ?? 'project',
+      })) ?? null
+    )
+  },
   parallelSafe: false,
   resourceKeys: () => ['mcp-config:project', 'mcp-config:global'],
 
   requires: [McpConfigPort],
   async fn(args, ctx) {
+    await requireSessionProject(args, ctx)
     const name = String(args.name ?? '').trim()
     const from = writableScope(args.from_scope)
     const to = writableScope(args.to_scope)
@@ -144,7 +186,10 @@ export const enableMcpServerTool: ToolSpec = {
     '启用项目配置（.agents/mcp.json）中尚未启用的 MCP 服务。项目文件中的服务经用户确认后才启动；启用即以用户权限运行其命令，因此先向用户列出该命令并取得同意，再调用本工具。服务内容此后被修改时回到未启用。',
   parameters: {
     type: 'object',
-    properties: { name: { type: 'string', description: 'server 名称' } },
+    properties: {
+      name: { type: 'string', description: 'server 名称' },
+      target_project: { type: 'string', description: '仅接受当前会话的项目根目录' },
+    },
     required: ['name'],
     additionalProperties: false,
   },
@@ -155,15 +200,20 @@ export const enableMcpServerTool: ToolSpec = {
   targetExtractor: (a) => (typeof a.name === 'string' ? a.name : null),
   permissionEffect: 'write',
   // 启用即启动该服务的命令：与 `run_command` 经同一个命令判定。
-  commandLine: async (a, ctx) =>
-    (await ctx
-      .port(McpConfigPort)
-      ?.commandLineOf({ name: String(a.name ?? '').trim(), scope: 'project' })) ?? null,
+  commandLine: async (a, ctx) => {
+    await requireSessionProject(a, ctx)
+    return (
+      (await ctx
+        .port(McpConfigPort)
+        ?.commandLineOf({ name: String(a.name ?? '').trim(), scope: 'project' })) ?? null
+    )
+  },
   parallelSafe: false,
   resourceKeys: () => ['mcp-config:project'],
 
   requires: [McpConfigPort],
   async fn(args, ctx) {
+    await requireSessionProject(args, ctx)
     const name = String(args.name ?? '').trim()
     if (!name) return { status: 'failure', message: '缺少 name' }
     const port = ctx.port(McpConfigPort)

@@ -25,7 +25,8 @@
 import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { ToolSpec } from '@qywork/agent'
-import { resolveWritablePath } from './paths.ts'
+import { displayPath, resolveWritablePath } from './paths.ts'
+import { projectTargetProperty, resolveProjectTarget } from './project-target.ts'
 import {
   type Scope,
   type ScopedItem,
@@ -111,13 +112,21 @@ function scopeProperty(): Record<string, unknown> {
   }
 }
 
+function memoryTarget(args: Record<string, unknown>): string | null {
+  if (typeof args.key !== 'string') return null
+  return typeof args.target_project === 'string'
+    ? `${args.key}（${args.target_project}）`
+    : args.key
+}
+
 export const readMemoryTool: ToolSpec = {
   name: 'read_memory',
   description:
-    '读取一条长期记忆的全文。默认先查找项目层、再查找全局层；读取被同名项目记忆遮蔽的全局记忆时显式传 scope=global。',
+    '读取一条长期记忆的全文。默认先查找项目层、再查找全局层；指定 target_project 时只查该项目层。读取全局记忆可显式传 scope=global。',
   parameters: {
     type: 'object',
     properties: {
+      target_project: projectTargetProperty,
       key: { type: 'string', description: '记忆标识' },
       scope: scopeProperty(),
     },
@@ -128,9 +137,8 @@ export const readMemoryTool: ToolSpec = {
   category: 'memory',
   facet: '记忆',
   summary: '读取一条长期记忆',
-  targetExtractor: (a) => (typeof a.key === 'string' ? a.key : null),
-  // 读取记忆无需授权：读取对象是用户自己的记忆文件。
-  permissionEffect: 'internal_control',
+  targetExtractor: memoryTarget,
+  permissionEffect: (args) => (args.target_project != null ? 'read' : 'internal_control'),
   parallelSafe: true,
   resourceKeys: (a) => [`memory:${String(a.key ?? '*')}`],
 
@@ -141,15 +149,24 @@ export const readMemoryTool: ToolSpec = {
     if (args.scope !== undefined && !requested) {
       return { status: 'failure', message: 'scope 只能是 project 或 global' }
     }
-    const found = requested
-      ? await readFromScope(scopeRoots(ctx.workspaceRoot), requested, key)
-      : await readScoped(scopeRoots(ctx.workspaceRoot), key)
+    const project = await resolveProjectTarget(ctx, args)
+    const roots = scopeRoots(project)
+    const found =
+      args.target_project != null
+        ? await readMemoryFile(await memoryFile(project, 'project', key), 'project')
+        : requested
+          ? await readFromScope(roots, requested, key)
+          : await readScoped(roots, key)
     if (found === null) {
       return { status: 'failure', message: `没有名为 ${key} 的记忆`, errorKind: 'not_found' }
     }
     // 正文只放在 message 中：data 中再放一份会使同一段正文占用两份额度。
     // 用户手动修改的记忆文件不受长度上限约束，超出额度时存入正文库，供分段读取。
-    const data = { key, scope: found.scope }
+    const data = {
+      key,
+      scope: found.scope,
+      ...(args.target_project != null ? { target_project: project } : {}),
+    }
     return deliverReadable(ctx, {
       toolName: 'read_memory',
       sourceType: 'memory',
@@ -166,7 +183,7 @@ export const writeMemoryTool: ToolSpec = {
     brief: '将用户纠正或认可的做法、工作习惯保存为跨任务复用且无法从文件取得的规则，默认写入项目层',
   },
   description:
-    '写入或覆盖一条长期记忆。项目层记忆的首行列入本工作区后续每个会话的上下文，全局层列入所有工作区。' +
+    '写入或覆盖一条长期记忆。项目层记忆的首行列入所属项目后续每个会话的上下文，全局层列入所有工作区。' +
     '写入条件有两项：该信息在后续会话执行其他任务时仍然适用；该信息无法从工作区的文件、代码、文档或技能中读取。' +
     '主要写入时机是用户纠正做法、否定方案、认可某一做法或说明其工作习惯之时；写入时将本次纠正提炼为适用于其他任务的规则，' +
     '例如记为「用户已指定的参数，未经确认不更改」，而非「某任务的某参数取某值」。' +
@@ -176,6 +193,7 @@ export const writeMemoryTool: ToolSpec = {
   parameters: {
     type: 'object',
     properties: {
+      target_project: projectTargetProperty,
       key: { type: 'string', description: '记忆标识' },
       content: {
         type: 'string',
@@ -191,7 +209,7 @@ export const writeMemoryTool: ToolSpec = {
   category: 'memory',
   facet: '记忆',
   summary: '写入或覆盖一条长期记忆',
-  targetExtractor: (a) => (typeof a.key === 'string' ? a.key : null),
+  targetExtractor: memoryTarget,
   permissionEffect: 'write',
   parallelSafe: false,
   resourceKeys: (a) => [`memory:${String(a.key ?? '*')}`],
@@ -211,23 +229,24 @@ export const writeMemoryTool: ToolSpec = {
     const scope = writableScope(args.scope)
     if (!scope) return { status: 'failure', message: 'scope 只能是 project 或 global' }
 
-    const dir = scopeDir(scopeRoots(ctx.workspaceRoot), scope, MEMORY_SUBDIR)
-    if (dir === null) return { status: 'failure', message: '该层不可写' }
+    const project = await resolveProjectTarget(ctx, args)
+    const file = await memoryFile(project, scope, key)
+    const dir = dirname(file)
     const existing = await listEntries(dir, scope)
     if (existing.length >= MAX_ENTRIES && !existing.some((e) => e.key === key)) {
       return { status: 'failure', message: `记忆已达 ${MAX_ENTRIES} 条上限，先删除不再需要的记忆` }
     }
-    const file = await memoryFile(ctx.workspaceRoot, scope, key)
     await mkdir(dir, { recursive: true })
     await writeFile(file, `${content}\n`, 'utf8')
     const replaced = existing.some((e) => e.key === key)
+    const path = scope === 'project' ? displayPath(ctx.workspaceRoot, file) : file
     return {
       status: 'success',
-      message: `已写入${scope === 'global' ? '全局' : '项目'}记忆 ${key}`,
+      message: `已写入${scope === 'global' ? '全局' : '项目'}记忆 ${key}：${path}`,
       data: { key, scope, path: file, replaced },
       fileChanges: [
         {
-          path: scope === 'project' ? join(MEMORY_DIR, `${key}.md`).replaceAll('\\', '/') : file,
+          path,
           changeType: replaced ? 'modified' : 'created',
           additions: content.split('\n').length,
           deletions: 0,
@@ -244,6 +263,7 @@ export const deleteMemoryTool: ToolSpec = {
   parameters: {
     type: 'object',
     properties: {
+      target_project: projectTargetProperty,
       key: { type: 'string', description: '记忆标识' },
       scope: scopeProperty(),
     },
@@ -254,7 +274,7 @@ export const deleteMemoryTool: ToolSpec = {
   category: 'memory',
   facet: '记忆',
   summary: '删除一条长期记忆',
-  targetExtractor: (a) => (typeof a.key === 'string' ? a.key : null),
+  targetExtractor: memoryTarget,
   permissionEffect: 'delete',
   parallelSafe: true,
   resourceKeys: (a) => [`memory:${String(a.key ?? '*')}`],
@@ -264,20 +284,21 @@ export const deleteMemoryTool: ToolSpec = {
     if (!key) return { status: 'failure', message: 'key 为空或全部为非法字符' }
     const scope = writableScope(args.scope)
     if (!scope) return { status: 'failure', message: 'scope 只能是 project 或 global' }
-    const file = await memoryFile(ctx.workspaceRoot, scope, key)
+    const project = await resolveProjectTarget(ctx, args)
+    const file = await memoryFile(project, scope, key)
     const ok = await unlink(file).then(
       () => true,
       () => false,
     )
+    const path = scope === 'project' ? displayPath(ctx.workspaceRoot, file) : file
     return ok
       ? {
           status: 'success',
-          message: `已删除${scope === 'global' ? '全局' : '项目'}记忆 ${key}`,
+          message: `已删除${scope === 'global' ? '全局' : '项目'}记忆 ${key}：${path}`,
           data: { key, scope, path: file },
           fileChanges: [
             {
-              path:
-                scope === 'project' ? join(MEMORY_DIR, `${key}.md`).replaceAll('\\', '/') : file,
+              path,
               changeType: 'deleted',
               additions: 0,
               deletions: 0,
@@ -296,6 +317,7 @@ export const moveMemoryTool: ToolSpec = {
   parameters: {
     type: 'object',
     properties: {
+      target_project: projectTargetProperty,
       key: { type: 'string', description: '记忆标识' },
       from_scope: scopeProperty(),
       to_scope: scopeProperty(),
@@ -307,7 +329,7 @@ export const moveMemoryTool: ToolSpec = {
   category: 'memory',
   facet: '记忆',
   summary: '在项目层与全局层之间迁移记忆',
-  targetExtractor: (a) => (typeof a.key === 'string' ? a.key : null),
+  targetExtractor: memoryTarget,
   permissionEffect: 'delete',
   parallelSafe: false,
   resourceKeys: (a) => [
@@ -323,8 +345,9 @@ export const moveMemoryTool: ToolSpec = {
     if (!from || !to) return { status: 'failure', message: '作用域只能是 project 或 global' }
     if (from === to) return { status: 'failure', message: '迁移的来源层和目标层不能相同' }
 
-    const source = await memoryFile(ctx.workspaceRoot, from, key)
-    const target = await memoryFile(ctx.workspaceRoot, to, key)
+    const project = await resolveProjectTarget(ctx, args)
+    const source = await memoryFile(project, from, key)
+    const target = await memoryFile(project, to, key)
     const content = await readFile(source, 'utf8').catch(() => null)
     if (content === null) {
       return {
@@ -355,7 +378,7 @@ export const moveMemoryTool: ToolSpec = {
 
     return {
       status: 'success',
-      message: `已把记忆 ${key} 从 ${from} 层迁移到 ${to} 层，只保留目标副本`,
+      message: `已把记忆 ${key} 从 ${from} 层迁移到 ${to} 层：${source} → ${target}`,
       data: { key, from_scope: from, to_scope: to, from_path: source, to_path: target },
     }
   },
@@ -434,6 +457,10 @@ export async function readFromScope(
 ): Promise<{ content: string; scope: Scope } | null> {
   const dir = scopeDir(roots, scope, MEMORY_SUBDIR)
   if (dir === null) return null
-  const content = await readFile(join(dir, `${key}.md`), 'utf8').catch(() => null)
+  return readMemoryFile(join(dir, `${key}.md`), scope)
+}
+
+async function readMemoryFile(file: string, scope: WritableScope) {
+  const content = await readFile(file, 'utf8').catch(() => null)
   return content === null ? null : { content, scope }
 }

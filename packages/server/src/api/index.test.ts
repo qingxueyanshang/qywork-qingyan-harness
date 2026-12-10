@@ -1624,15 +1624,13 @@ describe('工具清单', () => {
     }
   })
 
-  /**
-   * 权限效果只有 `personalize` 与 `pet` 按参数区分（读取为 read，修改为 write，见 `resolvePermissionEffect`），
-   * 其余固定：该列是安全边界，不固定的工具须逐个列出。
-   */
-  test('只有外观的两个工具按参数区分权限效果，其余固定', async () => {
-    const appearance = ['personalize', 'pet']
-    for (const row of await tools()) {
-      if (row.permissionEffect === '不固定') expect(appearance).toContain(row.name)
-    }
+  test('只有外观操作与可指定项目的资源读取按参数区分权限效果', async () => {
+    // 默认资源读取沿用会话内部操作；显式指定项目时必须按 read 裁决。
+    const varying = (await tools())
+      .filter((row) => row.permissionEffect === '不固定')
+      .map((row) => row.name)
+      .sort()
+    expect(varying).toEqual(['personalize', 'pet', 'read_memory', 'read_skill'])
   })
 })
 

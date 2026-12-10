@@ -18,9 +18,9 @@
  * 目标冲突时不修改来源，成功后不保留两份副本。
  */
 
-import { cp, mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
-import { basename, join, resolve } from 'node:path'
-import type { ToolSpec } from '@qywork/agent'
+import { cp, lstat, mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
+import { basename, dirname, join, resolve } from 'node:path'
+import type { ToolContext, ToolSpec } from '@qywork/agent'
 import { type CloudSkill, isSkillDescription, parseSkillFrontmatter } from '@qywork/core'
 import { CloudSkillPort, LockedSkillsPort } from './cloud-skills/port.ts'
 import {
@@ -30,6 +30,7 @@ import {
   readCloudFile,
 } from './cloud-skills/source.ts'
 import { resolveInWorkspace, resolveWritablePath, rootsOf } from './paths.ts'
+import { projectTargetProperty, resolveProjectTarget } from './project-target.ts'
 import {
   type Scope,
   type ScopedItem,
@@ -66,7 +67,11 @@ export interface SkillMeta {
  * 单个技能损坏（缺少 SKILL.md、前置元信息有误）时只跳过该技能，不影响其余技能：
  * 一个有误的技能包不应使整个技能体系不可用。
  */
-export async function scanSkillDir(root: string, scope: Scope): Promise<SkillMeta[]> {
+export async function scanSkillDir(
+  root: string,
+  scope: Scope,
+  project?: string,
+): Promise<SkillMeta[]> {
   const names = await readdir(root).catch(() => [] as string[])
   const out: SkillMeta[] = []
 
@@ -75,7 +80,9 @@ export async function scanSkillDir(root: string, scope: Scope): Promise<SkillMet
     const s = await stat(dir).catch(() => null)
     if (!s?.isDirectory()) continue
 
-    const text = await readFile(join(dir, 'SKILL.md'), 'utf8').catch(() => null)
+    const markdown = join(dir, 'SKILL.md')
+    const file = project ? await resolveInWorkspace(project, markdown, { literal: true }) : markdown
+    const text = await readFile(file, 'utf8').catch(() => null)
     if (text === null) continue
 
     const meta = parseSkillFrontmatter(text)
@@ -174,12 +181,38 @@ function skillRoot(workspaceRoot: string, scope: WritableScope): string {
   return root
 }
 
+async function skillProject(ctx: ToolContext, args: Record<string, unknown>): Promise<string> {
+  const project = await resolveProjectTarget(ctx, args)
+  if (args.target_project != null) {
+    // 安装事务在 .agents 中暂存，再将完整目录移入 skills；两个目录均须位于项目内。
+    await resolveWritablePath(project, dirname(SKILLS_DIR))
+    await resolveWritablePath(project, SKILLS_DIR)
+  }
+  return project
+}
+
+/** 不将已安装技能中的链接复制到另一项目或临时目录。 */
+async function rejectSkillLink(path: string): Promise<boolean> {
+  if ((await lstat(path)).isSymbolicLink()) throw new Error(`技能包含符号链接：${path}`)
+  return true
+}
+
+function skillTarget(args: Record<string, unknown>): string | null {
+  const item = args.name ?? args.path
+  if (typeof item !== 'string') return null
+  return typeof args.target_project === 'string' ? `${item}（${args.target_project}）` : item
+}
+
 export const readSkillTool: ToolSpec = {
   name: 'read_skill',
-  description: '读取一个技能的完整内容（操作步骤）。名称取自上下文末尾的技能索引。',
+  description:
+    '读取技能的完整操作步骤。默认按当前会话的技能索引读取；指定 target_project 时只查该项目的本地技能。',
   parameters: {
     type: 'object',
-    properties: { name: { type: 'string', description: '技能名称' } },
+    properties: {
+      name: { type: 'string', description: '技能名称' },
+      target_project: projectTargetProperty,
+    },
     required: ['name'],
     additionalProperties: false,
   },
@@ -187,8 +220,8 @@ export const readSkillTool: ToolSpec = {
   category: 'skills',
   facet: '技能',
   summary: '读取一个技能的完整操作步骤',
-  targetExtractor: (a) => (typeof a.name === 'string' ? a.name : null),
-  permissionEffect: 'internal_control',
+  targetExtractor: skillTarget,
+  permissionEffect: (args) => (args.target_project != null ? 'read' : 'internal_control'),
   parallelSafe: true,
   resourceKeys: (a) => [`skill:${String(a.name ?? '')}`],
 
@@ -196,7 +229,11 @@ export const readSkillTool: ToolSpec = {
     const wanted = String(args.name ?? '').trim()
     if (!wanted) return { status: 'failure', message: '缺少 name' }
 
-    const skills = await scanSkills(ctx.workspaceRoot, ctx.port(CloudSkillPort)?.packages ?? [])
+    const project = await skillProject(ctx, args)
+    const localOnly = args.target_project != null
+    const skills = localOnly
+      ? await scanSkillDir(skillRoot(project, 'project'), 'project', project)
+      : await scanSkills(project, ctx.port(CloudSkillPort)?.packages ?? [])
     // 「技能名/相对路径」读取内置技能中的其他文件（参考文档等），与 read_file 读取 `cloud-skill://<技能>/<路径>` 相同。
     // 模型读取 SKILL.md 中引用的文件时常以这种写法调用本工具；本地技能的文件经 read_file 按目录读取。
     const slash = wanted.indexOf('/')
@@ -210,8 +247,10 @@ export const readSkillTool: ToolSpec = {
       if ('status' in target) return target
       return readCloudFile(ctx, target, {})
     }
-    const hit = skills.find((s) => s.name === wanted || s.dir.endsWith(wanted))
-    if (!hit && ctx.port(LockedSkillsPort)?.packages.some((p) => p.name === wanted)) {
+    const hit = skills.find(
+      (s) => s.name === wanted || (localOnly ? basename(s.dir) === wanted : s.dir.endsWith(wanted)),
+    )
+    if (!hit && !localOnly && ctx.port(LockedSkillsPort)?.packages.some((p) => p.name === wanted)) {
       return {
         status: 'failure',
         message: `内置技能 ${wanted} 只能由账号订阅的模型使用，本轮使用的不是账号订阅的模型。需要用户在模型下拉列表中切换到账号订阅的模型，然后重新发送消息。`,
@@ -245,7 +284,11 @@ export const readSkillTool: ToolSpec = {
           }
         : read
     }
-    const text = await readFile(join(hit.dir, 'SKILL.md'), 'utf8').catch(() => null)
+    const markdown = join(hit.dir, 'SKILL.md')
+    const file = localOnly
+      ? await resolveInWorkspace(project, markdown, { literal: true })
+      : markdown
+    const text = await readFile(file, 'utf8').catch(() => null)
     if (text === null) {
       return { status: 'failure', message: `技能 ${wanted} 的 SKILL.md 读取失败` }
     }
@@ -271,6 +314,7 @@ export const writeSkillTool: ToolSpec = {
       name: { type: 'string', description: '技能名称' },
       description: { type: 'string', description: '一句话说明何时使用这个技能' },
       content: { type: 'string', description: '操作指南正文，不含 YAML 前置元信息' },
+      target_project: projectTargetProperty,
       scope: scopeProperty(),
       files: {
         type: 'array',
@@ -293,7 +337,7 @@ export const writeSkillTool: ToolSpec = {
   category: 'skills',
   facet: '技能',
   summary: '创建或更新一个技能',
-  targetExtractor: (a) => (typeof a.name === 'string' ? a.name : null),
+  targetExtractor: skillTarget,
   permissionEffect: 'write',
   parallelSafe: false,
   resourceKeys: (a) => [`skill:${String(a.scope ?? 'project')}:${String(a.name ?? '*')}`],
@@ -324,15 +368,20 @@ export const writeSkillTool: ToolSpec = {
     }
 
     const markdown = `---\nname: ${JSON.stringify(name)}\ndescription: ${JSON.stringify(description)}\n---\n\n${content}\n`
+    const project = await skillProject(ctx, args)
     try {
       const receipt = await commitSkillDirectory(
-        ctx.workspaceRoot,
+        project,
         scope,
         dirName,
         true,
         async (stage, existing) => {
-          if (await stat(existing).catch(() => null)) await cp(existing, stage, { recursive: true })
-          else await mkdir(stage)
+          if (await stat(existing).catch(() => null)) {
+            await cp(existing, stage, {
+              recursive: true,
+              ...(args.target_project != null ? { filter: rejectSkillLink } : {}),
+            })
+          } else await mkdir(stage)
           await writeFile(join(stage, 'SKILL.md'), markdown, 'utf8')
           for (const file of files) {
             const dest = await resolveWritablePath(stage, file.path)
@@ -344,7 +393,7 @@ export const writeSkillTool: ToolSpec = {
       const { replaced } = receipt
       return {
         status: receipt.cleanupError ? 'failure' : 'success',
-        message: `已${replaced ? '更新' : '创建'}${scope === 'global' ? '全局' : '项目'}技能 ${name}；${receipt.active ? '扫描与读取已验证' : `当前生效的是 ${receipt.effective.dir}`}${receipt.cleanupError ? `；${receipt.cleanupError}` : ''}`,
+        message: `已${replaced ? '更新' : '创建'}${scope === 'global' ? '全局' : '项目'}技能 ${name}：${receipt.dir}；${receipt.active ? '扫描与读取已验证' : `当前生效的是 ${receipt.effective.dir}`}${receipt.cleanupError ? `；${receipt.cleanupError}` : ''}`,
         data: {
           ...receipt,
           files: ['SKILL.md', ...files.map((f) => f.path)],
@@ -365,6 +414,7 @@ export const moveSkillTool: ToolSpec = {
     type: 'object',
     properties: {
       name: { type: 'string', description: '技能名称或技能目录名' },
+      target_project: projectTargetProperty,
       from_scope: scopeProperty(),
       to_scope: scopeProperty(),
     },
@@ -375,7 +425,7 @@ export const moveSkillTool: ToolSpec = {
   category: 'skills',
   facet: '技能',
   summary: '在项目层与全局层之间迁移技能',
-  targetExtractor: (a) => (typeof a.name === 'string' ? a.name : null),
+  targetExtractor: skillTarget,
   permissionEffect: 'delete',
   parallelSafe: false,
   resourceKeys: (a) => [
@@ -391,8 +441,13 @@ export const moveSkillTool: ToolSpec = {
     if (!from || !to) return { status: 'failure', message: '作用域只能是 project 或 global' }
     if (from === to) return { status: 'failure', message: '迁移的来源层和目标层不能相同' }
 
-    const fromRoot = skillRoot(ctx.workspaceRoot, from)
-    const sourceSkills = await scanSkillDir(fromRoot, from)
+    const project = await skillProject(ctx, args)
+    const fromRoot = skillRoot(project, from)
+    const sourceSkills = await scanSkillDir(
+      fromRoot,
+      from,
+      args.target_project != null && from === 'project' ? project : undefined,
+    )
     const hit = sourceSkills.find((s) => s.name === wanted || basename(s.dir) === wanted)
     if (!hit) {
       return {
@@ -401,20 +456,31 @@ export const moveSkillTool: ToolSpec = {
         errorKind: 'not_found',
       }
     }
-    const target = join(skillRoot(ctx.workspaceRoot, to), basename(hit.dir))
     try {
       const receipt = await commitSkillDirectory(
-        ctx.workspaceRoot,
+        project,
         to,
         basename(hit.dir),
         false,
-        (stage) => cp(hit.dir, stage, { recursive: true, errorOnExist: true, force: false }),
+        (stage) =>
+          cp(hit.dir, stage, {
+            recursive: true,
+            errorOnExist: true,
+            force: false,
+            ...(args.target_project != null ? { filter: rejectSkillLink } : {}),
+          }),
         hit.dir,
       )
       return {
         status: receipt.cleanupError ? 'failure' : 'success',
-        message: `已把技能 ${hit.name} 从 ${from} 层迁移到 ${to} 层，只保留目标副本；扫描与读取已验证${receipt.cleanupError ? `；${receipt.cleanupError}` : ''}`,
-        data: { ...receipt, from_scope: from, to_scope: to, from_dir: hit.dir, to_dir: target },
+        message: `已把技能 ${hit.name} 从 ${from} 层迁移到 ${to} 层：${hit.dir} → ${receipt.dir}；扫描与读取已验证${receipt.cleanupError ? `；${receipt.cleanupError}` : ''}`,
+        data: {
+          ...receipt,
+          from_scope: from,
+          to_scope: to,
+          from_dir: hit.dir,
+          to_dir: receipt.dir,
+        },
       }
     } catch (error) {
       return { status: 'failure', message: `迁移技能失败：${String(error)}` }
@@ -430,7 +496,11 @@ export const importSkillTool: ToolSpec = {
   parameters: {
     type: 'object',
     properties: {
-      path: { type: 'string', description: '本机技能目录或 ZIP 路径，可直接使用当前会话附件' },
+      path: {
+        type: 'string',
+        description: '本机技能目录或 ZIP 路径；相对路径以当前会话工作区为基准，可使用当前会话附件',
+      },
+      target_project: projectTargetProperty,
       scope: scopeProperty(),
       replace: { type: 'boolean', description: '用户已授权替换同目录旧版本' },
     },
@@ -441,7 +511,7 @@ export const importSkillTool: ToolSpec = {
   category: 'skills',
   facet: '技能',
   summary: '导入技能目录或 ZIP 并验证生效',
-  targetExtractor: (a) => (typeof a.path === 'string' ? a.path : null),
+  targetExtractor: skillTarget,
   permissionEffect: 'write',
   parallelSafe: false,
   resourceKeys: (a) => [`skill:${String(a.scope ?? 'project')}:*`],
@@ -450,6 +520,7 @@ export const importSkillTool: ToolSpec = {
     if (!scope) return { status: 'failure', message: 'scope 只能是 project 或 global' }
     const path = String(args.path ?? '').trim()
     if (!path) return { status: 'failure', message: '缺少 path' }
+    const project = await skillProject(ctx, args)
     try {
       const requested = resolve(ctx.workspaceRoot, path)
       const bound = ctx
@@ -458,7 +529,7 @@ export const importSkillTool: ToolSpec = {
       const source = bound
         ? await realpath(requested)
         : await resolveInWorkspace(rootsOf(ctx), path, { mustExist: true })
-      const result = await importSkills(ctx.workspaceRoot, scope, source, args.replace === true)
+      const result = await importSkills(project, scope, source, args.replace === true)
       return {
         status: result.ok ? 'success' : 'failure',
         message: [

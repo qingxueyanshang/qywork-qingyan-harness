@@ -1,4 +1,6 @@
+/** 覆盖 MCP 配置工具的参数、回执及迁移与启用的命令核验。 */
 import { describe, expect, test } from 'bun:test'
+import { resolve } from 'node:path'
 import type { ToolContext } from '@qywork/agent'
 import { Ports, provide, ToolRegistry } from '@qywork/agent'
 import { DEFAULT_DENSITY } from '@qywork/ai'
@@ -89,6 +91,53 @@ describe('模型侧 MCP 配置工具', () => {
     )
     expect(bad.message).toBe('config_json 须为 JSON 对象，收到的是数组')
     expect(received).toHaveLength(1)
+  })
+
+  test('迁移与启用在命令核验前拒绝其他项目，不使用当前项目的同名服务', async () => {
+    const events: string[] = []
+    const port: McpConfigPort = {
+      writeServer: async () => ({ ok: false }),
+      commandLineOf: async ({ scope }) => {
+        events.push(`lookup:${scope}`)
+        return 'fixture-command'
+      },
+      moveServer: async () => {
+        events.push('move')
+        return { ok: false }
+      },
+      enableServer: async () => {
+        events.push('enable')
+        return { ok: false }
+      },
+    }
+    const registry = new ToolRegistry()
+    registerBuiltinTools(registry, new Ports([provide(McpConfigPort, port)]))
+    const context: ToolContext = {
+      ...ctx(port),
+      workspaceRoot: resolve('current'),
+      requestPermission: async ({ command }) => {
+        events.push(`check:${command}`)
+        return { allowed: false, reason: '测试拒绝执行' }
+      },
+    }
+    for (const [tool, args] of [
+      ['move_mcp_server', { name: 'same', from_scope: 'project', to_scope: 'global' }],
+      ['enable_mcp_server', { name: 'same' }],
+    ] as const) {
+      const rejected = await registry.execute(
+        tool,
+        { ...args, target_project: resolve('other') },
+        context,
+      )
+      expect(rejected).toMatchObject({ status: 'failure', executed: false })
+      expect(rejected.message).toContain('目标项目的会话')
+      expect(events).toEqual([])
+      for (const local of [args, { ...args, target_project: context.workspaceRoot }]) {
+        const denied = await registry.execute(tool, local, context)
+        expect(denied).toMatchObject({ executed: false, errorKind: 'permission_denied' })
+        expect(events.splice(0)).toEqual(['lookup:project', 'check:fixture-command'])
+      }
+    }
   })
 
   test('迁移是单个端口动作，不由模型拆成先写入再删除两步', async () => {

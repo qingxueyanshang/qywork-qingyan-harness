@@ -15,12 +15,19 @@ export interface McpActivation {
  * 二者并实现该端口。未注入端口时不注册对应工具，避免出现必然失败的入口。
  */
 export interface McpConfigPort {
-  writeServer(input: { name: string; configJson: string; scope: 'project' | 'global' }): Promise<{
+  writeServer(input: {
+    name: string
+    configJson: string
+    scope: 'project' | 'global'
+    /** 已核验的显式项目根；其他项目仅保存配置，不确认或连接服务。 */
+    targetProject?: string
+  }): Promise<{
     ok: boolean
     error?: string
     path?: string
     replaced?: boolean
     saved?: boolean
+    savedOnly?: true
     activation?: McpActivation
   }>
   moveServer(input: {

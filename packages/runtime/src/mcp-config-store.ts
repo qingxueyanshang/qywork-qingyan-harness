@@ -6,13 +6,14 @@
  */
 
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join, relative } from 'node:path'
 import { type McpConfig, parseMcpConfig } from '@qywork/core'
 import { toolNamePrefix } from '@qywork/mcp'
 import {
   formatCommandLine,
   type McpActivation,
   type McpConfigPort,
+  resolveWritablePath,
   scopeDir,
   scopeRoots,
   withFileLocks,
@@ -216,7 +217,14 @@ export async function mcpServerNames(
 export function makeMcpConfigPort(workspaceRoot: string): McpConfigPort {
   return {
     async writeServer(input) {
-      return withFileLocks([configFile(workspaceRoot, input.scope)], async () => {
+      const { targetProject, scope } = input
+      if (targetProject !== undefined && (scope !== 'project' || !isAbsolute(targetProject))) {
+        return { ok: false, error: 'target_project 仅接受项目层的绝对根目录' }
+      }
+      const root = targetProject ?? workspaceRoot
+      const savedOnly = relative(workspaceRoot, root) !== ''
+      const file = configFile(root, scope)
+      return withFileLocks([file], async () => {
         let raw: unknown
         try {
           raw = JSON.parse(input.configJson)
@@ -225,21 +233,30 @@ export function makeMcpConfigPort(workspaceRoot: string): McpConfigPort {
         }
         const checked = validateServer(input.name, raw)
         if (!checked.ok) return { ok: false, error: checked.error }
-        const layer = await loadLayer(workspaceRoot, input.scope)
+        if (targetProject !== undefined) {
+          // 显式指定的目标只能是该项目自身的配置文件，不接受链接重定向。
+          try {
+            const actual = await resolveWritablePath(root, file, { literal: true })
+            if (relative(file, actual))
+              return { ok: false, error: '目标项目 MCP 配置路径指向其他位置' }
+          } catch (err) {
+            return { ok: false, error: `无法核验目标项目 MCP 配置路径：${String(err)}` }
+          }
+        }
+        const layer = await loadLayer(root, scope)
         if (!layer.ok) return { ok: false, error: layer.error }
-        const replaced = input.name in layer.doc.servers
+        const replaced = Object.hasOwn(layer.doc.servers, input.name)
         layer.doc.servers[input.name] = checked.value
         try {
           await saveLayer(layer.doc)
-          // 经工具写入即确认：auto 下其命令已经过 `decideCommand`。
+          const result = { ok: true, path: layer.doc.file, replaced, saved: true }
+          if (savedOnly) return { ...result, savedOnly: true }
+          // 本项目经工具写入即确认：auto 下其命令已经过 `decideCommand`。
           if (input.scope === 'project') {
             await approveMcpServers(workspaceRoot, { [input.name]: checked.value as ApprovedSpec })
           }
           return {
-            ok: true,
-            path: layer.doc.file,
-            replaced,
-            saved: true,
+            ...result,
             activation: await activate(workspaceRoot, input.scope === 'global', [input.name]),
           }
         } catch (err) {
