@@ -427,7 +427,7 @@ describe('generate_video', () => {
     expect(await taskHeldElsewhere(record)).toBe(false)
   })
 
-  test('取回必须提供任务路径，生成必须提供提示词；记录无效时不提交生成', async () => {
+  test('取回与生成缺少输入时拒绝；任务记录无效时不提交生成', async () => {
     const root = await mkdtemp(join(tmpdir(), 'qy-genv-'))
     const registry = new ToolRegistry()
     registerBuiltinTools(registry, new Ports(), { media: ['video'] })
@@ -464,6 +464,53 @@ test('只配置视频模型时只注册视频生成工具', () => {
   const imagesOnly = new ToolRegistry()
   registerBuiltinTools(imagesOnly, new Ports(), { media: ['image'] })
   expect(imagesOnly.has('retrieve_media')).toBe(true)
+})
+
+test('仅配置音频模型时可按任务号取回全部音频文件', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'qy-audio-results-'))
+  const registry = new ToolRegistry()
+  registerBuiltinTools(registry, new Ports(), { media: ['audio'] })
+  answer = {
+    ok: true,
+    provider: 'test',
+    model: 'sample',
+    files: [1, 2].map((n) => ({ bytes: Uint8Array.of(n), mime: 'audio/mpeg' })),
+  }
+  const res = await registry.execute(
+    'retrieve_media',
+    { task: 'task-1', type: 'audio', provider: 'test', model: 'sample' },
+    ctx(root),
+  )
+  expect(res.status).toBe('success')
+  expect(res.fileChanges?.map((f) => f.path)).toEqual([
+    expect.stringMatching(/\.mp3$/),
+    expect.stringMatching(/-2\.mp3$/),
+  ])
+  expect(calls.map((c) => c.resumeTaskId)).toEqual(['task-1'])
+})
+
+test('多文件工具回执列出每份文件的路径与类型', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'qy-tool-results-'))
+  const source = 'https://example.com/input'
+  const params_json = JSON.stringify({ source })
+  const c = ctx(root)
+  const files = ['video/mp4', 'application/x-subrip', 'audio/mpeg'].map((mime, i) => ({
+    mime,
+    bytes: Uint8Array.of(i + 1),
+  }))
+  answer = { ok: true, provider: 'test', model: 'sample', files }
+  const out = await generateVideoTool.fn({ prompt: '', params_json, output: 'clip.mp4' }, c)
+  const paths = ['clip.mp4', 'clip-2.srt', 'clip-3.mp3']
+  expect(out.data).toMatchObject({
+    files: files.map((f, i) => ({ path: paths[i], mime: f.mime, bytes: 1 })),
+  })
+  expect(out.fileChanges?.map((f) => f.path)).toEqual(paths)
+  answer = { ok: true, provider: 'test', model: 'sample', files: files.slice(-1) }
+  expect((await generateAudioTool.fn({ params_json }, c)).status).toBe('success')
+  expect(calls.map((c) => [c.prompt, c.params])).toEqual([
+    ['', { source }],
+    ['', { source }],
+  ])
 })
 
 describe('generate_audio', () => {

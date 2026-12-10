@@ -26,6 +26,7 @@ import {
   compilePrompt,
   displayNameOf,
   type GenerateOutput,
+  hasGenerationInput,
   inputsOf,
   isChatOutput,
   isInlineVideo,
@@ -79,8 +80,7 @@ function videoOf(files: GeneratedFile[]): GeneratedFile {
 }
 
 /**
- * 视频对应的版本改为指向产物；随视频返回的尾帧图各添加一个节点，名称为 `<卡片名>_尾帧`，位于卡片右侧，
- * 下一段可直接以它作为首帧。`sizes` 是各产物的像素宽高（`sizesOf`），节点框按它确定比例。
+ * 主片替换占位版本，随片文件放在卡片右侧；尾帧图保留原名称，可作为下一段的首帧。
  */
 function settleVideo(
   doc: CanvasDoc,
@@ -92,14 +92,14 @@ function settleVideo(
   const video = videoOf(files)
   const settled = settleVersion(doc, nodeId, versionId, video.path, sizes.get(video.path))
   const node = settled.ok ? settled.doc.nodes.find((n) => n.id === nodeId) : undefined
-  const frames = files.filter((f) => f !== video && f.mime.startsWith('image/'))
-  if (!settled.ok || !node || frames.length === 0) return settled
+  const attachments = files.filter((f) => f !== video)
+  if (!settled.ok || !node || !attachments.length) return settled
   return applyCanvasOps(
     settled.doc,
-    frames.map((f) => ({
+    attachments.map((f) => ({
       op: 'add_file' as const,
       path: f.path,
-      name: `${displayNameOf(node)}_尾帧`,
+      ...(f.mime.startsWith('image/') ? { name: `${displayNameOf(node)}_尾帧` } : {}),
       beside: node.id,
       ...sizeField(sizes.get(f.path)),
     })),
@@ -462,7 +462,7 @@ export class CanvasRuns {
   }
 
   /**
-   * 运行一张生成卡。运行中（未给出 `join`）、输入尚无结果、提示词为空均在返回之前以 `CanvasFailure` 抛出；
+   * 运行一张生成卡。运行中（未给出 `join`）、输入尚无结果、缺少生成内容均在返回之前以 `CanvasFailure` 抛出；
    * 返回的 `done` 在生成结束且画布回写之后兑现，不会拒绝。
    *
    * 提交之前写入任务记录并追加一个引用它的占位版本（所有类别相同），结束时按引用该记录的版本写回（`cardsOf`）：
@@ -482,7 +482,6 @@ export class CanvasRuns {
     }
     if (opts.rejectPending && node.versions.some((v) => v.path.endsWith(TASK_SUFFIX)))
       throw new CanvasFailure('已有待取回版本，请使用 retrieve_canvas，不要重复提交生成', 409)
-    if (!node.prompt.trim()) throw new CanvasFailure(`「${node.name}」的提示词为空`, 422)
     const inputs: CanvasMade['inputs'] = []
     // art 在当前页面上修改：当前版本的文件作为第一项参考输入。文件已不存在时从头生成。
     const page =
@@ -531,6 +530,8 @@ export class CanvasRuns {
           inputs.filter((i) => i.role === 'reference').length,
         )
       : node.params
+    if (!hasGenerationInput(node.prompt, params, specs ?? []))
+      throw new CanvasFailure(`「${node.name}」的提示词为空`, 422)
     const made = (provider: string, model: string): CanvasMade => ({
       prompt,
       provider,

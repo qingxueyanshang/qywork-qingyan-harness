@@ -209,6 +209,7 @@ const EXT_MIME: Record<string, string> = {
   // `<img>` 只按 `image/svg+xml` 渲染 SVG，以 `text/plain` 或 `application/octet-stream` 返回时加载失败。
   '.svg': 'image/svg+xml',
   '.pdf': 'application/pdf',
+  '.srt': 'application/x-subrip',
   '.mp3': 'audio/mpeg',
   '.wav': 'audio/wav',
   '.ogg': 'audio/ogg',

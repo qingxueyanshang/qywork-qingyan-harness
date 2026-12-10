@@ -609,11 +609,11 @@ export function textReferenceProblems(
   return problems
 }
 
-const TEXT_RE = /\.(md|txt)$/i
+const TEXT_RE = /\.(md|txt|srt)$/i
 const ART_RE = /\.html?$/i
 
 /**
- * 工作区文件放到画布上时的显示类别：图片、视频、音频按媒体显示，HTML 按 Art 运行，`.md` / `.txt` 显示正文，
+ * 工作区文件放到画布上时的显示类别：图片、视频、音频按媒体显示，HTML 按 Art 运行，`.md` / `.txt` / `.srt` 显示正文，
  * 其余返回 null（只显示文件名）。与生成卡的类别一一对应：生成卡的产物按同一类别显示。
  */
 export type CanvasFileKind = GenerateOutput

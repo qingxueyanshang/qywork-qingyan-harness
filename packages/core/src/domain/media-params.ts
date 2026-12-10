@@ -53,6 +53,27 @@ export function mediaOperationFor(
 
 export type MediaParamValue = string | number | boolean
 
+/** 媒体模型可从参数中的 HTTP(S) 地址取得输入；文本和设计稿仍需提示词。 */
+export function hasGenerationInput(
+  prompt: string,
+  params: Record<string, unknown>,
+  specs: readonly MediaParamDefinition[],
+): boolean {
+  return (
+    !!prompt.trim() ||
+    specs.some((p) => {
+      const v = params[p.name]
+      return (
+        p.inputUrl === true &&
+        p.type === 'string' &&
+        typeof v === 'string' &&
+        /^https?:\/\//i.test(v.trim()) &&
+        URL.canParse(v)
+      )
+    })
+  )
+}
+
 export interface MediaSizeLimits {
   minPixels: number
   maxPixels: number
@@ -81,6 +102,8 @@ export interface MediaParamDefinition extends MediaParamLimits {
   valueDescriptions?: Readonly<Record<string, string>>
   valueSamples?: Readonly<Record<string, { url: string; label?: string }>>
   type: 'enum' | 'integer' | 'number' | 'string' | 'boolean'
+  /** 源文件的 HTTP(S) 地址；显式提供该参数时可省略提示词。 */
+  inputUrl?: true
   auto?: number
   pattern?: string
   presets?: readonly string[]

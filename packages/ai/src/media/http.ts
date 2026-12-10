@@ -540,8 +540,8 @@ export async function download(
           if (res.ok) {
             const bytes = new Uint8Array(await res.arrayBuffer())
             await partial?.remove()
-            const header = res.headers.get('content-type')?.split(';')[0]?.trim()
-            return { bytes, mime: sniffMime(bytes) ?? header ?? 'application/octet-stream' }
+            const header = res.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()
+            return { bytes, mime: sniffMime(bytes, header) ?? header ?? 'application/octet-stream' }
           }
           const location = res.headers.get('location')
           await res.body?.cancel()
@@ -744,12 +744,17 @@ function magic(bytes: Uint8Array, text: string, offset = 0): boolean {
  * 按文件头识别格式。接口返回的 base64 不含类型，下载地址的 content-type 也常为
  * `application/octet-stream`；识别错误会使写入磁盘的扩展名错误，预览按扩展名无法识别该文件。
  */
-export function sniffMime(bytes: Uint8Array): string | null {
+export function sniffMime(bytes: Uint8Array, declared?: string): string | null {
   if (bytes[0] === 0x89 && magic(bytes, 'PNG', 1)) return 'image/png'
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg'
   if (magic(bytes, 'RIFF') && magic(bytes, 'WEBP', 8)) return 'image/webp'
   if (magic(bytes, 'RIFF') && magic(bytes, 'WAVE', 8)) return 'audio/wav'
-  if (magic(bytes, 'ftyp', 4)) return magic(bytes, 'qt', 8) ? 'video/quicktime' : 'video/mp4'
+  if (magic(bytes, 'ftyp', 4)) {
+    if (magic(bytes, 'qt', 8)) return 'video/quicktime'
+    // 音轨和视频可使用同一 MP4 容器标识，此时按文件响应的类型区分。
+    return magic(bytes, 'M4A ', 8) || declared === 'audio/mp4' ? 'audio/mp4' : 'video/mp4'
+  }
+  if (bytes[0] === 0xff && ((bytes[1] ?? 0) & 0xf6) === 0xf0) return 'audio/aac'
   if (magic(bytes, 'ID3') || (bytes[0] === 0xff && ((bytes[1] ?? 0) & 0xe0) === 0xe0)) {
     return 'audio/mpeg'
   }

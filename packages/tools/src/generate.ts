@@ -65,6 +65,9 @@ const EXTENSION: Record<string, string> = {
   'video/mp4': '.mp4',
   'video/quicktime': '.mov',
   'audio/mpeg': '.mp3',
+  'audio/mp4': '.m4a',
+  'application/x-subrip': '.srt',
+  'text/plain': '.txt',
   'audio/wav': '.wav',
   'audio/ogg': '.opus',
   'audio/aac': '.aac',
@@ -769,10 +772,14 @@ function commonArgs(args: Record<string, unknown>):
       output: string | undefined
     }
   | ToolOutcome {
-  const prompt = text(args.prompt)
-  if (!prompt) return failure('prompt 不能为空', 'invalid_tool_arguments')
   const params = parseParams(args.params_json)
   if (typeof params === 'string') return failure(params, 'invalid_tool_arguments')
+  const prompt = text(args.prompt) ?? ''
+  if (
+    (args.prompt != null && typeof args.prompt !== 'string') ||
+    (!prompt && Object.keys(params).length === 0)
+  )
+    return failure('须提供生成文本或 URL 参数', 'invalid_tool_arguments')
   const provider = text(args.provider)
   const model = text(args.model)
   if ((provider === undefined) !== (model === undefined)) {
@@ -903,6 +910,7 @@ function callFields(ctx: ToolContext, tool: string): Record<string, string> {
 /** 三个生成工具共用的参数说明。 */
 const PARAMS_NOTE =
   'params_json 仅使用该类别模型参数表中所选模型列出的参数，取值依据用户要求或自行判断，无需设置的参数省略。' +
+  '使用参数表标明的源文件 URL 时可省略生成文本。' +
   'provider 与 model 须取自该表的同一行；两者均省略时使用标为（默认）的模型；该类别没有标为（默认）的模型时须写明 provider 与 model。'
 
 /**
@@ -951,7 +959,6 @@ export const generateImageTool: ToolSpec = backgroundable(
           description: `输出文件的工作区路径；生成多张时自第二张起追加 -2、-3 后缀；省略时写入 ${DEFAULT_DIR}/`,
         },
       },
-      required: ['prompt'],
       additionalProperties: false,
     },
     verb: '生成',
@@ -1028,7 +1035,6 @@ export const generateVideoTool: ToolSpec = backgroundable(
           description: `输出文件的工作区路径；省略时写入 ${DEFAULT_DIR}/`,
         },
       },
-      required: ['prompt'],
       additionalProperties: false,
     },
     verb: '生成',
@@ -1169,7 +1175,6 @@ export const generateAudioTool: ToolSpec = backgroundable(
           description: `输出文件的工作区路径；省略时写入 ${DEFAULT_DIR}/`,
         },
       },
-      required: ['text'],
       additionalProperties: false,
     },
     verb: '生成',

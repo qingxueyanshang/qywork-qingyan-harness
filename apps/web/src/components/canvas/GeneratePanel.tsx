@@ -22,6 +22,7 @@ import {
   fitBox,
   formatMoney,
   type GenerateOutput,
+  hasGenerationInput,
   isChatOutput,
   isInlineAudio,
   isInlineImage,
@@ -485,6 +486,7 @@ export function GeneratePanel(props: {
       edges().filter((e) => e.role === 'reference').length,
     ),
   )
+  const hasInput = () => hasGenerationInput(draft(), activeParams(), modelParams())
   const resolvedParams = createMemo(() => {
     const specs = modelParams()
     const values = mediaParamValues(specs, activeParams())
@@ -777,7 +779,7 @@ export function GeneratePanel(props: {
         e.key === 'Enter' &&
         (e.ctrlKey || e.metaKey) &&
         !composing(e) &&
-        draft().trim() &&
+        hasInput() &&
         model() &&
         !running()
       ) {
@@ -1388,10 +1390,10 @@ export function GeneratePanel(props: {
           fallback={
             <button
               class="send-btn"
-              classList={{ 'has-content': !!draft().trim() }}
+              classList={{ 'has-content': hasInput() }}
               type="button"
               aria-label="生成"
-              disabled={!draft().trim() || !model()}
+              disabled={!hasInput() || !model()}
               onClick={send}
             >
               <IconSend size={16} />

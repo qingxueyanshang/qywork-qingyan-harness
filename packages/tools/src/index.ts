@@ -374,7 +374,7 @@ function builtinCandidates(ports: Ports, opts: BuiltinOptions): ToolSpec[] {
     enableMcpServerTool,
     // 生成工具按类别注册：没有图像模型时，图像生成工具的调用必然失败（B5）。
     ...(media ?? []).map((output) => MEDIA_TOOLS[output]),
-    ...(media?.some((type) => type === 'video' || type === 'image') ? [retrieveMediaTool] : []),
+    ...(media?.length ? [retrieveMediaTool] : []),
     ...(media
       ? [
           createCanvasTool,

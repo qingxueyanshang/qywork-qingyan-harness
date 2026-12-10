@@ -2720,6 +2720,46 @@ describe('画布：生成卡与生成面板', () => {
     ).toEqual(['16:9', '9:16'])
   })
 
+  test('未填写提示词时只按所选模型有效的 URL 参数启用生成', async () => {
+    const source = 'https://example.com/path/%E9%9F%B3%E8%BD%A8?clip=2&v=3'
+    const { host, server, refs } = await mount(
+      [{ op: 'add_generate', ref: '$g', output: 'video', params: { note: source } }],
+      {},
+      {
+        ...MODELS,
+        media: [
+          {
+            ...MODELS.media[0],
+            params: [
+              { name: 'note', type: 'string', label: '描述' },
+              { name: 'source', type: 'string', inputUrl: true, label: '输入地址' },
+            ],
+          },
+        ],
+      },
+    )
+    const send = () => host.querySelector<HTMLButtonElement>('.canvas-panel .send-btn')!
+    await select(host, refs.$g!)
+    expect(send().disabled).toBe(true)
+    const chip = host.querySelector<HTMLButtonElement>('.canvas-bar .mode-chip.params')!
+    chip.click()
+    const field = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="输入地址"]')!
+    field.value = source
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    field.dispatchEvent(new Event('change', { bubbles: true }))
+    await waitFor(
+      () => !send().disabled,
+      () => JSON.stringify(server.ops),
+    )
+    chip.click()
+    send().click()
+    await waitFor(
+      () => server.runs.length === 1,
+      () => JSON.stringify(server.runs),
+    )
+    expect(server.doc().nodes[0]).toMatchObject({ prompt: '', params: { note: source, source } })
+  })
+
   test('所有参数固定时不显示参数入口，已有固定参数仍用于提交', async () => {
     const { host, server, refs } = await mount(
       [
