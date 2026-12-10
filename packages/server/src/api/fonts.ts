@@ -40,9 +40,10 @@ import {
   type TableRecord,
   tableRecord,
 } from '@qywork/ooxml/font'
-import { fontRoots, resolveInWorkspace } from '@qywork/tools'
+import { fontRoots } from '@qywork/tools'
 import { faceDigest, faceFile } from '../media-jobs.ts'
 import { documentCodePoints } from './font-subset.ts'
+import { resolvePreviewFile } from './preview-file.ts'
 import { type ApiHandler, json } from './types.ts'
 
 const FONT_FILE = /\.(ttf|otf|ttc|otc)$/i
@@ -467,13 +468,9 @@ export const handleFontsApi: ApiHandler = async (url, req, d) => {
   const doc = url.searchParams.get('doc')
   let points: ReadonlySet<number> | null = null
   if (doc !== null) {
-    let abs: string
-    try {
-      abs = await resolveInWorkspace(d.workspaceRoot, doc, { mustExist: true, literal: true })
-    } catch {
-      return json({ error: 'invalid', message: `${doc} 不在当前项目中` }, 422)
-    }
-    points = await documentCodePoints(abs, url.searchParams.get('v') ?? '')
+    const source = await resolvePreviewFile(d, doc)
+    if (source instanceof Response) return source
+    points = await documentCodePoints(source.abs, url.searchParams.get('v') ?? '')
   }
   for (const location of locations) {
     if ((await faceDigest(location)) !== id) continue

@@ -9,6 +9,7 @@
 import { type FollowUpMode, type SharedPanelTab, sharedPanelTabId } from '@qywork/core'
 import { createEffect, createSignal, onCleanup } from 'solid-js'
 import { createStore, unwrap } from 'solid-js/store'
+import { absoluteFilePath } from '../links.ts'
 import { readSession, sessionSignal, writeSession } from '../session.ts'
 import type { TerminalSession } from '../terminal.ts'
 import { readPanelRecord, writePanelRecord } from './panel-record.ts'
@@ -42,7 +43,7 @@ export type PanelView = 'todos' | 'files' | 'changes' | 'runs'
  *
  * `canvas` 是画布，每页对应一个 `*.canvas.json`（`path`），从画布检索面板打开或新建，或从文件树打开。
  *
- * `file` 是文件预览页，每页对应一个工作区文件（`path`），从看板的 Office 行选择文件后打开。
+ * `file` 是文件预览页，每页对应一个工作区文件（`path`），从看板的 Office 行或其他工作区的文件链接打开。
  *
  * `plugin` 是插件提供的工作台，每页对应一个工作台（`workbench`），从看板或 `open_in_panel` 打开。
  *
@@ -115,7 +116,7 @@ export type PanelTab = PanelTabBase &
       }
     | {
         kind: 'canvas' | 'file'
-        /** 对应的文件（工作区相对路径）。 */
+        /** 对应的文件；其他工作区的文件预览保留绝对路径。 */
         path: string
       }
     | {
@@ -588,7 +589,7 @@ export function openConversationTab(conversationId: string, title: string): void
 /** 各客户端共享的页签类型，见 `PanelTabKind`。 */
 export const SHARED_KINDS: ReadonlySet<PanelTabKind> = new Set(['canvas', 'file', 'plugin'])
 
-/** 共享页签的对象：画布与文件为工作区相对路径，工作台为其标识。 */
+/** 共享页签的对象：画布与文件为路径，工作台为其标识。 */
 export type SharedTabTarget =
   | { kind: 'canvas' | 'file'; path: string; title: string }
   | { kind: 'plugin'; workbench: string; title: string }
@@ -1032,7 +1033,7 @@ export function askInChat(prompt: string): void {
 }
 export function absPath(rel: string): string {
   const root = workspace()?.root ?? ''
-  if (!root) return rel
+  if (!root || absoluteFilePath(rel)) return rel
   const sep = root.includes('\\') ? '\\' : '/'
   return `${root.replace(/[\\/]+$/, '')}${sep}${rel.split('/').join(sep)}`
 }

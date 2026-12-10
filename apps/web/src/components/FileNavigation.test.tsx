@@ -20,10 +20,10 @@ afterEach(async () => {
   dispose?.()
   dispose = undefined
   document.body.replaceChildren()
-  for (const reset of restore.splice(0).reverse()) reset()
   const store = await import('../lib/store/index.ts')
   store.setFileRevealRequest(null)
   for (const tab of store.panelTabs()) store.closePanelTab(tab.id)
+  for (const reset of restore.splice(0).reverse()) reset()
   store.setOpenFile(null)
   store.setSidePanel(null)
   store.setWorkspace(null)
@@ -73,6 +73,7 @@ async function setup() {
               : []
       return { nodes } as T
     }
+    if (url.pathname === '/api/panel/tabs') return {} as T
     if (url.pathname === '/api/files/preview') {
       return {
         path: url.searchParams.get('path'),
@@ -111,6 +112,30 @@ async function setup() {
   }
   return { store, host, click, mount, requests }
 }
+
+test('其他工作区的文件在独立页签预览，同名文件区分、同一目标复用，不切换项目或替换文件页', async () => {
+  const page = await setup()
+  const first = 'D:/其他项目/output/标签 修正.pptx'
+  page.store.setOpenFile('output/标签 修正.pptx')
+  page.click(first)
+  page.click('file:///D:/其他项目/output/标签%20修正.pptx')
+  page.click('D:/另一个项目/output/标签%20修正.pptx')
+  expect(page.store.panelTabs().map((tab) => tab.id)).toEqual([
+    `file-${first}`,
+    'file-D:/另一个项目/output/标签 修正.pptx',
+  ])
+  page.click(first)
+  await page.mount()
+  await waitFor(
+    () =>
+      page.host.querySelector('.tab-pane.active .preview-head')?.textContent?.includes(first) ===
+      true,
+  )
+  expect(page.requests).toContain(`/api/files/preview?path=${encodeURIComponent(first)}`)
+  expect(page.store.workspace()?.id).toBe('ws_file_navigation')
+  expect(page.store.fileRevealRequest()).toBeNull()
+  expect(page.store.openFile()).toBe('output/标签 修正.pptx')
+})
 
 test('点击深层文件链接会展开、选中并滚动到文件；重复点击能恢复定位', async () => {
   const page = await setup()

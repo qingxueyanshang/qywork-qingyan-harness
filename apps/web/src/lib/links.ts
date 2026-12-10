@@ -40,11 +40,25 @@ export function localPath(href: string): string | null {
   }
 }
 
-/** 本机文件地址 → 工作区相对路径，供右侧文件预览使用；位于工作区之外时返回 null。 */
-export function workspaceFile(href: string, workspaceRoot: string): string | null {
+export function absoluteFilePath(path: string): boolean {
+  return path.startsWith('/') || /^[a-z]:\//i.test(path)
+}
+
+/** 文件链接的规范路径；其他工作区的文件保留绝对路径。 */
+export function fileLinkPath(href: string, workspaceRoot: string): string | null {
   const raw = localPath(href)
-  const path = raw ? normalizePath(raw) : null
+  const path = raw && normalizePath(raw)
   if (!path) return null
+  return relativeToWorkspace(path, workspaceRoot) ?? path
+}
+
+/** 本机文件地址 → 工作区相对路径；工作区外的图片不在文档中内嵌。 */
+export function workspaceFile(href: string, workspaceRoot: string): string | null {
+  const path = fileLinkPath(href, workspaceRoot)
+  return path && !absoluteFilePath(path) ? path : null
+}
+
+function relativeToWorkspace(path: string, workspaceRoot: string): string | null {
   const windows = /^[a-z]:\//i.test(path) || path.startsWith('//')
   if (!windows && !path.startsWith('/')) return path
   const root = normalizePath(workspaceRoot.replaceAll('\\', '/'))?.replace(/\/+$/, '')

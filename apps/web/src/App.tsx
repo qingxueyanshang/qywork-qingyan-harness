@@ -18,7 +18,7 @@ import { Tooltip } from './components/Tooltip.tsx'
 import { Transcript } from './components/Transcript.tsx'
 import { closeOnBack } from './lib/back-stack.ts'
 import { ApiError } from './lib/client.ts'
-import { localHtmlUrl, workspaceFile } from './lib/links.ts'
+import { absoluteFilePath, fileLinkPath, localHtmlUrl } from './lib/links.ts'
 import { appUpdate, observeAppUpdate } from './lib/store/app-update.ts'
 
 // 懒加载：该模块包含 CodeMirror 核心，约 300 kB。
@@ -66,6 +66,7 @@ import {
   observePetWindow,
   observePreferences,
   openFileInPanel,
+  openFileTab,
   openLinkInPanel,
   PANEL_MIN,
   panelMaximized,
@@ -90,7 +91,7 @@ import { setSquareOpen, squareAvailable, squareOpen } from './lib/store/square.t
 
 /**
  * 正文中的链接在右侧面板打开：有内置浏览器时打开真实网页，否则打开网页预览；
- * 工作区中的其他文件（图片、文档等）在文件预览中打开。
+ * 当前工作区的文件在文件页中定位，其他已登记工作区的文件在独立预览页签中打开。
  *
  * **注册在根节点上，不在每个渲染位置分别绑定**：应用中的 `<a>` 全部由 markdown 渲染产出
  * （模型正文、配置提醒），没有手写的锚点。
@@ -106,8 +107,8 @@ export function openLink(e: MouseEvent): void {
   const link = (e.target as Element).closest('a')
   const href = link?.getAttribute('href') ?? ''
   if (!link || e.defaultPrevented) return
-  const file = workspaceFile(href, workspace()?.root ?? '')
-  if (file) {
+  const file = fileLinkPath(href, workspace()?.root ?? '')
+  if (file && !absoluteFilePath(file)) {
     e.preventDefault()
     openFileInPanel(file)
     return
@@ -116,6 +117,10 @@ export function openLink(e: MouseEvent): void {
     e.preventDefault()
     openLinkInPanel(href)
     return
+  }
+  if (file) {
+    e.preventDefault()
+    openFileTab(file)
   }
 }
 

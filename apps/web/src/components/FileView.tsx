@@ -61,6 +61,8 @@ interface PreviewResult {
   content?: string
   language?: string
   office?: OfficeFormat
+  /** 绝对路径预览所属的工作区根。 */
+  root?: string
   entries?: string[]
   /** 图片的原图像素宽高，文件头不可读时缺省。 */
   pixels?: { w: number; h: number }
@@ -221,6 +223,7 @@ export default function FileView(props: { path: string; refresh?: number }) {
                   <MarkdownView
                     content={r().content ?? ''}
                     path={r().path}
+                    root={r().root}
                     version={`${r().mtime}.${props.refresh ?? 0}`}
                     onRendered={rendered}
                   />
@@ -331,14 +334,19 @@ function MarkdownView(props: {
   content: string
   path: string
   version: string
+  root: string | undefined
   onRendered: () => void
 }) {
   const html = createMemo(() => {
     const slash = props.path.lastIndexOf('/')
     return renderMarkdown(props.content, {
       dir: slash < 0 ? '' : props.path.slice(0, slash),
-      root: workspace()?.root ?? '',
-      url: (path) => client.fileUrl(path, props.version),
+      root: props.root ?? workspace()?.root ?? '',
+      url: (path) =>
+        client.fileUrl(
+          props.root ? `${props.root.replace(/[/\\]+$/, '')}/${path}` : path,
+          props.version,
+        ),
     })
   })
   createEffect(on(html, () => props.onRendered()))

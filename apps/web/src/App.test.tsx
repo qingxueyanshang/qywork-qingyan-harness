@@ -133,11 +133,6 @@ describe('正文中的链接', () => {
         expect(store.openFile()).toBe('generated/a.png')
         expect(store.sidePanel()).toBe('files')
       }
-      // 不处理工作区外的文件：没有能够打开它的面板。
-      store.setOpenFile(null)
-      const outside = await clickLink('<a href="D:/other/a.png">a.png</a>')
-      expect(outside.defaultPrevented).toBe(false)
-      expect(store.openFile()).toBeNull()
     } finally {
       store.setOpenFile(null)
       store.setWorkspace(null)

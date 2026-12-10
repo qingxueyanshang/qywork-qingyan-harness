@@ -194,6 +194,16 @@ describe('外部链接', () => {
     expect(html).toContain('>D:/other/c.png</a>')
   })
 
+  test('跨工作区 Markdown 的相对链接与内嵌图片按该文件的目录解析', () => {
+    const html = renderMarkdown('[附件](a.pptx) ![图](../img/a.png)', {
+      dir: 'D:/其他项目/docs',
+      root: 'D:/其他项目',
+      url: (p) => `/raw?p=${p}`,
+    })
+    expect(html).toContain(`href="file:///D:/${encodeURIComponent('其他项目')}/docs/a.pptx"`)
+    expect(html).toContain('<img src="/raw?p=img/a.png"')
+  })
+
   test('模型提供的链接不可信，一律在新窗口打开并断开 opener', () => {
     const html = renderMarkdown('[example](https://example.com)')
     expect(html).toContain('target="_blank"')

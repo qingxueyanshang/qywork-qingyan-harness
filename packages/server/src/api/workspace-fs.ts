@@ -13,7 +13,7 @@
  */
 
 import { realpath } from 'node:fs/promises'
-import { basename, dirname, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, relative, resolve } from 'node:path'
 import { CANVAS_FILE_KINDS, canvasFileKind } from '@qywork/core'
 import { resolveInWorkspace } from '@qywork/tools'
 import {
@@ -31,6 +31,7 @@ import {
 import { bytesResponse } from '../http-util.ts'
 import { scaledImage } from '../media-jobs.ts'
 import { frameClipOf } from '../video/frame-clip.ts'
+import { resolvePreviewFile } from './preview-file.ts'
 import { type ApiHandler, json } from './types.ts'
 
 /** `/api/files/raw` 的 `w` 可缩小的位图类型；GIF 只取第一帧，SVG 无需缩小，均原样返回。 */
@@ -184,8 +185,10 @@ export const handleWorkspaceFsApi: ApiHandler = async (url, req, d) => {
   if (p === '/api/files/preview') {
     const rel = q.get('path')
     if (!rel) return json({ error: 'path required', message: '缺少路径' }, 400)
-    const abs = await resolveInWorkspace(d.workspaceRoot, rel, { mustExist: true, literal: true })
-    return json(await preview(abs, rel))
+    const source = await resolvePreviewFile(d, rel)
+    if (source instanceof Response) return source
+    const result = await preview(source.abs, rel)
+    return json(isAbsolute(rel) ? { ...result, root: source.root } : result)
   }
 
   /*
@@ -206,7 +209,9 @@ export const handleWorkspaceFsApi: ApiHandler = async (url, req, d) => {
     if (frame !== null && !(Number.isFinite(frame) && frame >= 0)) {
       return json({ error: 'invalid', message: '时刻不合法' }, 422)
     }
-    const abs = await resolveInWorkspace(d.workspaceRoot, rel, { mustExist: true, literal: true })
+    const source = await resolvePreviewFile(d, rel)
+    if (source instanceof Response) return source
+    const { abs } = source
     const raw = await openRaw(abs, rel)
     if (!raw) return json({ error: 'not_found', message: '文件不存在' }, 404)
     const cache = q.get('v') ? 'private, max-age=31536000, immutable' : 'no-store'

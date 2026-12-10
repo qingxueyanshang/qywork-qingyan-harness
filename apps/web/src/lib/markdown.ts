@@ -34,7 +34,7 @@ import {
   getDefaultWhiteList,
   safeAttrValue,
 } from 'xss'
-import { localHtmlUrl, localPath, workspaceFile } from './links.ts'
+import { absoluteFilePath, fileUrl, localHtmlUrl, localPath, workspaceFile } from './links.ts'
 
 type Hljs = typeof import('highlight.js/lib/common').default
 
@@ -149,7 +149,7 @@ marked.use({
  * 不提供时（模型正文、公告）相对地址由 `openLink` 按工作区根解析，本机图片显示为路径链接。
  */
 export interface MarkdownFile {
-  /** 文件所在目录的工作区相对路径，位于根目录时为空串。 */
+  /** 文件所在目录；跨工作区预览时为绝对路径。 */
   dir: string
   /** 工作区根的绝对路径，用于判定绝对路径的图片是否位于工作区内。 */
   root: string
@@ -172,7 +172,8 @@ function makeRenderer(ready: boolean, file?: MarkdownFile): Renderer {
    */
   const resolve = (href: string): string => {
     const path = localPath(href)
-    if (!file?.dir || !path || path.startsWith('/') || /^[a-z]:\//i.test(path)) return href
+    if (!file?.dir || !path || absoluteFilePath(path)) return href
+    if (absoluteFilePath(file.dir)) return `${fileUrl(`${file.dir}/`).href}${href}`
     return `${file.dir.split('/').map(encodeURIComponent).join('/')}/${href}`
   }
 

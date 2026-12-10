@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { deflateSync } from 'node:zlib'
 import { imageSizeOf } from '@qywork/core'
+import { Store, upsertWorkspace } from '@qywork/store'
 import { handleWorkspaceFsApi } from './api/workspace-fs.ts'
 import {
   classify,
@@ -540,10 +541,39 @@ describe('文件接口的路径解析', () => {
     expect(await stat(join(dirname(dir), 'moved')).catch(() => null)).toBeNull()
   })
 
-  /**
-   * 不带版本时文件改写后同一地址对应另一份内容，浏览器缓存会使预览停留在旧版本。
-   * 带版本时地址随内容变化。原始失败形状：远程访问时再次打开同一文件，原图与 Office 文件经隧道重新传输。
-   */
+  test('跨工作区预览及原始文件按绝对路径读取，当前项目的同名文件不受影响', async () => {
+    const a = await workspace()
+    const b = await workspace()
+    const store = new Store({ path: ':memory:' })
+    try {
+      upsertWorkspace(store, a, '当前项目')
+      upsertWorkspace(store, b, '文件所在项目')
+      const name = '标签%20修正.txt'
+      const path = join(b, name).replaceAll('\\', '/')
+      await writeFile(join(a, name), 'A')
+      await writeFile(path, 'B')
+      const d = { store, workspaceRoot: a } as never
+      const get = async (kind: string, file: string) => {
+        const url = new URL(`http://x/api/files/${kind}?path=${encodeURIComponent(file)}`)
+        return (await handleWorkspaceFsApi(url, new Request(url.href), d))!
+      }
+      expect(await (await get('preview', path)).json()).toMatchObject({ path, content: 'B' })
+      expect(await (await get('raw', path)).text()).toBe('B')
+      expect(await (await get('raw', name)).text()).toBe('A')
+      expect((await get('preview', join(b, '缺失.txt'))).status).toBe(404)
+      const outside = await workspace()
+      const link = join(b, 'linked')
+      await symlink(outside, link, process.platform === 'win32' ? 'junction' : 'dir')
+      for (const kind of ['preview', 'raw']) {
+        expect((await get(kind, join(outside, 'a.ts'))).status).toBe(422)
+        expect((await get(kind, join(link, 'a.ts'))).status).toBe(422)
+      }
+    } finally {
+      store.close()
+    }
+  })
+
+  /** 不带版本时文件改写后地址不变，因此禁止缓存；带版本时同一文件可复用已下载的内容。 */
   test('原始字节按类型返回；不带版本时禁止缓存，带版本时长期缓存；目录返回 404', async () => {
     const dir = await workspace()
     await writeFile(join(dir, 'x.pdf'), '%PDF-1.4 x')

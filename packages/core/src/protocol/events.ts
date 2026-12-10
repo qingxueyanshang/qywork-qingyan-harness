@@ -783,7 +783,7 @@ export type SharedPanelTab = {
 } & ({ kind: 'canvas' | 'file'; path: string } | { kind: 'plugin'; workbench: string })
 
 /**
- * 共享页签的 id：画布与文件预览为 `<类型>-<工作区相对路径>`，工作台为 `plugin-<插件 id>/<工作台 id>`。
+ * 共享页签的 id：画布与文件预览为 `<类型>-<文件路径>`，工作台为 `plugin-<插件 id>/<工作台 id>`。
  * 客户端与服务端使用同一规则：打开同一对象得到同一 id，客户端先显示的页与服务端随后推送的页是同一页。
  */
 export function sharedPanelTabId(
