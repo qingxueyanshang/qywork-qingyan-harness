@@ -142,6 +142,8 @@ function liveFileChanges(page: HistoryPage): FileChange[] {
 function foldPage(page: HistoryPage, lease: HistoryLease): TranscriptItem[] {
   const items = [...page.workflowStarts.flatMap(stepToItems), ...foldTranscript(page)]
   for (const item of items) {
+    if (item.kind !== 'tool') continue
+    item.toolSnapshotSeq = page.live.seq
     for (const change of lease.toolUpdates.get(item.id) ?? []) {
       if (change.seq > page.live.seq) change.write(item)
     }
@@ -203,7 +205,7 @@ export function updateToolCard(
   setState(
     produce((s) => {
       const item = s.views[id]?.transcript.find((t) => t.id === stepId)
-      if (item) write(item)
+      if (item && (item.toolSnapshotSeq === undefined || seq > item.toolSnapshotSeq)) write(item)
     }),
   )
 }

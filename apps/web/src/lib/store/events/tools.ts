@@ -21,7 +21,7 @@ export const toolEvents = handlers({
       setState(
         produce((s) => {
           const v = s.views[cid]
-          if (!v) return
+          if (!v || v.transcript.some((item) => item.id === ev.stepId)) return
           v.transcript.push({
             id: ev.stepId,
             kind: 'tool',

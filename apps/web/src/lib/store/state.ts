@@ -122,6 +122,8 @@ export interface TranscriptItem {
   attachments?: Attachment[]
   /** kind='receipt' 专有：回执的投递方。标题行据此决定移除哪一个来源前缀。 */
   origin?: 'subagent' | 'workflow' | 'command'
+  /** 工具卡已从历史页恢复到的事件序号；其他页、其他卡片不共用。 */
+  toolSnapshotSeq?: number
   /** kind='tool' 专有 */
   toolName?: string
   action?: ActionDescriptor

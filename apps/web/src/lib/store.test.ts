@@ -3361,6 +3361,42 @@ describe('重新获取会话：账本中的内容必须出现在界面上', () =
     }
   })
 
+  test.each(['tool.started', 'team.member'])('历史页已显示后才收到旧事件：%s', async (type) => {
+    const id = 'cv_card_replay'
+    setState('activeConversation', id)
+    freshView(id)
+    const action = { kind: 'run', head: '任务派发', verb: '派发', object: '复核', target: null }
+    const done = { label: '复核', phase: 'done', output: '已完成' } as const
+    const step = {
+      ...toolStep(),
+      toolName: 'workflow',
+      payload: { kind: 'tool_call', args: {}, action, nodes: { review: done } },
+    }
+    const before = client.api
+    try {
+      stub([step], [interruptedRun], [], { runId: null, seq: 10, request: null })
+      await loadConversationView(id)
+      expect(viewOf(id).history.error).toBeNull()
+      const send = (seq: number, event: Record<string, unknown>) =>
+        applyEvent({
+          seq,
+          at: 0,
+          conversationId: id,
+          event: { runId: 'rn_1', stepId: step.id, ...event },
+        } as never)
+      if (type === 'tool.started') send(8, { type, toolName: 'workflow', args: {}, action })
+      else send(9, { type, nodeId: 'review', state: { label: '复核', phase: 'working' } })
+      const cards = () => transcript().filter((card) => card.id === step.id)
+      expect(cards()).toHaveLength(1)
+      expect(cards()[0]?.nodes?.review).toEqual(done)
+      const next = { label: '新成员', phase: 'working' } as const
+      send(11, { type: 'team.member', nodeId: 'next', state: next })
+      expect(cards()[0]?.nodes?.next).toEqual(next)
+    } finally {
+      ;(client as unknown as { api: typeof client.api }).api = before
+    }
+  })
+
   test('选择会话时，迟到的历史页不覆盖同会话已更新的待办', async () => {
     const id = 'cv_todo_progress'
     const pending = [{ id: 't1', content: '核对记录', status: 'in_progress' as const }]
