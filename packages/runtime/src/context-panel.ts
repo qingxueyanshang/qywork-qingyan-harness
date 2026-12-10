@@ -357,26 +357,42 @@ async function estimateNext(
   const spec = { ...adapter.spec, density }
   const measured = estimateRequestForSpec(req, spec)
   let total = measured
+  const parts = breakdownOf(req, density, adapter.spec)
   if (calibrate) {
-    const profile = model.providerName === CLOUD_PROVIDER ? spec.cloudSwitchInput : undefined
-    if (profile?.protocol === model.providerKind) {
-      // 只调整已标定的请求开销或工具项，正文、图像与历史仍取目标型号的实际投影。
+    const declared = model.providerName === CLOUD_PROVIDER ? spec.cloudSwitchInput : undefined
+    const profile = declared?.protocol === model.providerKind ? declared : undefined
+    const hasHeadProfile = profile?.fixedTokens !== undefined || profile?.toolScale !== undefined
+    const factor = hasHeadProfile
+      ? null
+      : routeEstimateFactor(
+          recentRouteCalibrationSamples(store, {
+            providerName: model.providerName,
+            providerKind: model.providerKind,
+            model: model.id,
+            fingerprint: head.fingerprint,
+          }),
+          measured,
+        )
+    if (factor !== null) {
+      // 整笔实报已包含工具历史的协议开销，不再叠加分项校正。
+      total = Math.max(1, Math.round(measured * factor))
+    } else if (profile) {
       const toolDelta =
         profile.toolScale === undefined
           ? 0
           : estimateSchemasForSpec(req.tools, spec) * (profile.toolScale - 1)
-      total = Math.max(1, Math.round(measured + (profile.fixedTokens ?? 0) + toolDelta))
-    } else {
-      const factor = routeEstimateFactor(
-        recentRouteCalibrationSamples(store, {
-          providerName: model.providerName,
-          providerKind: model.providerKind,
-          model: model.id,
-          fingerprint: head.fingerprint,
-        }),
-        measured,
+      const rates = profile.historyCall
+      const historyDelta = rates
+        ? messages.reduce((sum, m) => {
+            const n = m.role === 'assistant' ? (m.toolCalls?.length ?? 0) : 0
+            return sum + n * (n === 1 ? rates.single : rates.parallel)
+          }, 0)
+        : 0
+      parts.executionRecords += historyDelta
+      total = Math.max(
+        1,
+        Math.round(measured + (profile.fixedTokens ?? 0) + toolDelta + historyDelta),
       )
-      if (factor !== null) total = Math.max(1, Math.round(measured * factor))
     }
   }
   const limit = model.contextWindow
@@ -403,7 +419,7 @@ async function estimateNext(
     source: 'estimated',
     percent: Math.round((total / limit) * 1000) / 10,
     freeSpace: Math.max(0, limit - total),
-    breakdown: reconcileBreakdown(breakdownOf(req, density, adapter.spec), total),
+    breakdown: reconcileBreakdown(parts, total),
     omitted,
   }
 }

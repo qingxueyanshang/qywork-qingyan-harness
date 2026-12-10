@@ -1,0 +1,84 @@
+[
+  {
+    "label": "单调用66",
+    "model": "qy-72b9a4f477d145fa",
+    "effort": "high",
+    "calls": 66,
+    "groups": 66,
+    "single": 66,
+    "local": 1788,
+    "prepared": 1788,
+    "actual": null,
+    "error": "provider_unavailable",
+    "rid": "rq_5995412f2f92438cbc8f1968b97c8cb6",
+    "usage": null
+  },
+  {
+    "label": "单调用66",
+    "model": "qy-72b9a4f477d145fa",
+    "effort": "high",
+    "calls": 66,
+    "groups": 66,
+    "single": 66,
+    "local": 1788,
+    "prepared": 1788,
+    "actual": null,
+    "error": "provider_unavailable",
+    "rid": "rq_d14db11d28da4a2f970075a6ac637dcf",
+    "usage": null
+  },
+  {
+    "label": "单调用66",
+    "model": "qy-72b9a4f477d145fa",
+    "effort": "high",
+    "calls": 66,
+    "groups": 66,
+    "single": 66,
+    "local": 1788,
+    "prepared": 1788,
+    "actual": null,
+    "error": "provider_unavailable",
+    "rid": "rq_e0824ac99d8547f1beb78d780c1f82ff",
+    "usage": null
+  },
+  {
+    "label": "单调用66",
+    "model": "qy-72b9a4f477d145fa",
+    "effort": "high",
+    "calls": 66,
+    "groups": 66,
+    "single": 66,
+    "local": 1788,
+    "prepared": 1788,
+    "actual": 4240,
+    "error": null,
+    "rid": "rq_745412b87cbd499f8dbe5c9df7002e48",
+    "finish": "refusal",
+    "usage": {
+      "ordinary": 2399,
+      "cacheRead": 1841,
+      "cacheWrite": 0,
+      "output": 0
+    }
+  },
+  {
+    "label": "全部188",
+    "model": "qy-72b9a4f477d145fa",
+    "effort": "high",
+    "calls": 188,
+    "groups": 101,
+    "single": 66,
+    "local": 2995,
+    "prepared": 2995,
+    "actual": 11279,
+    "error": null,
+    "rid": "rq_9dd0cb19dd2b4da9a7a92c62c558fd5a",
+    "finish": "refusal",
+    "usage": {
+      "ordinary": 9438,
+      "cacheRead": 1841,
+      "cacheWrite": 0,
+      "output": 0
+    }
+  }
+]

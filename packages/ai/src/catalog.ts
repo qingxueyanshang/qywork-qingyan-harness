@@ -76,7 +76,13 @@ export interface ModelSpec {
    */
   density: TokenDensity
   /** 换入此型号时，已在云端指定协议下实测的首笔输入差额。只供面板估算，不参与发送、压缩或计费。 */
-  cloudSwitchInput?: { protocol: ProviderKind; fixedTokens?: number; toolScale?: number }
+  cloudSwitchInput?: {
+    protocol: ProviderKind
+    fixedTokens?: number
+    toolScale?: number
+    /** 已投影工具历史中每个调用的协议开销，单调用与同批多个调用分别计量。 */
+    historyCall?: { single: number; parallel: number }
+  }
   /**
    * 模型单次输出的 token 上限。**`null` 表示未实测，不申报。**
    *
@@ -1070,7 +1076,11 @@ export function claudeCatalog(): ModelSpec[] {
       id: 'claude-opus-5-5',
       displayName: 'Claude Opus 5.5',
       // 同一份工具表实报增量为 9,123，本型号的协议工具估算为 7,386；只修正工具项。
-      cloudSwitchInput: { protocol: 'anthropic_messages', toolScale: 1.235 },
+      cloudSwitchInput: {
+        protocol: 'anthropic_messages',
+        toolScale: 1.235,
+        historyCall: { single: 35, parallel: 0 },
+      },
       density: CLAUDE_OPUS_5_5_DENSITY,
       pricing: { ...anthropicPricing(4, 20), cacheRead: 0.2 },
       thinksByDefault: true,
@@ -1245,6 +1255,12 @@ function deepseekCatalog(): ModelSpec[] {
     {
       ...model,
       provider: 'openai_responses',
+      ...(model === flash && {
+        cloudSwitchInput: {
+          protocol: 'openai_responses' as const,
+          historyCall: { single: 45, parallel: 25 },
+        },
+      }),
       thinking: 'reasoning_effort',
       reasoningEcho: 'reasoning_text',
     },
@@ -1490,7 +1506,11 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
       ...effort(['low', 'medium', 'high', 'xhigh', 'max']),
       id: 'gpt-6.2-sol',
       displayName: 'GPT-6.2 Sol',
-      cloudSwitchInput: { protocol: 'openai_responses', toolScale: 0.834 },
+      cloudSwitchInput: {
+        protocol: 'openai_responses',
+        toolScale: 0.834,
+        historyCall: { single: 9, parallel: 10 },
+      },
       density: GPT_6_DENSITY,
       vendor: 'openai',
       // 2026-11-17 核对：https://developers.openai.com/api/docs/models/gpt-6.2-sol
@@ -1760,7 +1780,11 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
           id: 'gemini-4-neon',
           displayName: 'Gemini 4 Neon',
           // 短指令实报 9,228，本地估算 27。额外输入按请求计一次，不按历史长度放大。
-          cloudSwitchInput: { protocol: 'gemini_generate_content' as const, fixedTokens: 9201 },
+          cloudSwitchInput: {
+            protocol: 'gemini_generate_content' as const,
+            fixedTokens: 9201,
+            historyCall: { single: 105, parallel: 90 },
+          },
           density: GEMINI_4_ARGON_DENSITY,
           vendor: 'google',
           vision: true,
@@ -1777,7 +1801,11 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
           ...effort(['low', 'medium', 'high']),
           id: 'gemini-4-carbon',
           displayName: 'Gemini 4 Carbon',
-          cloudSwitchInput: { protocol: 'gemini_generate_content' as const, fixedTokens: 9188 },
+          cloudSwitchInput: {
+            protocol: 'gemini_generate_content' as const,
+            fixedTokens: 9188,
+            historyCall: { single: 105, parallel: 91 },
+          },
           density: GEMINI_4_ARGON_DENSITY,
           vendor: 'google',
           vision: true,
