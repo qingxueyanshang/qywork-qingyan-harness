@@ -1048,6 +1048,18 @@ describe('模型服务计入的输入量低于锚点请求', () => {
     expect(r.message).toBeNull()
   })
 
+  /**
+   * 2026-12-10 15:02 日志：锚点请求计入为估算的 1.22 倍；下一次估算 357,050、系统提示与工具 14,910，
+   * 回报 309,196，为其余部分的 0.904，低于减 1 万的送达线 332,140。
+   */
+  test('锚点请求多计、本次回报为历史估算的 0.9：照常执行', async () => {
+    const r = await run((estimated, head, i) =>
+      i === 0 ? Math.round(estimated * 1.22) : Math.round((estimated - head) * 0.904),
+    )
+    expect(r.executed).toEqual(['edit', 'edit'])
+    expect(r.message).toBeNull()
+  })
+
   test('跨轮的锚点同样适用：本轮第一次请求的回报低于前一轮锚点请求时停止', async () => {
     const r = await run((estimated) => Math.round(estimated * 0.48), {
       prompt: 200_000,

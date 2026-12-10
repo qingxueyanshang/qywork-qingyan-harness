@@ -70,15 +70,19 @@ function anchorFloor(run: RunState, turn: TurnState, media: number): number | nu
 }
 
 /**
- * 按本地估算的完整送达线：回报的输入量不低于它时，接口已计入本次发送的全部内容，不按锚点判定未送达。
+ * 按本地估算的送达线：回报的输入量不低于它时，不按锚点判定未送达。
  *
  * 扣除项与按锚点的下限相同。锚点请求本身可能多计（不超过 `inputLimit` 即被采信），以它为基准时，下一次如实计数的
  * 回执也会低于锚点下限。2026-12-08 统计本机日志中 37 次未送达判定：12 次回报为估算的 0.91 至 1.16 倍，均因锚点
  * 请求多计而被误判（如估算 28.7 万的请求，锚点下限为 37.2 万），每次都触发一次压缩；其余 25 次为估算的 0.07 至
  * 0.76 倍，仍低于本线。
+ *
+ * 取扣除项后估算减 1 万与其 0.7 倍中较低者：接口只处理一部分历史时回报为估算的 0.3 至 0.6。只减 1 万时，
+ * 2026-12-10 一次回报为估算 0.87 倍的请求（锚点请求计入为估算的 1.22 倍）仍被判为未送达，丢弃了本轮响应并触发压缩。
  */
 function deliveredFloor(turn: TurnState, media: number): number {
-  return turn.measured - envelopeHeadTokens(turn.breakdown) - media - 10_000
+  const sent = turn.measured - envelopeHeadTokens(turn.breakdown) - media
+  return Math.min(sent - 10_000, sent * 0.7)
 }
 
 function droppedFromAnchor(previous: number, prompt: number): string {
