@@ -541,7 +541,7 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
           '根据输出与用时判断，无法在合理时间内完成时停止并调整做法。'
         : '') +
       `启动图形应用用 ${LAUNCH_APP}，不使用 background；命令立即返回，应用继续运行。` +
-      '修改文件前须用 read_file 读取：它登记文件版本，edit_file 与覆盖写入以此校验；只需统计或摘录多个文件的内容时可用命令读取。' +
+      '读文件用 read_file，查找用 glob/grep，不用 cat/find/grep 代替。' +
       '输出自动限长，超出部分按 resource id 用 read_resource 取回。不要为限长追加 `| tail` / `| head`，后台进程持有管道时可能无法等到 EOF。' +
       '轮询其他后台任务用带退出条件的循环，不要固定长时间 sleep。',
     parameters: {
