@@ -16,7 +16,7 @@
 
 import { describe, expect, test } from 'bun:test'
 import { breakdownOf, softLimit } from '@qywork/agent'
-import { estimateRequestForSpec, lookupModel } from '@qywork/ai'
+import { estimateJson, estimateRequestForSpec, lookupModel } from '@qywork/ai'
 import { emptyBreakdown, emptyOmitted, type ProviderKind } from '@qywork/core'
 import {
   appendMessage,
@@ -33,7 +33,12 @@ import {
   settleProviderRequest,
   upsertWorkspace,
 } from '@qywork/store'
-import { contextBasis, contextPanel, routeEstimateFactor } from './context-panel.ts'
+import {
+  contextBasis,
+  contextPanel,
+  routeEstimateFactor,
+  switchHistoryDelta,
+} from './context-panel.ts'
 
 const sum = (b: Record<string, number>) => Object.values(b).reduce((n, v) => n + v, 0)
 
@@ -1264,9 +1269,14 @@ describe('切换路线面板估算校准', () => {
         const head = prepare(route)()
         const opt = { calibrateSwitchedEstimate: true }
         const original = head.adapter.spec.cloudSwitchInput
+        // 只比较调用封装；正文校正带小数，与封装合并取整时会差 1。
+        if (original) {
+          const { historyText: _text, ...withoutText } = original
+          head.adapter.spec.cloudSwitchInput = withoutText
+        }
         const after = await contextPanel(store, conversationId, route, 40, () => head, opt)
         if (original) {
-          const { historyCall: _, ...withoutCalls } = original
+          const { historyCall: _, historyText: _text, ...withoutCalls } = original
           head.adapter.spec.cloudSwitchInput = withoutCalls
         }
         const before = await contextPanel(store, conversationId, route, 40, () => head, opt)
@@ -1278,6 +1288,54 @@ describe('切换路线面板估算校准', () => {
     } finally {
       store.close()
     }
+  })
+
+  test('换入时按历史参数与工具结果的数字、标点段校正，其余消息不计', () => {
+    const density = lookupModel('claude-opus-5-5', 'anthropic_messages').density
+    const historyText = { argumentScale: 1.3, resultDigit: -0.66, resultPunctRun: 0.49 }
+    const args = { command: 'measure --scan 12' }
+    const declared = {
+      cjk: 0,
+      rareCjk: 0,
+      word: 0,
+      letter: 0,
+      caseBreak: 0,
+      digit: 10,
+      punctRun: 2,
+      punct: 2,
+      space: 0,
+      other: 0,
+    }
+    const messages = [
+      { role: 'user' as const, content: '123 + 456 = 579' },
+      {
+        role: 'assistant' as const,
+        content: '核对 3 项。',
+        toolCalls: [{ id: 'a', name: 'run_command', arguments: args }],
+      },
+      // 4 个数字，4 段连续标点。
+      { role: 'tool' as const, toolCallId: 'a', content: 'v=12.5, w=3' },
+      // 声明了计数的块按声明计，不按标记文字计。
+      {
+        role: 'tool' as const,
+        toolCallId: 'b',
+        content: [{ type: 'text' as const, text: '原文 1', features: declared }],
+      },
+    ]
+    const expected = Math.round(
+      estimateJson(args, density) * 0.3 + (4 + 10) * -0.66 + (4 + 2) * 0.49,
+    )
+    expect(
+      switchHistoryDelta(messages, { protocol: 'anthropic_messages', historyText }, density),
+    ).toBe(expected)
+    expect(
+      switchHistoryDelta(
+        messages,
+        { protocol: 'anthropic_messages', historyText, historyCall: { single: 35, parallel: 55 } },
+        density,
+      ),
+    ).toBe(expected + 35)
+    expect(switchHistoryDelta(messages, { protocol: 'anthropic_messages' }, density)).toBe(0)
   })
 
   test('切换目标按内置型号与协议计数，不沿用旧模型或不同工具表的倍率', async () => {

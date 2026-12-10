@@ -33,7 +33,9 @@ import {
 } from '@qywork/agent'
 import {
   type ChatRequest,
+  type ContentBlock,
   effortIsTransmittable,
+  estimateJson,
   estimateMessage,
   estimateRequestForSpec,
   estimateSchemasForSpec,
@@ -41,6 +43,9 @@ import {
   type ModelSpec,
   modelContextPolicy,
   reasoningReplay,
+  type TokenDensity,
+  textFeatures,
+  type WireMessage,
 } from '@qywork/ai'
 import type {
   Attachment,
@@ -227,6 +232,42 @@ export function routeEstimateFactor(
   return q50
 }
 
+/**
+ * 换入目标型号时历史工具调用相对本地估算的差额，只用于首报前的面板读数。
+ * 调用封装按消息计，参数按估算值缩放，工具结果按正文中的数字与连续标点段计。
+ */
+export function switchHistoryDelta(
+  messages: readonly WireMessage[],
+  profile: NonNullable<ModelSpec['cloudSwitchInput']>,
+  density: TokenDensity,
+): number {
+  const rates = profile.historyCall
+  const text = profile.historyText
+  let delta = 0
+  for (const m of messages) {
+    if (m.role === 'assistant') {
+      const calls = m.toolCalls ?? []
+      if (rates && calls.length > 0)
+        delta +=
+          calls.length === 1
+            ? rates.single
+            : calls.length * rates.parallel + (rates.parallelBatch ?? 0)
+      if (text)
+        for (const call of calls)
+          delta += estimateJson(call.arguments, density) * (text.argumentScale - 1)
+    } else if (m.role === 'tool' && text) {
+      const blocks: readonly ContentBlock[] =
+        typeof m.content === 'string' ? [{ type: 'text', text: m.content }] : m.content
+      for (const b of blocks) {
+        if (b.type !== 'text') continue
+        const f = b.features ?? textFeatures(b.text)
+        delta += f.digit * text.resultDigit + f.punctRun * text.resultPunctRun
+      }
+    }
+  }
+  return Math.round(delta)
+}
+
 /** 系统与工具正文不在账本中。由会话装配方提供当前角色实际使用的信封，不以旧路线的计数换算。 */
 export type CurrentEnvelope = Pick<ChatRequest, 'system' | 'tools'> & {
   adapter: Pick<LlmAdapter, 'spec' | 'transmits' | 'kind'>
@@ -381,16 +422,8 @@ async function estimateNext(
         profile.toolScale === undefined
           ? 0
           : estimateSchemasForSpec(req.tools, spec) * (profile.toolScale - 1)
-      const rates = profile.historyCall
-      const historyDelta = rates
-        ? messages.reduce((sum, m) => {
-            const n = m.role === 'assistant' ? (m.toolCalls?.length ?? 0) : 0
-            if (n === 0) return sum
-            if (n === 1) return sum + rates.single
-            return sum + n * rates.parallel + (rates.parallelBatch ?? 0)
-          }, 0)
-        : 0
-      parts.executionRecords += historyDelta
+      const historyDelta = switchHistoryDelta(messages, profile, density)
+      parts.executionRecords = Math.max(0, parts.executionRecords + historyDelta)
       total = Math.max(
         1,
         Math.round(measured + (profile.fixedTokens ?? 0) + toolDelta + historyDelta),

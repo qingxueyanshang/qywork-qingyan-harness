@@ -82,6 +82,8 @@ export interface ModelSpec {
     toolScale?: number
     /** single、parallel 按调用计，parallelBatch 只按包含多个调用的历史消息计。 */
     historyCall?: { single: number; parallel: number; parallelBatch?: number }
+    /** 历史调用参数按估算值的倍数计；工具结果正文的每个数字、每段连续标点另计的 token。 */
+    historyText?: { argumentScale: number; resultDigit: number; resultPunctRun: number }
   }
   /**
    * 模型单次输出的 token 上限。**`null` 表示未实测，不申报。**
@@ -1075,11 +1077,12 @@ export function claudeCatalog(): ModelSpec[] {
       ...CLAUDE_BASE,
       id: 'claude-opus-5-5',
       displayName: 'Claude Opus 5.5',
-      // 系数分别按工具表大小、每条历史调用及多调用消息数计量。
+      // 工具表与历史调用按隔离换模实测；参数与结果正文系数按另一会话的相邻请求增量拟合，未用验收样本。
       cloudSwitchInput: {
         protocol: 'anthropic_messages',
         toolScale: 1.235,
         historyCall: { single: 35, parallel: 55, parallelBatch: 7 },
+        historyText: { argumentScale: 1.3, resultDigit: -0.66, resultPunctRun: 0.49 },
       },
       density: CLAUDE_OPUS_5_5_DENSITY,
       pricing: { ...anthropicPricing(4, 20), cacheRead: 0.2 },
