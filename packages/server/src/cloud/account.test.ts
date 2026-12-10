@@ -36,6 +36,7 @@ const ANNOUNCEMENTS: Announcement[] = [
     title: '服务维护',
     body: '今晚 23:00 维护。',
     publishedAt: '2026-11-05T08:00:00.000Z',
+    popup: false,
   },
   {
     id: '1',
@@ -44,6 +45,7 @@ const ANNOUNCEMENTS: Announcement[] = [
     title: 'qywork 0.3.11 更新',
     body: '- 安装包改从官网下载',
     publishedAt: '2026-11-04T11:22:21.544Z',
+    popup: false,
   },
 ]
 

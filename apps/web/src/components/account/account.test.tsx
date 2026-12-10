@@ -564,6 +564,7 @@ test('公告：未读时侧栏入口与账号窗口的铃铛带圆点，打开�
       title: '服务维护',
       body: '今晚维护。',
       publishedAt: '2026-11-05T08:00:00.000Z',
+      popup: false,
     },
   ]
   await feed.loadAnnouncements()

@@ -5,11 +5,12 @@
  *   没有公告、未配置云端或读取失败时铃铛不显示。
  * - 打开公告窗口即记为已读；更新后弹出的本版说明关闭时，该版本公告是最新一条同样记为已读。已读位置是最新一条的 id，保存在云端账号上（账号状态的 `announcementSeen`）：
  *   官网、本机界面与远程打开的界面读写同一个值。不要另存在 localStorage：三处各存一份时互不可见。
+ * - 最新一条未读且要求弹窗（`popup`）时自动打开公告窗口（`popupUnreadAnnouncements`）。
  * - 每次与服务端的连接可用、窗口重新获得焦点时读取一次（`App.tsx`）。
  */
 
 import type { Announcement } from '@qywork/core'
-import { createSignal } from 'solid-js'
+import { createEffect, createSignal, untrack } from 'solid-js'
 import { client } from './client.ts'
 import { cloudState, markAnnouncementSeen } from './cloud.ts'
 
@@ -68,4 +69,15 @@ export function markReleaseNotesSeen(version: string): void {
 
 export function closeAnnouncements(): void {
   setOpen(false)
+}
+
+/**
+ * 最新一条未读且要求弹窗时打开公告窗口；打开即记为已读，同一条不再弹出。
+ * 公告列表与账号状态分别读取、先后不定，因此以响应式计算判定，不要改为在 `loadAnnouncements` 之后判定一次：
+ * 账号状态晚于列表取得时不会弹出。在组件中调用一次（`App.tsx`）：计算须创建在响应式根内。
+ */
+export function popupUnreadAnnouncements(): void {
+  createEffect(() => {
+    if (list()[0]?.popup && announcementsUnread()) untrack(openAnnouncements)
+  })
 }

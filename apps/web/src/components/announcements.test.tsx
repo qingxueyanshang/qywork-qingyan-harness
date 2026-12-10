@@ -1,5 +1,5 @@
 /**
- * 公告：`lib/store/announcements.ts`（读取、未读判定与已读记录）、`lib/store/cloud.ts` 的 `markAnnouncementSeen`、
+ * 公告：`lib/store/announcements.ts`（读取、未读判定、已读记录与紧急公告的自动弹窗）、`lib/store/cloud.ts` 的 `markAnnouncementSeen`、
  * `lib/store/release-notes.ts` 关闭时的已读记录与 `AnnouncementsDialog.tsx`（列表渲染、关闭）。服务端接口以替身代替，已读位置在替身的账号状态中。
  */
 import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test'
@@ -19,13 +19,14 @@ let account: Extract<CloudState, { state: 'signed_in' }>
 /** 读取账号状态时代替 `account` 的返回：另一种账号状态，或抛出的错误（本机服务无法访问）。 */
 let stateReply: CloudState | Error | null
 
-const notice = (id: string, publishedAt: string): Announcement => ({
+const notice = (id: string, publishedAt: string, popup = false): Announcement => ({
   id,
   kind: 'notice',
   version: null,
   title: `通知 ${id}`,
   body: '今晚 23:00 维护。',
   publishedAt,
+  popup,
 })
 const RELEASE: Announcement = {
   id: '1',
@@ -34,6 +35,7 @@ const RELEASE: Announcement = {
   title: 'qywork 0.3.11 更新',
   body: '### 云端账号\n\n- 应用内登录',
   publishedAt: '2026-11-04T11:22:21.544Z',
+  popup: false,
 }
 
 beforeAll(async () => {
@@ -209,6 +211,47 @@ test('本版说明关闭后，该版本公告是最新一条时记为已读；�
   await Bun.sleep(0)
   expect(calls).not.toContain('/api/cloud/announcements/seen')
   expect(account.announcementSeen).toBe('2')
+})
+
+/** 原始需求：紧急公告须让已登录的用户都看到，不依赖用户点开铃铛。 */
+test('最新一条未读且要求弹窗时自动打开公告窗口并记为已读，关闭后不再弹出；账号状态晚于列表取得时同样弹出；不要求弹窗或未登录时不打开', async () => {
+  const { createRoot } = await import('solid-js')
+  const dispose = createRoot((d) => {
+    feed.popupUnreadAnnouncements()
+    return d
+  })
+
+  reply = [notice('2', '2026-11-05T08:00:00.000Z'), RELEASE]
+  await feed.loadAnnouncements()
+  expect(feed.announcementsUnread()).toBe(true)
+  expect(feed.announcementsOpen()).toBe(false)
+
+  // 后台发布要求弹窗的通知后重新读取（`announcements.changed`）。
+  reply = [notice('3', '2026-11-06T08:00:00.000Z', true), notice('2', '2026-11-05T08:00:00.000Z')]
+  await feed.loadAnnouncements()
+  expect(feed.announcementsOpen()).toBe(true)
+  expect(calls).toContain('/api/cloud/announcements/seen')
+  expect(account.announcementSeen).toBe('3')
+  feed.closeAnnouncements()
+  await feed.loadAnnouncements()
+  await cloudStore.refreshCloudState()
+  expect(feed.announcementsOpen()).toBe(false)
+
+  // 未登录时不弹出；登录后取得账号状态即弹出。
+  stateReply = { state: 'signed_out' }
+  await cloudStore.refreshCloudState()
+  reply = [
+    notice('4', '2026-11-07T08:00:00.000Z', true),
+    notice('3', '2026-11-06T08:00:00.000Z', true),
+  ]
+  await feed.loadAnnouncements()
+  expect(feed.announcementsOpen()).toBe(false)
+  stateReply = null
+  await cloudStore.refreshCloudState()
+  expect(feed.announcementsOpen()).toBe(true)
+  expect(account.announcementSeen).toBe('4')
+  feed.closeAnnouncements()
+  dispose()
 })
 
 test('读取失败时保留上一次的列表；没有公告时不视为未读', async () => {

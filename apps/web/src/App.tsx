@@ -41,7 +41,11 @@ const AnnouncementsDialog = lazy(() => import('./components/AnnouncementsDialog.
 import { IconCheck, IconDownload, IconMenu, IconPanel } from './components/Icons.tsx'
 import { LoginGate } from './components/LoginGate.tsx'
 import { WindowControls } from './components/WindowControls.tsx'
-import { announcementsOpen, loadAnnouncements } from './lib/store/announcements.ts'
+import {
+  announcementsOpen,
+  loadAnnouncements,
+  popupUnreadAnnouncements,
+} from './lib/store/announcements.ts'
 import { observeClientErrors, report } from './lib/store/client-log.ts'
 import { cloudState, refreshCloudState } from './lib/store/cloud.ts'
 import {
@@ -243,6 +247,9 @@ export function App() {
     void showReleaseNotesOnce(version)
     return true
   }, false)
+
+  // 紧急公告：最新一条未读且要求弹窗时自动打开公告窗口。
+  popupUnreadAnnouncements()
 
   onMount(() => {
     client.connect()

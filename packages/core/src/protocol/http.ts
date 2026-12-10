@@ -310,6 +310,8 @@ export interface Announcement {
   title: string
   body: string
   publishedAt: string
+  /** 是最新一条且未读时自动打开公告窗口，用于紧急通知。 */
+  popup: boolean
 }
 
 /**
