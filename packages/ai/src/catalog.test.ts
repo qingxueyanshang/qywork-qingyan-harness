@@ -1480,6 +1480,15 @@ describe('全目录密度、工具 schema 与缓存路由契约', () => {
     for (const kind of ['openai_chat_completions', 'openai_responses'] as const) {
       expect(lookupModel('grok-4.5', kind).density).toEqual(grok4Density)
     }
+
+    // 同一批请求三款实报逐笔相同：计数档与换模首笔校正一并共用。
+    const opus = lookupModel('claude-opus-5-5', 'anthropic_messages')
+    expect(opus.density).not.toBe(DEFAULT_DENSITY)
+    for (const id of ['claude-sonnet-5-5', 'claude-haiku-5-5']) {
+      const spec = lookupModel(id, 'anthropic_messages')
+      expect(spec.density).toEqual(opus.density)
+      expect(spec.cloudSwitchInput).toEqual(opus.cloudSwitchInput)
+    }
   })
 
   test('Gemini 4 与 3.x 同时显式登记兼容与原生两条协议条目', () => {

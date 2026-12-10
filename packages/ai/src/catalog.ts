@@ -239,8 +239,11 @@ const DEEPSEEK_DENSITY: TokenDensity = {
   video: null,
 }
 
-/** claude-opus-5-5。中文约为其他各家的 1.5 倍。 */
-const CLAUDE_OPUS_5_5_DENSITY: TokenDensity = {
+/**
+ * claude-opus-5-5。中文约为其他各家的 1.5 倍。
+ * Sonnet 5.5 与 Haiku 5.5 共用此档：2026-12-10 同一批 7 组请求（文本、工具、图片）三款实报逐笔相同。
+ */
+const CLAUDE_5_5_DENSITY: TokenDensity = {
   cjk: 1.092,
   rareCjk: 2.102,
   word: 0.104,
@@ -1071,20 +1074,25 @@ const CLAUDE_BASE = {
   outputLimitNote: true as const,
 }
 
+/**
+ * Claude 5.5 三款共用的换模首笔校正，与 `CLAUDE_5_5_DENSITY` 配套。工具表与历史调用按 Opus 隔离换模实测；
+ * 参数与结果正文系数按另一 Opus 会话的相邻请求增量拟合，未用验收样本。
+ */
+const CLAUDE_5_5_SWITCH_INPUT: NonNullable<ModelSpec['cloudSwitchInput']> = {
+  protocol: 'anthropic_messages',
+  toolScale: 1.235,
+  historyCall: { single: 35, parallel: 55, parallelBatch: 7 },
+  historyText: { argumentScale: 1.3, resultDigit: -0.66, resultPunctRun: 0.49 },
+}
+
 export function claudeCatalog(): ModelSpec[] {
   return [
     {
       ...CLAUDE_BASE,
       id: 'claude-opus-5-5',
       displayName: 'Claude Opus 5.5',
-      // 工具表与历史调用按隔离换模实测；参数与结果正文系数按另一会话的相邻请求增量拟合，未用验收样本。
-      cloudSwitchInput: {
-        protocol: 'anthropic_messages',
-        toolScale: 1.235,
-        historyCall: { single: 35, parallel: 55, parallelBatch: 7 },
-        historyText: { argumentScale: 1.3, resultDigit: -0.66, resultPunctRun: 0.49 },
-      },
-      density: CLAUDE_OPUS_5_5_DENSITY,
+      cloudSwitchInput: CLAUDE_5_5_SWITCH_INPUT,
+      density: CLAUDE_5_5_DENSITY,
       pricing: { ...anthropicPricing(4, 20), cacheRead: 0.2 },
       thinksByDefault: true,
       minCacheablePrefix: 512,
@@ -1093,7 +1101,8 @@ export function claudeCatalog(): ModelSpec[] {
       ...CLAUDE_BASE,
       id: 'claude-sonnet-5-5',
       displayName: 'Claude Sonnet 5.5',
-      cloudSwitchInput: { protocol: 'anthropic_messages', toolScale: 1.032 },
+      cloudSwitchInput: CLAUDE_5_5_SWITCH_INPUT,
+      density: CLAUDE_5_5_DENSITY,
       // 2026-10-20 核对：https://platform.claude.com/docs/en/models/sonnet-5-5/overview
       pricing: { ...anthropicPricing(2, 10), cacheRead: 0.1 },
       thinksByDefault: true,
@@ -1103,6 +1112,8 @@ export function claudeCatalog(): ModelSpec[] {
       ...CLAUDE_BASE,
       id: 'claude-haiku-5-5',
       displayName: 'Claude Haiku 5.5',
+      cloudSwitchInput: CLAUDE_5_5_SWITCH_INPUT,
+      density: CLAUDE_5_5_DENSITY,
       // 2026-10-24 核对：https://platform.claude.com/docs/en/about-claude/pricing
       pricing: anthropicPricing(0.1, 0.5),
       longContext: [CLAUDE_HAIKU_55_LONG],
