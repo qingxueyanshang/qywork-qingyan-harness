@@ -1,6 +1,6 @@
 /**
- * 覆盖 strict 形状的工具参数还原（`ai/src/providers/openai-compat.ts` 的 `restoreStrictCalls`，两条 OpenAI 协议的适配器解析工具调用时调用）：
- * `background_command` 经真实适配器、执行循环与注册表的完整路径，以及全部内置工具的参数 schema 经 Chat Completions 适配器的还原。
+ * 覆盖 strict 形状的工具参数还原（`ai/src/providers/openai-compat.ts` 的 `restoreStrictCalls`）与 native 模式下执行入口的可选空值剥离（`agent/src/schema/check.ts` 的 `omitOptionalNulls`）：
+ * `background_command` 与 `read_file` 经真实适配器、执行循环与注册表的完整路径，以及全部内置工具的参数 schema 经 Chat Completions 适配器的还原。
  */
 
 import { describe, expect, test } from 'bun:test'
@@ -123,7 +123,7 @@ describe.each(['openai_responses', 'openai_chat_completions'] as const)(
         const persist = noopPersistence()
         const loop = new AgentLoop({
           adapter: buildAdapter({
-            model: 'gpt-6.1-sol',
+            model: 'qwen4-max',
             kind,
             apiKey: 'test',
             baseUrl: `http://127.0.0.1:${server.port}/v1`,
@@ -177,6 +177,81 @@ describe.each(['openai_responses', 'openai_chat_completions'] as const)(
     })
   },
 )
+
+test('OpenAI Responses 的 native 型号显式发送 strict: false 与原生可选参数，显式传入的可选 null 仍在执行入口剥离', async () => {
+  const bodies: Record<string, unknown>[] = []
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(req) {
+      bodies.push((await req.json()) as Record<string, unknown>)
+      return reply('openai_responses', bodies.length - 1)
+    },
+  })
+  try {
+    const received: Record<string, unknown>[] = []
+    const stopped: string[] = []
+    const registry = new ToolRegistry()
+    registerToolCatalog(registry, [])
+    const bgSpec = registry.get('background_command')!
+    const wrapped = new ToolRegistry()
+    for (const spec of registry.list()) {
+      wrapped.register(
+        spec.name === 'background_command'
+          ? {
+              ...bgSpec,
+              fn: (args, ctx) => {
+                received.push(args)
+                return bgSpec.fn(args, ctx)
+              },
+            }
+          : spec,
+      )
+    }
+    const loop = new AgentLoop({
+      adapter: buildAdapter({
+        model: 'gpt-6.2-astra',
+        kind: 'openai_responses',
+        apiKey: 'test',
+        baseUrl: `http://127.0.0.1:${server.port}/v1`,
+      }),
+      registry: wrapped,
+      systemPrompt: 'sys',
+      persist: noopPersistence(),
+      makeToolContext: (runId) => ({
+        ...baseCtx(runId),
+        port: new Ports([provide(CommandPort, commandPort(stopped))]).get,
+      }),
+    })
+    const outcomes: ToolOutcome[] = []
+    for await (const event of loop.run({
+      compactPercent: 80,
+      runId: 'rn_native_null' as never,
+      history: [{ role: 'user', content: `停止后台命令 ${TASK}` }],
+      signal: new AbortController().signal,
+    })) {
+      if (event.type === 'tool.finished') outcomes.push(event.outcome)
+    }
+
+    const sentTools = bodies[0]!.tools as {
+      name: string
+      strict?: boolean
+      parameters: { required?: string[]; properties: Record<string, { type: unknown }> }
+    }[]
+    expect(sentTools.every((t) => t.strict === false)).toBe(true)
+    const sentReadFile = sentTools.find((t) => t.name === 'read_file')!
+    expect(sentReadFile.parameters.required).toEqual(['path'])
+    expect(sentReadFile.parameters.properties.line!.type).toBe('integer')
+    expect(sentReadFile.parameters.properties.offset!.type).toBe('integer')
+
+    expect(outcomes).toHaveLength(1)
+    expect(outcomes[0]).toMatchObject({ status: 'success', executed: true })
+    expect(stopped).toEqual([TASK])
+    expect(received).toEqual([{ stop: true, task_id: TASK }])
+  } finally {
+    await server.stop(true)
+  }
+})
 
 /** 注册全部内置工具，包括只在提供端口时注册的工具与按需工具的读取入口。 */
 function builtinSchemas(fullDefinitions = false): ToolSchema[] {
@@ -240,13 +315,13 @@ async function restoredArguments(
   })
   try {
     const adapter = buildAdapter({
-      model: 'gpt-6.1-sol',
+      model: 'qwen4-max',
       kind: 'openai_chat_completions',
       apiKey: 'test',
       baseUrl: `http://127.0.0.1:${server.port}/v1`,
     })
     for await (const event of adapter.stream({
-      model: 'gpt-6.1-sol',
+      model: 'qwen4-max',
       system: [],
       messages: [{ role: 'user', content: '调用工具' }],
       tools,

@@ -24,7 +24,7 @@ import {
   VERB_KINDS,
 } from '@qywork/core'
 import type { PortKey } from './ports/key.ts'
-import { normalizeArgs, schemaProblems } from './schema/check.ts'
+import { normalizeArgs, omitOptionalNulls, schemaProblems } from './schema/check.ts'
 
 // ─────────────────────────────── 执行上下文 ───────────────────────────────
 
@@ -508,10 +508,12 @@ export class ToolRegistry {
         errorKind: 'unregistered_tool_call',
       }
     }
-    // 按需工具的参数先按完整定义规范化，其后的核对、权限判定与执行都使用规范化后的参数（`normalizeArgs`）。
-    const args = spec.deferred
-      ? (normalizeArgs(spec.parameters, rawArgs) as Record<string, unknown>)
-      : rawArgs
+    // 按需工具按完整定义规范化参数；常驻工具剥离可选非空属性上的 null，使 native 模式与 strict 还原口径一致。
+    const args = (
+      spec.deferred
+        ? normalizeArgs(spec.parameters, rawArgs)
+        : omitOptionalNulls(spec.parameters, rawArgs)
+    ) as Record<string, unknown>
 
     // required 与发给模型的 schema 同源，缺少参数时不进入权限解析或工具执行。
     const required = spec.parameters.required

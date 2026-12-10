@@ -1435,6 +1435,10 @@ test('GPT 系列在 Responses 上回放加密推理条目', () => {
     const spec = lookupModel(id, 'openai_responses')
     expect(spec.catalogued).not.toBe(false)
     expect(spec.reasoningEcho).toBe('encrypted_content')
+    expect(spec.chatToolSchema).toBe('native')
+    expect(lookupModel('qy-public-id', 'openai_responses', undefined, id).chatToolSchema).toBe(
+      'native',
+    )
   }
 })
 
@@ -1539,11 +1543,10 @@ describe('全目录密度、工具 schema 与缓存路由契约', () => {
     }
   })
 
-  test('全目录 chatToolSchema 与 cacheRouting 按厂商协议精确收敛，非 OpenAI 型号不泄漏默认配置', () => {
+  test('全目录 chatToolSchema 与 cacheRouting 按厂商协议精确收敛，OpenAI Responses 统一使用 native', () => {
     const STRICT_QWEN = new Set(['qwen4-max', 'qwen3.8-max', 'qwen3.8-flash', 'qwen3.8-omni-flash'])
     for (const spec of builtinCatalog()) {
-      const expectedSchema =
-        spec.vendor === 'openai' || STRICT_QWEN.has(spec.id) ? 'openai_strict' : 'native'
+      const expectedSchema = STRICT_QWEN.has(spec.id) ? 'openai_strict' : 'native'
       expect({ id: spec.id, provider: spec.provider, schema: spec.chatToolSchema }).toEqual({
         id: spec.id,
         provider: spec.provider,

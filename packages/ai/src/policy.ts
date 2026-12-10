@@ -180,7 +180,7 @@ export function wireToolsForVariant(
     ? 'openai_strict'
     : 'native'
   if (variant.startsWith('openai_responses:')) {
-    // Responses 可能将省略 strict 的定义转为严格模式；空属性的按需工具须显式退出，否则可能只允许 {}。
+    // Responses 省略 strict 时服务端可能按严格模式校验并拒绝含可选属性的定义；非严格工具统一显式声明 strict: false。
     return sorted.map((t) => {
       const strict = sendsStrict(t, mode)
       return {
@@ -188,7 +188,7 @@ export function wireToolsForVariant(
         name: t.name,
         description: t.description,
         parameters: strict ? strictify(t.parameters) : t.parameters,
-        ...(strict || t.strict === false ? { strict } : {}),
+        strict,
       }
     })
   }

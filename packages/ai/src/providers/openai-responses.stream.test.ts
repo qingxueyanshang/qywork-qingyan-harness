@@ -442,7 +442,7 @@ test('MiMo Responses 回传完整历史思考、标准工具 JSON 及官方输�
   })
   expect(lastBody).not.toHaveProperty('reasoning')
   expect(lastBody).not.toHaveProperty('prompt_cache_key')
-  expect(lastBody.tools?.[0]?.strict).toBeUndefined()
+  expect(lastBody.tools?.[0]?.strict).toBe(false)
   expect(events.find((e) => e.type === 'tool_calls')).toMatchObject({
     calls: [{ name: 'get_weather', arguments: { city: '北京' } }],
   })
@@ -491,7 +491,7 @@ test('GPT-6 内置规格通过 Responses 发送工具、输出上限与推理档
         model: id,
         max_output_tokens: 128_000,
         prompt_cache_key: 'gpt-6-session',
-        tools: [{ type: 'function', name: 'read_file' }],
+        tools: [{ type: 'function', name: 'read_file', strict: false }],
       })
       expect(lastBody.reasoning?.effort).toBe(effort)
       for (const field of ['temperature', 'top_p', 'top_logprobs', 'prompt_cache_retention']) {
@@ -501,7 +501,7 @@ test('GPT-6 内置规格通过 Responses 发送工具、输出上限与推理档
   }
 })
 
-test('GPT-6.1 Sol 的工具调用续轮保留 call_id，使用 strict schema 且不回传思考摘要', async () => {
+test('GPT-6.1 Sol 的工具调用续轮保留 call_id，使用原生可选参数与 strict: false 且不回传思考摘要', async () => {
   const sol = buildAdapter({
     kind: 'openai_responses',
     model: 'gpt-6.1-sol',
@@ -546,12 +546,11 @@ test('GPT-6.1 Sol 的工具调用续轮保留 call_id，使用 strict schema 且
         type: 'function',
         name: 'get_weather',
         description: '查询天气',
-        strict: true,
+        strict: false,
         parameters: {
           type: 'object',
-          properties: { city: { type: 'string' }, unit: { type: ['string', 'null'] } },
-          required: ['city', 'unit'],
-          additionalProperties: false,
+          properties: { city: { type: 'string' }, unit: { type: 'string' } },
+          required: ['city'],
         },
       },
     ],

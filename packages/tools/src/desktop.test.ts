@@ -4114,12 +4114,12 @@ describe('可选参数填写空值', () => {
       for (const kind of ['openai_responses', 'openai_chat_completions'] as const) {
         const adapter = buildAdapter({
           kind,
-          model: 'gpt-6-astra',
+          model: 'qwen4-max',
           apiKey: 'test',
           baseUrl: `http://127.0.0.1:${server.port}`,
         })
         for await (const _ of adapter.stream({
-          model: 'gpt-6-astra',
+          model: 'qwen4-max',
           system: [],
           messages: [{ role: 'user', content: '向上滚动' }],
           tools: registry.schemas(),

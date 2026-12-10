@@ -134,7 +134,7 @@ describe('工具契约检测使用实际的协议适配器', () => {
       async (profile, bodies) => {
         const result = await probeToolCalls({
           ...profile,
-          model: 'gpt-5.6-sol',
+          model: 'qwen4-max',
         })
         expect(result.check).toMatchObject({ schema: 'openai_strict', status: 'passed' })
         expect(bodies[0]!.tools[0]!.function.parameters.properties.url!.type).toEqual([
@@ -348,6 +348,7 @@ test('MiMo 三个型号三种协议统一保留原生定义，其他模型遵循
     ] as const)
       expect(lookupModel(model, kind).chatToolSchema).toBe('native')
   }
-  expect(lookupModel('gpt-5.6-sol', 'openai_chat_completions').chatToolSchema).toBe('openai_strict')
+  expect(lookupModel('gpt-5.6-sol', 'openai_responses').chatToolSchema).toBe('native')
+  expect(lookupModel('qwen4-max', 'openai_chat_completions').chatToolSchema).toBe('openai_strict')
   expect(lookupModel('custom', 'openai_chat_completions').chatToolSchema).toBe('native')
 })

@@ -223,6 +223,7 @@ describe('MiniMax 与 Step 5 协议映射', () => {
           name: tools[0]!.name,
           description: tools[0]!.description,
           parameters: tools[0]!.parameters,
+          strict: false,
         },
       ])
       expect(events).toContainEqual({
@@ -359,6 +360,7 @@ describe('GLM 5.3 与 Grok 4.7 官方协议映射', () => {
         name: tools[0]!.name,
         description: tools[0]!.description,
         parameters: tools[0]!.parameters,
+        strict: false,
       },
     ])
     expect(events).toContainEqual({
@@ -407,6 +409,7 @@ describe('GLM 5.3 与 Grok 4.7 官方协议映射', () => {
         name: tools[0]!.name,
         description: tools[0]!.description,
         parameters: tools[0]!.parameters,
+        strict: false,
       },
     ])
     expect(events.filter((e) => e.type === 'response_reasoning')).toEqual([
@@ -465,6 +468,7 @@ describe('GLM 5.3 与 Grok 4.7 官方协议映射', () => {
           name: tools[0]!.name,
           description: tools[0]!.description,
           parameters: tools[0]!.parameters,
+          strict: false,
         },
       ])
     }

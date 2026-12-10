@@ -229,19 +229,22 @@ describe('modelContextPolicy 缓存、推理与 schema 策略', () => {
     // Anthropic 与 Gemini 原生适配器始终报告 native，即使传入回退覆盖后的 strict 配置。
     expect(
       modelContextPolicy({
-        ...lookupModel('gpt-6.2-sol', 'openai_responses'),
+        ...lookupModel('qwen4-max', 'openai_chat_completions'),
         provider: 'anthropic_messages',
       }).schema.mode,
     ).toBe('native')
     expect(
       modelContextPolicy({
-        ...lookupModel('gpt-6.2-sol', 'openai_responses'),
+        ...lookupModel('qwen4-max', 'openai_chat_completions'),
         provider: 'gemini_generate_content',
       }).schema.mode,
     ).toBe('native')
     expect(modelContextPolicy(lookupModel('gpt-6.2-sol', 'openai_responses')).schema.mode).toBe(
-      'openai_strict',
+      'native',
     )
+    expect(
+      modelContextPolicy(lookupModel('qwen4-max', 'openai_chat_completions')).schema.mode,
+    ).toBe('openai_strict')
     expect(
       modelContextPolicy(lookupModel('deepseek-flash', 'openai_chat_completions')).schema.mode,
     ).toBe('native')
@@ -332,7 +335,6 @@ describe('协议感知估算 estimateSchemasForSpec 与 estimateRequestForSpec',
 
     expect(respStrict).toBeGreaterThan(respNative)
     expect(chatStrict).toBeGreaterThan(chatNative)
-    expect(chatNative).toBeGreaterThan(respNative)
     expect(chatStrict).toBeGreaterThan(respStrict)
 
     // 逐协议核对与适配器实际序列化 JSON 的 estimateJson 一致。
@@ -357,6 +359,18 @@ describe('协议感知估算 estimateSchemasForSpec 与 estimateRequestForSpec',
         d,
       ),
     )
+    expect(respNative).toBe(
+      estimateJson(
+        sorted.map((t) => ({
+          type: 'function',
+          name: t.name,
+          description: t.description,
+          parameters: t.parameters,
+          strict: false,
+        })),
+        d,
+      ),
+    )
     expect(respStrict).toBe(
       estimateJson(
         sorted.map((t) => ({
@@ -365,6 +379,19 @@ describe('协议感知估算 estimateSchemasForSpec 与 estimateRequestForSpec',
           description: t.description,
           parameters: sendsStrict(t, 'openai_strict') ? strictify(t.parameters) : t.parameters,
           strict: sendsStrict(t, 'openai_strict'),
+        })),
+        d,
+      ),
+    )
+    expect(chatNative).toBe(
+      estimateJson(
+        sorted.map((t) => ({
+          type: 'function',
+          function: {
+            name: t.name,
+            description: t.description,
+            parameters: t.parameters,
+          },
         })),
         d,
       ),
@@ -421,7 +448,7 @@ describe('协议感知估算 estimateSchemasForSpec 与 estimateRequestForSpec',
     // 复用同一份特征计数，切换密度后结果按新密度重算。
     const withClaudeDensity = estimateSchemasForSpec(mutable, {
       provider: 'openai_responses',
-      chatToolSchema: 'openai_strict',
+      chatToolSchema: gpt.chatToolSchema,
       density: claudeDensity,
     })
     expect(withClaudeDensity).toBeGreaterThan(first)

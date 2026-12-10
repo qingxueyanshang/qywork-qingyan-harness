@@ -1461,7 +1461,8 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
   const OPENAI_RESPONSES = {
     provider: 'openai_responses' as const,
     reasoningEcho: 'encrypted_content' as const,
-    chatToolSchema: 'openai_strict' as const,
+    // strict 形状将全部可选属性改为必填可空，含互斥可选参数的工具会被填入非空占位值而校验失败；保留原生的必填与可选结构。
+    chatToolSchema: 'native' as const,
     cacheRouting: 'prompt_cache_key' as const,
   }
   const base = {

@@ -36,7 +36,7 @@ const PROTOCOLS: { provider: string; kind: ProviderKind; model: string }[] = [
 const EXPECTED: Record<string, string> = {
   anthropic: 'f1bb608c173c25aec967c0b925477229bfb67b174619e2764625c2cef08dfbba',
   chat: '94647689f6fdbc952f6bc5e7c080ca29655ca18be13e8da091de50d5a90cb3f3',
-  responses: '09c584344c42940d9543f3726b1ef0a87b9c6e54d6c7b14cf2bdfe731380e9cf',
+  responses: '5c27df2ea94f1fd743c1554bb4ccbc2e6cd5c684621533c5093284d1baa1e22d',
 }
 
 function sse(events: Record<string, unknown>[], named: boolean): string {

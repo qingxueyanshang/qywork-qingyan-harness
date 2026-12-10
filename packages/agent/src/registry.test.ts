@@ -102,6 +102,36 @@ describe('执行入口 fail-closed', () => {
     })
   })
 
+  test('常驻工具的可选非空参数收到 null 时剥离该键，必填与可空参数保留原值', async () => {
+    const r = new ToolRegistry()
+    r.register({
+      ...spec('read_file'),
+      permissionEffect: 'internal_control',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          line: { type: 'integer' },
+          offset: { type: 'integer' },
+          note: { type: ['string', 'null'] },
+        },
+        required: ['path'],
+      },
+      fn: async (args) => ({ status: 'success', message: 'ok', data: args }),
+    })
+    expect(
+      await r.execute(
+        'read_file',
+        { path: 'a.ts', line: null, offset: 10, note: null },
+        {} as ToolContext,
+      ),
+    ).toMatchObject({
+      status: 'success',
+      executed: true,
+      data: { path: 'a.ts', offset: 10, note: null },
+    })
+  })
+
   test('声明了命令行的调用把命令传给权限裁决；未声明的调用不带该字段', async () => {
     const r = new ToolRegistry()
     r.register({

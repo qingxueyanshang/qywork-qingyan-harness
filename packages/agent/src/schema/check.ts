@@ -44,6 +44,39 @@ function parseJson(text: string): unknown {
   }
 }
 
+function isOmissibleNull(
+  child: unknown,
+  required: ReadonlySet<string>,
+  key: string,
+  item: unknown,
+): boolean {
+  if (item !== null || required.has(key) || !isRecord(child)) return false
+  const childTypes = Array.isArray(child.type) ? child.type : [child.type]
+  return !childTypes.includes('null')
+}
+
+/**
+ * 剥离可选非空参数上的 `null`，返回新对象或数组；不修改传入的值。
+ *
+ * `native` 模式下适配器不执行 `restoreStrictCalls`，模型仍可能将不提供的可选参数写为 `null`；
+ * 工具内部常以 `!== undefined` 判断参数是否提供，保留 `null` 会触发互斥或类型拒绝。
+ * 必填属性、类型声明含 `null` 的属性与未声明的键保留原值。
+ */
+export function omitOptionalNulls(schema: unknown, value: unknown): unknown {
+  if (!isRecord(schema)) return value
+  if (Array.isArray(value)) return value.map((item) => omitOptionalNulls(schema.items, item))
+  if (!isRecord(value)) return value
+  const props = isRecord(schema.properties) ? schema.properties : {}
+  const required = new Set(Array.isArray(schema.required) ? schema.required : [])
+  const out: Record<string, unknown> = {}
+  for (const [key, item] of Object.entries(value)) {
+    const child = props[key]
+    if (isOmissibleNull(child, required, key, item)) continue
+    out[key] = key in props ? omitOptionalNulls(child, item) : item
+  }
+  return out
+}
+
 /**
  * 按定义规范化一次按需工具调用的参数，返回规范化后的参数；不修改传入的对象。
  *
@@ -85,10 +118,7 @@ export function normalizeArgs(schema: unknown, value: unknown): unknown {
   const out: Record<string, unknown> = {}
   for (const [key, item] of Object.entries(value)) {
     const child = props[key]
-    if (item === null && !required.has(key) && isRecord(child)) {
-      const childTypes = Array.isArray(child.type) ? child.type : [child.type]
-      if (!childTypes.includes('null')) continue
-    }
+    if (isOmissibleNull(child, required, key, item)) continue
     out[key] = key in props ? normalizeArgs(child, item) : item
   }
   return out

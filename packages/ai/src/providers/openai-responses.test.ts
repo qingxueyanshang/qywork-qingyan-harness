@@ -309,15 +309,44 @@ describe('工具定义是扁平的', () => {
     { name: 'a_tool', description: 'a', parameters: { type: 'object' } },
   ]
 
-  test('没有 chat 协议的 function 包装层', () => {
+  test('没有 chat 协议的 function 包装层，非严格工具显式声明 strict: false', () => {
     const out = buildTools(tools)
     expect(out[0]).toEqual({
       type: 'function',
       name: 'a_tool',
       description: 'a',
       parameters: { type: 'object' },
+      strict: false,
     })
     expect('function' in out[0]!).toBe(false)
+  })
+
+  test('native 模式下常驻工具保留可选参数并显式声明 strict: false', () => {
+    const resident = {
+      name: 'read_file',
+      description: '读取文件',
+      strict: true,
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          line: { type: 'integer' },
+          offset: { type: 'integer' },
+          limit: { type: 'integer' },
+        },
+        required: ['path'],
+        additionalProperties: false,
+      },
+    }
+    expect(buildTools([resident], 'native')).toEqual([
+      {
+        type: 'function',
+        name: 'read_file',
+        description: '读取文件',
+        parameters: resident.parameters,
+        strict: false,
+      },
+    ])
   })
 
   test('按需工具显式退出 Responses 的严格模式，允许按错误回执补传参数', () => {
