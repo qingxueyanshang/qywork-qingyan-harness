@@ -165,7 +165,9 @@ class EmfTest(unittest.TestCase):
         gdi32.DeleteEnhMetaFile.argtypes = [vp]
         frame = wintypes.RECT(0, 0, 10000, 5000)
         dc = gdi32.CreateEnhMetaFileW(None, None, ctypes.byref(frame), None)
-        px_per_mm = gdi32.GetDeviceCaps(dc, 8) / gdi32.GetDeviceCaps(dc, 4)
+        # 文件头的 szlDevice 记录物理像素，取 DESKTOPHORZRES（118）。不要改为 HORZRES（8）：未声明 DPI 感知的进程在显示缩放不为 100% 时
+        # 取得缩放后的像素数，按文件头换算的边界按缩放比例变小。
+        px_per_mm = gdi32.GetDeviceCaps(dc, 118) / gdi32.GetDeviceCaps(dc, 4)
         gdi32.SelectObject(dc, gdi32.GetStockObject(4))
         w, h = round(100 * px_per_mm), round(50 * px_per_mm)
         gdi32.Rectangle(dc, 0, 0, w, h)
