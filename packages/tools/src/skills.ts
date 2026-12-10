@@ -21,7 +21,12 @@
 import { cp, lstat, mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import type { ToolContext, ToolSpec } from '@qywork/agent'
-import { type CloudSkill, isSkillDescription, parseSkillFrontmatter } from '@qywork/core'
+import {
+  type CloudSkill,
+  isSkillDescription,
+  parseSkillFrontmatter,
+  parseSkillReference,
+} from '@qywork/core'
 import { CloudSkillPort, LockedSkillsPort } from './cloud-skills/port.ts'
 import {
   CLOUD_SKILL_SCHEME,
@@ -231,9 +236,12 @@ export const readSkillTool: ToolSpec = {
 
     const project = await skillProject(ctx, args)
     const localOnly = args.target_project != null
+    const ref = parseSkillReference(wanted)
     const skills = localOnly
       ? await scanSkillDir(skillRoot(project, 'project'), 'project', project)
-      : await scanSkills(project, ctx.port(CloudSkillPort)?.packages ?? [])
+      : (await scanAllSkills(scopeRoots(project), ctx.port(CloudSkillPort)?.packages ?? []))
+          .filter((entry) => ref || entry.shadowedBy === null)
+          .map((entry) => entry.item)
     // 「技能名/相对路径」读取内置技能中的其他文件（参考文档等），与 read_file 读取 `cloud-skill://<技能>/<路径>` 相同。
     // 模型读取 SKILL.md 中引用的文件时常以这种写法调用本工具；本地技能的文件经 read_file 按目录读取。
     const slash = wanted.indexOf('/')
@@ -247,13 +255,21 @@ export const readSkillTool: ToolSpec = {
       if ('status' in target) return target
       return readCloudFile(ctx, target, {})
     }
-    const hit = skills.find(
-      (s) => s.name === wanted || (localOnly ? basename(s.dir) === wanted : s.dir.endsWith(wanted)),
-    )
-    if (!hit && !localOnly && ctx.port(LockedSkillsPort)?.packages.some((p) => p.name === wanted)) {
+    const hit = ref
+      ? skills.find((s) => s.name === ref.name && s.scope === ref.scope && s.dir === ref.dir)
+      : skills.find(
+          (s) =>
+            s.name === wanted || (localOnly ? basename(s.dir) === wanted : s.dir.endsWith(wanted)),
+        )
+    if (
+      !hit &&
+      !localOnly &&
+      (!ref || ref.scope === 'builtin') &&
+      ctx.port(LockedSkillsPort)?.packages.some((p) => p.name === (ref?.name ?? wanted))
+    ) {
       return {
         status: 'failure',
-        message: `内置技能 ${wanted} 只能由账号订阅的模型使用，本轮使用的不是账号订阅的模型。需要用户在模型下拉列表中切换到账号订阅的模型，然后重新发送消息。`,
+        message: `内置技能 ${ref?.name ?? wanted} 只能由账号订阅的模型使用，本轮使用的不是账号订阅的模型。需要用户在模型下拉列表中切换到账号订阅的模型，然后重新发送消息。`,
         errorKind: 'not_found',
       }
     }
@@ -262,7 +278,9 @@ export const readSkillTool: ToolSpec = {
       // 给出候选后，模型在下一轮即可自行修正。
       return {
         status: 'failure',
-        message: `未找到技能 ${wanted}${skills.length ? `。可用：${skills.map((s) => s.name).join('、')}` : ''}`,
+        message: ref
+          ? `所选${ref.scope === 'project' ? '项目' : ref.scope === 'global' ? '全局' : '内置'}技能 ${ref.name} 不在本轮可用清单中；请重新选择。`
+          : `未找到技能 ${wanted}${skills.length ? `。可用：${skills.map((s) => s.name).join('、')}` : ''}`,
         errorKind: 'not_found',
       }
     }
@@ -285,9 +303,10 @@ export const readSkillTool: ToolSpec = {
         : read
     }
     const markdown = join(hit.dir, 'SKILL.md')
-    const file = localOnly
-      ? await resolveInWorkspace(project, markdown, { literal: true })
-      : markdown
+    const file =
+      localOnly || (ref && hit.scope === 'project')
+        ? await resolveInWorkspace(project, markdown, { literal: true })
+        : markdown
     const text = await readFile(file, 'utf8').catch(() => null)
     if (text === null) {
       return { status: 'failure', message: `技能 ${wanted} 的 SKILL.md 读取失败` }

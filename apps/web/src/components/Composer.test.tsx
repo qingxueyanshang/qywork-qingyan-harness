@@ -364,6 +364,67 @@ test('从文件树拖入输入框的文件以绝对路径加入附件，松开�
   }
 })
 
+test('同名技能分别列出归属，发送时保留所选项目目录，手输名称不变', async () => {
+  const { skillReference } = await import('@qywork/core')
+  const store = await import('../lib/store/index.ts')
+  const before = [...store.state.conversations]
+  store.setState({
+    activeConversation: 'cv_scoped_skill',
+    busyConversations: [],
+    followUps: [],
+    conversations: [{ id: 'cv_scoped_skill', provider: 'test', model: 'test-model' }] as never,
+  })
+  const { dispose, host, textarea } = await mountComposer(false)
+  const original = store.client.api,
+    send = store.client.send
+  const skills = (['builtin', 'project', 'global'] as const).map((scope) => ({
+    name: 'pptx-editable-rebuild',
+    scope,
+    dir: scope === 'builtin' ? 'cloud-skill://example' : `/${scope}/pptx`,
+    description: '复原',
+    shadowedBy: scope === 'builtin' ? null : 'builtin',
+  }))
+  store.client.api = async <T,>(path: string, init?: RequestInit) =>
+    path === '/api/skills'
+      ? ({ skills, dirs: [] } as T)
+      : (original.call(store.client, path, init) as Promise<T>)
+  const commands: unknown[] = []
+  store.client.send = (cmd) => {
+    commands.push(cmd)
+    return true
+  }
+  try {
+    input(textarea, '#pptx')
+    await until(() => host.querySelectorAll('[role="option"]').length === 3, '三层技能均已列出')
+    const options = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="option"]'))
+    expect(options.map((x) => x.querySelector('.composer-option-label')?.textContent)).toEqual([
+      '内置技能',
+      '项目技能',
+      '全局技能',
+    ])
+    click(options[1]!)
+    expect(textarea.value).toBe('#pptx-editable-rebuild〔项目技能〕 ')
+    const next = `${textarea.value}用于正文，另有 #pptx-editable-rebuild。`
+    input(textarea, next)
+    click(host.querySelector('.send-btn') as HTMLButtonElement)
+    expect(commands).toContainEqual(
+      expect.objectContaining({
+        type: 'message.send',
+        content: `${skillReference(skills[1]!)} 用于正文，另有 #pptx-editable-rebuild。`,
+      }),
+    )
+  } finally {
+    store.client.send = send
+    dispose()
+    store.setState({
+      activeConversation: null,
+      busyConversations: [],
+      followUps: [],
+      conversations: before,
+    })
+  }
+})
+
 test('重新打开技能候选或收到安装事件后重新读取，过期请求不得覆盖新结果', async () => {
   const { dispose, host, textarea } = await mountComposer(false)
   const store = await import('../lib/store/index.ts')

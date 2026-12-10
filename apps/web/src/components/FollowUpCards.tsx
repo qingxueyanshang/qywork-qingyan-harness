@@ -2,6 +2,7 @@
 
 import type { FollowUp } from '@qywork/core'
 import { For, Show } from 'solid-js'
+import { skillMentionText } from '../lib/skill-mention-text.ts'
 import { dropFollowUp, hasRun, state, steerFollowUp } from '../lib/store/index.ts'
 import { AttachmentThumb } from './AttachmentThumb.tsx'
 import { IconPencil, IconTrash } from './Icons.tsx'
@@ -57,9 +58,11 @@ export function FollowUpCards(props: {
               </Show>
               <span
                 class="followup-text truncate"
-                data-tip={f.content || f.attachments?.map((a) => a.name).join('、')}
+                data-tip={
+                  skillMentionText(f.content) || f.attachments?.map((a) => a.name).join('、')
+                }
               >
-                {f.content ||
+                {skillMentionText(f.content) ||
                   (f.attachments?.length === 1
                     ? f.attachments[0]?.name
                     : `${f.attachments?.length ?? 0} 个附件`)}

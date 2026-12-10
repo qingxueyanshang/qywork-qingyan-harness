@@ -1,4 +1,5 @@
 import { createSignal, createUniqueId, For, onCleanup, onMount, Show } from 'solid-js'
+import { skillMentionText } from '../../lib/skill-mention-text.ts'
 import { fontScale, type TranscriptItem } from '../../lib/store/index.ts'
 import { AttachmentThumb } from '../AttachmentThumb.tsx'
 import { IconChevron } from '../Icons.tsx'
@@ -23,7 +24,7 @@ export function UserRow(props: { id: string; item: TranscriptItem }) {
           </div>
         </Show>
         <Show when={props.item.text}>
-          <UserBubble text={props.item.text} />
+          <UserBubble text={skillMentionText(props.item.text)} />
         </Show>
       </div>
     </div>

@@ -8,7 +8,7 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import { mkdtemp, readdir, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -22,6 +22,7 @@ import {
   type ToolContext,
 } from '@qywork/agent'
 import { DEFAULT_DENSITY, issueSkillMarker, parseSkillMarker } from '@qywork/ai'
+import { skillReference } from '@qywork/core'
 import { editFileTool, listDirTool, readFileTool, writeFileTool } from '../files.ts'
 import { commandShell } from '../process/command-shell.ts'
 import { globTool, grepTool } from '../search.ts'
@@ -295,6 +296,45 @@ describe('read_skill 读取内置技能中的其他文件', () => {
   /**
    * 原始失败形状：模型按 SKILL.md 中的引用以「技能名/references/…」调用 read_skill，得到「未找到技能」，没有读取实施参考便继续执行。
    */
+  test('三层同名时点选项按目录读取，原目录不可用时不替换为同名技能', async () => {
+    const root = await workspace()
+    const home = await workspace()
+    const prior = process.env.QYWORK_HOME
+    process.env.QYWORK_HOME = home
+    try {
+      const c = ctx(root, fakePort({ 'SKILL.md': SKILL_MD }))
+      const builtin = { scope: 'builtin', name: '演示', dir: 'cloud-skill://demo-pkg' } as const
+      for (const scope of ['project', 'global'] as const) {
+        const dir = join(scope === 'project' ? join(root, '.agents') : home, 'skills', '目录 A')
+        await mkdir(dir, { recursive: true })
+        await writeFile(
+          join(dir, 'SKILL.md'),
+          `---\nname: 演示\ndescription: 示例说明\n---\n${scope} 正文`,
+        )
+        const ref = { name: '演示', scope, dir }
+        const selected = skillReference(ref)
+        const arg = /^#\[read_skill\(name="([^"]+)"\)\]$/u.exec(selected)![1]!
+        const read = await readSkillTool.fn({ name: arg }, c)
+        expect(read.data).toMatchObject(ref)
+        expect(read.message).toContain(`${scope} 正文`)
+        const missing = await readSkillTool.fn(
+          { name: skillReference({ ...ref, dir: `${dir}2` }) },
+          c,
+        )
+        expect(missing.status).toBe('failure')
+      }
+      for (const name of ['演示', skillReference(builtin)]) {
+        expect((await readSkillTool.fn({ name }, c)).data).toMatchObject(builtin)
+      }
+      expect(
+        (await readSkillTool.fn({ name: skillReference(builtin) }, ctx(root, undefined))).status,
+      ).toBe('failure')
+    } finally {
+      if (prior === undefined) delete process.env.QYWORK_HOME
+      else process.env.QYWORK_HOME = prior
+    }
+  })
+
   test('「技能名/相对路径」按行段读取该文件；读取 SKILL.md 的回执给出其他文件与脚本的写法', async () => {
     const root = await workspace()
     const port = fakePort({ 'SKILL.md': SKILL_MD, 'references/guide.md': '第一步\n第二步\n' })

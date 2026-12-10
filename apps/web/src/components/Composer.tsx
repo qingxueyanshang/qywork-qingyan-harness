@@ -1,10 +1,11 @@
-import type { Attachment, FollowUp } from '@qywork/core'
+import { type Attachment, type FollowUp, skillReference } from '@qywork/core'
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from 'solid-js'
 import { buildCommands, type Command, matchSlash } from '../lib/commands.ts'
 import { matchesMention, mentionQuery, replaceMention } from '../lib/composer-suggestions.ts'
 import { composing } from '../lib/input/composing.ts'
 import { touchPrimary } from '../lib/long-press.ts'
 import { sessionSignal } from '../lib/session.ts'
+import { editSkillMentionText, skillMentionText } from '../lib/skill-mention-text.ts'
 import { slashDispatch } from '../lib/slash.ts'
 import {
   absPath,
@@ -205,16 +206,13 @@ export function Composer(props: { empty: boolean }) {
       const loaded = await loadSkills()
       if (epoch !== suggestionEpoch || (workspace()?.id ?? null) !== owner) return
       setSkillOptions(
-        loaded.skills
-          // 与运行时 `scanSkills` 的生效集合一致；被更高优先级同名技能覆盖的技能不作为可选项。
-          .filter((skill) => skill.shadowedBy === null)
-          .map((skill) => ({
-            id: `skill:${skill.scope}:${skill.name}`,
-            name: skill.name,
-            label: scopeLabel(skill),
-            hint: skill.description,
-            icon: IconSkillSolid,
-          })),
+        loaded.skills.map((skill) => ({
+          id: skillReference(skill),
+          name: skill.name,
+          label: scopeLabel(skill),
+          hint: skill.description,
+          icon: IconSkillSolid,
+        })),
       )
       setSkillLoad('ready')
     } catch (error) {
@@ -421,7 +419,11 @@ export function Composer(props: { empty: boolean }) {
     }
     const query = mentionQuery(text())
     if (!query) return
-    setText(replaceMention(text(), query, option.item.name))
+    setText(
+      query.kind === 'skill'
+        ? `${text().slice(0, query.start)}${option.item.id} `
+        : replaceMention(text(), query, option.item.name),
+    )
     setMenuCursor(0)
     queueMicrotask(() => {
       autosize()
@@ -669,9 +671,11 @@ export function Composer(props: { empty: boolean }) {
                 void takeFiles(files)
               }
             }}
-            value={text()}
+            value={skillMentionText(text())}
             onInput={(e) => {
-              setText(e.currentTarget.value)
+              setText(
+                editSkillMentionText(text(), e.currentTarget.value, e.currentTarget.selectionEnd),
+              )
               setMenuCursor(0)
               autosize()
             }}
