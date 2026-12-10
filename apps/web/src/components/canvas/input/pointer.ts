@@ -5,10 +5,8 @@ import {
   type CanvasEdgeRole,
   type CanvasOp,
   excerptOf,
-  inputsOf,
   isTextCard,
-  type MediaInputRole,
-  modeOf,
+  mediaInputsOf,
 } from '@qywork/core'
 import { TOUCH_SLOP } from '../../../lib/long-press.ts'
 import { openFileInPanel, setFileSelectRequest } from '../../../lib/store/index.ts'
@@ -18,6 +16,7 @@ import { boundsOf, snap } from '../snap.ts'
 import { addClips, clipsInto, gapFor, onTracksAt, timelineUnder } from './clips.ts'
 import { contextOf, openContext } from './context-menu.ts'
 import { extendable } from './create.ts'
+import { cardInputRole } from './model-role.ts'
 import { touchDown, touchMove, touchUp } from './touch.ts'
 
 /** 拖动节点时的吸附范围（屏幕像素）：按缩放换算为画布单位，缩放后吸附距离不变。 */
@@ -290,25 +289,24 @@ export const onDblClick = (canvas: CanvasController) => {
 }
 
 /**
- * 从 `from` 连接到 `to` 时的用途；无法连接时返回 `null`。先按素材类别与目标的模式确定用途，
- * 再交给 core 的操作校验检查一次：能否连接只由 core 判定。
+ * 按素材类别与目标型号选择用途，再检查连线结构；拖线不改变已有素材的角色。
  */
 const linkRole = (canvas: CanvasController, from: string, to: string): CanvasEdgeRole | null => {
   const v = canvas.view()
   const target = canvas.byId(to)
   const source = canvas.byId(from)
-  // 文本卡连接即在提示词末尾插入引用（core `syncTextInputs`），任何生成卡都可以连接。
-  if (v && source && isTextCard(source) && target?.type === 'generate') {
-    return applyCanvasOps(v.doc, [{ op: 'connect', from, to, role: 'text' }]).ok ? 'text' : null
-  }
-  const kind = v ? mediaOf(v, from).kind : null
-  if (!v || !kind || kind === 'art' || target?.type !== 'generate') return null
-  let role: MediaInputRole = kind === 'image' ? 'reference' : kind
-  if (target.output === 'video' && kind === 'image' && modeOf(v.doc, to) === 'first_last') {
-    const used = new Set(inputsOf(v.doc, to).map((e) => e.role))
-    role = used.has('first_frame') ? 'last_frame' : 'first_frame'
-  }
-  return applyCanvasOps(v.doc, [{ op: 'connect', from, to, role }]).ok ? role : null
+  if (!v || !source || target?.type !== 'generate') return null
+  const kind = isTextCard(source) ? 'text' : mediaOf(v, from).kind
+  if (!kind || kind === 'art') return null
+  const role = cardInputRole(
+    target.output,
+    kind,
+    mediaInputsOf(v.doc, to).map((e) => e.role),
+    target.params,
+    target.provider,
+    target.model,
+  )
+  return role && applyCanvasOps(v.doc, [{ op: 'connect', from, to, role }]).ok ? role : null
 }
 
 const connect = async (canvas: CanvasController, from: string, to: string) => {

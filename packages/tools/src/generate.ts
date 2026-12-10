@@ -998,10 +998,8 @@ export const generateVideoTool: ToolSpec = backgroundable(
     deferred: deferredMedia('video', '用已配置的视频模型生成视频'),
     description:
       '调用已配置的视频生成模型生成视频，生成的文件写入工作区，结果仅返回文件路径。远端任务需排队处理，通常耗时数分钟。' +
-      '任务类型由提供的输入决定：均未提供时为文生视频；提供 first_frame 为首帧生视频；同时提供 last_frame 为首尾帧生视频；' +
-      '提供 images 为参考图生视频；提供 videos 表示以参考视频为输入，编辑、延长或参考由该模型参数表中的对应字段指定，无对应字段时在 prompt 中说明。' +
-      '提供 audios 为参考音频，须与 images 或 videos 同时提供。' +
-      'first_frame、last_frame 不能与 images、videos、audios 同时提供。' +
+      '任务类型由输入决定：无素材时为文生视频；first_frame、last_frame 指定首帧、尾帧，images、videos、audios 分别指定参考图、参考视频、参考音频。' +
+      '可用素材、数量、组合及参数条件由所选模型声明。以参考视频为输入时，编辑、延长或参考由该模型的参数指定，无对应参数时在 prompt 中说明。' +
       PARAMS_NOTE +
       '提交后在输出位置旁写入 .task.json 任务记录；等待中断后（停止、查询被拒绝或进程退出），用 retrieve_media 传入该记录路径取回结果，不会重新提交，也不会重复计费。' +
       DISPLAY_NOTE,
@@ -1015,14 +1013,14 @@ export const generateVideoTool: ToolSpec = backgroundable(
         first_frame: { type: 'string', description: '首帧图片的工作区路径' },
         last_frame: {
           type: 'string',
-          description: '尾帧图片的工作区路径，须与 first_frame 同时提供',
+          description: '尾帧图片的工作区路径，是否可单独提供由模型规格决定',
         },
         images: { type: 'array', items: { type: 'string' }, description: '参考图的工作区路径' },
         videos: { type: 'array', items: { type: 'string' }, description: '参考视频的工作区路径' },
         audios: {
           type: 'array',
           items: { type: 'string' },
-          description: '参考音频（wav / mp3）的工作区路径',
+          description: '参考音频的工作区路径，格式由模型规格决定',
         },
         params_json: {
           type: 'string',

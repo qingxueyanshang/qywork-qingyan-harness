@@ -31,7 +31,13 @@ import type {
   RequestItemsResponse,
   RunId,
 } from '@qywork/core'
-import { emptyBreakdown, emptyOmitted, type LogRecord, setLogSink } from '@qywork/core'
+import {
+  canvasInputSlot,
+  emptyBreakdown,
+  emptyOmitted,
+  type LogRecord,
+  setLogSink,
+} from '@qywork/core'
 import {
   appendMessage,
   appendStep,
@@ -629,6 +635,53 @@ describe('模型目录', () => {
     const ids = (await body(d)).library.flatMap((v) => v.models.map((m) => m.id))
     expect(ids).not.toContain('qy-e0786e2614754b92')
     expect(ids).toContain('my-opus')
+  })
+
+  test('画布目录保留型号的帧、参考素材与组合条件，不将无界面名称的参数显示为控件', async () => {
+    const d = withConfig('openai_chat_completions', 'm')
+    d.config.providers.p!.media = {
+      clip: {
+        kind: 'qywork_videos',
+        spec: {
+          cloud: {
+            unit: 'request',
+            unitPrice: 1,
+            spec: {
+              operations: ['video_to_video'],
+              inputs: {
+                transport: 'json',
+                maxImages: 3,
+                maxVideos: 1,
+                maxAudios: 2,
+                framesWithReferences: true,
+                lastFrameAlone: true,
+                combinations: [{ roles: ['video', 'last_frame'], params: { usage: 'feature' } }],
+              },
+              params: [
+                { type: 'string', name: 'usage', default: 'feature', description: '素材用途' },
+              ],
+              meter: {},
+            },
+          },
+        },
+      },
+    }
+    const model = (await body(d)).media[0]!
+    expect(model).toMatchObject({
+      output: 'video',
+      operations: ['video_to_video'],
+      maxImages: 3,
+      maxVideos: 1,
+      maxAudios: 2,
+      framesWithReferences: true,
+      lastFrameAlone: true,
+      combinations: [{ roles: ['video', 'last_frame'], params: { usage: 'feature' } }],
+      params: [],
+    })
+    expect(canvasInputSlot(model, 'last_frame', ['video'])).toEqual({ visible: true })
+    expect(
+      canvasInputSlot(model, 'last_frame', ['video'], { usage: 'base' }).disabledReason,
+    ).toBeTruthy()
   })
 
   test('Seedream 模型库与画布均显示水印默认关闭', async () => {

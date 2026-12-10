@@ -266,8 +266,8 @@ const CANVAS_NOTE =
   '画布是工作区里的 *.canvas.json，只引用工作区文件：file 节点是一个文件路径，' +
   'generate 节点是一张生成卡（输出类别、提示词、模型、参数与历次结果），timeline 节点是一条视频时间线' +
   '（clips 按顺序首尾相接，每段 {"path":"视频路径","in":起始秒,"out":结束秒}，只引用、不修改源文件；导出成片用 export_timeline）。连线将素材连接到生成卡，用途 role 为 ' +
-  'reference（参考图）、first_frame / last_frame（首尾帧，不能与参考素材同时提供）、video（参考视频）、audio（参考音频）、' +
-  'text（文本卡）。' +
+  'reference（参考图）、first_frame / last_frame（首尾帧）、video（参考视频）、audio（参考音频）、' +
+  'text（文本卡）。媒体输入的数量与组合按所选模型的规格校验。' +
   '文本卡是放置在画布上的 .md / .txt：生成卡的提示词写 @[文本卡名称]，运行时展开为文件当前的内容，' +
   '修改文件即改变所有引用它的卡发送的提示词。' +
   'output 为 text 的生成卡由对话模型写出文本，产物是 generated/ 下的 .md，接受参考图与参考视频；' +
@@ -606,7 +606,8 @@ export const editCanvasTool: ToolSpec = {
     '（update 给出 id 或 ids 时，group 是卡片的新组，不是目标）、' +
     '{"op":"connect","from":"素材卡片名称","to":"生成卡名称","role":"…"}（新连线排在该卡输入的末尾）、' +
     '{"op":"order_inputs","id":"生成卡名称","inputs":["素材卡片名称",…]}（按新顺序列出该卡的全部输入，含同批 connect 新连的素材）、' +
-    '{"op":"remove","id":"卡片名称或连线 id"}（删除某一版时另加 "version"；删除卡片后同一列中其下方的卡上移，不留空位）、{"op":"set_mode","id":"视频卡名称","mode":"reference|first_last"}、' +
+    '{"op":"update","id":"连线 id","role":"…"}（只修改该连线的用途）、' +
+    '{"op":"remove","id":"卡片名称或连线 id"}（删除某一版时另加 "version"；删除卡片后同一列中其下方的卡上移，不留空位）、' +
     '{"op":"arrange","group":"组名"} 或 {"op":"arrange","ids":["卡片名称",…]}（按卡片名称排成网格，名称中的数字按数值排序，P2 在 P10 之前；' +
     '"perRow" 为每行张数，缺省 4，按 group 排列时组内的摘录卡一并排列并计入张数；网格从这些卡原来所占区域的左上角开始，右侧与下方的卡随之移开；在本批其他操作之后执行，同一批新增的卡同样参与；只用于逐页排列，不用于人物、场景、道具、镜头等按列排列的卡）、' +
     '{"op":"arrange","group":"镜头","perColumn":7}（把该组所在的列按行重排：摘录卡排在左侧、生成卡排在右侧，按对象名的数字顺序每栏 perColumn 行，排满后在右侧另起一栏；' +

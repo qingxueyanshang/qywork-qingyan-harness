@@ -2,11 +2,9 @@
 
 import {
   blankBox,
-  type CanvasEdgeRole,
   frameLabel,
   GENERATE_OUTPUTS,
   type GenerateOutput,
-  isChatOutput,
   isTextCard,
 } from '@qywork/core'
 import { captureFrame, explainApiError } from '../../../lib/store/index.ts'
@@ -15,6 +13,7 @@ import type { CanvasController } from '../board/controller.ts'
 import { captureVideoFrame } from '../frame.ts'
 import { fileUrlOf, mediaOf } from '../GeneratePanel.tsx'
 import { exportVideo } from './clips.ts'
+import { cardInputRole } from './model-role.ts'
 
 export const addGenerate = async (
   canvas: CanvasController,
@@ -74,12 +73,10 @@ export const extend = async (
 ) => {
   canvas.setMenu(null)
   const source = canvas.byId(nodeId)
-  const kind = mediaOf(canvas.view()!, nodeId).kind
-  if (!source) return
-  let role: CanvasEdgeRole
-  if (isTextCard(source)) role = 'text'
-  else if (!kind || kind === 'art') return
-  else role = kind !== 'image' ? kind : output === 'video' ? 'first_frame' : 'reference'
+  const kind = source && isTextCard(source) ? 'text' : mediaOf(canvas.view()!, nodeId).kind
+  if (!source || !kind || kind === 'art') return
+  const role = cardInputRole(output, kind, [], {}, undefined, undefined, true)
+  if (!role) return canvas.setFault('所选型号不接受该素材')
   const place = at
     ? { x: Math.round(at.x), y: Math.round(at.y - blankBox(output).h / 2) }
     : { beside: nodeId }
@@ -93,12 +90,15 @@ export const extend = async (
 /** 可以从该节点新建的后续生成卡类别。文本卡可以接到任何生成卡；Art 节点不能作为输入。 */
 export const extendable = (canvas: CanvasController, nodeId: string): GenerateOutput[] => {
   const source = canvas.byId(nodeId)
-  if (source && isTextCard(source)) return [...GENERATE_OUTPUTS]
-  const kind = canvas.view() ? mediaOf(canvas.view()!, nodeId).kind : null
-  if (kind === null || kind === 'art') return []
+  const kind =
+    source && isTextCard(source)
+      ? 'text'
+      : canvas.view()
+        ? mediaOf(canvas.view()!, nodeId).kind
+        : null
+  if (!kind || kind === 'art') return []
   return GENERATE_OUTPUTS.filter(
-    (o) =>
-      o === 'video' || (isChatOutput(o) && kind !== 'audio') || (o === 'image' && kind === 'image'),
+    (o) => cardInputRole(o, kind, [], {}, undefined, undefined, true) !== null,
   )
 }
 

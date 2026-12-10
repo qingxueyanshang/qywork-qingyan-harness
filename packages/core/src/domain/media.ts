@@ -122,8 +122,9 @@ export interface MediaInputLimits {
   publicUrls?: boolean
   /** 同一协议下各厂商的素材类型名不同时，各用途在请求中的类型名；省略时使用协议的类型名。 */
   types?: Partial<Record<MediaInputRole, string>>
-  /** 允许尾帧单独输入，或首尾帧与参考素材组合。省略时各组合互斥且尾帧需要首帧。 */
+  /** 允许只提供尾帧。 */
   lastFrameAlone?: boolean
+  /** 未列出 combinations 时，是否允许首尾帧与参考素材同时提供。 */
   framesWithReferences?: boolean
   /** 音频必须同时带参考图或参考视频。 */
   audioRequiresVisual?: boolean
@@ -203,7 +204,7 @@ export function isChatOutput(output: GenerateOutput): output is ChatOutput {
  *
  * `reference` 是参考图（生成图片时即待修改的图），`first_frame` / `last_frame` 是视频的首尾帧，
  * `video` 是参考视频（编辑、延长或参考生成，具体是哪一种由模型的原生参数或提示词决定），
- * `audio` 是视频生成的参考音频（wav / mp3），须与参考图或参考视频同时提供，不能与首尾帧同时提供。
+ * `audio` 是参考音频；可用格式、数量及与其他素材的组合由型号声明。
  */
 export const MEDIA_INPUT_ROLES = [
   'reference',

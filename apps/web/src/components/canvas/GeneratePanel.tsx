@@ -1,6 +1,6 @@
 /**
  * 生成面板：选中生成卡时显示在其下方，按屏幕尺寸渲染，不随缩放变化。外观与结构同会话输入框：
- * 顶部素材栏、正文（`@` 引用是内嵌标签）、底栏（模型 · 模式 · 参数 · @ · 本次花费 · 发送键）。
+ * 顶部素材栏、正文（`@` 引用是内嵌标签）、底栏（模型 · 参数 · @ · 本次花费 · 发送键）。
  *
  * 尺寸只有两档固定值（B9）；提示词在失焦与发送时提交，发送在同一次请求中先提交提示词再运行。
  * 面板中的菜单均在按钮上方弹出、左缘与按钮对齐，同会话输入框。
@@ -16,6 +16,7 @@ import {
   type CanvasOp,
   type CanvasView,
   CHAT_OUTPUT_PARAMS,
+  canvasInputSlot,
   canvasMediaOf,
   displayNameOf,
   excerptOf,
@@ -33,7 +34,6 @@ import {
   mediaOperationFor,
   mediaParamProblem,
   mediaParamValues,
-  modeOf,
   ratioOf,
   relabelInputs,
   resolveMediaParam,
@@ -53,7 +53,7 @@ import {
 } from 'solid-js'
 import { composing } from '../../lib/input/composing.ts'
 import { loaded } from '../../lib/resource.ts'
-import { readSession, sessionSignal, writeSession } from '../../lib/session.ts'
+import { readSession, writeSession } from '../../lib/session.ts'
 import {
   type CanvasQuote,
   type cancelCard,
@@ -63,6 +63,7 @@ import {
   type MediaModelOption,
   type MediaParamOption,
   modelCatalog,
+  openFileInPanel,
   openSettings,
   quoteCard,
   workspace,
@@ -72,6 +73,7 @@ import {
   IconCheck,
   IconChevron,
   IconExpand,
+  IconGlobe,
   IconPlus,
   IconSend,
   IconSpinner,
@@ -80,15 +82,18 @@ import {
 } from '../Icons.tsx'
 import { Bitmap, decodeImage, paint } from './Bitmap.tsx'
 import { dismissOnOutside } from './dismiss.ts'
+import { selectedCardModel } from './input/model-role.ts'
 import { ParamPicker } from './ParamPicker.tsx'
 import { numericRange, numericValue, PARAM_UNITS } from './param-controls.ts'
 import { promptOfEditor, promptParts } from './prompt.ts'
-import { SourcePicker } from './SourcePicker.tsx'
+import { SourceLinkPicker, SourcePicker } from './SourcePicker.tsx'
 
-type Mode = 'reference' | 'first_last'
+const REFERENCE_KINDS = ['image', 'video', 'audio'] as const
+type SourceKind = (typeof REFERENCE_KINDS)[number]
+const REFERENCE_ROLE = { image: 'reference', video: 'video', audio: 'audio' } as const
 
 type Menu =
-  | { kind: 'model' | 'mode' | 'params'; anchor: HTMLElement }
+  | { kind: 'model' | 'params' | 'link'; anchor: HTMLElement }
   | { kind: 'pick'; anchor: HTMLElement; role?: MediaInputRole }
 
 export const ROLE_LABEL: Record<MediaInputRole, string> = {
@@ -339,7 +344,7 @@ export function GeneratePanel(props: {
   const nodeId = props.node.id
   const apply = props.apply
   let saved = props.node.prompt
-  /** 本卡片记录的键前缀：未提交的提示词草稿与空卡的输入模式刷新后恢复。 */
+  /** 本卡片未提交的提示词草稿按工作区与路径隔离。 */
   const key = `qywork.canvas.card:${workspace()?.id ?? ''}:${props.view.path}:${nodeId}`
   /**
    * 未提交的草稿与其所依据的提示词。依据的提示词已被修改时（模型或另一端编辑）丢弃草稿：
@@ -348,7 +353,6 @@ export function GeneratePanel(props: {
   const kept = readSession<{ base: string; text: string }>(`${key}.draft`)
   const [draft, setDraft] = createSignal(kept?.base === saved ? kept.text : saved)
   const [menu, setMenu] = createSignal<Menu | null>(null)
-  const [emptyMode, setEmptyMode] = sessionSignal<Mode>(`${key}.mode`, 'reference')
   createEffect(() => {
     const text = draft()
     writeSession(`${key}.draft`, text === saved ? undefined : { base: saved, text })
@@ -359,13 +363,8 @@ export function GeneratePanel(props: {
   let caret: Range | null = null
 
   /** 素材输入线：文本卡以提示词中的引用标签表示，不在素材栏中列出。 */
-  const edges = () => mediaInputsOf(props.view.doc, props.node.id)
-  const mode = (): Mode =>
-    props.node.output !== 'video'
-      ? 'reference'
-      : edges().length
-        ? modeOf(props.view.doc, props.node.id)
-        : emptyMode()
+  const edges = createMemo(() => mediaInputsOf(props.view.doc, props.node.id))
+  const roles = createMemo(() => edges().map((e) => e.role))
   const resultNotice = () => {
     const version = props.node.versions.find((v) => v.id === props.node.current)
     if (!version || version.path.endsWith('.task.json')) return null
@@ -423,7 +422,7 @@ export function GeneratePanel(props: {
    * 卡片可选的模型。使用对话模型的卡（art、text）列出配置中的全部接口 × 模型，缺省为当前默认模型，参数为该类别的固定参数表。
    * 经 memo 计算：菜单按对象判定当前项，每次读取都新建对象时判定不成立。
    */
-  const known = createMemo((): (CardModel & { delisted?: true })[] => {
+  const known = createMemo((): (MediaModelOption | (CardModel & { delisted?: true }))[] => {
     const catalog = modelCatalog()
     const output = props.node.output
     if (!isChatOutput(output)) {
@@ -462,22 +461,10 @@ export function GeneratePanel(props: {
   const models = createMemo(() =>
     known().filter((m) => !m.delisted || madeHere().has(JSON.stringify([m.provider, m.id]))),
   )
-  const model = (): CardModel | undefined => {
-    if (props.node.provider && props.node.model)
-      return known().find((m) => m.provider === props.node.provider && m.id === props.node.model)
-    // 未选定型号的卡片显示可用的默认型号，默认型号已下架时取第一个可用的型号。
-    const usable = known().filter((m) => !m.delisted)
-    return usable.find((m) => m.isDefault) ?? usable[0]
-  }
+  const model = () => selectedCardModel(known(), props.node.provider, props.node.model)
   const modelParams = createMemo(() => model()?.params ?? [])
   const audioReferences = () => (model()?.maxAudios ?? 0) > 0
-  const showInputs = () => props.node.output !== 'audio' || audioReferences() || edges().length > 0
-  // 参数可见性与实际发送值都按目录和输入模式解析。
-  const operation = () =>
-    mediaOperationFor(
-      props.node.output,
-      edges().map((e) => e.role),
-    )
+  const operation = () => mediaOperationFor(props.node.output, roles())
   const activeParams = createMemo(() =>
     activeMediaParams(
       modelParams(),
@@ -499,8 +486,33 @@ export function GeneratePanel(props: {
       ),
     )
   })
+  const sourceParam = () => resolvedParams().find((p) => p.inputUrl && p.available !== false)
+  const sourceUrl = () => {
+    const p = sourceParam()
+    return p ? String(props.node.params[p.name] ?? '') : ''
+  }
+  const showPrompt = () => sourceParam()?.sourcePrompt !== false
+  const slot = (role: MediaInputRole, existing = roles()): ReturnType<typeof canvasInputSlot> => {
+    if (isChatOutput(props.node.output))
+      return { visible: role === 'reference' || role === 'video' }
+    const m = model()
+    return m && 'output' in m
+      ? canvasInputSlot(m, role, existing, props.node.params)
+      : { visible: false }
+  }
+  const referenceKinds = () => REFERENCE_KINDS.filter((k) => slot(REFERENCE_ROLE[k]).visible)
+  const addReason = () => {
+    const reasons = referenceKinds().map((k) => slot(REFERENCE_ROLE[k]).disabledReason)
+    return reasons.every(Boolean) ? reasons[0] : undefined
+  }
+  const reasonText = (reason?: string) => (reason ? `${model()?.label}：${reason}` : undefined)
+  const showMediaEntry = () =>
+    slot('first_frame').visible || slot('last_frame').visible || referenceKinds().length > 0
+  const showInputs = () => sourceParam() || showMediaEntry() || edges().length > 0
   const params = createMemo(() =>
-    resolvedParams().filter((p) => p.available !== false && choicesOf(p)?.length !== 1),
+    resolvedParams().filter(
+      (p) => !p.inputUrl && p.available !== false && choicesOf(p)?.length !== 1,
+    ),
   )
   // 节的标识只随模型目录变化；保存参数与重新读取画布时保留控件、焦点和滚动锚点。
   const sectionDefinitions = createMemo(() => sectionsOf(modelParams()))
@@ -521,20 +533,9 @@ export function GeneratePanel(props: {
   })
   const paramValue = (p: MediaParamOption) => activeParams()[p.name] ?? p.default
   /** 再次点击同一按钮时收起。 */
-  const toggle = (kind: 'model' | 'mode' | 'params', anchor: HTMLElement) =>
+  const toggle = (kind: 'model' | 'params' | 'link', anchor: HTMLElement) =>
     setMenu(menu()?.kind === kind ? null : { kind, anchor })
   const chevron = (kind: Menu['kind']) => (menu()?.kind === kind ? 'up' : 'down')
-  /** 模型支持的输入模式。 */
-  const modes = (): Mode[] => {
-    const ops = model()?.operations ?? []
-    const out: Mode[] = []
-    if (
-      ops.some((o) => o === 'reference_to_video' || o === 'text_to_video' || o === 'video_to_video')
-    )
-      out.push('reference')
-    if (ops.some((o) => o === 'image_to_video' || o === 'first_last_frame')) out.push('first_last')
-    return out
-  }
 
   /*
    * 画布重新读取后同步编辑框，未变化的内容与缩略图保留原 DOM。编辑框有焦点时以编辑框内容为准；
@@ -593,6 +594,7 @@ export function GeneratePanel(props: {
 
   function render(prompt: string) {
     // 上传、连线、任务进度都会返回新的画布快照，提示词未变时不得清空输入框后重新填入。
+    if (!editor) return
     if (promptOfEditor(editor) === prompt) {
       for (const el of editor.querySelectorAll<HTMLElement>('.canvas-chip[data-node]')) {
         chip(el.dataset.node!, el)
@@ -642,56 +644,40 @@ export function GeneratePanel(props: {
     const textLinked = new Set(
       props.view.doc.edges.filter((e) => e.to === props.node.id).map((e) => e.from),
     )
+    const kinds = role ? mediaKinds(role) : []
     return props.view.doc.nodes.filter((n) => {
       if (n.id === props.node.id) return false
       if (isTextCard(n)) return role === undefined && textLinked.has(n.id)
-      const kind = mediaOf(props.view, n.id).kind
+      const kind = canvasMediaOf(n)
       if (!kind) return false
-      if (role === 'first_frame' || role === 'last_frame')
-        return kind === 'image' && !connected.has(n.id)
-      if (role) return !connected.has(n.id) && accepts(kind)
+      if (role) return !connected.has(n.id) && kinds.some((k) => k === kind)
       return connected.has(n.id)
     })
   }
-  /**
-   * 添加素材时可连接的类别：首尾帧与图像生成卡只接受图片，使用对话模型的卡接受图片与视频，视频生成卡接受图片、视频与音频。
-   * 音频生成卡另按 `audioReferences` 判定。
-   */
-  const mediaKinds = (): ('image' | 'video' | 'audio')[] => {
-    const role = roleOf(menu())
-    if (role === 'first_frame' || role === 'last_frame' || props.node.output === 'image')
-      return ['image']
-    return isChatOutput(props.node.output) ? ['image', 'video'] : ['image', 'video', 'audio']
+  const mediaKinds = (role = roleOf(menu())): SourceKind[] => {
+    if (role === 'first_frame' || role === 'last_frame') {
+      const frame = slot(role)
+      return frame.visible && !frame.disabledReason ? ['image'] : []
+    }
+    return referenceKinds().filter((k) => !slot(REFERENCE_ROLE[k]).disabledReason)
   }
-  const accepts = (kind: CanvasMediaKind) =>
-    props.node.output === 'audio'
-      ? audioReferences() && kind === 'audio'
-      : (mediaKinds() as CanvasMediaKind[]).includes(kind)
-  const acceptsPath = (path: string) => {
-    if (props.node.output === 'audio') return audioReferences() && isInlineAudio(path, true)
-    const kinds = mediaKinds()
+  const acceptsPath = (path: string, role = roleOf(menu())) => {
+    const kinds = mediaKinds(role)
     return (
       (kinds.includes('image') && isInlineImage(path)) ||
       (kinds.includes('video') && isInlineVideo(path)) ||
-      (kinds.includes('audio') && isInlineAudio(path))
+      (kinds.includes('audio') && isInlineAudio(path, props.node.output === 'audio'))
     )
   }
-  const uploadAccept = () =>
-    props.node.output === 'audio'
-      ? 'audio/*'
-      : mediaKinds()
-          .map((k) => `${k}/*`)
-          .join(',')
-  const roleFor = (kind: CanvasMediaKind): MediaInputRole =>
-    kind === 'video' ? 'video' : kind === 'audio' ? 'audio' : 'reference'
 
-  const pick = (sourceId: string, m = menu()) => {
+  const pick = async (sourceId: string, m = menu()) => {
     setMenu(null)
     const wanted = roleOf(m)
     if (wanted) {
       const kind = mediaOf(props.view, sourceId).kind
-      const role = wanted === 'reference' && kind ? roleFor(kind) : wanted
-      void props.apply([{ op: 'connect', from: sourceId, to: props.node.id, role }])
+      if (!kind || kind === 'art' || !mediaKinds(wanted).includes(kind)) return
+      const role = wanted === 'reference' ? REFERENCE_ROLE[kind] : wanted
+      await props.apply([{ op: 'connect', from: sourceId, to: props.node.id, role }])
       return
     }
     insertChip(sourceId)
@@ -716,7 +702,7 @@ export function GeneratePanel(props: {
   const openPicker = (anchor: HTMLElement, role?: MediaInputRole) => {
     const sel = window.getSelection()
     caret =
-      sel?.rangeCount && editor.contains(sel.anchorNode) ? sel.getRangeAt(0).cloneRange() : null
+      sel?.rangeCount && editor?.contains(sel.anchorNode) ? sel.getRangeAt(0).cloneRange() : null
     setMenu({ kind: 'pick', anchor, ...(role ? { role } : {}) })
   }
 
@@ -755,7 +741,9 @@ export function GeneratePanel(props: {
     },
   )
   /** 画布上有文本卡时，任何生成卡都可以用 @ 引用：文本不受卡片接受的素材类别限制。 */
-  const canMention = () => showInputs() || props.view.doc.nodes.some(isTextCard)
+  const canMention = () =>
+    showPrompt() &&
+    (showMediaEntry() || edges().length > 0 || props.view.doc.nodes.some(isTextCard))
 
   /** 编辑框的监听器注册在元素上：可编辑元素本身接收焦点与按键，不另设 ARIA 角色。 */
   function listen(el: HTMLDivElement) {
@@ -798,12 +786,13 @@ export function GeneratePanel(props: {
     const m = menu()
     setMenu(null)
     for (const source of sources) {
+      if (!acceptsPath('path' in source ? source.path : source.file.name, roleOf(m))) continue
       const existing =
         'path' in source
           ? props.view.doc.nodes.find((n) => n.type === 'file' && n.path === source.path)
           : undefined
       const id = existing?.id ?? (await props.place(source))
-      if (id) pick(id, m)
+      if (id) await pick(id, m)
     }
   }
 
@@ -1103,10 +1092,18 @@ export function GeneratePanel(props: {
     )
   }
 
-  const setMode = (next: Mode) => {
-    setMenu(null)
-    if (edges().length) void props.apply([{ op: 'set_mode', id: props.node.id, mode: next }])
-    else setEmptyMode(next)
+  const frameEdge = (role: 'first_frame' | 'last_frame') => edges().find((e) => e.role === role)
+  const canSwap = () => {
+    if (!slot('first_frame').visible || !slot('last_frame').visible) return false
+    const first = frameEdge('first_frame')
+    const last = frameEdge('last_frame')
+    if (!first && !last) return false
+    const target = first ? 'last_frame' : 'first_frame'
+    const remaining: MediaInputRole[] = roles().filter(
+      (r) => r !== 'first_frame' && r !== 'last_frame',
+    )
+    if (first && last) remaining.push('first_frame')
+    return !slot(target, remaining).disabledReason
   }
 
   const swapFrames = () => {
@@ -1167,6 +1164,17 @@ export function GeneratePanel(props: {
     <div class="canvas-input">
       <Thumb view={props.view} nodeId={p.edge.from} />
       <i>{ROLE_LABEL[p.edge.role]}</i>
+      <Show when={mediaOf(props.view, p.edge.from).path}>
+        {(path) => (
+          <button
+            class="canvas-input-view"
+            type="button"
+            aria-label={`查看${ROLE_LABEL[p.edge.role]}`}
+            data-tip={path()}
+            onClick={() => openFileInPanel(path())}
+          />
+        )}
+      </Show>
       <button
         class="canvas-input-remove"
         type="button"
@@ -1179,20 +1187,24 @@ export function GeneratePanel(props: {
   )
 
   const frameSlot = (role: 'first_frame' | 'last_frame') => {
-    const edge = () => edges().find((e) => e.role === role)
+    const edge = () => frameEdge(role)
     return (
       <Show
         when={edge()}
         fallback={
-          <button
-            class="canvas-input"
-            type="button"
-            aria-label={ROLE_LABEL[role]}
-            onClick={(e) => openPicker(e.currentTarget, role)}
-          >
-            <IconPlus size={16} stroke={1.8} />
-            <span class="cap">{ROLE_LABEL[role]}</span>
-          </button>
+          <Show when={slot(role).visible}>
+            <button
+              class="canvas-input"
+              type="button"
+              aria-label={ROLE_LABEL[role]}
+              disabled={!!slot(role).disabledReason}
+              data-tip={reasonText(slot(role).disabledReason)}
+              onClick={(e) => openPicker(e.currentTarget, role)}
+            >
+              <IconPlus size={16} stroke={1.8} />
+              <span class="cap">{ROLE_LABEL[role]}</span>
+            </button>
+          </Show>
         }
       >
         {(e) => <InputTile edge={e()} />}
@@ -1233,30 +1245,8 @@ export function GeneratePanel(props: {
             strip.scrollLeft += e.deltaY * scale
           }}
         >
-          <Show
-            when={mode() === 'first_last'}
-            fallback={
-              <>
-                {/* 按连线 id 保留素材；每次 JSON 响应中的连线对象都是新对象。 */}
-                <For each={edges().map((e) => e.id)}>
-                  {(id) => (
-                    <Show when={edges().find((e) => e.id === id)}>
-                      {(edge) => <InputTile edge={edge()} />}
-                    </Show>
-                  )}
-                </For>
-                <button
-                  class="canvas-input"
-                  type="button"
-                  aria-label="添加素材"
-                  onClick={(e) => openPicker(e.currentTarget, 'reference')}
-                >
-                  <IconPlus size={16} stroke={1.8} />
-                </button>
-              </>
-            }
-          >
-            {frameSlot('first_frame')}
+          {frameSlot('first_frame')}
+          <Show when={canSwap()}>
             <button
               class="canvas-swap icon-btn"
               type="button"
@@ -1265,27 +1255,82 @@ export function GeneratePanel(props: {
             >
               ⇄
             </button>
-            {frameSlot('last_frame')}
+          </Show>
+          {frameSlot('last_frame')}
+          {/* 按连线 id 保留素材；每次 JSON 响应中的连线对象都是新对象。 */}
+          <For
+            each={edges()
+              .filter((e) => e.role !== 'first_frame' && e.role !== 'last_frame')
+              .map((e) => e.id)}
+          >
+            {(id) => (
+              <Show when={edges().find((e) => e.id === id)}>
+                {(edge) => <InputTile edge={edge()} />}
+              </Show>
+            )}
+          </For>
+          <Show
+            when={sourceParam() && sourceUrl()}
+            fallback={
+              <Show when={sourceParam() || referenceKinds().length}>
+                <button
+                  class="canvas-input"
+                  type="button"
+                  aria-label="添加素材"
+                  disabled={!sourceParam() && !!addReason()}
+                  data-tip={sourceParam()?.label ?? reasonText(addReason())}
+                  onClick={(e) =>
+                    sourceParam()
+                      ? toggle('link', e.currentTarget)
+                      : openPicker(e.currentTarget, 'reference')
+                  }
+                >
+                  <IconPlus size={16} stroke={1.8} />
+                </button>
+              </Show>
+            }
+          >
+            <div class="canvas-input">
+              <IconGlobe size={16} />
+              <button
+                class="canvas-input-view"
+                type="button"
+                aria-label="替换源链接"
+                data-tip={sourceUrl()}
+                onClick={(e) => toggle('link', e.currentTarget)}
+              />
+              <button
+                class="canvas-input-remove"
+                type="button"
+                aria-label="移除源链接"
+                onClick={() => setParam(sourceParam()!, undefined)}
+              >
+                <IconX size={10} />
+              </button>
+            </div>
           </Show>
         </div>
       </Show>
 
-      <div
-        class="canvas-prompt"
-        contentEditable
-        spellcheck={false}
-        data-placeholder={
-          props.node.output === 'audio' && audioReferences()
-            ? '描述音频，输入 @ 引用音色'
-            : PLACEHOLDER[props.node.output]
-        }
-        ref={(el) => {
-          editor = el
-          render(props.node.prompt)
-          listen(el)
-        }}
-      />
-      <Show when={preview()}>
+      <Show when={showPrompt()}>
+        <div
+          class="canvas-prompt"
+          contentEditable
+          spellcheck={false}
+          data-placeholder={
+            sourceParam()?.sourcePrompt ||
+            (props.node.output === 'audio' && audioReferences()
+              ? '描述音频，输入 @ 引用音色'
+              : PLACEHOLDER[props.node.output])
+          }
+          ref={(el) => {
+            editor = el
+            render(draft())
+            listen(el)
+          }}
+        />
+      </Show>
+      <Show when={showPrompt() && preview()}>
         {/* 使用 `loaded()`：`previewText()` 在读取期间使外层 Suspense 显示占位，点击标签时整块画布闪烁。 */}
         <pre class="canvas-text-preview">
           {
@@ -1338,12 +1383,6 @@ export function GeneratePanel(props: {
           <span class="truncate">{model()?.label ?? '未配置模型'}</span>
           <IconChevron size={10} dir={chevron('model')} />
         </button>
-        <Show when={props.node.output === 'video' && modes().length > 1}>
-          <button class="mode-chip" type="button" onClick={(e) => toggle('mode', e.currentTarget)}>
-            {mode() === 'first_last' ? '首尾帧' : '参考'}
-            <IconChevron size={10} dir={chevron('mode')} />
-          </button>
-        </Show>
         <Show when={sections().length}>
           <button
             class="mode-chip params"
@@ -1354,7 +1393,7 @@ export function GeneratePanel(props: {
             <IconChevron size={10} dir={chevron('params')} />
           </button>
         </Show>
-        <Show when={showInputs()}>
+        <Show when={canMention()}>
           <button
             class="mode-chip"
             type="button"
@@ -1427,13 +1466,34 @@ export function GeneratePanel(props: {
                   files={roleOf(m()) !== undefined}
                   kinds={mediaKinds()}
                   accepts={acceptsPath}
-                  accept={uploadAccept()}
+                  accept={mediaKinds()
+                    .map((k) => `${k}/*`)
+                    .join(',')}
+                  single={roleOf(m()) !== 'reference'}
                   thumb={(id) => <Thumb view={props.view} nodeId={id} />}
                   onNode={(id) => pick(id)}
                   onFile={(path) => void place([{ path }])}
                   onUpload={(files) => void place(files.map((file) => ({ file })))}
                 />
               </AnchoredMenu>
+            </Match>
+            <Match when={m().kind === 'link' && sourceParam()}>
+              {(p) => (
+                <AnchoredMenu
+                  class="canvas-pick canvas-pick-link"
+                  anchor={m().anchor}
+                  placement="above-start"
+                >
+                  <SourceLinkPicker
+                    param={p()}
+                    value={sourceUrl()}
+                    onSave={(value) => {
+                      setParam(p(), value)
+                      setMenu(null)
+                    }}
+                  />
+                </AnchoredMenu>
+              )}
             </Match>
             <Match when={m().kind === 'params'}>
               <AnchoredMenu
@@ -1458,9 +1518,9 @@ export function GeneratePanel(props: {
                 </Show>
               </AnchoredMenu>
             </Match>
-            <Match when={m().kind === 'model' || m().kind === 'mode'}>
+            <Match when={m().kind === 'model'}>
               <AnchoredMenu class="canvas-bar-menu" anchor={m().anchor} placement="above-start">
-                <Show when={m().kind === 'model' && !models().length}>
+                <Show when={!models().length}>
                   <button
                     type="button"
                     onClick={() => {
@@ -1471,63 +1531,44 @@ export function GeneratePanel(props: {
                     打开模型库
                   </button>
                 </Show>
-                <Show when={m().kind === 'model'}>
-                  <For each={models()}>
-                    {(o) => (
-                      <button
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={o === model()}
-                        onClick={() => {
-                          setMenu(null)
-                          const carried = carriedTo(o)
-                          void props.apply([
-                            ...(!props.node.model && model()
-                              ? [
-                                  {
-                                    op: 'update' as const,
-                                    id: props.node.id,
-                                    provider: model()!.provider,
-                                    model: model()!.id,
-                                    params: props.node.params,
-                                  },
-                                ]
-                              : []),
-                            {
-                              op: 'update',
-                              id: props.node.id,
-                              provider: o.provider,
-                              model: o.id,
-                              ...(carried ? { params: carried } : {}),
-                            },
-                          ])
-                        }}
-                      >
-                        <span class="truncate">{o.label}</span>
-                        <Show when={o === model()}>
-                          <IconCheck size={14} />
-                        </Show>
-                      </button>
-                    )}
-                  </For>
-                </Show>
-                <Show when={m().kind === 'mode'}>
-                  <For each={modes()}>
-                    {(o) => (
-                      <button
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={o === mode()}
-                        onClick={() => setMode(o)}
-                      >
-                        <span class="truncate">{o === 'first_last' ? '首尾帧' : '参考'}</span>
-                        <Show when={o === mode()}>
-                          <IconCheck size={14} />
-                        </Show>
-                      </button>
-                    )}
-                  </For>
-                </Show>
+                <For each={models()}>
+                  {(o) => (
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={o === model()}
+                      onClick={() => {
+                        setMenu(null)
+                        const carried = carriedTo(o)
+                        void props.apply([
+                          ...(!props.node.model && model()
+                            ? [
+                                {
+                                  op: 'update' as const,
+                                  id: props.node.id,
+                                  provider: model()!.provider,
+                                  model: model()!.id,
+                                  params: props.node.params,
+                                },
+                              ]
+                            : []),
+                          {
+                            op: 'update',
+                            id: props.node.id,
+                            provider: o.provider,
+                            model: o.id,
+                            ...(carried ? { params: carried } : {}),
+                          },
+                        ])
+                      }}
+                    >
+                      <span class="truncate">{o.label}</span>
+                      <Show when={o === model()}>
+                        <IconCheck size={14} />
+                      </Show>
+                    </button>
+                  )}
+                </For>
               </AnchoredMenu>
             </Match>
           </Switch>

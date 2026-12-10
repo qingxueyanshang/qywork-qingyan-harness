@@ -7,7 +7,7 @@
  *
  * 不变式：
  * - 节点、连线、版本的 id 在全文中唯一，由本模块分配，不复用；
- * - 连线只连接到生成节点，用途与两端类别相符，首尾帧与参考素材不同时出现；
+ * - 连线只连接到生成节点，用途与两端类别相符；首帧、尾帧各限一张，素材组合由所选模型在提交前校验；
  * - 生成节点提示词中的每个 `@[id]` 都有一条从该节点连入的输入线。断开连线的操作把对应的 `@[id]`
  *   替换为节点名称纯文本；修改提示词后新引用了未连接的节点时补充一条连线。
  */
@@ -339,9 +339,6 @@ export type CanvasBatchRunResult = {
   skipped?: true
 }[]
 
-/** 视频生成节点的输入模式。不落盘，由输入线的用途推导（`modeOf`）。 */
-export type CanvasMode = 'reference' | 'first_last'
-
 /**
  * 界面与大模型可提交的操作。
  *
@@ -440,7 +437,6 @@ export type CanvasOp =
   | { op: 'order_inputs'; id: string; inputs: string[] }
   /** 删除带组的卡后，同列中紧邻其下方的卡上移填补空位（`closeGaps`）。 */
   | { op: 'remove'; id: string; version?: string }
-  | { op: 'set_mode'; id: string; mode: CanvasMode }
   /**
    * 把一组卡按名称排成网格，名称中的数字按数值比较（P2 在 P10 之前），每行 `perRow` 张，缺省 4 张（`arrangeGrid`）。
    * `ids` 与 `group` 二选一，`group` 含其下以「组名/」开头的组。在本批其他操作与按组排位之后执行，
@@ -845,13 +841,6 @@ export function mediaInputsOf(
   return inputsOf(doc, nodeId).filter(
     (e): e is CanvasEdge & { role: MediaInputRole } => e.role !== 'text',
   )
-}
-
-/** 视频生成节点当前的输入模式：存在首帧或尾帧连线时为首尾帧，否则为参考。 */
-export function modeOf(doc: CanvasDoc, nodeId: string): CanvasMode {
-  return inputsOf(doc, nodeId).some((e) => e.role === 'first_frame' || e.role === 'last_frame')
-    ? 'first_last'
-    : 'reference'
 }
 
 /** 工作区相对路径，以正斜杠分隔，不含 `.` / `..` 段。工作区边界由服务端按真实路径再核对一次。 */
@@ -1353,27 +1342,6 @@ function applyOne(
       later.grids.push({ ids, perRow })
       return
     }
-    case 'set_mode': {
-      const id = resolve(op.id)
-      const node = doc.nodes.find((n) => n.id === id) ?? fail(`目标已不存在：${op.id}`)
-      if (node.type !== 'generate' || node.output !== 'video') fail('只有视频生成节点有输入模式')
-      if (modeOf(doc, id) === op.mode) return
-      if (op.mode === 'reference') {
-        for (const e of inputsOf(doc, id)) e.role = 'reference'
-        return
-      }
-      // 参考 → 首尾帧：前两张图依次改为首帧、尾帧，其余连线断开（提示词中对它们的 @ 由 `keepMentionsConnected` 替换为纯文本）。
-      const frames = inputsOf(doc, id).filter((e) => e.role === 'reference')
-      const keep = new Map<string, MediaInputRole>()
-      if (frames[0]) keep.set(frames[0].id, 'first_frame')
-      if (frames[1]) keep.set(frames[1].id, 'last_frame')
-      doc.edges = doc.edges.filter((e) => e.to !== id || keep.has(e.id))
-      for (const e of doc.edges) {
-        const role = keep.get(e.id)
-        if (role) e.role = role
-      }
-      return
-    }
   }
 }
 
@@ -1552,9 +1520,6 @@ function keepMentionsConnected(before: CanvasDoc, doc: CanvasDoc, mint: () => st
       if (isTextCard(source)) {
         doc.edges.push({ id: mint(), from: source.id, to: node.id, role: 'text' })
         continue
-      }
-      if (modeOf(doc, node.id) === 'first_last') {
-        fail(`「${node.name}」是首尾帧模式，不能引用首帧、尾帧以外的素材：${displayNameOf(source)}`)
       }
       const kind = canvasMediaOf(source)
       if (!kind || kind === 'art')
@@ -1780,12 +1745,8 @@ export function validateCanvas(doc: CanvasDoc): string | null {
     if (n.type !== 'generate') continue
     const inputs = inputsOf(doc, n.id)
     const count = (role: CanvasEdgeRole) => inputs.filter((e) => e.role === role).length
-    const frames = count('first_frame') + count('last_frame')
     if (count('first_frame') > 1 || count('last_frame') > 1) {
       return `「${n.name}」的首帧、尾帧各只能有一张`
-    }
-    if (frames > 0 && count('reference') + count('video') + count('audio') > 0) {
-      return `「${n.name}」的首尾帧不能与参考图、参考视频、参考音频同时提供`
     }
     for (const m of mentionsOf(n.prompt)) {
       if (!inputs.some((e) => e.from === m)) return `「${n.name}」的提示词引用了未连接的节点：${m}`
@@ -1860,7 +1821,6 @@ type Shape =
   | 'role'
   | 'edgeRole'
   | 'output'
-  | 'mode'
   | 'nullable'
   | 'point'
   | 'size'
@@ -1917,8 +1877,6 @@ function matches(v: unknown, shape: Shape): boolean {
       return v === 'text' || (MEDIA_INPUT_ROLES as readonly unknown[]).includes(v)
     case 'output':
       return (GENERATE_OUTPUTS as readonly unknown[]).includes(v)
-    case 'mode':
-      return v === 'reference' || v === 'first_last'
     case 'boolean':
       return typeof v === 'boolean'
     case 'true':
@@ -2091,7 +2049,6 @@ const OP_FIELDS: Record<CanvasOp['op'], Record<string, Shape>> = {
   },
   order_inputs: { 'op!': 'string', 'id!': 'string', 'inputs!': 'strings' },
   remove: { 'op!': 'string', 'id!': 'string', version: 'string' },
-  set_mode: { 'op!': 'string', 'id!': 'string', 'mode!': 'mode' },
   arrange: {
     'op!': 'string',
     ids: 'strings',

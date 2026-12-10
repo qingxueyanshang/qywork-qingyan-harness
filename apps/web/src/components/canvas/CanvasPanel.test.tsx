@@ -91,7 +91,16 @@ const MODELS = {
       kind: 'dashscope_videos',
       output: 'video',
       label: 'Wan 3.0 Video',
-      operations: ['text_to_video', 'image_to_video', 'first_last_frame', 'reference_to_video'],
+      operations: [
+        'text_to_video',
+        'image_to_video',
+        'first_last_frame',
+        'reference_to_video',
+        'video_to_video',
+      ],
+      maxImages: 10,
+      maxVideos: 5,
+      maxAudios: 5,
       isDefault: true,
       known: true,
       params: [
@@ -127,6 +136,8 @@ const MODELS = {
       output: 'image',
       label: 'Qwen Image 3.0',
       operations: ['generate', 'edit'],
+      maxImages: 3,
+      maxVideos: 0,
       isDefault: true,
       known: true,
       params: [
@@ -2375,38 +2386,153 @@ describe('画布：生成卡与生成面板', () => {
     expect(server.retrievals).toHaveLength(0)
   })
 
-  test('参数按钮只列出标有界面名称的参数；模式只列出模型支持的模式，切换到首尾帧时发送一条 set_mode', async () => {
+  test('两张参考图不转换为首尾帧；互斥入口禁用并说明，断开参考后恢复', async () => {
     const { host, server, refs } = await mount([
       ...CARD,
+      { op: 'add_file', ref: '$b', path: 'b.png' },
       { op: 'connect', from: '$a', to: '$v', role: 'reference' },
+      { op: 'connect', from: '$b', to: '$v', role: 'reference' },
     ])
     await select(host, refs.$v!)
-    await waitFor(
-      () => (host.querySelector('.canvas-bar')?.textContent ?? '').includes('1080P'),
-      () => host.querySelector('.canvas-bar')?.textContent ?? '',
-    )
     const bar = host.querySelector('.canvas-bar')!
     expect(bar.textContent).toContain('5 秒')
-    const modeChip = [...bar.querySelectorAll('button')].find((b) =>
-      b.textContent?.includes('参考'),
-    )!
-    modeChip.click()
+    expect(bar.textContent).not.toContain('参考')
+    expect(bar.textContent).not.toContain('首尾帧')
+    const button = (label: string) =>
+      host.querySelector<HTMLButtonElement>(`.canvas-inputs [aria-label="${label}"]`)!
+    expect(button('首帧').disabled).toBe(true)
+    expect(button('尾帧').disabled).toBe(true)
+    expect(button('首帧').dataset.tip).toBeTruthy()
+    expect(server.doc().edges.map((e) => e.role)).toEqual(['reference', 'reference'])
+    expect(server.ops).toEqual([])
+    for (const remaining of [1, 0]) {
+      button('断开').click()
+      await waitFor(
+        () => host.querySelectorAll('.canvas-input-remove').length === remaining,
+        () => host.innerHTML,
+      )
+    }
+    expect(button('首帧').disabled).toBe(false)
+    button('首帧').click()
     await waitFor(
-      () => !!document.querySelector('.canvas-bar-menu'),
+      () => !!document.querySelector('.canvas-pick-list button'),
       () => '',
     )
-    const items = [...document.querySelectorAll('.canvas-bar-menu button')].map(
-      (b) => b.textContent,
+    document.querySelector<HTMLButtonElement>('.canvas-pick-list button')!.click()
+    await waitFor(
+      () => button('添加素材').disabled,
+      () => JSON.stringify(server.ops),
     )
-    expect(items).toEqual(['参考', '首尾帧'])
+    expect(button('添加素材').dataset.tip).toBeTruthy()
+    expect(button('尾帧').disabled).toBe(false)
+  })
+
+  test.each([
+    ['仅首帧', ['image_to_video'], false, ['首帧']],
+    ['首尾帧', ['first_last_frame'], false, ['首帧', '尾帧']],
+    ['允许单尾帧', ['image_to_video', 'first_last_frame'], true, ['首帧', '尾帧']],
+    ['单尾帧约束不能替代缺少的帧操作', ['image_to_video'], true, ['首帧']],
+    ['仅参考', ['reference_to_video'], false, ['添加素材']],
+    ['无素材', ['text_to_video'], false, []],
+  ] as const)(
+    '按当前型号能力显示素材入口：%s',
+    async (label, operations, lastFrameAlone, shown) => {
+      const { host, refs } = await mount(
+        CARD,
+        {},
+        { ...MODELS, media: [{ ...MODELS.media[0], label, operations, lastFrameAlone }] },
+      )
+      await select(host, refs.$v!)
+      expect(
+        [...host.querySelectorAll('.canvas-inputs button')].map((b) =>
+          b.getAttribute('aria-label'),
+        ),
+      ).toEqual([...shown])
+      expect(!!host.querySelector('.canvas-inputs')).toBe(shown.length > 0)
+      expect(host.querySelector('.canvas-bar .model')?.textContent).toBe(label)
+    },
+  )
+
+  test('型号允许首帧与参考图并用时，普通加号仍连接参考图，既有首帧不变', async () => {
+    const { host, refs, server } = await mount(
+      [
+        ...CARD,
+        { op: 'add_file', ref: '$b', path: 'b.png', name: '参考人物' },
+        { op: 'connect', from: '$a', to: '$v', role: 'first_frame' },
+      ],
+      {},
+      { ...MODELS, media: [{ ...MODELS.media[0], framesWithReferences: true }] },
+    )
+    await select(host, refs.$v!)
+    const add = host.querySelector<HTMLButtonElement>('.canvas-inputs [aria-label="添加素材"]')!
+    expect(add.disabled).toBe(false)
+    add.click()
+    const choice = () =>
+      [...document.querySelectorAll<HTMLButtonElement>('.canvas-pick-list button')].find(
+        (b) => b.textContent === '参考人物',
+      )
+    await waitFor(
+      () => !!choice(),
+      () => '',
+    )
+    choice()!.click()
+    await waitFor(
+      () => host.querySelectorAll('.canvas-input-remove').length === 2,
+      () => JSON.stringify(server.ops),
+    )
+    expect(server.doc().edges.map((e) => [e.from, e.role])).toEqual([
+      [refs.$a!, 'first_frame'],
+      [refs.$b!, 'reference'],
+    ])
+  })
+
+  test('换至不接受素材的型号后，仅保留已填素材；原连线和引用可查看、可移除', async () => {
+    const { host, refs, server } = await mount(
+      [...CARD, { op: 'connect', from: '$a', to: '$v', role: 'first_frame' }],
+      {},
+      {
+        ...MODELS,
+        media: [
+          ...MODELS.media,
+          {
+            ...MODELS.media[0],
+            id: 'text-video',
+            label: '纯文本视频',
+            operations: ['text_to_video'],
+          },
+        ],
+      },
+    )
+    await select(host, refs.$v!)
+    host.querySelector<HTMLButtonElement>('[aria-label="引用素材"]')!.click()
+    await waitFor(
+      () => !!document.querySelector('.canvas-pick-list button'),
+      () => '',
+    )
+    document.querySelector<HTMLButtonElement>('.canvas-pick-list button')!.click()
+    await waitFor(
+      () => !!host.querySelector('.canvas-prompt .canvas-chip'),
+      () => host.innerHTML,
+    )
+    host.querySelector<HTMLButtonElement>('.canvas-bar .model')!.click()
     ;[...document.querySelectorAll<HTMLButtonElement>('.canvas-bar-menu button')]
-      .find((b) => b.textContent === '首尾帧')!
+      .find((b) => b.textContent === '纯文本视频')!
       .click()
     await waitFor(
-      () => server.ops.length === 1,
-      () => '',
+      () => host.querySelector('.canvas-bar .model')?.textContent === '纯文本视频',
+      () => host.innerHTML,
     )
-    expect(server.ops[0]).toEqual([{ op: 'set_mode', id: refs.$v!, mode: 'first_last' }])
+    expect(host.querySelectorAll('.canvas-inputs .canvas-input')).toHaveLength(1)
+    expect(host.querySelector('[aria-label="查看首帧"]')).not.toBeNull()
+    expect(host.querySelector('[aria-label="引用素材"]')).not.toBeNull()
+    expect(host.querySelector('.canvas-prompt .canvas-chip')?.textContent).toBe('小满')
+    expect(server.doc().edges.map((e) => e.role)).toEqual(['first_frame'])
+    host.querySelector<HTMLButtonElement>('[aria-label="断开"]')!.click()
+    await waitFor(
+      () => !host.querySelector('.canvas-inputs'),
+      () => host.innerHTML,
+    )
+    expect(server.doc().edges).toHaveLength(0)
   })
 
   test('参数合并为一个按钮：面板分节，点选即提交且不关闭；按 Esc 或再次点击按钮时关闭', async () => {
@@ -2720,44 +2846,115 @@ describe('画布：生成卡与生成面板', () => {
     ).toEqual(['16:9', '9:16'])
   })
 
-  test('未填写提示词时只按所选模型有效的 URL 参数启用生成', async () => {
+  test.each([
+    ['分轨', '分轨要求（可不填）'],
+    ['翻配', false],
+    ['仅声明链接', undefined],
+  ] as const)('素材栏中添加、替换、移除源链接，不改写提示词：%s', async (label, sourcePrompt) => {
     const source = 'https://example.com/path/%E9%9F%B3%E8%BD%A8?clip=2&v=3'
+    const required = sourcePrompt !== undefined
+    const prompt = required ? 'https://example.com/not-a-source' : ''
     const { host, server, refs } = await mount(
-      [{ op: 'add_generate', ref: '$g', output: 'video', params: { note: source } }],
+      [{ op: 'add_generate', ref: '$g', output: 'video', prompt, params: { note: source } }],
       {},
       {
         ...MODELS,
         media: [
           {
             ...MODELS.media[0],
+            label,
+            operations: ['text_to_video'],
+            maxImages: 0,
+            maxVideos: 0,
+            maxAudios: 0,
             params: [
               { name: 'note', type: 'string', label: '描述' },
-              { name: 'source', type: 'string', inputUrl: true, label: '输入地址' },
+              {
+                name: 'inputUrl',
+                type: 'string',
+                inputUrl: true,
+                label: '源链接',
+                pattern: '^https://',
+                sourcePrompt,
+              },
             ],
           },
         ],
       },
     )
     const send = () => host.querySelector<HTMLButtonElement>('.canvas-panel .send-btn')!
+    const button = (label: string) =>
+      host.querySelector<HTMLButtonElement>(`.canvas-inputs [aria-label="${label}"]`)
     await select(host, refs.$g!)
     expect(send().disabled).toBe(true)
+    expect(!!host.querySelector('.canvas-prompt')).toBe(sourcePrompt !== false)
+    if (typeof sourcePrompt === 'string')
+      expect(host.querySelector('.canvas-prompt')?.getAttribute('data-placeholder')).toBe(
+        sourcePrompt,
+      )
+    expect(host.querySelector('[aria-label="引用素材"]')).toBeNull()
     const chip = host.querySelector<HTMLButtonElement>('.canvas-bar .mode-chip.params')!
     chip.click()
-    const field = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="输入地址"]')!
-    field.value = source
-    field.dispatchEvent(new Event('input', { bubbles: true }))
-    field.dispatchEvent(new Event('change', { bubbles: true }))
-    await waitFor(
-      () => !send().disabled,
-      () => JSON.stringify(server.ops),
-    )
+    expect(
+      [...document.querySelectorAll('.canvas-params-title')].map((el) => el.textContent),
+    ).toEqual(['描述'])
     chip.click()
+    const next = `${source}&take=2`
+    for (const [action, before, value] of [
+      ['添加素材', '', source],
+      ['替换源链接', source, next],
+    ] as const) {
+      button(action)!.click()
+      await waitFor(
+        () => !!document.querySelector('.canvas-pick input[type="url"]'),
+        () => '',
+      )
+      const field = document.querySelector<HTMLInputElement>('.canvas-pick input[type="url"]')!
+      expect(field.value).toBe(before)
+      expect(
+        document.querySelector(
+          '.canvas-pick input[type="file"], .canvas-pick-list, .canvas-pick-upload',
+        ),
+      ).toBeNull()
+      const confirm = document.querySelector<HTMLButtonElement>(
+        '.canvas-pick button[type="submit"]',
+      )!
+      if (!before) {
+        field.value = 'http://example.com/invalid'
+        confirm.click()
+        expect(field.validity.customError).toBe(true)
+        expect(send().disabled).toBe(true)
+        expect(server.ops).toHaveLength(0)
+      }
+      field.value = value
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+      confirm.click()
+      await waitFor(
+        () => button('替换源链接')?.dataset.tip === value,
+        () => JSON.stringify(server.ops),
+      )
+      expect(server.doc().nodes[0]).toMatchObject({
+        prompt,
+        params: { note: source, inputUrl: value },
+      })
+      expect(send().disabled).toBe(false)
+    }
     send().click()
     await waitFor(
       () => server.runs.length === 1,
       () => JSON.stringify(server.runs),
     )
-    expect(server.doc().nodes[0]).toMatchObject({ prompt: '', params: { note: source, source } })
+    button('移除源链接')!.click()
+    await waitFor(
+      () => !!button('添加素材'),
+      () => JSON.stringify(server.ops),
+    )
+    expect(send().disabled).toBe(true)
+    expect(server.doc().nodes).toHaveLength(1)
+    expect(server.doc().edges).toHaveLength(0)
+    expect(server.doc().nodes[0]).toMatchObject({ prompt })
+    const card = server.doc().nodes[0]!
+    expect(card.type === 'generate' && card.params).toEqual({ note: source })
   })
 
   test('所有参数固定时不显示参数入口，已有固定参数仍用于提交', async () => {
@@ -3655,7 +3852,7 @@ describe('画布：生成卡与生成面板', () => {
     },
   )
 
-  test('首尾帧模式下 @ 只列出已连接的帧，不提供文件与上传；从尾帧空位打开时提供', async () => {
+  test('有首帧时 @ 只列出已连接的帧，不提供文件与上传；从尾帧空位打开时提供', async () => {
     const { host, refs } = await mount([
       ...CARD,
       { op: 'connect', from: '$a', to: '$v', role: 'first_frame' },
@@ -4137,8 +4334,15 @@ describe('画布：生成卡与生成面板', () => {
     expect(price.hasAttribute('title')).toBe(false)
   })
 
-  test('右侧「+」新建一张后续视频生成卡并把图片连接为首帧', async () => {
-    const { host, server, refs } = await mount(FILES)
+  test.each([
+    ['支持首帧', ['image_to_video', 'reference_to_video'], 'first_frame'],
+    ['仅支持参考', ['reference_to_video'], 'reference'],
+  ] as const)('从图片输出端「+」创建视频卡：%s', async (label, operations, role) => {
+    const { host, server, refs } = await mount(
+      FILES,
+      {},
+      { ...MODELS, media: [{ ...MODELS.media[0], label, operations }] },
+    )
     node(host, refs.$a!).querySelector<HTMLButtonElement>('.canvas-port.out')!.click()
     await waitFor(
       () => !!document.querySelector('.canvas-menu'),
@@ -4153,8 +4357,46 @@ describe('画布：生成卡与生成面板', () => {
     )
     expect(server.ops[0]).toEqual([
       { op: 'add_generate', ref: '$n', output: 'video', beside: refs.$a! },
-      { op: 'connect', from: refs.$a!, to: '$n', role: 'first_frame' },
+      { op: 'connect', from: refs.$a!, to: '$n', role },
     ])
+  })
+
+  test('仅接受源链接的翻配型号不作为本地视频的后续视频生成入口', async () => {
+    const { host, refs, server } = await mount(
+      [{ op: 'add_file', ref: '$v', path: 'clip.mp4' }],
+      {},
+      {
+        ...MODELS,
+        media: [
+          {
+            ...MODELS.media[0],
+            label: '翻配',
+            operations: ['text_to_video'],
+            maxImages: 0,
+            maxVideos: 0,
+            maxAudios: 0,
+            params: [
+              {
+                name: 'inputUrl',
+                type: 'string',
+                label: '源链接',
+                inputUrl: true,
+                sourcePrompt: false,
+              },
+            ],
+          },
+        ],
+      },
+    )
+    node(host, refs.$v!).querySelector<HTMLButtonElement>('.canvas-port.out')!.click()
+    await waitFor(
+      () => !!document.querySelector('.canvas-menu button'),
+      () => '',
+    )
+    expect([...document.querySelectorAll('.canvas-menu button')].map((b) => b.textContent)).toEqual(
+      ['Art 生成', '文本生成'],
+    )
+    expect(server.ops).toEqual([])
   })
 
   test('有多个版本时用角标切换当前版本；失败原文显示在空位中', async () => {

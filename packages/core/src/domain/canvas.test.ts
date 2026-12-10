@@ -15,7 +15,6 @@ import {
   excerptOf,
   frameLabel,
   isTextCard,
-  modeOf,
   parseCanvas,
   parseCanvasOps,
   promptInputProblems,
@@ -71,6 +70,14 @@ function sample(): CanvasDoc {
   if (!r.ok) throw new Error(r.error)
   doc = r.doc
   return doc
+}
+
+function withFrames(doc = sample()): CanvasDoc {
+  const [first, last] = doc.edges.filter((e) => e.to === 'a4')
+  return apply(doc, [
+    { op: 'update', id: first!.id, role: 'first_frame' },
+    { op: 'update', id: last!.id, role: 'last_frame' },
+  ])
 }
 
 describe('画布：格式', () => {
@@ -496,26 +503,12 @@ describe('画布：操作', () => {
     )
   })
 
-  test('切换到首尾帧：前两张图变为首帧、尾帧；切换回原模式后全部变为参考', () => {
-    let doc = apply(sample(), [
-      { op: 'add_file', ref: '$tk', path: '道具/三轮车.png' },
-      { op: 'connect', from: '$tk', to: 'a4', role: 'reference' },
-      { op: 'update', id: 'a4', prompt: '@[a1] 和 @[a2] 推着 @[$tk]' },
-    ])
-    doc = apply(doc, [{ op: 'set_mode', id: 'a4', mode: 'first_last' }])
-    expect(modeOf(doc, 'a4')).toBe('first_last')
-    expect(doc.edges.filter((e) => e.to === 'a4').map((e) => [e.from, e.role])).toEqual([
-      ['a1', 'first_frame'],
-      ['a2', 'last_frame'],
-    ])
-    // 断开的图片在提示词中变为纯文本。
-    expect(gen(doc, 'a4').prompt).toBe('@[a1] 和 @[a2] 推着 三轮车')
-    doc = apply(doc, [{ op: 'set_mode', id: 'a4', mode: 'reference' }])
-    expect(doc.edges.filter((e) => e.to === 'a4').every((e) => e.role === 'reference')).toBe(true)
+  test('不接受按模式批量改变素材用途的操作', () => {
+    expect(parseCanvasOps([{ op: 'set_mode', id: 'a4', mode: 'first_last' }]).ok).toBe(false)
   })
 
   test('首尾帧互换：同一批修改两条连线的用途', () => {
-    let doc = apply(sample(), [{ op: 'set_mode', id: 'a4', mode: 'first_last' }])
+    let doc = withFrames()
     const [first, last] = doc.edges.filter((e) => e.to === 'a4')
     doc = apply(doc, [
       { op: 'update', id: first!.id, role: 'last_frame' },
@@ -524,17 +517,25 @@ describe('画布：操作', () => {
     expect(doc.edges.find((e) => e.id === first!.id)?.role).toBe('last_frame')
   })
 
-  test('首尾帧模式下 @ 未连接的节点，整批拒绝', () => {
-    const doc = apply(sample(), [
-      { op: 'set_mode', id: 'a4', mode: 'first_last' },
+  test('首尾帧与显式参考视频、提示词引用的参考图可共存并重新打开', () => {
+    const doc = apply(withFrames(), [
+      { op: 'connect', from: 'a3', to: 'a4', role: 'video' },
       { op: 'add_file', ref: '$tk', path: '道具/三轮车.png' },
+      { op: 'update', id: 'a4', prompt: '@[a1] 和 @[a2] 推着 @[$tk]' },
     ])
-    const tk = doc.nodes.at(-1)!.id
-    expect(rejects(doc, [{ op: 'update', id: 'a4', prompt: `推着 @[${tk}]` }])).toContain('首尾帧')
-    // 连线同理：首尾帧与参考图不能同时提供。
-    expect(rejects(doc, [{ op: 'connect', from: tk, to: 'a4', role: 'reference' }])).toContain(
-      '首尾帧',
-    )
+    expect(doc.edges.map((e) => e.role)).toEqual([
+      'first_frame',
+      'last_frame',
+      'video',
+      'reference',
+    ])
+    expect(compilePrompt(doc, 'a4', { image: '图片{n}' })).toBe('小满 和 妈妈 推着 图片1')
+    expect(parseCanvas(serializeCanvas(doc))).toMatchObject({ ok: true, doc })
+    for (const role of ['first_frame', 'last_frame'] as const) {
+      expect(rejects(doc, [{ op: 'update', id: doc.edges.at(-1)!.id, role }])).toContain(
+        '各只能有一张',
+      )
+    }
   })
 
   test('@ 自身、连接到自身均被拒绝', () => {
@@ -1934,8 +1935,8 @@ describe('画布：提示词编译', () => {
     expect(compilePrompt(mixed(), 'a4')).toBe('小满 和 妈妈 接 视频1，小满 撑伞')
   })
 
-  test('首尾帧模式下 @ 首帧、尾帧编译为名称，不套用写法', () => {
-    const doc = apply(sample(), [{ op: 'set_mode', id: 'a4', mode: 'first_last' }])
+  test('提示词引用的首帧、尾帧编译为名称，不套用参考图写法', () => {
+    const doc = withFrames()
     expect(compilePrompt(doc, 'a4', SEEDANCE_20)).toBe('小满 和 妈妈 在校门口')
   })
 })
@@ -1966,7 +1967,7 @@ describe('画布：参考音频', () => {
     )
   })
 
-  test('音频不能连接到图片生成卡、不能作为参考图；首尾帧模式不接受音频', () => {
+  test('音频不能连接到图片生成卡、不能作为参考图；视频卡已有首尾帧时可连接音频', () => {
     const doc = apply(sample(), [{ op: 'add_file', ref: '$voice', path: '声音/小满.mp3' }])
     const voice = doc.nodes.at(-1)!.id
     const img = apply(doc, [{ op: 'add_generate', output: 'image' }], ids('i'))
@@ -1976,10 +1977,8 @@ describe('画布：参考音频', () => {
     expect(rejects(doc, [{ op: 'connect', from: voice, to: 'a3', role: 'reference' }])).toContain(
       '参考音频',
     )
-    const frames = apply(doc, [{ op: 'set_mode', id: 'a4', mode: 'first_last' }])
-    expect(rejects(frames, [{ op: 'connect', from: voice, to: 'a4', role: 'audio' }])).toContain(
-      '参考音频',
-    )
+    const mixed = apply(withFrames(doc), [{ op: 'connect', from: voice, to: 'a4', role: 'audio' }])
+    expect(mixed.edges.map((e) => e.role)).toEqual(['first_frame', 'last_frame', 'audio'])
   })
 })
 
@@ -2242,7 +2241,7 @@ describe('画布：文本卡引用', () => {
     expect(linked.edges.map((e) => e.role)).toEqual(['text'])
   })
 
-  test('文本卡只能以 text 连接，媒体不能以 text 连接；首尾帧模式的视频卡同样可以引用文本', () => {
+  test('文本卡只能以 text 连接，媒体不能以 text 连接；已有首尾帧的视频卡同样可以引用文本', () => {
     const doc = withScript()
     expect(
       rejects(doc, [{ op: 'connect', from: '制作脚本', to: '1-2 入梦', role: 'reference' }]),

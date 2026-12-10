@@ -93,7 +93,6 @@ export {
   type CanvasGenerateNode,
   type CanvasMade,
   type CanvasMediaKind,
-  type CanvasMode,
   type CanvasNode,
   type CanvasNodeState,
   type CanvasOp,
@@ -122,7 +121,6 @@ export {
   type MentionStyle,
   mediaInputsOf,
   mentionsOf,
-  modeOf,
   newCanvasId,
   parseCanvas,
   parseCanvasOps,
@@ -140,6 +138,7 @@ export {
   validateCanvas,
 } from './domain/canvas.ts'
 export { CARD_GAP, type CanvasLayout, layoutOf } from './domain/canvas-arrange.ts'
+export { type CanvasInputModel, canvasInputSlot } from './domain/canvas-input.ts'
 // 生成模型的协议与类别：配置校验、目录、设置页共用
 export {
   CHANNEL_VENDORS,

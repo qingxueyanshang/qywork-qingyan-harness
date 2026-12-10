@@ -7,12 +7,14 @@
 
 import type {
   Attachment,
+  CanvasInputModel,
   CompactPercentSetting,
   ConversationSummary,
   Currency,
   EffortLevel,
   EnvDependency,
   MediaKind,
+  MediaOperation,
   MediaOutput,
   MediaParamDefinition,
   PermissionMode,
@@ -296,18 +298,10 @@ export interface LibraryVendor {
 }
 
 /** 生成操作。与服务端生成目录的 `MediaOperation` 同一组值。 */
-export type MediaOperationName =
-  | 'generate'
-  | 'edit'
-  | 'text_to_video'
-  | 'image_to_video'
-  | 'first_last_frame'
-  | 'reference_to_video'
-  | 'video_to_video'
-  | 'speech'
+export type MediaOperationName = MediaOperation
 
 /** 接口下的一个生成模型。 */
-export interface MediaModelOption {
+export interface MediaModelOption extends CanvasInputModel {
   provider: string
   id: string
   kind: MediaKind
@@ -317,10 +311,6 @@ export interface MediaModelOption {
   isDefault: boolean
   /** false 表示生成目录中没有该模型，参数表使用协议默认值。 */
   known: boolean
-  /** 参考图与参考视频的数量上限（首尾帧不计入）。 */
-  maxImages: number
-  maxVideos: number
-  maxAudios?: number
   /** 画布生成面板上的参数控件：目录中标注了界面名称的参数。 */
   params: MediaParamOption[]
   /** 上一次拉取时渠道已不再提供该型号，生成时被拒绝。 */

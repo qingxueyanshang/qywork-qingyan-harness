@@ -5,7 +5,14 @@
  * 并提供上传入口；文件由调用方添加到画布后建立连接。尺寸固定，结果在框内滚动。
  */
 
-import { type CanvasFileKind, type CanvasNode, canvasFileKind, displayNameOf } from '@qywork/core'
+import {
+  type CanvasFileKind,
+  type CanvasNode,
+  canvasFileKind,
+  displayNameOf,
+  hasGenerationInput,
+  type MediaParamDefinition,
+} from '@qywork/core'
 import { createSignal, For, type JSX, Show } from 'solid-js'
 import { createFileSearch } from '../../lib/file-search.ts'
 import FileTypeIcon from '../FileTypeIcon.tsx'
@@ -16,6 +23,49 @@ function iconPathOf(n: CanvasNode): string | null {
   if (n.type !== 'file') return null
   const kind = canvasFileKind(n.path)
   return kind === 'image' || kind === 'video' ? null : n.path
+}
+
+/** 源链接只在确认后写入型号声明的输入参数。 */
+export function SourceLinkPicker(props: {
+  param: MediaParamDefinition & { label: string }
+  value: string
+  onSave: (value: string) => void
+}) {
+  let field!: HTMLInputElement
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault()
+        const value = field.value.trim()
+        if (!hasGenerationInput('', { [props.param.name]: value }, [props.param])) {
+          field.setCustomValidity('源链接不符合当前型号的要求')
+          field.reportValidity()
+          return
+        }
+        props.onSave(value)
+      }}
+    >
+      <label>
+        {props.param.label}
+        <input
+          type="url"
+          required
+          spellcheck={false}
+          placeholder="https://"
+          maxLength={props.param.maxLength}
+          value={props.value}
+          ref={(el) => {
+            field = el
+            queueMicrotask(() => el.focus())
+          }}
+          onInput={() => field.setCustomValidity('')}
+        />
+      </label>
+      <button class="btn-primary" type="submit">
+        确定
+      </button>
+    </form>
+  )
 }
 
 export function SourcePicker(props: {
@@ -29,6 +79,7 @@ export function SourcePicker(props: {
   accepts?: (path: string) => boolean
   /** 上传框的 `accept`。 */
   accept: string
+  single?: boolean
   thumb: (nodeId: string) => JSX.Element
   onNode: (id: string) => void
   onFile: (path: string) => void
@@ -100,7 +151,7 @@ export function SourcePicker(props: {
         <input
           ref={upload}
           type="file"
-          multiple
+          multiple={!props.single}
           hidden
           accept={props.accept}
           onChange={(e) => {

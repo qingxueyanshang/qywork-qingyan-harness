@@ -16,6 +16,7 @@ import {
   VENDORS,
 } from '@qywork/ai'
 import type {
+  CanvasInputModel,
   ConversationBoardResponse,
   ConversationChangesPageResponse,
   ConversationHistoryPageResponse,
@@ -145,7 +146,7 @@ export interface ModelsResponse {
 }
 
 /** 接口下配置的一个生成模型。 */
-export interface MediaModelRow {
+export interface MediaModelRow extends CanvasInputModel {
   provider: string
   id: string
   kind: MediaKind
@@ -160,11 +161,6 @@ export interface MediaModelRow {
   isDefault: boolean
   /** false 表示生成目录未收录，参数表取协议默认值。 */
   known: boolean
-  /** 参考图与参考视频的数量上限（首尾帧不计入），账号窗口据此列出素材上限。 */
-  maxImages: number
-  maxVideos: number
-  /** 参考音频上限，画布据此开放音频素材输入。 */
-  maxAudios?: number
   /** 画布生成面板上的参数控件。仅包含目录中标注了 `label` 的参数，其余参数只提供给大模型。 */
   params: MediaParamRow[]
   /** 上一次拉取时渠道已不再提供该型号，生成工具不向它提交。 */
@@ -438,6 +434,16 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
       }))
     const media: MediaModelRow[] = listMediaModels(d.config).map((m) => {
       const spec = lookupMediaModel(m.model, m.kind, m.spec)
+      const { combinations, framesWithReferences, lastFrameAlone } = spec.inputs
+      const inputParamDefaults = Object.fromEntries(
+        spec.params.flatMap((p) =>
+          !p.label &&
+          p.default !== undefined &&
+          combinations?.some((c) => c.params && Object.hasOwn(c.params, p.name))
+            ? [[p.name, p.default] as const]
+            : [],
+        ),
+      )
       return {
         provider: m.provider,
         id: m.model,
@@ -450,6 +456,10 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
         maxImages: spec.inputs.maxImages,
         maxVideos: spec.inputs.maxVideos,
         maxAudios: spec.inputs.maxAudios ?? 0,
+        ...(framesWithReferences !== undefined ? { framesWithReferences } : {}),
+        ...(lastFrameAlone !== undefined ? { lastFrameAlone } : {}),
+        ...(combinations ? { combinations } : {}),
+        ...(Object.keys(inputParamDefaults).length ? { inputParamDefaults } : {}),
         params: spec.params.flatMap(({ description: _d, label, ...rest }) =>
           label ? [{ ...rest, label }] : [],
         ),

@@ -41,7 +41,14 @@ export function describeParam(p: MediaParamSpec): string {
     parts.push(`${p.type === 'integer' ? '整数' : '数值'} ${p.min ?? ''}–${p.max ?? ''}${auto}`)
   } else parts.push(p.type === 'string' ? '字符串' : '数值')
   parts.push(p.description)
-  if (p.inputUrl) parts.push('源文件 URL，提供时可省略提示词')
+  if (p.inputUrl)
+    parts.push(
+      p.sourcePrompt === false
+        ? '必填源文件 URL，不接受提示词'
+        : p.sourcePrompt !== undefined
+          ? '必填源文件 URL，提示词可不填'
+          : '源文件 URL，提供时可省略提示词',
+    )
   if (p.operations) parts.push(`仅${p.operations.map((o) => OPERATION_LABEL[o]).join('、')}时有效`)
   if (p.default !== undefined) parts.push(`默认 ${String(p.default)}`)
   return `${p.name}：${parts.join('；')}`
@@ -86,8 +93,14 @@ export function validateMediaCall(
 ): string[] {
   const problems: string[] = []
   if (content) {
-    if (!hasGenerationInput(content.prompt, params, spec.params))
-      problems.push('须提供提示词或该型号声明的源文件 URL')
+    if (!hasGenerationInput(content.prompt, params, spec.params)) {
+      const source = spec.params.find((p) => p.inputUrl && p.sourcePrompt !== undefined)
+      problems.push(
+        source
+          ? `请填写有效的${source.label ?? '源素材网址'}`
+          : '须提供提示词或该型号声明的源文件 URL',
+      )
+    }
     if (spec.maxPromptLength && [...content.prompt].length > spec.maxPromptLength)
       problems.push(`${spec.id} 提示词最多 ${spec.maxPromptLength} 个字符`)
     for (const input of content.inputs.filter((i) => i.role === 'audio')) {

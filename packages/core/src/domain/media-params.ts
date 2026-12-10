@@ -59,19 +59,18 @@ export function hasGenerationInput(
   params: Record<string, unknown>,
   specs: readonly MediaParamDefinition[],
 ): boolean {
-  return (
-    !!prompt.trim() ||
-    specs.some((p) => {
-      const v = params[p.name]
-      return (
-        p.inputUrl === true &&
-        p.type === 'string' &&
-        typeof v === 'string' &&
-        /^https?:\/\//i.test(v.trim()) &&
-        URL.canParse(v)
-      )
-    })
-  )
+  const sources = specs.filter((p) => p.inputUrl && p.type === 'string')
+  const valid = (p: MediaParamDefinition) => {
+    const v = params[p.name]
+    return (
+      typeof v === 'string' &&
+      /^https?:\/\//i.test(v.trim()) &&
+      URL.canParse(v) &&
+      mediaParamProblem(p, v) === null
+    )
+  }
+  const required = sources.filter((p) => p.sourcePrompt !== undefined)
+  return required.length ? required.every(valid) : !!prompt.trim() || sources.some(valid)
 }
 
 export interface MediaSizeLimits {
@@ -104,6 +103,8 @@ export interface MediaParamDefinition extends MediaParamLimits {
   type: 'enum' | 'integer' | 'number' | 'string' | 'boolean'
   /** 源文件的 HTTP(S) 地址；显式提供该参数时可省略提示词。 */
   inputUrl?: true
+  /** 必填源链接的提示词用途：字符串是选填说明的占位文字，false 表示任务不接受提示词。 */
+  sourcePrompt?: string | false
   auto?: number
   pattern?: string
   presets?: readonly string[]

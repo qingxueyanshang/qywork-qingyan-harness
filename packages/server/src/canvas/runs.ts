@@ -530,8 +530,13 @@ export class CanvasRuns {
           inputs.filter((i) => i.role === 'reference').length,
         )
       : node.params
-    if (!hasGenerationInput(node.prompt, params, specs ?? []))
-      throw new CanvasFailure(`「${node.name}」的提示词为空`, 422)
+    if (!hasGenerationInput(node.prompt, params, specs ?? [])) {
+      const source = specs?.find((p) => p.inputUrl && p.sourcePrompt !== undefined)
+      throw new CanvasFailure(
+        source ? `请填写有效的${source.label ?? '源素材网址'}` : `「${node.name}」的提示词为空`,
+        422,
+      )
+    }
     const made = (provider: string, model: string): CanvasMade => ({
       prompt,
       provider,
