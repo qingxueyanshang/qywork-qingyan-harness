@@ -8,6 +8,7 @@ import { panelTargetOf } from '../files.ts'
 import { invalidateExtensions } from '../settings.ts'
 import { setState, state } from '../state.ts'
 import { appendChange, refreshLatestChangeTurn } from '../views/changes.ts'
+import { updateToolCard } from '../views/history.ts'
 import { handlers } from './handler.ts'
 import { pushNodeOutput, pushToolOutput } from './pace.ts'
 
@@ -60,7 +61,7 @@ export const toolEvents = handlers({
   },
 
   'tool.finished': {
-    conversation(ev, cid) {
+    conversation(ev, cid, seq) {
       if (
         [
           'import_skill',
@@ -100,49 +101,45 @@ export const toolEvents = handlers({
         const id = typeof applied === 'string' ? applied : null
         if (tool === 'pet') setPetApply((prev) => ({ id, seq: (prev?.seq ?? 0) + 1 }))
       }
+      updateToolCard(cid, ev.stepId, seq, (item) => {
+        item.status = ev.status === 'success' ? 'success' : 'failure'
+        item.outcome = ev.outcome
+        item.durationMs = ev.durationMs
+      })
       setState(
         produce((s) => {
           const v = s.views[cid]
-          const item = v?.transcript.find((t) => t.id === ev.stepId)
-          if (!v || !item) return
-          item.status = ev.status === 'success' ? 'success' : 'failure'
-          item.outcome = ev.outcome
-          item.durationMs = ev.durationMs
+          if (!v?.changes || !v.runUserMessageId || !ev.outcome.fileChanges?.length) return
+          const item = v.transcript.find((t) => t.id === ev.stepId)
+          if (!item) return
           // 变更面板已读取过时才追加；未读取过的在打开时从账本整页读取。没有用户消息的轮次
           // 服务端也不计入（`listConversationChangesPage` 只选择有 user_message_id 的 run）。
-          if (v.changes && v.runUserMessageId && ev.outcome.fileChanges?.length) {
-            const message = v.transcript.find((t) => t.id === v.runUserMessageId)
-            appendChange(
-              v.changes,
-              {
-                userMessageId: v.runUserMessageId,
-                text: message?.text ?? '',
-                origin: message?.kind === 'receipt' ? (message.origin ?? null) : null,
-              },
-              {
-                id: ev.stepId,
-                toolName: item.toolName ?? '',
-                ...(item.args ? { args: item.args } : {}),
-                fileChanges: ev.outcome.fileChanges,
-                via: null,
-              },
-            )
-          }
+          const message = v.transcript.find((t) => t.id === v.runUserMessageId)
+          appendChange(
+            v.changes,
+            {
+              userMessageId: v.runUserMessageId,
+              text: message?.text ?? '',
+              origin: message?.kind === 'receipt' ? (message.origin ?? null) : null,
+            },
+            {
+              id: ev.stepId,
+              toolName: item.toolName ?? '',
+              ...(item.args ? { args: item.args } : {}),
+              fileChanges: ev.outcome.fileChanges,
+              via: null,
+            },
+          )
         }),
       )
     },
   },
 
   'team.member': {
-    conversation(ev, cid) {
-      setState(
-        produce((s) => {
-          const card = s.views[cid]?.transcript.find((t) => t.id === ev.stepId)
-          if (!card) return
-          // 整体替换而不修改字段：卡片按 `nodes` 的引用重新渲染，连线随状态一同更新。
-          card.nodes = { ...(card.nodes ?? {}), [ev.nodeId]: ev.state }
-        }),
-      )
+    conversation(ev, cid, seq) {
+      updateToolCard(cid, ev.stepId, seq, (card) => {
+        card.nodes = { ...(card.nodes ?? {}), [ev.nodeId]: ev.state }
+      })
       if (NODE_SETTLED.has(ev.state.phase)) void refreshLatestChangeTurn(cid)
     },
   },

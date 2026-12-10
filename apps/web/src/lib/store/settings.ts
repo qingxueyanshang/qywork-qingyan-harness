@@ -635,14 +635,15 @@ export interface WorkspaceInput {
 
 export function addWorkspace(
   input: WorkspaceInput,
-): Promise<{ workspace: KnownWorkspace; conversations: ConversationSummary[] }> {
-  return client.api<{ workspace: KnownWorkspace; conversations: ConversationSummary[] }>(
-    '/api/workspaces',
-    {
-      method: 'POST',
-      body: JSON.stringify(input),
-    },
-  )
+): Promise<{ workspace: KnownWorkspace; conversations: ConversationSummary[]; seq: number }> {
+  return client.api<{
+    workspace: KnownWorkspace
+    conversations: ConversationSummary[]
+    seq: number
+  }>('/api/workspaces', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
 }
 
 // ───────────────────────── 插件安装 ─────────────────────────

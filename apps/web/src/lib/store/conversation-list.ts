@@ -1,0 +1,48 @@
+/** 会话列表请求期间收到的事件，按服务端快照序号合并；不保留已结束请求的记录。 */
+import type { AgentEvent, ConversationSummary } from '@qywork/core'
+
+type ListEvent = Extract<AgentEvent, { type: 'conversation.created' | 'conversation.updated' }>
+type Change = { seq: number; event: ListEvent }
+const pending = new Set<Change[]>()
+
+export function noteListChange(seq: number, event: ListEvent): void {
+  for (const changes of pending) changes.push({ seq, event })
+}
+
+export function applyListChange(
+  list: ConversationSummary[],
+  ws: string | undefined,
+  ev: ListEvent,
+): void {
+  if (ev.type === 'conversation.created') {
+    const c = ev.conversation
+    if (c.workspaceId === ws && !list.some((v) => v.id === c.id)) list.unshift(c)
+    return
+  }
+  const c = list.find((v) => v.id === ev.conversationId)
+  if (!c || c.updatedAt > ev.updatedAt) return
+  Object.assign(c, {
+    provider: ev.provider,
+    model: ev.model,
+    title: ev.title,
+    mode: ev.mode,
+    updatedAt: ev.updatedAt,
+  })
+}
+
+export async function readListSnapshot<
+  T extends { conversations: ConversationSummary[]; seq: number },
+>(read: () => Promise<T>, workspaceId: (snapshot: T) => string | undefined): Promise<T> {
+  const changes: Change[] = []
+  pending.add(changes)
+  try {
+    const snapshot = await read()
+    const ws = workspaceId(snapshot)
+    for (const { seq, event } of changes) {
+      if (seq > snapshot.seq) applyListChange(snapshot.conversations, ws, event)
+    }
+    return snapshot
+  } finally {
+    pending.delete(changes)
+  }
+}

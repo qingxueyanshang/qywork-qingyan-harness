@@ -12,6 +12,7 @@ import { receivePreferences } from '../appearance/preferences.ts'
 import { projectRemoteTabs } from '../browser.ts'
 import { setExportRequests } from '../canvas.ts'
 import { client } from '../client.ts'
+import { applyListChange, noteListChange } from '../conversation-list.ts'
 import { openFileInPanel } from '../files.ts'
 import { setConfigChange } from '../settings.ts'
 import { setState, settleBusy, state } from '../state.ts'
@@ -55,14 +56,9 @@ export const globalEvents = handlers({
    * 丢弃其他项目的会话：插入后它在列表中外观正常，无法看出它属于另一个项目。
    */
   'conversation.created': {
-    process(ev) {
-      if (ev.conversation.workspaceId !== workspace()?.id) return
-      setState(
-        produce((s) => {
-          if (s.conversations.some((c) => c.id === ev.conversation.id)) return
-          s.conversations.unshift(ev.conversation)
-        }),
-      )
+    process(ev, seq) {
+      noteListChange(seq, ev)
+      setState(produce((s) => applyListChange(s.conversations, workspace()?.id, ev)))
     },
   },
 
@@ -72,25 +68,15 @@ export const globalEvents = handlers({
    * 它们自身携带 `conversationId`，按 id 精确路由。
    */
   'conversation.updated': {
-    process(ev) {
+    process(ev, seq) {
+      noteListChange(seq, ev)
       flushText()
       const before = state.conversations.find((c) => c.id === ev.conversationId)
       const refresh =
         before &&
         state.activeConversation === ev.conversationId &&
         (before.model !== ev.model || before.provider !== ev.provider)
-      setState(
-        produce((s) => {
-          const conv = s.conversations.find((c) => c.id === ev.conversationId)
-          if (conv) {
-            conv.provider = ev.provider
-            conv.model = ev.model
-            conv.title = ev.title
-            conv.mode = ev.mode
-            conv.updatedAt = ev.updatedAt
-          }
-        }),
-      )
+      setState(produce((s) => applyListChange(s.conversations, workspace()?.id, ev)))
       if (refresh) void refreshRoutePanel(ev.conversationId, ev.provider, ev.model)
     },
   },

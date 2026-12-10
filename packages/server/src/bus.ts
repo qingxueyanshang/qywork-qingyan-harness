@@ -37,7 +37,7 @@ export interface Subscriber {
    *
    * **`null` 与空集含义不同，不能用集合大小同时表示这两种语义。**
    * `null` 表示尚未声明，接收全部会话事件（首次连接时界面尚未确定要查看哪一条会话）；
-   * 空 `Set` 表示明确声明不接收任何会话事件。
+   * 空 `Set` 表示不接收会话正文与运行明细，侧栏的会话属性仍须同步。
    *
    * **不要把空集当作全订阅**：前端切换项目时发送 `subscribe([])`，意图是退订；
    * 当作全订阅时，所有会话的事件都会发送到该客户端，
@@ -56,7 +56,8 @@ export interface Subscriber {
  * 补发路径上缺少这一步时，按会话隔离只在其中一条路径上成立。
  */
 function visibleTo(sub: Subscriber, frame: EventEnvelope): boolean {
-  if (!frame.conversationId) return true // 工作区级事件（git 状态等）对所有订阅者可见
+  // 会话属性属于侧栏列表；未打开会话的客户端也须收到首次命名与后续改名。
+  if (!frame.conversationId || frame.event.type === 'conversation.updated') return true
   if (sub.conversations === null) return true // 尚未声明订阅
   return sub.conversations.has(frame.conversationId)
 }

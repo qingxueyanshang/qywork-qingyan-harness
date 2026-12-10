@@ -1411,6 +1411,7 @@ describe('按 ?ws= 解析项目', () => {
     const here = process.cwd()
     const d = {
       store,
+      bus: { currentSeq: 7 },
       config: {
         active: { provider: 'p', model: 'm' },
         providers: { p: { kind: 'openai_chat_completions', models: { m: {} } } },
@@ -1434,7 +1435,9 @@ describe('按 ?ws= 解析项目', () => {
       },
       d,
     )
-    const id1 = ((await first?.json()) as { workspace: { id: string } }).workspace.id
+    const snapshot = (await first?.json()) as { workspace: { id: string }; seq: number }
+    expect(snapshot.seq).toBe(7)
+    const id1 = snapshot.workspace.id
     const id2 = ((await again?.json()) as { workspace: { id: string } }).workspace.id
     expect(id2).toBe(id1)
     const list = (await (await call('/api/workspaces', undefined, d))!.json()) as {

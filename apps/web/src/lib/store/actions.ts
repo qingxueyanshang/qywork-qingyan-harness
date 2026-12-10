@@ -12,6 +12,7 @@ import { ApiError } from '../client.ts'
 import { readSession, writeSession } from '../session.ts'
 import { client } from './client.ts'
 import { report } from './client-log.ts'
+import { readListSnapshot } from './conversation-list.ts'
 import { discardPace } from './events/pace.ts'
 import {
   addWorkspace,
@@ -40,7 +41,14 @@ import { syncViews } from './views/subscription.ts'
  * 且空会话不占用额度、不发送请求。
  */
 export async function loadConversations(): Promise<void> {
-  const res = await client.api<{ conversations: ConversationSummary[] }>('/api/conversations')
+  const ws = workspace()?.id
+  const project = activation
+  const request = ++listRequest
+  const res = await readListSnapshot(
+    () => client.api<{ conversations: ConversationSummary[]; seq: number }>('/api/conversations'),
+    () => ws,
+  )
+  if (request !== listRequest || activation !== project || workspace()?.id !== ws) return
   setState('conversations', res.conversations)
   if (state.activeConversation) return
   const pick = rememberedOr(res.conversations)
@@ -70,6 +78,7 @@ export type WorkspaceTarget = WorkspaceInput | { id: string; rootPath: string; n
 
 /** 每次切换项目递增；响应到达时序号已变说明期间又切换了项目，该响应作废。 */
 let activation = 0
+let listRequest = 0
 let selection = 0
 
 /**
@@ -91,7 +100,14 @@ function switchTo(
     setWorkspace(info)
     setState('conversations', conversations)
     if (conversationId) return selectConversation(conversationId)
-    setState({ activeConversation: null, followUps: [], backgroundCommands: [], fileChanges: [] })
+    setState({
+      activeConversation: null,
+      followUps: [],
+      backgroundCommands: [],
+      fileChanges: [],
+      todos: [],
+      todosSeq: 0,
+    })
     syncViews()
     return Promise.resolve()
   })
@@ -137,7 +153,10 @@ export async function activateWorkspace(target: WorkspaceTarget): Promise<void> 
   // 新建与切换共用这一次 upsert；服务端同时保证至少有一条用户会话并返回完整列表。
   let result: Awaited<ReturnType<typeof addWorkspace>>
   try {
-    result = await addWorkspace('id' in target ? { path: target.rootPath } : target)
+    result = await readListSnapshot(
+      () => addWorkspace('id' in target ? { path: target.rootPath } : target),
+      (r) => r.workspace.id,
+    )
   } catch (e) {
     if (seq === activation && 'id' in target && previous) {
       void switchTo(previous, previousConversations, previousActive)
@@ -175,7 +194,14 @@ export async function selectConversation(id: string): Promise<void> {
   if (state.activeConversation === id && current && current.history.loading !== 'unloaded') return
   selection++
   // 队列与后台命令只属于当前会话；切换时立即移除，不能等历史请求返回后再替换。
-  setState({ activeConversation: id, followUps: [], backgroundCommands: [], fileChanges: [] })
+  setState({
+    activeConversation: id,
+    followUps: [],
+    backgroundCommands: [],
+    fileChanges: [],
+    todos: [],
+    todosSeq: 0,
+  })
   writeSession(conversationKey(), id)
   discardPace()
   // 在此处显式建立视图表并订阅，不等待 effect 执行：下方紧接着 await，
@@ -473,12 +499,21 @@ async function dropConversation(id: string): Promise<void> {
   const wasActive = state.activeConversation === id
   setState('conversations', (list) => list.filter((c) => c.id !== id))
   if (!wasActive) return
-  setState({ activeConversation: null, followUps: [], backgroundCommands: [], fileChanges: [] })
+  setState({
+    activeConversation: null,
+    followUps: [],
+    backgroundCommands: [],
+    fileChanges: [],
+    todos: [],
+    todosSeq: 0,
+  })
   syncViews()
   await loadConversations()
 }
 
 export async function newConversation(): Promise<void> {
+  const project = activation
+  const from = selection
   const { conversation } = await client.api<{ conversation: ConversationSummary }>(
     '/api/conversations',
     {
@@ -486,8 +521,11 @@ export async function newConversation(): Promise<void> {
       body: JSON.stringify({}),
     },
   )
-  setState('conversations', (c) => [conversation, ...c])
-  await selectConversation(conversation.id)
+  if (project !== activation || workspace()?.id !== conversation.workspaceId) return
+  if (!state.conversations.some((c) => c.id === conversation.id)) {
+    setState('conversations', (list) => [conversation, ...list])
+  }
+  if (selection === from) await selectConversation(conversation.id)
 }
 
 const [openingFork, setOpeningFork] = createSignal<string | null>(null)

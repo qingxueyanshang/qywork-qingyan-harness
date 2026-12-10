@@ -139,8 +139,14 @@ function liveFileChanges(page: HistoryPage): FileChange[] {
 }
 
 /** 将一页折叠为会话流：首次派发先进入会话流，其自身的行由 workflow 折叠隐藏，只用于完整渲染 workflow 卡片。 */
-function foldPage(page: HistoryPage): TranscriptItem[] {
-  return [...page.workflowStarts.flatMap(stepToItems), ...foldTranscript(page)]
+function foldPage(page: HistoryPage, lease: HistoryLease): TranscriptItem[] {
+  const items = [...page.workflowStarts.flatMap(stepToItems), ...foldTranscript(page)]
+  for (const item of items) {
+    for (const change of lease.toolUpdates.get(item.id) ?? []) {
+      if (change.seq > page.live.seq) change.write(item)
+    }
+  }
+  return items
 }
 
 /** 同一压缩记录只向前推进，历史快照不能覆盖加载期间到达的新进度或终态。 */
@@ -173,11 +179,34 @@ interface HistoryLease {
   controller: AbortController
   timer: ReturnType<typeof setTimeout> | null
   timedOut: boolean
+  /** 只保留加载期间的工具结果与成员更新，供尚未发布的历史页按快照序号合并。 */
+  toolUpdates: Map<string, { seq: number; write: (item: TranscriptItem) => void }[]>
 }
 
 /** 同一会话同一时刻只允许一个分页请求进行中；新请求会取消旧请求。 */
 const historyLoads = new Map<string, HistoryLease>()
 let activeHistoryLease: HistoryLease | null = null
+
+/** 更新已显示的卡片；历史页在途时，同一更新还须作用于该页中的旧卡片。write 只修改传入的条目。 */
+export function updateToolCard(
+  id: string,
+  stepId: string,
+  seq: number,
+  write: (item: TranscriptItem) => void,
+): void {
+  const lease = historyLoads.get(id)
+  if (lease) {
+    const updates = lease.toolUpdates.get(stepId) ?? []
+    updates.push({ seq, write })
+    lease.toolUpdates.set(stepId, updates)
+  }
+  setState(
+    produce((s) => {
+      const item = s.views[id]?.transcript.find((t) => t.id === stepId)
+      if (item) write(item)
+    }),
+  )
+}
 
 function beginHistoryLoad(id: string): HistoryLease {
   historyLoads.get(id)?.controller.abort()
@@ -185,6 +214,7 @@ function beginHistoryLoad(id: string): HistoryLease {
     controller: new AbortController(),
     timer: null,
     timedOut: false,
+    toolUpdates: new Map(),
   }
   lease.timer = setTimeout(() => {
     lease.timedOut = true
@@ -338,7 +368,7 @@ export async function loadConversationView(id: string): Promise<void> {
   try {
     const page = await fetchConversationPage(id, null, lease.controller.signal)
     if (canceledByNewerRequest(lease)) return
-    const items = foldPage(page)
+    const items = foldPage(page, lease)
     setState(
       produce((s) => {
         const v = s.views[id]
@@ -384,7 +414,7 @@ export async function loadOlderConversation(id: string): Promise<boolean> {
   try {
     const page = await fetchConversationPage(id, before, lease.controller.signal)
     if (canceledByNewerRequest(lease)) return false
-    const items = foldPage(page)
+    const items = foldPage(page, lease)
     setState(
       produce((s) => {
         const v = s.views[id]
@@ -443,7 +473,7 @@ export async function reloadActiveConversation(): Promise<void> {
   activeHistoryLease = lease
   // 新视图没有属于自己的辅助快照，不能暂时显示上一个会话的数据。
   if (state.views[id]?.history.loading === 'unloaded') {
-    setState({ context: null, contextError: null, goal: null, todos: [] })
+    setState({ context: null, contextError: null, goal: null })
   }
   const initialContext = state.context
   const initialGoal = state.goal
@@ -467,7 +497,7 @@ export async function reloadActiveConversation(): Promise<void> {
     await Promise.all([
       fetchConversationPage(id, null, lease.controller.signal).then((folded) => {
         if (!current()) return
-        const items = foldPage(folded)
+        const items = foldPage(folded, lease)
         // 正文已可翻页，后续的历史请求不应取消尚在读取的辅助快照。
         if (historyLoads.get(id) === lease) historyLoads.delete(id)
         setState(
@@ -486,8 +516,10 @@ export async function reloadActiveConversation(): Promise<void> {
               error: null,
             }
             v.error = null
-            // 待办仍由 steps 的同一账本投影恢复。
-            s.todos = folded.todos
+            if (folded.live.seq >= s.todosSeq) {
+              s.todos = folded.todos
+              s.todosSeq = folded.live.seq
+            }
           }),
         )
       }),

@@ -62,6 +62,7 @@ wireClient({
     // 不归零时，服务端重启后序号从头开始，新事件与新快照都会被判为旧数据而丢弃。
     setState(
       produce((s) => {
+        s.todosSeq = 0
         for (const v of Object.values(s.views)) {
           v.liveSeq = 0
           v.runSeq = 0
@@ -153,5 +154,5 @@ export function applyEvent(frame: EventEnvelope<AgentEvent>): void {
 
   const cid = from ?? state.activeConversation
   if (cid) entry.conversation?.(ev, cid, frame.seq)
-  if (mine) entry.active?.(ev)
+  if (mine) entry.active?.(ev, frame.seq)
 }

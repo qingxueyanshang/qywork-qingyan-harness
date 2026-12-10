@@ -34,7 +34,7 @@ export interface ConversationEntry<E> {
    */
   conversation?(ev: E, cid: string, seq: number): void
   /** 只有当前会话使用的外围状态：跟进队列、后台命令、待办、目标、上下文、本轮修改的文件与分支名。 */
-  active?(ev: E): void
+  active?(ev: E, seq: number): void
 }
 
 /**

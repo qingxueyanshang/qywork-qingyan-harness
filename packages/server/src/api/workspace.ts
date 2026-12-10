@@ -144,7 +144,11 @@ export const handleWorkspaceApi: ApiHandler = async (url, req, d) => {
                     mode: d.config.mode ?? 'auto',
                   }),
                 ]
-          return { workspace, conversations: conversations.map(conversationSummary) }
+          return {
+            workspace,
+            conversations: conversations.map(conversationSummary),
+            seq: d.bus.currentSeq,
+          }
         })
 
       if (rawPath) {

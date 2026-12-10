@@ -500,9 +500,12 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
         ...(body.title ? { title: body.title } : {}),
         mode: d.config.mode ?? 'auto',
       })
-      return json({ conversation: conversationSummary(conv) })
+      const conversation = conversationSummary(conv)
+      d.bus.publish({ type: 'conversation.created', conversation })
+      return json({ conversation })
     }
     return json({
+      seq: d.bus.currentSeq,
       conversations: listConversations(d.store, d.workspaceId as never).map(conversationSummary),
     })
   }

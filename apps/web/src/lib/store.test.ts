@@ -1195,6 +1195,69 @@ describe('整页刷新后回到刷新前的会话', () => {
     updatedAt: 1,
   })
 
+  test('列表读取期间收到创建与改名时不倒退，也不重新选中会话', async () => {
+    const first = conv('cv_current')
+    const added = conv('cv_elsewhere')
+    const before = client.api
+    const page = Promise.withResolvers<{ conversations: (typeof first)[]; seq: number }>()
+    ;(client as unknown as { api: () => Promise<unknown> }).api = () => page.promise
+    try {
+      setWorkspace(WS_A)
+      setState({ conversations: [], activeConversation: first.id })
+      const loading = loadConversations()
+      applyEvent({
+        seq: 11,
+        at: 0,
+        event: { type: 'conversation.created', conversation: added },
+      } as never)
+      for (const [seq, c] of [
+        [12, first],
+        [13, added],
+      ] as const) {
+        applyEvent({
+          seq,
+          at: 0,
+          event: {
+            ...c,
+            type: 'conversation.updated',
+            conversationId: c.id,
+            title: c.id,
+            updatedAt: 2,
+          },
+        } as never)
+      }
+      page.resolve({ conversations: [first], seq: 10 })
+      await loading
+      expect(state.conversations.map((c) => [c.id, c.title])).toEqual([
+        [added.id, added.id],
+        [first.id, first.id],
+      ])
+      expect(state.activeConversation).toBe(first.id)
+    } finally {
+      ;(client as unknown as { api: typeof client.api }).api = before
+    }
+  })
+
+  test('新建会话响应不能写入已切换的项目', async () => {
+    const { newConversation } = await import('./store/actions.ts')
+    const before = client.api
+    const page = Promise.withResolvers<{ conversation: ReturnType<typeof conv> }>()
+    ;(client as unknown as { api: () => Promise<unknown> }).api = () => page.promise
+    try {
+      setWorkspace(WS_A)
+      const creating = newConversation()
+      setWorkspace(WS_B)
+      setState({ conversations: [], activeConversation: 'cv_other_project' })
+      page.resolve({ conversation: conv('cv_created_in_a') })
+      await creating
+      expect(state.activeConversation).toBe('cv_other_project')
+      expect(state.conversations).toHaveLength(0)
+    } finally {
+      ;(client as unknown as { api: typeof client.api }).api = before
+      setWorkspace(WS_A)
+    }
+  })
+
   test('记录中的会话仍在列表中时选中它，否则选第一条', async () => {
     let list = [conv('cv_r1'), conv('cv_r2')]
     const before = client.api
@@ -3067,7 +3130,7 @@ describe('重新获取会话：账本中的内容必须出现在界面上', () =
 
   test('首屏与更早的页各只发送一个历史请求，前插后顺序正确', async () => {
     const id = 'cv_paged'
-    setState({ activeConversation: id, todos: [] })
+    setState({ activeConversation: id, todos: [], todosSeq: 0 })
     freshView(id)
     const calls: string[] = []
     const apiBefore = client.api
@@ -3212,6 +3275,146 @@ describe('重新获取会话：账本中的内容必须出现在界面上', () =
     expect(state.activeConversation).toBe('cv_b')
     expect(transcript().map((item) => item.text)).toEqual(['这是 B'])
     expect(viewOf('cv_b').history.error).toBeNull()
+  })
+
+  test.each([false, true])('历史页不覆盖工具结果或成员进度（卡片已加载：%s）', async (loaded) => {
+    const id = 'cv_card_progress'
+    setState('activeConversation', id)
+    freshView(id)
+    const action = { kind: 'run', head: '任务派发', verb: '运行', object: '工作流', target: null }
+    const step = {
+      ...toolStep(),
+      toolName: 'workflow',
+      status: 'running',
+      payload: {
+        kind: 'tool_call',
+        action,
+        args: {},
+        nodes: {
+          worker: { label: '执行', phase: 'working' },
+          review: { label: '复核', phase: 'queued' },
+        },
+      },
+    }
+    const beforeApi = client.api
+    try {
+      stub(
+        [step],
+        [{ ...interruptedRun, finishedAt: null, status: 'running', stopReason: null }],
+        [],
+        { runId: 'rn_1', seq: 10, request: null },
+      )
+      const api = client.api
+      ;(client as unknown as { api: (path: string) => Promise<unknown> }).api = async (path) => {
+        if (path.includes('/history')) return api(path)
+        if (path.endsWith('/queue')) return { queue: [] }
+        if (path.endsWith('/commands')) return { commands: [] }
+        if (path.endsWith('/goal')) return { goal: null }
+        return { context: null }
+      }
+      if (loaded) await reloadActiveConversation()
+      const opening = reloadActiveConversation()
+      // 此事件已包含在快照中，不得覆盖同一节点在快照中的后续状态。
+      applyEvent({
+        seq: 9,
+        at: 0,
+        conversationId: id,
+        event: {
+          type: 'team.member',
+          runId: 'rn_1',
+          stepId: step.id,
+          nodeId: 'review',
+          state: { label: '复核', phase: 'waiting' },
+        },
+      } as never)
+      const state = { label: '执行', phase: 'done', output: '已核对' }
+      applyEvent({
+        seq: 11,
+        at: 0,
+        conversationId: id,
+        event: { type: 'team.member', runId: 'rn_1', stepId: step.id, nodeId: 'worker', state },
+      } as never)
+      const outcome = { status: 'success', executed: true, message: '已完成' }
+      applyEvent({
+        seq: 12,
+        at: 0,
+        conversationId: id,
+        event: {
+          type: 'tool.finished',
+          runId: 'rn_1',
+          stepId: step.id,
+          status: 'success',
+          outcome,
+          durationMs: 80,
+        },
+      } as never)
+      await opening
+      expect(viewOf(id).history.error).toBeNull()
+      expect(transcript().find((item) => item.id === step.id)).toMatchObject({
+        status: 'success',
+        durationMs: 80,
+        outcome,
+        nodes: { worker: state, review: step.payload.nodes.review },
+      })
+    } finally {
+      ;(client as unknown as { api: typeof client.api }).api = beforeApi
+    }
+  })
+
+  test('选择会话时，迟到的历史页不覆盖同会话已更新的待办', async () => {
+    const id = 'cv_todo_progress'
+    const pending = [{ id: 't1', content: '核对记录', status: 'in_progress' as const }]
+    const done = [{ ...pending[0]!, status: 'completed' as const }]
+    const page = {
+      messages: [],
+      runs: [],
+      steps: [],
+      todos: pending,
+      workflowStarts: [],
+      earlierTurns: [],
+      nextCursor: null,
+      live: NO_LIVE,
+    }
+    const history = Promise.withResolvers<typeof page>()
+    const apiBefore = client.api
+    ;(client as unknown as { api: (path: string) => Promise<unknown> }).api = async (path) => {
+      if (path.includes('/history')) return history.promise
+      if (path.endsWith('/queue')) return { queue: [] }
+      if (path.endsWith('/commands')) return { commands: [] }
+      if (path.endsWith('/goal')) return { goal: null }
+      return { context: null }
+    }
+    try {
+      const opening = selectConversation(id)
+      applyEvent({
+        seq: 1,
+        at: 0,
+        conversationId: id,
+        event: { type: 'todos', runId: 'rn_1', todos: done },
+      } as never)
+      expect(state.todos).toEqual(done)
+      history.resolve(page)
+      await opening
+      expect(viewOf(id).history.error).toBeNull()
+      expect(state.todos).toEqual(done)
+      // 快照已包含的待办事件不能覆盖快照，不论它在响应之前还是之后到达。
+      page.live = { ...NO_LIVE, seq: 3 }
+      const reloading = reloadActiveConversation()
+      const earlier = {
+        seq: 2,
+        at: 0,
+        conversationId: id,
+        event: { type: 'todos', runId: 'rn_1', todos: done },
+      } as never
+      applyEvent(earlier)
+      await reloading
+      expect(state.todos).toEqual(pending)
+      applyEvent(earlier)
+      expect(state.todos).toEqual(pending)
+    } finally {
+      history.resolve(page)
+      ;(client as unknown as { api: typeof client.api }).api = apiBefore
+    }
   })
 
   test('辅助请求未返回时正文已可见，切换后的迟到快照不得覆盖当前会话', async () => {

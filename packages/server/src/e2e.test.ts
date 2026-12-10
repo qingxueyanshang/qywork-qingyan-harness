@@ -563,6 +563,55 @@ describe('WebSocket 协议与一轮完整 run', () => {
     ])
   })
 
+  test('未订阅新会话的页面仍收到创建通知与标题更新', async () => {
+    const peer = new WebSocket(`ws://127.0.0.1:${handle.port}/stream?origin=mobile`)
+    const ready = Promise.withResolvers<void>()
+    const events: AgentEvent[] = []
+    peer.addEventListener('message', (e) => {
+      const frame = JSON.parse(String(e.data))
+      if (frame.type === 'hello.ok') ready.resolve()
+      if (frame.event) events.push(frame.event)
+    })
+    try {
+      await new Promise<void>((resolve) =>
+        peer.addEventListener('open', () => resolve(), { once: true }),
+      )
+      peer.send(
+        JSON.stringify({ type: 'hello', token: handle.token, origin: 'mobile', subscribe: [] }),
+      )
+      await ready.promise
+      const created = await fetch(`${base()}/api/conversations`, {
+        method: 'POST',
+        headers: auth(),
+      })
+      const { conversation } = (await created.json()) as { conversation: ConversationSummary }
+      const title = '同步标题'
+      const renamed = await fetch(`${base()}/api/conversations/${conversation.id}`, {
+        method: 'PATCH',
+        headers: { ...auth(), 'content-type': 'application/json' },
+        body: JSON.stringify({ title }),
+      })
+      expect(renamed.ok).toBe(true)
+      await until(
+        () =>
+          events.some(
+            (ev) =>
+              ev.type === 'conversation.updated' &&
+              ev.conversationId === conversation.id &&
+              ev.title === title,
+          ),
+        '其他页面的会话标题已更新',
+      )
+      expect(
+        events.filter(
+          (ev) => ev.type === 'conversation.created' && ev.conversation.id === conversation.id,
+        ),
+      ).toHaveLength(1)
+    } finally {
+      peer.close()
+    }
+  })
+
   test('未发送 hello 的连接不会收到任何事件，指令被忽略', async () => {
     const idle = new WebSocket(`ws://127.0.0.1:${handle.port}/stream?origin=desktop`)
     const frames: unknown[] = []

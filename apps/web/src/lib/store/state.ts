@@ -379,6 +379,8 @@ export interface AppState {
   backgroundCommands: BackgroundCommand[]
   /** 当前待办清单。整表快照语义：每次 todos 事件整体替换。 */
   todos: TodoItem[]
+  /** 当前会话待办所包含的最后一个事件序号，切换会话或事件流时归零。 */
+  todosSeq: number
   /**
    * 当前目标。同一时刻只有一个，null 表示该会话未设定过目标。
    *
@@ -447,6 +449,7 @@ const initial: AppState = {
   followUps: [],
   backgroundCommands: [],
   todos: [],
+  todosSeq: 0,
   goal: null,
   lastRunId: null,
   notice: null,

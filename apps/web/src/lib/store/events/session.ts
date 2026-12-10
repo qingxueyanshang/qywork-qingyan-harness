@@ -69,10 +69,8 @@ export const sessionEvents = handlers({
   },
 
   todos: {
-    active(ev) {
-      // 整表替换而不合并：工具一侧按整表提交，
-      // 在此处做增量合并会使两端对待办清单的内容产生两种理解。
-      setState('todos', ev.todos)
+    active(ev, seq) {
+      if (seq > state.todosSeq) setState({ todos: ev.todos, todosSeq: seq })
     },
   },
 
