@@ -372,6 +372,26 @@ const QWEN_3_8_OMNI_FLASH_DENSITY: TokenDensity = {
   },
 }
 
+/**
+ * MiniMax-M4。2026-12-10 经 QyWork 云端（Chat Completions，xhigh）实测，样本与各档相同，33 段留一中位 1.9%、p90 11.0%。
+ * 单词与字母两项共线，单词取默认档的值，留一误差不变。视频未实测，沿用默认档的上界。
+ */
+const MINIMAX_M4_DENSITY: TokenDensity = {
+  cjk: 0.641,
+  rareCjk: 1.89,
+  word: 0.33,
+  letter: 0.067,
+  caseBreak: 1.14,
+  digit: 0.667,
+  punctRun: 0.8,
+  punct: 0.242,
+  space: 0.253,
+  other: 0.931,
+  message: 4.79,
+  image: { pixelsPerToken: 770, minPixels: 0, maxPixels: 2_282_000, base: 17 },
+  video: DEFAULT_DENSITY.video,
+}
+
 /** glm-5.3-flashx。 */
 const GLM_5_3_FLASHX_DENSITY: TokenDensity = {
   cjk: 0.687,
@@ -2367,6 +2387,7 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
         id: 'MiniMax-M4',
         displayName: 'MiniMax M4',
         maxOutputTokens: 262_144,
+        density: MINIMAX_M4_DENSITY,
         pricing: cny(5, 20, 0.3),
       },
       {

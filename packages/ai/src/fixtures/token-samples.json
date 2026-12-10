@@ -1336,6 +1336,57 @@
         "其他字符": 823
       },
       "images": []
+    },
+    "MiniMax-M4": {
+      "kind": "openai_chat_completions",
+      "real": {
+        "英文源码": 3825,
+        "中文文档": 3223,
+        "生僻字": 2835,
+        "其他字符": 963
+      },
+      "images": [
+        {
+          "width": 1024,
+          "height": 768,
+          "tokens": 1038
+        },
+        {
+          "width": 1280,
+          "height": 720,
+          "tokens": 1198
+        },
+        {
+          "width": 1920,
+          "height": 1080,
+          "tokens": 2693
+        },
+        {
+          "width": 2560,
+          "height": 1440,
+          "tokens": 2954
+        },
+        {
+          "width": 256,
+          "height": 256,
+          "tokens": 102
+        },
+        {
+          "width": 3840,
+          "height": 2160,
+          "tokens": 2954
+        },
+        {
+          "width": 512,
+          "height": 512,
+          "tokens": 363
+        },
+        {
+          "width": 800,
+          "height": 1600,
+          "tokens": 1684
+        }
+      ]
     }
   }
 }
