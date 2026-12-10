@@ -1219,32 +1219,38 @@ describe('切换路线面板估算校准', () => {
         messageIdUpperBound: msg.id,
         contextSnapshot: [],
       })
-      for (const [i, b] of ['b1', 'b2', 'b2'].entries())
-        appendStep(store, {
-          runId: run.id,
-          seq: i + 1,
-          kind: 'tool_action',
-          toolName: 'read_file',
-          toolCallId: `c${i}`,
-          providerBatchId: b,
-          callIndex: i === 2 ? 1 : 0,
-          status: 'success',
-          payload: {
-            kind: 'tool_result',
-            args: { path: 'a.txt' },
-            outcome: {
-              status: 'success',
-              executed: true,
-              message: '读取完成',
-              data: { content: '42' },
+      let seq = 0
+      for (const [batch, size] of [1, 2, 3].entries()) {
+        for (let callIndex = 0; callIndex < size; callIndex++) {
+          seq++
+          appendStep(store, {
+            runId: run.id,
+            seq,
+            kind: 'tool_action',
+            toolName: 'read_file',
+            toolCallId: `c${seq}`,
+            providerBatchId: `b${batch}`,
+            callIndex,
+            status: 'success',
+            payload: {
+              kind: 'tool_result',
+              args: { path: 'a.txt' },
+              outcome: {
+                status: 'success',
+                executed: true,
+                message: '读取完成',
+                data: { content: '42' },
+              },
             },
-          },
-        })
+          })
+        }
+      }
       send(store, runId, { measured: 2000 })
       for (const [model, kind, provider, extra] of [
-        ['gemini-4-carbon', 'gemini_generate_content', 'qywork', 105 + 2 * 91],
-        ['claude-opus-5-5', 'anthropic_messages', 'qywork', 35],
-        ['deepseek-flash', 'openai_responses', 'qywork', 45 + 2 * 25],
+        ['gemini-4-carbon', 'gemini_generate_content', 'qywork', 105 + 5 * 91],
+        ['claude-opus-5-5', 'anthropic_messages', 'qywork', 35 + 5 * 55 + 2 * 7],
+        ['claude-opus-5-5', 'openai_chat_completions', 'qywork', 0],
+        ['deepseek-flash', 'openai_responses', 'qywork', 45 + 5 * 25],
         ['deepseek-flash', 'openai_chat_completions', 'qywork', 0],
         ['claude-opus-5-5', 'anthropic_messages', 'direct', 0],
         ['gpt-6.2-astra', 'openai_responses', 'qywork', 0],

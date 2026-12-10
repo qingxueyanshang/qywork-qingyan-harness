@@ -385,7 +385,9 @@ async function estimateNext(
       const historyDelta = rates
         ? messages.reduce((sum, m) => {
             const n = m.role === 'assistant' ? (m.toolCalls?.length ?? 0) : 0
-            return sum + n * (n === 1 ? rates.single : rates.parallel)
+            if (n === 0) return sum
+            if (n === 1) return sum + rates.single
+            return sum + n * rates.parallel + (rates.parallelBatch ?? 0)
           }, 0)
         : 0
       parts.executionRecords += historyDelta

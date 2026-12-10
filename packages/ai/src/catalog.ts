@@ -80,8 +80,8 @@ export interface ModelSpec {
     protocol: ProviderKind
     fixedTokens?: number
     toolScale?: number
-    /** 已投影工具历史中每个调用的协议开销，单调用与同批多个调用分别计量。 */
-    historyCall?: { single: number; parallel: number }
+    /** single、parallel 按调用计，parallelBatch 只按包含多个调用的历史消息计。 */
+    historyCall?: { single: number; parallel: number; parallelBatch?: number }
   }
   /**
    * 模型单次输出的 token 上限。**`null` 表示未实测，不申报。**
@@ -1075,11 +1075,11 @@ export function claudeCatalog(): ModelSpec[] {
       ...CLAUDE_BASE,
       id: 'claude-opus-5-5',
       displayName: 'Claude Opus 5.5',
-      // 同一份工具表实报增量为 9,123，本型号的协议工具估算为 7,386；只修正工具项。
+      // 系数分别按工具表大小、每条历史调用及多调用消息数计量。
       cloudSwitchInput: {
         protocol: 'anthropic_messages',
         toolScale: 1.235,
-        historyCall: { single: 35, parallel: 0 },
+        historyCall: { single: 35, parallel: 55, parallelBatch: 7 },
       },
       density: CLAUDE_OPUS_5_5_DENSITY,
       pricing: { ...anthropicPricing(4, 20), cacheRead: 0.2 },
