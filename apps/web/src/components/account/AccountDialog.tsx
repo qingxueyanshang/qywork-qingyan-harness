@@ -235,7 +235,7 @@ function AccountView(props: { signed: SignedIn; retryMs: number }) {
           <span class="account-email">{props.signed.email}</span>
         </div>
         <div class="account-actions">
-          {/* 公告窗口打开在本窗口之上；最新一条未读时带圆点，侧栏的账号入口同时带圆点。 */}
+          {/* 公告窗口打开在本窗口之上；有未读公告时带圆点，侧栏的账号入口同时带圆点。 */}
           <Show when={announcements().length > 0}>
             <button
               type="button"

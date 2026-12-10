@@ -248,7 +248,7 @@ export function App() {
     return true
   }, false)
 
-  // 紧急公告：最新一条未读且要求弹窗时自动打开公告窗口。
+  // 紧急公告：有未读的要求弹窗的公告时自动打开公告窗口。
   popupUnreadAnnouncements()
 
   onMount(() => {

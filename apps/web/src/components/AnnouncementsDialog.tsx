@@ -2,7 +2,7 @@ import type { Announcement } from '@qywork/core'
 import { For, onCleanup, onMount } from 'solid-js'
 import { closeOnBack } from '../lib/back-stack.ts'
 import { renderMarkdown } from '../lib/markdown.ts'
-import { announcements, closeAnnouncements } from '../lib/store/announcements.ts'
+import { announcementsShown, closeAnnouncements } from '../lib/store/announcements.ts'
 import { holdOverlay } from '../lib/store/index.ts'
 
 const KIND_NAME: Record<Announcement['kind'], string> = { release: '版本更新', notice: '通知' }
@@ -16,7 +16,8 @@ export function publishedDate(iso: string): string {
 }
 
 /**
- * 公告窗口（`lib/store/announcements.ts`），内容与官网顶栏的公告相同。尺寸固定（CLAUDE.md B9），列表在框内滚动。
+ * 公告窗口（`lib/store/announcements.ts`），内容与官网顶栏的公告相同：铃铛打开时列出全部公告，自动弹出时只列出未读的要求弹窗的公告。
+ * 尺寸固定（CLAUDE.md B9），列表在框内滚动。
  * 正文经 `renderMarkdown` 净化后写入；其中的链接由根节点的 `openLink` 在右侧面板打开。
  */
 export default function AnnouncementsDialog() {
@@ -52,7 +53,7 @@ export default function AnnouncementsDialog() {
     >
       <h2 class="confirm-title">公告</h2>
       <div class="announcements-list">
-        <For each={announcements()}>
+        <For each={announcementsShown()}>
           {(a) => (
             <article class="announcements-item">
               <div class="announcements-meta">

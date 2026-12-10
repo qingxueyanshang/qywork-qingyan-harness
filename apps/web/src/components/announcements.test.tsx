@@ -185,7 +185,7 @@ test('已读位置未取得时打开公告窗口同样写入已读位置', async
 })
 
 /** 原始失败形状：更新后弹出本版说明，关闭后账号入口与铃铛仍显示该版本公告未读。 */
-test('本版说明关闭后，该版本公告是最新一条时记为已读；最新一条是其他公告时不写入', async () => {
+test('本版说明关闭后，该版本公告未读时记为已读，其后未读的公告仍为未读；该版本公告已读时不写入', async () => {
   reply = [RELEASE, notice('0', '2026-11-03T08:00:00.000Z')]
   await feed.loadAnnouncements()
   expect(feed.announcementsUnread()).toBe(true)
@@ -211,37 +211,62 @@ test('本版说明关闭后，该版本公告是最新一条时记为已读；�
   await Bun.sleep(0)
   expect(calls).not.toContain('/api/cloud/announcements/seen')
   expect(account.announcementSeen).toBe('2')
+
+  // 本版公告与其后的通知都未读：只记到本版公告，通知仍为未读。
+  account = { ...account, announcementSeen: null }
+  await cloudStore.refreshCloudState()
+  localStorage.clear()
+  await notesStore.showReleaseNotesOnce('0.3.11')
+  notesStore.closeReleaseNotes()
+  await Bun.sleep(0)
+  expect(account.announcementSeen).toBe('1')
+  expect(feed.announcementsUnread()).toBe(true)
 })
 
-/** 原始需求：紧急公告须让已登录的用户都看到，不依赖用户点开铃铛。 */
-test('最新一条未读且要求弹窗时自动打开公告窗口并记为已读，关闭后不再弹出；账号状态晚于列表取得时同样弹出；不要求弹窗或未登录时不打开', async () => {
+/** 原始需求：紧急公告须让已登录的用户都看到，不依赖用户点开铃铛，其后又发布了普通公告时同样弹出。 */
+test('有未读的要求弹窗的公告时自动打开只列出这些公告的窗口，已读位置记到其中最新的一条，其后的普通公告仍为未读；关闭后不再弹出；账号状态晚于列表取得时同样弹出；未登录时不打开', async () => {
   const { createRoot } = await import('solid-js')
   const dispose = createRoot((d) => {
     feed.popupUnreadAnnouncements()
     return d
   })
+  const shown = () => feed.announcementsShown().map((a) => a.id)
 
   reply = [notice('2', '2026-11-05T08:00:00.000Z'), RELEASE]
   await feed.loadAnnouncements()
   expect(feed.announcementsUnread()).toBe(true)
   expect(feed.announcementsOpen()).toBe(false)
 
-  // 后台发布要求弹窗的通知后重新读取（`announcements.changed`）。
-  reply = [notice('3', '2026-11-06T08:00:00.000Z', true), notice('2', '2026-11-05T08:00:00.000Z')]
+  // 要求弹窗的通知之后又发布了普通通知，重新读取（`announcements.changed`）。
+  reply = [
+    notice('4', '2026-11-07T08:00:00.000Z'),
+    notice('3', '2026-11-06T08:00:00.000Z', true),
+    notice('2', '2026-11-05T08:00:00.000Z'),
+  ]
   await feed.loadAnnouncements()
   expect(feed.announcementsOpen()).toBe(true)
+  expect(shown()).toEqual(['3'])
   expect(calls).toContain('/api/cloud/announcements/seen')
   expect(account.announcementSeen).toBe('3')
+  expect(feed.announcementsUnread()).toBe(true)
   feed.closeAnnouncements()
   await feed.loadAnnouncements()
   await cloudStore.refreshCloudState()
   expect(feed.announcementsOpen()).toBe(false)
+  expect(feed.announcementsUnread()).toBe(true)
+
+  // 铃铛打开时列出全部公告。
+  feed.openAnnouncements()
+  expect(shown()).toEqual(['4', '3', '2'])
+  expect(account.announcementSeen).toBe('4')
+  feed.closeAnnouncements()
 
   // 未登录时不弹出；登录后取得账号状态即弹出。
   stateReply = { state: 'signed_out' }
   await cloudStore.refreshCloudState()
   reply = [
-    notice('4', '2026-11-07T08:00:00.000Z', true),
+    notice('5', '2026-11-08T08:00:00.000Z', true),
+    notice('4', '2026-11-07T08:00:00.000Z'),
     notice('3', '2026-11-06T08:00:00.000Z', true),
   ]
   await feed.loadAnnouncements()
@@ -249,7 +274,8 @@ test('最新一条未读且要求弹窗时自动打开公告窗口并记为已�
   stateReply = null
   await cloudStore.refreshCloudState()
   expect(feed.announcementsOpen()).toBe(true)
-  expect(account.announcementSeen).toBe('4')
+  expect(shown()).toEqual(['5'])
+  expect(account.announcementSeen).toBe('5')
   feed.closeAnnouncements()
   dispose()
 })
