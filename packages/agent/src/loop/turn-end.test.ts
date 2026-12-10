@@ -1060,6 +1060,19 @@ describe('模型服务计入的输入量低于锚点请求', () => {
     expect(r.message).toBeNull()
   })
 
+  /**
+   * 2026-12-07 02:50 MiniMax M4 日志：内容只追加，回报较上一次少约 5 万，按实测计数档为其余部分的 0.72。
+   * 送达线放宽到 0.7 时该次被采信，响应基于残缺历史。
+   */
+  test('锚点正常、本次回报为历史估算的 0.72：判为未送达并停止', async () => {
+    const r = await run((estimated, head, i) =>
+      i === 0 ? Math.round(estimated * 0.99) : Math.round((estimated - head) * 0.72),
+    )
+    expect(r.executed).toEqual(['edit'])
+    expect(r.anchored).toEqual([true, false])
+    expect(r.stopReason).toBe('provider_error')
+  })
+
   test('跨轮的锚点同样适用：本轮第一次请求的回报低于前一轮锚点请求时停止', async () => {
     const r = await run((estimated) => Math.round(estimated * 0.48), {
       prompt: 200_000,
