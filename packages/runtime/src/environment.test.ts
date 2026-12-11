@@ -7,7 +7,7 @@
  */
 
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
-import { statSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import * as fsp from 'node:fs/promises'
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -398,6 +398,46 @@ describe('运行环境', () => {
       ])
       const text = await describeEnvironment(ws, own, null, 'auto')
       expect(text).not.toContain(`该环境继承 ${dir} 的全部包`)
+    },
+    30_000,
+  )
+
+  /**
+   * 原始失败形状：工作区环境中已有指向自身 site-packages 的继承文件；只阻止新写入时该文件保留，
+   * 该环境每次启动 Python 仍输出 RecursionError。Windows 上文件中的路径大小写与工作区路径不同。
+   */
+  test.skipIf(!python)(
+    '已有指向工作区环境自身的继承文件时删除，该环境启动时没有报错',
+    async () => {
+      const ws = await mkdtemp(join(tmpdir(), 'qy-venv-stale-'))
+      const dir = join(ws, '.tmp', 'python')
+      const made = Bun.spawnSync([
+        python!,
+        '-m',
+        'venv',
+        '--system-site-packages',
+        '--without-pip',
+        dir,
+      ])
+      expect(made.exitCode).toBe(0)
+      const lib = join(dir, WIN ? 'Lib' : 'lib')
+      const site = WIN
+        ? join(lib, 'site-packages')
+        : join(lib, (await readdir(lib))[0]!, 'site-packages')
+      const pth = join(site, 'qywork-inherit.pth')
+      const target = WIN ? site.toUpperCase() : site
+      await writeFile(pth, `import site; site.addsitedir(${JSON.stringify(target)})\n`)
+      const own = join(dir, WIN ? 'Scripts' : 'bin', WIN ? 'python.exe' : 'python')
+      expect(Bun.spawnSync([own, '-c', 'print(1)']).stderr.toString()).toContain('RecursionError')
+
+      expect(await ensureWorkspacePython(ws, own)).toBeNull()
+      expect(existsSync(pth)).toBe(false)
+      const run = Bun.spawnSync([own, '-c', 'print(1)'])
+      expect([run.exitCode, run.stdout.toString().trim(), run.stderr.toString()]).toEqual([
+        0,
+        '1',
+        '',
+      ])
     },
     30_000,
   )

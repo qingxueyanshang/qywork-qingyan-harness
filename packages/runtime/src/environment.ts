@@ -8,7 +8,7 @@
  */
 
 import { existsSync } from 'node:fs'
-import { readdir, readFile, writeFile } from 'node:fs/promises'
+import { readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { whichCurrent } from '@qywork/agent'
@@ -86,6 +86,21 @@ function inheritPth(site: string): string {
   return `import site; site.addsitedir(${literal})\n`
 }
 
+/** `inheritPth` 写入的目录；内容不是该格式时为 null。 */
+function inheritedSite(text: string): string | null {
+  const m = /^import site; site\.addsitedir\(("(?:[^"\\]|\\.)*")\)\n$/.exec(text)
+  if (!m) return null
+  // `\U` 转义不属于 JSON，先换回字符；逐个匹配转义序列，`\\U` 中的第二个反斜杠不被当作转义开头。
+  const literal = m[1]!.replace(/\\(U[0-9a-f]{8}|.)/g, (all, e: string) =>
+    e.length === 9 ? String.fromCodePoint(Number.parseInt(e.slice(1), 16)) : all,
+  )
+  try {
+    return JSON.parse(literal) as string
+  } catch {
+    return null
+  }
+}
+
 /** 工作区环境继承 `python` 所在虚拟环境的包时写入的 `.pth` 文件名。 */
 const INHERIT_PTH = 'qywork-inherit.pth'
 
@@ -98,7 +113,8 @@ const INHERIT_PTH = 'qywork-inherit.pth'
  * `python` 本身在虚拟环境中时（macOS 与 Linux 上 QyWork 的 Python 环境），`--system-site-packages` 继承的是该环境的
  * 基础解释器的包，不含该环境中的包：另写 `INHERIT_PTH` 把该环境的 site-packages 加入导入路径。缺少该文件时，
  * 自动审批模式下命令中的 python 无法导入文档库（Pillow、python-pptx），技能脚本以缺少 Python 模块失败。
- * 每次调用都补写缺少的文件：环境被重建（`venv --clear`）后同样恢复。返回失败原因；成功或无需处理时为 null。
+ * 每次调用都补写缺少的文件：环境被重建（`venv --clear`）后同样恢复。已有的 `INHERIT_PTH` 指向本环境自身的 site-packages 时删除：
+ * 它使 `site.addsitedir` 无限递归，该环境每次启动都输出 RecursionError。返回失败原因；成功或无需处理时为 null。
  */
 export async function ensureWorkspacePython(
   workspaceRoot: string,
@@ -125,12 +141,14 @@ export async function ensureWorkspacePython(
   for (const l of pipLaunchers(workspacePythonBin(workspaceRoot))) {
     if (!existsSync(l.path)) await writeFile(l.path, l.text, { mode: 0o755 })
   }
+  const own = await venvConfig(dir)
+  const site = sitePackages(dir, own?.version_info ?? own?.version)
+  const pth = join(site, INHERIT_PTH)
+  const written = await readFile(pth, 'utf8').catch(() => null)
+  const target = written === null ? null : inheritedSite(written)
+  if (target !== null && relative(target, site) === '') await rm(pth)
   const inherited = await inheritedEnv(python, dir)
-  if (inherited) {
-    const own = await venvConfig(dir)
-    const pth = join(sitePackages(dir, own?.version_info ?? own?.version), INHERIT_PTH)
-    if (!existsSync(pth)) await writeFile(pth, inheritPth(inherited.site))
-  }
+  if (inherited && !existsSync(pth)) await writeFile(pth, inheritPth(inherited.site))
   return null
 }
 
