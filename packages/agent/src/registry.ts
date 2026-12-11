@@ -656,10 +656,18 @@ export function sanitizeToolName(raw: string): string {
 /** 按需工具桩定义的说明后缀。 */
 const DEFERRED_NOTE = '。调用前先用 load_tool 读取完整定义。'
 
-/** 按需工具桩定义的参数：任意对象。不要改为空对象的 strict 形状：strict 下空对象只接受 `{}`，调用将无法传参。 */
+/**
+ * 按需工具桩定义的参数：任意对象。
+ *
+ * 必须显式写 `additionalProperties: true`：部分上游把缺省值补为 `false`（响应回显的工具定义中可见）并按它约束采样，
+ * 模型只能生成 `{}`，必填参数也无法传入。2026-12-11 实测：在这类上游上，缺省写法 6 次全部是空参数，
+ * 显式写 `true` 后 6 次全部填全；其余上游两种写法没有差别。
+ * 不要改为空对象的 strict 形状：strict 下空对象同样只接受 `{}`。
+ */
 const DEFERRED_PARAMETERS: Record<string, unknown> = {
   type: 'object',
   properties: {},
+  additionalProperties: true,
 }
 
 /**

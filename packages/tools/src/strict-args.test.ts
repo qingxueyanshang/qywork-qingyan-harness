@@ -349,7 +349,11 @@ describe('全部内置工具的可选参数', () => {
       for (const tool of schemas) {
         // 按需工具在请求中只有桩定义，不以 strict 发送；完整定义由 load_tool 以文本返回，参数不经 strict 还原。
         if (tool.strict === false) {
-          expect(tool.parameters).toEqual({ type: 'object', properties: {} })
+          expect(tool.parameters).toEqual({
+            type: 'object',
+            properties: {},
+            additionalProperties: true,
+          })
           continue
         }
         expect(tool.strict).toBe(true)

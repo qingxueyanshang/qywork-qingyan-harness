@@ -78,7 +78,7 @@ describe('桩定义', () => {
       '「调用前先用 load_tool 读取完整定义。」',
     )
     expect(stub?.description).not.toContain('第二行说明')
-    expect(stub?.parameters).toEqual({ type: 'object', properties: {} })
+    expect(stub?.parameters).toEqual({ type: 'object', properties: {}, additionalProperties: true })
     expect(stub?.strict).toBe(false)
     // 常驻工具照常携带完整定义。
     const resident = registry.schemas().find((s) => s.name === 'mcp__demo__resident')
