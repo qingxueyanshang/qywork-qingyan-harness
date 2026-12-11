@@ -8,7 +8,6 @@
  */
 
 import {
-  activeMediaParams,
   blankBox,
   type CanvasGenerateNode,
   type CanvasMediaKind,
@@ -16,6 +15,7 @@ import {
   type CanvasOp,
   type CanvasView,
   CHAT_OUTPUT_PARAMS,
+  canvasGenerationParams,
   canvasInputSlot,
   canvasMediaOf,
   displayNameOf,
@@ -31,7 +31,6 @@ import {
   isTextCard,
   type MediaInputRole,
   mediaInputsOf,
-  mediaOperationFor,
   mediaParamProblem,
   mediaParamValues,
   ratioOf,
@@ -464,34 +463,19 @@ export function GeneratePanel(props: {
   const model = () => selectedCardModel(known(), props.node.provider, props.node.model)
   const modelParams = createMemo(() => model()?.params ?? [])
   const audioReferences = () => (model()?.maxAudios ?? 0) > 0
-  const operation = () => mediaOperationFor(props.node.output, roles())
-  const activeParams = createMemo(() =>
-    activeMediaParams(
-      modelParams(),
-      operation(),
-      props.node.params,
-      edges().filter((e) => e.role === 'reference').length,
-    ),
+  const settings = createMemo(() =>
+    canvasGenerationParams(props.node.output, roles(), props.node.params, modelParams()),
   )
-  const hasInput = () => hasGenerationInput(draft(), activeParams(), modelParams())
-  const resolvedParams = createMemo(() => {
-    const specs = modelParams()
-    const values = mediaParamValues(specs, activeParams())
-    return specs.map((p) =>
-      resolveMediaParam(
-        p,
-        operation(),
-        values,
-        edges().filter((e) => e.role === 'reference').length,
-      ),
-    )
-  })
-  const sourceParam = () => resolvedParams().find((p) => p.inputUrl && p.available !== false)
+  const operation = () => settings().operation
+  const activeParams = () => settings().active
+  const resolvedParams = () => settings().resolved
+  const hasInput = () => hasGenerationInput(draft(), activeParams(), resolvedParams())
+  const sourceParam = () => settings().source
   const sourceUrl = () => {
     const p = sourceParam()
     return p ? String(props.node.params[p.name] ?? '') : ''
   }
-  const showPrompt = () => sourceParam()?.sourcePrompt !== false
+  const showPrompt = () => settings().acceptsPrompt
   const slot = (role: MediaInputRole, existing = roles()): ReturnType<typeof canvasInputSlot> => {
     if (isChatOutput(props.node.output))
       return { visible: role === 'reference' || role === 'video' }

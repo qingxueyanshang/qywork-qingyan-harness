@@ -59,7 +59,7 @@ export function hasGenerationInput(
   params: Record<string, unknown>,
   specs: readonly MediaParamDefinition[],
 ): boolean {
-  const sources = specs.filter((p) => p.inputUrl && p.type === 'string')
+  const sources = specs.filter((p) => p.inputUrl && p.type === 'string' && p.available !== false)
   const valid = (p: MediaParamDefinition) => {
     const v = params[p.name]
     return (

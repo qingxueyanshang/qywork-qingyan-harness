@@ -81,6 +81,10 @@ test.each(['audio', 'video'] as const)(
         ],
         meter: {},
       }
+      const linked: CloudModelSpec = {
+        ...spec,
+        params: spec.params.map((p) => (p.inputUrl ? { ...p, sourcePrompt: false } : p)),
+      }
       const media = makeMediaPort({
         providers: {
           test: {
@@ -88,6 +92,10 @@ test.each(['audio', 'video'] as const)(
             baseUrl: server.url.origin,
             models: {},
             media: {
+              linked: {
+                kind: output === 'audio' ? 'qywork_speech' : 'qywork_videos',
+                spec: { cloud: { spec: linked, unit: 'request', unitPrice: 1 } },
+              },
               sample: {
                 kind: output === 'audio' ? 'qywork_speech' : 'qywork_videos',
                 spec: { cloud: { spec, unit: 'request', unitPrice: 1 } },
@@ -128,7 +136,10 @@ test.each(['audio', 'video'] as const)(
         })
       }
       expect(submissions).toHaveLength(0)
-      const svc = new CanvasService({ publish: () => {}, paramSpecsOf: () => spec.params })
+      const svc = new CanvasService({
+        publish: () => {},
+        paramSpecsOf: (_, pick) => (pick?.model === 'linked' ? linked.params : spec.params),
+      })
       await writeFile(join(root, path), serializeCanvas(emptyCanvas()))
       const { refs } = await svc.docs.apply(root, path, [
         {
@@ -178,6 +189,20 @@ test.each(['audio', 'video'] as const)(
       expect(doc.nodes.flatMap((n) => (n.type === 'file' ? [n.path] : []))).toEqual(
         output === 'audio' ? [] : paths.filter((p) => p !== primary),
       )
+      const draft = '保留卡片中的原文'
+      await svc.docs.apply(root, path, [{ op: 'update', id, prompt: draft }])
+      for (const model of ['linked', 'sample', 'linked', 'sample']) {
+        await svc.docs.apply(root, path, [{ op: 'update', id, provider: 'test', model, params }])
+        const r = await (await run()).done
+        if (!r.ok) throw new Error(r.message)
+        const expected = model === 'linked' ? '' : draft
+        expect(submissions.at(-1)).toMatchObject({ model, prompt: expected, params })
+        const saved = (await reopened.docs.read(root, path)).doc.nodes.find(
+          (n) => n.id === id,
+        ) as CanvasGenerateNode
+        expect(saved.prompt).toBe(draft)
+        expect(saved.versions.find((v) => v.id === saved.current)?.made.prompt).toBe(expected)
+      }
     } finally {
       server.stop(true)
     }

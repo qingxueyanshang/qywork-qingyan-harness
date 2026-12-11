@@ -279,13 +279,32 @@ test('Responses 型号在加载回执之后附带完整参数定义，工具表�
   ])
   expect(folded.body.input.some((i) => i.type === 'additional_tools')).toBe(false)
   // 估算计入附带的定义：Chat Completions 型号不附带，同一段历史的差额即定义的占用。
+  const chat = buildAdapter({
+    kind: 'openai_chat_completions',
+    baseUrl: 'http://127.0.0.1:1',
+    model: responses.spec.id,
+    apiKey: '',
+  })
   const plain = assembleMessages([...start, ...a], identity, {
     caps: { image: true, video: null },
     envelope: envelopeHashOf(head),
-    replay: reasoningReplay(responses.spec),
-    definitions: toolDefinitionsFor(adapter.spec, registry),
+    replay: reasoningReplay(chat.spec),
+    definitions: toolDefinitionsFor(chat.spec, registry),
   }).messages
   expect(plain.some((m) => m.tools)).toBe(false)
+  const chatBody = (
+    chat as unknown as { buildBody(r: ChatRequest): { messages: Item[] } }
+  ).buildBody({
+    ...head,
+    messages: plain,
+    maxOutputTokens: 1024,
+  })
+  expect(chatBody.messages.at(-1)).toMatchObject({
+    role: 'tool',
+    tool_call_id: 'a',
+    content: expect.stringContaining(name),
+  })
+  expect(bodyOf([...start, ...a])).toEqual(loaded)
   expect(loaded.tokens).toBeGreaterThan(
     estimateRequestForSpec({ ...head, messages: plain, maxOutputTokens: 1024 }, responses.spec),
   )

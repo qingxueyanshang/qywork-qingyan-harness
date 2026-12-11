@@ -92,9 +92,14 @@ export function validateMediaCall(
   content?: { prompt: string; inputs: readonly MediaInputInfo[] },
 ): string[] {
   const problems: string[] = []
+  const values = mediaParamValues(spec.params, params)
   if (content) {
-    if (!hasGenerationInput(content.prompt, params, spec.params)) {
-      const source = spec.params.find((p) => p.inputUrl && p.sourcePrompt !== undefined)
+    const sources = spec.params
+      .filter((p) => p.inputUrl)
+      .map((p) => resolveMediaParam(p, operation, values, counts.images))
+      .filter((p) => p.available !== false)
+    if (!hasGenerationInput(content.prompt, params, sources)) {
+      const source = sources.find((p) => p.sourcePrompt !== undefined)
       problems.push(
         source
           ? `请填写有效的${source.label ?? '源素材网址'}`
@@ -122,7 +127,6 @@ export function validateMediaCall(
   const first = counts.firstFrames ?? 0
   const last = counts.lastFrames ?? 0
   const audios = counts.audios ?? 0
-  const values = mediaParamValues(spec.params, params)
   if (last && !first && !spec.inputs.lastFrameAlone) {
     problems.push('提供尾帧时必须同时提供首帧')
   }

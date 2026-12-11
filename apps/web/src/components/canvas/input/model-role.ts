@@ -1,6 +1,7 @@
 /** 面板、连线与新建后续卡使用同一选定型号：显式选择优先，其次为本类别的可用默认项。 */
 import {
   type CanvasEdgeRole,
+  canvasGenerationParams,
   canvasInputSlot,
   type GenerateOutput,
   isChatOutput,
@@ -38,7 +39,9 @@ export function cardInputRole(
     model,
   )
   if (kind === 'text')
-    return spec?.params.some((p) => p.inputUrl && p.sourcePrompt === false) ? null : 'text'
+    return canvasGenerationParams(output, existing, params, spec?.params).acceptsPrompt
+      ? 'text'
+      : null
   if (!spec) return null
   const base = kind === 'image' ? 'reference' : kind
   const slot = (role: MediaInputRole) => canvasInputSlot(spec, role, existing, params)

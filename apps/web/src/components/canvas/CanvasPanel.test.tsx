@@ -3356,6 +3356,55 @@ describe('画布：生成卡与生成面板', () => {
     expect(host.querySelector('[role="alert"]')).toBeNull()
   })
 
+  test('同一张卡往返切换型号，隐藏的提示词在切回时恢复', async () => {
+    const normal = MODELS.media[0]!
+    const linked = {
+      ...normal,
+      id: 'link-only',
+      label: '链接翻配',
+      isDefault: false,
+      params: [
+        { name: 'source', label: '源链接', type: 'string', inputUrl: true, sourcePrompt: false },
+      ],
+    }
+    const prompt = '镜头缓慢拉远'
+    const { host, server, refs } = await mount(
+      [
+        {
+          op: 'add_generate',
+          ref: '$g',
+          output: 'video',
+          provider: normal.provider,
+          model: normal.id,
+          prompt,
+        },
+      ],
+      {},
+      { ...MODELS, media: [normal, linked] },
+    )
+    await select(host, refs.$g!)
+    for (const model of [linked, normal, linked, normal]) {
+      host.querySelector<HTMLButtonElement>('.canvas-bar .mode-chip.model')!.click()
+      const item = () =>
+        [...document.querySelectorAll<HTMLButtonElement>('.canvas-bar-menu button')].find(
+          (b) => b.textContent === model.label,
+        )
+      await waitFor(
+        () => !!item(),
+        () => host.textContent ?? '',
+      )
+      item()!.click()
+      await waitFor(
+        () => host.querySelector('.canvas-bar .mode-chip.model')?.textContent === model.label,
+        () => host.textContent ?? '',
+      )
+      expect(host.querySelector('.canvas-prompt')?.textContent).toBe(
+        model === linked ? undefined : prompt,
+      )
+      expect(server.doc().nodes[0]).toMatchObject({ model: model.id, prompt })
+    }
+  })
+
   test('视频卡切换模型：两个模型都接受的时长与宽高比随之继承，新模型不接受的分辨率按其缺省值', async () => {
     const seedance = {
       provider: 'relay',

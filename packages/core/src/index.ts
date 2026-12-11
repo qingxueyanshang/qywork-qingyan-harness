@@ -138,7 +138,11 @@ export {
   validateCanvas,
 } from './domain/canvas.ts'
 export { CARD_GAP, type CanvasLayout, layoutOf } from './domain/canvas-arrange.ts'
-export { type CanvasInputModel, canvasInputSlot } from './domain/canvas-input.ts'
+export {
+  type CanvasInputModel,
+  canvasGenerationParams,
+  canvasInputSlot,
+} from './domain/canvas-input.ts'
 // 生成模型的协议与类别：配置校验、目录、设置页共用
 export {
   CHANNEL_VENDORS,

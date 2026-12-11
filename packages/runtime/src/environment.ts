@@ -8,12 +8,12 @@
  */
 
 import { existsSync } from 'node:fs'
-import { readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { readdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { whichCurrent } from '@qywork/agent'
 import type { PermissionMode } from '@qywork/core'
-import { displayPath, workspacePythonBin, workspacePythonDir } from '@qywork/tools'
+import { displayPath, withFileLocks, workspacePythonBin, workspacePythonDir } from '@qywork/tools'
 import { type OfficeStatus, officeDir, officeInstallCommand } from './office.ts'
 
 /** 列出的包目录与模型的上限：超出部分只写数量，避免运行上下文随工作区的历史产物增长。 */
@@ -121,35 +121,41 @@ export async function ensureWorkspacePython(
   python: string,
 ): Promise<string | null> {
   const dir = workspacePythonDir(workspaceRoot)
-  const cfg = await venvConfig(dir)
-  if (!cfg?.home || !existsSync(cfg.home)) {
-    const proc = Bun.spawn(
-      [
-        python,
-        '-m',
-        'venv',
-        '--system-site-packages',
-        '--without-pip',
-        ...(cfg ? ['--upgrade'] : []),
-        dir,
-      ],
-      { stdout: 'ignore', stderr: 'pipe' },
-    )
-    const [code, err] = await Promise.all([proc.exited, new Response(proc.stderr).text()])
-    if (code !== 0) return err.trim().split(/\r?\n/).at(-1) || `退出码 ${code}`
-  }
-  for (const l of pipLaunchers(workspacePythonBin(workspaceRoot))) {
-    if (!existsSync(l.path)) await writeFile(l.path, l.text, { mode: 0o755 })
-  }
-  const own = await venvConfig(dir)
-  const site = sitePackages(dir, own?.version_info ?? own?.version)
-  const pth = join(site, INHERIT_PTH)
-  const written = await readFile(pth, 'utf8').catch(() => null)
-  const target = written === null ? null : inheritedSite(written)
-  if (target !== null && relative(target, site) === '') await rm(pth)
-  const inherited = await inheritedEnv(python, dir)
-  if (inherited && !existsSync(pth)) await writeFile(pth, inheritPth(inherited.site))
-  return null
+  return withFileLocks([dir], async () => {
+    const cfg = await venvConfig(dir)
+    if (!cfg?.home || !existsSync(cfg.home)) {
+      const proc = Bun.spawn(
+        [
+          python,
+          '-m',
+          'venv',
+          '--system-site-packages',
+          '--without-pip',
+          ...(cfg ? ['--upgrade'] : []),
+          dir,
+        ],
+        { stdout: 'ignore', stderr: 'pipe' },
+      )
+      const [code, err] = await Promise.all([proc.exited, new Response(proc.stderr).text()])
+      if (code !== 0) return err.trim().split(/\r?\n/).at(-1) || `退出码 ${code}`
+    }
+    for (const l of pipLaunchers(workspacePythonBin(workspaceRoot))) {
+      if (!existsSync(l.path)) await writeFile(l.path, l.text, { mode: 0o755 })
+    }
+    const own = await venvConfig(dir)
+    const site = sitePackages(dir, own?.version_info ?? own?.version)
+    const pth = join(site, INHERIT_PTH)
+    const written = await readFile(pth, 'utf8').catch(() => null)
+    const target = written === null ? null : inheritedSite(written)
+    if (target !== null && relative(target, site) === '') {
+      await unlink(pth).catch((err: NodeJS.ErrnoException) => {
+        if (err.code !== 'ENOENT') throw err
+      })
+    }
+    const inherited = await inheritedEnv(python, dir)
+    if (inherited && !existsSync(pth)) await writeFile(pth, inheritPth(inherited.site))
+    return null
+  })
 }
 
 /** `*.dist-info` 目录中主动安装的包名。 */

@@ -26,6 +26,7 @@ import {
   type CanvasTaskInfo,
   type CanvasView,
   canvasFileKind,
+  canvasGenerationParams,
   displayNameOf,
   emptyCanvas,
   type GenerateOutput,
@@ -33,6 +34,7 @@ import {
   isTextCard,
   type MediaParamDefinition,
   type MentionStyle,
+  mediaInputsOf,
   parseCanvas,
   promptInputProblems,
   promptRelabels,
@@ -276,7 +278,10 @@ export class CanvasDocs {
       const ids = new Set(cards.map((n) => n.id))
       const users = [
         ...new Set(doc.edges.filter((e) => ids.has(e.from) && e.role === 'text').map((e) => e.to)),
-      ]
+      ].filter((id) => {
+        const node = doc.nodes.find((n) => n.id === id)
+        return node?.type === 'generate' && this.generationParams(doc, node).acceptsPrompt
+      })
       if (users.length) {
         const names = users.map((id) => {
           const n = doc.nodes.find((x) => x.id === id)
@@ -296,6 +301,15 @@ export class CanvasDocs {
       }
     }
     return lines
+  }
+
+  generationParams(doc: CanvasDoc, node: CanvasGenerateNode) {
+    return canvasGenerationParams(
+      node.output,
+      mediaInputsOf(doc, node.id).map((e) => e.role),
+      node.params,
+      this.deps.paramSpecsOf?.(node.output, pickOf(node)),
+    )
   }
 
   /**
@@ -381,10 +395,13 @@ export class CanvasDocs {
     const canvasKey = keyOf(workspaceRoot, path)
     const results = await Promise.all(
       doc.nodes.map(async (node) => {
-        const texts =
-          node.type === 'generate' || isTextCard(node)
-            ? await this.textsOf(workspaceRoot, doc, node.id, read)
-            : null
+        const texts = (
+          node.type === 'generate'
+            ? this.generationParams(doc, node).acceptsPrompt
+            : isTextCard(node)
+        )
+          ? await this.textsOf(workspaceRoot, doc, node.id, read)
+          : null
         const [state, nodeTasks] = await Promise.all([
           this.states.stateOf(
             workspaceRoot,

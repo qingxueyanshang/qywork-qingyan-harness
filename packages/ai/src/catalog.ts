@@ -2711,7 +2711,11 @@ export function lookupModel(
   // 该分支**只保留能力约束，不保证能力属实**：改写了 provider 的条目描述的是
   // 另一种协议下的行为。因此它是后备处理，不代表支持；需要准确规格时，在目录中
   // 为该协议单独添加条目。
-  if (found) return { ...found, provider }
+  if (found) {
+    // additional_tools 是 Responses 的输入条目，切换协议时不继承。
+    const { additionalTools: _responsesOnly, ...constraints } = found
+    return { ...constraints, provider }
+  }
   return unknownModel(id, provider)
 }
 

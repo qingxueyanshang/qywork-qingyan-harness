@@ -430,7 +430,8 @@ describe('运行环境', () => {
       const own = join(dir, WIN ? 'Scripts' : 'bin', WIN ? 'python.exe' : 'python')
       expect(Bun.spawnSync([own, '-c', 'print(1)']).stderr.toString()).toContain('RecursionError')
 
-      expect(await ensureWorkspacePython(ws, own)).toBeNull()
+      const sessions = Array.from({ length: 8 }, () => ensureWorkspacePython(ws, own))
+      expect(await Promise.all(sessions)).toEqual(Array(8).fill(null))
       expect(existsSync(pth)).toBe(false)
       const run = Bun.spawnSync([own, '-c', 'print(1)'])
       expect([run.exitCode, run.stdout.toString().trim(), run.stderr.toString()]).toEqual([

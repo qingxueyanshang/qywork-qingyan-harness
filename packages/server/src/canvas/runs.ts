@@ -8,7 +8,6 @@ import { join } from 'node:path'
 import { mediaDurationOfFile } from '@qywork/agent'
 import { CLOUD_JOB_ID, taskPhase } from '@qywork/ai'
 import {
-  activeMediaParams,
   addVersions,
   applyCanvasOps,
   artMediaRefs,
@@ -32,7 +31,6 @@ import {
   isInlineVideo,
   log,
   type MediaOutput,
-  mediaOperationFor,
   newCanvasId,
   promptInputProblems,
   type RetryWait,
@@ -385,12 +383,17 @@ export class CanvasRuns {
     }
     const selected = new Set(ids)
     const dependencies = new Map(
-      ids.map((id) => [
-        id,
-        inputsOf(view.doc, id)
-          .map((e) => e.from)
-          .filter((id) => selected.has(id)),
-      ]),
+      ids.map((id) => {
+        const node = byId.get(id) as CanvasGenerateNode
+        const { acceptsPrompt } = this.docs.generationParams(view.doc, node)
+        return [
+          id,
+          inputsOf(view.doc, id)
+            .filter((e) => acceptsPrompt || e.role !== 'text')
+            .map((e) => e.from)
+            .filter((id) => selected.has(id)),
+        ] as const
+      }),
     )
     // 在任何付费提交之前检查循环；顺序只描述本次调度，不写入第二份运行状态。
     const waiting = new Set(ids)
@@ -488,17 +491,29 @@ export class CanvasRuns {
       node.output === 'art' ? node.versions.find((v) => v.id === node.current)?.path : undefined
     if (page && (await this.isFile(ws.root, page))) inputs.push({ role: 'reference', path: page })
     // 文本卡不作为素材发送：提示词中的引用在编译时展开为文件当前的内容，引用不成立时不提交。
-    const texts = await this.docs.textsOf(ws.root, doc, nodeId)
-    const broken = textReferenceProblems(doc, nodeId, texts)
-    if (broken.length) {
-      throw new CanvasFailure(`「${node.name}」的提示词引用不成立：${broken.join('；')}`, 422)
-    }
-    const mismatched = promptInputProblems(doc, nodeId, texts)
-    if (mismatched.length) {
-      throw new CanvasFailure(`「${node.name}」${mismatched.join('；')}`, 422)
+    const pick = pickOf(node)
+    const {
+      acceptsPrompt,
+      active: params,
+      resolved,
+      source,
+    } = this.docs.generationParams(doc, node)
+    let prompt = ''
+    if (acceptsPrompt) {
+      const texts = await this.docs.textsOf(ws.root, doc, nodeId)
+      const broken = textReferenceProblems(doc, nodeId, texts)
+      if (broken.length) {
+        throw new CanvasFailure(`「${node.name}」的提示词引用不成立：${broken.join('；')}`, 422)
+      }
+      const mismatched = promptInputProblems(doc, nodeId, texts)
+      if (mismatched.length) {
+        throw new CanvasFailure(`「${node.name}」${mismatched.join('；')}`, 422)
+      }
+      prompt = compilePrompt(doc, nodeId, this.deps.mentionStyleOf?.(node.output, pick), texts)
     }
     // 生成卡作为输入（媒体或文本）时须已有结果；文本文件卡的文件与摘录已由 `textReferenceProblems` 核对。
     for (const edge of inputsOf(doc, nodeId)) {
+      if (edge.role === 'text' && !acceptsPrompt) continue
       const source = doc.nodes.find((n) => n.id === edge.from)!
       if (edge.role === 'text' && source.type === 'file') continue
       // 时间线不能作为输入（`validateCanvas` 拒绝），不会执行到此处。
@@ -516,24 +531,11 @@ export class CanvasRuns {
       }
       if (edge.role !== 'text') inputs.push({ role: edge.role, path: file })
     }
-    const pick = pickOf(node)
-    const prompt = compilePrompt(doc, nodeId, this.deps.mentionStyleOf?.(node.output, pick), texts)
-    const specs = this.deps.paramSpecsOf?.(node.output, pick)
-    const params = specs
-      ? activeMediaParams(
-          specs,
-          mediaOperationFor(
-            node.output,
-            inputs.map((i) => i.role),
-          ),
-          node.params,
-          inputs.filter((i) => i.role === 'reference').length,
-        )
-      : node.params
-    if (!hasGenerationInput(node.prompt, params, specs ?? [])) {
-      const source = specs?.find((p) => p.inputUrl && p.sourcePrompt !== undefined)
+    if (!hasGenerationInput(acceptsPrompt ? node.prompt : '', params, resolved)) {
       throw new CanvasFailure(
-        source ? `请填写有效的${source.label ?? '源素材网址'}` : `「${node.name}」的提示词为空`,
+        source?.sourcePrompt !== undefined
+          ? `请填写有效的${source.label ?? '源素材网址'}`
+          : `「${node.name}」的提示词为空`,
         422,
       )
     }

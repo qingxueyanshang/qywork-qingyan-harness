@@ -1,12 +1,30 @@
 /** 生成面板与画布连线共用的媒体输入能力。 */
-import type { MediaInputLimits, MediaInputRole, MediaOutput } from './media.ts'
+import type { GenerateOutput, MediaInputLimits, MediaInputRole, MediaOutput } from './media.ts'
 import {
+  activeMediaParams,
   type MediaOperation,
   type MediaParamDefinition,
   type MediaParamValue,
   mediaOperationFor,
   mediaParamValues,
+  resolveMediaParam,
 } from './media-params.ts'
+
+/** 当前输入组合实际使用的参数与源链接控件；卡片上保存的其他偏好不变。 */
+export function canvasGenerationParams<T extends MediaParamDefinition>(
+  output: GenerateOutput,
+  roles: readonly MediaInputRole[],
+  params: Record<string, unknown>,
+  specs: readonly T[] | undefined,
+) {
+  const operation = mediaOperationFor(output, roles)
+  const refs = roles.filter((r) => r === 'reference').length
+  const active = specs ? activeMediaParams(specs, operation, params, refs) : params
+  const values = mediaParamValues(specs ?? [], active)
+  const resolved = (specs ?? []).map((p) => resolveMediaParam(p, operation, values, refs))
+  const source = resolved.find((p) => p.inputUrl && p.available !== false)
+  return { operation, active, resolved, source, acceptsPrompt: source?.sourcePrompt !== false }
+}
 
 export interface CanvasInputModel
   extends Pick<
