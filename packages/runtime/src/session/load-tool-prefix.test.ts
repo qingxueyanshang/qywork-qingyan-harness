@@ -1,4 +1,7 @@
-/** 覆盖 load_tool、压缩后的请求装配与 Chat Completions 请求体；全部输入为合成数据，不发送请求。 */
+/**
+ * 覆盖 load_tool、压缩后的请求装配与 Chat Completions、Responses 请求体（含加载回执之后的 `additional_tools`）；
+ * 全部输入为合成数据，不发送请求。
+ */
 import { expect, test } from 'bun:test'
 import {
   assembleMessages,
@@ -9,6 +12,7 @@ import {
   Ports,
   provide,
   ToolRegistry,
+  toolDefinitionsFor,
   toolMessageContent,
 } from '@qywork/agent'
 import { baseCtx } from '@qywork/agent/fixtures.test-helper'
@@ -81,6 +85,7 @@ function request(raw: WireMessage[], project = identity, baseline = false) {
         }),
         envelope: envelopeHashOf(head),
         replay: reasoningReplay(adapter.spec),
+        definitions: toolDefinitionsFor(adapter.spec, registry),
       }).messages
   const req: ChatRequest = {
     ...head,
@@ -191,4 +196,97 @@ test('同一组请求逐次比较模型可见定义、压缩恢复与新轮前�
     before.map((r, i) => r.tokens - after[i]!.tokens).join('、'),
   )
   expect(total(after)).toBeLessThan(total(before))
+})
+
+/**
+ * Responses 型号在加载回执之后另附完整参数定义，工具表与此前的全部条目逐字不变。
+ */
+test('Responses 型号在加载回执之后附带完整参数定义，工具表与此前的条目不变', async () => {
+  const responses = buildAdapter({
+    kind: 'openai_responses',
+    baseUrl: 'http://127.0.0.1:1',
+    model: 'gpt-6.2-astra',
+    apiKey: '',
+  })
+  const registry = new ToolRegistry()
+  registry.register(spec)
+  registry.register(makeLoadToolTool(registry))
+  const head = { model: responses.spec.id, system, tools: registry.schemas() }
+  type Item = Record<string, unknown>
+  const bodyOf = (raw: WireMessage[], project = identity) => {
+    const req: ChatRequest = {
+      ...head,
+      messages: assembleMessages(raw, project, {
+        caps: mediaCapabilitiesOf(responses, {
+          density: responses.spec.density,
+          imagesRejected: false,
+          videosRejected: false,
+        }),
+        envelope: envelopeHashOf(head),
+        replay: reasoningReplay(responses.spec),
+        definitions: toolDefinitionsFor(responses.spec, registry),
+      }).messages,
+      maxOutputTokens: 1024,
+      cacheKey: 'sample',
+    }
+    const body = (
+      responses as unknown as { buildBody(r: ChatRequest): { input: Item[]; tools: Item[] } }
+    ).buildBody(req)
+    return { body, tokens: estimateRequestForSpec(req, responses.spec) }
+  }
+  const declared = {
+    type: 'additional_tools',
+    role: 'developer',
+    tools: [
+      {
+        type: 'function',
+        name,
+        description: spec.description,
+        parameters: spec.parameters,
+        strict: false,
+      },
+    ],
+  }
+  const start: WireMessage[] = [{ role: 'user', content: '读取样本参数。' }]
+  const a = await wave('a', 'standard', false)
+  const b = await wave('b', 'standard', false)
+  const first = bodyOf(start)
+  const loaded = bodyOf([...start, ...a])
+  const again = bodyOf([...start, ...a, ...b])
+
+  const stub = first.body.tools.find((t) => t.name === name)
+  expect(stub?.parameters).toEqual({ type: 'object', properties: {}, additionalProperties: true })
+  expect(loaded.body.input.slice(-2)).toEqual([
+    expect.objectContaining({ type: 'function_call_output', call_id: 'a' }),
+    declared,
+  ])
+  for (const [prev, next] of [
+    [first, loaded],
+    [loaded, again],
+  ] as const) {
+    expect(JSON.stringify(next.body.tools)).toBe(JSON.stringify(prev.body.tools))
+    expect(JSON.stringify(next.body.input.slice(0, prev.body.input.length))).toBe(
+      JSON.stringify(prev.body.input),
+    )
+  }
+  // 同一工具再次加载时不重复声明；收纳后回执仍写有完整定义，声明随之保留。
+  expect(again.body.input.filter((i) => i.type === 'additional_tools')).toEqual([declared])
+  const condensed = bodyOf([...start, ...a], (raw) => raw.map((m) => condenseMessage(m)))
+  expect(condensed.body.input.at(-1)).toEqual(declared)
+  // 摘要折叠加载回执后不再声明。
+  const folded = bodyOf([...start, ...a], () => [
+    { role: 'user', content: '摘要：已加载 generate_image。' },
+  ])
+  expect(folded.body.input.some((i) => i.type === 'additional_tools')).toBe(false)
+  // 估算计入附带的定义：Chat Completions 型号不附带，同一段历史的差额即定义的占用。
+  const plain = assembleMessages([...start, ...a], identity, {
+    caps: { image: true, video: null },
+    envelope: envelopeHashOf(head),
+    replay: reasoningReplay(responses.spec),
+    definitions: toolDefinitionsFor(adapter.spec, registry),
+  }).messages
+  expect(plain.some((m) => m.tools)).toBe(false)
+  expect(loaded.tokens).toBeGreaterThan(
+    estimateRequestForSpec({ ...head, messages: plain, maxOutputTokens: 1024 }, responses.spec),
+  )
 })

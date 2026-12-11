@@ -411,7 +411,7 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
     return {
       model: req.model,
       ...(instructions ? { instructions } : {}),
-      input: buildInput(req.messages, this.spec.reasoningEcho),
+      input: buildInput(req.messages, this.spec.reasoningEcho, this.spec.chatToolSchema),
       // 同时限制思考与正文。按「不思考」的口径调小该值，回答会在中途截断。
       // 未收录的模型不申报，由端点使用自身的默认值。
       ...(cap === null ? {} : { max_output_tokens: cap }),
@@ -488,15 +488,26 @@ function reasoningItem(text: string, echo: ReasoningEcho): Record<string, unknow
  *
  * 带工具调用的 assistant 轮是否回传思考内容由 `echo` 决定，见文件头。
  * 密文条目只按消息上是否存在判定：前缀已变化的消息（含更换模型）已由装配点剥离，此处不再判定。
+ *
+ * 工具结果附带的工具定义（`WireMessage.tools`）合并为一个 `additional_tools` 条目，放在这一批最后一个
+ * `function_call_output` 之后：插在同一批的两个结果之间时，其后的结果与对应的 `function_call` 被隔开。
  */
 export function buildInput(
   messages: WireMessage[],
   echo: ReasoningEcho,
+  schema: ModelSpec['chatToolSchema'],
 ): Record<string, unknown>[] {
   const items: Record<string, unknown>[] = []
   const echoesReasoning = echo === 'reasoning_text' || echo === 'reasoning_text_object'
+  let declared: ToolSchema[] = []
+  const declare = () => {
+    if (!declared.length) return
+    items.push({ type: 'additional_tools', role: 'developer', tools: buildTools(declared, schema) })
+    declared = []
+  }
 
   for (const m of mergeContextIntoUsers(messages)) {
+    if (m.role !== 'tool') declare()
     if (m.role === 'assistant' && echo === 'encrypted_content' && m.responseReasoning) {
       items.push(...m.responseReasoning.items)
     }
@@ -512,6 +523,7 @@ export function buildInput(
         call_id: m.toolCallId,
         output: typeof m.content === 'string' ? m.content : toResponsesContent(m.content),
       })
+      if (m.tools) declared.push(...m.tools)
       continue
     }
 
@@ -556,6 +568,7 @@ export function buildInput(
     }
     items.push({ type: 'message', role, content: toResponsesContent(m.content) })
   }
+  declare()
 
   return items
 }

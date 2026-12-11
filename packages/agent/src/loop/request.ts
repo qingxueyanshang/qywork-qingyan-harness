@@ -11,9 +11,11 @@ import type {
   EstimationSpec,
   ImageSource,
   LlmAdapter,
+  ModelSpec,
   ReasoningReplay,
   TextFeatureCounts,
   TokenDensity,
+  ToolSchema,
   VideoMeta,
   VideoRange,
   VideoRule,
@@ -36,7 +38,7 @@ import type { ContextBreakdown, ProviderRequestConfiguration, RunUsage } from '@
 import { COMPACT_TRIGGER_FLOOR, compactTierOf, emptyBreakdown } from '@qywork/core'
 import { type EnvelopeItem, isStoredToolImage } from '@qywork/store'
 import { IMAGES_OMITTED } from '../compaction.ts'
-import type { SinkPort } from '../registry.ts'
+import type { SinkPort, ToolRegistry } from '../registry.ts'
 import { videoMetaOf } from '../video-meta.ts'
 import { THUMBNAIL_BYTES, thumbnailOf } from './thumbnail.ts'
 import { projectVisibleReads } from './visible-reads.ts'
@@ -260,6 +262,7 @@ function nextPrefix(prev: string, m: WireMessage): string {
     m.content,
     m.toolCalls?.map((c) => [c.id, c.name, c.arguments]) ?? null,
     m.toolCallId ?? null,
+    m.tools ?? null,
     m.reasoningContent ?? null,
     m.responseReasoning?.items ?? null,
   ]
@@ -874,15 +877,79 @@ function projectLoadResults(messages: WireMessage[]): WireMessage[] {
   })
 }
 
-/** 装配请求消息的条件：本轮的媒体发送能力、推理回放规则（`reasoningReplay`）与信封指纹（`envelopeHashOf`）。 */
+/**
+ * 按需工具的完整定义（发送形态）。型号不接受对话中途声明工具（`ModelSpec.additionalTools`）时为 null，
+ * 加载回执之后不附带定义。
+ */
+export type ToolDefinitions = ((name: string) => ToolSchema | undefined) | null
+
+/** 取自本次请求使用的工具表：只返回按需工具，参数由注册表按完整定义核对，因此以非 strict 发送。 */
+export function toolDefinitionsFor(
+  spec: Pick<ModelSpec, 'additionalTools'>,
+  registry: Pick<ToolRegistry, 'get'>,
+): ToolDefinitions {
+  if (!spec.additionalTools) return null
+  return (name) => {
+    const tool = registry.get(name)
+    if (!tool?.deferred) return undefined
+    return { name, description: tool.description, parameters: tool.parameters, strict: false }
+  }
+}
+
+/**
+ * 为 `load_tool` 的成功回执附带所加载工具的完整定义（`WireMessage.tools`）。
+ *
+ * 工具名取自调用参数 `names`，不取自回执的 `result`：收纳移除 `result` 而保留写有完整定义的 `summary`，
+ * 此时仍须附带。常驻工具与未注册的名称没有定义，不附带。
+ * 每个工具只在序列中第一次加载处附带：自该处起已可调用，重复声明同名工具只增加占用。附带与否只由可见序列决定，
+ * 不跨轮保存状态：回执被摘要折叠后不再附带，与正文中的定义一同消失，模型按说明重新加载。
+ */
+function attachLoadedTools(messages: WireMessage[], definitions: ToolDefinitions): WireMessage[] {
+  if (!definitions) return messages
+  const loads = new Map<string, unknown>()
+  const attached = new Set<string>()
+  return messages.map((m) => {
+    if (m.role !== 'tool') {
+      loads.clear()
+      for (const c of m.toolCalls ?? [])
+        if (c.name === 'load_tool') loads.set(c.id, c.arguments.names)
+      return m
+    }
+    const names = m.toolCallId ? loads.get(m.toolCallId) : undefined
+    if (!Array.isArray(names) || typeof m.content !== 'string') return m
+    let receipt: { status?: unknown }
+    try {
+      receipt = JSON.parse(m.content)
+    } catch {
+      return m
+    }
+    if (receipt?.status !== 'success') return m
+    const tools: ToolSchema[] = []
+    for (const raw of names) {
+      const name = String(raw).trim()
+      if (attached.has(name)) continue
+      const definition = definitions(name)
+      if (!definition) continue
+      attached.add(name)
+      tools.push(definition)
+    }
+    return tools.length ? { ...m, tools } : m
+  })
+}
+
+/**
+ * 装配请求消息的条件：本轮的媒体发送能力、推理回放规则（`reasoningReplay`）、信封指纹（`envelopeHashOf`）
+ * 与按需工具的完整定义（`toolDefinitionsFor`）。
+ */
 export interface AssemblyRules {
   caps: InputMediaCapabilities
   replay: ReasoningReplay
   envelope: string
+  definitions: ToolDefinitions
 }
 
 /**
- * 待发序列依次经过压缩投影、媒体换出、重复工具定义处理与推理回放裁剪。返回投影结果（省略量按它计算）与最终消息。
+ * 待发序列依次经过压缩投影、媒体换出、重复工具定义处理、加载回执附带完整定义与推理回放裁剪。返回投影结果（省略量按它计算）与最终消息。
  *
  * 发送的请求（`AgentLoop.buildRequest`）与压缩后的读数（`CompactionRunInput.measure`）都经由本函数。
  * 不要在压缩一侧另行估算投影：已缩小为缩略图的图片与不发送的推理会按原样计入，回收量偏高，
@@ -925,7 +992,10 @@ export function assembleMessages(
         return omitImages(m, level)
       })
     : visible
-  const projected = projectVisibleReads(projectLoadResults(scoped), rules.caps.image !== false)
+  const projected = projectVisibleReads(
+    attachLoadedTools(projectLoadResults(scoped), rules.definitions),
+    rules.caps.image !== false,
+  )
   return { projected, messages: replayReasoning(projected, rules.replay, rules.envelope) }
 }
 

@@ -141,6 +141,12 @@ export interface ModelSpec {
    */
   chatToolSchema: ToolSchemaMode
   /**
+   * Responses 输入接受 `additional_tools` 条目：工具定义可以放在对话中途，自该位置起可以调用。
+   * 按需工具在工具表中只有桩定义，完整参数结构只以正文出现在加载回执中；声明后，加载回执之后另附带
+   * 完整定义（`WireMessage.tools`），请求前缀不变。只为已实测接受该条目的型号声明。
+   */
+  additionalTools?: true
+  /**
    * 支持的 effort 档位。空数组=不支持 effort 参数。
    */
   effortLevels: EffortLevel[]
@@ -1464,6 +1470,7 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
     // strict 形状将全部可选属性改为必填可空，含互斥可选参数的工具会被填入非空占位值而校验失败；保留原生的必填与可选结构。
     chatToolSchema: 'native' as const,
     cacheRouting: 'prompt_cache_key' as const,
+    additionalTools: true as const,
   }
   const base = {
     provider: 'openai_chat_completions' as const,

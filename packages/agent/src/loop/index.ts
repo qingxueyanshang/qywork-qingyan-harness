@@ -33,6 +33,7 @@ import {
   materialize,
   measureRequest,
   mediaCapabilitiesOf,
+  toolDefinitionsFor,
 } from './request.ts'
 import { type LoopHost, RunState, TurnState } from './run-state.ts'
 import { createSummaryTrace } from './summary-trace.ts'
@@ -352,6 +353,7 @@ export class AgentLoop {
       caps: mediaCapabilitiesOf(adapter, run),
       replay: reasoningReplay(adapter.spec),
       envelope: envelopeHashOf({ model: adapter.spec.id, system, tools }),
+      definitions: toolDefinitionsFor(adapter.spec, registry),
     })
     return { system, tools, raw: assembledRaw, projected, messages }
   }

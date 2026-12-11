@@ -1109,6 +1109,7 @@ async function compactReserved(
       conversationId,
       adapter,
       providerName,
+      prepareEnvelope().definitions,
     )
     const outcome = await compaction.run({
       onProgress,

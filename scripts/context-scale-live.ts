@@ -536,6 +536,7 @@ async function runFor(store: Store, config: QyConfig, ref: ModelRef): Promise<vo
         conv as ConversationId,
         adapter,
         ref.provider,
+        null,
       ),
       contextWindow: window,
       compactPercent,

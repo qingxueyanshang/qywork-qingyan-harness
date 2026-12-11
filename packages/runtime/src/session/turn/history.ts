@@ -1,6 +1,6 @@
 /** 历史阶段：对话循环的输入历史、上下文读数的基准与接口拒绝媒体的记录。 */
 
-import type { CompactionRunInput } from '@qywork/agent'
+import type { CompactionRunInput, ToolDefinitions } from '@qywork/agent'
 import { assembleMessages, mediaCapabilitiesOf, runDensity } from '@qywork/agent'
 import type { LlmAdapter, WireMessage } from '@qywork/ai'
 import { estimateMessages, reasoningReplay, wirePrefixRouteKey } from '@qywork/ai'
@@ -63,6 +63,7 @@ async function requestHistory(
  *
  * 历史、媒体发送能力与本轮密度的取法与轮次启动相同（`requestHistory`、`RunState`）。信封指纹取最近一次已发送请求的值：
  * 下一轮的系统提示词与工具表在轮次启动时才装配，信封不变时两者相同。
+ * `definitions` 取自与下一轮同源的工具表（`toolDefinitionsFor`），加载回执之后附带的定义按它计入。
  */
 export async function nextRequestMeasure(
   store: Store,
@@ -70,6 +71,7 @@ export async function nextRequestMeasure(
   conversationId: ConversationId,
   adapter: LlmAdapter,
   provider: string,
+  definitions: ToolDefinitions,
 ): Promise<CompactionRunInput['measure']> {
   const { history, imagesRejected, videosRejected } = await requestHistory(
     store,
@@ -84,6 +86,7 @@ export async function nextRequestMeasure(
     caps: mediaCapabilitiesOf(adapter, { density, imagesRejected, videosRejected }),
     replay: reasoningReplay(adapter.spec),
     envelope: latestSentProviderRequest(store, conversationId)?.cacheRouteFingerprint ?? '',
+    definitions,
   }
   return (project) => estimateMessages(assembleMessages(history, project, rules).messages, density)
 }

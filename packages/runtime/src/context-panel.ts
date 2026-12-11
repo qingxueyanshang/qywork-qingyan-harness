@@ -29,7 +29,9 @@ import {
   Ports,
   runDensity,
   softLimit,
+  type ToolDefinitions,
   ToolRegistry,
+  toolDefinitionsFor,
 } from '@qywork/agent'
 import {
   type ChatRequest,
@@ -273,6 +275,8 @@ export type CurrentEnvelope = Pick<ChatRequest, 'system' | 'tools'> & {
   adapter: Pick<LlmAdapter, 'spec' | 'transmits' | 'kind'>
   providerName: string
   fingerprint: string
+  /** 与 `tools` 同源的按需工具完整定义，加载回执之后附带的定义按它计入。 */
+  definitions: ToolDefinitions
   pruneOldTurnReasoning?: boolean
 }
 
@@ -292,6 +296,7 @@ export function envelopeFromRegistry(
     adapter,
     providerName,
     fingerprint: envelopeHashOf({ model: adapter.spec.id, system, tools }),
+    definitions: toolDefinitionsFor(adapter.spec, registry),
     pruneOldTurnReasoning: modelContextPolicy(adapter.spec).reasoning.prunableOnRebuild,
   }
 }
@@ -387,6 +392,7 @@ async function estimateNext(
     caps: mediaCapabilitiesOf(adapter, { density, imagesRejected, videosRejected }),
     replay: reasoningReplay(adapter.spec),
     envelope: head.fingerprint,
+    definitions: head.definitions,
   })
   const req = {
     model: model.id,

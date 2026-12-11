@@ -14,7 +14,7 @@ import { applyUsage, buildInput, buildTools } from './openai-responses.ts'
 
 describe('input 是条目序列，不是消息序列', () => {
   test('普通用户消息使用 input_text', () => {
-    const items = buildInput([{ role: 'user', content: '你好' }], 'none')
+    const items = buildInput([{ role: 'user', content: '你好' }], 'none', 'native')
     expect(items).toEqual([
       { type: 'message', role: 'user', content: [{ type: 'input_text', text: '你好' }] },
     ])
@@ -27,6 +27,7 @@ describe('input 是条目序列，不是消息序列', () => {
         { role: 'user', content: '继续' },
       ],
       'none',
+      'native',
     )
     expect(items).toEqual([
       {
@@ -39,7 +40,7 @@ describe('input 是条目序列，不是消息序列', () => {
 
   /** 输入侧与输出侧的文本块类型不同。写反时请求被拒绝，而错误只提示「content 无效」。 */
   test('assistant 正文使用 output_text', () => {
-    const items = buildInput([{ role: 'assistant', content: '好的' }], 'none')
+    const items = buildInput([{ role: 'assistant', content: '好的' }], 'none', 'native')
     expect((items[0]!.content as { type: string }[])[0]!.type).toBe('output_text')
   })
 
@@ -57,6 +58,7 @@ describe('input 是条目序列，不是消息序列', () => {
         },
       ],
       'none',
+      'native',
     )
     expect(items).toHaveLength(2)
     expect(items[0]!.type).toBe('message')
@@ -72,13 +74,18 @@ describe('input 是条目序列，不是消息序列', () => {
     const items = buildInput(
       [{ role: 'assistant', content: '', toolCalls: [{ id: 'c', name: 'x', arguments: {} }] }],
       'none',
+      'native',
     )
     expect(items).toHaveLength(1)
     expect(items[0]!.type).toBe('function_call')
   })
 
   test('工具结果是 function_call_output，按 call_id 对应', () => {
-    const items = buildInput([{ role: 'tool', toolCallId: 'call_1', content: '读到了' }], 'none')
+    const items = buildInput(
+      [{ role: 'tool', toolCallId: 'call_1', content: '读到了' }],
+      'none',
+      'native',
+    )
     expect(items[0]).toEqual({
       type: 'function_call_output',
       call_id: 'call_1',
@@ -86,9 +93,72 @@ describe('input 是条目序列，不是消息序列', () => {
     })
   })
 
+  test('工具结果附带的定义合并为一个 additional_tools，放在同一批最后一个结果之后', () => {
+    const schema = (name: string) => ({
+      name,
+      description: `${name} 的说明`,
+      parameters: { type: 'object', properties: { q: { type: 'string' } } },
+      strict: false,
+    })
+    const items = buildInput(
+      [
+        {
+          role: 'assistant',
+          content: '',
+          toolCalls: [
+            { id: 'load', name: 'load_tool', arguments: { names: ['a'] } },
+            { id: 'read', name: 'read_file', arguments: { path: 'x' } },
+            { id: 'load2', name: 'load_tool', arguments: { names: ['b'] } },
+          ],
+        },
+        { role: 'tool', toolCallId: 'load', content: '加载 a', tools: [schema('a')] },
+        { role: 'tool', toolCallId: 'read', content: '读取' },
+        { role: 'tool', toolCallId: 'load2', content: '加载 b', tools: [schema('b')] },
+        { role: 'user', content: '继续' },
+      ],
+      'none',
+      'native',
+    )
+    expect(items.map((i) => i.type)).toEqual([
+      'function_call',
+      'function_call',
+      'function_call',
+      'function_call_output',
+      'function_call_output',
+      'function_call_output',
+      'additional_tools',
+      'message',
+    ])
+    expect(items[6]).toEqual({
+      type: 'additional_tools',
+      role: 'developer',
+      tools: [
+        { type: 'function', ...schema('a') },
+        { type: 'function', ...schema('b') },
+      ],
+    })
+    // 没有后续消息时同样发送；没有附带定义时不出现该条目。
+    const tail = buildInput(
+      [{ role: 'tool', toolCallId: 'load', content: '加载 a', tools: [schema('a')] }],
+      'none',
+      'native',
+    )
+    expect(tail.at(-1)?.type).toBe('additional_tools')
+    const none = buildInput(
+      [{ role: 'tool', toolCallId: 'read', content: '读取' }],
+      'none',
+      'native',
+    )
+    expect(none.some((i) => i.type === 'additional_tools')).toBe(false)
+  })
+
   test('收纳后的图片省略标记逐字进入 function_call_output', () => {
     const omitted = '{"call_id":"call_1","status":"success","images_omitted":true}'
-    const items = buildInput([{ role: 'tool', toolCallId: 'call_1', content: omitted }], 'none')
+    const items = buildInput(
+      [{ role: 'tool', toolCallId: 'call_1', content: omitted }],
+      'none',
+      'native',
+    )
     expect(items[0]).toEqual({
       type: 'function_call_output',
       call_id: 'call_1',
@@ -109,6 +179,7 @@ describe('input 是条目序列，不是消息序列', () => {
         },
       ],
       'none',
+      'native',
     )
     expect(items).toHaveLength(1)
     expect(items[0]!.type).toBe('function_call_output')
@@ -145,6 +216,7 @@ describe('input 是条目序列，不是消息序列', () => {
         },
       ],
       'none',
+      'native',
     )
     expect(items[0]!.output).toEqual([
       { type: 'input_text', text: '{"status":"success"}' },
@@ -160,7 +232,7 @@ describe('input 是条目序列，不是消息序列', () => {
         { type: 'image', mimeType: 'image/png', source: { kind: 'base64', data: 'AAAA' } },
       ],
     }
-    const content = buildInput([msg], 'none')[0]!.content as Record<string, string>[]
+    const content = buildInput([msg], 'none', 'native')[0]!.content as Record<string, string>[]
     expect(content[0]!.type).toBe('input_text')
     expect(content[1]!.type).toBe('input_image')
     expect(content[1]!.image_url).toBe('data:image/png;base64,AAAA')
@@ -175,6 +247,7 @@ describe('input 是条目序列，不是消息序列', () => {
         { role: 'assistant', content: '完成' },
       ],
       'none',
+      'native',
     )
     expect(items.map((i) => i.type)).toEqual([
       'message',
@@ -207,7 +280,7 @@ describe('思考内容回传', () => {
   ]
 
   test('reasoning 条目排在其对应的 function_call 之前', () => {
-    const items = buildInput(withReasoning, 'reasoning_text')
+    const items = buildInput(withReasoning, 'reasoning_text', 'native')
     expect(items.map((i) => i.type)).toEqual([
       'message',
       'reasoning',
@@ -232,6 +305,7 @@ describe('思考内容回传', () => {
         },
       ],
       'reasoning_text',
+      'native',
     )
     expect(items.map((i) => i.type)).toEqual(['reasoning', 'message', 'function_call'])
   })
@@ -252,6 +326,7 @@ describe('思考内容回传', () => {
         },
       ],
       'reasoning_text',
+      'native',
     )
     const reasonings = items.filter((i) => i.type === 'reasoning')
     expect(reasonings).toHaveLength(2)
@@ -269,7 +344,7 @@ describe('思考内容回传', () => {
    * length 0`：每一轮工具调用之后的请求都无法发送。判据只能来自目录。
    */
   test('声明不回传时，历史中带有思考内容也不产生 reasoning 条目', () => {
-    const items = buildInput(withReasoning, 'none')
+    const items = buildInput(withReasoning, 'none', 'native')
     expect(items.map((i) => i.type)).toEqual(['message', 'function_call', 'function_call_output'])
   })
 
@@ -284,6 +359,7 @@ describe('思考内容回传', () => {
         },
       ],
       'reasoning_text',
+      'native',
     )
     const reasoning = items.find((i) => i.type === 'reasoning') as { content: { text: string }[] }
     expect(reasoning.content[0]!.text.trim().length).toBeGreaterThan(0)
@@ -296,6 +372,7 @@ describe('思考内容回传', () => {
         { role: 'assistant', content: '你好', reasoningContent: '打个招呼' },
       ],
       'reasoning_text',
+      'native',
     )
     expect(items.filter((i) => i.type === 'reasoning')).toEqual([
       { type: 'reasoning', content: [{ type: 'reasoning_text', text: '打个招呼' }] },

@@ -59,6 +59,7 @@ function prepare(model: {
   return () => ({
     providerName: model.providerName,
     fingerprint: 'new-envelope',
+    definitions: null,
     system: [{ text: '当前系统提示' }],
     tools: [{ name: 'read_file', description: '读取文件', parameters: { type: 'object' } }],
     adapter: {

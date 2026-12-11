@@ -435,10 +435,10 @@ describe('GLM 5.3 与 Grok 4.7 官方协议映射', () => {
 
   test('密文按协议声明原样回放；更换模型时的剥离在装配点执行', () => {
     const messages = [{ role: 'assistant' as const, content: '已读', responseReasoning: reasoning }]
-    expect(buildInput(messages, 'encrypted_content').filter((i) => i.type === 'reasoning')).toEqual(
-      reasoning.items,
-    )
-    expect(buildInput(messages, 'none').some((i) => i.type === 'reasoning')).toBe(false)
+    expect(
+      buildInput(messages, 'encrypted_content', 'native').filter((i) => i.type === 'reasoning'),
+    ).toEqual(reasoning.items)
+    expect(buildInput(messages, 'none', 'native').some((i) => i.type === 'reasoning')).toBe(false)
   })
 
   test('Grok 4.6 与 4.5 在 Responses 上发送 prompt_cache_key、encrypted_content 与原生 schema', async () => {

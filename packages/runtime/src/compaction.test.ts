@@ -473,6 +473,7 @@ describe('投影三区', () => {
           caps: { image: true, video: null },
           envelope: 'test',
           replay: { text: 'none', opaque: false },
+          definitions: null,
         }).messages
       const raw: WireMessage[] = [
         {

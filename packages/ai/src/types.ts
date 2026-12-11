@@ -152,6 +152,13 @@ export interface WireMessage {
   /** role='tool' 时对应的调用 id。 */
   toolCallId?: string
   /**
+   * role='tool' 时，自这条结果起可以调用的工具的完整定义（`load_tool` 加载的按需工具）。
+   * 由装配点在型号声明 `additionalTools` 时附带（`agent` 的 `attachLoadedTools`），Responses 适配器以
+   * `additional_tools` 条目发送在该批工具结果之后。不要改为写入工具表：工具表位于全部历史之前，
+   * 改变它会使其后的全部历史无法命中缓存。
+   */
+  tools?: ToolSchema[]
+  /**
    * 思考正文。哪些协议、哪些轮次发送它由 `reasoningReplay`（`catalog.ts`）裁决；
    * DeepSeek 等兼容供应商在思考模式下要求带 tool_calls 的轮次回传思考正文，否则后续轮次返回 400。
    */

@@ -409,7 +409,7 @@ export function estimateContent(
 /**
  * 一条 wire 消息的全部占用。
  *
- * 四部分缺一不可：协议开销、正文、工具调用参数、思考正文。
+ * 五部分缺一不可：协议开销、正文、工具调用参数、思考正文、随工具结果附带的工具定义。
  */
 export function estimateMessage(m: WireMessage, d: TokenDensity): number {
   let total = d.message + estimateContent(m.content, d)
@@ -420,6 +420,7 @@ export function estimateMessage(m: WireMessage, d: TokenDensity): number {
   for (const call of m.toolCalls ?? []) {
     total += estimateText(call.name, d) + estimateJson(call.arguments, d)
   }
+  if (m.tools) total += estimateSchemas(m.tools, d)
   return Math.ceil(total)
 }
 

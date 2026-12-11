@@ -36,6 +36,7 @@ const assemble = (raw: WireMessage[], project = (r: WireMessage[]) => r) =>
     caps: { image: true, video: null },
     replay: { text: 'none', opaque: false },
     envelope: 'test',
+    definitions: null,
   }).messages
 
 test('未压缩时同区间相同正文只发送一次，追加结果不改前缀；更新文件或明确取历史时完整返回', () => {
