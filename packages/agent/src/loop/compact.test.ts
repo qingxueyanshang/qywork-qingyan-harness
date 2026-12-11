@@ -254,6 +254,117 @@ test.each([145_000, 150_000, 150_001])(
 )
 
 /**
+ * 原始失败形状：后台压缩的摘要因无法连接接口未完成，只收纳了工具正文，压后约 16.6 万 token。此后每次继续，
+ * 新 run 都沿用 manifest 的估算、占用低于软阈值而不压缩，压后首个请求因超过硬顶不发送，只能手动压缩恢复。
+ */
+describe('压后首个请求超过硬顶时发送前再压缩一次', () => {
+  const spec = lookupModel('claude-opus-5', 'anthropic_messages')
+  const system = '系统提示。'.repeat(1_000)
+  const measured = estimateRequest(
+    {
+      model: spec.id,
+      system: [{ text: system }],
+      messages: [],
+      tools: [],
+      maxOutputTokens: spec.maxOutputTokens,
+    },
+    spec.density,
+  )
+  const estimate = (total: number) => ({
+    basedOnProviderRequestId: null,
+    model: spec.id,
+    total,
+    measured,
+  })
+  const unreachable = '无法连接接口：检查接口地址与代理'
+  const after = (total: number, extra: Partial<CompactionOutcome> = {}): CompactionOutcome =>
+    ({
+      ...okOutcome,
+      ...extra,
+      manifest: { ...okOutcome.manifest, contextAfter: estimate(total) },
+    }) as CompactionOutcome
+
+  async function runWith(before: number, outcome: CompactionOutcome) {
+    const triggers: string[] = []
+    const sent: number[] = []
+    const errors: string[] = []
+    const persist = noopPersistence()
+    persist.openRequest = (r) => {
+      sent.push(r.occupancyTokens!)
+      return 'pr_after_compaction'
+    }
+    const loop = new AgentLoop({
+      adapter: okAdapter(),
+      registry: new ToolRegistry(),
+      systemPrompt: system,
+      persist,
+      makeToolContext: () => makeCtx(),
+      compaction: {
+        project: () => [],
+        async run(input) {
+          triggers.push(input.trigger)
+          return outcome
+        },
+      },
+    })
+    for await (const ev of loop.run({
+      compactPercent: 60,
+      runId: 'rn_after_compaction' as never,
+      history: [{ role: 'user', content: '继续', _messageId: 'ms_continue' }],
+      contextEstimate: estimate(before),
+      signal: new AbortController().signal,
+    })) {
+      if (ev.type === 'run.error') errors.push(ev.message)
+    }
+    return { triggers, sent, errors }
+  }
+
+  test('摘要补做成功：压缩后照常发送', async () => {
+    expect(softLimit({ contextWindow: spec.contextWindow, compactPercent: 60 })).toBeGreaterThan(
+      166_000,
+    )
+    expect(await runWith(166_000, after(66_000, { summarized: true }))).toEqual({
+      triggers: ['recovery'],
+      sent: [66_000],
+      errors: [],
+    })
+  })
+
+  test('摘要再次未完成：不发送，报错写明摘要未完成及其原因', async () => {
+    const message = `上下文压缩的摘要未完成（${unreachable}），压后首个请求预计 166,000 token，超过 150,000 token，未发送。`
+    const outcomes: CompactionOutcome[] = [
+      after(166_000, { summarized: false, reasonCode: 'summary_error', message: unreachable }),
+      { status: 'failed', reasonCode: 'summary_error', message: unreachable },
+    ]
+    for (const outcome of outcomes) {
+      expect(await runWith(166_000, outcome)).toEqual({
+        triggers: ['recovery'],
+        sent: [],
+        errors: [message],
+      })
+    }
+  })
+
+  test('没有可压缩的内容：不发送，沿用必须保留内容超限的报错', async () => {
+    expect(await runWith(166_000, { status: 'skipped', reasonCode: 'nothing_to_fold' })).toEqual({
+      triggers: ['recovery'],
+      sent: [],
+      errors: [
+        '压后首个请求预计 166,000 token，超过 150,000 token，未发送。请减少必须保留的输入后继续。',
+      ],
+    })
+  })
+
+  test('未超过硬顶：不压缩，直接发送', async () => {
+    expect(await runWith(140_000, after(66_000, { summarized: true }))).toEqual({
+      triggers: [],
+      sent: [140_000],
+      errors: [],
+    })
+  })
+})
+
+/**
  * 压缩计量回收量（`CompactionRunInput.measure`）与发送的请求是同一装配：普通请求的截图按原图计，
  * 不发送的思考正文不计。按账本原样估算时两者都按原样计入，回收量偏高，压缩后的读数低于下一次请求的估算。
  */
@@ -1899,8 +2010,12 @@ describe('压缩记录带压缩后占用与边界', () => {
     })) {
       // 只检查落库结果
     }
-    expect(comp.state.seen.map((s) => s.latestUnitSeen)).toEqual([true])
-    expect(recorded.at(-1)).toEqual({
+    // 端口未缩小请求：压后首个请求超过硬顶，发送前按 recovery 再压缩一次。下面只断言执行工具之前的那次。
+    expect(comp.state.seen.map((s) => [s.trigger, s.latestUnitSeen])).toEqual([
+      ['automatic', true],
+      ['recovery', false],
+    ])
+    expect(recorded.filter((r) => r.phase === 'done')[0]).toEqual({
       trigger: 'automatic',
       occupancy: expect.any(Number),
       estimatedOccupancy: expect.any(Number),

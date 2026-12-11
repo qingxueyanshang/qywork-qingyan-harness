@@ -115,6 +115,7 @@ export const COMPACTION_TARGET_TOKENS = 100_000
 /**
  * 压后首个请求的硬顶（token）。不是填充目标：压缩端只按 `COMPACTION_TARGET_TOKENS` 选取。
  * 其余内容全部折叠后仍超过硬顶时，尚未读取的末批同样收纳；固定开销本身超过硬顶时如实报告超支。
+ * 压后首个请求超过硬顶时（上一次压缩的摘要未完成），发送前再压缩一次，仍超过时不发送。
  */
 export const COMPACTION_HARD_CAP_TOKENS = 150_000
 

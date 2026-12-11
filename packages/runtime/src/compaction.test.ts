@@ -2640,6 +2640,80 @@ describe('完整首请求的 10 万 token 目标、投递预算分离与超支�
     s2.close()
   })
 
+  /**
+   * 原始失败形状：摘要因无法连接接口未完成，只收纳了工具正文，压后仍超过硬顶而低于软阈值。
+   * 主循环在压后首个请求超过硬顶时按 `recovery` 再压缩：`automatic` 在软阈值以下不压缩。
+   */
+  test('摘要未完成、压后超过硬顶而低于软阈值时，按 recovery 再压缩补做摘要并压到硬顶以内', async () => {
+    const fixedOverhead = 15_000
+    const contextWindow = 400_000
+    const compactPercent = 60
+    const limit = softLimit({ contextWindow, compactPercent })
+    const s = new Store({ path: ':memory:' })
+    const ws = upsertWorkspace(s, '/tmp/ws-shortfall', 'ws')
+    const conv = createConversation(s, { workspaceId: ws.id, provider: 'p', model: 'm' })
+    const reading = appendMessage(s, {
+      conversationId: conv.id,
+      role: 'user',
+      content: '读取各模块的测试输出',
+    })
+    const run = createRun(s, {
+      conversationId: conv.id,
+      workspaceId: ws.id,
+      provider: 'p',
+      model: 'm',
+      clientRequestId: 'summary-shortfall',
+      userMessageId: reading.id,
+      messageIdUpperBound: reading.id,
+      contextSnapshot: [],
+    })
+    addToolWaves(s, run.id, 4, 150_000)
+    for (let i = 0; i < 5; i++) turn(s, ws.id, conv.id, `第 ${i} 轮讨论`, fillTokens(32_000))
+    appendMessage(s, { conversationId: conv.id, role: 'user', content: '继续' })
+
+    const h = await history(s, conv.id)
+    const total = (projected: WireMessage[]) =>
+      fixedOverhead + estimateMessages(projected, DEFAULT_DENSITY)
+    const input = (
+      trigger: CompactionRunInput['trigger'],
+      occupancy: number,
+    ): CompactionRunInput => ({
+      trigger,
+      model: 'm',
+      latestUnitSeen: false,
+      occupancy,
+      estimatedOccupancy: occupancy,
+      measure: measureOf(h),
+      contextWindow,
+      compactPercent,
+      density: DEFAULT_DENSITY,
+    })
+    const before = total(h)
+    expect(before).toBeGreaterThan(limit)
+
+    const offline = await port(s, conv.id, async () => {
+      throw new Error('无法连接接口：检查接口地址与代理')
+    }).run(input('automatic', before))
+    expect(offline).toMatchObject({
+      status: 'compacted',
+      summarized: false,
+      reasonCode: 'summary_error',
+    })
+    const p = port(s, conv.id)
+    const shortfall = total(p.project(h))
+    expect(shortfall).toBeGreaterThan(COMPACTION_HARD_CAP_TOKENS)
+    expect(shortfall).toBeLessThan(limit)
+
+    expect(await p.run(input('automatic', shortfall))).toEqual({
+      status: 'skipped',
+      reasonCode: 'nothing_to_fold',
+    })
+    const recovered = await p.run(input('recovery', shortfall))
+    expect(recovered.status === 'compacted' && recovered.summarized).toBe(true)
+    expect(total(p.project(h))).toBeLessThanOrEqual(COMPACTION_HARD_CAP_TOKENS)
+    s.close()
+  })
+
   for (const dialogueSize of [30_000, 55_000])
     test(`旧工具结果可收纳时按完整请求总量决定是否摘要：两段各 ${dialogueSize} token 的对话`, async () => {
       const fixedOverhead = 4_000

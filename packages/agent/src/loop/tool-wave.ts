@@ -54,10 +54,9 @@ export async function* executeCalls(
      */
     const limit = softLimit(run.threshold)
     // 工具前刚压缩时，本批尚未投递的结果也计入压后首请求。普通决策不受该限制。
-    const deliveryLimit =
-      !run.anchor && run.contextEstimate?.model === run.adapter.spec.id
-        ? Math.min(limit, COMPACTION_HARD_CAP_TOKENS)
-        : limit
+    const deliveryLimit = run.firstAfterCompaction()
+      ? Math.min(limit, COMPACTION_HARD_CAP_TOKENS)
+      : limit
     openBatchBudget(
       ctx.state,
       (deliveryLimit - reading.occupancy) * reading.scale,

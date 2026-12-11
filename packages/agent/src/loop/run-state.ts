@@ -100,6 +100,11 @@ export class RunState {
   anchor: ContextAnchor | null
   /** 来自压缩 manifest 的估算基准，不冒充 provider 真值。 */
   contextEstimate: RunInput['contextEstimate']
+  /**
+   * 本 run 最近一次压缩未完成摘要的原因（压缩端口给出的原文，没有原文时为空串）；摘要已完成、无需摘要或尚未压缩时为 null。
+   * 压后首个请求超过硬顶而不发送时，报错据此写明原因。
+   */
+  summaryShortfall: string | null = null
   /** 本会话上一笔已发送主请求的协议前缀指纹；同一 run 内保留内存逐条哈希，跨 run 由 RunInput 注入。 */
   lastWirePrefix: PreviousWirePrefix | null
 
@@ -245,6 +250,14 @@ export class RunState {
         ...(this.input.userMessageId ? { _messageId: this.input.userMessageId } : {}),
       }
     }
+  }
+
+  /**
+   * 下一次发送是否为压后首个请求：压缩之后尚未取得 provider 真值，占用按 manifest 的估算基准推进。
+   * `COMPACTION_HARD_CAP_TOKENS` 只约束这一次发送。
+   */
+  firstAfterCompaction(): boolean {
+    return !this.anchor && this.contextEstimate?.model === this.adapter.spec.id
   }
 
   meter(fallback: number): { tokens: number; source: 'actual' | 'projected' | 'estimated' } {

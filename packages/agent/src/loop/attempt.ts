@@ -244,15 +244,16 @@ export async function* sendTurn(
     // 读取 `run.density` 而不是循环外的副本：接口拒绝视频后本轮密度随之改变（`removeVideos`）。
     const measured = measureRequest(turn.req, adapter.spec, run.density)
     turn.measured = measured
-    // 压后首次发送按最终装配校验。固定开销本身超限时不发送，也不删除本人指令。
+    // 压后首次发送按最终装配校验。超过硬顶时 `compactBeforeSend` 已再压缩一次；仍超过时不发送，也不删除本人指令。
+    // 摘要未完成时报错写明端口给出的原因；其余情形超出的是必须保留的内容。
     const occupancy = run.meter(measured).tokens
-    if (
-      !run.anchor &&
-      run.contextEstimate?.model === adapter.spec.id &&
-      occupancy > COMPACTION_HARD_CAP_TOKENS
-    ) {
+    if (run.firstAfterCompaction() && occupancy > COMPACTION_HARD_CAP_TOKENS) {
+      const over = `压后首个请求预计 ${occupancy.toLocaleString('en-US')} token，超过 150,000 token，未发送`
+      const shortfall = run.summaryShortfall
       throw new Error(
-        `压后首个请求预计 ${occupancy.toLocaleString('en-US')} token，超过 150,000 token，未发送。请减少必须保留的输入后继续。`,
+        shortfall === null
+          ? `${over}。请减少必须保留的输入后继续。`
+          : `上下文压缩的摘要未完成${shortfall ? `（${shortfall}）` : ''}，${over}。`,
       )
     }
     turn.requestId = persist.openRequest({

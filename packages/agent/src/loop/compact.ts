@@ -4,7 +4,8 @@ import type { ProviderError } from '@qywork/ai'
 import { estimateMessages } from '@qywork/ai'
 import type { AgentEvent, CompactionStage } from '@qywork/core'
 import { envelopeHeadTokens, log } from '@qywork/core'
-import { compactionRecordOf } from '../compaction.ts'
+import { type CompactionOutcome, compactionRecordOf } from '../compaction.ts'
+import { COMPACTION_HARD_CAP_TOKENS } from '../delivery.ts'
 import { drainUntil } from '../event-queue.ts'
 import { markCompacted } from '../registry.ts'
 import { breakdownOf, envelopeHashOf, measureRequest, softLimit } from './request.ts'
@@ -19,6 +20,13 @@ function compactionProgress(run: RunState, stepSeq: number, stage: CompactionSta
     compactedMessages: 0,
   })
   return { type: 'compaction', runId: run.input.runId, stepSeq, phase: 'started', stage }
+}
+
+/** 压缩结果中摘要未完成的原因，见 `RunState.summaryShortfall`。没有 `reasonCode` 的只收纳结果无需摘要，不计为未完成。 */
+function shortfallOf(outcome: CompactionOutcome): string | null {
+  if (outcome.status === 'failed') return outcome.message
+  if (outcome.status !== 'compacted' || outcome.summarized || !outcome.reasonCode) return null
+  return outcome.message ?? ''
 }
 
 /**
@@ -97,6 +105,10 @@ export async function* compactBeforeTools(
 
 /**
  * 发送前与执行工具前按同一阈值检查。未到阈值不进入端口，也不写压缩记录。
+ *
+ * 压后首个请求超过 `COMPACTION_HARD_CAP_TOKENS` 时同样压缩：上一次压缩的摘要未完成时只收纳了工具正文，
+ * 占用可能低于软阈值却超过硬顶。只按软阈值判定时不再压缩，`sendTurn` 每次都不发送，会话无法自行恢复。
+ * 此时端口按 `recovery` 执行：`automatic` 在占用低于软阈值时不压缩。
  */
 async function* compactOverSoftLimit(
   host: LoopHost,
@@ -112,7 +124,8 @@ async function* compactOverSoftLimit(
   const { adapter, input, persist, density } = run
   const { occupancy } = at
   const limit = softLimit(run.threshold)
-  if (occupancy < limit) return 'unchanged'
+  const overCap = run.firstAfterCompaction() && occupancy > COMPACTION_HARD_CAP_TOKENS
+  if (occupancy < limit && !overCap) return 'unchanged'
 
   run.compactedAt = run.transcript.length
   log.info('agent', '触发压缩', {
@@ -130,7 +143,7 @@ async function* compactOverSoftLimit(
       host.compaction.run({
         signal: input.signal,
         trace,
-        trigger: 'automatic',
+        trigger: occupancy < limit ? 'recovery' : 'automatic',
         model: adapter.spec.id,
         latestUnitSeen: at.latestUnitSeen,
         occupancy,
@@ -161,6 +174,7 @@ async function* compactOverSoftLimit(
     run.stopReason = 'user_interrupt'
     return 'interrupted'
   }
+  run.summaryShortfall = shortfallOf(outcome)
   if (outcome.status === 'compacted') {
     markCompacted(run.ctx.state)
     persist.recordCompaction(input.runId, stepSeq, {
@@ -360,6 +374,7 @@ export async function* recoverFromOverflow(
       run.compactedAt = transcript.length
       run.anchor = null
       run.contextEstimate = outcome.manifest.contextAfter
+      run.summaryShortfall = shortfallOf(outcome)
       // 用压缩后的计量基准重新计算输出上限，避免沿用被拒请求的占用。
       turn.req = host.buildRequest(run)
       turn.breakdown = breakdownOf(turn.req, density)
@@ -472,6 +487,7 @@ export async function* recoverFromDroppedInput(
       run.compactedAt = transcript.length
       run.anchor = null
       run.contextEstimate = outcome.manifest.contextAfter
+      run.summaryShortfall = shortfallOf(outcome)
       return 'recovered'
     }
   }

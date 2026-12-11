@@ -103,6 +103,7 @@ export interface CompactionRunInput {
   /**
    * 自动触发允许只收纳、不摘要；手动触发表示用户明确要求生成压缩投影。
    * 两者使用同一个端口与同一份 manifest，只在边界选择与是否必须尝试摘要上不同。
+   * `recovery` 表示当前请求不能原样发送（容量拒绝、历史未完整送达、压后首个请求超过硬顶），不受软阈值限制。
    */
   trigger: 'automatic' | 'idle' | 'recovery' | 'manual'
   /** 当前主模型 id；与压缩后的面板快照绑定，更换模型后不得继续沿用。 */
