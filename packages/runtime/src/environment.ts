@@ -10,7 +10,7 @@
 import { existsSync } from 'node:fs'
 import { readdir, readFile, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { whichCurrent } from '@qywork/agent'
 import type { PermissionMode } from '@qywork/core'
 import { displayPath, workspacePythonBin, workspacePythonDir } from '@qywork/tools'
@@ -57,11 +57,17 @@ export function workspacePythonReady(workspaceRoot: string): boolean {
 }
 
 /**
- * 解释器 `python` 所在虚拟环境的根目录与 site-packages；`python` 不在虚拟环境中时为 null。
+ * 工作区环境 `own` 另行继承的虚拟环境：解释器 `python` 所在虚拟环境的根目录与 site-packages；`python` 不在虚拟环境中时为 null。
  * macOS 与 Linux 上 QyWork 把文档库装在自己的虚拟环境中（`globalPythonDir`），`python` 即该环境的解释器。
+ * `python` 是 `own` 自身的解释器时（启动 QyWork 的进程 PATH 以该工作区环境开头）同样为 null：
+ * 指向自身 site-packages 的 `.pth` 使 `site.addsitedir` 无限递归，该环境每次启动都输出 RecursionError。
  */
-async function inheritedEnv(python: string): Promise<{ root: string; site: string } | null> {
+async function inheritedEnv(
+  python: string,
+  own: string,
+): Promise<{ root: string; site: string } | null> {
   const root = dirname(dirname(python))
+  if (relative(root, own) === '') return null
   const cfg = await venvConfig(root)
   return cfg ? { root, site: sitePackages(root, cfg.version_info ?? cfg.version) } : null
 }
@@ -119,7 +125,7 @@ export async function ensureWorkspacePython(
   for (const l of pipLaunchers(workspacePythonBin(workspaceRoot))) {
     if (!existsSync(l.path)) await writeFile(l.path, l.text, { mode: 0o755 })
   }
-  const inherited = await inheritedEnv(python)
+  const inherited = await inheritedEnv(python, dir)
   if (inherited) {
     const own = await venvConfig(dir)
     const pth = join(sitePackages(dir, own?.version_info ?? own?.version), INHERIT_PTH)
@@ -252,7 +258,7 @@ export async function describeEnvironment(
     lines.push('- Python：未找到。')
   } else {
     // `python` 在虚拟环境中时，工作区环境继承的是该环境的包（`ensureWorkspacePython` 的 `INHERIT_PTH`）。
-    const inherited = await inheritedEnv(python)
+    const inherited = await inheritedEnv(python, venvDir)
     const prefix = inherited?.root ?? venv?.home ?? dirname(python)
     const base =
       inherited?.site ??

@@ -367,4 +367,38 @@ describe('运行环境', () => {
     },
     30_000,
   )
+
+  /**
+   * 原始失败形状：启动 QyWork 的进程 PATH 以工作区环境开头时，`findPython` 返回该环境自身的解释器；
+   * 写入的继承文件指向自身的 site-packages，该环境每次启动 Python 都输出 RecursionError。
+   */
+  test.skipIf(!python)(
+    'python 是工作区环境自身的解释器时不写入继承文件，该环境启动时没有报错',
+    async () => {
+      const ws = await mkdtemp(join(tmpdir(), 'qy-venv-self-'))
+      const dir = join(ws, '.tmp', 'python')
+      // 不经 `ensureWorkspacePython` 创建：`python` 本身在虚拟环境中时，它先写入指向该环境的继承文件，下一次调用不再重写。
+      const made = Bun.spawnSync([
+        python!,
+        '-m',
+        'venv',
+        '--system-site-packages',
+        '--without-pip',
+        dir,
+      ])
+      expect(made.exitCode).toBe(0)
+      const own = join(dir, WIN ? 'Scripts' : 'bin', WIN ? 'python.exe' : 'python')
+      expect(await ensureWorkspacePython(ws, own)).toBeNull()
+
+      const run = Bun.spawnSync([own, '-c', 'print(1)'])
+      expect([run.exitCode, run.stdout.toString().trim(), run.stderr.toString()]).toEqual([
+        0,
+        '1',
+        '',
+      ])
+      const text = await describeEnvironment(ws, own, null, 'auto')
+      expect(text).not.toContain(`该环境继承 ${dir} 的全部包`)
+    },
+    30_000,
+  )
 })
