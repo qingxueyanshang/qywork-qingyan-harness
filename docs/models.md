@@ -6,6 +6,15 @@
 接口支持 Anthropic Messages、OpenAI Chat Completions 和 OpenAI Responses。
 选择协议时，以所连接端点提供的接口为准。通过第三方接口接入时，使用该接口给出的地址与凭证。
 
+## GPT-6.3 Astra
+
+模型 ID 为 `gpt-6.3-astra`，选择 OpenAI Responses。上下文为 1,050,000 token，最大输出为 128,000 token。
+固定思考档位为 `low / medium / high / xhigh / max`。当前接入支持文本和图片输入、文本输出与工具调用；未接入原生音频输入、视频理解工具或持续推理模式。
+
+标准价与 GPT-6.2 Astra 相同（见下表）：输入总量不超过 272,000 token 时，每百万 token 的输入、缓存读取、30 分钟缓存写入和输出分别为 8、0.40、10 和 40 美元；超过时整条请求分别按 16、0.80、20 和 60 美元计价。12 小时缓存写入分别为 20 和 40 美元，当前请求不使用该档。
+
+2026-12-11 核对：[官方型号规格与价格](https://developers.openai.com/api/docs/models/gpt-6.3-astra)。token 数量估算沿用 GPT-6 系列系数，未用该型号的官方端点实测。
+
 ## GPT-6.2 Astra 与 GPT-6.2 Sol
 
 内置收录 `gpt-6.2-astra` 与 `gpt-6.2-sol`，显示为 **GPT-6.2 Astra** 与 **GPT-6.2 Sol**，原有 GPT-6 与 GPT-6.1 型号独立保留。

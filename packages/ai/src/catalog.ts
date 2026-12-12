@@ -223,7 +223,7 @@ export interface Vendor {
 /*
  * 各 tokenizer 的实测系数（2026-10-27，方法见 `tokens.ts` 的 `TokenDensity`）。每档 30–33 段样本，
  * 留一交叉验证的中位偏差 1.9%–3.0%，90% 的样本在 14% 以内。测得相同系数的型号共用一档；
- * 未实测的型号使用 `DEFAULT_DENSITY`，GPT-6.2 例外（见 `GPT_6_DENSITY`）。不接受视频的档 `video` 为 null；
+ * 未实测的型号使用 `DEFAULT_DENSITY`，GPT-6 系列例外（见 `GPT_6_DENSITY`）。不接受视频的档 `video` 为 null；
  * 视频规则按合成视频与生成的成片实测（GLM、Qwen Flash、Omni 各约 40 段），中位偏差 0.3% 以内，最大 1.1%（GLM），
  * 两档 Qwen 约 10%（恰好半秒的时长）。
  */
@@ -266,7 +266,7 @@ const CLAUDE_5_5_DENSITY: TokenDensity = {
 }
 
 /**
- * gpt-6-astra 与 gpt-6.1-sol 实测。6、6.1、6.2 同系共用此档；实测发现某型号偏离此档时另建一档。
+ * gpt-6-astra 与 gpt-6.1-sol 实测。GPT-6.2 与 GPT-6.3 Astra 沿用此档；实测发现某型号偏离此档时另建一档。
  */
 const GPT_6_DENSITY: TokenDensity = {
   cjk: 0.778,
@@ -680,8 +680,7 @@ const GPT_6_SOL_LONG: LongContextTier = {
   note: '提示词超过 272K token 后整条请求按 $4 / $15（缓存 $0.4）计价',
 }
 
-/** GPT-6.2 Astra 的价目页（2026-11-17 核对）：提示词超过 272K 后输入与缓存 2 倍、输出 1.5 倍。 */
-const GPT_62_ASTRA_LONG: LongContextTier = {
+const GPT_62_63_ASTRA_LONG: LongContextTier = {
   thresholdTokens: 272_001,
   input: 16,
   output: 60,
@@ -1528,6 +1527,20 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
     {
       ...base,
       ...effort(['low', 'medium', 'high', 'xhigh', 'max']),
+      id: 'gpt-6.3-astra',
+      displayName: 'GPT-6.3 Astra',
+      density: GPT_6_DENSITY,
+      vendor: 'openai',
+      ...OPENAI_RESPONSES,
+      vision: true,
+      contextWindow: 1_050_000,
+      maxOutputTokens: 128_000,
+      pricing: usd(8, 40, 0.4, 10),
+      longContext: [GPT_62_63_ASTRA_LONG],
+    },
+    {
+      ...base,
+      ...effort(['low', 'medium', 'high', 'xhigh', 'max']),
       id: 'gpt-6.2-astra',
       displayName: 'GPT-6.2 Astra',
       // 已提供系统指令时，工具增量实报为 4,156，本地协议工具估算为 4,984。
@@ -1541,7 +1554,7 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
       contextWindow: 1_050_000,
       maxOutputTokens: 128_000,
       pricing: usd(8, 40, 0.4, 10),
-      longContext: [GPT_62_ASTRA_LONG],
+      longContext: [GPT_62_63_ASTRA_LONG],
     },
     {
       ...base,

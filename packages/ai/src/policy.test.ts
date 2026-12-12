@@ -23,6 +23,7 @@ import type { ChatRequest, ToolSchema } from './types.ts'
 
 const EXPECTED_CLIFFS: Record<string, number> = {
   'claude-haiku-5-5': 100_001,
+  'gpt-6.3-astra': 272_001,
   'gpt-6.2-astra': 272_001,
   'gpt-6.2-sol': 272_001,
   'gpt-6-astra': 272_001,

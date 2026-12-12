@@ -792,8 +792,9 @@ describe('长上下文阶梯价', () => {
     expect(computeCost(astra, { ...usage, cacheWriteTokens: 72_001 })).toBe(4.750025)
   })
 
-  test('GPT-6.2 Astra 与 Sol、GPT-6.1 Sol 与 Terra、GPT-6 Sol 与 Luna 在 272K 边界切换完整计费档', () => {
+  test('GPT-6 系列在 272K 边界切换完整计费档', () => {
     for (const [id, short, long] of [
+      ['gpt-6.3-astra', [8, 40, 0.4, 10], [16, 60, 0.8, 20]],
       ['gpt-6.2-astra', [8, 40, 0.4, 10], [16, 60, 0.8, 20]],
       ['gpt-6.2-sol', [2, 10, 0.1, 2.5], [4, 15, 0.2, 5]],
       ['gpt-6-sol', [2, 10, 0.2, 2.5], [4, 15, 0.4, 5]],
@@ -817,9 +818,9 @@ describe('长上下文阶梯价', () => {
     }
   })
 
-  test('GPT-6.2 沿用 GPT-6 系列实测的估算系数', () => {
+  test('GPT-6.2 与 GPT-6.3 Astra 沿用 GPT-6 系列实测的估算系数', () => {
     const measured = lookupModel('gpt-6.1-sol', 'openai_responses').density
-    for (const id of ['gpt-6.2-astra', 'gpt-6.2-sol']) {
+    for (const id of ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol']) {
       expect(lookupModel(id, 'openai_responses').density).toEqual(measured)
     }
   })
@@ -1423,6 +1424,7 @@ test('DeepSeek V4.1 Flash 的工具定义使用原生形状', () => {
 /** GPT 系列经 Responses 回放加密推理条目；chat 协议不回放。 */
 test('GPT 系列在 Responses 上回放加密推理条目', () => {
   for (const id of [
+    'gpt-6.3-astra',
     'gpt-6.2-sol',
     'gpt-6.2-astra',
     'gpt-6.1-sol',
