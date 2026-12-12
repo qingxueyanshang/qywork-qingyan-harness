@@ -1173,7 +1173,13 @@ mod tests {
 
         let (generation, popups) = popups_of(&target);
         assert!(popups.is_empty());
-        let late = TestWindow::open(Kind::Tool, rect(x + 100, y + 10, 60, 60), 0x00FF_0000, None);
+        // 指定所有者，由系统保证新弹窗位于目标窗口之上。
+        let late = TestWindow::open(
+            Kind::Tool,
+            rect(x + 100, y + 10, 60, 60),
+            0x00FF_0000,
+            Some(target.hwnd),
+        );
         let covered = ScreenPoint { x: x + 120, y: y + 30 };
         let occluded = click_image(&target, &generation, &popups, covered).expect_err("被新窗口覆盖");
         assert!(occluded.starts_with("occluded") && occluded.contains("请重新采图"), "{occluded}");
