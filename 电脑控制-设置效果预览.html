@@ -1,0 +1,471 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><title>电脑控制 · 设置效果预览</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg-app: #ffffff;
+  --bg-sunken: #f7f7f8;
+  --bg-raised: #ffffff;
+  --bg-hover: rgba(0, 0, 0, 0.04);
+  --bg-active: rgba(0, 0, 0, 0.07);
+  --bg-inset: #f2f2f3;
+  --border-subtle: rgba(0, 0, 0, 0.06);
+  --border-default: rgba(0, 0, 0, 0.1);
+  --border-strong: rgba(0, 0, 0, 0.18);
+  --text-primary: #16161a;
+  --text-secondary: #6b6b73;
+  --text-tertiary: #9a9aa2;
+  --text-inverted: #ffffff;
+  --accent: #16161a;
+  --accent-hover: #35353b;
+  --accent-soft: rgba(0, 0, 0, 0.06);
+  --accent-fg: var(--text-inverted);
+  --border-focus: var(--accent);
+  --bg-inverse: var(--text-primary);
+  --disabled-opacity: 0.45;
+  --scrim: rgba(0, 0, 0, 0.36);
+  --media-scrim: rgba(0, 0, 0, 0.55);
+  --media-fg: #ffffff;
+  --media-black: #000000;
+  --vivid-100: #ede9fe;
+  --vivid-200: #ddd6fe;
+  --vivid-300: #c4b5fd;
+  --vivid-400: #a78bfa;
+  --vivid-500: #8b5cf6;
+  --vivid-600: #7c3aed;
+  --vivid-700: #6d28d9;
+  --vivid-800: #5b21b6;
+  --hl-keyword: #8250df;
+  --hl-string: #0a6b3d;
+  --hl-number: #0550ae;
+  --hl-comment: #8b8b93;
+  --hl-function: #6639ba;
+  --hl-type: #953800;
+  --success: #1a7f47;
+  --success-soft: rgba(26, 127, 71, 0.1);
+  --danger: #cb5541;
+  --danger-soft: rgba(203, 85, 65, 0.1);
+  --danger-summary: #e27867;
+  --warning: #cb6a3c;
+  --frame-bg: var(--bg-sunken);
+  --content-bg: var(--bg-app);
+  --app-bg: var(--frame-bg);
+  --content-inset: var(--bg-inset);
+  --diff-add-bg: rgba(26, 127, 71, 0.1);
+  --diff-del-bg: rgba(194, 55, 31, 0.1);
+  --ctx-history: #046d97;
+  --ctx-records: #39adff;
+  --ctx-results: #5468d7;
+  --ctx-tools: #0ed1b5;
+  --ctx-mcp: #0595aa;
+  --ctx-prompt: #b7a8f2;
+  --ctx-memory: #7e5491;
+  --ctx-skills: #8e84fa;
+  --ctx-summary: #caa851;
+  --ctx-workspace: #b578b4;
+  --ctx-free: #d6d6db;
+  --data-output: #d15189;
+  --data-neutral-1: #3d3d40;
+  --data-neutral-2: #747478;
+  --data-neutral-3: #b0b1b5;
+  --r-xs: 4px;
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 10px;
+  --r-xl: 14px;
+  --r-full: 999px;
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 20px;
+  --s-6: 24px;
+  --s-8: 32px;
+  --s-10: 40px;
+  --composer-text-inset: calc(1px + var(--s-4));
+  --composer-stack-gap: var(--s-1);
+  --run-status-h: 28px;
+  --font-ui:
+    -apple-system, BlinkMacSystemFont, "Segoe UI Variable Display", "Segoe UI", system-ui,
+    "PingFang SC", "HarmonyOS Sans SC", "Source Han Sans SC", "Microsoft YaHei", sans-serif;
+  --font-mono:
+    "Cascadia Code", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono",
+    monospace;
+  --font-scale: 1;
+  --fs-xs: calc(11px * var(--font-scale));
+  --fs-sm: calc(12px * var(--font-scale));
+  --fs-base: calc(13px * var(--font-scale));
+  --fs-prose: calc(13.5px * var(--font-scale));
+  --fs-md: calc(14px * var(--font-scale));
+  --fs-lg: calc(16px * var(--font-scale));
+  --fs-xl: calc(20px * var(--font-scale));
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.08);
+  --shadow-lg: 0 12px 40px rgba(0, 0, 0, 0.14);
+  --ease: cubic-bezier(0.32, 0.72, 0, 1);
+  --t-fast: 120ms;
+  --t-base: 180ms;
+  --sidebar-w: 232px;
+  --panel-w: 380px;
+  --chat-min: 510px;
+  --chat-hard-min: 360px;
+  --header-h: 36px;
+  --dialog-close-inset: var(--s-1);
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg-app: #0c0c0d;
+    --bg-sunken: #151517;
+    --bg-raised: #1b1b1e;
+    --bg-hover: rgba(255, 255, 255, 0.06);
+    --bg-active: rgba(255, 255, 255, 0.1);
+    --bg-inset: #202024;
+    --border-subtle: rgba(255, 255, 255, 0.07);
+    --border-default: rgba(255, 255, 255, 0.12);
+    --border-strong: rgba(255, 255, 255, 0.2);
+    --text-primary: #e6e6ea;
+    --text-secondary: #a0a0a8;
+    --text-tertiary: #6e6e78;
+    --text-inverted: #16161a;
+    --accent: #f2f2f4;
+    --accent-hover: #d6d6da;
+    --accent-soft: rgba(255, 255, 255, 0.1);
+    --success: #4ec98a;
+    --success-soft: rgba(78, 201, 138, 0.14);
+    --danger: #ff7b63;
+    --danger-soft: rgba(255, 123, 99, 0.14);
+    --warning: #e2874a;
+    --diff-add-bg: rgba(78, 201, 138, 0.14);
+    --diff-del-bg: rgba(255, 123, 99, 0.14);
+    --ctx-history: #0279a6;
+    --ctx-records: #0da2ff;
+    --ctx-results: #3d65d9;
+    --ctx-tools: #02846a;
+    --ctx-mcp: #36adbf;
+    --ctx-prompt: #7a39ca;
+    --ctx-memory: #c65cdd;
+    --ctx-skills: #64579a;
+    --ctx-summary: #9b7d00;
+    --ctx-workspace: #a645a1;
+    --ctx-free: #34343a;
+    --data-output: #df5e96;
+    --data-neutral-1: #d0d0d5;
+    --data-neutral-2: #8c8c90;
+    --data-neutral-3: #525256;
+    --hl-keyword: #d2a8ff;
+    --hl-string: #7ee787;
+    --hl-number: #79c0ff;
+    --hl-comment: #7a7a84;
+    --hl-function: #d2a8ff;
+    --hl-type: #ffa657;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+    --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.5);
+    --shadow-lg: 0 12px 40px rgba(0, 0, 0, 0.6);
+  }
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-app: #0c0c0d;
+  --bg-sunken: #151517;
+  --bg-raised: #1b1b1e;
+  --bg-hover: rgba(255, 255, 255, 0.06);
+  --bg-active: rgba(255, 255, 255, 0.1);
+  --bg-inset: #202024;
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-default: rgba(255, 255, 255, 0.12);
+  --border-strong: rgba(255, 255, 255, 0.2);
+  --text-primary: #e6e6ea;
+  --text-secondary: #a0a0a8;
+  --text-tertiary: #6e6e78;
+  --text-inverted: #16161a;
+  --accent: #f2f2f4;
+  --accent-hover: #d6d6da;
+  --accent-soft: rgba(255, 255, 255, 0.1);
+  --success: #4ec98a;
+  --success-soft: rgba(78, 201, 138, 0.14);
+  --danger: #ff7b63;
+  --danger-soft: rgba(255, 123, 99, 0.14);
+  --warning: #e2874a;
+  --diff-add-bg: rgba(78, 201, 138, 0.14);
+  --diff-del-bg: rgba(255, 123, 99, 0.14);
+  --ctx-history: #0279a6;
+  --ctx-records: #0da2ff;
+  --ctx-results: #3d65d9;
+  --ctx-tools: #02846a;
+  --ctx-mcp: #36adbf;
+  --ctx-prompt: #7a39ca;
+  --ctx-memory: #c65cdd;
+  --ctx-skills: #64579a;
+  --ctx-summary: #9b7d00;
+  --ctx-workspace: #a645a1;
+  --ctx-free: #34343a;
+  --data-output: #df5e96;
+  --data-neutral-1: #d0d0d5;
+  --data-neutral-2: #8c8c90;
+  --data-neutral-3: #525256;
+  --hl-keyword: #d2a8ff;
+  --hl-string: #7ee787;
+  --hl-number: #79c0ff;
+  --hl-comment: #7a7a84;
+  --hl-function: #d2a8ff;
+  --hl-type: #ffa657;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.5);
+  --shadow-lg: 0 12px 40px rgba(0, 0, 0, 0.6);
+}
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --t-fast: 0ms;
+    --t-base: 0ms;
+  }
+}
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+body {
+  background: var(--bg-app);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--fs-base);
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  overscroll-behavior: none;
+  touch-action: manipulation;
+}
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+input,
+textarea {
+  caret-color: var(--accent);
+}
+.switch {
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 30px;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border-default);
+  border-radius: 9px;
+  background: var(--bg-inset);
+  cursor: pointer;
+  transition:
+    background var(--t-fast) var(--ease),
+    border-color var(--t-fast) var(--ease);
+}
+.switch::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--text-secondary);
+  transition: transform var(--t-fast) var(--ease);
+}
+.switch:checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.switch:checked::before {
+  transform: translateX(12px);
+  background: var(--accent-fg);
+}
+.switch:disabled {
+  opacity: var(--disabled-opacity);
+  cursor: default;
+}
+.settings-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+.settings-block-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+}
+.settings-block-head h3 {
+  margin: 0;
+  font: inherit;
+  font-weight: 600;
+  color: inherit;
+}
+.setting-rows {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-lg);
+  overflow: hidden;
+}
+.setting-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-5);
+  padding: var(--s-3) var(--s-4);
+  min-width: 0;
+}
+.setting-row + .setting-row {
+  border-top: 1px solid var(--border-subtle);
+}
+.setting-row.stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--s-2);
+}
+.setting-row-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.setting-row-label {
+  font-size: var(--fs-base);
+  color: var(--text-primary);
+}
+.setting-row-hint {
+  font-size: var(--fs-xs);
+  color: var(--text-tertiary);
+  line-height: 1.5;
+}
+.setting-row-control {
+  flex: none;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.setting-row-control select,
+.model-access select {
+  width: 144px;
+}
+.module-save-error {
+  color: var(--danger);
+  font-size: var(--fs-xs);
+}
+.settings-block-head:has(.module-save-error) h3 {
+  flex-shrink: 0;
+}
+.module-tool {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-3);
+  min-width: 0;
+}
+.module-name {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  color: var(--text-primary);
+}
+.module-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.module-perm {
+  flex: none;
+  font-size: var(--fs-xs);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.module-params {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-tertiary);
+  line-height: 1.5;
+  word-break: break-word;
+}
+.settings-block-head .seg,
+.settings-block-head .switch {
+  margin-left: auto;
+}
+@media (max-width: 820px) {
+.settings-block {
+    gap: var(--s-2);
+  }
+.setting-row-label {
+    font-size: var(--fs-sm);
+  }
+.module-tool {
+    gap: var(--s-2);
+  }
+.module-summary {
+    font-size: var(--fs-xs);
+  }
+}
+.truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.tooltip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 95;
+  max-width: 300px;
+  padding: 5px var(--s-2);
+  border-radius: var(--r-sm);
+  background: var(--bg-inverse);
+  color: var(--text-inverted);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  box-shadow: var(--shadow-md);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--t-fast) var(--ease);
+}
+.tooltip.show {
+  opacity: 1;
+}
+[hidden]{display:none!important}html,body{height:auto;min-height:100%}html{color-scheme:light;--paper:#f2f4f7;--tray:#e9edf2;--focus:#265fba;--dim:#667080;--rule:#dde2e9;--raised:#fff;--shadow:0 1px 3px #15203409;--mark:#275a9f;--markbg:#e4ecfa}html[data-theme=dark]{color-scheme:dark;--paper:#16181c;--tray:#292d34;--focus:#9cc1ff;--dim:#a5afbf;--rule:#363941;--raised:#202227;--shadow:none;--mark:#accbff;--markbg:#243651}
+body{background:var(--paper);padding:0 0 26px} button{appearance:none;background:none;border:0;padding:0;cursor:pointer}button,input{touch-action:manipulation}button:focus-visible,input:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--focus);outline-offset:3px}.wrap{max-width:876px;margin:auto;padding-inline:22px}.previewhead{padding:23px 0 14px;display:flex;align-items:center;justify-content:space-between;gap:8px}.headline{display:flex;align-items:center;gap:10px;min-width:0}.headline h1{font-size:18px;letter-spacing:-.35px;margin:0;font-weight:630;line-height:1.4}.mark{display:flex;align-items:center;justify-content:center;border-radius:9px;background:var(--accent);color:var(--bg-raised);width:32px;height:32px;flex-shrink:0}.tools{display:flex;gap:8px;align-items:center}.segmented,.iconbtn{display:flex;align-items:center;padding:3px;background:var(--tray);border-radius:8px;border:1px solid var(--rule)}.segmented button{font-size:12px;font-weight:520;color:var(--dim);border-radius:5px;padding:4px 12px;line-height:18px;white-space:nowrap;min-height:26px}.segmented button[aria-pressed=true]{background:var(--raised);color:var(--text-primary);box-shadow:0 1px 3px #1723311c}.iconbtn{width:34px;height:34px;justify-content:center;color:var(--dim)}.iconbtn:hover,.segmented button:hover{color:var(--text-primary)}.iconbtn svg,.mark svg,.smallsvg{display:block;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.65}.demo-controls{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:0 0 12px}.demo-controls button{display:flex;align-items:center;justify-content:center;gap:6px;font-size:12px;padding:5px 11px;line-height:18px;border-radius:7px;border:1px solid var(--rule);color:var(--dim);background:var(--raised);white-space:nowrap}.demo-controls button[aria-pressed=true]{background:var(--accent);color:var(--bg-raised);border-color:transparent;font-weight:550}.demo-controls button:hover{border-color:var(--dim)}.demo-label{color:var(--dim);font-size:12px;margin-right:5px}.note{font-size:12px;color:var(--dim);line-height:1.65;margin:0;min-height:20px}.slot{padding-top:17px}.location{display:flex;align-items:center;gap:7px;margin:0 0 8px;color:var(--dim);font-size:12px;font-weight:500}.location strong{color:var(--text-primary);font-weight:620}.location .smallsvg{width:13px;height:13px;opacity:.72}.location .serial{font:600 10px/17px var(--font-mono);padding:0 5px;border-radius:4px;background:var(--markbg);color:var(--mark);letter-spacing:.3px}.paper{background:var(--bg-raised);border:1px solid var(--rule);border-radius:12px;box-shadow:var(--shadow);padding:20px 28px;min-width:0}.access{display:flex;flex-direction:column;gap:var(--s-4)}.settings-block{min-width:0}.module-save-error{cursor:help}.switch{cursor:pointer}.tipbox{display:none;max-width:min(300px,calc(100vw - 24px));overflow-wrap:anywhere}.tipbox.visible{display:block;opacity:1}.foot{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;margin-top:17px;color:var(--dim);font-size:11px}.foot .commit{font-family:var(--font-mono)}.foot span{min-width:0}.sim{color:var(--dim);font-size:11px;font-weight:450}.module-tool,.setting-row,.setting-rows{min-width:0}html[data-theme=dark] .sun,html[data-theme=light] .moon{display:none}
+@media(max-width:630px){.wrap{padding-inline:14px}.paper{padding:16px}.previewhead{padding-top:16px}.headline h1{font-size:16px}.segmented button{padding:4px 9px}.demo-controls{gap:5px}.demo-label{display:none}.demo-controls button{padding:4px 9px}.tools{gap:5px}.sim{display:none}.headline{gap:6px}.mark{width:28px;height:28px}.slot{padding-top:14px}.foot{line-height:1.8}}
+@media(max-width:465px){.wrap{padding-inline:10px}.paper{padding:12px}.previewhead{flex-wrap:wrap}.headline h1{font-size:15px}.mark{display:none}.demo-controls button{padding:4px 7px;font-size:11px}.tools .segmented button{font-size:11px;padding:4px 7px}.demo-controls{padding-bottom:9px}.note{font-size:11px}}
+</style></head>
+<body><main class="wrap"><header class="previewhead"><div class="headline"><span class="mark"><svg width="21" height="21" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2.5"/><path d="M8 20h8m-4-3v3M7 9h10M7 12.6h6"/></svg></span><h1>电脑控制 · 设置预览</h1><span class="sim">QyWork</span></div><div class="tools"><div class="segmented" role="group" aria-label="界面版本"><button data-rev="old" aria-pressed="false">修改前</button><button data-rev="new" aria-pressed="true">修改后</button></div><button class="iconbtn" id="theme" aria-label="切换深浅色" aria-pressed="false"><svg class="sun" width="16" height="16" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5M17.5 6.5 19 5"/></svg><svg class="moon" width="16" height="16" viewBox="0 0 24 24"><path d="M21 14A9 9 0 1 1 10 3a7.5 7.5 0 0 0 11 11Z"/></svg></button></div></header>
+<div class="demo-controls" role="group" aria-label="预览场景"><span class="demo-label">模拟状态</span><button data-case="fail" aria-pressed="true">保存失败</button><button data-case="long">长报错</button><button data-case="on">开启成功</button><button data-case="off">主动关闭</button><button data-case="occupied">浏览器占用</button></div><p class="note" aria-live="polite" id="hint"></p>
+<section class="slot"><h2 class="location"><span class="serial">01</span>设置<svg class="smallsvg" viewBox="0 0 16 16"><path d="m6 4 4 4-4 4"/></svg><strong>模块</strong></h2><div class="paper"><section class="settings-block"><div class="settings-block-head"><h3>电脑控制</h3><span class="module-save-error truncate" role="alert" data-tip="" tabindex="0" id="message" aria-describedby="tip" hidden></span><input class="switch" id="master" type="checkbox" role="switch" aria-label="电脑控制" aria-checked="false"></div><div class="setting-rows"><div class="setting-row stack"><div class="module-tool"><code class="module-name">desktop_wait</code><span class="module-summary">等待桌面状态满足指定条件，或等待指定时长</span><span class="module-perm">电脑控制 ⚠⚠</span></div><span class="module-params">windowId* · until · ref · automationId · name · role · value · timeoutMs</span></div><div class="setting-row stack"><div class="module-tool"><code class="module-name">desktop_observe</code><span class="module-summary">读取窗口的控件列表或截取窗口图像</span><span class="module-perm">电脑控制 ⚠⚠</span></div><span class="module-params">windowId* · capture · maxNodes · maxDepth · root · role · query · includeValue · includeRect · includeState · ref · automationId · name · maxChars · around · pad · imageRef · imageRect</span></div><div class="setting-row stack"><div class="module-tool"><code class="module-name">desktop_act</code><span class="module-summary">对桌面控件执行点击、输入等操作</span><span class="module-perm">电脑控制 ⚠⚠</span></div><span class="module-params">windowId* · action* · ref · automationId · name · role · value · number · state · direction · step · itemName · start · length · button · count · amount · toRef · dx · dy · text · key · modifiers · windowState · x · y · width · height · imageRef · imageX · imageY</span></div><div class="setting-row stack"><div class="module-tool"><code class="module-name">desktop_windows</code><span class="module-summary">列出可操作的桌面窗口</span><span class="module-perm">电脑控制 ⚠⚠</span></div></div><div class="setting-row stack"><div class="module-tool"><code class="module-name">desktop_act_sequence</code><span class="module-summary">在窗口中依次执行一组操作</span><span class="module-perm">电脑控制 ⚠⚠</span></div><span class="module-params">windowId* · steps*</span></div></div></section></div></section>
+<section class="slot"><h2 class="location"><span class="serial">02</span>设置<svg class="smallsvg" viewBox="0 0 16 16"><path d="m6 4 4 4-4 4"/></svg><strong>权限</strong></h2><div class="paper access"><section class="settings-block"><h3 class="settings-block-head">电脑控制</h3><div class="setting-rows"><div class="setting-row"><div class="setting-row-text"><span class="setting-row-label">前台操作</span><span class="setting-row-hint">模拟鼠标键盘，执行时可能切换前台窗口</span></div><div class="setting-row-control"><input class="switch" type="checkbox" role="switch" id="front" checked aria-checked="true" aria-label="前台操作"></div></div><div class="setting-row"><div class="setting-row-text"><span class="setting-row-label">状态</span></div><div class="setting-row-control"><span class="setting-row-hint" id="status"></span></div></div></div></section><section class="settings-block"><h3 class="settings-block-head">浏览器控制</h3><div class="setting-rows"><div class="setting-row"><div class="setting-row-text"><span class="setting-row-label">状态</span></div><div class="setting-row-control"><span class="setting-row-hint" id="browser"></span></div></div></div></section></div></section>
+<footer class="foot"><span>仅展示设置页局部。上方按钮用于切换示例，不会更改本机设置。</span><span class="commit">5d0e37319</span></footer></main><div id="tip" role="tooltip" class="tooltip tipbox"></div>
+<script>
+const $=s=>document.querySelector(s),all=s=>document.querySelectorAll(s);const msg=$('#message'),master=$('#master'),front=$('#front'),tip=$('#tip');let scene='fail',after=true;
+const short='officePython 必须是 Python 解释器的绝对路径',long=short+'；默认模型「示例接口 / 模型 A」不在该接口的模型中。请在设置 → 模型中重新选择默认模型。';
+function hideTip(){tip.classList.remove('visible')}
+function showTip(){if(msg.hidden)return;tip.textContent=msg.dataset.tip;tip.classList.add('visible');const r=msg.getBoundingClientRect(),w=tip.offsetWidth,h=tip.offsetHeight;tip.style.left=Math.max(12,Math.min(innerWidth-w-12,r.left))+'px';tip.style.top=(r.bottom+h+14<innerHeight?r.bottom+6:Math.max(10,r.top-h-6))+'px'}
+function update(){hideTip();const failed=scene==='fail'||scene==='long',enabled=scene==='on'||scene==='occupied';master.checked=enabled;master.setAttribute('aria-checked',String(enabled));const reason=scene==='long'?long:short;msg.hidden=!(after&&failed);msg.textContent=msg.hidden?'':reason;msg.dataset.tip=msg.textContent;$('#status').textContent=after&&!enabled?'模块已关闭':'已就绪';$('#browser').textContent=scene==='occupied'?(after?'内置浏览器配置目录已被占用':'浏览器已退出'):'已就绪';
+all('[data-rev]').forEach(el=>el.setAttribute('aria-pressed',String(after===(el.dataset.rev==='new'))));all('[data-case]').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.case===scene)));
+$('#hint').textContent=failed?(after?(scene==='long'?'长报错只显示一行。悬停或轻点红字查看全文。':'失败原因显示在「电脑控制」右侧。点击最右边的开关，模拟保存成功。'):'开关恢复关闭，当前分组没有提示；权限页仍显示「已就绪」。'):scene==='occupied'?(after?'下方「权限」页的浏览器状态会说明配置目录被占用。':'浏览器因配置目录占用退出时，只显示「浏览器已退出」。'):enabled?'保存成功后，标题旁没有提示。下方「前台操作」可以独立切换。':after?'总开关关闭后，「权限」页显示「模块已关闭」，保留前台操作偏好。':'总开关已关闭，但组件正常时，「权限」页仍显示「已就绪」。';}
+all('[data-case]').forEach(b=>b.onclick=()=>{scene=b.dataset.case;update()});all('[data-rev]').forEach(b=>b.onclick=()=>{after=b.dataset.rev==='new';update()});master.onchange=()=>{scene=master.checked?'on':'off';update()};front.onchange=()=>front.setAttribute('aria-checked',String(front.checked));$('#theme').onclick=e=>{const dark=document.documentElement.dataset.theme!=='dark';document.documentElement.dataset.theme=dark?'dark':'light';e.currentTarget.setAttribute('aria-pressed',String(dark));hideTip()};msg.onmouseenter=msg.onfocus=msg.onclick=showTip;msg.onmouseleave=msg.onblur=hideTip;document.addEventListener('pointerdown',e=>{if(e.target!==msg)hideTip()});document.addEventListener('keydown',e=>{if(e.key==='Escape')hideTip()});window.addEventListener('resize',hideTip);window.addEventListener('scroll',hideTip);update();
+</script></body></html>
