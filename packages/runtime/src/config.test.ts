@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { buildAdapter, priceAt } from '@qywork/ai'
+import { buildAdapter, CLOUD_MAX_REQUEST_BYTES, priceAt } from '@qywork/ai'
 import type { CloudModelSpec } from '@qywork/core'
 import {
   catalogKey,
@@ -69,6 +69,26 @@ describe('一次对话请求的接口画像', () => {
       apiKey: 'qyd_x',
       model: 'qy-e0786e2614754b92',
     })
+  })
+
+  test('同名、同地址的接口只按实际选中的接口标识决定网关上限，不按默认接口或型号判断', () => {
+    const model = 'gpt-6.3-astra'
+    const entry = {
+      kind: 'openai_responses' as const,
+      baseUrl: 'http://127.0.0.1/v1',
+      models: { [model]: {} },
+    }
+    const config = cfg({
+      providers: { qywork: entry, 自接: entry },
+      active: { provider: '自接', model },
+    })
+    expect(profileOf(config, { provider: 'qywork', model }).maxRequestBytes).toBe(
+      CLOUD_MAX_REQUEST_BYTES,
+    )
+    expect(profileOf(config, model).maxRequestBytes).toBeUndefined()
+    config.active = { provider: 'qywork', model }
+    expect(profileOf(config).maxRequestBytes).toBe(CLOUD_MAX_REQUEST_BYTES)
+    expect(profileOf(config, { provider: '自接', model }).maxRequestBytes).toBeUndefined()
   })
 
   test('无法解析时写明原因：接口不存在、模型配置在多个接口下', () => {

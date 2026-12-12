@@ -13,6 +13,7 @@ import {
   builtinCatalog,
   CHAT_REASONING_PROTOCOLS,
   type ChatReasoningProtocol,
+  CLOUD_MAX_REQUEST_BYTES,
   findMediaModel,
   isLocalEndpoint,
   type LongContextTier,
@@ -27,6 +28,7 @@ import {
 import {
   CACHE_ROUTINGS,
   type CacheRouting,
+  CLOUD_PROVIDER,
   type CompactPercentSetting,
   CURRENCIES,
   type Currency,
@@ -749,10 +751,16 @@ export function profileOf(cfg: QyConfig, target?: string | ModelRef): ProviderPr
       provider: stored.kind,
     })
   }
+  return resolvedProfile(stored)
+}
+
+/** 会话和画布共用实际选中的接口。只有内置云端接口使用网关请求体上限。 */
+export function resolvedProfile(stored: ResolvedModel): ProviderProfile {
   return {
     kind: stored.kind,
     apiKey: stored.apiKey ?? '',
     model: stored.model,
+    ...(stored.provider === CLOUD_PROVIDER ? { maxRequestBytes: CLOUD_MAX_REQUEST_BYTES } : {}),
     ...(stored.baseUrl ? { baseUrl: stored.baseUrl } : {}),
     ...(stored.headers ? { headers: stored.headers } : {}),
     ...(stored.spec ? { spec: stored.spec } : {}),

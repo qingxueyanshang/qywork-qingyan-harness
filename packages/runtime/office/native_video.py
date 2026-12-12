@@ -8,12 +8,15 @@ from fractions import Fraction
 
 import video
 
-# 约束单次读取的解码工作量和内联数据大小，超限时不截断结果或改写请求尺寸。
-MAX_SECONDS = 300
-MAX_FRAMES = 256
+# 保留画面尺寸和实际输出的总像素约束，不按片长或请求帧数推算。
 MAX_EDGE = 8192
 MAX_PIXELS = 8192 * 4320
-MAX_BYTES = 16 * 1024 * 1024
+MAX_OUTPUT_PIXELS = 256 * 1024 * 1024
+# 协议对单张图限制编码前的大小，对一段音频限制整个数据地址。
+MAX_ITEM_BYTES = 50 * 1024 * 1024
+AUDIO_PREFIX = "data:audio/wav;base64,"
+IMAGE_PREFIX = "data:image/jpeg;base64,"
+NO_SPACE = "本次请求的剩余空间不足，请缩短读取区间、降低帧率或使用已有结果。"
 AUDIO_RATE = 24000
 MIN_SAMPLES = AUDIO_RATE // 80  # 协议要求至少 12.5 毫秒。
 
@@ -52,17 +55,20 @@ def _geometry(frame, options):
     return box, (width, height)
 
 
-def _inline(mime, buffer):
-    data = base64.b64encode(buffer.getbuffer()).decode("ascii")
-    return f"data:{mime};base64,{data}"
+def _inline_size(prefix, size):
+    return len(prefix) + 4 * ((size + 2) // 3)
+
+
+def _inline(prefix, buffer):
+    return prefix + base64.b64encode(buffer.getbuffer()).decode("ascii")
 
 
 def _frames(container, stream, origin, start, end, options, compression, budget):
     if not isinstance(options, dict):
         raise InvalidRead("读取画面需要指定帧率。")
     fps = _number(options.get("fps"))
-    if not 0 < fps <= 240 or (end - start) * fps > MAX_FRAMES:
-        raise InvalidRead("帧率无效或单次请求的帧数过多，请降低帧率或缩短区间。")
+    if not 0 < fps <= 240:
+        raise InvalidRead("帧率须大于 0 且不超过 240。")
     quality = video.JPEG_QUALITY if compression is None else max(1, round(100 * (1 - compression)))
     container.seek(int((origin + start) / stream.time_base), stream=stream, backward=True)
     frames = []
@@ -71,7 +77,9 @@ def _frames(container, stream, origin, start, end, options, compression, budget)
     rate = Fraction(str(fps))
     first = Fraction(str(start))
     target = first
-    for frame in container.decode(stream):
+    index = 0
+    decoded = container.decode(stream)
+    while (frame := next(decoded, None)) is not None:
         if frame.pts is None:
             continue
         timestamp = frame.pts * frame.time_base - origin
@@ -82,11 +90,9 @@ def _frames(container, stream, origin, start, end, options, compression, budget)
             continue
         if frames and actual <= frames[-1]["timestamp_seconds"]:
             continue
-        if len(frames) >= MAX_FRAMES:
-            raise InvalidRead("单次请求的帧数过多。")
         box, size = _geometry(frame, options)
         pixels += size[0] * size[1]
-        if pixels > 256 * 1024 * 1024:
+        if pixels > MAX_OUTPUT_PIXELS:
             raise InvalidRead("画面总像素过多，请缩小尺寸或缩短区间。")
         image = frame.to_image()
         if frame.rotation:
@@ -97,19 +103,26 @@ def _frames(container, stream, origin, start, end, options, compression, budget)
             image = image.resize(size)
         jpeg = io.BytesIO()
         image.save(jpeg, "JPEG", quality=quality)
-        budget -= jpeg.tell()
+        if jpeg.tell() > MAX_ITEM_BYTES:
+            raise InvalidRead("单张画面超过 50 MiB，请缩小尺寸。")
+        budget -= _inline_size(IMAGE_PREFIX, jpeg.tell())
         if budget < 0:
-            raise InvalidRead("返回的媒体过大，请缩短区间、降低帧率或缩小画面。")
-        frames.append({"timestamp_seconds": actual, "image_url": _inline("image/jpeg", jpeg)})
-        target = first + (math.floor((timestamp - first) * rate) + 1) / rate
-        if target >= end:
+            raise InvalidRead(NO_SPACE)
+        frames.append({"timestamp_seconds": actual, "image_url": _inline(IMAGE_PREFIX, jpeg)})
+        index = max(index + 1, math.floor((timestamp - first) * rate) + 1)
+        target = first + index / rate
+        if float(target) >= end:
             break
+        # 稀疏采样从目标之前的关键帧开始，不逐帧解码中间的大段画面。
+        if float(target) - actual >= 5:
+            container.seek(int((origin + target) / stream.time_base), stream=stream, backward=True)
+            decoded = container.decode(stream)
     if not frames:
         raise InvalidRead("指定区间内没有可读取的画面。")
     return frames
 
 
-def _audio(container, stream, origin, start, end):
+def _audio(container, stream, origin, start, end, budget):
     import av
 
     # 从请求前开始重采样，按输出采样点截取。保留音轨相对源时间线的延迟与空隙。
@@ -121,6 +134,12 @@ def _audio(container, stream, origin, start, end):
     count = round((end - start) * AUDIO_RATE)
     if Fraction(str(end)) - Fraction(str(start)) < Fraction(1, 80):
         raise InvalidRead("音频区间不得短于 12.5 毫秒。")
+    # 16 位单声道 WAV 的文件头占 44 字节，在分配采样缓冲区前核对编码后的数据地址。
+    size = _inline_size(AUDIO_PREFIX, 44 + count * 2)
+    if size > MAX_ITEM_BYTES:
+        raise InvalidRead("音频数据地址超过 50 MiB，请缩短读取区间。")
+    if size > budget:
+        raise InvalidRead(NO_SPACE)
     pcm = bytearray(count * 2)
     written = 0
 
@@ -149,7 +168,7 @@ def _audio(container, stream, origin, start, end):
     return wav
 
 
-def read(path, call):
+def read(path, call, max_inline_bytes):
     import av
 
     if not path.is_file():
@@ -181,8 +200,6 @@ def read(path, call):
         end = min(duration, _number(call.get("end_seconds")))
         if start < 0 or end <= start:
             raise InvalidRead("读取区间为空或超出媒体时长。")
-        if end - start > MAX_SECONDS:
-            raise InvalidRead(f"单次读取区间不得超过 {MAX_SECONDS} 秒。")
         modes = call.get("modalities")
         if not isinstance(modes, list) or not 1 <= len(modes) <= 2 or any(
             mode not in ("frames", "audio") for mode in modes
@@ -193,11 +210,12 @@ def read(path, call):
             raise InvalidRead("压缩参数不在有效范围内。")
         origin = Fraction(container.start_time or 0, av.time_base)
         result = {}
-        budget = MAX_BYTES
+        budget = max_inline_bytes
         if "audio" in modes and audio is not None:
-            wav = _audio(container, audio, origin, start, end)
-            budget -= wav.getbuffer().nbytes
-            result["audio"] = {"start_seconds": start, "audio_url": _inline("audio/wav", wav)}
+            with _audio(container, audio, origin, start, end, budget) as wav:
+                url = _inline(AUDIO_PREFIX, wav)
+            budget -= len(url)
+            result["audio"] = {"start_seconds": start, "audio_url": url}
         if "frames" in modes:
             if visual is None:
                 raise InvalidRead("源文件没有视频轨。")

@@ -408,6 +408,12 @@ export {
   type ToolContribution,
 } from './domain/plugin-manifest.ts'
 export {
+  MAX_CYCLE_WIDTH,
+  type ProgressEvidence,
+  REQUIRED_REPEATS,
+  repeatsNoProgress,
+} from './domain/progress.ts'
+export {
   RECOVERY_WAITS_MS,
   RESEND_LIMIT,
   type RetryWait,

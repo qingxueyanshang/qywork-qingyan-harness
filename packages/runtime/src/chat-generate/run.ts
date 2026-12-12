@@ -54,6 +54,7 @@ import {
   type ModelRef,
   type QyConfig,
   type ResolvedModel,
+  resolvedProfile,
   resolveModel,
   savedDisplayName,
 } from '../config.ts'
@@ -231,13 +232,7 @@ export async function runChatGeneration(
     return { ok: false, message: `接口 ${target.provider} 未配置 API Key，请在设置 → 模型中填写` }
   }
   const adapter = buildAdapter({
-    kind: target.kind,
-    apiKey: target.apiKey ?? '',
-    model: target.model,
-    ...(target.baseUrl ? { baseUrl: target.baseUrl } : {}),
-    ...(target.headers ? { headers: target.headers } : {}),
-    ...(target.spec ? { spec: target.spec } : {}),
-    ...(target.transport ? { transport: target.transport } : {}),
+    ...resolvedProfile(target),
     ...videoReaderFor(deps.office, call.workspaceRoot, config, signal),
   })
   const videos = new Map<MediaInput, ContentBlock[]>()

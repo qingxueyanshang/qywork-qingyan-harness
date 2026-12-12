@@ -36,8 +36,10 @@ def write_json(path, data) -> None:
     """先写临时文件再替换：读取方只会读取到完整的 JSON。"""
     path = Path(path)
     tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2, default=str), "utf-8")
     try:
+        # 逐项写入，避免在内存中同时保留全部音画、完整 JSON 字符串和整份编码结果。
+        with tmp.open("w", encoding="utf-8") as output:
+            json.dump(data, output, ensure_ascii=False, indent=2, default=str)
         # Windows 上目标刚被其他进程（杀毒软件、索引服务）短暂打开时替换报「拒绝访问」（WinError 5），
         # 对方随即关闭文件：稍候重试，合计约 1.5 秒后仍失败才报错。
         for wait in (0.05, 0.1, 0.2, 0.4, 0.8, None):

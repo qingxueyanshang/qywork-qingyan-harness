@@ -50,8 +50,9 @@ def make_av(path):
                 mux.mux(packet)
 
 
-def invoke(path, call):
-    request = {"action": "video_read", "call_dir": str(path.parent), "path": str(path), "call": call}
+def invoke(path, call, budget=64 * 1024 * 1024):
+    request = {"action": "video_read", "call_dir": str(path.parent), "path": str(path), "call": call,
+               "max_inline_bytes": budget}
     source = path.parent / "request.json"
     source.write_text(json.dumps(request), "utf-8")
     worker.main(["worker.py", str(source)])
@@ -142,6 +143,31 @@ class NativeVideoTest(unittest.TestCase):
             self.assertAlmostEqual(invoke(path, META)["duration_seconds"], 6, delta=0.1)
             self.assertEqual([f["timestamp_seconds"] for f in invoke(path, READ)["frames"]], [1, 1.5, 2, 2.5])
 
+    def test_sparse_sampling_past_five_minutes(self):
+        with TempDir() as d:
+            path = d / "long.mp4"
+            make_clip(path, fps=1, seconds_each=120, size=(32, 24))
+            call = dict(READ, start_seconds=0, end_seconds=360, frames={"fps": 1 / 60})
+            frames = invoke(path, call)["frames"]
+            self.assertEqual([f["timestamp_seconds"] for f in frames], list(range(0, 360, 60)))
+            call["frames"] = {"fps": 1}
+            self.assertEqual(len(invoke(path, call)["frames"]), 360)
+
+    def test_inline_limit_counts_encoded_bytes_and_both_prefixes(self):
+        with TempDir() as d:
+            path = d / "both.mp4"
+            make_av(path)
+            call = dict(READ, modalities=["frames", "audio"])
+            full = invoke(path, call)
+            wav_length = len(full["audio"]["audio_url"])
+            budget = wav_length + sum(len(f["image_url"]) for f in full["frames"])
+            self.assertEqual(invoke(path, call, budget), full)
+            self.assertEqual(invoke(path, call, budget - 1), native_video.NO_SPACE)
+            with patch.object(native_video, "bytearray", side_effect=AssertionError, create=True):
+                self.assertEqual(invoke(path, call, wav_length - 1), native_video.NO_SPACE)
+                with patch.object(native_video, "MAX_ITEM_BYTES", wav_length - 1):
+                    self.assertIn("50 MiB", invoke(path, call))
+
     def test_invalid_or_excessive_reads(self):
         with TempDir() as d:
             path = d / "private.mp4"
@@ -150,7 +176,7 @@ class NativeVideoTest(unittest.TestCase):
                         {"start_seconds": False}, {"start_seconds": 1e200}, {"end_seconds": float("inf")},
                         {"modalities": []}, {"modalities": ["audio", "audio"]}, {"modalities": ["text"]},
                         {"frames": None}, {"frames": {"fps": 0}}, {"frames": {"fps": 1e200}},
-                        {"frames": {"fps": 200}}, {"compression": -1}, {"compression": 2},
+                        {"frames": {"fps": 241}}, {"compression": -1}, {"compression": 2},
                         {"frames": {"fps": 1, "size": {"width": 2**32 - 1, "height": 2**32 - 1}}},
                         {"frames": {"fps": 1, "crop": {"width": 170, "height": 40, "x": 1, "y": 1}}},
                         {"frames": {"fps": 1, "size": {"width": 3.5, "height": 1}}}]:
@@ -158,10 +184,13 @@ class NativeVideoTest(unittest.TestCase):
                     diagnostic = invoke(path, {**READ, **bad})
                     self.assertIsInstance(diagnostic, str)
                     self.assertNotIn(path.name, diagnostic)
-            with patch.object(native_video, "MAX_BYTES", 1):
-                self.assertIsInstance(invoke(path, READ), str)
-            with patch.object(native_video, "MAX_SECONDS", 1):
-                self.assertIsInstance(invoke(path, READ), str)
+            self.assertEqual(invoke(path, READ, 1), native_video.NO_SPACE)
+            with patch.object(native_video, "MAX_OUTPUT_PIXELS", 160 * 120 * 4 - 1):
+                self.assertIn("总像素", invoke(path, READ))
+            with patch.object(native_video, "MAX_ITEM_BYTES", 1):
+                self.assertIn("单张画面", invoke(path, READ))
+            fast = invoke(path, dict(READ, frames={"fps": 200}))
+            self.assertEqual(len(fast["frames"]), 20)
 
     def test_reject_external_references_and_do_not_expose_paths(self):
         with TempDir() as d:

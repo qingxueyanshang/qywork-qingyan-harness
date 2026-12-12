@@ -22,6 +22,9 @@ import type { ProviderTransportReading } from '@qywork/core'
  */
 export const CLOUD_REQUEST_ID_HEADER = 'x-qywork-request-id'
 
+/** 云端模型网关接收的完整请求体（UTF-8 字节），与网关入口共用。 */
+export const CLOUD_MAX_REQUEST_BYTES = 64 * 1024 * 1024
+
 export interface TransportTrace {
   sentAt: number
   status: number | null

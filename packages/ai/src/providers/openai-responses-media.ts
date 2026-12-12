@@ -1,4 +1,10 @@
 /** Responses 原生媒体的作用域是一条 stream。只有输入中的视频块能建立本地路径映射。 */
+import {
+  MAX_CYCLE_WIDTH,
+  type ProgressEvidence,
+  REQUIRED_REPEATS,
+  repeatsNoProgress,
+} from '@qywork/core'
 import { classifyProviderError, ProviderError } from '../errors.ts'
 import { type ContentBlock, imageData, type MediaSource, type ProviderProfile } from '../types.ts'
 
@@ -6,11 +12,34 @@ type Item = Record<string, unknown>
 
 // 无状态续接每次重发此前全部媒体。协议要求含前缀的图像和音频 data URL 合计小于 512 MiB。
 const INLINE_LIMIT = 512 * 1024 * 1024
-// 续接会再次发出模型请求。一次响应内的多个片段只产生一次续接。
-const MAX_CONTINUATIONS = 64
-// 仅累计本机读取器的运行时间，响应等待和视频播放时长不计入。
-const VIDEO_READER_MS = 10 * 60_000
-const VIDEO_READER_TIMEOUT = '本次请求的本地视频读取累计达到 10 分钟，请分段处理'
+const NO_SPACE = '本次请求的剩余空间不足，请缩短读取区间、降低帧率或使用已有结果。'
+
+/** 按实际读取参数与返回内容判重。忽略每次都会变化的调用标识，不再复制整段 Base64。 */
+function readFingerprint(call: Item, result: Item | string): string {
+  const frames = call.frames as { fps?: number; crop?: Item; size?: Item } | undefined
+  const crop = frames?.crop
+  const size = frames?.size
+  const args =
+    call.type === 'video_metadata_call'
+      ? []
+      : [
+          call.start_seconds,
+          call.end_seconds,
+          Array.isArray(call.modalities) ? [...call.modalities].sort() : null,
+          frames?.fps,
+          crop?.x,
+          crop?.y,
+          crop?.width,
+          crop?.height,
+          size?.width,
+          size?.height,
+          call.compression,
+        ]
+  const value = JSON.stringify([call.type, call.video_id, args, result], (key, v) =>
+    key === 'image_url' || key === 'audio_url' ? Bun.hash(v).toString(36) : v,
+  )
+  return Bun.hash(value).toString(36)
+}
 
 export function mediaError(message: string): ProviderError {
   return new ProviderError({ provider: 'openai_responses', code: 'invalid_request', message })
@@ -25,28 +54,23 @@ async function readVideo(
   reader: NonNullable<ProviderProfile['videoReader']>,
   path: string,
   call: Item,
-  remainingMs: number,
-  parent?: AbortSignal,
+  maxInlineBytes: number,
+  signal?: AbortSignal,
 ): Promise<Item | string> {
-  if (remainingMs <= 0) throw mediaError(VIDEO_READER_TIMEOUT)
-  const deadline = new AbortController()
-  const signal = parent ? AbortSignal.any([parent, deadline.signal]) : deadline.signal
-  const timer = setTimeout(() => deadline.abort(), Math.ceil(remainingMs))
+  if (!signal) return reader(path, call, signal, maxInlineBytes)
   const aborted = Promise.withResolvers<never>()
   const abort = () => aborted.reject(signal.reason)
   signal.addEventListener('abort', abort, { once: true })
   try {
     signal.throwIfAborted()
-    const result = await Promise.race([reader(path, call, signal), aborted.promise])
+    const result = await Promise.race([reader(path, call, signal, maxInlineBytes), aborted.promise])
     signal.throwIfAborted()
     return result
   } catch (err) {
-    if (parent?.aborted)
+    if (signal.aborted)
       throw classifyProviderError('openai_responses', new DOMException('已取消', 'AbortError'))
-    if (deadline.signal.aborted) throw mediaError(VIDEO_READER_TIMEOUT)
     throw err
   } finally {
-    clearTimeout(timer)
     signal.removeEventListener('abort', abort)
   }
 }
@@ -56,8 +80,7 @@ export class ResponsesMedia {
   private readonly calls = new Set<string>()
   private readonly observations: Item[] = []
   private inlineBytes = 0
-  private continuations = 0
-  private readerMs = VIDEO_READER_MS
+  private readonly progress: ProgressEvidence[] = []
 
   constructor(
     private readonly audio = false,
@@ -131,12 +154,10 @@ export class ResponsesMedia {
     output: Item[],
     calls: Item[],
     signal?: AbortSignal,
+    remainingBytes = Number.POSITIVE_INFINITY,
   ): Promise<void> {
     const reader = this.reader
     if (!reader || !this.hasVideo) throw mediaError('当前请求未声明视频读取工具')
-    if (++this.continuations > MAX_CONTINUATIONS) {
-      throw mediaError(`视频读取的模型续接次数超过上限 ${MAX_CONTINUATIONS}`)
-    }
     const pending = calls.map((call) => {
       const read = call.type === 'video_read_call'
       if (call.execution !== 'client' && !(read && call.execution == null)) {
@@ -158,16 +179,43 @@ export class ResponsesMedia {
       return { call, source, read }
     })
 
-    for (const item of output) {
-      input.push(item.type === 'video_read_call' ? { ...item, execution: 'client' } : item)
+    // 已序列化的请求包含整个旧 input。新增的每一项占用一个逗号和自身的 UTF-8 字节。
+    const charge = (item: Item) => {
+      if (!Number.isFinite(remainingBytes)) return
+      remainingBytes -= 1 + Buffer.byteLength(JSON.stringify(item))
+      if (remainingBytes < 0) throw mediaError('视频续接超过网关请求体上限，请分次分析')
     }
+    for (const item of output) {
+      const entry = item.type === 'video_read_call' ? { ...item, execution: 'client' } : item
+      charge(entry)
+      input.push(entry)
+    }
+    const batch: string[] = []
     for (const { call, source, read } of pending) {
       if (source.check && !(await source.check()))
         throw mediaError('视频已变化或无权读取，请重新读取')
-      const start = performance.now()
-      const result = await readVideo(reader, source.path, call, this.readerMs, signal)
-      this.readerMs -= performance.now() - start
-      if (this.readerMs <= 0) throw mediaError(VIDEO_READER_TIMEOUT)
+      const room = Math.min(INLINE_LIMIT - 1 - this.inlineBytes, remainingBytes)
+      let result = await readVideo(reader, source.path, call, room, signal)
+      const entry = {
+        type: read ? 'video_read_call_output' : 'video_metadata_call_output',
+        execution: 'client',
+        call_id: call.call_id,
+        ...(read ? { status: 'completed' } : {}),
+        output: result,
+      }
+      // 不再序列化整份媒体。数据地址为 ASCII，JSON 外壳另计；超出时允许模型改取较小的片段。
+      if (read && typeof result !== 'string' && Number.isFinite(remainingBytes)) {
+        let inline = 0
+        const envelope = JSON.stringify(entry, (key, value) => {
+          if (key !== 'image_url' && key !== 'audio_url') return value
+          inline += Buffer.byteLength(value)
+          return ''
+        })
+        const bytes = 1 + Buffer.byteLength(envelope) + inline
+        if (bytes > remainingBytes) entry.output = result = NO_SPACE
+        else remainingBytes -= bytes
+      }
+      if (!read || typeof result === 'string') charge(entry)
       if (typeof result === 'string') {
         if (!read) throw mediaError(`无法读取视频元数据：${result}`)
         if (!result.trim() || result.length > 2000) throw mediaError('视频读取诊断信息长度无效')
@@ -178,13 +226,13 @@ export class ResponsesMedia {
         for (const frame of frames) this.account(frame.image_url)
         if (audio) this.account(audio.audio_url)
       }
-      input.push({
-        type: read ? 'video_read_call_output' : 'video_metadata_call_output',
-        execution: 'client',
-        call_id: call.call_id,
-        ...(read ? { status: 'completed' } : {}),
-        output: result,
-      })
+      batch.push(readFingerprint(call, result))
+      input.push(entry)
     }
+    // 一批读取是一次模型决策，不把同批的多个片段计为多次重复。
+    this.progress.push({ cycle: Bun.hash(batch.join(',')).toString(36), noProgress: true })
+    if (this.progress.length > MAX_CYCLE_WIDTH * REQUIRED_REPEATS) this.progress.shift()
+    if (repeatsNoProgress(this.progress))
+      throw mediaError('视频读取参数和结果连续重复，未取得新内容，已停止续接')
   }
 }

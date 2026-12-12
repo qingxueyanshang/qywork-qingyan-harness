@@ -441,7 +441,7 @@ export type StopReason =
   | 'completed'
   /**
    * 无进展循环：连续三次出现相同的执行周期、相同的结果或待办快照，且没有任何副作用。
-   * 判据见 `@qywork/agent` 的 `repeatsNoProgress`。执行循环没有回合总上限；
+   * 判据见 `progress.ts` 的 `repeatsNoProgress`。执行循环没有回合总上限；
    * 无进展的循环必须由该进展判据识别，不能以固定步数中止正常的长任务。
    */
   | 'no_progress'

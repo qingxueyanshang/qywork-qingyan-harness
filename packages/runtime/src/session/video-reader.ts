@@ -12,7 +12,7 @@ export function videoReaderFor(
 ): Pick<ProviderProfile, 'videoReader'> {
   if (!office?.videoDecoder || !office.enabled() || !workspaceRoot) return {}
   return {
-    async videoReader(path, call, requestSignal) {
+    async videoReader(path, call, requestSignal, maxInlineBytes) {
       if (!office.enabled()) return '视频解码已关闭。'
       const active = requestSignal ? AbortSignal.any([signal, requestSignal]) : signal
       active.throwIfAborted()
@@ -26,7 +26,7 @@ export function videoReaderFor(
         secrets: collectSecrets(config),
       }
       try {
-        return await readNativeVideo(scope, office, path, call)
+        return await readNativeVideo(scope, office, path, call, maxInlineBytes)
       } finally {
         await releaseMediaRun(scope)
       }

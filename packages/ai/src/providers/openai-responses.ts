@@ -93,6 +93,7 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
     return { effort, audio, video, ...(video ? { mediaPaths: true, mediaUploadAbove: 0 } : {}) }
   }
   private readonly videoReader: ProviderProfile['videoReader']
+  private readonly maxRequestBytes: number
   readonly spec: ModelSpec
   private readonly baseUrl: string
   private readonly headers: Record<string, string>
@@ -102,6 +103,7 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
   constructor(profile: ProviderProfile, spec: ModelSpec) {
     this.spec = spec
     this.videoReader = profile.videoReader
+    this.maxRequestBytes = profile.maxRequestBytes ?? Number.POSITIVE_INFINITY
     // 与兼容协议使用同一归一规则：缺少 `/v1` 的地址在多数第三方接口上会返回 200 的网页，
     // 而该失败是静默的（0 事件、0 token、记为正常完成）。
     this.baseUrl = normalizeBaseUrl(profile.baseUrl)
@@ -126,7 +128,13 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
     for (;;) {
       const next = yield* this.streamResponse(req, body, continuation, media.hasVideo)
       if (!next) return
-      await media.appendResults(body.input, next.output, next.calls, req.signal)
+      await media.appendResults(
+        body.input,
+        next.output,
+        next.calls,
+        req.signal,
+        next.remainingBytes,
+      )
       continuation = true
     }
   }
@@ -139,10 +147,17 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
     hasVideo: boolean,
   ): AsyncGenerator<
     ProviderEvent,
-    { output: Record<string, unknown>[]; calls: Record<string, unknown>[] } | null,
+    {
+      output: Record<string, unknown>[]
+      calls: Record<string, unknown>[]
+      remainingBytes: number
+    } | null,
     unknown
   > {
     const payload = JSON.stringify({ ...body, stream: true })
+    const requestBytes = hasVideo ? Buffer.byteLength(payload) : 0
+    if (requestBytes > this.maxRequestBytes)
+      throw mediaError('视频请求超过网关请求体上限，请分次分析')
     yield {
       type: 'request_prepared',
       measuredInputTokens: estimateRequestForSpec(req, this.spec),
@@ -151,7 +166,7 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
         ? {
             continuation: {
               payloadHash: Bun.CryptoHasher.hash('sha256', payload, 'hex'),
-              requestBytes: Buffer.byteLength(payload),
+              requestBytes,
             },
           }
         : {}),
@@ -445,7 +460,8 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
       yield { type: 'usage', usage: settleUsage(usage) }
       if (!completed) throw mediaError('视频调用所在的响应未完成，无法续接')
       if (partial.size) throw mediaError('同一响应同时包含视频读取和普通工具调用，无法分别提交结果')
-      return { output, calls: videoCalls }
+      // 续接只追加条目，已发送的前缀按真实字节扣除。请求号仅用于记账。
+      return { output, calls: videoCalls, remainingBytes: this.maxRequestBytes - requestBytes }
     }
     let calls: WireToolCall[]
     try {

@@ -25,10 +25,14 @@ import type {
   StepId,
   StopReason,
 } from '@qywork/core'
-import { envelopeHeadTokens } from '@qywork/core'
+import {
+  envelopeHeadTokens,
+  MAX_CYCLE_WIDTH,
+  type ProgressEvidence,
+  repeatsNoProgress,
+} from '@qywork/core'
 import { type SummaryTrace, stepStamp } from '../compaction.ts'
 import { EventQueue } from '../event-queue.ts'
-import { MAX_CYCLE_WIDTH, type ProgressEvidence, repeatsNoProgress } from '../progress.ts'
 import type { ToolContextBase, ToolRegistry } from '../registry.ts'
 import { type CompactThreshold, envelopeHashOf, measureRequest, runDensity } from './request.ts'
 import type { CompactionPort, LoopDeps, LoopPersistence, RunInput } from './types.ts'

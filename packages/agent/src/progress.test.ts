@@ -7,12 +7,8 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import {
-  cycleFingerprint,
-  MAX_CYCLE_WIDTH,
-  type ProgressEvidence,
-  repeatsNoProgress,
-} from './progress.ts'
+import { MAX_CYCLE_WIDTH, type ProgressEvidence, repeatsNoProgress } from '@qywork/core'
+import { cycleFingerprint } from './progress.ts'
 
 function ev(action: string, result: string, noProgress = true): ProgressEvidence {
   return { cycle: `${action}|${result}`, noProgress }

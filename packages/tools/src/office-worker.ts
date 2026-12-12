@@ -345,6 +345,7 @@ export async function readNativeVideo(
   port: OfficePort,
   path: string,
   call: Record<string, unknown>,
+  maxInlineBytes: number,
 ): Promise<Record<string, unknown> | string> {
   if (scope.signal.aborted) return '视频读取已取消。'
   if (!port.videoDecoder || !port.enabled()) return '本地视频解码不可用。'
@@ -384,7 +385,7 @@ export async function readNativeVideo(
       params.frames = selected
     }
   }
-  const request = { action: 'video_read', path, call: params }
+  const request = { action: 'video_read', path, call: params, max_inline_bytes: maxInlineBytes }
   const failure = '本地视频读取失败。'
   let run: WorkerRun | undefined
   try {

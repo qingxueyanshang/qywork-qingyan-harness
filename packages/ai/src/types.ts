@@ -81,11 +81,15 @@ export interface TransportCapabilities {
 
 export interface ProviderProfile {
   kind: ProviderKind
+  /** 已知的传输层请求体上限；未声明时只遵循协议限制。 */
+  maxRequestBytes?: number
   /** 按模型请求读取客户端视频片段；路径由本次请求中的本地视频引用解析。 */
   videoReader?: (
     path: string,
     call: Record<string, unknown>,
-    signal?: AbortSignal,
+    signal: AbortSignal | undefined,
+    /** 由本地请求计算，不能采用模型返回的数值。 */
+    maxInlineBytes: number,
   ) => Promise<Record<string, unknown> | string>
   /**
    * 仅当 baseUrl 指向本机回环地址时允许为空（本地模型服务无需鉴权）。

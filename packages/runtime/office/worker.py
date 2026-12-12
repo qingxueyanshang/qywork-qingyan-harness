@@ -573,7 +573,7 @@ def do_video_read(req, resp):
     import native_video
 
     try:
-        resp["output"] = native_video.read(Path(req["path"]), req["call"])
+        resp["output"] = native_video.read(Path(req["path"]), req["call"], req["max_inline_bytes"])
         resp["ok"] = True
         return
     except native_video.InvalidRead as e:
