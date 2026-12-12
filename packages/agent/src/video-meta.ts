@@ -1,7 +1,7 @@
 /**
  * 视频文件的字节数、时长与画面尺寸。只读取容器索引，不解码画面：ISO 媒体容器（mp4 / mov / m4v）的 `moov`，
  * Matroska（mkv / webm）开头的 `Info` 与 `Tracks`。容器按文件开头的标识字节判断，不按扩展名判断。
- * 估算、投递额度与画布尺寸共用；同步读取，因为请求装配（`toolResultContent`）与压缩的单元估算都是同步的。
+ * 估算、投递额度与画布尺寸共用。同步读取只扫描有限数量的索引窗口，不按媒体总长度分配内存。
  */
 
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
@@ -10,6 +10,9 @@ import { matroskaMetadataOf, mediaBoxAt, movieMetadataOf } from '@qywork/core'
 
 /** `moov` 只存储索引，长视频也在数 MB 以内；超过此值视为异常文件，不读取。 */
 const MAX_MOOV = 64 * 1024 * 1024
+// 连续的小块共用一个窗口。跳过媒体数据不消耗扫描额度，块头最多读取 1 MiB。
+const HEADER_WINDOW = 4096
+const HEADER_WINDOWS = 256
 /** Matroska 的 `Info` 与 `Tracks` 位于第一个 `Cluster` 之前，文件开头这一段足以包含它们。 */
 const MATROSKA_HEAD = 1024 * 1024
 const EBML_MAGIC = [0x1a, 0x45, 0xdf, 0xa3]
@@ -37,16 +40,24 @@ export function movieMetadataOfFile(abs: string): ReturnType<typeof movieMetadat
 }
 
 function moovOf(fd: number, total: number): ReturnType<typeof movieMetadataOf> | null {
-  const head = new Uint8Array(16)
+  const head = new Uint8Array(HEADER_WINDOW)
+  let start = 0
+  let end = 0
+  let windows = 0
   let at = 0
   while (at + 8 <= total) {
-    readSync(fd, head, 0, 16, at)
-    const box = mediaBoxAt(head, 0, total - at)
+    if (at + Math.min(16, total - at) > end) {
+      if (++windows > HEADER_WINDOWS) return null
+      start = at
+      end = start + readSync(fd, head, 0, head.length, start)
+      if (end - start < Math.min(16, total - at)) return null
+    }
+    const box = mediaBoxAt(head, at - start, total - at)
     if (!box) return null
     if (box.type === 'moov') {
       if (box.size > MAX_MOOV) return null
       const body = new Uint8Array(box.size - box.header)
-      readSync(fd, body, 0, body.length, at + box.header)
+      if (readSync(fd, body, 0, body.length, at + box.header) !== body.length) return null
       return movieMetadataOf(body)
     }
     at += box.size

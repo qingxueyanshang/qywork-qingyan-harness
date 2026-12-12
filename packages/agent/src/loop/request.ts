@@ -4,7 +4,8 @@
  */
 
 import { statSync } from 'node:fs'
-import { readFile, stat } from 'node:fs/promises'
+import { open, readFile, stat } from 'node:fs/promises'
+import { relative } from 'node:path'
 import type {
   AudioMeta,
   AudioRule,
@@ -41,7 +42,7 @@ import type { ContextBreakdown, ProviderRequestConfiguration, RunUsage } from '@
 import { COMPACT_TRIGGER_FLOOR, compactTierOf, emptyBreakdown, mimeOf } from '@qywork/core'
 import { type EnvelopeItem, isStoredToolImage } from '@qywork/store'
 import { IMAGES_OMITTED } from '../compaction.ts'
-import { audioMetaOf } from '../media-duration.ts'
+import { type MediaPathPort, mediaFileVersion } from '../ports/media-path.ts'
 import type { SinkPort, ToolRegistry } from '../registry.ts'
 import { videoMetaOf } from '../video-meta.ts'
 import { THUMBNAIL_BYTES, thumbnailOf } from './thumbnail.ts'
@@ -226,7 +227,9 @@ function referenceExpansion(req: ChatRequest, video?: VideoRule | null): number 
         b.source.kind === 'resource'
           ? b.source.bytes
           : b.source.kind === 'path'
-            ? Bun.file(b.source.path).size
+            ? b.type === 'image'
+              ? Bun.file(b.source.path).size
+              : (b.meta?.bytes ?? null)
             : null
       if (bytes === null) continue
       extra += BASE64_SOURCE_FRAME + Math.ceil(bytes / 3) * 4 - JSON.stringify(b.source).length
@@ -455,7 +458,8 @@ export function toolMessageContent(
   },
 ): string | ContentBlock[] {
   const resources = (outcome.resources ?? []).flatMap((r) => (r.resourceId ? [r.resourceId] : []))
-  const result = envelopeResult(outcome.data)
+  const data = toolMediaData(tool, outcome.data)
+  const result = envelopeResult(data)
   return toolResultContent(
     JSON.stringify({
       tool,
@@ -467,8 +471,20 @@ export function toolMessageContent(
       // 图像字节只放入图像块，其他结果保留在信封中。
       ...(result ? { result } : {}),
     }),
-    outcome.data,
+    data,
   )
+}
+
+/** 路径媒体仅由内置文件读取及其历史记录提供。工具身份取自宿主，不采信第三方结果中的声明。 */
+export function toolMediaData(tool: string | null, data: Record<string, unknown> | undefined) {
+  if (!data || (!('videos' in data) && !('audios' in data))) return data
+  if (
+    tool === 'read_file' ||
+    (tool === 'read_history' && (data.tool === 'read_file' || data.tool === 'read_history'))
+  )
+    return data
+  const { videos: _videos, audios: _audios, ...rest } = data
+  return rest
 }
 
 /**
@@ -477,7 +493,7 @@ export function toolMessageContent(
  * 信封 JSON 不得改动：估算（`breakdownOf`）与收纳（`condenseMessage`）都依赖解析它。
  * 附带文本块、图片、视频与音频依次作为内容块放在信封之后，不写入信封。
  *
- * 图像块使用正文库引用或 base64，音视频块带路径与同步读取的元数据。
+ * 图像块使用正文库引用或 base64，音视频块带已记录的元数据，投影不打开源文件。
  * 本函数须为同步函数，投影侧（`runtime/transcript.ts` 的 `toolContent`）才能用同一形状重建历史：
  * 投影侧有一个同步调用方（压缩的单元装配），读取正文会使整条调用链变为 async。
  *
@@ -498,20 +514,16 @@ export function toolResultContent(
     ...texts,
     ...images.map((i): ContentBlock => ({ type: 'image', mimeType: i.mime, source: i.source })),
     ...videos.map(
-      (v): ContentBlock => ({
-        type: 'video',
-        mimeType: v.mime,
-        source: { kind: 'path', path: v.path },
-        meta: videoMetaOf(v.path),
-      }),
+      ({ path, mime, meta, version }): ContentBlock =>
+        version && meta
+          ? { type: 'video', mimeType: mime, source: { kind: 'path', path, version }, meta }
+          : missingMediaVersion(path),
     ),
     ...audios.map(
-      ({ path, mime }): ContentBlock => ({
-        type: 'audio',
-        mimeType: mime,
-        source: { kind: 'path', path },
-        meta: audioMetaOf(path),
-      }),
+      ({ path, mime, meta, version }): ContentBlock =>
+        version && meta
+          ? { type: 'audio', mimeType: mime, source: { kind: 'path', path, version }, meta }
+          : missingMediaVersion(path),
     ),
   ]
 }
@@ -550,36 +562,31 @@ export function textsOf(data: Record<string, unknown> | undefined): DeclaredText
   return out
 }
 
-/**
- * `outcome.data.videos` 中的视频：工作区内的绝对路径与 MIME 类型。
- *
- * 视频只记录路径、不记录字节：视频通常有数十至上百 MB，写入执行记录的代价过大；发出前由 `materialize`
- * 按模型能力读取字节或替换为文本说明。生成的视频写入磁盘时不覆盖已有文件，因此路径指向的始终是读取时的内容。
- */
-export function videosOf(
-  data: Record<string, unknown> | undefined,
-): { path: string; mime: string }[] {
-  return mediaPathsOf(data?.videos, 'video/mp4')
-}
-
-export function audiosOf(
-  data: Record<string, unknown> | undefined,
-): { path: string; mime: string }[] {
-  return mediaPathsOf(data?.audios)
-}
-
-function mediaPathsOf(raw: unknown, fallback?: string): { path: string; mime: string }[] {
-  if (!Array.isArray(raw)) return []
-  const out: { path: string; mime: string }[] = []
-  for (const item of raw) {
-    if (!item || typeof item !== 'object') continue
-    const { path, mime } = item as { path?: unknown; mime?: unknown }
-    if (typeof path === 'string' && path) {
-      out.push({ path, mime: typeof mime === 'string' ? mime : (fallback ?? mimeOf(path)) })
-    }
+function missingMediaVersion(path: string): ContentBlock {
+  return {
+    type: 'text',
+    text: `［媒体 ${path}：无法确认读取时的文件版本，请用 read_file 重新读取］`,
   }
-  return out
 }
+
+/** 元数据和文件版本必须来自同一次读取，不在回放时用当前位置的文件补齐。 */
+type MediaRecord<T> = { path: string; mime: string; version?: string; meta?: T | null }
+
+export function videosOf(data: Record<string, unknown> | undefined) {
+  return mediaPathsOf<VideoMeta>(data?.videos)
+}
+
+export function audiosOf(data: Record<string, unknown> | undefined) {
+  return mediaPathsOf<AudioMeta>(data?.audios)
+}
+
+function mediaPathsOf<T>(raw: unknown): MediaRecord<T>[] {
+  if (!Array.isArray(raw)) return []
+  return raw.filter(
+    (item) => typeof item?.path === 'string' && !!item.path && typeof item.mime === 'string',
+  )
+}
+
 /**
  * 请求中携带的媒体（工具结果与用户消息中的图像、视频块）的字节上限，以及超限后换出的目标值。
  *
@@ -681,8 +688,7 @@ export function videoRangeCause(meta: VideoMeta, range: VideoRange): string | nu
   if (why === 'bytes') {
     return `该视频 ${(meta.bytes / 1024 / 1024).toFixed(1)} MB，超出请求中可保留的媒体上限，且当前接口不支持上传`
   }
-  if (why === 'unknown')
-    return '该视频的容器中无法读取时长或画面尺寸（录制时未写入时长，或文件不完整），接口无法解析'
+  if (why === 'unknown') return '本机无法读取时长或画面尺寸'
   if (why === 'short') return `该视频时长 ${seconds}，短于当前模型接受的 ${range.minSeconds} 秒`
   if (why === 'long') return `该视频时长 ${seconds}，长于当前模型接受的 ${range.maxSeconds} 秒`
   return null
@@ -711,7 +717,7 @@ function blockBytes(b: ContentBlock, caps: InputMediaCapabilities): number {
   if (b.source.kind !== 'path') return 0
   // 文件已不存在：`materialize` 会将其替换为一行说明，不计媒体字节。
   if (b.type === 'video') {
-    const meta = videoMetaOf(b.source.path)
+    const meta = b.meta ?? videoMetaOf(b.source.path)
     return meta && videoDelivery(meta, caps.video, caps.mediaUploadAbove) === 'inline'
       ? meta.bytes
       : 0
@@ -1179,7 +1185,7 @@ export function audioCause(
 type AudioBlock = Extract<ContentBlock, { type: 'audio' }>
 function audioMetadata(b: AudioBlock): AudioMeta | null {
   const s = b.source
-  if (s.kind === 'path') return audioMetaOf(s.path)
+  if (s.kind === 'path') return b.meta ?? null
   if (s.kind === 'url') return null
   const bytes = s.kind === 'resource' ? s.bytes : Buffer.byteLength(s.data, 'base64')
   return { bytes, seconds: b.meta?.seconds ?? null }
@@ -1243,12 +1249,15 @@ export async function materialize(
   req: ChatRequest,
   capabilities: InputMediaCapabilities,
   sink: SinkPort | null,
+  resolveMedia?: MediaPathPort | null,
 ): Promise<ChatRequest> {
   if (!req.messages.some((m) => typeof m.content !== 'string')) return req
   const messages = await Promise.all(
     projectAudio(req.messages, capabilities).map(async (m) => {
       if (typeof m.content === 'string') return m
-      const blocks = await Promise.all(m.content.map((b) => loadBlock(b, capabilities, sink)))
+      const blocks = await Promise.all(
+        m.content.map((b) => loadBlock(b, capabilities, sink, resolveMedia)),
+      )
       return { ...m, content: blocks }
     }),
   )
@@ -1259,6 +1268,7 @@ async function loadBlock(
   b: ContentBlock,
   capabilities: InputMediaCapabilities,
   sink: SinkPort | null,
+  resolveMedia?: MediaPathPort | null,
 ): Promise<ContentBlock> {
   if (b.type === 'text') return b
   const label = b.type === 'image' ? '图片' : b.type === 'audio' ? '音频' : '视频'
@@ -1315,10 +1325,20 @@ async function loadBlock(
     return { ...b, source: { kind: 'base64', data: Buffer.from(body).toString('base64') } }
   }
   if (b.source.kind !== 'path') return b
-  const { path } = b.source
+  const { path, version } = b.source
+  const changed = () => note('文件已变化或无权读取，请用 read_file 重新读取')
+  const check = async () => {
+    const allowed = await resolveMedia?.(path).catch(() => null)
+    if (!allowed || relative(path, allowed)) return false
+    if (!version) return true
+    const info = await stat(path).catch(() => null)
+    return !!info?.isFile() && mediaFileVersion(info) === version
+  }
+  const guarded = !!version || (!!resolveMedia && b.type !== 'image')
+  if (guarded && !(await check())) return changed()
 
   if (b.type === 'video') {
-    const meta = videoMetaOf(path)
+    const meta = version ? b.meta : videoMetaOf(path)
     if (!meta) return note('已不存在')
     const range = capabilities.video?.accepts
     const cause = range ? videoRangeCause(meta, range) : null
@@ -1330,14 +1350,26 @@ async function loadBlock(
     const info = await stat(path).catch(() => null)
     if (!info?.isFile()) return note('已不存在')
   }
-  if (b.type === 'video' && capabilities.mediaPaths) return b
-  const bytes = await readFile(path).catch(() => null)
-  if (!bytes) return note('读取失败')
-  if (b.type === 'audio' && b.meta?.bytes !== bytes.length)
-    return note('文件已变化，未发送音频内容，请重新读取')
-  return {
-    ...b,
-    source: { kind: 'base64', data: bytes.toString('base64') },
+  if (b.type === 'video' && capabilities.mediaPaths) {
+    return guarded ? { ...b, source: { ...b.source, check } } : b
+  }
+  const file = await open(path, 'r').catch(() => null)
+  if (!file) return note('读取失败')
+  try {
+    const info = await file.stat()
+    if (!info.isFile() || (version && mediaFileVersion(info) !== version)) return changed()
+    if (b.type === 'audio' && b.meta?.bytes !== info.size) return changed()
+    const bytes = await file.readFile()
+    if (
+      bytes.length !== info.size ||
+      mediaFileVersion(await file.stat()) !== mediaFileVersion(info)
+    )
+      return changed()
+    return { ...b, source: { kind: 'base64', data: bytes.toString('base64') } }
+  } catch {
+    return note('读取失败')
+  } finally {
+    await file.close()
   }
 }
 

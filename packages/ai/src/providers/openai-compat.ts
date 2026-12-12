@@ -443,6 +443,7 @@ export class OpenAICompatAdapter implements LlmAdapter {
           model: req.model,
           path: media.path,
           size: media.size,
+          ...(media.check ? { check: media.check } : {}),
           ...(req.signal ? { signal: req.signal } : {}),
         })
         this.uploadedMedia.set(key, uploaded)
@@ -490,7 +491,12 @@ const DASHSCOPE_TEMP_FILE_MAX_BYTES = 1024 * 1024 * 1024
 
 export async function prepareDashScopeMedia(
   req: ChatRequest,
-  upload: (media: { path: string; size: number; mtimeMs: number }) => Promise<string>,
+  upload: (media: {
+    path: string
+    size: number
+    mtimeMs: number
+    check?: () => Promise<boolean>
+  }) => Promise<string>,
 ): Promise<ChatRequest> {
   const messages = await Promise.all(
     req.messages.map(async (message) => {
@@ -498,6 +504,8 @@ export async function prepareDashScopeMedia(
       const content = await Promise.all(
         message.content.map(async (block) => {
           if (block.type === 'text' || block.source.kind !== 'path') return block
+          const { check } = block.source
+          if (check && !(await check())) throw new Error('媒体已变化或无权读取，请重新读取')
           const info = await stat(block.source.path)
           if (info.size <= DASHSCOPE_CHAT_INLINE_BYTES) {
             const data = Buffer.from(await Bun.file(block.source.path).arrayBuffer()).toString(
@@ -509,6 +517,7 @@ export async function prepareDashScopeMedia(
             path: block.source.path,
             size: info.size,
             mtimeMs: info.mtimeMs,
+            ...(check ? { check } : {}),
           })
           return { ...block, source: { kind: 'url' as const, url } }
         }),
@@ -559,6 +568,7 @@ interface DashScopeUpload {
   model: string
   path: string
   size: number
+  check?: () => Promise<boolean>
   signal?: AbortSignal
   fetcher?: (url: URL, init: RequestInit) => Promise<Response>
 }
@@ -691,6 +701,7 @@ async function uploadFile(input: DashScopeUpload, ready: DashScopeUploadPolicy):
   form.set('x-oss-forbid-overwrite', ready.x_oss_forbid_overwrite)
   form.set('key', key)
   form.set('success_action_status', '200')
+  if (input.check && !(await input.check())) throw new Error('媒体已变化或无权读取，请重新读取')
   form.set('file', Bun.file(input.path), basename(input.path))
   const uploadResponse = await send(uploadUrl, {
     method: 'POST',

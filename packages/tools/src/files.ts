@@ -21,6 +21,7 @@ import {
   chargeVideo,
   deliveryCap,
   firstPageCap,
+  mediaFileVersion,
   outcomeTokens,
   recordBatchSpent,
   recordCappedSpent,
@@ -373,11 +374,11 @@ export async function fileVersionHash(abs: string): Promise<string> {
 async function readVideo(
   ctx: ToolContext,
   abs: string,
-  size: number,
+  info: import('node:fs').Stats,
   args: Record<string, unknown>,
 ): Promise<ToolOutcome> {
   const shown = displayPath(ctx.workspaceRoot, abs)
-  const meta = videoMetaOf(abs) ?? { bytes: size, seconds: null, size: null, audio: false }
+  const meta = videoMetaOf(abs) ?? { bytes: info.size, seconds: null, size: null, audio: false }
   const rule = ctx.density.video
   if (videoDelivery(meta, rule, ctx.videoUploadAbove) === 'frames') {
     // 模型接受原生视频、但该视频超出原生发送范围或接口拒绝过视频时同样抽帧，并写明原因。
@@ -412,7 +413,7 @@ async function readVideo(
   return {
     status: 'success',
     message: `读取 ${shown}（视频）`,
-    data: { videos: [{ path: abs, mime: mimeOf(abs) }] },
+    data: { videos: [{ path: abs, mime: mimeOf(abs), meta, version: mediaFileVersion(info) }] },
   }
 }
 
@@ -694,17 +695,18 @@ export const readFileTool: ToolSpec = withSubject(
         }
       }
 
-      if (isInlineVideo(abs)) return readVideo(ctx, abs, info.size, args)
+      if (isInlineVideo(abs)) return readVideo(ctx, abs, info, args)
       if (audio) {
         const shown = displayPath(ctx.workspaceRoot, abs)
         const mime = mimeOf(abs)
         const rule = ctx.density.audio
-        const cause = audioCause(rule ? audioMetaOf(abs) : null, mime, rule)
+        const meta = rule ? audioMetaOf(abs) : null
+        const cause = audioCause(meta, mime, rule)
         if (cause) return { status: 'failure', message: `${shown} 未发送音频内容：${cause}。` }
         const result = {
           status: 'success' as const,
           message: `读取 ${shown}（音频）`,
-          data: { audios: [{ path: abs, mime }] },
+          data: { audios: [{ path: abs, mime, meta, version: mediaFileVersion(info) }] },
         }
         recordBatchSpent(ctx, outcomeTokens(result, ctx.density))
         return result

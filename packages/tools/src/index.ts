@@ -138,6 +138,7 @@ export {
 export {
   officeRunDir,
   readNativeVideo,
+  releaseMediaRun,
   renderOfficePages,
   type SampledFrame,
   sampleVideoFrames,

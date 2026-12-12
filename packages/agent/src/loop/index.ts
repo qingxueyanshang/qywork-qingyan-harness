@@ -21,6 +21,7 @@ import type { AgentEvent, ContextOmitted } from '@qywork/core'
 import { emptyOmitted, log, waitOrAbort } from '@qywork/core'
 import { stepStamp } from '../compaction.ts'
 import { foldsBeforeNextDecision } from '../delivery.ts'
+import { MediaPathPort } from '../ports/media-path.ts'
 import { describeDrift, PrefixAudit } from '../prefix-audit.ts'
 import { sendTurn } from './attempt.ts'
 import { compactBeforeSend, recoverFromDroppedInput } from './compact.ts'
@@ -114,6 +115,7 @@ export class AgentLoop {
       req,
       mediaCapabilitiesOf(this.deps.adapter, run),
       run.ctx.sink,
+      run.ctx.port(MediaPathPort),
     )
     const media = new Set<string>()
     for (const m of materialized.messages) {

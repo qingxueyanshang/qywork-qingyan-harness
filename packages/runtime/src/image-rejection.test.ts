@@ -198,7 +198,7 @@ test('接口拒绝图片后本轮移除图片重发，同一会话之后不再�
     expect(finished(firstEvents)?.status).toBe('done')
     expect(h.bodies.map(hasImage)).toEqual([false, true, true, false])
     expect(h.bodies[3]).toContain('接口拒绝图片输入，此图片未发送')
-    expect(h.bodies[3]).toContain(CONTRACT_REJECTION.message)
+    expect(h.bodies[3]).not.toContain(CONTRACT_REJECTION.message)
 
     const firstRun = h.runs()[0]!
     const rows = listProviderRequests(h.store, firstRun.id).filter((r) => r.purpose === 'turn')

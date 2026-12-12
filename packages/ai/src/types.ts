@@ -225,7 +225,14 @@ export type MediaSource =
    * 用户拖入、粘贴或选择的附件。**引用用户自己的文件，不复制**：该文件归用户所有，
    * 无需另存一份。语义上是**实时引用**：用户修改该文件后，历史中的内容随之变化。
    */
-  | { kind: 'path'; path: string }
+  | {
+      kind: 'path'
+      path: string
+      /** 工具读取时记录的文件版本。用户附件按实时引用处理。 */
+      version?: string
+      /** 只随本次请求传递，延迟读取前重新校验，不写入历史与协议正文。 */
+      check?: () => Promise<boolean>
+    }
   /**
    * 图片字节：用户附件的图片（`runtime` 的 `withAttachments` 每轮编码），以及工具读取的图片在写入执行记录之前的形态
    * （`tools/files.ts` 的 `read_file` 图片分支），写入之后为 resource。

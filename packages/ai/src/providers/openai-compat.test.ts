@@ -625,6 +625,35 @@ describe('百炼媒体上传', () => {
     expect(uri).toMatch(/^oss:\/\/dashscope-instant\/account\/session\/[a-f0-9]{8}-clip\.mp4$/)
   })
 
+  test('取得上传地址后文件授权失效，不发送文件', async () => {
+    let calls = 0
+    await expect(
+      uploadDashScopeMedia({
+        apiKey: 'test',
+        baseUrl: 'https://example.com/v1',
+        model: 'test',
+        path: 'clip.mp4',
+        size: 11,
+        check: async () => false,
+        fetcher: async () => {
+          calls++
+          return Response.json({
+            data: {
+              policy: 'policy',
+              signature: 'signature',
+              upload_dir: 'temp',
+              upload_host: 'https://bucket.oss-cn-beijing.aliyuncs.com',
+              oss_access_key_id: 'test',
+              x_oss_object_acl: 'private',
+              x_oss_forbid_overwrite: 'true',
+            },
+          })
+        },
+      }),
+    ).rejects.toThrow(/无权读取/)
+    expect(calls).toBe(1)
+  })
+
   test('凭证中的字符串大小上限在上传前生效', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'qywork-dashscope-limit-'))
     const path = join(dir, 'clip.mp4')

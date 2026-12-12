@@ -1128,9 +1128,12 @@ describe('接口拒绝图片的记录', () => {
       runId: run.id,
       seq: 1,
       kind: 'user',
-      content: '包含图片的请求被接口拒绝。',
+      content: '包含图片的请求被接口拒绝，接口返回 ECHO_MARKER_0412。',
       payload: { kind: 'user', notice: true, imagesRejected: { provider: 'relay', model: 'm' } },
     })
+    const notice = listSteps(store, run.id)[0]!.content
+    expect(notice).toContain('包含图片的请求被接口拒绝')
+    expect(notice).not.toContain('ECHO_MARKER_0412')
     expect(conversationRejectsImages(store, cv.id, 'relay', 'm')).toBe(true)
     expect(conversationRejectsImages(store, cv.id, 'official', 'm')).toBe(false)
     expect(conversationRejectsImages(store, cv.id, 'relay', 'm2')).toBe(false)

@@ -2920,7 +2920,14 @@ describe('read_file 识别图片', () => {
     )
     expect(ok.status).toBe('success')
     expect(ok.data).toEqual({
-      videos: [{ path: await realpath(join(root, 'clip.mp4')), mime: 'video/mp4' }],
+      videos: [
+        {
+          path: await realpath(join(root, 'clip.mp4')),
+          mime: 'video/mp4',
+          version: expect.any(String),
+          meta: expect.objectContaining({ bytes: expect.any(Number) }),
+        },
+      ],
     })
   })
 

@@ -1,10 +1,11 @@
 /** 覆盖 openai-responses.ts 和 openai-responses-media.ts 的 HTTP SSE、媒体装配、无状态续接及逐次用量。 */
-import { afterAll, beforeEach, expect, test } from 'bun:test'
+import { afterAll, beforeEach, expect, jest, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import { lookupModel } from '../catalog.ts'
 import { ProviderError } from '../errors.ts'
 import type { ChatRequest, ContentBlock, ProviderEvent, ProviderProfile } from '../types.ts'
 import { OpenAIResponsesAdapter } from './openai-responses.ts'
+import { ResponsesMedia } from './openai-responses-media.ts'
 import { fingerprintWireBody } from './prefix-fingerprint.ts'
 
 type Item = Record<string, unknown>
@@ -230,7 +231,7 @@ test('多视频按序回放输出和读取结果，分开报告各次 HTTP 的�
   const signal = new AbortController().signal
   const events = await run(
     adapter(async (path, call, s) => {
-      expect(s).toBe(signal)
+      expect(s?.aborted).toBe(false)
       reads.push(path)
       if (call.type === 'video_metadata_call') return metadata
       expect(call).toEqual(readCall(ids[0]!))
@@ -445,11 +446,101 @@ test('读取诊断按原 call_id 返回；重复调用、未知引用和空回�
   expect(bodies).toHaveLength(4)
 })
 
-test('读取次数和内联媒体体积均有上限，超限不发出后续 HTTP', async () => {
+test('视频读取时权限已撤销，不调用解码器或续发请求', async () => {
+  requests.push(([id]) => [done([metadataCall(id!)])])
+  let reads = 0
+  const client = adapter(async () => {
+    reads++
+    return metadata
+  })
+  const block: ContentBlock = {
+    type: 'video',
+    mimeType: 'video/mp4',
+    meta: null,
+    source: { kind: 'path', path: first, check: async () => false },
+  }
+  await expect(run(client, { messages: [{ role: 'user', content: [block] }] })).rejects.toThrow(
+    /无权读取/,
+  )
+  expect(reads).toBe(0)
+  expect(bodies).toHaveLength(1)
+  expect(raw[0]).not.toContain(first)
+})
+
+test('同一批的 65 次快速读取只发出一次模型续接', async () => {
   requests.push(
     ([id]) => [
-      done(Array.from({ length: 65 }, (_, i) => ({ ...readCall(id!), call_id: `c${i}` }))),
+      done(
+        Array.from({ length: 65 }, (_, i) => ({
+          ...readCall(id!),
+          id: `read_${i}`,
+          call_id: `c${i}`,
+        })),
+      ),
     ],
+    reply,
+  )
+  let reads = 0
+  const events = await run(
+    adapter(async () => {
+      reads++
+      return media
+    }),
+  )
+  expect(reads).toBe(65)
+  expect(bodies).toHaveLength(2)
+  expect(events.at(-1)).toMatchObject({ type: 'done' })
+})
+
+test('视频解码时间跨批累计，等待模型不计时，额度耗尽时取消当前读取并停止后续调用', async () => {
+  jest.useFakeTimers()
+  try {
+    let reads = 0
+    const stopped = Promise.withResolvers<void>()
+    const session = new ResponsesMedia(false, async (_path, _call, signal) => {
+      if (++reads <= 3) {
+        jest.advanceTimersByTime(150_000)
+        return media
+      }
+      signal!.addEventListener('abort', () => stopped.resolve(), { once: true })
+      return new Promise<never>(() => {})
+    })
+    const id = session.content([video(first)], 'user')[0]!.video_id as string
+    const batch = (...names: string[]) =>
+      session.appendResults(
+        [],
+        [],
+        names.map((call_id) => ({ ...readCall(id), call_id })),
+      )
+    await batch('a', 'b')
+    jest.advanceTimersByTime(1_200_000)
+    await batch('c')
+    const last = batch('d', 'e')
+    jest.advanceTimersByTime(149_999)
+    expect(reads).toBe(4)
+    jest.advanceTimersByTime(1)
+    await expect(last).rejects.toThrow(/累计达到 10 分钟/)
+    await stopped.promise
+    expect(reads).toBe(4)
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+test('模型续接仍有上限，新的流独立计数', async () => {
+  const session = new ResponsesMedia(false, async () => metadata)
+  const id = session.content([video(first)], 'user')[0]!.video_id as string
+  const next = (n: number) =>
+    session.appendResults([], [], [{ ...metadataCall(id), call_id: `m${n}` }])
+  for (let i = 0; i < 64; i++) await next(i)
+  await expect(next(64)).rejects.toThrow(/续接次数超过上限/)
+  const other = new ResponsesMedia(false, async () => metadata)
+  other.content([video(first)], 'user')
+  await other.appendResults([], [], [metadataCall(id)])
+})
+
+test('内联媒体体积超限不发出后续 HTTP', async () => {
+  requests.push(
     ([id]) => [done([readCall(id!)])],
     ([id]) => [done([{ ...readCall(id!), id: 'vrc2', call_id: 'r2' }])],
   )
@@ -465,10 +556,9 @@ test('读取次数和内联媒体体积均有上限，超限不发出后续 HTTP
     }
     return { frames: Array(511).fill({ timestamp_seconds: 1, image_url: url }) }
   })
-  await expect(run(client)).rejects.toThrow(/次数超过上限/)
   await expect(run(client)).rejects.toThrow(/512 MiB/)
   expect(reads).toBe(2)
-  expect(bodies).toHaveLength(3)
+  expect(bodies).toHaveLength(2)
 })
 
 test('续接响应被截断时保留原终止状态，不读取未完成的片段', async () => {
@@ -528,8 +618,9 @@ test('本地解码未返回时也可取消，不续发且不重复附带已交�
   const events: ProviderEvent[] = []
   requests.push(([id]) => [done([metadataCall(id!)])])
   const client = adapter(async (_path, _call, signal) => {
-    expect(signal).toBe(controller.signal)
+    expect(signal?.aborted).toBe(false)
     controller.abort()
+    expect(signal?.aborted).toBe(true)
     return new Promise<never>(() => {})
   })
   await expect(run(client, { signal: controller.signal }, events)).rejects.toMatchObject({

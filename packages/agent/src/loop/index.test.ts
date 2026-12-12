@@ -7,7 +7,7 @@ import type { LlmAdapter, ProviderEvent } from '@qywork/ai'
 import { lookupModel, ProviderError } from '@qywork/ai'
 import { AgentLoop } from '../index.ts'
 import { ToolRegistry } from '../registry.ts'
-import { noopPersistence } from './fixtures.test-helper.ts'
+import { baseCtx, noopPersistence } from './fixtures.test-helper.ts'
 
 describe('用户中断不是错误', () => {
   /**
@@ -43,7 +43,7 @@ describe('用户中断不是错误', () => {
       adapter: abortingAdapter(controller),
       registry: new ToolRegistry(),
       systemPrompt: 's',
-      makeToolContext: () => ({}) as never,
+      makeToolContext: baseCtx,
       persist: {
         ...noopPersistence(),
         settleRequest: (_id, status, _usage, errorCode, _finishReason, errorMessage) => {

@@ -8,7 +8,7 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdtemp, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ChatRequest, LlmAdapter, ProviderEvent, VideoMeta, WireMessage } from '@qywork/ai'
@@ -22,7 +22,7 @@ import {
   lookupModel,
 } from '@qywork/ai'
 import type { AgentEvent } from '@qywork/core'
-import { AgentLoop } from '../index.ts'
+import { AgentLoop, MediaPathPort, mediaFileVersion, Ports, provide } from '../index.ts'
 import { mp4Bytes } from '../mp4.test-helper.ts'
 import { ToolRegistry } from '../registry.ts'
 import { videoMetaOf } from '../video-meta.ts'
@@ -37,7 +37,12 @@ import {
   videoRangeCause,
 } from './request.ts'
 
-const VIDEO = { path: '/w/generated/a.mp4', mime: 'video/mp4' }
+const VIDEO = {
+  path: '/w/generated/a.mp4',
+  mime: 'video/mp4',
+  version: 'record',
+  meta: { bytes: 4096, seconds: 10, size: { width: 1280, height: 720 }, audio: false },
+}
 
 async function videoFile(bytes: Uint8Array): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), 'qy-video-'))
@@ -49,8 +54,12 @@ async function videoFile(bytes: Uint8Array): Promise<string> {
 describe('工具结果中的视频块', () => {
   test('按路径作为信封之后的内容块，带容器索引中的元数据，信封中不保留路径', async () => {
     const path = await videoFile(mp4Bytes(10, 1280, 720))
+    const version = mediaFileVersion(await stat(path))
     const content = toolResultContent('{"summary":"读取"}', {
-      videos: [{ path, mime: 'video/mp4' }, VIDEO],
+      videos: [
+        { path, mime: 'video/mp4', meta: videoMetaOf(path), version },
+        { path: VIDEO.path, mime: VIDEO.mime },
+      ],
       note: 1,
     })
     expect(content).toEqual([
@@ -58,16 +67,10 @@ describe('工具结果中的视频块', () => {
       {
         type: 'video',
         mimeType: 'video/mp4',
-        source: { kind: 'path', path },
+        source: { kind: 'path', path, version },
         meta: { bytes: 4096, seconds: 10, size: { width: 1280, height: 720 }, audio: false },
       },
-      // 文件已不存在：发送时替换为说明，估算记 0。
-      {
-        type: 'video',
-        mimeType: 'video/mp4',
-        source: { kind: 'path', path: VIDEO.path },
-        meta: null,
-      },
+      { type: 'text', text: expect.stringContaining('文件版本') },
     ])
     expect(envelopeResult({ videos: [VIDEO], note: 1 })).toEqual({ note: 1 })
   })
@@ -135,9 +138,7 @@ describe('视频估算', () => {
     ]) {
       expect(estimateVideo(unknown, glm)).toBe(0)
       expect(videoDelivery(unknown, glm.video, undefined)).toBe('frames')
-      expect(videoRangeCause(unknown, glm.video!.accepts)).toBe(
-        '该视频的容器中无法读取时长或画面尺寸（录制时未写入时长，或文件不完整），接口无法解析',
-      )
+      expect(videoRangeCause(unknown, glm.video!.accepts)).toBe('本机无法读取时长或画面尺寸')
     }
     const image = estimateContent(
       [{ type: 'image', mimeType: 'image/png', source: { kind: 'base64', data: 'x' } }],
@@ -223,7 +224,7 @@ function adapter(input: number): LlmAdapter & { seen: ChatRequest[] } {
       seen.push(req)
       const first = turn++ === 0
       yield { type: 'request_prepared', measuredInputTokens: estimateRequest(req, spec.density) }
-      if (first) yield { type: 'tool_calls', calls: [call('look')], at: Date.now() }
+      if (first) yield { type: 'tool_calls', calls: [call('read_file')], at: Date.now() }
       else yield { type: 'text_delta', delta: '看完了', at: Date.now() }
       yield {
         type: 'usage',
@@ -245,7 +246,7 @@ function adapter(input: number): LlmAdapter & { seen: ChatRequest[] } {
 async function readVideoRun(path: string, input: number) {
   const registry = new ToolRegistry()
   registry.register({
-    name: 'look',
+    name: 'read_file',
     description: '读取一段视频',
     parameters: { type: 'object', properties: {}, additionalProperties: false },
     verb: '读取',
@@ -256,7 +257,16 @@ async function readVideoRun(path: string, input: number) {
     fn: async () => ({
       status: 'success',
       message: '读取（视频）',
-      data: { videos: [{ path, mime: 'video/mp4' }] },
+      data: {
+        videos: [
+          {
+            path,
+            mime: 'video/mp4',
+            meta: videoMetaOf(path),
+            version: mediaFileVersion(await stat(path)),
+          },
+        ],
+      },
     }),
   })
   const a = adapter(input)
@@ -265,7 +275,12 @@ async function readVideoRun(path: string, input: number) {
     registry,
     systemPrompt: 's',
     persist: noopPersistence(),
-    makeToolContext: (runId) => baseCtx(runId),
+    makeToolContext: (runId) => ({
+      ...baseCtx(runId),
+      port: new Ports([
+        provide(MediaPathPort, async (candidate) => (candidate === path ? path : null)),
+      ]).get,
+    }),
   })
   const events: AgentEvent[] = []
   for await (const ev of loop.run({
@@ -297,13 +312,13 @@ test('可读取时长与尺寸的视频原生发送并计入发送前的读数�
   expect(last?.source).toBe('actual')
 })
 
-test('无法读取时长与尺寸的视频发送前替换为说明，不发出必然被拒的请求', async () => {
-  // 10 万字节、没有 moov：接口无法解析这类文件。
+test('无法读取时长与尺寸的视频发送前替换为本机读取说明，不推断接口结果', async () => {
+  // 10 万字节，没有 moov。
   const bytes = new Uint8Array(100_000)
   bytes.set([0, 0, 0, 24])
   const { second, contexts } = await readVideoRun(await videoFile(bytes), 2_000)
   expect(hasVideo(second)).toBe(false)
-  expect(JSON.stringify(second.messages)).toContain('无法读取时长或画面尺寸')
+  expect(JSON.stringify(second.messages)).toContain('本机无法读取时长或画面尺寸')
   expect(JSON.stringify(second.messages)).toContain('read_file')
   expect(contexts.at(-1)?.source).toBe('actual')
 })

@@ -11,9 +11,19 @@
  * 每个中间版本都会留下一整套页面图片，且没有回收路径。
  */
 
-import { createHash, randomUUID } from 'node:crypto'
-import { copyFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { createHash } from 'node:crypto'
+import {
+  copyFile,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from 'node:fs/promises'
+import { basename, join, relative } from 'node:path'
 import { chargeImage, type ToolContext, type ToolOutcome } from '@qywork/agent'
 import { imageSizeOf } from '@qywork/core'
 import { shrinkImage } from './image.ts'
@@ -107,6 +117,46 @@ export type WorkerScope = Pick<
 > &
   Partial<Pick<ToolContext, 'port'>>
 
+/** 在工作区真实根目录下逐级创建目录。不得跟随工作区内的符号链接或目录联接。 */
+async function checkedRunDir(
+  ctx: Pick<WorkerScope, 'workspaceRoot' | 'conversationId' | 'runId'>,
+  create: boolean,
+) {
+  const { workspaceRoot, conversationId, runId } = ctx
+  if (
+    !workspaceRoot ||
+    [conversationId, runId].some((id) => !id || id === '.' || id === '..' || /[\\/:]/.test(id))
+  ) {
+    throw new Error('临时目录标识无效')
+  }
+  const root = await realpath(workspaceRoot)
+  const target = officeRunDir(root, conversationId, runId)
+  let current = root
+  for (const part of ['.tmp', conversationId, 'office', runId]) {
+    current = join(current, part)
+    if (create)
+      await mkdir(current, { mode: 0o700 }).catch((err: NodeJS.ErrnoException) => {
+        if (err.code !== 'EEXIST') throw err
+      })
+    const info = await lstat(current)
+    if (
+      !info.isDirectory() ||
+      info.isSymbolicLink() ||
+      relative(current, await realpath(current))
+    ) {
+      throw new Error('临时目录不允许使用链接')
+    }
+  }
+  if (current !== target || !relative(root, current)) throw new Error('临时目录位置无效')
+  return current
+}
+
+/** 单独解码任务没有会话清理阶段。删除前重新校验同一目录。 */
+export async function releaseMediaRun(ctx: WorkerScope): Promise<void> {
+  const dir = await checkedRunDir(ctx, false).catch(() => null)
+  if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {})
+}
+
 /** 启动一次 worker 并读取 `response.json`；超时、取消或未取得结果时以 `cleanup` 处理残留的办公软件进程。 */
 export async function runWorker(
   ctx: WorkerScope,
@@ -114,9 +164,11 @@ export async function runWorker(
   request: Record<string, unknown>,
   limit: WorkerLimit,
 ): Promise<WorkerRun> {
-  const runDir = officeRunDir(ctx.workspaceRoot, ctx.conversationId, ctx.runId)
-  const callDir = join(runDir, `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`)
-  await mkdir(callDir, { recursive: true })
+  const runDir = await checkedRunDir(ctx, true)
+  const callDir = await mkdtemp(join(runDir, 'call-'))
+  const checkCall = async () => {
+    if (relative(callDir, await realpath(callDir))) throw new Error('临时目录位置已变化')
+  }
   const base = {
     call_dir: callDir,
     workspace: ctx.workspaceRoot,
@@ -125,11 +177,18 @@ export async function runWorker(
   // 模型代码在 worker 中执行，沙箱策略与 `run_command` 相同。
   const policy = commandPolicy(ctx)
   // 不写入 `__pycache__`：安装目录可能不可写，从源码运行时会在仓库中留下编译缓存。
-  const env = { ...(await commandEnv(ctx)), PYTHONDONTWRITEBYTECODE: '1' }
+  const env = {
+    ...(await commandEnv(ctx)),
+    TMP: callDir,
+    TEMP: callDir,
+    TMPDIR: callDir,
+    PYTHONDONTWRITEBYTECODE: '1',
+  }
 
   const invoke = async (body: Record<string, unknown>, ms: WorkerLimit, signal?: AbortSignal) => {
     const reqPath = join(callDir, `${String(body.action)}-request.json`)
-    await writeFile(reqPath, JSON.stringify({ ...base, ...body }), 'utf8')
+    await checkCall()
+    await writeFile(reqPath, JSON.stringify({ ...base, ...body }), { flag: 'wx', mode: 0o600 })
     const { proc } = await spawnGuarded({
       argv: [port.python, port.worker, reqPath],
       cwd: ctx.workspaceRoot,
@@ -141,6 +200,7 @@ export async function runWorker(
       ...(signal ? { signal } : {}),
       maxChars: 100_000,
     })
+    await checkCall()
     const response = await readFile(join(callDir, 'response.json'), 'utf8')
       .then((t) => JSON.parse(t) as WorkerResponse)
       .catch(() => null)
@@ -240,7 +300,11 @@ export function officeRunDir(workspaceRoot: string, conversationId: string, runI
  * 删除失败（办公软件仍占用其中的文件）不影响本次结果：整个 run 目录在之后的一轮结束时再删除一次。
  */
 export async function releaseCall(run: WorkerRun): Promise<void> {
-  await rm(run.callDir, { recursive: true, force: true }).catch(() => {})
+  const dir = run.callDir
+  if (!dir || !basename(dir).startsWith('call-')) return
+  const actual = await realpath(dir).catch(() => null)
+  if (actual && !relative(dir, actual))
+    await rm(dir, { recursive: true, force: true }).catch(() => {})
 }
 
 /** worker 未给出结果时的回执：说明超时、取消或崩溃，以及残留处理的结果。 */

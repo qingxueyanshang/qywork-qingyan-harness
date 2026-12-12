@@ -1,7 +1,7 @@
 /** 本轮的工具上下文：按会话与本轮绑定的端口、只读根、凭证清单与权限裁决。 */
 
 import { isAbsolute, resolve } from 'node:path'
-import { provide, runDensity, TodoPort, type ToolContextBase } from '@qywork/agent'
+import { MediaPathPort, provide, runDensity, TodoPort, type ToolContextBase } from '@qywork/agent'
 import type { LlmAdapter } from '@qywork/ai'
 import type { AgentEvent, ConversationId, GoalWriteResult, RunId } from '@qywork/core'
 import {
@@ -26,6 +26,8 @@ import {
   MediaPort,
   OfficePort,
   PythonPort,
+  resolveInWorkspace,
+  rootsOf,
   SchedulePort,
   SearchPort,
   SkillSourcePaths,
@@ -93,6 +95,23 @@ export function makeToolContext(
       provide(FileReadPort, {
         seen: (path) => fileReadHash(store, conversationId, path),
         mark: (path, hash) => recordFileRead(store, conversationId, path, hash),
+      }),
+      provide(MediaPathPort, async (path) => {
+        const permission = await decide(session, conversationId, {
+          toolName: 'read_file',
+          args: { path },
+        })
+        if (!permission.allowed) return null
+        return resolveInWorkspace(
+          rootsOf({
+            workspaceRoot: session.opts.workspaceRoot,
+            additionalDirectories: session.extraDirs,
+            readOnlyRoots: readOnly,
+            unrestrictedPaths: permission.unrestrictedPaths === true,
+          }),
+          path,
+          { mustExist: true, literal: true },
+        )
       }),
       /*
        * 待办同样绑定到会话，且只读：父会话的整表提交与子任务的待验收回执

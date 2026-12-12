@@ -573,8 +573,24 @@ export function listConversationCanvasTargets(
     .map((r) => r.target)
 }
 
-/** 只在包内使用：历史页（`messages.ts`）按同一份映射读取 step 行。 */
+/** 拒绝通知会发往后续模型，只使用本地文案，不引用接口返回的请求内容。 */
+export const MEDIA_REJECTION_NOTICE = {
+  imagesRejected: '包含图片的请求被接口拒绝。本会话此后发往该接口的请求不携带图片。',
+  videosRejected:
+    '包含视频的请求被接口拒绝。本会话此后发往该接口的请求不直接携带视频；需要画面时用 read_file 读取视频的路径，将按时间抽取若干帧。',
+  audioRejected:
+    '包含音频的请求被接口拒绝。本会话此后发往该接口的请求不直接携带音频；需要声音内容时可在本地转写或请用户提供文字稿。',
+} as const
+
+/** 历史页与模型回放共用此映射。已有的媒体拒绝通知同样按执行事实生成。 */
 export function rowToStep(r: StepRow): Step {
+  const payload = readJson<Step['payload']>(r.payload, null, 'steps.payload')
+  let content = r.content
+  if (r.kind === 'user' && payload?.kind === 'user' && payload.notice) {
+    for (const field of ['imagesRejected', 'videosRejected', 'audioRejected'] as const) {
+      if (payload[field]) content = MEDIA_REJECTION_NOTICE[field]
+    }
+  }
   return {
     id: r.id,
     runId: r.run_id,
@@ -587,8 +603,8 @@ export function rowToStep(r: StepRow): Step {
     executionWaveIndex: r.execution_wave_index,
     executionStartedAt: r.execution_started_at,
     durationMs: r.duration_ms,
-    content: r.content,
-    payload: readJson(r.payload, null, 'steps.payload'),
+    content,
+    payload,
     status: r.status,
     createdAt: r.created_at,
   }

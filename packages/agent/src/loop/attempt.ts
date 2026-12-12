@@ -19,6 +19,7 @@ import {
   TRANSIENT_RETRY_DELAYS_MS,
   transientRetryDelay,
 } from '@qywork/core'
+import { MEDIA_REJECTION_NOTICE } from '@qywork/store'
 import { COMPACTION_HARD_CAP_TOKENS } from '../delivery.ts'
 import { concurrencyRejected, type SendOutcome, sendLane, sendLimiter } from '../send-limit.ts'
 import { recoverFromOverflow } from './compact.ts'
@@ -437,14 +438,14 @@ export async function* sendTurn(
       }
       rechecked = false
 
-      if (pe && (media === 'audio' || media === 'videos')) {
-        removePathMedia(host, run, turn, pe, media)
+      if (media === 'audio' || media === 'videos') {
+        removePathMedia(host, run, turn, media)
         recordDecision(media === 'audio' ? 'audio_removed' : 'videos_removed')
         continue
       }
 
-      if (pe && media === 'images') {
-        removeImages(host, run, turn, pe)
+      if (media === 'images') {
+        removeImages(host, run, turn)
         recordDecision('images_removed')
         continue
       }
@@ -643,23 +644,17 @@ function removePathMedia(
   host: LoopHost,
   run: RunState,
   turn: TurnState,
-  pe: ProviderError,
   media: 'audio' | 'videos',
 ): void {
   const audio = media === 'audio'
   if (audio) run.audioRejected = true
   else run.videosRejected = true
   run.density = { ...run.density, [audio ? 'audio' : 'video']: null }
-  const reason = (pe.message.split(NEWLINE)[0] ?? '').trim().replace(/[，。,.;；]+$/u, '')
-  const kind = audio ? '音频' : '视频'
-  const text =
-    `包含${kind}的请求被接口拒绝，接口返回 ${reason}。本会话此后发往该接口的请求不直接携带${kind}；` +
-    (audio
-      ? '需要声音内容时可在本地转写或请用户提供文字稿。'
-      : '需要画面时用 read_file 读取视频的路径，将按时间抽取若干帧。')
+  const field = audio ? 'audioRejected' : 'videosRejected'
+  const text = MEDIA_REJECTION_NOTICE[field]
   const seq = run.nextSeq()
   run.pushNotice(text, seq)
-  run.pendingMediaNotices.push({ seq, text, field: audio ? 'audioRejected' : 'videosRejected' })
+  run.pendingMediaNotices.push({ seq, text, field })
   turn.req = host.buildRequest(run)
   turn.breakdown = breakdownOf(turn.req, run.density, run.adapter.spec)
 }
@@ -680,7 +675,7 @@ function hasImage(m: WireMessage): boolean {
  * 最后一条 assistant 之后的工具图片从未送达模型，写入时对应 step 一并标记为未送达，供界面显示；
  * 此前已送达的图片不标记。
  */
-function removeImages(host: LoopHost, run: RunState, turn: TurnState, pe: ProviderError): void {
+function removeImages(host: LoopHost, run: RunState, turn: TurnState): void {
   const messages = turn.req.messages
   let lastAssistant = -1
   messages.forEach((m, i) => {
@@ -691,8 +686,7 @@ function removeImages(host: LoopHost, run: RunState, turn: TurnState, pe: Provid
     .flatMap((m) => (m.role === 'tool' && m.toolCallId && hasImage(m) ? [m.toolCallId] : []))
 
   run.imagesRejected = true
-  const reason = (pe.message.split(NEWLINE)[0] ?? '').trim().replace(/[，。,.;；]+$/u, '')
-  const text = `包含图片的请求被接口拒绝，接口返回 ${reason}。本会话此后发往该接口的请求不携带图片。`
+  const text = MEDIA_REJECTION_NOTICE.imagesRejected
   const seq = run.nextSeq()
   run.pushNotice(text, seq)
   run.pendingImagesNotice = { seq, text, toolCallIds }

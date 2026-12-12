@@ -193,7 +193,7 @@ test('接口拒绝视频后本轮改为抽帧说明重发，同一会话之后�
     expect(h.bodies.map(hasVideo)).toEqual([false, true, true, false])
     expect(h.bodies[3]).toContain('接口拒绝视频输入，此视频未发送')
     expect(h.bodies[3]).toContain('read_file')
-    expect(h.bodies[3]).toContain('The video file is too short')
+    expect(h.bodies[3]).not.toContain('The video file is too short')
 
     const firstRun = h.runs()[0]!
     const rows = listProviderRequests(h.store, firstRun.id).filter((r) => r.purpose === 'turn')

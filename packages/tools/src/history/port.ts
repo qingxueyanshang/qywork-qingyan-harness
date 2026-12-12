@@ -1,4 +1,4 @@
-import { type DeclaredText, definePort } from '@qywork/agent'
+import { type audiosOf, type DeclaredText, definePort, type videosOf } from '@qywork/agent'
 
 /**
  * 一条执行记录的取回形态。
@@ -13,8 +13,8 @@ export interface HistoryStep {
   outcome: string
   images?: { data: string; mime: string }[]
   /** 读取时交付的视频：以路径引用，见 `@qywork/agent` 的 `videosOf`。 */
-  videos?: { path: string; mime: string }[]
-  audios?: { path: string; mime: string }[]
+  videos?: ReturnType<typeof videosOf>
+  audios?: ReturnType<typeof audiosOf>
   /** 附带文本块：标记与声明的特征计数，见 `@qywork/agent` 的 `textsOf`。不序列化到 outcome 文本中。 */
   texts?: DeclaredText[]
 }

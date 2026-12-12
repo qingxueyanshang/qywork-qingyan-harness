@@ -11,6 +11,7 @@ import {
   conversationRejectsVideos,
   listProviderRequests,
   listRuns,
+  listSteps,
   Store,
 } from '@qywork/store'
 import { Session } from '../session.ts'
@@ -72,7 +73,12 @@ test('读取音频后接口拒绝：仅移除音频，后续轮次不再发送�
       bodies.push(body)
       if (body.includes('"input_audio"'))
         return Response.json(
-          { error: { code: 'unsupported_audio', message: 'input_audio is not supported' } },
+          {
+            error: {
+              code: 'unsupported_audio',
+              message: 'input_audio is not supported: ECHO_MARKER_0412',
+            },
+          },
           { status: 400 },
         )
       return response(bodies.length === 1)
@@ -146,8 +152,19 @@ test('读取音频后接口拒绝：仅移除音频，后续轮次不再发送�
     expect(bodies.map((b) => b.includes(audioUrl))).toEqual([false, true, true, false])
     expect(bodies[3]).toContain('接口拒绝音频输入')
     expect(bodies[3]).toContain('文字稿')
+    expect(bodies[3]).not.toContain('ECHO_MARKER_0412')
     expect(bodies.every((b) => b.includes('"input_image"'))).toBe(true)
     const run = listRuns(store, id!)[0]!
+    const notice = listSteps(store, run.id).find(
+      (step) => step.payload?.kind === 'user' && step.payload.audioRejected,
+    )
+    if (!notice?.content) throw new Error('缺少音频拒绝通知')
+    expect(notice.content).toContain('文字稿')
+    const saved = store.db
+      .query<{ content: string }, [string]>('select content from steps where id = ?')
+      .get(notice.id)
+    expect(saved?.content).toBe(notice.content)
+    expect(saved?.content).not.toContain('ECHO_MARKER_0412')
     expect(
       listProviderRequests(store, run.id)
         .map((r) => r.diagnostic?.retry?.decision)
@@ -160,6 +177,7 @@ test('读取音频后接口拒绝：仅移除音频，后续轮次不再发送�
     await ask()
     expect(bodies).toHaveLength(5)
     expect(bodies[4]).not.toContain('"input_audio"')
+    expect(bodies[4]).not.toContain('ECHO_MARKER_0412')
     expect(bodies[4]).toContain('未发送音频内容')
     expect(bodies[4]).toContain('"input_image"')
   } finally {

@@ -1,10 +1,15 @@
 /** 覆盖 office-worker.ts 的 readNativeVideo：来源隔离、协议、调用目录清理、取消与诊断。 */
 import { expect, test } from 'bun:test'
-import { mkdtemp, readdir, readFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { OfficePort } from './office/port.ts'
-import { officeRunDir, readNativeVideo, type WorkerScope } from './office-worker.ts'
+import {
+  officeRunDir,
+  readNativeVideo,
+  releaseMediaRun,
+  type WorkerScope,
+} from './office-worker.ts'
 
 const app = { available: false, reason: '' }
 const port: OfficePort = {
@@ -74,6 +79,28 @@ test('原生视频读取仅传递已绑定的路径和解码参数，返回内�
   expect(body.path).toBe(path)
   expect(body.workspace).toBe(scope.workspaceRoot)
   expect(await readdir(dir)).toEqual(['requests.jsonl'])
+})
+
+test('视频任务目录各级均拒绝链接，写入和清理不影响链接目标', async () => {
+  for (const depth of [0, 1, 2, 3]) {
+    const { scope, path } = await setup()
+    const parts = ['.tmp', scope.conversationId, 'office', scope.runId]
+    const parent = join(scope.workspaceRoot, ...parts.slice(0, depth))
+    await mkdir(parent, { recursive: true })
+    const target = await mkdtemp(join(tmpdir(), 'video-other-'))
+    const keep = join(target, ...parts.slice(depth + 1))
+    await mkdir(keep, { recursive: true })
+    await writeFile(join(keep, 'keep.txt'), 'keep')
+    await symlink(
+      target,
+      join(parent, parts[depth]!),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    )
+    expect(await readNativeVideo(scope, port, path, meta)).toBe('本地视频读取失败。')
+    await releaseMediaRun(scope)
+    expect(await readdir(keep)).toEqual(['keep.txt'])
+    expect(await readFile(join(keep, 'keep.txt'), 'utf8')).toBe('keep')
+  }
 })
 
 test('未启用、无解码器、非客户端调用及取消不启动 worker', async () => {

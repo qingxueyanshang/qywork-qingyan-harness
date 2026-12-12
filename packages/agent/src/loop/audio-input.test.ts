@@ -1,6 +1,6 @@
 /** 覆盖音频内联限制、媒体预算、上下文估算与视频引用在混合消息中的保留。 */
 import { expect, test } from 'bun:test'
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdtemp, realpath, rename, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -12,9 +12,10 @@ import {
   type WireMessage,
 } from '@qywork/ai'
 import { condenseMessage } from '../compaction.ts'
-import { outcomeTokens } from '../delivery.ts'
+import { boundExecutedOutcome, openBatchBudget, outcomeTokens } from '../delivery.ts'
 import { audioMetaOf } from '../media-duration.ts'
 import { mp4Bytes } from '../mp4.test-helper.ts'
+import { mediaFileVersion } from '../ports/media-path.ts'
 import { videoMetaOf } from '../video-meta.ts'
 import {
   assembleMessages,
@@ -156,10 +157,14 @@ test('客户端引用的视频不受内联上限影响，音频换出保留同�
     video,
     image,
   ])
-  const data = { audios: [{ path: song, mime: 'audio/mp4' }] }
+  const version = mediaFileVersion(await stat(song))
+  const data = { audios: [{ path: song, mime: 'audio/mp4', meta: audio.meta, version }] }
   const outcome = { status: 'success', message: '读取音频', data }
   const blocks = toolMessageContent('read_file', outcome)
-  expect(blocks).toEqual([{ type: 'text', text: expect.not.stringContaining('audios') }, audio])
+  expect(blocks).toEqual([
+    { type: 'text', text: expect.not.stringContaining('audios') },
+    { ...audio, source: { kind: 'path', path: song, version } },
+  ])
   expect(outcomeTokens(outcome, density) - outcomeTokens({ ...outcome, data: {} }, density)).toBe(
     600,
   )
@@ -171,4 +176,76 @@ test('客户端引用的视频不受内联上限影响，音频换出保留同�
   })
   expect(condensed.content).toContain('audio_omitted')
   expect(condensed.content).toContain('read_history')
+})
+
+test('第三方工具仅保留普通结果与内联图片，回放不赋予文件读取权限', () => {
+  const record = {
+    path: 'sample.wav',
+    mime: 'audio/wav',
+    version: 'record',
+    meta: { bytes: 4, seconds: 1 },
+  }
+  const images = [{ data: 'AQI=', mime: 'image/png' }]
+  const outcome = {
+    status: 'success' as const,
+    message: '音视频说明',
+    data: { note: '说明', images, audios: [record], videos: [record] },
+  }
+  const ctx = { state: openBatchBudget(new Map(), 50_000, 1000), sink: null, density }
+  for (const toolName of ['demo__media', 'mcp__sample__media']) {
+    const bounded = boundExecutedOutcome(ctx, outcome, { toolName, sourceType: 'external' })
+    expect(bounded.data).toEqual({ note: '说明', images })
+    for (const content of [
+      toolMessageContent(toolName, outcome),
+      toolMessageContent('read_history', { ...outcome, data: { ...outcome.data, tool: toolName } }),
+    ]) {
+      expect(Array.isArray(content) && content.map((b) => b.type)).toEqual(['text', 'image'])
+      expect(JSON.stringify(content)).not.toContain(record.path)
+    }
+  }
+})
+
+test('工具音频按当前权限及原文件版本发送，旧记录、撤权和等长替换只返回说明', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'qy-audio-version-'))
+  const path = join(await realpath(dir), 'clip.wav')
+  await writeFile(path, Buffer.from([1, 2, 3, 4]))
+  const entry = {
+    path,
+    mime: 'audio/wav',
+    version: mediaFileVersion(await stat(path)),
+    meta: audioMetaOf(path),
+  }
+  const send = async (resolve: (path: string) => Promise<string | null>) => {
+    const content = toolMessageContent('read_history', {
+      status: 'success',
+      message: '音频',
+      data: { tool: 'read_file', audios: [entry] },
+    })
+    const m = await materialize(
+      req([{ role: 'tool', toolCallId: 'c', content }]),
+      caps,
+      null,
+      resolve,
+    )
+    return (m.messages[0]!.content as ContentBlock[])[1]
+  }
+  expect(await send(realpath)).toMatchObject({
+    type: 'audio',
+    source: { kind: 'base64', data: 'AQIDBA==' },
+  })
+  expect(await send(async () => null)).toMatchObject({ type: 'text' })
+  expect(await send(async () => join(dir, 'another.wav'))).toMatchObject({ type: 'text' })
+  await rename(path, join(dir, 'original.wav'))
+  await writeFile(path, Buffer.from([4, 3, 2, 1]))
+  expect(await send(realpath)).toMatchObject({
+    type: 'text',
+    text: expect.stringContaining('重新读取'),
+  })
+  expect(
+    toolMessageContent('read_file', {
+      status: 'success',
+      message: '音频',
+      data: { audios: [{ path, mime: 'audio/wav' }] },
+    }),
+  ).toMatchObject([{ type: 'text' }, { type: 'text', text: expect.stringContaining('文件版本') }])
 })

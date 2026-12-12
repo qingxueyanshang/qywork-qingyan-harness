@@ -8,7 +8,6 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { rm } from 'node:fs/promises'
 import { basename } from 'node:path'
 import {
   concurrencyRejected,
@@ -47,7 +46,7 @@ import {
   type MediaCall,
   type MediaCallResult,
   type OfficePort,
-  officeRunDir,
+  releaseMediaRun,
   sampleVideoFrames,
 } from '@qywork/tools'
 import {
@@ -187,10 +186,7 @@ async function videoBlocks(
       ]),
     ]
   } finally {
-    await rm(officeRunDir(call.workspaceRoot, FRAMES_SCOPE, runId), {
-      recursive: true,
-      force: true,
-    }).catch(() => {})
+    await releaseMediaRun(scope)
   }
 }
 

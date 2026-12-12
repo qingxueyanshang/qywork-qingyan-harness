@@ -641,7 +641,14 @@ describe('read_file 读取视频：模型不接受原生视频时按时间抽帧
       },
     )
     expect(upload.data).toEqual({
-      videos: [{ path: await realpath(join(root, 'big.mp4')), mime: 'video/mp4' }],
+      videos: [
+        {
+          path: await realpath(join(root, 'big.mp4')),
+          mime: 'video/mp4',
+          version: expect.any(String),
+          meta: expect.objectContaining({ bytes: 9 * 1024 * 1024 }),
+        },
+      ],
     })
     const inline = await readFileTool.fn(
       { path: 'big.mp4' },
@@ -670,7 +677,14 @@ describe('read_file 读取视频：模型不接受原生视频时按时间抽帧
     )
     expect(res.status).toBe('success')
     expect(res.data).toEqual({
-      videos: [{ path: await realpath(join(root, 'clip.mp4')), mime: 'video/mp4' }],
+      videos: [
+        {
+          path: await realpath(join(root, 'clip.mp4')),
+          mime: 'video/mp4',
+          version: expect.any(String),
+          meta: expect.objectContaining({ bytes: expect.any(Number) }),
+        },
+      ],
     })
   })
 

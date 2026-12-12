@@ -4,6 +4,7 @@ import { expect, test } from 'bun:test'
 import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { audioMetaOf } from './media-duration.ts'
 import { mp4Bytes } from './mp4.test-helper.ts'
 import { movieMetadataOfFile, videoMetaOf } from './video-meta.ts'
 
@@ -27,6 +28,21 @@ test('读取位于文件末尾的 moov：字节数、时长与画面尺寸', asy
     pixels: { w: 1920, h: 1080 },
     audio: false,
   })
+})
+
+test('音视频共用索引扫描额度，大型数据块不计入扫描量，超出时仍保留文件信息', async () => {
+  const source = mp4Bytes(75, 640, 360, 2 * 1024 * 1024, true)
+  const name = await file('talk.m4a', source)
+  expect(audioMetaOf(name)).toEqual({ bytes: source.length, seconds: 75 })
+  const padding = Buffer.alloc(4096)
+  padding.writeUInt32BE(padding.length)
+  padding.write('free', 4)
+  const prefixed = (n: number) => Buffer.concat([...Array(n).fill(padding), source])
+  const near = await file('near.m4a', prefixed(254))
+  expect(audioMetaOf(near)?.seconds).toBe(75)
+  const far = await file('far.m4a', prefixed(255))
+  expect(audioMetaOf(far)).toEqual({ bytes: 255 * padding.length + source.length, seconds: null })
+  expect(videoMetaOf(far)?.seconds).toBeNull()
 })
 
 test('有声音轨时 audio 为 true；声音轨在画面轨之前时画面尺寸照常读出', async () => {

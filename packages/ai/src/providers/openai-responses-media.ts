@@ -1,13 +1,16 @@
 /** Responses 原生媒体的作用域是一条 stream。只有输入中的视频块能建立本地路径映射。 */
 import { classifyProviderError, ProviderError } from '../errors.ts'
-import { type ContentBlock, imageData, type ProviderProfile } from '../types.ts'
+import { type ContentBlock, imageData, type MediaSource, type ProviderProfile } from '../types.ts'
 
 type Item = Record<string, unknown>
 
 // 无状态续接每次重发此前全部媒体。协议要求含前缀的图像和音频 data URL 合计小于 512 MiB。
 const INLINE_LIMIT = 512 * 1024 * 1024
-// 同时限制连续续接次数和单批并行调用的总量。
-const MAX_VIDEO_CALLS = 64
+// 续接会再次发出模型请求。一次响应内的多个片段只产生一次续接。
+const MAX_CONTINUATIONS = 64
+// 仅累计本机读取器的运行时间，响应等待和视频播放时长不计入。
+const VIDEO_READER_MS = 10 * 60_000
+const VIDEO_READER_TIMEOUT = '本次请求的本地视频读取累计达到 10 分钟，请分段处理'
 
 export function mediaError(message: string): ProviderError {
   return new ProviderError({ provider: 'openai_responses', code: 'invalid_request', message })
@@ -22,9 +25,13 @@ async function readVideo(
   reader: NonNullable<ProviderProfile['videoReader']>,
   path: string,
   call: Item,
-  signal?: AbortSignal,
+  remainingMs: number,
+  parent?: AbortSignal,
 ): Promise<Item | string> {
-  if (!signal) return reader(path, call)
+  if (remainingMs <= 0) throw mediaError(VIDEO_READER_TIMEOUT)
+  const deadline = new AbortController()
+  const signal = parent ? AbortSignal.any([parent, deadline.signal]) : deadline.signal
+  const timer = setTimeout(() => deadline.abort(), Math.ceil(remainingMs))
   const aborted = Promise.withResolvers<never>()
   const abort = () => aborted.reject(signal.reason)
   signal.addEventListener('abort', abort, { once: true })
@@ -34,19 +41,23 @@ async function readVideo(
     signal.throwIfAborted()
     return result
   } catch (err) {
-    if (signal.aborted)
+    if (parent?.aborted)
       throw classifyProviderError('openai_responses', new DOMException('已取消', 'AbortError'))
+    if (deadline.signal.aborted) throw mediaError(VIDEO_READER_TIMEOUT)
     throw err
   } finally {
+    clearTimeout(timer)
     signal.removeEventListener('abort', abort)
   }
 }
 
 export class ResponsesMedia {
-  private readonly paths = new Map<string, string>()
+  private readonly paths = new Map<string, Extract<MediaSource, { kind: 'path' }>>()
   private readonly calls = new Set<string>()
   private readonly observations: Item[] = []
   private inlineBytes = 0
+  private continuations = 0
+  private readerMs = VIDEO_READER_MS
 
   constructor(
     private readonly audio = false,
@@ -84,7 +95,7 @@ export class ResponsesMedia {
     if (source.kind !== 'path' || !source.path) throw mediaError('Responses 视频必须使用本地路径')
     // 同一前缀的标识保持稳定，路径不写入请求体。
     const id = Bun.CryptoHasher.hash('sha256', source.path, 'hex')
-    this.paths.set(id, source.path)
+    this.paths.set(id, source)
     return { type: 'input_video_reference', execution: 'client', video_id: id }
   }
 
@@ -123,16 +134,17 @@ export class ResponsesMedia {
   ): Promise<void> {
     const reader = this.reader
     if (!reader || !this.hasVideo) throw mediaError('当前请求未声明视频读取工具')
-    if (this.calls.size + calls.length > MAX_VIDEO_CALLS) {
-      throw mediaError(`单次请求的视频读取次数超过上限 ${MAX_VIDEO_CALLS}`)
+    if (++this.continuations > MAX_CONTINUATIONS) {
+      throw mediaError(`视频读取的模型续接次数超过上限 ${MAX_CONTINUATIONS}`)
     }
     const pending = calls.map((call) => {
       const read = call.type === 'video_read_call'
       if (call.execution !== 'client' && !(read && call.execution == null)) {
         throw mediaError('视频调用不是客户端执行模式')
       }
-      const path = typeof call.video_id === 'string' ? this.paths.get(call.video_id) : undefined
-      if (!path || call.file_id != null) throw mediaError('视频调用引用了本次请求未授权的 video_id')
+      const source = typeof call.video_id === 'string' ? this.paths.get(call.video_id) : undefined
+      if (!source || call.file_id != null)
+        throw mediaError('视频调用引用了本次请求未授权的 video_id')
       if (
         typeof call.call_id !== 'string' ||
         !call.call_id.trim() ||
@@ -143,14 +155,19 @@ export class ResponsesMedia {
       if ((read || call.status != null) && call.status !== 'completed')
         throw mediaError('视频读取调用未完成')
       this.calls.add(call.call_id)
-      return { call, path, read }
+      return { call, source, read }
     })
 
     for (const item of output) {
       input.push(item.type === 'video_read_call' ? { ...item, execution: 'client' } : item)
     }
-    for (const { call, path, read } of pending) {
-      const result = await readVideo(reader, path, call, signal)
+    for (const { call, source, read } of pending) {
+      if (source.check && !(await source.check()))
+        throw mediaError('视频已变化或无权读取，请重新读取')
+      const start = performance.now()
+      const result = await readVideo(reader, source.path, call, this.readerMs, signal)
+      this.readerMs -= performance.now() - start
+      if (this.readerMs <= 0) throw mediaError(VIDEO_READER_TIMEOUT)
       if (typeof result === 'string') {
         if (!read) throw mediaError(`无法读取视频元数据：${result}`)
         if (!result.trim() || result.length > 2000) throw mediaError('视频读取诊断信息长度无效')

@@ -21,6 +21,7 @@ import {
   type CompactThreshold,
   envelopeResult,
   thresholdBasis,
+  toolMediaData,
   toolResultContent,
 } from './loop/request.ts'
 import type { SinkPort, ToolContext, ToolOutcome } from './registry.ts'
@@ -437,6 +438,9 @@ export function boundExecutedOutcome(
   outcome: ToolOutcome,
   source: { toolName: string; sourceType: string },
 ): ToolOutcome {
+  // 第三方结果在估算和持久化之前移除宿主专用的路径引用。
+  const filtered = toolMediaData(null, outcome.data)
+  if (filtered && filtered !== outcome.data) outcome = { ...outcome, data: filtered }
   const remaining = deliveryCap(ctx)
   if (outcomeTokens(outcome, ctx.density) <= remaining) {
     recordBatchSpent(ctx, outcomeTokens(outcome, ctx.density))

@@ -1,6 +1,6 @@
 /** 已折叠历史的读取通道（`HistoryPort`）：按地址取回消息与执行记录，以及全文搜索。 */
 
-import { audiosOf, envelopeResult, imagesOf, textsOf, videosOf } from '@qywork/agent'
+import { audiosOf, envelopeResult, imagesOf, textsOf, toolMediaData, videosOf } from '@qywork/agent'
 import type { ConversationId, RunId, Step } from '@qywork/core'
 import {
   type ContentStore,
@@ -23,7 +23,7 @@ function stepRecord(st: Step): HistoryStep {
   const outcome = payload.outcome ?? {}
   const data =
     outcome.data && typeof outcome.data === 'object'
-      ? (outcome.data as Record<string, unknown>)
+      ? toolMediaData(st.toolName ?? '', outcome.data as Record<string, unknown>)
       : undefined
   // 调用方已经 `loadToolImages` 还原字节；正文缺失的图像已移出列表并计入 `imagesMissing`。
   const images = imagesOf(data).flatMap((i) =>
