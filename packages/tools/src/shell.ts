@@ -199,6 +199,7 @@ export function scrubbedEnv(
  * 执行模型代码的子进程所用的环境变量：剥离凭证、加入非交互设置、临时目录指向工作区 `.tmp`。
  *
  * `run_command` 与 `office` 共用此函数：两处各自拼装时，一处遗漏凭证剥离不会产生任何报错。
+ * Windows 上将当前 Bun 可执行文件所在目录加入子进程 PATH：Python 的列表参数启动不能执行 `bun.cmd` 包装器。
  * NON_INTERACTIVE_ENV 放在剥离之后：它由本文件注入，不含凭证，也不应被变量名规则误删。
  */
 export async function commandEnv(
@@ -215,11 +216,13 @@ export async function commandEnv(
     // 字体目录：技能脚本按同一份清单查找字体文件，与渲染器可绘制的字体一致。
     QYWORK_FONT_DIRS: fontRoots().join(delimiter),
   }
+  const bunDir = process.platform === 'win32' ? dirname(process.execPath) : null
+  const withBun = bunDir ? prependPath(env, [bunDir]) : env
   // auto 模式下工作区环境创建失败时同样指向本机解释器：运行环境一节写明「命令中的 python 指向该解释器」。
-  const venv = ctx.unrestrictedPaths ? null : withWorkspacePython(env, ctx.workspaceRoot)
+  const venv = ctx.unrestrictedPaths ? null : withWorkspacePython(withBun, ctx.workspaceRoot)
   if (venv) return venv
   const python = ctx.port?.(PythonPort)?.interpreter() ?? null
-  return python ? withGlobalPython(env, ctx.workspaceRoot, python) : env
+  return python ? withGlobalPython(withBun, ctx.workspaceRoot, python) : withBun
 }
 
 /** PATH 的键名沿用环境中原有的写法（Windows 上通常为 `Path`）：变量名不区分大小写，另写一个 `PATH` 会传入两份。 */
@@ -533,6 +536,8 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
       // 三档各写一遍必然出现偏差。bash 直接执行 `.ps1`、PowerShell 直接执行 `.sh`、
       // 两者直接执行 `.py`，都会失败并报告命令未找到。
       '有依赖的步骤仅在前一步成功后执行。跨解释器的多行代码或含变量、反引号的脚本用 files 写入，再通过对应解释器执行。' +
+      'files.path 相对工作区根目录，独立于 cwd；command 从 cwd 执行，执行文件时须使两者指向同一文件。' +
+      'Windows 上 Python 子进程可通过列表参数启动 PATH 中的 bun.exe。rg 与 grep 退出码 1 表示无匹配，不要重复提交相同检索。' +
       '退出码来自进程；修改文件后核对目标内容，不仅检查文件存在。SQL 提示表或字段不存在时，先查实际表结构，核对查询涉及的全部字段再执行。' +
       '在工作区执行构建、测试等命令，流式返回 stdout/stderr 和退出码。脚本或配置需写入后立即执行时使用 files；仅在全部写入成功后执行。' +
       (opts.background
@@ -550,8 +555,9 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
         files: {
           type: 'array',
           description:
-            '文件对象数组，不传序列化后的字符串。执行前依次写入，路径相对工作区，不受 cwd 影响。' +
+            '文件对象数组，不传序列化后的字符串。执行前依次写入；files.path 相对工作区根目录，不受 cwd 影响。' +
             '路径不存在时新建；已存在时覆盖，要求本会话此前读取或写入过该文件且之后未被修改，与 write_file 的 overwrite 相同。' +
+            'command 从 cwd 执行；执行文件时核对命令中的路径与 files.path 指向同一文件。' +
             '任一文件写入失败时不执行命令，结果写明失败的文件与原因。',
           items: {
             type: 'object',
@@ -695,6 +701,8 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
         return changes.length ? { fileChanges: changes } : {}
       }
       const wrote = written.notes.map((note) => `${note}\n`).join('')
+      const afterWriteFailure = (stage: '命令执行' | '服务探测') =>
+        written.changes.length ? `文件写入已完成；失败发生在后续${stage}阶段。\n` : ''
       const pipe = await pipeStatusFiles(
         shell,
         env,
@@ -715,18 +723,33 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
       // spawn 抛错时关闭观察窗口：不关闭则它始终排在最前，此后的窗口无法收到任何事件。
       // 以 background 启动的命令保留标准输入，之后经 `background_command` 的 `input` 写入；前台命令不保留：
       // 读取输入的程序立即读取到输入结束，不会无人响应地等待。
-      const { proc, sandbox, input } = await spawnGuarded({
+      const spawned = await spawnGuarded({
         shell,
         command: skillScript?.command ?? command,
         cwd,
         policy,
         env: pipe?.env ?? env,
         ...(background || skillScript ? { input: true } : {}),
-      }).catch(async (e: unknown) => {
-        await changeWindow.close()
+      }).catch(async (e: unknown): Promise<ToolOutcome> => {
+        const observed = await closeWindow()
         await pipe?.read()
-        throw e
+        const declared = (e as { errorKind?: unknown } | null)?.errorKind
+        const reason = e instanceof Error ? e.message : String(e)
+        return {
+          status: 'failure',
+          executed: false,
+          message:
+            wrote +
+            (written.changes.length ? '文件写入已完成；命令启动失败。\n' : '') +
+            `命令未能启动：${reason}`,
+          ...(written.changes.length || observed.changes.length
+            ? { fileChanges: [...written.changes, ...observed.changes] }
+            : {}),
+          errorKind: typeof declared === 'string' ? declared : 'tool_exception',
+        }
       })
+      if ('status' in spawned) return spawned
+      const { proc, sandbox, input } = spawned
       // 脚本原文写入解释器的标准输入后关闭：解释器读取到输入结束才开始执行。
       if (skillScript && input) {
         input.write(new TextEncoder().encode(skillScript.source))
@@ -809,6 +832,7 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
           status: probe.ok ? 'success' : 'failure',
           message:
             wrote +
+            (probe.ok ? '' : afterWriteFailure('服务探测')) +
             probe.message +
             (got.backgroundHeld ? BACKGROUND_HELD : '') +
             (watched.incomplete ? WATCH_INCOMPLETE : ''),
@@ -852,7 +876,12 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
             const summary = settledSummary(kept, statuses, failureContext(ctx, sandbox.active))
             const notes = droppedNote(out.dropped) + (late.incomplete ? WATCH_INCOMPLETE : '')
             return {
-              receipt: receiptBody(ctx, summary.message + notes, kept, summary.exitCode),
+              receipt: receiptBody(
+                ctx,
+                (summary.ok ? '' : afterWriteFailure('命令执行')) + summary.message + notes,
+                kept,
+                summary.exitCode,
+              ),
               fileChanges: late.changes,
             }
           }),
@@ -887,7 +916,8 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
       return {
         // 非零退出码是事实而不是异常：模型需要取得失败输出才能修复。
         status: summary.ok ? 'success' : 'failure',
-        message: wrote + summary.message + watchNote,
+        message:
+          wrote + (summary.ok ? '' : afterWriteFailure('命令执行')) + summary.message + watchNote,
         data: { exitCode: summary.exitCode, ...delivered.data },
         ...withWritten(watched.changes),
         ...(delivered.resources.length ? { resources: delivered.resources } : {}),

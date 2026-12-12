@@ -1148,6 +1148,7 @@ describe('文件工具', () => {
     expect(out.status).toBe('failure')
     expect(out.errorKind).toBe('stale_write')
     expect(out.message).toContain('read_file')
+    expect(out.message).toContain('本次未写入')
     expect(out.message).not.toContain('list_dir')
     // 磁盘内容必须保持不变。
     expect(await readFile(join(root, 'a.txt'), 'utf8')).toBe('hello\nworld\n')
@@ -1427,6 +1428,7 @@ describe('文件工具', () => {
     )
     expect(stale.errorKind).toBe('stale_write')
     expect(stale.message).toContain('read_file')
+    expect(stale.message).toContain('不要重试旧内容')
     expect(stale.message).not.toContain('list_dir')
     expect(await readFile(join(root, 'a.txt'), 'utf8')).toBe('changed externally')
   })
@@ -1588,6 +1590,10 @@ describe('文件工具', () => {
       )
       expect(out.status).toBe('failure')
       expect(out.errorKind).toBe('stale_write')
+      expect(out.message).toContain('本次未修改')
+      expect(out.message).toContain('重新 read_file')
+      expect(out.message).toContain('按最新原文重新构造 old_string')
+      expect(out.message).toContain('不要重提旧 edits')
     })
   })
 
@@ -1936,6 +1942,18 @@ describe('搜索与命令', () => {
       .list()
       .find((t) => t.name === 'run_command')
     expect(spec?.description.startsWith(shell.hint)).toBe(true)
+    expect(spec?.description).toContain('files.path 相对工作区根目录，独立于 cwd')
+    expect(spec?.description).toContain(
+      'Windows 上 Python 子进程可通过列表参数启动 PATH 中的 bun.exe',
+    )
+    expect(spec?.description).toContain('rg 与 grep 退出码 1 表示无匹配')
+    const descriptions = Object.fromEntries(
+      registry()
+        .list()
+        .map((tool) => [tool.name, tool.description]),
+    )
+    expect(descriptions.read_file).toContain('line 与 offset、limit 互斥')
+    expect(descriptions.edit_file).toContain('不要重复提交旧 edits')
     // 三档共用一条断言：提示中必须出现实际被 spawn 的可执行文件名。
     const exe = basename(shell.path).toLowerCase().replace('.exe', '')
     expect(shell.hint.toLowerCase()).toContain(exe)
@@ -2714,6 +2732,8 @@ describe('grep 的上下文行', () => {
     const out = await grepTool.fn!({ pattern: 'needle', context: 12 }, ctx(root))
     expect(out.status).toBe('failure')
     expect(out.errorKind).toBe('invalid_args')
+    expect(out.message).toContain('context 收到 12')
+    expect(out.message).toContain('0 到 10 的整数')
   })
 })
 

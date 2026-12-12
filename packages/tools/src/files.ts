@@ -494,7 +494,7 @@ export const readFileTool: ToolSpec = withSubject(
   {
     name: 'read_file',
     description:
-      '读取工作区文件。已知命中行时用 line 核对局部原文；仅传路径时沿用上一批检索的文件内定位，并列候选返回行号供选择，否则从开头按页读取。显式指定起始行和行数时使用 offset + limit，不传 line。' +
+      '读取工作区文件。已知命中行时只传 line 核对局部原文；line 与 offset、limit 互斥。读取连续范围时只传 offset 和 limit，不传 line。仅传路径时沿用上一批检索的文件内定位，并列候选返回行号供选择，否则从开头按页读取。' +
       'PNG/JPG/GIF/WebP 按图片返回，长边超过 1568 时缩小并报告原图与发送尺寸。判断细线、小字或截图圈选处等细节时，用 region 从原图截取并放大。' +
       'MP4/MOV/WebM/MKV 在模型支持时按视频返回，否则抽帧并列出已查看时间点与未查看区间，按 start/end（秒）续读。' +
       'WAV、MP3、M4A、OGG 和 Ogg Opus 在模型支持时按音频返回。' +
@@ -508,10 +508,16 @@ export const readFileTool: ToolSpec = withSubject(
           type: 'integer',
           minimum: 1,
           description:
-            '本地文本的定位行。返回该行及紧随的局部代码，保留真实行号；与 offset/limit 不同时使用。',
+            '本地文本的定位行。返回该行及紧随的局部代码，保留真实行号；只单独传 line，不与 offset 或 limit 同时使用。',
         },
-        offset: { type: 'integer', description: '起始行号（1 起），默认 1' },
-        limit: { type: 'integer', description: '最多读取行数，默认读取到文件末尾' },
+        offset: {
+          type: 'integer',
+          description: '连续范围的起始行号（1 起），与 limit 一起使用；不传 line。默认 1',
+        },
+        limit: {
+          type: 'integer',
+          description: '连续范围的最大行数，与 offset 一起使用；不传 line。默认读取到文件末尾',
+        },
         start: {
           type: 'number',
           description: '视频抽帧区间的起点（秒），默认从开头。只对视频有效',
@@ -1118,7 +1124,7 @@ export async function writeWholeFile(
       return {
         status: 'failure',
         executed: false,
-        message: `${requested} 尚未读取，已拒绝覆盖修改。先 read_file 再覆盖。`,
+        message: `${requested} 尚未读取，已拒绝覆盖修改。本次未写入；先 read_file，再重新决定覆盖内容。`,
         errorKind: 'stale_write',
       }
     }
@@ -1126,7 +1132,7 @@ export async function writeWholeFile(
       return {
         status: 'failure',
         executed: false,
-        message: `${requested} 在读取之后已被修改，已拒绝覆盖。请重新 read_file。`,
+        message: `${requested} 在读取之后已被修改，已拒绝覆盖。本次未写入；请重新 read_file 并基于最新内容重新决定，不要重试旧内容。`,
         errorKind: 'stale_write',
       }
     }
@@ -1194,6 +1200,7 @@ export const editFileTool: ToolSpec = {
     '每一项的 old_string 必须在文件中恰好出现一次：出现 0 次或多次时该项不写入，回执给出实际次数，' +
     '此时请加长 old_string 使其唯一。各项依次在前一项替换后的内容上执行；命中的项写入文件，' +
     '未写入的项在回执中逐项列出，只需重新提交这些项。' +
+    '若文件在读取后已修改，本次拒绝写入；重新读取最新区间并按新原文构造 old_string，不要重复提交旧 edits。' +
     '调用前必须先 read_file。修改已有文件优先使用本工具：替换范围由 old_string 限定，不影响文件其余内容。',
   parameters: {
     type: 'object',
@@ -1242,14 +1249,14 @@ export const editFileTool: ToolSpec = {
     if (seen === null) {
       return {
         status: 'failure',
-        message: `${args.path} 尚未读取。先 read_file。`,
+        message: `${args.path} 尚未读取。本次未修改；先 read_file。`,
         errorKind: 'stale_write',
       }
     }
     if (seen !== hash(current)) {
       return {
         status: 'failure',
-        message: `${args.path} 在读取之后已被修改。请重新 read_file。`,
+        message: `${args.path} 在读取之后已被修改。本次未修改；重新 read_file 并按最新原文重新构造 old_string，不要重提旧 edits。`,
         errorKind: 'stale_write',
       }
     }

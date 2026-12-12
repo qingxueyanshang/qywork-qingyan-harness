@@ -725,6 +725,31 @@ describe('后台命令的工具形态', () => {
     expect(text).not.toContain('script-sentinel')
   })
 
+  test('后台命令失败回执区分已完成文件写入与命令失败', async () => {
+    const actual = commandShell()
+    if (!actual) throw new Error('本机没有可用的 shell')
+    const { port } = fakePort({})
+    const receipt = Promise.withResolvers<string | null>()
+    port.adopt = (task) => {
+      task.settled.then((end) => receipt.resolve(end.receipt), receipt.reject)
+      return 'cmd_file_write'
+    }
+    const root = await mkdtemp(join(tmpdir(), 'qy-bg-receipt-'))
+    const out = await makeShellTool(actual, { background: true }).fn(
+      {
+        command: 'exit 7',
+        background: true,
+        files: [{ path: 'created.py', content: 'sample' }],
+      },
+      { ...ctxWith(port), workspaceRoot: root, emit: () => {} },
+    )
+    expect(out.status).toBe('success')
+    expect(out.message).toContain('创建 created.py')
+    const text = await receipt.promise
+    expect(text).toContain('文件写入已完成；失败发生在后续命令执行阶段。')
+    expect(text).toContain('命令退出码 7')
+  })
+
   test('长脚本不进入双流回执，两条资源分别对应原始输出', async () => {
     const command = 'command-sentinel'.repeat(1000)
     const stdout = '输出'.repeat(8000)
@@ -1034,6 +1059,69 @@ describe('run_command 的 files', () => {
       { path: 'data.txt', changeType: 'modified', additions: 2, deletions: 1 },
     ])
   }, 30_000)
+
+  test('文件写入完成但命令退出非零时，结果区分写入与执行阶段', async () => {
+    if (!found) throw new Error('本机未找到 bash、pwsh 或 powershell，无法执行本测试')
+    const root = await mkdtemp(join(tmpdir(), 'qywork-shell-files-'))
+    const out = await registry().execute(
+      'run_command',
+      { command: 'exit 7', files: [{ path: 'created.py', content: 'sample' }] },
+      ctx(root),
+    )
+    expect(out).toMatchObject({ status: 'failure', data: { exitCode: 7 } })
+    expect(out.message).toContain('文件写入已完成；失败发生在后续命令执行阶段。')
+    expect(pathsOf(out.fileChanges)).toEqual([['created.py', 'created']])
+    expect(await readFile(join(root, 'created.py'), 'utf8')).toBe('sample')
+  })
+
+  test('命令进程启动失败时保留已写入文件的变更明细', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'qywork-shell-files-'))
+    const missing = join(root, process.platform === 'win32' ? 'missing-shell.exe' : 'missing-shell')
+    const out = await makeShellTool({
+      path: missing,
+      argv: [missing, '-c'],
+      hint: '测试 shell。',
+    }).fn(
+      { command: 'echo not-started', files: [{ path: 'created.py', content: 'sample' }] },
+      ctx(root),
+    )
+    expect(out).toMatchObject({ status: 'failure', executed: false, errorKind: 'tool_exception' })
+    expect(out.message).toContain('文件写入已完成；命令启动失败。')
+    expect(out.message).toContain('命令未能启动：')
+    expect(pathsOf(out.fileChanges)).toEqual([['created.py', 'created']])
+    expect(await readFile(join(root, 'created.py'), 'utf8')).toBe('sample')
+  })
+
+  test.skipIf(process.platform !== 'win32')(
+    'Windows 上 Python 子进程可按命令名启动 bun.exe',
+    async () => {
+      if (!found) throw new Error('本机未找到 bash、pwsh 或 powershell，无法执行本测试')
+      const python = Bun.which('python.exe')
+      if (!python) throw new Error('本机未找到 Python，无法执行本测试')
+      const root = await mkdtemp(join(tmpdir(), 'qywork-shell-files-'))
+      const out = await registry().execute(
+        'run_command',
+        {
+          command: `"${python.split(String.fromCharCode(92)).join('/')}" launch.py`,
+          files: [
+            {
+              path: 'launch.py',
+              content:
+                'import subprocess\n' +
+                'result = subprocess.run(["bun", "-e", "console.log(123)"], check=True, capture_output=True, text=True)\n' +
+                'print(result.stdout.strip())\n',
+            },
+          ],
+        },
+        ctx(root),
+      )
+      if (out.status !== 'success') {
+        throw new Error(`${out.message}\n${JSON.stringify(out.data)}`)
+      }
+      expect(String(out.data?.stdout)).toContain('123')
+    },
+    30_000,
+  )
 
   test('已存在且本会话未读取过的文件拒绝覆盖，其后的项不写入、命令不执行；读取之后重新调用即覆盖并执行', async () => {
     if (!found) throw new Error('本机未找到 bash、pwsh 或 powershell，无法执行本测试')

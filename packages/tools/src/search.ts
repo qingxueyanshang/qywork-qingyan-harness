@@ -335,7 +335,7 @@ function globPlan(pattern: string): GlobPlan {
 export const grepTool: ToolSpec = {
   name: 'grep',
   description:
-    '按正则搜索，返回文件、行号及命中片段。代码块入口可显示相邻的首个子项；指定 context 可控制邻域。选定候选后，read_file 的 line 参数从命中行核对局部正文。' +
+    '按正则搜索，返回文件、行号及命中片段。代码块入口可显示相邻的首个子项；context 只能是 0 到 10 的整数。选定候选后，read_file 的 line 参数从命中行核对局部正文。' +
     '可用 glob 限定文件类型；hints 按命中位置、邻域和路径排序，不作过滤。单页不限制扫描范围，使用 next_cursor 续取。',
   parameters: {
     type: 'object',
@@ -348,7 +348,7 @@ export const grepTool: ToolSpec = {
         type: 'integer',
         minimum: 0,
         maximum: MAX_CONTEXT,
-        description: `命中行前后各返回的行数，0–${MAX_CONTEXT}。省略时可附定位所需的声明或子项；指定 0 只返回命中行。上下文行写作 行号-内容`,
+        description: `命中行前后各返回的行数，须为 0–${MAX_CONTEXT} 的整数。省略时使用默认值；指定 0 只返回命中行。上下文行写作 行号-内容`,
       },
       ...pageParameters,
       hints: {
@@ -371,7 +371,7 @@ export const grepTool: ToolSpec = {
     if (context === null)
       return {
         status: 'failure',
-        message: `context 必须是 0 到 ${MAX_CONTEXT} 的整数`,
+        message: `context 收到 ${String(args.context)}，必须是 0 到 ${MAX_CONTEXT} 的整数`,
         errorKind: 'invalid_args',
       }
     const cloud = cloudTarget(ctx, args.path)
