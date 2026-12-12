@@ -560,6 +560,7 @@ test('Gemini 原生协议读取自有格式的型号列表，凭证放在 x-goog
       return Response.json({
         models: [
           { name: 'models/gemini-4-carbon', supportedGenerationMethods: ['generateContent'] },
+          { name: 'models/gemini-nano-banana-3', supportedGenerationMethods: ['generateContent'] },
           { name: 'models/new-model-x', supportedGenerationMethods: ['generateContent'] },
           { name: 'models/text-embedding-x', supportedGenerationMethods: ['embedContent'] },
           { name: 'models/listed-only' },
@@ -580,6 +581,7 @@ test('Gemini 原生协议读取自有格式的型号列表，凭证放在 x-goog
     source: 'models',
     models: [
       { id: 'gemini-4-carbon', output: 'chat', known: true },
+      { id: 'gemini-nano-banana-3', output: 'image', kind: 'gemini_images', known: true },
       { id: 'new-model-x', output: 'chat', known: false },
       { id: 'listed-only', output: 'unknown' },
     ],

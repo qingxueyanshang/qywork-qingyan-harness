@@ -93,13 +93,14 @@ export function validateMediaCall(
 ): string[] {
   const problems: string[] = []
   const values = mediaParamValues(spec.params, params)
+  const resolved = spec.params.map((p) => resolveMediaParam(p, operation, values, counts.images))
   if (content) {
-    const sources = spec.params
-      .filter((p) => p.inputUrl)
-      .map((p) => resolveMediaParam(p, operation, values, counts.images))
-      .filter((p) => p.available !== false)
-    if (!hasGenerationInput(content.prompt, params, sources)) {
-      const source = sources.find((p) => p.sourcePrompt !== undefined)
+    if (content.prompt.trim() && resolved.some((p) => p.imageOnly && p.available !== false))
+      problems.push('当前任务只接受图片，请省略提示词')
+    if (!hasGenerationInput(content.prompt, params, resolved)) {
+      const source = resolved.find(
+        (p) => p.inputUrl && p.sourcePrompt !== undefined && p.available !== false,
+      )
       problems.push(
         source
           ? `请填写有效的${source.label ?? '源素材网址'}`
@@ -181,7 +182,7 @@ export function validateMediaCall(
         : `${spec.id} 不接受参考音频`,
     )
   }
-  const known = new Map(spec.params.map((p) => [p.name, p]))
+  const known = new Map(resolved.map((p) => [p.name, p]))
   for (const [name, value] of Object.entries(params)) {
     const p = known.get(name)
     if (!p) {
@@ -196,7 +197,7 @@ export function validateMediaCall(
       )
       continue
     }
-    const bad = mediaParamProblem(resolveMediaParam(p, operation, values, counts.images), value)
+    const bad = mediaParamProblem(p, value)
     if (bad)
       problems.push(`参数 ${name} 的值 ${JSON.stringify(value)} 不合法：${bad}；${p.description}`)
   }

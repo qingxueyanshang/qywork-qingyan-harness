@@ -53,12 +53,13 @@ export function mediaOperationFor(
 
 export type MediaParamValue = string | number | boolean
 
-/** 媒体模型可从参数中的 HTTP(S) 地址取得输入；文本和设计稿仍需提示词。 */
+/** 只使用图片的任务由已解析的输入条件决定，不要求提示词或源链接。 */
 export function hasGenerationInput(
   prompt: string,
   params: Record<string, unknown>,
   specs: readonly MediaParamDefinition[],
 ): boolean {
+  if (specs.some((p) => p.imageOnly && p.available !== false)) return true
   const sources = specs.filter((p) => p.inputUrl && p.type === 'string' && p.available !== false)
   const valid = (p: MediaParamDefinition) => {
     const v = params[p.name]
@@ -90,6 +91,8 @@ export interface MediaParamLimits {
   max?: number
   sizeLimits?: MediaSizeLimits
   available?: boolean
+  /** 仅以已连接的图片为输入，不接受提示词。 */
+  imageOnly?: true
 }
 
 export interface MediaParamDefinition extends MediaParamLimits {

@@ -1,11 +1,25 @@
 /** Google 与 xAI 生成接口的请求、任务恢复、错误终态及计价回归。 */
 import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test'
-import { defaultMediaKind, type MediaKind, mediaKindOutput } from '@qywork/core'
-import { findMediaModel, lookupMediaModel, mediaCatalog, mediaCost, quoteMedia } from './catalog.ts'
+import {
+  canvasGenerationParams,
+  defaultMediaKind,
+  hasGenerationInput,
+  type MediaKind,
+  mediaKindOutput,
+} from '@qywork/core'
+import {
+  cloudModelSpec,
+  findMediaModel,
+  lookupMediaModel,
+  mediaCatalog,
+  mediaCost,
+  quoteMedia,
+} from './catalog.ts'
 import { download } from './http.ts'
 import { buildMediaAdapter } from './index.ts'
 import { validateMediaCall } from './params.ts'
 import { MediaError, type MediaRequest } from './types.ts'
+import { meterMedia } from './units.ts'
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1])
 const MP4 = new Uint8Array([0, 0, 0, 24, ...Buffer.from('ftypisom')])
@@ -86,6 +100,7 @@ describe('Google 与 xAI 目录', () => {
       'gemini-3.1-flash-image',
       'gemini-3-pro-image',
       'gemini-nano-banana-2.1',
+      'gemini-nano-banana-3',
       'gemini-omni-1.2-flash',
       'gemini-omni-1.1-flash',
       'veo-3.1-generate-preview',
@@ -213,6 +228,70 @@ describe('Google 与 xAI 目录', () => {
     expect(validateMediaCall(banana, 'generate', { image_size: '512' }, none)).toHaveLength(1)
   })
 
+  test('Nano Banana 按型号区分画幅、分辨率、思考档位和透明背景', () => {
+    const model = findMediaModel('gemini-nano-banana-3')!
+    expect(model.displayName).toBe('Nano Banana 3')
+    expect(model.inputs.maxImages).toBe(14)
+    expect(model.params.find((p) => p.name === 'aspect_ratio')?.values).toHaveLength(14)
+    const none = { images: 0, videos: 0 }
+    const options = {
+      image_size: '8K',
+      aspect_ratio: '8:1',
+      background: 'transparent',
+      thinking_level: 'high',
+    }
+    expect(validateMediaCall(model, 'generate', options, none)).toEqual([])
+    for (const bad of [
+      { mime_type: 'image/jpeg' },
+      { image_size: '512' },
+      { thinking_level: 'low' },
+      { task: 'upscale' },
+    ])
+      expect(
+        validateMediaCall(model, 'generate', { ...options, ...bad }, none).length,
+      ).toBeGreaterThan(0)
+    const previous = findMediaModel('gemini-nano-banana-2.1')!
+    expect(validateMediaCall(previous, 'generate', options, none)).toHaveLength(2)
+    expect(validateMediaCall(previous, 'generate', { thinking_level: 'medium' }, none)).toEqual([])
+    for (const id of ['gemini-3.1-flash-lite-image', 'gemini-3.1-flash-image']) {
+      const spec = findMediaModel(id)!
+      expect(validateMediaCall(spec, 'generate', { thinking_level: 'high' }, none)).toEqual([])
+      expect(validateMediaCall(spec, 'generate', { thinking_level: 'medium' }, none)).toHaveLength(
+        1,
+      )
+    }
+    expect(findMediaModel('gemini-3-pro-image')!.params.map((p) => p.name)).not.toContain(
+      'thinking_level',
+    )
+    expect(
+      mediaCost(model, { inputTokens: 1e6, outputTextTokens: 1e6, outputMediaTokens: 1e6 }).cost,
+    ).toBe(39)
+    expect(
+      mediaCost(model, { inputTokens: 0, outputTextTokens: 0, outputMediaTokens: 11340 }).cost,
+    ).toBeCloseTo(0.3402)
+  })
+
+  test('Nano Banana 3 放大与分层按任务默认档位报价和计量', () => {
+    const model = { id: 'gemini-nano-banana-3', kind: 'gemini_images' as const }
+    const unitPrice = { '1K': 0.1, '2K': 0.2, '4K': 0.4, '8K': 0.8 }
+    const spec = cloudModelSpec(model.id, model.kind)
+    const cloud = lookupMediaModel('sample', 'qywork_images', {
+      cloud: { spec, unit: 'request', unitPrice },
+    })
+    for (const [params, resolution] of [
+      [{}, '1K'],
+      [{ task: 'upscale' }, '2K'],
+      [{ task: 'svg_layering' }, '2K'],
+      [{ task: 'upscale', image_size: '8K' }, '8K'],
+    ] as const) {
+      expect(meterMedia(model, 'request', unitPrice, { params, prompt: '' })).toEqual({
+        units: 1,
+        resolution,
+      })
+      expect(quoteMedia(cloud, params, { images: 1, videos: 0 })?.cost).toBe(unitPrice[resolution])
+    }
+  })
+
   test('Grok 视频 Lite 只对 480p 且没有输入图片的请求报价，不提供首尾帧与参考图', () => {
     const lite = findMediaModel('grok-imagine-video-1.5-lite')!
     const none = { images: 0, videos: 0 }
@@ -284,6 +363,118 @@ describe('Gemini Interactions', () => {
     expect(mediaCost(a.spec, result.usage!).cost).toBeCloseTo(
       (100 * 0.5 + 30 * 3 + 1100 * 60) / 1e6,
     )
+  })
+
+  test('Nano Banana 3 区分思考参数、透明背景与同步请求的后台开关', async () => {
+    const a = adapter('gemini_images', 'gemini-nano-banana-3')
+    const format = {
+      aspect_ratio: '1:4',
+      image_size: '8K',
+      background: 'transparent',
+      mime_type: 'image/png',
+    }
+    await a.run(request({ params: { ...format, thinking_level: 'high' } }), { signal: signal() })
+    expect(requests[0]!.body).toEqual({
+      model: a.spec.id,
+      input: [{ type: 'text', text: '一只猫' }],
+      background: false,
+      store: false,
+      generation_config: { thinking_level: 'high' },
+      response_format: { type: 'image', ...format },
+    })
+  })
+
+  test('Nano Banana 3 放大只发送原图，移除参考图后恢复普通提示词要求', async () => {
+    const a = adapter('gemini_images', 'gemini-nano-banana-3')
+    const values = {
+      task: 'upscale',
+      aspect_ratio: '4:3',
+      thinking_level: 'high',
+      image_size: '1K',
+    }
+    const panel = canvasGenerationParams('image', ['reference'], values, a.spec.params)
+    expect(panel.active).toEqual({ task: 'upscale' })
+    expect(panel.acceptsPrompt).toBe(false)
+    expect(hasGenerationInput('', panel.active, panel.resolved)).toBe(true)
+    expect(panel.resolved.find((p) => p.name === 'image_size')?.default).toBe('2K')
+    const empty = canvasGenerationParams('image', [], values, a.spec.params)
+    expect(empty.acceptsPrompt).toBe(true)
+    expect(hasGenerationInput('', empty.active, empty.resolved)).toBe(false)
+    const counts = { images: 1, videos: 0 }
+    const content = {
+      prompt: '',
+      inputs: [{ role: 'reference' as const, mime: 'image/png', size: PNG.length }],
+    }
+    expect(validateMediaCall(a.spec, 'edit', values, counts, content)).toHaveLength(3)
+    expect(validateMediaCall(a.spec, 'edit', panel.active, counts, content)).toEqual([])
+    expect(
+      validateMediaCall(a.spec, 'edit', panel.active, counts, { ...content, prompt: '不允许' }),
+    ).toHaveLength(1)
+    const params = { ...panel.active, image_size: '4K' }
+    await a.run(request({ operation: 'edit', params, prompt: '', inputs: [input('reference')] }), {
+      signal: signal(),
+    })
+    expect(requests[0]!.body).toMatchObject({
+      input: [block('image')],
+      generation_config: { image_config: { task: 'upscale' } },
+    })
+    expect(requests[0]!.body!.response_format).toEqual({ type: 'image', image_size: '4K' })
+  })
+
+  test('Nano Banana 3 分层 SVG 和 PNG 预览均按原格式取回', async () => {
+    const a = adapter('gemini_images', 'gemini-nano-banana-3')
+    const svg = Buffer.from('<svg><text>图层</text></svg>')
+    reply = () =>
+      Response.json({
+        ...completed(),
+        steps: [
+          {
+            type: 'model_output',
+            content: [
+              { type: 'image', mime_type: 'image/svg+xml', data: svg.toString('base64') },
+              block('image'),
+            ],
+          },
+        ],
+      })
+    const params = { task: 'svg_layering', image_size: '2K', thinking_level: 'medium' }
+    const result = await a.run(request({ params }), { signal: signal() })
+    expect(requests[0]!.body).toMatchObject({
+      response_modalities: ['text', 'image'],
+      generation_config: { image_config: { task: 'svg_layering' }, thinking_level: 'medium' },
+    })
+    expect(requests[0]!.body!.response_format).toEqual({ type: 'image', image_size: '2K' })
+    expect(result.files.map((f) => f.mime)).toEqual(['image/svg+xml', 'image/png'])
+    expect(Buffer.from(result.files[0]!.bytes)).toEqual(svg)
+  })
+
+  test('Nano Banana 3 蒙版只标记前两张输入，其他参考图不变', async () => {
+    const a = adapter('gemini_images', 'gemini-nano-banana-3')
+    const params = { mask: true }
+    const images = [input('reference'), input('reference'), input('reference')]
+    const options = { operation: 'edit' as const, params, inputs: images }
+    expect(validateMediaCall(a.spec, 'edit', params, { images: 1, videos: 0 })).toHaveLength(1)
+    expect(
+      validateMediaCall(
+        a.spec,
+        'edit',
+        { ...params, task: 'svg_layering' },
+        { images: 2, videos: 0 },
+      ),
+    ).toHaveLength(1)
+    await a.run(request(options), { signal: signal() })
+    expect(requests[0]!.body!.input).toEqual([
+      ...['base_image', 'mask'].map((reference_type) => ({
+        ...block('image'),
+        annotations: [{ type: 'image_metadata', reference_type }],
+      })),
+      block('image'),
+      { type: 'text', text: '一只猫' },
+    ])
+    expect(requests[0]!.body!.response_format).toEqual({ type: 'image' })
+    images[1]!.mime = 'image/jpeg'
+    await expect(a.run(request(options), { signal: signal() })).rejects.toThrow('PNG 蒙版')
+    expect(requests).toHaveLength(1)
   })
 
   test('缺少模态计量时金额未知，不把全部 token 当作图像 token', async () => {

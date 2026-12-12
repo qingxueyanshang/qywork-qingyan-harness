@@ -62,6 +62,7 @@ const EXTENSION: Record<string, string> = {
   'image/png': '.png',
   'image/jpeg': '.jpg',
   'image/webp': '.webp',
+  'image/svg+xml': '.svg',
   'video/mp4': '.mp4',
   'video/quicktime': '.mov',
   'audio/mpeg': '.mp3',
@@ -935,7 +936,7 @@ export const generateImageTool: ToolSpec = backgroundable(
     deferred: deferredMedia('image', '用已配置的图像模型生成或修改图片'),
     description:
       '调用已配置的图像生成模型执行文生图或图像编辑，生成的文件写入工作区，结果仅返回文件路径。' +
-      '未提供 images 时按提示词生成；提供 images（工作区内的图片路径）时以这些图片为基础进行编辑或参考生成，编辑的部位与方式在 prompt 中说明。' +
+      '未提供 images 时按提示词生成；提供 images（工作区内的图片路径）时以这些图片为基础进行编辑或参考生成，编辑的部位与方式在 prompt 中说明；仅接受图片的任务省略 prompt。' +
       PARAMS_NOTE +
       '生成按次计费；结果未知时停止自动重新生成，下载失败时使用恢复记录取回，不能通过修改提示词或参数重发生成。' +
       DISPLAY_NOTE,

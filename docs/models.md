@@ -261,6 +261,7 @@ xAI 官方 Base URL 为 `https://api.x.ai/v1`；已收录生成模型默认使�
 | 图像 | `gemini-3.1-flash-lite-image` | Nano Banana 2 Lite |
 | 图像 | `gemini-3.1-flash-image` | Nano Banana 2 |
 | 图像 | `gemini-nano-banana-2.1` | Nano Banana 2.1 |
+| 图像 | `gemini-nano-banana-3` | Nano Banana 3 |
 | 图像 | `gemini-3-pro-image` | Nano Banana Pro |
 | 图像 | `grok-imagine-image-2.0` | Grok Imagine Image 2.0 |
 | 视频 | `gemini-omni-1.2-flash` | Gemini Omni 1.2 Flash |
@@ -279,6 +280,15 @@ Gemini 图片支持生成与参考图修改。Omni 接入文生、首帧、首�
 Veo 接入文生、首帧、首尾帧，Standard / Fast 另支持参考图；Veo 的视频延长未接入。
 Grok 图片支持最多五张参考图修改，视频接入文生、首帧、首尾帧与参考图；
 未开放的自定义音频参考和旧版视频编辑能力不列入新模型能力。
+
+[Nano Banana 3](https://aistudio.google.com/docs/models/gemini-nano-banana-3) 支持 14 种画幅、最多 14 张参考图及 1K / 2K / 4K / 8K 输出。
+`background` 可选 `auto`、`opaque` 或 `transparent`；透明背景须使用 PNG，可省略 `mime_type`。
+`thinking_level` 在 3 和 2.1 上可选 `minimal`、`medium`（默认）、`high`，在 2 和 2 Lite 上可选 `minimal`（默认）、`high`。
+
+- `task` 不填时正常生成或编辑。分解位图图层时，在提示词中说明需要分离的元素，选择 PNG 和自动背景。
+- `task: svg_layering` 返回可编辑的分层 SVG 和 PNG 预览，默认 2K。
+- `task: upscale` 只提供图片，不填提示词、宽高比或思考程度。目标为 2K（默认）、4K 或 8K；8K 要求至少为 2K 级输入。
+- `mask: true` 时第一张图为不透明底图，第二张为同尺寸的黑白 PNG 蒙版，白色区域可编辑，其余图片作参考。此时不填 `task`、宽高比和分辨率。
 
 参数使用各家原生名称。Gemini 使用 `aspect_ratio` / `image_size`，
 Veo 使用 `aspectRatio` / `durationSeconds`，Grok 使用 `aspect_ratio` / `duration`。

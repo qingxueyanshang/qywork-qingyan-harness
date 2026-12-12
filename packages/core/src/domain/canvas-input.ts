@@ -23,7 +23,9 @@ export function canvasGenerationParams<T extends MediaParamDefinition>(
   const values = mediaParamValues(specs ?? [], active)
   const resolved = (specs ?? []).map((p) => resolveMediaParam(p, operation, values, refs))
   const source = resolved.find((p) => p.inputUrl && p.available !== false)
-  return { operation, active, resolved, source, acceptsPrompt: source?.sourcePrompt !== false }
+  const acceptsPrompt =
+    source?.sourcePrompt !== false && !resolved.some((p) => p.imageOnly && p.available !== false)
+  return { operation, active, resolved, source, acceptsPrompt }
 }
 
 export interface CanvasInputModel

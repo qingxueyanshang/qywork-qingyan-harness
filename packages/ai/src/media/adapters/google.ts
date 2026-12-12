@@ -121,10 +121,19 @@ export class GeminiMediaAdapter implements MediaAdapter {
           i.role === 'first_frame' ? 0 : i.role === 'last_frame' ? 1 : 2
         return rank(a) - rank(b)
       })
-      const input: Record<string, unknown>[] = ordered.map((i) => ({
+      const { thinking_level, task, mask, ...format } = req.params
+      if (mask && ordered[1]?.mime !== 'image/png') throw new MediaError('第二张图须为 PNG 蒙版')
+      const input: Record<string, unknown>[] = ordered.map((i, index) => ({
         type: i.role === 'video' ? 'video' : 'image',
         data: Buffer.from(i.bytes).toString('base64'),
         mime_type: i.mime,
+        ...(mask && index < 2
+          ? {
+              annotations: [
+                { type: 'image_metadata', reference_type: index === 0 ? 'base_image' : 'mask' },
+              ],
+            }
+          : {}),
       }))
       const sources: string[] = []
       const references: string[] = []
@@ -143,19 +152,30 @@ export class GeminiMediaAdapter implements MediaAdapter {
         ...(sources.length ? [`[# Sources ${sources.join(' ')}]`] : []),
         ...(references.length ? [`[# References ${references.join(' ')}]`] : []),
       ]
-      input.push({ type: 'text', text: [...declarations, req.prompt].join(' ') })
+      if (task !== 'upscale')
+        input.push({ type: 'text', text: [...declarations, req.prompt].join(' ') })
       const payload = {
         model: this.profile.model,
         input,
-        response_format: { type, ...req.params },
+        response_format: { type, ...format },
+        ...(task === 'svg_layering' ? { response_modalities: ['text', 'image'] } : {}),
+        ...(task || thinking_level
+          ? { generation_config: { thinking_level, ...(task ? { image_config: { task } } : {}) } }
+          : {}),
         background: type === 'video',
         store: type === 'video',
       }
       // 图片使用同步生成，恢复保存输出引用；视频保存任务号。
       if (type === 'image') {
-        initial = await postJson(`${base}/interactions`, payload, auth, opts.signal, {
-          upstream: UPSTREAM,
-        })
+        initial = await postJson(
+          `${base}/interactions`,
+          payload,
+          { 'api-revision': '2026-05-20', ...auth },
+          opts.signal,
+          {
+            upstream: UPSTREAM,
+          },
+        )
         if (initial.status !== 'completed' || outputs(initial, type).length === 0) {
           throw new MediaError(
             initial.status === 'completed'

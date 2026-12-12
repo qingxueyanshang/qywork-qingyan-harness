@@ -160,6 +160,21 @@ describe('generate_image', () => {
     expect(await readFile(join(root, 'logo.png'), 'utf8')).toBe('old')
   })
 
+  test('分层 SVG 与预览图按各自格式保存', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'qy-gen-'))
+    const svg = new TextEncoder().encode('<svg/>')
+    const saved = await landFiles(
+      root,
+      [
+        { mime: 'image/svg+xml', bytes: svg },
+        { mime: 'image/png', bytes: PNG },
+      ],
+      'poster.png',
+    )
+    expect(saved.map((file) => file.path)).toEqual(['poster.svg', 'poster-2.png'])
+    expect(await readFile(join(root, 'poster.svg'), 'utf8')).toBe('<svg/>')
+  })
+
   test('多张时自第二张起追加序号，重名时序号继续递增', async () => {
     const root = await mkdtemp(join(tmpdir(), 'qy-gen-'))
     await mkdir(join(root, 'out'))

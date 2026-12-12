@@ -3,6 +3,7 @@ import type { MediaParamSpec } from '@qywork/core'
 import type { MediaModelSpec, MediaPrice } from './catalog.ts'
 
 const ratios = ['1:1', '3:2', '2:3', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9']
+const wideRatios = [...ratios, '1:4', '4:1', '1:8', '8:1']
 const choice = (
   name: string,
   label: string,
@@ -11,12 +12,7 @@ const choice = (
 ): MediaParamSpec => ({ name, label, type: 'enum', values, description })
 
 const imageParams = (sizes: string[], wide = false): MediaParamSpec[] => [
-  choice(
-    'aspect_ratio',
-    '宽高比',
-    wide ? [...ratios, '1:4', '4:1', '1:8', '8:1'] : ratios,
-    '输出画幅',
-  ),
+  choice('aspect_ratio', '宽高比', wide ? wideRatios : ratios, '输出画幅'),
   choice('image_size', '分辨率', sizes, '输出分辨率档位'),
   {
     name: 'mime_type',
@@ -25,6 +21,112 @@ const imageParams = (sizes: string[], wide = false): MediaParamSpec[] => [
     type: 'enum',
     values: ['image/png', 'image/jpeg'],
     description: '输出图像格式',
+  },
+]
+
+// 2026-12-12 核对图像生成指南。思考档位由具体型号声明，不用于未登记的图像型号。
+function thinkingLevel(standard: 'minimal' | 'medium'): MediaParamSpec {
+  return {
+    ...choice(
+      'thinking_level',
+      '思考程度',
+      standard === 'medium' ? ['minimal', 'medium', 'high'] : ['minimal', 'high'],
+      '生成前的推理深度',
+    ),
+    valueLabels: { minimal: '最低', medium: '中', high: '高' },
+    default: standard,
+    advanced: true,
+  }
+}
+
+const upscale = { params: { task: ['upscale'] } }
+const masked = { params: { mask: [true] } }
+const svg = { params: { task: ['svg_layering'] } }
+const bananaParams: MediaParamSpec[] = [
+  {
+    ...choice(
+      'task',
+      '任务',
+      ['svg_layering', 'upscale'],
+      '省略时生成或编辑图片；svg_layering 返回分层 SVG 和 PNG 预览；upscale 仅输入 1–14 张图片，不填提示词，放大至 8K 须至少为 2K 级输入',
+    ),
+    valueLabels: { svg_layering: '分层 SVG', upscale: '放大' },
+    rules: [
+      { when: { operations: ['generate'] }, values: ['svg_layering'] },
+      { when: { imageCount: 0 }, values: ['svg_layering'] },
+      { when: { ...upscale, operations: ['edit'] }, imageOnly: true },
+    ],
+  },
+  {
+    ...choice(
+      'aspect_ratio',
+      '宽高比',
+      wideRatios,
+      '输出画幅；放大或使用蒙版时沿用原图比例，不传此参数',
+    ),
+    rules: [
+      { when: upscale, available: false },
+      { when: masked, available: false },
+    ],
+  },
+  {
+    ...choice(
+      'image_size',
+      '分辨率',
+      ['1K', '2K', '4K', '8K'],
+      '放大和分层 SVG 默认 2K；放大不支持 1K；蒙版编辑沿用原图尺寸',
+    ),
+    default: '1K',
+    rules: [
+      { when: upscale, values: ['2K', '4K', '8K'], default: '2K' },
+      { when: svg, default: '2K' },
+      { when: masked, available: false },
+    ],
+  },
+  {
+    ...choice(
+      'background',
+      '背景',
+      ['auto', 'opaque', 'transparent'],
+      '透明背景仅支持 PNG；分解为多个图层时使用 auto，在提示词中指定图层',
+    ),
+    default: 'auto',
+    valueLabels: { auto: '自动', opaque: '不透明', transparent: '透明' },
+    rules: [{ when: svg, available: false }],
+  },
+  {
+    ...choice(
+      'mime_type',
+      '输出格式',
+      ['image/png', 'image/jpeg'],
+      '输出图像格式；透明背景和分层 SVG 预览使用 PNG',
+    ),
+    advanced: true,
+    valueLabels: { 'image/png': 'PNG', 'image/jpeg': 'JPEG' },
+    rules: [
+      {
+        when: { params: { background: ['transparent'] } },
+        values: ['image/png'],
+        default: 'image/png',
+      },
+      { when: svg, available: false },
+    ],
+  },
+  { ...thinkingLevel('medium'), rules: [{ when: upscale, available: false }] },
+  {
+    name: 'mask',
+    label: '第二张图作蒙版',
+    type: 'boolean',
+    default: false,
+    advanced: true,
+    operations: ['edit'],
+    rules: [
+      { when: { imageCount: 0 }, available: false },
+      { when: { imageCount: 1 }, available: false },
+      { when: { params: { task: ['svg_layering', 'upscale'] } }, available: false },
+    ],
+    description:
+      '第一张图为不透明底图，第二张为同尺寸黑白 PNG 蒙版，白色区域可编辑，其余图片作参考；不与 task 同用',
   },
 ]
 
@@ -421,13 +523,17 @@ export const GOOGLE_XAI_MODELS: readonly MediaModelSpec[] = [
     'Nano Banana 2 Lite',
     'gemini_images',
     tokenPrice(0.25, 1.5, 30),
+    { params: [...imageParams(['1K']), thinkingLevel('minimal')] },
   ),
   model('gemini-3.1-flash-image', 'Nano Banana 2', 'gemini_images', tokenPrice(0.5, 3, 60), {
-    params: imageParams(['512', '1K', '2K', '4K'], true),
+    params: [...imageParams(['512', '1K', '2K', '4K'], true), thinkingLevel('minimal')],
   }),
   // 2026-11-11 核对型号页与图像生成指南：1K / 2K / 4K，不支持 512；参考图上限与宽幅画幅同 Nano Banana 2。
   model('gemini-nano-banana-2.1', 'Nano Banana 2.1', 'gemini_images', tokenPrice(1.5, 7.5, 30), {
-    params: imageParams(['1K', '2K', '4K'], true),
+    params: [...imageParams(['1K', '2K', '4K'], true), thinkingLevel('medium')],
+  }),
+  model('gemini-nano-banana-3', 'Nano Banana 3', 'gemini_images', tokenPrice(1.5, 7.5, 30), {
+    params: bananaParams,
   }),
   model('gemini-3-pro-image', 'Nano Banana Pro', 'gemini_images', tokenPrice(2, 12, 120), {
     params: imageParams(['1K', '2K', '4K']),

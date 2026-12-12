@@ -2,7 +2,7 @@
  * 生成模型目录：每个生成模型在某条生成协议上支持的操作、参考图数量上限与参数。
  *
  * 按「模型 id × 协议」精确匹配，或使用该模型已声明的协议映射；其他组合使用协议默认规格。
- * 字段与对话目录不同：生成模型没有上下文窗口与思考档位，只有操作与参数表。
+ * 字段与对话目录不同：生成模型的思考档位由各型号的参数表声明，不使用对话配置。
  *
  * 只收录官方模型：各厂商当前最新一代，以及第三方接口仍普遍提供的上一代（gpt-image-2、gpt-image-2.5）。
  * 未收录的型号仍可经接口调用，使用协议默认的参数表；扩展渠道保存的规格由登记的渠道解析（`extension.ts`）。
@@ -35,6 +35,7 @@ import {
   type MediaUnit,
   type MentionStyle,
   mediaKindOutput,
+  resolveMediaParam,
   type StoredMediaSpec,
   type UnitPrice,
 } from '@qywork/core'
@@ -178,7 +179,10 @@ export function quoteMedia(
     return { cost: null, currency: price.currency, tokenRates: price.tokenRates }
   if (!price.usageOf) return null
   const defaults: Record<string, unknown> = {}
-  for (const p of spec.params) if (p.default !== undefined) defaults[p.name] = p.default
+  for (const p of spec.params) {
+    const value = resolveMediaParam(p, '', params, inputs.images).default
+    if (value !== undefined) defaults[p.name] = value
+  }
   const usage = price.usageOf({ ...defaults, ...params }, inputs)
   const cost = usage ? price.cost(usage) : null
   return cost !== null && cost > 0 ? { cost, currency: price.currency } : null
@@ -2136,7 +2140,7 @@ export function cloudModelSpec(
 
 /** 参数的取值：请求中未填写时取默认值。 */
 function paramValue(p: MediaParamSpec, params: Record<string, unknown>): string | undefined {
-  const v = params[p.name] ?? p.default
+  const v = params[p.name] ?? resolveMediaParam(p, '', params).default
   return v === undefined ? undefined : String(v)
 }
 
