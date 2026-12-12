@@ -19,6 +19,7 @@ import { DEFAULT_DENSITY } from '@qywork/ai'
 import { fontRoots } from './fonts/roots.ts'
 import { registerBuiltinTools } from './index.ts'
 import { BASH_PATH_ENV, commandShell } from './process/command-shell.ts'
+import { setCommandRunner } from './process/spawn.ts'
 import { CommandPort, PythonPort } from './shell/port.ts'
 import { backgroundCommandTool, commandEnv, makeShellTool, RecentOutput } from './shell.ts'
 
@@ -1076,20 +1077,27 @@ describe('run_command 的 files', () => {
 
   test('命令进程启动失败时保留已写入文件的变更明细', async () => {
     const root = await mkdtemp(join(tmpdir(), 'qywork-shell-files-'))
-    const missing = join(root, process.platform === 'win32' ? 'missing-shell.exe' : 'missing-shell')
-    const out = await makeShellTool({
-      path: missing,
-      argv: [missing, '-c'],
-      hint: '测试 shell。',
-    }).fn(
-      { command: 'echo not-started', files: [{ path: 'created.py', content: 'sample' }] },
-      ctx(root),
-    )
-    expect(out).toMatchObject({ status: 'failure', executed: false, errorKind: 'tool_exception' })
-    expect(out.message).toContain('文件写入已完成；命令启动失败。')
-    expect(out.message).toContain('命令未能启动：')
-    expect(pathsOf(out.fileChanges)).toEqual([['created.py', 'created']])
-    expect(await readFile(join(root, 'created.py'), 'utf8')).toBe('sample')
+    // 沙箱进程启动后才查找解释器，缺少解释器不能稳定触发进程启动失败。
+    setCommandRunner({
+      spawn: async () => {
+        throw new Error('命令 runner 已退出')
+      },
+      stop() {},
+    })
+    try {
+      const out = await registry().execute(
+        'run_command',
+        { command: 'echo not-started', files: [{ path: 'created.py', content: 'sample' }] },
+        ctx(root),
+      )
+      expect(out).toMatchObject({ status: 'failure', executed: false, errorKind: 'tool_exception' })
+      expect(out.message).toContain('文件写入已完成；命令启动失败。')
+      expect(out.message).toContain('命令未能启动：命令 runner 已退出')
+      expect(pathsOf(out.fileChanges)).toEqual([['created.py', 'created']])
+      expect(await readFile(join(root, 'created.py'), 'utf8')).toBe('sample')
+    } finally {
+      setCommandRunner(null)
+    }
   })
 
   test.skipIf(process.platform !== 'win32')(
