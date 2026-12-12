@@ -97,22 +97,17 @@ export class CloudMediaAdapter implements MediaAdapter {
     const taskId = opts.resumeTaskId ?? (await this.submit(base, auth, req, opts))
     const path = jobPath(base, taskId)
     return afterSubmit(taskId, opts.signal, async () => {
-      // 云端的重试等待只在最近一次查询成功时成立：查询失败或任务结束时随即清除，
-      // 否则查询失败期间卡片持续显示云端早已结束的重试等待。
-      let retrying = false
-      const showRetry = (retry: RetryWait | null) => {
-        if (retry) opts.onRetry?.(retry)
-        else if (retrying) opts.onRetry?.(null)
-        retrying = !!retry
-      }
+      let reportedRetry = false
       const done = await waitTask<{ job: CloudJob }>(async () => {
+        // 重试提示只保留到下一次查询开始，等待响应期间不能确认云端仍在等待重试。
+        if (reportedRetry) {
+          reportedRetry = false
+          opts.onRetry?.(null)
+        }
         const job = (await getJson(path, auth, opts.signal).catch((err: unknown) => {
           if (notFound(err)) return null
-          showRetry(null)
           throw err
         })) as CloudJob | null
-        const pending = job?.status === 'queued' || job?.status === 'running'
-        showRetry(pending ? (job.retry ?? null) : null)
         if (!job) {
           log.warn('media', `云端答复任务不存在，判为${NOT_ESTABLISHED}`, {
             ...runLogFields(),
@@ -121,8 +116,11 @@ export class CloudMediaAdapter implements MediaAdapter {
           return { state: 'failed', message: NOT_ESTABLISHED, verbatim: true }
         }
         if (job.status === 'succeeded') return { state: 'done', job }
-        if (pending) {
-          // 云端一侧的重试与本机直连的重试经同一个回调（`showRetry`）回报，卡片的显示相同。
+        if (job.status === 'queued' || job.status === 'running') {
+          if (job.retry) {
+            reportedRetry = true
+            opts.onRetry?.(job.retry)
+          }
           // 回报上游报告的状态。云端任务自身的状态不回报：`queued` 只表示云端尚未提交，不是上游的排队。
           return { state: 'pending', status: job.phase ?? '' }
         }

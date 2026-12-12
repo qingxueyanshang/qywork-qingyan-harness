@@ -38,6 +38,7 @@ const STALE = [
   { status: 'succeeded', phase: null, retry: null, credits: 0.2, files: 1 },
 ]
 let stalePolls = 0
+const stalledQuery = Promise.withResolvers<void>()
 /**
  * 提交后应答丢失的任务：云端以本机给出的任务号建立了任务（`established`），或查询本身失败（`broken`）；
  * 不在表中的任务号查询时答复 404。
@@ -92,7 +93,10 @@ const server = Bun.serve({
     }
     if (path === '/v1/media/jobs/mj_stale') {
       const step = STALE[Math.min(stalePolls++, STALE.length - 1)]
-      if (!step) return new Response('busy', { status: 500 })
+      if (!step) {
+        await stalledQuery.promise
+        return new Response('busy', { status: 500 })
+      }
       return Response.json({ error: null, unknownReason: null, credits: 0, files: 0, ...step })
     }
     if (path === '/v1/media/jobs/mj_stale/files/0')
@@ -257,43 +261,36 @@ test('云端回报的重试等待与上游状态原样交给调用方，云端�
   }
 })
 
-/**
- * 原始失败形状：上一次查询得到云端的重试等待，之后本机到云端的查询失败，卡片一直显示「第 1/5 次重试」，
- * 而云端已重新发出请求并完成；任务在重试等待之后直接成功时，重试状态同样保留到结果下载完成。
- * 查询失败与任务结束都清除上一次查询得到的重试等待。
- */
-test('云端的重试等待在查询失败与任务成功时清除，不保留上一次查询的状态', async () => {
+/** 查询长时间未响应时，卡片不应持续显示上一次查询报告的重试等待。 */
+test('查询原任务期间清除旧的重试提示，查询失败后仍可接收新的重试状态并取回结果', async () => {
   jest.useFakeTimers()
   try {
-    const retries: [unknown, number][] = []
+    const before = submitted.length
+    const retries: unknown[] = []
+    let duringQuery: unknown[] | undefined
     let settled = false
-    const work = adapter('stale')
-      .run(
-        { operation: 'generate', prompt: '猫', inputs: [], params: {} },
-        {
-          signal: new AbortController().signal,
-          onRetry: (retry) => retries.push([retry, stalePolls]),
-        },
-      )
-      .finally(() => {
-        settled = true
-      })
+    const work = run('stale', { onRetry: (retry) => retries.push(retry) }).finally(() => {
+      settled = true
+    })
     for (let i = 0; i < 5000 && !settled; i++) {
+      if (stalePolls === 2 && !duringQuery) {
+        // 第二次查询已到达服务端，尚未返回错误，也未达到 60 秒的查询超时。
+        jest.advanceTimersByTime(51_000)
+        duringQuery = [...retries]
+        stalledQuery.resolve()
+      }
       jest.advanceTimersByTime(100)
       for (let k = 0; k < 20 && !settled; k++) {
         await new Promise<void>((resolve) => setImmediate(resolve))
       }
     }
     const result = await work
-    // 第 2 次查询失败时清除，第 4 次查询得到成功时清除（在下载结果之前）。
-    expect(retries).toEqual([
-      [STALE[0]!.retry, 1],
-      [null, 2],
-      [STALE[2]!.retry, 3],
-      [null, 4],
-    ])
+    expect(duringQuery).toEqual([STALE[0]!.retry, null])
+    expect(retries).toEqual([STALE[0]!.retry, null, STALE[2]!.retry, null])
+    expect(submitted).toHaveLength(before + 1)
     expect(result.files).toHaveLength(1)
   } finally {
+    stalledQuery.resolve()
     jest.useRealTimers()
   }
 })
