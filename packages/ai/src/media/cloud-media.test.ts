@@ -29,6 +29,16 @@ const PROGRESS = [
 ]
 let polls = 0
 /**
+ * `mj_stale` 的四次查询：云端在等待重试、查询失败、云端再次等待重试、任务已成功。`null` 为查询失败（500）。
+ */
+const STALE = [
+  { status: 'running', phase: null, retry: { attempt: 1, max: 5, reason: '连接失败' } },
+  null,
+  { status: 'running', phase: null, retry: { attempt: 2, max: 5, reason: '连接失败' } },
+  { status: 'succeeded', phase: null, retry: null, credits: 0.2, files: 1 },
+]
+let stalePolls = 0
+/**
  * 提交后应答丢失的任务：云端以本机给出的任务号建立了任务（`established`），或查询本身失败（`broken`）；
  * 不在表中的任务号查询时答复 404。
  */
@@ -55,11 +65,13 @@ const server = Bun.serve({
           ? 'mj_lost'
           : request.model === 'progress'
             ? 'mj_progress'
-            : request.model === 'failed-refunded'
-              ? 'mj_failed_refunded'
-              : request.model === 'cancelled'
-                ? 'mj_cancelled'
-                : 'mj_ok'
+            : request.model === 'stale'
+              ? 'mj_stale'
+              : request.model === 'failed-refunded'
+                ? 'mj_failed_refunded'
+                : request.model === 'cancelled'
+                  ? 'mj_cancelled'
+                  : 'mj_ok'
       return Response.json({ id, status: 'queued' }, { status: 201 })
     }
     const lost = answerLost.get(path.split('/')[4] ?? '')
@@ -78,6 +90,13 @@ const server = Bun.serve({
       const step = PROGRESS[Math.min(polls++, PROGRESS.length - 1)]!
       return Response.json({ error: null, unknownReason: null, credits: 0, files: 0, ...step })
     }
+    if (path === '/v1/media/jobs/mj_stale') {
+      const step = STALE[Math.min(stalePolls++, STALE.length - 1)]
+      if (!step) return new Response('busy', { status: 500 })
+      return Response.json({ error: null, unknownReason: null, credits: 0, files: 0, ...step })
+    }
+    if (path === '/v1/media/jobs/mj_stale/files/0')
+      return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]))
     if (path === '/v1/media/jobs/mj_ok')
       return Response.json({
         status: 'succeeded',
@@ -233,6 +252,47 @@ test('云端回报的重试等待与上游状态原样交给调用方，云端�
       'HTTP 429 请求过多：busy；已自动重试 5 次，仍失败（未扣费，积分已退回）',
     )
     expect((err as MediaError).pendingTaskId).toBeUndefined()
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+/**
+ * 原始失败形状：上一次查询得到云端的重试等待，之后本机到云端的查询失败，卡片一直显示「第 1/5 次重试」，
+ * 而云端已重新发出请求并完成；任务在重试等待之后直接成功时，重试状态同样保留到结果下载完成。
+ * 查询失败与任务结束都清除上一次查询得到的重试等待。
+ */
+test('云端的重试等待在查询失败与任务成功时清除，不保留上一次查询的状态', async () => {
+  jest.useFakeTimers()
+  try {
+    const retries: [unknown, number][] = []
+    let settled = false
+    const work = adapter('stale')
+      .run(
+        { operation: 'generate', prompt: '猫', inputs: [], params: {} },
+        {
+          signal: new AbortController().signal,
+          onRetry: (retry) => retries.push([retry, stalePolls]),
+        },
+      )
+      .finally(() => {
+        settled = true
+      })
+    for (let i = 0; i < 5000 && !settled; i++) {
+      jest.advanceTimersByTime(100)
+      for (let k = 0; k < 20 && !settled; k++) {
+        await new Promise<void>((resolve) => setImmediate(resolve))
+      }
+    }
+    const result = await work
+    // 第 2 次查询失败时清除，第 4 次查询得到成功时清除（在下载结果之前）。
+    expect(retries).toEqual([
+      [STALE[0]!.retry, 1],
+      [null, 2],
+      [STALE[2]!.retry, 3],
+      [null, 4],
+    ])
+    expect(result.files).toHaveLength(1)
   } finally {
     jest.useRealTimers()
   }
