@@ -202,7 +202,7 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
         'openai_responses',
         asError(res.status, text, res.headers),
         readTransport(trace),
-        null,
+        text,
         this.vendor,
       )
     }

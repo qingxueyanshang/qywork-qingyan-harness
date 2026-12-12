@@ -670,7 +670,22 @@ function classify(
   // 正文写成状态码名称加原文，与生成一侧（`media/http.ts`）相同；原文不翻译。
   const text =
     status === undefined ? message : `HTTP ${status} ${httpStatusName(status)}：${message}`
-  const retryAfterMs = retryAfterOf(err)
+  const body = parsedBody(errorBody)
+  // 520 只能在网关明确允许重试时重发。等待时间优先使用 HTTP 头，正文中的单位为秒。
+  const gateway =
+    status === 520 &&
+    body &&
+    typeof body === 'object' &&
+    'retryable' in body &&
+    body.retryable === true
+      ? body
+      : null
+  const seconds = gateway && 'retry_after' in gateway ? gateway.retry_after : null
+  const retryAfterMs =
+    retryAfterOf(err) ??
+    (typeof seconds === 'number' && seconds >= 0 && Number.isFinite(seconds * 1000)
+      ? seconds * 1000
+      : null)
   const providerCode = providerErrorField(err, 'code')
   const providerType = providerErrorField(err, 'type')
   const detail = {
@@ -732,8 +747,8 @@ function classify(
   const code =
     status === undefined
       ? null
-      : (upstreamFailureCode(vendor, [parsedBody(errorBody), err], message) ??
-        httpFailureCode(status, err, message))
+      : (upstreamFailureCode(vendor, [body, err], message) ??
+        (gateway ? 'provider_unavailable' : httpFailureCode(status, err, message)))
   if (code) return build(code)
 
   const transport = classifyTransport(err)

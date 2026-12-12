@@ -47,6 +47,7 @@ export type FaultMode =
   | 'payment_required'
   /** 一律返回 502，正文是 nginx 的默认错误页。 */
   | 'gateway_html'
+  | 'gateway_retryable'
   /** 首次交付完整工具调用（参数原文取 `toolArguments`），其后正常完成。 */
   | 'tool_then_complete'
   /** 云端网关拒绝技能标记的三种响应，状态码、错误码与说明取网关的实现。 */
@@ -554,6 +555,8 @@ function respond(protocol: Protocol, fault: FaultServer): Response {
         '{"error":{"message":"Insufficient Balance","type":"unknown_error","param":null,"code":"invalid_request_error"}}',
         { status: 402, headers: { 'content-type': 'application/json' } },
       )
+    case 'gateway_retryable':
+      return Response.json({ status: 520, retryable: true, retry_after: 60 }, { status: 520 })
     case 'gateway_html':
       return new Response(
         '<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n<body>\r\n<center><h1>502 Bad Gateway</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n',

@@ -139,7 +139,7 @@ export interface RedactedConfig {
   envAllowList?: string[]
   /** 是否允许 agent 控制内置浏览器。字段缺失视为启用，仅显式 `false` 表示关闭。 */
   browserEnabled?: boolean
-  /** 是否允许 agent 操作本机上的其他应用。缺省为关闭。 */
+  /** 是否允许 agent 操作本机上的其他应用。仅显式 `false` 表示关闭。 */
   desktopEnabled?: boolean
   desktopForeground?: boolean
   /** 是否允许 agent 使用 `office` 工具。字段缺失视为启用，仅显式 `false` 表示关闭。 */

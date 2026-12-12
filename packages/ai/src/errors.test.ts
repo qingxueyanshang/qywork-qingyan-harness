@@ -712,6 +712,22 @@ describe('按用户的下一步动作分类', () => {
     )
   })
 
+  test('网关明确允许重试的 520 按秒读取等待时间，未授权重试的响应不自动重发', async () => {
+    for (const { kind, model } of FAULT_PROTOCOLS) {
+      const { err } = await withFault('gateway_retryable', (fault) =>
+        drainAdapter({ fault, kind, model }),
+      )
+      expect(err).toMatchObject({ status: 520, code: 'provider_unavailable', retryAfterMs: 60_000 })
+    }
+    for (const body of [null, '{}', '{"retryable":false}', '{"retryable":"true"}']) {
+      expect(classifyProviderError(P, http(520), null, body).code).not.toBe('provider_unavailable')
+    }
+    const body = '{"retryable":true,"retry_after":60}'
+    const error = Object.assign(http(520), { headers: new Headers({ 'retry-after': '15' }) })
+    expect(classifyProviderError(P, error, null, body).retryAfterMs).toBe(15_000)
+    expect(classifyProviderError(P, http(401), null, body).code).toBe('auth_failed')
+  })
+
   test('retry-after-ms 优先于 retry-after', () => {
     const err = Object.assign(new Error('busy'), {
       status: 429,

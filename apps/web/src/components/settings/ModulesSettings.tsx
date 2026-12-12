@@ -10,7 +10,13 @@ import {
   state,
 } from '../../lib/store/index.ts'
 import { IconChevron } from '../Icons.tsx'
-import { config, configSettled, ensureConfig, patchConfig } from './configStore.ts'
+import {
+  config,
+  configSettled,
+  ensureConfig,
+  moduleWriteError,
+  patchConfig,
+} from './configStore.ts'
 import { environment, environmentError, reloadEnvironment } from './environmentStore.ts'
 import { LoadState, PendingText } from './LoadState.tsx'
 import { OnOff } from './OnOff.tsx'
@@ -42,7 +48,10 @@ interface Module {
    * 提供开关时不再提供 `consoles`：两者占用同一位置，且「本组是否启用」与「前往设置页」
    * 回答的是同一个问题，并列显示时用户无法判断应点击哪一个。
    */
-  toggle?: { on: () => boolean; onPick: (on: boolean) => void }
+  toggle?: {
+    on: () => boolean
+    field: 'desktopEnabled' | 'browserEnabled' | 'officeEnabled' | 'mediaEnabled'
+  }
   /** 分组标题旁的运行环境状态，与模块启用开关独立。 */
   /** `text` 为 null 表示尚未读取到（界面显示占位）。 */
   environment?: () => { text: string | null; missing: boolean }
@@ -111,7 +120,7 @@ function category(id: ToolCategory): Pick<Module, 'id' | 'label'> {
 
 const MEDIA_TOGGLE: NonNullable<Module['toggle']> = {
   on: () => mediaSwitchOn(config()),
-  onPick: (on) => void patchConfig({ mediaEnabled: on }),
+  field: 'mediaEnabled',
 }
 
 const MODULES: Module[] = [
@@ -183,7 +192,7 @@ const MODULES: Module[] = [
     ...category('browser'),
     toggle: {
       on: () => browserSwitchOn(config()),
-      onPick: (on) => void patchConfig({ browserEnabled: on }),
+      field: 'browserEnabled',
     },
   },
   /*
@@ -197,7 +206,7 @@ const MODULES: Module[] = [
     ...category('desktop'),
     toggle: {
       on: () => desktopSwitchOn(config()),
-      onPick: (on) => void patchConfig({ desktopEnabled: on }),
+      field: 'desktopEnabled',
     },
   },
   /*
@@ -209,7 +218,7 @@ const MODULES: Module[] = [
     environment: officeState,
     toggle: {
       on: () => officeSwitchOn(config()),
-      onPick: (on) => void patchConfig({ officeEnabled: on }),
+      field: 'officeEnabled',
     },
     notes: [
       {
@@ -429,7 +438,18 @@ export function ModulesSettings() {
               <Show when={g.mod.toggle}>
                 {(t) => (
                   <Show when={config()}>
-                    <OnOff label={g.mod.label} on={t().on()} onPick={t().onPick} />
+                    <Show when={moduleWriteError(g.mod.id)}>
+                      {(msg) => (
+                        <span class="module-save-error truncate" role="alert" data-tip={msg()}>
+                          {msg()}
+                        </span>
+                      )}
+                    </Show>
+                    <OnOff
+                      label={g.mod.label}
+                      on={t().on()}
+                      onPick={(on) => void patchConfig({ [t().field]: on }, g.mod.id)}
+                    />
                   </Show>
                 )}
               </Show>

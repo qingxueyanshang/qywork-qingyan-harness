@@ -38,15 +38,7 @@ pub fn spawn(host: Arc<DesktopHost>, port: u16, key: String) {
 fn run(host: &Arc<DesktopHost>, port: u16, key: &str, backoff: &mut Reconnect) -> std::io::Result<()> {
     let seed = super::now_ms() as u64 ^ (u64::from(std::process::id()) << 32);
     let mut client = WsClient::connect(port, PATH, &[(KEY_HEADER, key.to_owned())], seed)?;
-    let sender = client.sender();
-    let ready = host.connected(Arc::clone(&sender));
-    let epoch = ready.connection_epoch;
-    // 先让 worker 切换到新代际，再发送注册帧：服务端收到注册帧后即按新代际发送请求，
-    // 而仍使用旧代际的 worker 会以代际不符为由拒绝全部请求。
-    host.rebind_worker();
-    let text = serde_json::to_string(&ready)
-        .map_err(|e| std::io::Error::other(format!("host.ready 序列化失败：{e}")))?;
-    sender.send_text(&text)?;
+    let epoch = host.connected(client.sender())?;
     backoff.connected();
     log::info!("桌面宿主已连接 sidecar epoch={epoch}");
 

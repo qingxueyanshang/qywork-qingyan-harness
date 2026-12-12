@@ -35,10 +35,15 @@ import {
 const [payload, setPayload] = createSignal<ConfigPayload | null>(null)
 const [error, setError] = createSignal<unknown>(null)
 /** 最近一次写入失败的原因。写入成功即清空：它只描述最近一次写入。 */
-const [writeError, setWriteError] = createSignal<string | null>(null)
+const [writeError, setWriteError] = createSignal<{
+  message: string
+  moduleId: string | null
+} | null>(null)
 const [busy, setBusy] = createSignal(false)
 
 let started = false
+// 每轮写入使之前的读取失效。保存期间收到的刷新通知在队列完成后合并读取。
+let refreshId = 0
 
 export const config = () => payload()?.config ?? null
 export const configPath = () => payload()?.path ?? ''
@@ -48,15 +53,17 @@ export const defaultEnvAllowList = () => payload()?.defaultEnvAllowList ?? []
 export const configError = error
 /** 已取得配置或已得知读取失败。 */
 export const configSettled = () => payload() !== null || error() !== null
-export const configWriteError = writeError
+export const configWriteError = () => writeError()?.message ?? null
+export const moduleWriteError = (id: string) =>
+  writeError()?.moduleId === id ? configWriteError() : null
 export const configBusy = busy
 
 /**
  * 把一次本地校验失败显示在写入错误的同一位置（如添加已存在的模型 id）。
  * 不要由各控件各自渲染错误：失败提示只应有一处，下一次写入成功时自动清空。
  */
-export function reportConfigWriteError(message: string): void {
-  setWriteError(message)
+export function reportConfigWriteError(message: string, moduleId: string | null = null): void {
+  setWriteError({ message, moduleId })
 }
 
 /**
@@ -93,11 +100,19 @@ function reportSwitches(
 }
 
 export async function reloadConfig(): Promise<void> {
+  const id = ++refreshId
+  if (busy()) return
   const startedAt = Date.now()
   try {
-    publishConfig(await loadServerConfig(), 'reload', startedAt)
+    const fresh = await loadServerConfig()
+    if (id !== refreshId) {
+      report('info', '已忽略过期的配置读取结果', { startedAt })
+      return
+    }
+    publishConfig(fresh, 'reload', startedAt)
     setError(null)
   } catch (e) {
+    if (id !== refreshId) return
     report('warn', '刷新配置失败', { startedAt })
     setError(e)
   }
@@ -110,8 +125,11 @@ export async function reloadConfig(): Promise<void> {
  * 使用 `replaceConfig`：分两次 patch 会使中间状态的配置不一致，
  * 而每一次 patch 都会实际写入磁盘。
  */
-export function patchConfig(p: Partial<RedactedConfig>): Promise<void> {
-  return replaceConfig((cur) => ({ ...cur, ...p }))
+export function patchConfig(
+  p: Partial<RedactedConfig>,
+  moduleId: string | null = null,
+): Promise<void> {
+  return replaceConfig((cur) => ({ ...cur, ...p }), undefined, moduleId)
 }
 
 /**
@@ -121,7 +139,13 @@ export function patchConfig(p: Partial<RedactedConfig>): Promise<void> {
  * 单次失败不阻断后续写入。
  */
 type ConfigEdit = (cur: RedactedConfig) => RedactedConfig | null
-const writeQueue: { edit: ConfigEdit; renameProvider?: ProviderRename; resolve: () => void }[] = []
+interface PendingWrite {
+  edit: ConfigEdit
+  renameProvider?: ProviderRename
+  moduleId: string | null
+  resolve: () => void
+}
+const writeQueue: PendingWrite[] = []
 
 /** 在保存回执上叠加尚未完成的编辑，避免前一次回执使后一次操作短暂显示为旧值。 */
 function publishConfig(fresh: ConfigPayload, source: string, startedAt: number): void {
@@ -151,6 +175,7 @@ function publishConfig(fresh: ConfigPayload, source: string, startedAt: number):
 export async function replaceConfig(
   edit: ConfigEdit,
   renameProvider?: ProviderRename,
+  moduleId: string | null = null,
 ): Promise<void> {
   const prev = payload()
   if (!prev) return
@@ -158,7 +183,7 @@ export async function replaceConfig(
   try {
     optimistic = edit(prev.config)
   } catch (e) {
-    setWriteError(explainApiError(e, '保存失败'))
+    reportConfigWriteError(explainApiError(e, '保存失败'), moduleId)
     return
   }
   if (!optimistic) return
@@ -167,24 +192,26 @@ export async function replaceConfig(
   setPayload({ ...prev, config: optimistic })
   reportSwitches(prev.config, optimistic, 'edit', Date.now())
   return new Promise<void>((resolve) => {
-    writeQueue.push({ edit, ...(renameProvider ? { renameProvider } : {}), resolve })
+    writeQueue.push({ edit, moduleId, ...(renameProvider ? { renameProvider } : {}), resolve })
     if (!busy()) void flushWrites()
   })
 }
 
 async function flushWrites(): Promise<void> {
+  const id = ++refreshId
   setBusy(true)
   try {
     while (writeQueue.length) {
       const pending = writeQueue[0]!
       const startedAt = Date.now()
-      const result = await flushWrite(pending.edit, pending.renameProvider)
+      const result = await flushWrite(pending)
       writeQueue.shift()
       if (result) publishConfig(result.fresh, result.source, startedAt)
       pending.resolve()
     }
   } finally {
     setBusy(false)
+    if (refreshId !== id) void reloadConfig()
   }
 }
 
@@ -196,10 +223,10 @@ function isConflict(e: unknown): boolean {
   )
 }
 
-async function flushWrite(
-  edit: ConfigEdit,
-  renameProvider?: ProviderRename,
-): Promise<{ fresh: ConfigPayload; source: 'saved' | 'cancelled' | 'rollback' } | null> {
+async function flushWrite({ edit, renameProvider, moduleId }: PendingWrite): Promise<{
+  fresh: ConfigPayload
+  source: 'saved' | 'cancelled' | 'rollback'
+} | null> {
   try {
     // 409 表示配置已被其他客户端修改。重新读取完整配置、在其上重放本次编辑后再次提交；
     // 有界重试以避免两端反复冲突。同一客户端的写入已由队列串行，不会与自身冲突。
@@ -218,7 +245,7 @@ async function flushWrite(
     }
   } catch (e) {
     // 失败时必须回滚到服务端真值，否则界面显示从未落盘的值。
-    setWriteError(explainApiError(e, '保存失败'))
+    reportConfigWriteError(explainApiError(e, '保存失败'), moduleId)
     try {
       const fresh = await loadServerConfig()
       setError(null)

@@ -81,7 +81,7 @@ export function browserUnavailableText(): string | null {
     case 'exited':
       return '浏览器已退出'
     case 'in_use':
-      return '另一个 QyWork 正在使用内置浏览器'
+      return '内置浏览器配置目录已被占用'
     default:
       return null
   }

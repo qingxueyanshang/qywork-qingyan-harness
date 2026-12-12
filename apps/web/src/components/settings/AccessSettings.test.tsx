@@ -62,6 +62,7 @@ async function mount(
   capability: DesktopCapability,
   shell: ((cmd: string) => Promise<unknown>) | null,
   foreground?: boolean,
+  enabled = true,
 ) {
   const { render } = await import('solid-js/web')
   const store = await import('../../lib/store/index.ts')
@@ -69,6 +70,7 @@ async function mount(
   const { AccessSettings } = await import('./AccessSettings.tsx')
   let cfg = {
     providers: {},
+    desktopEnabled: enabled,
     ...(foreground === undefined ? {} : { desktopForeground: foreground }),
   }
   const saved: boolean[] = []
@@ -137,6 +139,17 @@ async function mount(
     },
   }
 }
+
+test('组件已就绪但模块关闭时，状态显示模块已关闭，保留前台操作选项', async () => {
+  const page = await mount(desktop({}), null, true, false)
+  try {
+    expect(page.rows().find((r) => r.label === '状态')?.hint).toBe('模块已关闭')
+    expect(page.foreground()?.checked).toBe(true)
+    expect(page.saved).toEqual([])
+  } finally {
+    page.done()
+  }
+})
 
 test('前台操作默认启用，显式关闭与重新开启均按实际选择保存', async () => {
   for (const value of [undefined, true, false]) {

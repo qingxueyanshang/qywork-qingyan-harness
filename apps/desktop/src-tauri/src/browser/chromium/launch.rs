@@ -126,7 +126,28 @@ pub fn profile_dir(found: &Found) -> Option<PathBuf> {
     )
 }
 
-/// 一个已经写出调试端点的浏览器进程。
+#[derive(Debug)]
+pub enum LaunchError {
+    ProfileInUse,
+    Other(String),
+}
+
+impl From<String> for LaunchError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+/// Chromium 的 RESULT_CODE_PROFILE_IN_USE 表示配置目录无法独占，不能按进程崩溃重启。
+fn early_exit(status: std::process::ExitStatus) -> LaunchError {
+    if status.code() == Some(21) {
+        LaunchError::ProfileInUse
+    } else {
+        LaunchError::Other(format!("浏览器进程启动后退出：{status}"))
+    }
+}
+
+/// 已写出调试端点的浏览器进程。
 pub struct Launched {
     pub child: Child,
     pub port: u16,
@@ -139,13 +160,13 @@ pub struct Launched {
 /// 最后一个窗口时进程不退出，之后新建页面时再打开窗口。`--remote-debugging-port=0`：由浏览器
 /// 自行选择端口并写入 profile 目录的 `DevToolsActivePort`。
 /// 专用 Chromium 以无头方式启动：没有窗口，所有页面都产生画面（有窗口时只有当前标签页产生画面）。
-pub fn launch(found: &Found, profile: &Path) -> Result<Launched, String> {
+pub fn launch(found: &Found, profile: &Path) -> Result<Launched, LaunchError> {
     let port_file = profile.join("DevToolsActivePort");
     // 必须先删除上一个进程留下的端口文件：不删除时，下方读取到的是已停止监听的端口。
     match std::fs::remove_file(&port_file) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("无法删除旧的调试端口文件：{e}")),
+        Err(e) => return Err(format!("无法删除旧的调试端口文件：{e}").into()),
     }
     let mut command = Command::new(&found.exe);
     command
@@ -184,7 +205,7 @@ pub fn launch(found: &Found, profile: &Path) -> Result<Launched, String> {
             }
         }
         if let Ok(Some(status)) = child.try_wait() {
-            return Err(format!("浏览器进程启动后退出：{status}"));
+            return Err(early_exit(status));
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
@@ -192,7 +213,7 @@ pub fn launch(found: &Found, profile: &Path) -> Result<Launched, String> {
             return Err(format!(
                 "浏览器在 {} 秒内未写出调试端点",
                 PORT_FILE_WAIT.as_secs()
-            ));
+            ).into());
         }
         std::thread::sleep(PORT_FILE_POLL);
     }
@@ -279,6 +300,15 @@ pub fn product_version(product: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn occupied_profile_is_not_a_browser_crash() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::ExitStatus;
+        assert!(matches!(early_exit(ExitStatus::from_raw(21 << 8)), LaunchError::ProfileInUse));
+        assert!(matches!(early_exit(ExitStatus::from_raw(1 << 8)), LaunchError::Other(_)));
+        assert!(matches!(early_exit(ExitStatus::from_raw(9)), LaunchError::Other(_)));
+    }
 
     #[test]
     fn the_port_file_needs_both_lines() {

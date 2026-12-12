@@ -202,6 +202,48 @@ test('分组标题开关：缺省视为启用，单击后写入 desktopEnabled',
   }
 })
 
+test('开启电脑控制被拒时仅本组显示错误，重新保存成功后清除', async () => {
+  const { render } = await import('solid-js/web')
+  const store = await import('../../lib/store/index.ts')
+  const { configBusy, reloadConfig } = await import('./configStore.ts')
+  const { ModulesSettings } = await import('./ModulesSettings.tsx')
+  const { ApiError } = await import('../../lib/client.ts')
+  const message = '设置校验失败'
+  let reject = true
+  let config = { providers: {}, desktopEnabled: false }
+  store.client.api = async <T,>(path: string, init?: RequestInit) => {
+    if (path === '/api/tools') return TOOLS as T
+    if (path !== '/api/config') throw new Error(`unexpected ${path}`)
+    if (init?.method === 'PUT') {
+      if (reject) throw new ApiError(422, path, JSON.stringify({ problems: [message] }))
+      config = JSON.parse(String(init.body)).config
+    }
+    return { config, notices: [], problems: [], defaultEnvAllowList: [] } as T
+  }
+  await reloadConfig()
+  const host = document.createElement('div')
+  document.body.append(host)
+  const dispose = render(() => <ModulesSettings />, host)
+  try {
+    expect(await until(() => isOn(host) === false)).toBe(true)
+    click(switchOf(host)!)
+    expect(await until(() => !configBusy())).toBe(true)
+    expect(isOn(host)).toBe(false)
+    expect(host.querySelectorAll('[role=alert]')).toHaveLength(1)
+    const error = switchOf(host)?.parentElement?.querySelector('[role=alert]')
+    expect(error?.textContent).toBe(message)
+    expect(error?.getAttribute('data-tip')).toBe(message)
+    reject = false
+    click(switchOf(host)!)
+    expect(await until(() => !configBusy())).toBe(true)
+    expect(isOn(host)).toBe(true)
+    expect(host.querySelector('[role=alert]')).toBeNull()
+  } finally {
+    dispose()
+    host.remove()
+  }
+})
+
 test('会话读取分组只提供「去配置」跳转通用页，不重复渲染压缩比例与闲时压缩控件', async () => {
   const { render } = await import('solid-js/web')
   const store = await import('../../lib/store/index.ts')

@@ -116,6 +116,8 @@ pub struct DesktopHost {
     /// 桌面执行权。`None` 表示未取得，本进程的电脑控制整体不可用，也不启动 worker。
     /// 只在其生命周期内有效：丢弃即释放，因此宿主必须在整个存活期间持有它。
     _desktop_lock: Option<lock::DesktopLock>,
+    /// 串行发布连接、组件和授权状态。先取得此锁，再读取状态；网络写入期间不持有状态锁。
+    publication: Mutex<()>,
     state: Mutex<HostState>,
 }
 
@@ -149,6 +151,7 @@ pub fn start_with_worker(worker_path: PathBuf, port: u16, key: String) -> Arc<De
         host_id: crate::hostkey::new_host_key(),
         worker_path,
         _desktop_lock: desktop_lock,
+        publication: Mutex::new(()),
         state: Mutex::new(HostState {
             sender: None,
             connection_epoch: 0,
@@ -225,25 +228,38 @@ impl DesktopHost {
         }
     }
 
-    /// 新连接接管发送端并自增连接代际。
-    fn connected(&self, sender: Arc<WsSender>) -> HostReady {
-        let mut state = self.state.lock().expect("桌面宿主状态锁被污染");
-        let connection_epoch = state.open_connection();
-        state.sender = Some(sender);
-        HostReady {
-            kind: "host.ready",
-            host_id: self.host_id.clone(),
-            host_epoch: state.host_epoch,
-            connection_epoch,
-            platform: platform(),
-            worker_ready: state.worker_ready,
-            // 握手回执在就绪之前记录授权事实，就绪之前不发布该事实。
-            access: if state.worker_ready {
-                state.access.clone()
-            } else {
-                Access::default()
-            },
-        }
+    /// 首帧发送完成之前，组件握手和授权变化不得向同一连接发布后续状态。
+    fn connected(&self, sender: Arc<WsSender>) -> std::io::Result<u64> {
+        let _publish = self.publication.lock().expect("桌面状态发布锁被污染");
+        let epoch = {
+            let mut state = self.state.lock().expect("桌面宿主状态锁被污染");
+            state.sender = Some(sender);
+            state.open_connection()
+        };
+        self.publish_ready()?;
+        Ok(epoch)
+    }
+
+    /// 调用方持有发布锁。先切换 worker 的连接代际，再按同一份状态注册。
+    fn publish_ready(&self) -> std::io::Result<()> {
+        self.rebind_worker();
+        let (sender, ready) = {
+            let state = self.state.lock().expect("桌面宿主状态锁被污染");
+            let Some(sender) = state.sender.clone() else { return Ok(()) };
+            let ready = HostReady {
+                kind: "host.ready",
+                host_id: self.host_id.clone(),
+                host_epoch: state.host_epoch,
+                connection_epoch: state.connection_epoch,
+                platform: platform(),
+                worker_ready: state.worker_ready,
+                access: if state.worker_ready { state.access.clone() } else { Access::default() },
+            };
+            (sender, ready)
+        };
+        let text = serde_json::to_string(&ready)
+            .map_err(|e| std::io::Error::other(format!("host.ready 序列化失败：{e}")))?;
+        sender.send_text(&text)
     }
 
     /// 断开连接：只释放发送端，**不改变 worker**。WS 重连与 worker 更替是两件独立的事，
@@ -594,6 +610,7 @@ impl DesktopHost {
     ///
     /// 尚未就绪时只记录不发送：随后的 `host.ready` 携带的就是该事实。
     fn access_changed(&self, access: Access) {
+        let _publish = self.publication.lock().expect("桌面状态发布锁被污染");
         let event = {
             let mut state = self.state.lock().expect("桌面宿主状态锁被污染");
             state.access = access;
@@ -673,6 +690,7 @@ impl DesktopHost {
 
     fn worker_gone(&self, reason: &str) {
         self.release_held_input();
+        let _publish = self.publication.lock().expect("桌面状态发布锁被污染");
         let (settled, event) = {
             let mut state = self.state.lock().expect("桌面宿主状态锁被污染");
             state.worker_ready = false;
@@ -907,25 +925,16 @@ fn await_ready(
     if response.ready_access().is_none() {
         return Err("握手回执缺少授权事实".to_owned());
     }
-    let ready = {
+    let _publish = host.publication.lock().expect("桌面状态发布锁被污染");
+    {
         let mut state = host.state.lock().expect("桌面宿主状态锁被污染");
         state.worker_ready = true;
-        // 握手携带的是 `begin_worker` 时刻的连接代际。WS 可能在此期间才建立连接并推高代际，
-        // 因此先记录 worker 实际使用的代际，再由 `rebind_worker` 补齐差值。
         state.worker_connection_epoch = binding.connection_epoch;
-        HostReady {
-            kind: "host.ready",
-            host_id: host.host_id.clone(),
-            host_epoch: binding.host_epoch,
-            connection_epoch: state.connection_epoch,
-            platform: platform(),
-            worker_ready: true,
-            access: state.access.clone(),
-        }
-    };
-    host.rebind_worker();
-    // 代际更替时在同一条 WS 上重发 `host.ready`：服务端据此作废旧执行实例名下的全部状态。
-    host.send_frame(&ready);
+    }
+    if let Err(e) = host.publish_ready() {
+        log::warn!("桌面宿主就绪帧发送失败：{e}");
+        host.disconnected();
+    }
     log::info!("computer-host worker 已就绪 hostEpoch={}", binding.host_epoch);
     Ok(())
 }
@@ -998,7 +1007,77 @@ mod tests {
             host_id: "h1".to_owned(),
             worker_path: PathBuf::new(),
             _desktop_lock: None,
+            publication: Mutex::new(()),
             state: Mutex::new(state()),
+        }
+    }
+
+    /// 同一连接上的注册帧必须按状态变化顺序到达。覆盖连接先建立与组件先就绪两种顺序。
+    #[test]
+    fn connection_and_worker_publish_in_order() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        for worker_first in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let peer = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                }
+                stream.write_all(b"HTTP/1.1 101 Switching Protocols\r\n\r\n").unwrap();
+                let mut states = Vec::new();
+                for _ in 0..if worker_first { 1 } else { 2 } {
+                    let mut head = [0; 2];
+                    stream.read_exact(&mut head).unwrap();
+                    let len = match head[1] & 0x7f {
+                        126 => {
+                            let mut bytes = [0; 2];
+                            stream.read_exact(&mut bytes).unwrap();
+                            usize::from(u16::from_be_bytes(bytes))
+                        }
+                        n => usize::from(n),
+                    };
+                    let mut mask = [0; 4];
+                    stream.read_exact(&mut mask).unwrap();
+                    let mut data = vec![0; len];
+                    stream.read_exact(&mut data).unwrap();
+                    for (i, b) in data.iter_mut().enumerate() {
+                        *b ^= mask[i % 4];
+                    }
+                    let frame: serde_json::Value = serde_json::from_slice(&data).unwrap();
+                    assert_eq!(frame["type"], "host.ready");
+                    assert_eq!(frame["connectionEpoch"], 1);
+                    assert_eq!(frame["authorized"], frame["workerReady"]);
+                    states.push(frame["workerReady"].as_bool().unwrap());
+                }
+                states
+            });
+            let client = crate::ws::WsClient::connect(port, "/", &[], 1).unwrap();
+            let h = Arc::new(host());
+            let (tx, rx) = std::sync::mpsc::channel();
+            h.state.lock().unwrap().handshake = Some(("w1".to_owned(), tx));
+            h.on_worker_response(
+                r#"{"id":"w1","dispatch":"not_dispatched","observation":{"kind":"ready",
+                "access":{"authorized":true,"missing":[]}}}"#,
+            );
+            let binding = h.binding();
+            if worker_first {
+                await_ready(&h, &rx, &binding).unwrap();
+            }
+            assert_eq!(h.connected(client.sender()).unwrap(), 1);
+            if !worker_first {
+                await_ready(&h, &rx, &binding).unwrap();
+            }
+            assert_eq!(peer.join().unwrap(), if worker_first { vec![true] } else { vec![false, true] });
         }
     }
 

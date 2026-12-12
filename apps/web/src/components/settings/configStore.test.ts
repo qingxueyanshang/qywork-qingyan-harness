@@ -200,6 +200,52 @@ describe('配置写串行化与乐观并发', () => {
     }
   })
 
+  test('保存前发出的刷新迟到时不能覆盖已保存的开关，保存期间的外部变更仍能刷新', async () => {
+    const old = pause()
+    const writing = pause()
+    const previous = store.client.api
+    let stored = false
+    let delay = false
+    const load = () => ({
+      ...payloadFromServer(),
+      config: { ...payloadFromServer().config, desktopEnabled: stored },
+    })
+    store.client.api = async <T>(path: string, init?: RequestInit): Promise<T> => {
+      if (path !== '/api/config') return previous<T>(path, init)
+      if (init?.method === 'PUT') {
+        await writing.promise
+        stored = JSON.parse(String(init.body)).config.desktopEnabled
+        return { ok: true } as T
+      }
+      const result = load()
+      if (delay) {
+        delay = false
+        await old.promise
+      }
+      return result as T
+    }
+    try {
+      await configStore.reloadConfig()
+      delay = true
+      const late = configStore.reloadConfig()
+      const saving = configStore.patchConfig({ desktopEnabled: true })
+      const refresh = configStore.reloadConfig()
+      writing.resume()
+      await Promise.all([saving, refresh])
+      old.resume()
+      await late
+      expect(stored).toBe(true)
+      expect(configStore.config()?.desktopEnabled).toBe(true)
+      stored = false
+      await configStore.reloadConfig()
+      expect(configStore.config()?.desktopEnabled).toBe(false)
+    } finally {
+      old.resume()
+      writing.resume()
+      store.client.api = previous
+    }
+  })
+
   test('先填写 key 紧接着填写 url，两次并发写入不丢失 key', async () => {
     // 不等待第一次完成即发起第二次，对应用户填写 key 后立即填写 url 的操作。
     const a = configStore.replaceConfig(setKey('sk-x'))

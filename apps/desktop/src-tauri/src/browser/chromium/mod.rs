@@ -37,7 +37,7 @@ use super::{marker_script, DownloadVerdict, Opened, OpenSpec, Runtime};
 use crate::hostkey::new_host_key;
 use crate::restart;
 use cdp::{Cdp, Event};
-use launch::Found;
+use launch::{Found, LaunchError};
 use table::{Popup, Table};
 
 /// `host.unavailable` 的原因，与 `native-browser.ts` 的 `BrowserUnavailableReason` 逐字一致。
@@ -348,7 +348,7 @@ fn supervise(inner: &Arc<Inner>) {
     let mut attempt = 0u32;
     loop {
         let started = Instant::now();
-        match Instance::launch(found, &profile) {
+        let reason = match Instance::launch(found, &profile) {
             Ok((instance, events, mut child)) => {
                 let runtime = Status::Running {
                     debug_port: instance.debug_port,
@@ -374,14 +374,25 @@ fn supervise(inner: &Arc<Inner>) {
                 instance.cdp.close();
                 reap(&mut child);
                 log::warn!("浏览器进程已退出 pid={}", instance.pid);
+                EXITED
             }
-            Err(e) => log::warn!("浏览器启动失败：{e}"),
-        }
-        if inner.set(Status::Unavailable(EXITED), None) {
+            Err(LaunchError::ProfileInUse) => {
+                log::warn!("内置浏览器配置目录已被占用");
+                profile::IN_USE
+            }
+            Err(LaunchError::Other(e)) => {
+                log::warn!("浏览器启动失败：{e}");
+                EXITED
+            }
+        };
+        if inner.set(Status::Unavailable(reason), None) {
             break;
         }
         if let Some(host) = super::host() {
-            host.engine_changed(Err(EXITED));
+            host.engine_changed(Err(reason));
+        }
+        if reason == profile::IN_USE {
+            break;
         }
         attempt = restart::next_attempt(attempt, started.elapsed());
         let Some(delay) = restart::restart_delay(attempt) else {
@@ -455,7 +466,7 @@ enum Pending {
 
 impl Instance {
     /// 启动浏览器并建立连接，启用宿主所需的三项：目标发现、下载事件、顶层页面的自动附加。
-    fn launch(found: &Found, profile: &std::path::Path) -> Result<(Arc<Instance>, Receiver<Event>, Child), String> {
+    fn launch(found: &Found, profile: &std::path::Path) -> Result<(Arc<Instance>, Receiver<Event>, Child), LaunchError> {
         let staging = profile.join(staging::DIR);
         let _ = std::fs::remove_dir_all(&staging);
         std::fs::create_dir_all(&staging).map_err(|e| format!("无法创建下载暂存目录：{e}"))?;
@@ -493,7 +504,7 @@ impl Instance {
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                Err(e)
+                Err(e.into())
             }
         }
     }

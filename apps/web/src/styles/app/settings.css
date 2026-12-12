@@ -311,6 +311,13 @@
 .module-environment.warn {
   color: var(--warning);
 }
+.module-save-error {
+  color: var(--danger);
+  font-size: var(--fs-xs);
+}
+.settings-block-head:has(.module-save-error) h3 {
+  flex-shrink: 0;
+}
 .module-tool {
   display: flex;
   align-items: baseline;

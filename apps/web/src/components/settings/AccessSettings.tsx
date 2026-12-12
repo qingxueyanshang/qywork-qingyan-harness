@@ -28,7 +28,8 @@ import { Field, Row } from './Row.tsx'
  * 宿主未连接时后两行也会显示「未连接」，同一信息重复显示三次。授权事实由 worker 报告，
  * 因此组件未就绪排在系统未授权之前。尚未读取到能力时为 null（界面显示占位）。
  */
-export function desktopStatus(d: DesktopCapability | undefined): string | null {
+export function desktopStatus(d: DesktopCapability | undefined, enabled = true): string | null {
+  if (!enabled) return '模块已关闭'
   if (!d) return null
   if (!d.connected) return '宿主未连接'
   if (!d.workerReady) return '组件未就绪'
@@ -48,6 +49,7 @@ const GRANTS: Record<DesktopGrant, { label: string; value: string; pane: boolean
 
 /** 浏览器控制当前阻塞于哪一步。宿主已连接但没有浏览器时显示原因，版本不达标时手动浏览仍可用；尚未读取到时为 null。 */
 function browserStatus(): string | null {
+  if (config()?.browserEnabled === false) return '模块已关闭'
   const b = state.capabilities?.browser
   if (!b) return null
   if (b.connected) return b.runtimeSupported ? '已就绪' : '浏览器版本过低'
@@ -136,7 +138,9 @@ export function AccessSettings() {
               </Row>
               <Row label="状态">
                 <span class="setting-row-hint">
-                  <PendingText value={desktopStatus(state.capabilities?.desktop)} />
+                  <PendingText
+                    value={desktopStatus(state.capabilities?.desktop, c().desktopEnabled)}
+                  />
                 </span>
               </Row>
               <For each={state.capabilities?.desktop.missing ?? []}>

@@ -511,7 +511,7 @@ describe('正文链接交给内置浏览器', () => {
 
     openLinkInPanel('page.html')
 
-    expect(state.notice?.message).toBe('另一个 QyWork 正在使用内置浏览器。')
+    expect(state.notice?.message).toBe('内置浏览器配置目录已被占用。')
     expect(invokes.some((i) => i.cmd === 'browser_open')).toBe(false)
   })
 })
