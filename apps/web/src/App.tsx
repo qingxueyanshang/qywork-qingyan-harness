@@ -487,7 +487,9 @@ function connLabel(): string {
     case 'connecting':
       return '正在连接'
     case 'reconnecting':
-      return `连接已断开 · ${state.connectionDetail}`
+      return state.connectionDetail
+        ? `重新连接服务器 · ${state.connectionDetail}`
+        : '正在重新连接服务器…'
     case 'unauthorized':
       return state.connectionDetail || '未配对'
     case 'closed':

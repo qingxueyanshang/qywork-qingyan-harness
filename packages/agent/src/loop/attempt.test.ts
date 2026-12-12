@@ -331,7 +331,7 @@ describe('响应头之后连接被重置：原样重发，额度用尽后有终�
     expect(code).toBe('network_error')
     expect(types.filter((t) => t === 'run.retrying')).toHaveLength(ALL_RESENDS)
     // 连接错误不是按时间判定的失败，不附带静默读数。
-    expect(message).toBe(`连接被断开，已重发 ${ALL_RESENDS} 次`)
+    expect(message).toBe(`网络连接中断，已重发 ${ALL_RESENDS} 次`)
     // 每次尝试都已实际发出：服务端的接收次数等于首发次数加重发次数。
     expect(fault.receipts.length).toBe(ALL_RESENDS + 1)
     expect(types).toContain('run.finished')
@@ -837,7 +837,7 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
             yield { type: 'thinking_delta', delta: '失败那段思考', at: Date.now() }
           throw new ProviderError({
             code: 'network_error',
-            message: act === 'connect-timeout' ? '连接超时' : '连接被断开',
+            message: act === 'connect-timeout' ? '连接超时' : '网络连接中断',
             provider: 'anthropic_messages',
             ...(act === 'connect-timeout' ? { timedOut: true } : {}),
             cause: Object.assign(new Error('The socket connection was closed unexpectedly.'), {
@@ -974,7 +974,7 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
     expect(rec.opened).toEqual([0, 1])
     expect(rec.diagnostics[0]).toMatchObject({
       causes: [
-        { name: 'ProviderError', code: 'network_error', message: '连接被断开' },
+        { name: 'ProviderError', code: 'network_error', message: '网络连接中断' },
         { name: 'Error', code: 'ECONNRESET' },
       ],
       retry: { decision: 'resend', attempt: 1, max: RESEND_LIMIT },
@@ -994,7 +994,7 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
     expect(rec.settled[0]).toEqual({
       status: 'uncertain',
       errorCode: 'network_error',
-      errorMessage: '连接被断开',
+      errorMessage: '网络连接中断',
     })
     expect(rec.settled[1]?.status).toBe('received')
   })
@@ -1253,7 +1253,7 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
 
     const err = events.find((e) => e.type === 'run.error')
     expect(err?.type === 'run.error' ? err.message : '').toBe(
-      `HTTP 429 请求过多：Rate limit reached，已重发 ${ALL_RESENDS} 次，此前的失败：HTTP 503 服务不可用：No available accounts；连接被断开`,
+      `HTTP 429 请求过多：Rate limit reached，已重发 ${ALL_RESENDS} 次，此前的失败：HTTP 503 服务不可用：No available accounts；网络连接中断`,
     )
   })
 
@@ -1362,7 +1362,7 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
     )
     const err = events.find((e) => e.type === 'run.error')
     const message = err?.type === 'run.error' ? err.message : ''
-    expect(message).toBe(`连接被断开，已重发 ${ALL_RESENDS} 次`)
+    expect(message).toBe(`网络连接中断，已重发 ${ALL_RESENDS} 次`)
   })
 
   test('重发后仍立即断开：只报告重发次数，不伪造超时读数', async () => {
@@ -1371,7 +1371,7 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
     const err = events.find((e) => e.type === 'run.error')
     const message = err?.type === 'run.error' ? err.message : ''
     // ECONNRESET 是立即断开，不是计时器超时，不得附加「N 秒未收到响应」。
-    expect(message).toContain('连接被断开')
+    expect(message).toContain('网络连接中断')
     expect(message).not.toMatch(/秒未收到/)
     expect(message).toContain(`已重发 ${ALL_RESENDS} 次`)
   })

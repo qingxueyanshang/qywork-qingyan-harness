@@ -208,6 +208,31 @@ describe('代码块的复制按钮', () => {
 })
 
 describe('连接恢复', () => {
+  test('重连等待期间显示重试时间，开始连接后仅显示重连状态', async () => {
+    const { render } = await import('solid-js/web')
+    const { App } = await import('./App.tsx')
+    const { client, state, setState } = await import('./lib/store/index.ts')
+    const { connection, connectionDetail } = state
+    const connect = client.connect
+    const idle = window.requestIdleCallback
+    client.connect = () => {}
+    window.requestIdleCallback = () => 0
+    setState({ connection: 'reconnecting', connectionDetail: '3 秒后重试' })
+    const host = document.createElement('div')
+    const dispose = render(App, host)
+    try {
+      const bar = () => host.querySelector('.conn-bar')?.textContent
+      expect(bar()).toBe('重新连接服务器 · 3 秒后重试')
+      setState('connectionDetail', '')
+      expect(bar()).toBe('正在重新连接服务器…')
+    } finally {
+      dispose()
+      client.connect = connect
+      window.requestIdleCallback = idle
+      setState({ connection, connectionDetail })
+    }
+  })
+
   test('先恢复项目，再按该项目重建活动会话', async () => {
     const store = await import('./lib/store/index.ts')
     const { restoreWorkspaceSession } = await import('./App.tsx')

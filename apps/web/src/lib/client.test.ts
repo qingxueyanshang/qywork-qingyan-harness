@@ -261,7 +261,7 @@ describe('指令无法发送时返回回执', () => {
     expect(rejected).toHaveLength(1)
     expect(rejected[0]?.reason).toBe('not_ready')
     expect(rejected[0]?.command).toBe('conversation.setModel')
-    expect(rejected[0]?.message).toBe('连接已断开，正在重新连接')
+    expect(rejected[0]?.message).toBe('正在重新连接服务器…')
     c.close()
     c.send({ type: 'conversation.interrupt', conversationId: 'cv_1' as never })
     expect(rejected[1]?.message).toBe('连接已断开，请重新打开应用')

@@ -848,9 +848,7 @@ function looksRetryableRejection(status: number, message: string): boolean {
  * 传输层失败的四种形状。**顺序即优先级**：先匹配具体形状，泛化码（`CONNECTION`、
  * `UND_ERR_`）放在最后一个分支。
  *
- * **必须区分，不能合并为「网络中断或超时」。** 三种失败的下一步动作完全不同：**无法连接**需要修改
- * 接口地址或代理，**连接被断开**重发一次通常可恢复，**超时**需要先确认是否由本地 60 秒超时触发。合并为同一
- * 句文案等于同时陈述三件事，用户无法判断应执行的操作。
+ * 分别报告无法建立连接、传输中断与请求超时。传输错误不足以确定中断方或代理配置是否有误。
  *
  * **判据按语义划分，不按 errno 表划分。** `ECONNREFUSED` 表示未建立连接，`ECONNRESET`
  * 表示建立连接后被重置；两个码形式相近、含义相反，归入同一分支等于未分类。
@@ -891,7 +889,7 @@ const TRANSPORT_SHAPES: {
     code: /^(ECONNRESET|ECONNABORTED|EPIPE|ERR_SOCKET_CLOSED|UND_ERR_SOCKET|CONNECTION(CLOSED|RESET|ABORTED))/,
     message:
       /socket connection was closed|socket hang up|premature close|http\/2 stream failed|connection (closed|reset|aborted)|\b(ECONNRESET|ECONNABORTED|EPIPE)\b/i,
-    text: '连接被断开',
+    text: '网络连接中断',
     timedOut: false,
   },
   {
@@ -906,7 +904,7 @@ const TRANSPORT_SHAPES: {
     code: /^(ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|ENETDOWN|EAI_AGAIN|ERR_NETWORK|UND_ERR_|CONNECTION)/,
     message:
       /fetch failed|unable to connect|connection (refused|error)|network|\b(ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|ENETDOWN|EAI_AGAIN)\b/i,
-    text: '无法连接接口：检查接口地址与代理',
+    text: '无法连接服务器',
     timedOut: false,
   },
 ]

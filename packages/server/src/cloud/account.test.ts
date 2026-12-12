@@ -625,7 +625,7 @@ test('账号服务接受连接但不响应时，读取在超时后失败并给�
   }
 })
 
-test('读取请求的连接被断开时重发：前两次连接失败，第三次取得结果；三次都失败时给出原因', async () => {
+test('读取请求因网络连接中断而重发：前两次连接失败，第三次取得结果；三次都失败时给出原因', async () => {
   let connections = 0
   let failing = 2
   const body = JSON.stringify([])
@@ -653,7 +653,7 @@ test('读取请求的连接被断开时重发：前两次连接失败，第三�
     connections = 0
     failing = 3
     // 原因按类别给出，不带运行时的英文原文。
-    await expect(reader.announcements()).rejects.toThrow(/^无法连接账号服务：连接被断开$/)
+    await expect(reader.announcements()).rejects.toThrow(/^无法连接账号服务：网络连接中断$/)
     expect(connections).toBe(3)
   } finally {
     await flaky.stop(true)

@@ -41,7 +41,7 @@ import {
 export type TunnelStatus =
   | { state: 'connecting' }
   | { state: 'online' }
-  | { state: 'offline'; message: string }
+  | { state: 'offline'; message: string | null }
   | { state: 'outdated' }
   | { state: 'revoked' }
   /** 同一设备的另一条隧道取代了本连接，不再重连。 */
@@ -255,7 +255,7 @@ export class TunnelClient {
       this.setStatus({ state: 'replaced' })
       return
     }
-    this.setStatus({ state: 'offline', message: OFFLINE_MESSAGE[code] ?? '无法连接云端服务' })
+    this.setStatus({ state: 'offline', message: OFFLINE_MESSAGE[code] ?? null })
     const delay =
       code === TUNNEL_CLOSE.restarting ? Math.random() * 1000 : this.backoff(this.attempt)
     this.attempt = code === TUNNEL_CLOSE.restarting ? 0 : this.attempt + 1

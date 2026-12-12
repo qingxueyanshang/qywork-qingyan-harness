@@ -456,7 +456,7 @@ export class QyClient {
       command: cmd.type,
       reason: 'not_ready',
       // 仍在自动重连时不提示重新打开应用：重连成功后直接重试即可。
-      message: this.closed ? '连接已断开，请重新打开应用' : '连接已断开，正在重新连接',
+      message: this.closed ? '连接已断开，请重新打开应用' : '正在重新连接服务器…',
       // 幂等键与服务端的拒绝回执保持一致。
       ...('clientRequestId' in cmd ? { clientRequestId: cmd.clientRequestId } : {}),
     })

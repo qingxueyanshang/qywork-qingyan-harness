@@ -55,7 +55,7 @@ describe('传输层失败必须可重试', () => {
   test('第三方接口实测：Upstream HTTP/2 stream failed', () => {
     const e = classifyProviderError(P, new Error('Upstream HTTP/2 stream failed'))
     expect(e.code).toBe('network_error')
-    expect(e.message).toBe('连接被断开')
+    expect(e.message).toBe('网络连接中断')
   })
 
   /**
@@ -98,19 +98,16 @@ describe('传输层失败必须可重试', () => {
 /**
  * 三个分支的分界。
  *
- * 本组锁定的是**每个错误码归入哪个分支**，而不是文案。分错的代价：
- * 「无法连接」会引导用户修改接口地址（而问题在于链路波动），「连接被断开」会引导用户等待重发
- * （而实际原因是 key 与端点不匹配）。
- *
  * 重点是 `ECONNREFUSED`（未建立连接）与 `ECONNRESET`（建立连接后被重置）：
  * 两者形式相近、含义相反，最容易被归入同一分支。
  */
-describe('传输失败分为三个分支：无法连接 / 连接被断开 / 超时', () => {
+describe('传输失败分为三个分支：无法连接 / 网络连接中断 / 超时', () => {
   const shapeOf = (err: unknown) => classifyProviderError(P, err).message
 
-  test('未建立连接 → 无法连接接口', () => {
+  test('未建立连接 → 无法连接服务器', () => {
     for (const err of [
       transport('ECONNREFUSED', 'connect'),
+      transport('ConnectionRefused', 'Unable to connect.'),
       transport('ENOTFOUND', 'dns'),
       transport('EHOSTUNREACH', ''),
       transport('EAI_AGAIN', ''),
@@ -118,11 +115,11 @@ describe('传输失败分为三个分支：无法连接 / 连接被断开 / 超�
       new Error('fetch failed'),
       new Error('Connection error.'),
     ]) {
-      expect(shapeOf(err)).toMatch(/无法连接/)
+      expect(shapeOf(err)).toBe('无法连接服务器')
     }
   })
 
-  test('建立连接后断开 → 连接被断开', () => {
+  test('建立连接后断开 → 网络连接中断', () => {
     for (const err of [
       transport('ECONNRESET', 'read'),
       transport('EPIPE', ''),
@@ -131,7 +128,7 @@ describe('传输失败分为三个分支：无法连接 / 连接被断开 / 超�
       new Error('The socket connection was closed unexpectedly.'),
       new Error('socket hang up'),
     ]) {
-      expect(shapeOf(err)).toMatch(/断开/)
+      expect(shapeOf(err)).toBe('网络连接中断')
     }
   })
 
@@ -142,7 +139,7 @@ describe('传输失败分为三个分支：无法连接 / 连接被断开 / 超�
       // SDK 自身的 60 秒超时产生该文案，没有 code。
       new Error('Request timed out.'),
     ]) {
-      expect(shapeOf(err)).toMatch(/超时/)
+      expect(shapeOf(err)).toBe('请求超时')
     }
   })
 
@@ -166,17 +163,17 @@ describe('SDK 包装保留具体的传输失败原因', () => {
       'TLS 握手失败',
       false,
     ],
-    ['ECONNRESET', 'The socket connection was closed unexpectedly.', '连接被断开', false],
+    ['ECONNRESET', 'The socket connection was closed unexpectedly.', '网络连接中断', false],
     [
       'ConnectionRefused',
       'Unable to connect. Is the computer able to access the url?',
-      '无法连接接口',
+      '无法连接服务器',
       false,
     ],
-    ['ENOTFOUND', 'getaddrinfo ENOTFOUND api.example.com', '无法连接接口', false],
+    ['ENOTFOUND', 'getaddrinfo ENOTFOUND api.example.com', '无法连接服务器', false],
     ['ETIMEDOUT', 'The operation timed out.', '请求超时', true],
     ['', 'unknown certificate verification error', 'TLS 握手失败', false],
-    ['', 'The socket connection was closed unexpectedly.', '连接被断开', false],
+    ['', 'The socket connection was closed unexpectedly.', '网络连接中断', false],
     ['', 'The operation timed out.', '请求超时', true],
   ] as const)('%s / %s', (code, message, expected, timedOut) => {
     const raw = transport(code, message)
@@ -217,14 +214,14 @@ describe('SDK 包装保留具体的传输失败原因', () => {
     const wrapped = new APIConnectionError({
       cause: transport('ECONNRESET', 'read'),
     })
-    expect(classifyProviderError(P, wrapped).message).toBe('连接被断开')
+    expect(classifyProviderError(P, wrapped).message).toBe('网络连接中断')
   })
 
   test('原因链成环仍能识别具体错误并结束遍历', () => {
     const raw = transport('ECONNRESET', 'read')
     const wrapped = new APIConnectionError({ cause: raw })
     raw.cause = wrapped
-    expect(classifyProviderError(P, wrapped).message).toBe('连接被断开')
+    expect(classifyProviderError(P, wrapped).message).toBe('网络连接中断')
   })
 
   test('HTTP 拒绝和用户取消仍优先于传输原因', () => {

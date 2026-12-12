@@ -170,7 +170,7 @@ async function errorMessage(res: Response): Promise<string | null> {
 
 const TRANSPORT_REASON = {
   tls: 'TLS 握手失败',
-  closed: '连接被断开',
+  closed: '网络连接中断',
   timeout: '请求超时',
   unreachable: '无法连接',
 } as const

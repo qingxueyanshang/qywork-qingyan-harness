@@ -361,7 +361,7 @@ export async function send(
         ? `连续 ${idleMs! / 1000} 秒未收到数据`
         : (unsent ??
           (facts.code === 'ECONNRESET'
-            ? '连接被断开'
+            ? '网络连接中断'
             : `连接失败：${err instanceof Error ? err.message : String(err)}`))
       failure = new MediaError(stageMessage(stage, reason, facts), {
         diagnostic: facts,

@@ -123,7 +123,7 @@ test('生成请求在远端返回之前持续等待；连接被关闭时立即�
       outcome: 'unknown',
     })
     expect(error.diagnostic?.timeoutMs).toBeUndefined()
-    expect(error.message).toBe('连接被断开；远端结果未知')
+    expect(error.message).toBe('网络连接中断；远端结果未知')
   } finally {
     await closing.stop(true)
   }

@@ -64,7 +64,7 @@ for (const { kind, model } of FAULT_PROTOCOLS) {
     expect(result.err).toBeInstanceOf(ProviderError)
     const pe = result.err as ProviderError
     expect(pe.code).toBe('network_error')
-    expect(pe.message).toBe('连接被断开')
+    expect(pe.message).toBe('网络连接中断')
     expect(pe.timedOut).toBe(false)
     expect(pe.rejected).toBe(false)
     expect(pe.transport?.status).toBe(200)

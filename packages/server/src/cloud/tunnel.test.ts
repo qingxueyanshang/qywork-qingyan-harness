@@ -402,6 +402,18 @@ describe('隧道客户端', () => {
     })
   })
 
+  test('隧道意外中断时自动重连，不将暂时离线报告为明确的错误', async () => {
+    const c = start()
+    await until(() => c.status.state === 'online')
+    cloud.ws?.terminate()
+    await until(() => statuses.length >= 3)
+    expect(statuses).toEqual([
+      { state: 'online' },
+      { state: 'offline', message: null },
+      { state: 'online' },
+    ])
+  })
+
   test('设备已被移除或需要更新时进入终态且不再重连；其余关闭按退避重连', async () => {
     cloud.reject = TUNNEL_CLOSE.deviceRevoked
     const revoked = start()

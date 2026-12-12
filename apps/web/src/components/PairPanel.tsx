@@ -13,7 +13,7 @@ import { client, explainApiError } from '../lib/store/index.ts'
 type TunnelStatus =
   | { state: 'connecting' }
   | { state: 'online' }
-  | { state: 'offline'; message: string }
+  | { state: 'offline'; message: string | null }
   | { state: 'outdated' }
   | { state: 'revoked' }
   | { state: 'replaced' }
@@ -118,6 +118,9 @@ export default function PairPanel() {
                 </Match>
                 <Match when={offlineMessage(d().tunnel)}>
                   {(m) => <Status tone="danger" text={m()} />}
+                </Match>
+                <Match when={d().tunnel?.state === 'offline'}>
+                  <Status tone="muted" text="正在重新连接服务器…" />
                 </Match>
                 <Match when={d().tunnel?.state === 'outdated'}>
                   <Status tone="warning" text="需要更新应用" />

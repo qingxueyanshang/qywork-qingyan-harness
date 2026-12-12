@@ -145,12 +145,22 @@ test('开关请求失败时显示原因，勾选框恢复为实际状态', async
   expect(host.textContent).not.toContain('已连接')
 })
 
-test('隧道断开时显示原因；协议版本过旧时提示更新应用', async () => {
-  const offline = await mount(signedIn({ state: 'offline', message: '无法连接云端服务' }))
+test('隧道自动恢复时显示重连状态，不显示错误', async () => {
+  const { host } = await mount(signedIn({ state: 'offline', message: null }))
   await waitFor(
-    () => (offline.host.textContent ?? '').includes('无法连接云端服务'),
+    () => host.querySelector('.pair-status-muted')?.textContent === '正在重新连接服务器…',
+    () => host.innerHTML,
+  )
+  expect(host.querySelector('.pair-status-danger')).toBeNull()
+})
+
+test('隧道断开时显示明确原因；协议版本过旧时提示更新应用', async () => {
+  const offline = await mount(signedIn({ state: 'offline', message: '设备密钥无效' }))
+  await waitFor(
+    () => offline.host.querySelector('.pair-status-danger')?.textContent === '设备密钥无效',
     () => offline.host.innerHTML,
   )
+  expect(offline.host.textContent).not.toContain('正在重新连接服务器')
   dispose?.()
   document.body.replaceChildren()
   restoreApi?.()

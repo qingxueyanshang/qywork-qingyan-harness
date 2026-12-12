@@ -382,7 +382,7 @@ const json = (body: unknown, token?: string): RequestInit => ({
 /** 连接失败的原因，按传输层失败的类别给出；无法归类时不附原因，不显示运行时的英文原文。 */
 const UNREACHABLE_REASON = {
   tls: '：TLS 握手失败，网络不稳定或代理证书未被信任',
-  closed: '：连接被断开',
+  closed: '：网络连接中断',
   timeout: '：请求超时',
   unreachable: '',
 } as const
