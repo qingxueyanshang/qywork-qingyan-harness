@@ -41,7 +41,24 @@ export type SearchOutcome =
   | { ok: true; source: SearchSourceName; hits: SearchHit[]; failures: SearchFailure[] }
   | { ok: false; failures: SearchFailure[] }
 
+export const FETCH_SOURCE_LABEL = {
+  cloud: '云端网页读取',
+  deepseek: 'DeepSeek 网页读取',
+  local: '本机读取',
+} as const
+export type FetchSourceName = Exclude<keyof typeof FETCH_SOURCE_LABEL, 'local'>
+export interface FetchFailure {
+  source: FetchSourceName
+  reason: string
+  timeout: boolean
+}
+export type FetchOutcome =
+  | { ok: true; source: FetchSourceName; title: string; content: string; failures: FetchFailure[] }
+  | { ok: false; failures: FetchFailure[] }
+
 export interface SearchPort {
+  /** 只尝试已配置的抓取接口，本机读取由 web_fetch 负责。 */
+  fetchPage(url: string, signal: AbortSignal): Promise<FetchOutcome>
   search(query: string, count: number, signal: AbortSignal): Promise<SearchOutcome>
 }
 

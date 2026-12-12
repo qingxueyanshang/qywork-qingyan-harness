@@ -310,6 +310,7 @@ const MEDIA_REQUEST: Record<SpendOutput, string> = {
   art: 'Art',
   text: '文本',
   search: '联网搜索',
+  fetch: '网页读取',
 }
 
 /** 账本中非轮次条目的中文名称。键取自 `UsageKind`。 */

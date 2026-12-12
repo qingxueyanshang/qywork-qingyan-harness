@@ -18,6 +18,7 @@ import { migration084 } from './migrations/084-web-tool-head.ts'
 import { migration085 } from './migrations/085-office-guide-target.ts'
 import { migration086 } from './migrations/086-tool-load-head.ts'
 import { migration087 } from './migrations/087-panel-tool-head.ts'
+import { migration091 } from './migrations/091-web-query-head.ts'
 
 /** 在只含 steps 表的内存库中插入一行，执行迁移 81 的全部批次，返回转换后的 payload；未改写时返回 null。 */
 function convertToolAction(
@@ -422,5 +423,25 @@ test('迁移 87：open_in_panel 行的开头改为「面板控制」，动词与
     ).action
   expect(action('a')).toMatchObject({ head: '面板控制', verb: '打开', object: 'a.canvas.json' })
   expect(action('b')).toMatchObject({ head: '文件读写', verb: '读取' })
+  db.close()
+})
+
+test('迁移 91：联网查询保留搜索和读取的对象以及历史原文', () => {
+  const db = new Database(':memory:')
+  db.run('CREATE TABLE steps (id TEXT PRIMARY KEY, kind TEXT, tool_name TEXT, payload TEXT)')
+  const insert = db.query(
+    "INSERT INTO steps (id,kind,tool_name,payload) VALUES (?, 'tool_action', ?, ?)",
+  )
+  const row = (head: string, verb: string, object: string) =>
+    JSON.stringify({ action: { head, verb, object }, body: '联网搜索 · 获取' })
+  insert.run('a', 'web_fetch', row('联网搜索', '获取', 'https://example.org/'))
+  insert.run('b', 'web_search', row('联网搜索', '搜索', '天气'))
+  insert.run('c', 'run_command', row('命令执行', '执行', '联网搜索'))
+  for (let i = 0; i < 2; i++) expect(migration091.background!(db, {} as never, 0)).toBeNull()
+  const get = (id: string) =>
+    (db.query('SELECT payload FROM steps WHERE id = ?').get(id) as { payload: string }).payload
+  expect(get('a')).toBe(row('联网查询', '读取', 'https://example.org/'))
+  expect(get('b')).toBe(row('联网查询', '搜索', '天气'))
+  expect(get('c')).toBe(row('命令执行', '执行', '联网搜索'))
   db.close()
 })

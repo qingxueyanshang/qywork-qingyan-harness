@@ -282,3 +282,14 @@ export type {
   WireToolCall,
 } from './types.ts'
 export { diagnosticEndpoint, PROVIDER_HTTP, providerContentKind } from './types.ts'
+export {
+  type BlockReason,
+  checkUrl,
+  classifyAddress,
+  readBounded,
+  readWebPage,
+  type SafetyOptions,
+  type SafetyVerdict,
+  shareablePageUrl,
+  WEB_PAGE_BYTES,
+} from './web-page.ts'

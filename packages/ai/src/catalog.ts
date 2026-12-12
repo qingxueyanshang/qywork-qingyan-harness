@@ -1232,8 +1232,8 @@ export function claudeCatalog(): ModelSpec[] {
 }
 
 /**
- * DeepSeek 单独搜索接口（`/v1/tools/search`）的官方价：每 1,000 次成功请求 5 元，即每次 0.005 元；
- * 没有结果、失败与超时不计费。电脑端以自有 Key 搜索时按它记账，云端按它乘以 `WEB_SEARCH_PRICED_AS` 型号的售价倍率计价。
+ * DeepSeek 搜索与网页抓取接口（`/v1/tools/search`、`/v1/tools/fetch`）的官方价：每 1,000 次成功请求 5 元，即每次 0.005 元；
+ * 没有结果、失败与超时不计费。电脑端以自有 Key 调用时按它记账，云端按它乘以 `WEB_SEARCH_PRICED_AS` 型号的售价倍率计价。
  */
 export const DEEPSEEK_SEARCH_PRICE = { perRequest: 0.005, currency: 'CNY' } as const
 

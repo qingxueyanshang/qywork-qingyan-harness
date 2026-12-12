@@ -10,13 +10,15 @@
  */
 
 import { deliveredTokens, recordBatchSpent, type ToolSpec } from '@qywork/agent'
-import { httpStatusName } from '@qywork/ai'
+import { checkUrl, httpStatusName, shareablePageUrl, WEB_PAGE_BYTES } from '@qywork/ai'
 import type { IntermediateResourceRef } from '@qywork/core'
 import { badIntMessage, intArg } from './args.ts'
 import { safeFetch } from './net-safety.ts'
 import { deliver, excerptBytes } from './sink.ts'
 import {
   DEEPSEEK_QUERY_MAX,
+  FETCH_SOURCE_LABEL,
+  type FetchOutcome,
   SEARCH_SOURCE_LABEL,
   type SearchFailure,
   SearchPort,
@@ -25,7 +27,7 @@ import {
 export const webFetchTool: ToolSpec = {
   name: 'web_fetch',
   description:
-    '抓取一个网页并返回正文（HTML 会转为纯文本）。用于阅读文档、查看 issue、查询 API 说明。' +
+    '读取公开网页正文。默认依次尝试云端、DeepSeek 官方接口和本机；原始 HTML 仅由本机读取。' +
     '只允许 http/https 且不能指向内网地址。超长正文会自动保存，用 read_resource 取回全文。',
   parameters: {
     type: 'object',
@@ -36,10 +38,10 @@ export const webFetchTool: ToolSpec = {
     required: ['url'],
     additionalProperties: false,
   },
-  verb: '获取',
+  verb: '读取',
   category: 'web',
-  facet: '抓取',
-  summary: '获取网页并提取正文',
+  facet: '读取',
+  summary: '读取网页正文',
   targetExtractor: (a) => (typeof a.url === 'string' ? a.url : null),
   // 网络访问有副作用：会把 URL（可能含敏感路径）暴露给第三方，也可能触发对方的写操作。
   permissionEffect: 'network',
@@ -51,13 +53,46 @@ export const webFetchTool: ToolSpec = {
     const url = String(args.url ?? '').trim()
     if (!url) return { status: 'failure', message: '缺少 url' }
 
+    const port = args.raw === true ? null : ctx.port(SearchPort)
+    const pageUrl = port?.fetchPage ? shareablePageUrl(url) : null
+    let page: FetchOutcome = { ok: false, failures: [] }
+    if (pageUrl && port) {
+      const verdict = await checkUrl(pageUrl)
+      if (!verdict.allowed) {
+        return {
+          status: 'failure',
+          message: `${verdict.message}（规则：${verdict.reason}）`,
+          errorKind: 'blocked_by_policy',
+          data: { blockedUrl: url, reason: verdict.reason },
+        }
+      }
+      if (!ctx.signal.aborted) page = await port.fetchPage(pageUrl, ctx.signal)
+    }
+    if (ctx.signal.aborted)
+      return { status: 'failure', message: '网页读取已停止', errorKind: 'network_error' }
+    const prior = page.failures.length
+      ? `（${page.failures.map((f) => `${FETCH_SOURCE_LABEL[f.source]}失败：${f.reason}`).join('；')}）`
+      : ''
     let res: Awaited<ReturnType<typeof safeFetch>>
     try {
-      res = await safeFetch(url, { signal: ctx.signal })
+      if (page.ok) {
+        const body = new TextEncoder().encode(page.content)
+        res = {
+          ok: true,
+          status: 200,
+          url: pageUrl!,
+          redirects: [],
+          body: body.subarray(0, WEB_PAGE_BYTES),
+          truncated: body.length > WEB_PAGE_BYTES,
+          contentType: 'text/markdown',
+        }
+      } else {
+        res = await safeFetch(url, { signal: ctx.signal })
+      }
     } catch (err) {
       return {
         status: 'failure',
-        message: `请求失败：${err instanceof Error ? err.message : String(err)}`,
+        message: `请求失败：${err instanceof Error ? err.message : String(err)}${prior}`,
         errorKind: fetchErrorKind(err),
       }
     }
@@ -76,7 +111,7 @@ export const webFetchTool: ToolSpec = {
     if (!res.ok) {
       return {
         status: 'failure',
-        message: `HTTP ${res.status} ${httpStatusName(res.status)}`,
+        message: `HTTP ${res.status} ${httpStatusName(res.status)}${prior}`,
         errorKind: 'http_error',
         data: { status: res.status, url: res.url },
       }
@@ -129,10 +164,13 @@ export const webFetchTool: ToolSpec = {
         (res.redirects.length
           ? `已抓取（经 ${res.redirects.length} 次重定向，最终 ${res.url}）`
           : '已抓取') +
+        `。来源：${FETCH_SOURCE_LABEL[page.ok ? page.source : 'local']}${prior}` +
         (res.truncated ? `；响应超过读取上限，只取得开头 ${res.body.byteLength} 字节` : ''),
       data: {
         url: res.url,
-        finalUrl: res.url,
+        ...(page.ok
+          ? { source: page.source, title: page.title }
+          : { source: 'local', finalUrl: res.url }),
         contentType,
         content: landed.text,
         ...(landed.coverage.truncated ? { coverage: landed.coverage } : {}),

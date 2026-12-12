@@ -215,15 +215,16 @@ export const MEDIA_INPUT_ROLES = [
 ] as const
 export type MediaInputRole = (typeof MEDIA_INPUT_ROLES)[number]
 
-/** 花费的类别：生成的各类别与联网搜索。联网搜索不是生成类别，不加入 `GENERATE_OUTPUTS`。 */
-export type SpendOutput = GenerateOutput | 'search'
+/** 花费的类别：生成的各类别与联网搜索、网页读取。后两者不是生成类别，不加入 `GENERATE_OUTPUTS`。 */
+export type SpendOutput = GenerateOutput | 'search' | 'fetch'
 
 /** 联网搜索花费的协议：DeepSeek 搜索接口，云端与自有 Key 两个来源使用同一格式。 */
 export const SEARCH_SPEND_KIND = 'web_search'
+export const FETCH_SPEND_KIND = 'web_fetch'
 
 /**
  * 花费中数量字段的单位：图片按张、视频按秒、语音按字符，与各厂商的计费口径一致；
- * 使用对话模型的类别是输出 token；联网搜索按次。
+ * 使用对话模型的类别是输出 token；联网搜索与网页读取按次。
  */
 export const MEDIA_OUTPUT_UNIT: Record<SpendOutput, '张' | '秒' | '字符' | 'token' | '次'> = {
   image: '张',
@@ -232,6 +233,7 @@ export const MEDIA_OUTPUT_UNIT: Record<SpendOutput, '张' | '秒' | '字符' | '
   art: 'token',
   text: 'token',
   search: '次',
+  fetch: '次',
 }
 
 /**
@@ -241,8 +243,8 @@ export const MEDIA_OUTPUT_UNIT: Record<SpendOutput, '张' | '秒' | '字符' | '
  * 界面按既有约定将 0 显示为 N/A，不显示为免费。没有结果的搜索不计费，不产生花费条目。
  */
 export interface MediaSpend {
-  /** 请求所用的协议：生成模型为生成协议，使用对话模型的类别为对话协议，联网搜索为 `SEARCH_SPEND_KIND`。 */
-  kind: MediaKind | ProviderKind | typeof SEARCH_SPEND_KIND
+  /** 请求所用的协议：生成模型为生成协议，使用对话模型的类别为对话协议，联网工具为 `SEARCH_SPEND_KIND` 或 `FETCH_SPEND_KIND`。 */
+  kind: MediaKind | ProviderKind | typeof SEARCH_SPEND_KIND | typeof FETCH_SPEND_KIND
   /** 接口名。 */
   provider: string
   model: string

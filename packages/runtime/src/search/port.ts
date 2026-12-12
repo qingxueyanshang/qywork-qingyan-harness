@@ -7,9 +7,11 @@
  */
 
 import { isDeepSeekOfficial, lookupModel, officialBaseUrl } from '@qywork/ai'
-import { CLOUD_PROVIDER, type MediaSpend, SEARCH_SPEND_KIND } from '@qywork/core'
+import { CLOUD_PROVIDER, FETCH_SPEND_KIND, type MediaSpend, SEARCH_SPEND_KIND } from '@qywork/core'
 import {
   type BrowserSearchPort,
+  FETCH_SOURCE_LABEL,
+  fetchPageFrom,
   SEARCH_SOURCE_LABEL,
   type SearchOutcome,
   type SearchPort,
@@ -28,6 +30,22 @@ export function makeSearchPort(
   browser?: BrowserSearchPort,
 ): SearchPort {
   return {
+    async fetchPage(url, signal) {
+      const result = await fetchPageFrom(searchSources(config), url, signal)
+      if (!result.ok) return result
+      const { source, charge, failures, title, content } = result
+      if (charge.cost > 0)
+        onSpend?.({
+          kind: FETCH_SPEND_KIND,
+          provider: source.provider,
+          model: FETCH_SOURCE_LABEL[source.name],
+          output: 'fetch',
+          quantity: 1,
+          ...charge,
+          at: Date.now(),
+        })
+      return { ok: true, source: source.name, title, content, failures }
+    },
     async search(query, count, signal): Promise<SearchOutcome> {
       const routed = await router.search(searchSources(config, browser), query, count, signal)
       if (!routed.ok) return routed

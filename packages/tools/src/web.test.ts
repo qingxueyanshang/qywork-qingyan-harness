@@ -2,6 +2,7 @@ import { describe, expect, mock, test } from 'bun:test'
 import { batchRemaining, chargeBatchBudget, openBatchBudget, type ToolContext } from '@qywork/agent'
 import { DEFAULT_DENSITY } from '@qywork/ai'
 import * as netSafety from './net-safety.ts'
+import { type FetchOutcome, SearchPort } from './web/port.ts'
 import { htmlToText, webFetchTool } from './web.ts'
 
 /**
@@ -199,4 +200,62 @@ describe('抓取内容的完整性', () => {
       await server.stop(true)
     }
   })
+})
+
+function withFetch(fn: (url: string) => Promise<FetchOutcome>) {
+  const c = ctx()
+  c.port = ((key: unknown) =>
+    key === SearchPort ? { fetchPage: fn } : null) as ToolContext['port']
+  return c
+}
+
+test('云端网页正文保留 Markdown、标题和来源，链接片段不对外发送', async () => {
+  const urls: string[] = []
+  const c = withFetch(async (url) => {
+    urls.push(url)
+    return {
+      ok: true,
+      source: 'cloud',
+      title: '测试标题',
+      content: '# 正文\n\n[文档](./doc)',
+      failures: [],
+    }
+  })
+  const r = await webFetchTool.fn({ url: 'https://93.184.216.34/path?q=1#private' }, c)
+  expect(r.status).toBe('success')
+  expect(urls).toEqual(['https://93.184.216.34/path?q=1'])
+  expect(r.data).toMatchObject({
+    source: 'cloud',
+    title: '测试标题',
+    contentType: 'text/markdown',
+    content: '# 正文\n\n[文档](./doc)',
+  })
+  expect(r.message).toContain('云端网页读取')
+})
+test('内网地址不提交抓取服务，原始 HTML 和含签名的链接保留本机读取', async () => {
+  let calls = 0
+  const c = withFetch(async () => {
+    calls++
+    return { ok: false, failures: [] }
+  })
+  expect((await webFetchTool.fn({ url: 'http://127.0.0.1/' }, c)).errorKind).toBe(
+    'blocked_by_policy',
+  )
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch: () => new Response('<h1>原文</h1>', { headers: { 'content-type': 'text/html' } }),
+  })
+  try {
+    const addr = `http://127.0.0.1:${server.port}/`
+    const a = await loopback(() => webFetchTool.fn({ url: addr, raw: true }, c))
+    expect(a.data).toMatchObject({ source: 'local', content: '<h1>原文</h1>' })
+    const b = await loopback(() =>
+      webFetchTool.fn({ url: `${addr}?X-Amz-Signature=placeholder` }, c),
+    )
+    expect(b.data).toMatchObject({ source: 'local', content: '原文' })
+    expect(calls).toBe(0)
+  } finally {
+    await server.stop(true)
+  }
 })

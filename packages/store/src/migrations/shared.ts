@@ -59,6 +59,7 @@ export function renameToolHeadBatch(
   after: number,
   from: string,
   to: string,
+  renameVerb?: readonly [from: string, to: string],
 ): number | null {
   const rows = db
     .query<{ id: string; payload: string | null }, [number, number, string]>(
@@ -71,7 +72,8 @@ export function renameToolHeadBatch(
     const payload = parsedObject(row.payload)
     const action = payload?.action as Record<string, unknown> | undefined
     if (!payload || action?.head !== from) continue
-    write.run(JSON.stringify({ ...payload, action: { ...action, head: to } }), row.id)
+    const verb = renameVerb && action.verb === renameVerb[0] ? { verb: renameVerb[1] } : {}
+    write.run(JSON.stringify({ ...payload, action: { ...action, head: to, ...verb } }), row.id)
   }
   return nextWindow(db, after)
 }

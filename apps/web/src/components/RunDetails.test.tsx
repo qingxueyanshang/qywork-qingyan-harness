@@ -341,8 +341,8 @@ describe('运行页', () => {
     expect(host.querySelector('.run-req tbody tr')?.getAttribute('data-tip')).toBe('qwen-image-3.0')
   })
 
-  /** 联网搜索的花费与生成花费同一路径记账：逐请求表中占一行，请求列为「联网搜索」，悬停提示为来源。 */
-  test('联网搜索的花费在逐请求表中占一行', async () => {
+  /** 逐请求表区分联网搜索与网页读取，悬停提示分别列出来源。 */
+  test('联网搜索和网页读取各占一行，费用合计只计入一次', async () => {
     const store = await import('../lib/store/index.ts')
     const originalApi = store.client.api
     const withSearch = {
@@ -361,6 +361,16 @@ describe('运行页', () => {
             cost: 0.00215,
             currency: 'CREDIT',
             at: 1_700_000_001_000,
+          },
+          {
+            kind: 'web_fetch',
+            provider: 'qywork',
+            model: '云端网页读取',
+            output: 'fetch',
+            quantity: 1,
+            cost: 0.00215,
+            currency: 'CREDIT',
+            at: 1_700_000_002_000,
           },
         ],
       },
@@ -390,15 +400,29 @@ describe('运行页', () => {
       () => `清单中有 ${host.querySelectorAll('.run-row').length} 行`,
     )
     const row = host.querySelector<HTMLButtonElement>('.run-row')!
-    expect(row.querySelector('.run-money')?.textContent).toBe('0.0022 积分 + $0.01')
+    expect(row.querySelector('.run-money')?.textContent).toBe('0.0043 积分 + $0.01')
     row.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     await waitFor(
-      () => host.querySelectorAll('.run-req tbody tr').length === 1,
+      () => host.querySelectorAll('.run-req tbody tr').length === 2,
       () => `逐请求表有 ${host.querySelectorAll('.run-req tbody tr').length} 行`,
     )
-    const cells = [...host.querySelectorAll('.run-req tbody tr td')].map((td) => td.textContent)
-    expect(cells).toEqual(['联网搜索', 'N/A', '1 次', 'N/A', 'N/A', '0.0022 积分', '已完成'])
-    expect(host.querySelector('.run-req tbody tr')?.getAttribute('data-tip')).toBe('云端搜索')
+    const rows = [...host.querySelectorAll('.run-req tbody tr')]
+    for (const [label, source] of [
+      ['联网搜索', '云端搜索'],
+      ['网页读取', '云端网页读取'],
+    ] as const) {
+      const item = rows.find((tr) => tr.querySelector('td')?.textContent === label)
+      expect(item?.getAttribute('data-tip')).toBe(source)
+      expect([...item!.querySelectorAll('td')].map((td) => td.textContent)).toEqual([
+        label,
+        'N/A',
+        '1 次',
+        'N/A',
+        'N/A',
+        '0.0022 积分',
+        '已完成',
+      ])
+    }
   })
 
   /**

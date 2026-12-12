@@ -381,6 +381,16 @@ export interface CloudSearchRequest {
   count: number
 }
 
+/** POST /v1/tools/fetch 只传入公开网页的地址，返回 Markdown 正文与实际扣除的积分。 */
+export interface CloudFetchRequest {
+  url: string
+}
+export interface CloudFetchResponse {
+  title: string
+  content: string
+  credits: number
+}
+
 /** 云端联网搜索的一条结果。`date` 为 RFC 3339 时间，`site` 为站点名称；来源未提供时为 null。 */
 export interface CloudSearchHit {
   title: string

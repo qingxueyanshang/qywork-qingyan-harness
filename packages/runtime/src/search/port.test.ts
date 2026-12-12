@@ -158,3 +158,122 @@ describe('花费记账', () => {
     expect(spends).toEqual([])
   })
 })
+
+describe('网页读取路径和费用', () => {
+  const cfg: QyConfig = {
+    providers: {
+      qywork: {
+        kind: 'anthropic_messages',
+        apiKey: 'qyd_fixture',
+        baseUrl: 'https://cloud.example.com',
+        models: {},
+      },
+      mine: {
+        kind: 'openai_chat_completions',
+        apiKey: 'test-only',
+        baseUrl: 'https://api.deepseek.com/v1',
+        models: DS_MODELS,
+      },
+    },
+  }
+  const url = 'https://example.org/guide?q=test'
+  const page = { title: '开发指南', content: '# 正文' }
+  const signal = new AbortController().signal
+  async function simulate(
+    replies: Response[],
+    fn: (
+      port: ReturnType<typeof makeSearchPort>,
+      seen: string[],
+      spends: MediaSpend[],
+    ) => Promise<void>,
+  ) {
+    const orig = globalThis.fetch
+    const seen: string[] = [],
+      spends: MediaSpend[] = []
+    const auth: string[] = [],
+      bodies: unknown[] = []
+    try {
+      globalThis.fetch = (async (input: string | Request | URL, init?: RequestInit) => {
+        seen.push(String(input))
+        auth.push(new Headers(init?.headers).get('authorization') ?? '')
+        bodies.push(JSON.parse(String(init?.body)))
+        return replies.shift() ?? new Response(null, { status: 503 })
+      }) as typeof fetch
+      await fn(
+        makeSearchPort(cfg, (s) => spends.push(s)),
+        seen,
+        spends,
+      )
+      expect(bodies).toEqual(seen.map(() => ({ url })))
+      expect(auth).toEqual(['Bearer qyd_fixture', 'Bearer test-only'].slice(0, seen.length))
+    } finally {
+      globalThis.fetch = orig
+    }
+  }
+  test('网页读取优先使用云端，按返回的积分记录一次，不再请求官方接口', async () => {
+    await simulate([Response.json({ ...page, credits: 0.00215 })], async (port, seen, spends) => {
+      expect(await port.fetchPage(url, signal)).toEqual({
+        ok: true,
+        source: 'cloud',
+        ...page,
+        failures: [],
+      })
+      expect(seen).toEqual(['https://cloud.example.com/v1/tools/fetch'])
+      expect(spends).toEqual([
+        {
+          kind: 'web_fetch',
+          provider: 'qywork',
+          model: '云端网页读取',
+          output: 'fetch',
+          quantity: 1,
+          cost: 0.00215,
+          currency: 'CREDIT',
+          at: expect.any(Number),
+        },
+      ])
+    })
+  })
+  test('云端无正文时改用客户官方接口，只按人民币记录一笔', async () => {
+    await simulate(
+      [Response.json({ title: '', content: ' ', credits: 0 }), Response.json(page)],
+      async (port, seen, spends) => {
+        expect(await port.fetchPage(url, signal)).toMatchObject({
+          ok: true,
+          source: 'deepseek',
+          ...page,
+        })
+        expect(seen).toEqual([
+          'https://cloud.example.com/v1/tools/fetch',
+          'https://api.deepseek.com/v1/tools/fetch',
+        ])
+        expect(spends).toHaveLength(1)
+        expect(spends[0]).toMatchObject({
+          provider: 'mine',
+          output: 'fetch',
+          currency: 'CNY',
+          cost: 0.005,
+        })
+      },
+    )
+  })
+  test('两个接口都失败时允许本机读取，不记录费用、不带回上游原文', async () => {
+    await simulate(
+      [new Response('private fixture', { status: 404 }), new Response('not JSON')],
+      async (port, seen, spends) => {
+        const r = await port.fetchPage(url, signal)
+        expect(r.ok).toBe(false)
+        expect(r.failures.map((f) => f.source)).toEqual(['cloud', 'deepseek'])
+        expect(JSON.stringify(r)).not.toContain('private fixture')
+        expect(seen).toHaveLength(2)
+        expect(spends).toEqual([])
+      },
+    )
+  })
+  test('取消后不发请求', async () => {
+    await simulate([], async (port, seen, spends) => {
+      expect((await port.fetchPage(url, AbortSignal.abort())).ok).toBe(false)
+      expect(seen).toEqual([])
+      expect(spends).toEqual([])
+    })
+  })
+})

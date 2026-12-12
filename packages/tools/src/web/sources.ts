@@ -5,13 +5,26 @@
  * 后者拒绝回环地址，本机开发时云端地址是 `http://localhost:<端口>`。DuckDuckGo 沿用 `safeFetch`。
  */
 
-import { DEEPSEEK_SEARCH_PRICE, httpStatusName, transportFailureKind } from '@qywork/ai'
-import type { CloudSearchRequest, CloudSearchResponse, Currency } from '@qywork/core'
+import {
+  DEEPSEEK_SEARCH_PRICE,
+  httpStatusName,
+  readWebPage,
+  transportFailureKind,
+} from '@qywork/ai'
+import type {
+  CloudFetchRequest,
+  CloudSearchRequest,
+  CloudSearchResponse,
+  Currency,
+} from '@qywork/core'
 import { safeFetch } from '../net-safety.ts'
 import { htmlToText } from '../web.ts'
 import {
   type BrowserSearchPort,
   DEEPSEEK_QUERY_MAX,
+  type FetchFailure,
+  type FetchOutcome,
+  type FetchSourceName,
   type SearchHit,
   type SearchSourceName,
 } from './port.ts'
@@ -30,6 +43,8 @@ export type SearchSource =
 export type SourceResult =
   | { ok: true; hits: SearchHit[]; charge: { cost: number; currency: Currency } | null }
   | { ok: false; reason: string; down: boolean; timeout: boolean }
+
+type SourceFailure = Extract<SourceResult, { ok: false }>
 
 type Handler<N extends SearchSourceName> = (
   source: Extract<SearchSource, { name: N }>,
@@ -114,6 +129,67 @@ export const SEARCH_HANDLERS: { [N in SearchSourceName]: Handler<N> } = {
   },
 }
 
+/** 读取正文沿用本机的 30 秒时限；网关先于电脑端结束等待。单页没有正文不影响其他网页。 */
+export async function fetchPageFrom(
+  sources: readonly SearchSource[],
+  url: string,
+  signal: AbortSignal,
+): Promise<
+  | {
+      ok: true
+      source: Extract<SearchSource, { name: FetchSourceName }>
+      title: string
+      content: string
+      charge: { cost: number; currency: Currency }
+      failures: FetchFailure[]
+    }
+  | Extract<FetchOutcome, { ok: false }>
+> {
+  const failures: FetchFailure[] = []
+  for (const source of sources) {
+    if (signal.aborted) break
+    if (source.name !== 'deepseek' && source.name !== 'cloud') continue
+    const endpoint =
+      source.name === 'cloud'
+        ? `${source.origin}/v1/tools/fetch`
+        : 'https://api.deepseek.com/v1/tools/fetch'
+    const body: CloudFetchRequest = { url }
+    try {
+      const res = await postJson(endpoint, source.key, body, signal, 30000)
+      if (!(res instanceof Response)) {
+        failures.push({ source: source.name, reason: res.reason, timeout: res.timeout })
+        continue
+      }
+      const page = await readWebPage(res)
+      const cost = source.name === 'cloud' ? page?.credits : DEEPSEEK_SEARCH_PRICE.perRequest
+      if (page && typeof cost === 'number' && Number.isFinite(cost) && cost >= 0) {
+        return {
+          ok: true,
+          source,
+          title: page.title,
+          content: page.content,
+          charge: {
+            cost,
+            currency: source.name === 'cloud' ? 'CREDIT' : DEEPSEEK_SEARCH_PRICE.currency,
+          },
+          failures,
+        }
+      }
+      const reason =
+        res.status === 200 ? '未取得有效正文' : `HTTP ${res.status} ${httpStatusName(res.status)}`
+      failures.push({
+        source: source.name,
+        reason,
+        timeout: res.status === 408 || res.status === 504,
+      })
+    } catch (err) {
+      const failure = transportFailure(err, signal)
+      failures.push({ source: source.name, reason: failure.reason, timeout: failure.timeout })
+    }
+  }
+  return { ok: false, failures }
+}
+
 /** DeepSeek 搜索接口的状态码说明；其错误正文为英文，不直接转述。 */
 const DEEPSEEK_STATUS: Record<number, string> = {
   401: 'API Key 无效',
@@ -135,13 +211,15 @@ async function postJson(
   key: string,
   body: unknown,
   signal: AbortSignal,
-): Promise<Response | SourceResult> {
+  timeoutMs = API_TIMEOUT_MS,
+): Promise<Response | SourceFailure> {
   try {
     return await fetch(url, {
       method: 'POST',
+      redirect: 'error',
       headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
       body: JSON.stringify(body),
-      signal: AbortSignal.any([signal, AbortSignal.timeout(API_TIMEOUT_MS)]),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
     })
   } catch (err) {
     return transportFailure(err, signal)
@@ -149,7 +227,7 @@ async function postJson(
 }
 
 /** 400、413、422 是请求本身不被接受，不暂停来源；其余状态码表示来源不可用。 */
-function httpFailure(status: number, message: string | null): SourceResult {
+function httpFailure(status: number, message: string | null): SourceFailure {
   return {
     ok: false,
     reason: message ?? `HTTP ${status} ${httpStatusName(status)}`,
@@ -175,7 +253,7 @@ const TRANSPORT_REASON = {
   unreachable: '无法连接',
 } as const
 
-function transportFailure(err: unknown, signal: AbortSignal): SourceResult {
+function transportFailure(err: unknown, signal: AbortSignal): SourceFailure {
   if (signal.aborted) return { ok: false, reason: '已停止', down: false, timeout: false }
   const kind =
     err instanceof Error && err.name === 'TimeoutError'

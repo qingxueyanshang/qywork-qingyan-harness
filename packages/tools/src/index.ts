@@ -240,13 +240,14 @@ export {
 export {
   BrowserSearchPort,
   type BrowserSearchResult,
+  FETCH_SOURCE_LABEL,
   SEARCH_SOURCE_LABEL,
   type SearchHit,
   type SearchOutcome,
   SearchPort,
 } from './web/port.ts'
 export { type RoutedSearch, SearchRouter } from './web/router.ts'
-export type { SearchSource } from './web/sources.ts'
+export { fetchPageFrom, type SearchSource } from './web/sources.ts'
 export { type ChangeWindow, openChangeWindow, settleEvents } from './workspace-watch.ts'
 
 import type { MediaOutput } from '@qywork/core'
