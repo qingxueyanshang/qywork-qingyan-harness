@@ -164,6 +164,42 @@ describe('配置写串行化与乐观并发', () => {
     await configStore.reloadConfig()
   })
 
+  test('模块开关的日志区分主动修改、保存失败回滚与重新加载，不含错误正文', async () => {
+    sessionStorage.removeItem('qywork.clientLog')
+    beforePut.push(async () => {
+      throw new clientModule.ApiError(
+        422,
+        '/api/config',
+        JSON.stringify({ problems: ['private-value'] }),
+      )
+    })
+    await configStore.patchConfig({ desktopEnabled: false })
+    expect(configStore.configWriteError()).toBe('private-value')
+    expect(configStore.config()?.desktopEnabled).toBeUndefined()
+    const previous = store.client.api
+    try {
+      store.client.api = async <T>(path: string, init?: RequestInit): Promise<T> => {
+        if (path !== '/api/config') return previous<T>(path, init)
+        const fresh = payloadFromServer()
+        fresh.config.desktopEnabled = false
+        return fresh as T
+      }
+      await configStore.reloadConfig()
+      expect(configStore.config()?.desktopEnabled).toBe(false)
+      const raw = sessionStorage.getItem('qywork.clientLog') ?? '[]'
+      expect(raw).not.toContain('private-value')
+      expect(JSON.parse(raw)).toMatchObject([
+        { fields: { key: 'desktopEnabled', source: 'edit', from: true, to: false } },
+        { level: 'warn', message: '配置保存流程失败，已重新读取配置' },
+        { fields: { key: 'desktopEnabled', source: 'rollback', from: false, to: true } },
+        { fields: { key: 'desktopEnabled', source: 'reload', from: true, to: false } },
+      ])
+    } finally {
+      store.client.api = previous
+      sessionStorage.removeItem('qywork.clientLog')
+    }
+  })
+
   test('先填写 key 紧接着填写 url，两次并发写入不丢失 key', async () => {
     // 不等待第一次完成即发起第二次，对应用户填写 key 后立即填写 url 的操作。
     const a = configStore.replaceConfig(setKey('sk-x'))

@@ -74,7 +74,28 @@ test('index.html 在加载失败时写入的记录在连接可用后补报，超
   expect(queued()).toEqual([])
 })
 
-test('慢请求与未收到响应的请求上报，快速请求与上报自身的请求不上报', () => {
+test('配置请求快速失败仍记录状态码，耗时超过阈值时不重复上报', () => {
+  const path = '/api/config'
+  log.reportRequest({ method: 'GET', path, status: 200, ms: 4 })
+  log.reportRequest({ method: 'PUT', path, status: 422, ms: 5 })
+  log.reportRequest({ method: 'PUT', path, status: 409, ms: 15 })
+  log.reportRequest({ method: 'GET', path, status: 500, ms: 2200 })
+  expect(queued()).toMatchObject([
+    { level: 'warn', message: '配置请求失败', fields: { method: 'PUT', path, status: 422, ms: 5 } },
+    {
+      level: 'warn',
+      message: '配置请求失败',
+      fields: { method: 'PUT', path, status: 409, ms: 15 },
+    },
+    {
+      level: 'warn',
+      message: '配置请求失败',
+      fields: { method: 'GET', path, status: 500, ms: 2200 },
+    },
+  ])
+})
+
+test('慢请求与未收到响应的请求上报，快速成功请求与上报自身的请求不上报', () => {
   log.reportRequest({ method: 'GET', path: '/api/conversations', status: 200, ms: 50 })
   log.reportRequest({ method: 'POST', path: '/api/client-log', status: 0, ms: 9000 })
   log.reportRequest({ method: 'GET', path: '/api/files/tree', status: 200, ms: 2500 })

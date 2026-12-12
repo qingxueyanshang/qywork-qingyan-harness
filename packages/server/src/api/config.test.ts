@@ -15,6 +15,7 @@ import { describe, expect, test } from 'bun:test'
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { type LogRecord, setLogSink } from '@qywork/core'
 import type { QyConfig } from '@qywork/runtime'
 import { createConversation, getConversation, Store, upsertWorkspace } from '@qywork/store'
 import {
@@ -366,6 +367,59 @@ describe('落盘门禁', () => {
       expect(d.config).toEqual(before)
       expect(await readFile(file, 'utf8')).toBe(broken)
     } finally {
+      if (prev === undefined) delete process.env.QYWORK_HOME
+      else process.env.QYWORK_HOME = prev
+    }
+  })
+
+  test('日志区分模块开关校验失败、版本冲突、保存和文件变更，不含配置内容', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'qy-cfg-log-'))
+    const prev = process.env.QYWORK_HOME
+    process.env.QYWORK_HOME = home
+    const file = join(home, 'config.json')
+    const records: LogRecord[] = []
+    setLogSink((record) => records.push(record))
+    try {
+      const initial = { ...cfg(), desktopEnabled: false }
+      await writeFile(file, JSON.stringify(initial))
+      const d = { config: structuredClone(initial) } as unknown as ApiDeps
+      const { config, version } = await get(d)
+      config.desktopEnabled = true
+      const changes = 'desktopEnabled:false->true'
+      const rejected = await put(
+        d,
+        {
+          ...config,
+          officePython: 'private-path',
+          active: { provider: 'private-provider', model: 'private-model' },
+        },
+        version,
+      )
+      expect(rejected?.status).toBe(422)
+      expect(await rejected!.text()).toContain('private-provider')
+      expect(d.config.desktopEnabled).toBe(false)
+      expect((await put(d, config, 'private-version'))?.status).toBe(409)
+      expect((await put(d, config, version))?.status).toBe(200)
+      expect(JSON.parse(await readFile(file, 'utf8')).desktopEnabled).toBe(true)
+      await writeFile(file, JSON.stringify(initial))
+      await get(d)
+      await get(d)
+      await writeFile(file, JSON.stringify(cfg()))
+      await get(d)
+      expect(records.filter((r) => r.scope === 'config')).toMatchObject([
+        {
+          level: 'warn',
+          message: '配置校验失败，未保存',
+          fields: { changes, invalidFields: 'officePython,active.provider', count: 2 },
+        },
+        { level: 'warn', message: '配置保存被拒绝', fields: { changes, status: 409 } },
+        { level: 'info', message: '模块开关已保存', fields: { changes } },
+        { message: '从文件更新模块开关', fields: { changes: 'desktopEnabled:true->false' } },
+        { message: '从文件更新模块开关', fields: { changes } },
+      ])
+      expect(JSON.stringify(records)).not.toMatch(/private-|\[REDACTED\]|127\.0\.0\.1|claude-opus/)
+    } finally {
+      setLogSink(null)
       if (prev === undefined) delete process.env.QYWORK_HOME
       else process.env.QYWORK_HOME = prev
     }

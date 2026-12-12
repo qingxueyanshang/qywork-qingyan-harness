@@ -1,4 +1,5 @@
 import { createEffect, createRoot, createSignal, on } from 'solid-js'
+import { report } from '../../lib/store/client-log.ts'
 import {
   type ConfigPayload,
   configChange,
@@ -71,11 +72,33 @@ export function ensureConfig(): void {
   createRoot(() => createEffect(on(configChange, () => void reloadConfig(), { defer: true })))
 }
 
+/** 仅记录布尔开关的显示变化，不上报接口配置、错误正文或本机路径。 */
+function reportSwitches(
+  before: RedactedConfig,
+  after: RedactedConfig,
+  source: string,
+  startedAt: number,
+): void {
+  for (const key of [
+    'desktopEnabled',
+    'desktopForeground',
+    'browserEnabled',
+    'officeEnabled',
+    'mediaEnabled',
+  ] as const) {
+    const from = before[key] !== false
+    const to = after[key] !== false
+    if (from !== to) report('info', '模块开关显示变化', { source, key, from, to, startedAt })
+  }
+}
+
 export async function reloadConfig(): Promise<void> {
+  const startedAt = Date.now()
   try {
-    publishConfig(await loadServerConfig())
+    publishConfig(await loadServerConfig(), 'reload', startedAt)
     setError(null)
   } catch (e) {
+    report('warn', '刷新配置失败', { startedAt })
     setError(e)
   }
 }
@@ -101,7 +124,7 @@ type ConfigEdit = (cur: RedactedConfig) => RedactedConfig | null
 const writeQueue: { edit: ConfigEdit; renameProvider?: ProviderRename; resolve: () => void }[] = []
 
 /** 在保存回执上叠加尚未完成的编辑，避免前一次回执使后一次操作短暂显示为旧值。 */
-function publishConfig(fresh: ConfigPayload): void {
+function publishConfig(fresh: ConfigPayload, source: string, startedAt: number): void {
   const projected = writeQueue.reduce((cur, { edit }) => {
     try {
       return edit(cur) ?? cur
@@ -110,7 +133,9 @@ function publishConfig(fresh: ConfigPayload): void {
       return cur
     }
   }, fresh.config)
+  const before = config()
   setPayload({ ...fresh, config: projected })
+  if (before) reportSwitches(before, projected, source, startedAt)
 }
 
 /**
@@ -140,6 +165,7 @@ export async function replaceConfig(
   // 乐观更新立即执行，不进入队列：控件须立即反映操作。此时 payload 已包含前一次的乐观值，
   // 因此连续修改两个字段时叠加正确；需要串行的只有下方读取服务端配置与 PUT 的部分。
   setPayload({ ...prev, config: optimistic })
+  reportSwitches(prev.config, optimistic, 'edit', Date.now())
   return new Promise<void>((resolve) => {
     writeQueue.push({ edit, ...(renameProvider ? { renameProvider } : {}), resolve })
     if (!busy()) void flushWrites()
@@ -151,9 +177,10 @@ async function flushWrites(): Promise<void> {
   try {
     while (writeQueue.length) {
       const pending = writeQueue[0]!
-      const fresh = await flushWrite(pending.edit, pending.renameProvider)
+      const startedAt = Date.now()
+      const result = await flushWrite(pending.edit, pending.renameProvider)
       writeQueue.shift()
-      if (fresh) publishConfig(fresh)
+      if (result) publishConfig(result.fresh, result.source, startedAt)
       pending.resolve()
     }
   } finally {
@@ -172,18 +199,18 @@ function isConflict(e: unknown): boolean {
 async function flushWrite(
   edit: ConfigEdit,
   renameProvider?: ProviderRename,
-): Promise<ConfigPayload | null> {
+): Promise<{ fresh: ConfigPayload; source: 'saved' | 'cancelled' | 'rollback' } | null> {
   try {
     // 409 表示配置已被其他客户端修改。重新读取完整配置、在其上重放本次编辑后再次提交；
     // 有界重试以避免两端反复冲突。同一客户端的写入已由队列串行，不会与自身冲突。
     for (let attempt = 0; ; attempt++) {
       const fresh = await loadServerConfig()
       const next = edit(fresh.config)
-      if (!next) return fresh
+      if (!next) return { fresh, source: 'cancelled' }
       try {
         const saved = await saveServerConfig(next, fresh.version, renameProvider)
         setWriteError(null)
-        return saved
+        return { fresh: saved, source: 'saved' }
       } catch (e) {
         if (isConflict(e) && attempt < 5) continue
         throw e
@@ -195,8 +222,10 @@ async function flushWrite(
     try {
       const fresh = await loadServerConfig()
       setError(null)
-      return fresh
+      report('warn', '配置保存流程失败，已重新读取配置')
+      return { fresh, source: 'rollback' }
     } catch (reloadError) {
+      report('error', '配置保存流程失败，重新读取配置失败')
       setError(reloadError)
       return null
     }

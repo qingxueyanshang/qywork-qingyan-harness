@@ -1014,10 +1014,15 @@ function mediaBaseProblem(spec: object, kind: MediaKind): string | null {
  * 新增模型、随后补填 Key」的配置顺序无法完成。返回空数组表示结构合规、允许落盘；
  * 本函数不校验 Key 的有效性。
  */
-export function diagnoseConfig(cfg: QyConfig): string[] {
+export function diagnoseConfig(cfg: QyConfig, invalidFields?: Set<string>): string[] {
   const problems: string[] = []
+  // 诊断正文可能包含用户输入、模型名称和本机路径，运行日志只使用校验处指定的字段。
+  function addProblem(field: string, ...messages: string[]): void {
+    if (messages.length) invalidFields?.add(field)
+    problems.push(...messages)
+  }
   if (cfg.mode !== undefined && cfg.mode !== 'auto' && cfg.mode !== 'full') {
-    problems.push('新对话默认权限必须是 auto 或 full')
+    addProblem('mode', '新对话默认权限必须是 auto 或 full')
   }
   if (
     cfg.updates !== undefined &&
@@ -1025,40 +1030,43 @@ export function diagnoseConfig(cfg: QyConfig): string[] {
       typeof cfg.updates.autoCheck !== 'boolean' ||
       typeof cfg.updates.autoDownload !== 'boolean')
   ) {
-    problems.push('更新设置必须包含 autoCheck 和 autoDownload 布尔值')
+    addProblem('updates', '更新设置必须包含 autoCheck 和 autoDownload 布尔值')
   }
   // 非布尔值落盘后按真值判定，关闭会被读取为开启，而界面开关显示的是
   // 按另一种方式计算出的结果。
   if (cfg.browserEnabled !== undefined && typeof cfg.browserEnabled !== 'boolean') {
-    problems.push('browserEnabled 必须是 true 或 false')
+    addProblem('browserEnabled', 'browserEnabled 必须是 true 或 false')
   }
   if (cfg.desktopEnabled !== undefined && typeof cfg.desktopEnabled !== 'boolean') {
-    problems.push('desktopEnabled 必须是 true 或 false')
+    addProblem('desktopEnabled', 'desktopEnabled 必须是 true 或 false')
   }
   if (cfg.desktopForeground !== undefined && typeof cfg.desktopForeground !== 'boolean') {
-    problems.push('desktopForeground 必须是 true 或 false')
+    addProblem('desktopForeground', 'desktopForeground 必须是 true 或 false')
   }
   if (cfg.officeEnabled !== undefined && typeof cfg.officeEnabled !== 'boolean') {
-    problems.push('officeEnabled 必须是 true 或 false')
+    addProblem('officeEnabled', 'officeEnabled 必须是 true 或 false')
   }
   if (cfg.mediaEnabled !== undefined && typeof cfg.mediaEnabled !== 'boolean') {
-    problems.push('mediaEnabled 必须是 true 或 false')
+    addProblem('mediaEnabled', 'mediaEnabled 必须是 true 或 false')
   }
   if (cfg.remote !== undefined && typeof cfg.remote !== 'boolean') {
-    problems.push('remote 必须是 true 或 false')
+    addProblem('remote', 'remote 必须是 true 或 false')
   }
   if (cfg.idleCompaction !== undefined && typeof cfg.idleCompaction !== 'boolean') {
-    problems.push('idleCompaction 必须是 true 或 false')
+    addProblem('idleCompaction', 'idleCompaction 必须是 true 或 false')
   }
   if (
     cfg.officePython !== undefined &&
     (typeof cfg.officePython !== 'string' || !isAbsolute(cfg.officePython))
   ) {
-    problems.push('officePython 必须是 Python 解释器的绝对路径')
+    addProblem('officePython', 'officePython 必须是 Python 解释器的绝对路径')
   }
   // 不合法的比例落盘后，每一轮都在启动前以配置错误终止（`compactPercentFor`）。
-  problems.push(...compactPercentProblems(cfg.compactPercent))
-  problems.push(...idleCompactionMinTokensProblems(cfg.idleCompactionMinTokens))
+  addProblem('compactPercent', ...compactPercentProblems(cfg.compactPercent))
+  addProblem(
+    'idleCompactionMinTokens',
+    ...idleCompactionMinTokensProblems(cfg.idleCompactionMinTokens),
+  )
 
   /*
    * 思考档位必须在词表里。
@@ -1070,30 +1078,34 @@ export function diagnoseConfig(cfg: QyConfig): string[] {
   for (const [name, p] of Object.entries(cfg.providers)) {
     // 接口的协议决定未单独声明协议的模型按哪种协议发送；不在词表中时每一轮都在装配适配器时失败。
     if (!PROVIDER_KINDS.includes(p.kind)) {
-      problems.push(
+      addProblem(
+        'providers.kind',
         `接口 ${name} 的协议 "${String(p.kind)}" 不是有效值。可选：${PROVIDER_KINDS.join('、')}`,
       )
     }
     // 缺少模型表时其余校验无法进行，按不合格项报告，不抛出：抛出使写接口返回 500 而不是 422。
     if (typeof p.models !== 'object' || p.models === null || Array.isArray(p.models)) {
-      problems.push(`接口 ${name} 的 models 必须是对象`)
+      addProblem('providers.models', `接口 ${name} 的 models 必须是对象`)
       continue
     }
     for (const [id, m] of Object.entries(p.models)) {
       if (m.kind !== undefined && !PROVIDER_KINDS.includes(m.kind)) {
-        problems.push(
+        addProblem(
+          'models.kind',
           `${name} / ${id} 的协议 "${String(m.kind)}" 不是有效值。可选：${PROVIDER_KINDS.join('、')}`,
         )
       }
       if (m.effort !== undefined && !EFFORT_ORDER.includes(m.effort)) {
-        problems.push(
+        addProblem(
+          'models.effort',
           `${name} / ${id} 的思考强度 "${m.effort}" 不是有效值。\n` +
             `  可选：${EFFORT_ORDER.join('、')}\n` +
             `  这是**档位全集**；该模型实际支持的档位以官方目录和界面选项为准。`,
         )
       }
       if (m.transport?.effort !== undefined && typeof m.transport.effort !== 'boolean') {
-        problems.push(
+        addProblem(
+          'transport.effort',
           `${name} / ${id} 的 transport.effort 必须是 true 或 false。\n` +
             `  它只表示当前接口是否透传 effort，不定义模型有哪些档位。`,
         )
@@ -1103,10 +1115,13 @@ export function diagnoseConfig(cfg: QyConfig): string[] {
         levels !== undefined &&
         (!Array.isArray(levels) || levels.some((level) => !EFFORT_ORDER.includes(level)))
       ) {
-        problems.push(`${name} / ${id} 的 transport.effortLevels 必须是有效思考档位数组。`)
+        addProblem(
+          'transport.effortLevels',
+          `${name} / ${id} 的 transport.effortLevels 必须是有效思考档位数组。`,
+        )
       }
       if (m.transport?.thinking !== undefined && !THINKING_MODES.includes(m.transport.thinking)) {
-        problems.push(`${name} / ${id} 的 transport.thinking 不是有效参数格式。`)
+        addProblem('transport.thinking', `${name} / ${id} 的 transport.thinking 不是有效参数格式。`)
       }
       // 价格直接进入账本，不合法的值会使该接口全部用量记错。
       const price = m.price
@@ -1119,7 +1134,8 @@ export function diagnoseConfig(cfg: QyConfig): string[] {
           !CURRENCIES.includes(price.currency) ||
           Object.keys(price).some((k) => k !== 'scale' && k !== 'currency')
         ) {
-          problems.push(
+          addProblem(
+            'price.scale',
             `${name} / ${id} 的 price 为倍率时只包含正数 scale 与 currency（${CURRENCIES.join('、')}）。`,
           )
         }
@@ -1132,7 +1148,8 @@ export function diagnoseConfig(cfg: QyConfig): string[] {
           }) ||
           !CURRENCIES.includes(price.currency))
       ) {
-        problems.push(
+        addProblem(
+          'price',
           `${name} / ${id} 的 price 必须包含非负数 input、output、cacheRead、cacheWrite 与 currency（${CURRENCIES.join('、')}）。`,
         )
       } else if (
@@ -1144,18 +1161,19 @@ export function diagnoseConfig(cfg: QyConfig): string[] {
           price.cacheWrite1h >= 0
         )
       ) {
-        problems.push(`${name} / ${id} 的 price.cacheWrite1h 必须是非负数。`)
+        addProblem('price.cacheWrite1h', `${name} / ${id} 的 price.cacheWrite1h 必须是非负数。`)
       } else if (price && 'offPeak' in price && invalidOffPeak(price.offPeak)) {
-        problems.push(`${name} / ${id} 的 price.${OFF_PEAK_RULE}。`)
+        addProblem('price.offPeak', `${name} / ${id} 的 price.${OFF_PEAK_RULE}。`)
       } else if (price && 'longContext' in price && invalidTiers(price.longContext)) {
-        problems.push(
+        addProblem(
+          'price.longContext',
           `${name} / ${id} 的 price.longContext 必须是按阈值升序的数组，每档含正整数 thresholdTokens、非负数单价与 note。`,
         )
       }
       if (m.delisted !== undefined && m.delisted !== true)
-        problems.push(`${name} / ${id} 的 delisted 只能为 true。`)
+        addProblem('delisted', `${name} / ${id} 的 delisted 只能为 true。`)
       if (m.displayName !== undefined && (typeof m.displayName !== 'string' || !m.displayName))
-        problems.push(`${name} / ${id} 的 displayName 必须是非空字符串。`)
+        addProblem('displayName', `${name} / ${id} 的 displayName 必须是非空字符串。`)
       const check = m.transport?.toolCalls
       if (
         check !== undefined &&
@@ -1167,7 +1185,10 @@ export function diagnoseConfig(cfg: QyConfig): string[] {
           !Number.isFinite(check.checkedAt) ||
           !['passed', 'failed', 'inconclusive'].includes(check.status))
       ) {
-        problems.push(`${name} / ${id} 的 transport.toolCalls 不是有效工具检测记录。`)
+        addProblem(
+          'transport.toolCalls',
+          `${name} / ${id} 的 transport.toolCalls 不是有效工具检测记录。`,
+        )
       }
     }
   }
@@ -1192,7 +1213,8 @@ export function diagnoseConfig(cfg: QyConfig): string[] {
   for (const [key, entry] of Object.entries(cfg.catalog ?? {})) {
     const kind = key.slice(key.lastIndexOf('|') + 1)
     if (!PROVIDER_KINDS.includes(kind as ProviderKind)) {
-      problems.push(
+      addProblem(
+        'catalog.kind',
         `模型库的键 "${key}" 中的协议 "${kind}" 不是有效值。\n` +
           `  可选：${PROVIDER_KINDS.join('、')}\n` +
           `  该覆盖不会匹配任何请求。修改 ${configPath()} 中 "catalog" 下的键名。`,
@@ -1202,7 +1224,8 @@ export function diagnoseConfig(cfg: QyConfig): string[] {
       const value = (entry as Record<string, unknown>)[field]
       if (value === undefined) continue
       if (!(allowed as readonly string[]).includes(value as string)) {
-        problems.push(
+        addProblem(
+          `catalog.${field}`,
           `模型库 "${key}" 的 ${field} "${String(value)}" 不是有效值。\n` +
             `  可选：${allowed.join('、')}\n` +
             `  在设置 → 模型库中重新选择，或修改 ${configPath()} 中 "catalog" 下的对应字段。`,
@@ -1214,14 +1237,17 @@ export function diagnoseConfig(cfg: QyConfig): string[] {
       entry.base !== undefined &&
       (typeof entry.base !== 'string' || !builtinCatalog().some((m) => m.id === entry.base))
     ) {
-      problems.push(
+      addProblem(
+        'catalog.base',
         `模型库 "${key}" 的对应型号 "${String(entry.base)}" 不在模型库中。\n` +
           `  在设置 → 模型中重新拉取并选择，或修改 ${configPath()} 中 "catalog" 下的 base。`,
       )
     }
-    if (invalidOffPeak(entry.offPeak)) problems.push(`模型库 "${key}" 的 ${OFF_PEAK_RULE}。`)
+    if (invalidOffPeak(entry.offPeak))
+      addProblem('catalog.offPeak', `模型库 "${key}" 的 ${OFF_PEAK_RULE}。`)
     if (invalidTiers(entry.longContext))
-      problems.push(
+      addProblem(
+        'catalog.longContext',
         `模型库 "${key}" 的 longContext 必须是按阈值升序的数组，每档含正整数 thresholdTokens、非负数单价与 note。`,
       )
   }
@@ -1233,7 +1259,8 @@ export function diagnoseConfig(cfg: QyConfig): string[] {
   for (const [name, p] of Object.entries(cfg.providers)) {
     for (const [id, m] of Object.entries(p.media ?? {})) {
       if (!isMediaKind(m?.kind)) {
-        problems.push(
+        addProblem(
+          'media.kind',
           `${name} / ${id} 的生成协议 "${String(m?.kind)}" 不是有效值。\n` +
             `  可选：${mediaKinds().join('、')}\n` +
             `  修改 ${configPath()} 中该接口 "media" 下的对应条目。`,
@@ -1242,7 +1269,10 @@ export function diagnoseConfig(cfg: QyConfig): string[] {
       // 保存的规格直接决定请求字段与素材上限，不合法的规格会使画布开放接口不接受的素材。
       // 云端协议的参数表与单价都在云端规格中，没有规格时无法校验参数与报价。
       if (m && isMediaKind(m.kind) && isCloudMediaKind(m.kind) && m.spec === undefined) {
-        problems.push(`${name} / ${id} 缺少云端规格；退出账号后重新登录即可写入。`)
+        addProblem(
+          'media.spec.missing',
+          `${name} / ${id} 缺少云端规格；退出账号后重新登录即可写入。`,
+        )
       }
       if (m?.spec !== undefined && isMediaKind(m.kind)) {
         const problem = isCloudMediaKind(m.kind)
@@ -1251,28 +1281,36 @@ export function diagnoseConfig(cfg: QyConfig): string[] {
             ? mediaBaseProblem(m.spec, m.kind)
             : '只能保存对应型号（base）'
         if (problem)
-          problems.push(
+          addProblem(
+            'media.spec',
             `${name} / ${id} 的规格不合法：${problem}。\n` +
               `  在设置 → 模型中重新拉取，或修改 ${configPath()} 中该条目的 "spec"。`,
           )
       }
       if (m?.delisted !== undefined && m.delisted !== true)
-        problems.push(`${name} / ${id} 的 delisted 只能为 true。`)
+        addProblem('delisted', `${name} / ${id} 的 delisted 只能为 true。`)
       if (m?.displayName !== undefined && (typeof m.displayName !== 'string' || !m.displayName))
-        problems.push(`${name} / ${id} 的 displayName 必须是非空字符串。`)
+        addProblem('displayName', `${name} / ${id} 的 displayName 必须是非空字符串。`)
     }
   }
   for (const [output, ref] of Object.entries(cfg.mediaDefaults ?? {})) {
     const stored = ref ? cfg.providers[ref.provider]?.media?.[ref.model] : undefined
     if (!MEDIA_OUTPUTS.includes(output as MediaOutput)) {
-      problems.push(`默认生成模型的类别 "${output}" 不是有效值。可选：${MEDIA_OUTPUTS.join('、')}`)
+      addProblem(
+        'mediaDefaults.output',
+        `默认生成模型的类别 "${output}" 不是有效值。可选：${MEDIA_OUTPUTS.join('、')}`,
+      )
     } else if (!ref || !stored) {
-      problems.push(
+      addProblem(
+        'mediaDefaults.model',
         `默认生成模型 "${ref?.provider} / ${ref?.model}" 不在配置中。\n` +
           `  修改 ${configPath()} 中的 "mediaDefaults"。`,
       )
     } else if (!isMediaKind(stored.kind) || mediaKindOutput(stored.kind) !== output) {
-      problems.push(`默认生成模型 "${ref.provider} / ${ref.model}" 不属于 ${output} 类别。`)
+      addProblem(
+        'mediaDefaults.kind',
+        `默认生成模型 "${ref.provider} / ${ref.model}" 不属于 ${output} 类别。`,
+      )
     }
   }
 
@@ -1286,14 +1324,16 @@ export function diagnoseConfig(cfg: QyConfig): string[] {
   const stored = cfg.providers[cfg.active.provider]
   if (!stored) {
     const names = Object.keys(cfg.providers)
-    problems.push(
+    addProblem(
+      'active.provider',
       `配置中不存在名为 "${cfg.active.provider}" 的接口。\n` +
         `  已有接口：${names.length ? names.join('、') : '（无）'}\n` +
         `  修改 ${configPath()} 中的 "active.provider"，或运行 qy init 重建配置。`,
     )
   } else if (typeof stored.models === 'object' && !stored.models?.[cfg.active.model]) {
     // 默认模型不在其接口下时，新会话按该接口发送这个模型，而按模型名解析的入口（`qy doctor`、配置提醒）指向另一个接口。
-    problems.push(
+    addProblem(
+      'active.model',
       `默认模型 "${cfg.active.provider} / ${cfg.active.model}" 不在该接口的模型中。\n` +
         `  在设置 → 模型中重新选择默认模型，或修改 ${configPath()} 中的 "active"。`,
     )

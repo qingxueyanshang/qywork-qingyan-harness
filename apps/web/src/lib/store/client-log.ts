@@ -77,10 +77,11 @@ export async function flushReports(): Promise<void> {
   }
 }
 
-/** 慢请求与未收到响应的请求。上报自身的请求不计入，否则上报失败会不断产生新的记录。 */
+/** 配置请求失败不受慢请求阈值限制。上报自身的请求不计入，避免循环上报。 */
 export function reportRequest(t: RequestTiming): void {
   if (t.path === LOG_PATH) return
   if (t.status === 0) report('warn', '请求未收到响应', { ...t })
+  else if (t.path === '/api/config' && t.status >= 400) report('warn', '配置请求失败', { ...t })
   else if (t.ms >= SLOW_REQUEST_MS) report('info', '慢请求', { ...t })
 }
 

@@ -9,6 +9,7 @@
  */
 
 import { createHash } from 'node:crypto'
+import { log } from '@qywork/core'
 import {
   configNotices,
   configPath,
@@ -115,6 +116,35 @@ function adoptConfig(target: QyConfig, next: QyConfig): void {
   Object.assign(target, next)
 }
 
+/** 只比较模块开关，不将配置正文、接口名称或用户输入写入日志。 */
+function switchChanges(current: QyConfig, next: Partial<QyConfig>): string {
+  const changes: string[] = []
+  for (const key of [
+    'desktopEnabled',
+    'desktopForeground',
+    'browserEnabled',
+    'officeEnabled',
+    'mediaEnabled',
+  ] as const) {
+    const before = current[key] !== false
+    const after = next[key] !== false
+    if (before !== after) changes.push(`${key}:${before}->${after}`)
+  }
+  return changes.join(',')
+}
+
+async function refreshConfig(live: QyConfig): Promise<void> {
+  try {
+    const disk = await loadConfig()
+    const changes = switchChanges(live, disk)
+    adoptConfig(live, disk)
+    if (changes) log.info('config', '从文件更新模块开关', { changes })
+  } catch (err) {
+    log.error('config', '读取配置失败')
+    throw err
+  }
+}
+
 export const handleConfigApi: ApiHandler = async (url, req, d) => {
   const p = url.pathname
 
@@ -131,7 +161,7 @@ export const handleConfigApi: ApiHandler = async (url, req, d) => {
        * 进程内不存在仅在内存中、磁盘上没有的配置状态：全仓只有 `writeConfig` 写入 `d.config`，
        * 它在写入前读取磁盘、写入后落盘，因此整体替换不会丢失字段。
        */
-      adoptConfig(d.config, await loadConfig())
+      await refreshConfig(d.config)
       return json({
         path: configPath(),
         config: redactConfig(d.config),
@@ -154,7 +184,10 @@ export const handleConfigApi: ApiHandler = async (url, req, d) => {
       baseVersion?: string
       renameProvider?: { from: string; to: string }
     } | null
-    if (!body?.config) return json({ error: 'bad request', message: '缺少 config' }, 400)
+    if (!body?.config) {
+      log.warn('config', '保存请求缺少配置', { status: 400 })
+      return json({ error: 'bad request', message: '缺少 config' }, 400)
+    }
     const incoming = body.config
     const result = await writeConfig(d.config, (current) => {
       /*
@@ -165,7 +198,15 @@ export const handleConfigApi: ApiHandler = async (url, req, d) => {
        * 比较基准是磁盘上的当前内容（`writeConfig` 先读取磁盘）。不要只与进程内的配置比较：它只在 GET 时刷新，
        * 两次请求之间其他进程（`qy probe`、另一个 QyWork 实例）写入文件的改动会被整体覆盖。
        */
+      const reject = (status: number, reason: string) => {
+        log.warn('config', '配置保存被拒绝', {
+          status,
+          reason,
+          changes: switchChanges(current, { ...current, ...incoming }),
+        })
+      }
       if (typeof body.baseVersion === 'string' && body.baseVersion !== configVersion(current)) {
+        reject(409, '版本冲突')
         return json({ error: 'conflict', message: '配置已在其他位置修改，已基于最新内容重试' }, 409)
       }
       const rename = body.renameProvider
@@ -182,6 +223,7 @@ export const handleConfigApi: ApiHandler = async (url, req, d) => {
           Object.hasOwn(incoming.providers ?? {}, rename.from) ||
           !Object.hasOwn(incoming.providers ?? {}, rename.to))
       ) {
+        reject(422, '接口重命名无效')
         return json(
           { error: 'invalid', message: '接口重命名无效：原名称不存在或新名称已被使用' },
           422,
@@ -197,6 +239,7 @@ export const handleConfigApi: ApiHandler = async (url, req, d) => {
             rename?.to !== name,
         )
       ) {
+        reject(422, '无法保留接口密钥')
         return json({ error: 'invalid', message: '无法保留接口密钥，请重新加载设置后重试' }, 422)
       }
       return mergeConfig(current, incoming, rename)
@@ -243,15 +286,31 @@ export async function writeConfig(
   change: (current: QyConfig) => QyConfig | Response,
 ): Promise<{ config: QyConfig } | { problems: string[] } | Response> {
   return withFileLocks([configPath()], async () => {
-    adoptConfig(live, await loadConfig())
+    await refreshConfig(live)
     const next = change(live)
     if (next instanceof Response) return next
     // 返回原对象表示没有修改，不写入文件。
     if (next === live) return { config: live }
-    const problems = diagnoseConfig(next)
-    if (problems.length) return { problems }
-    await saveConfig(next)
+    const changes = switchChanges(live, next)
+    const invalidFields = new Set<string>()
+    const problems = diagnoseConfig(next, invalidFields)
+    if (problems.length) {
+      log.warn('config', '配置校验失败，未保存', {
+        changes,
+        invalidFields: [...invalidFields].join(','),
+        count: problems.length,
+      })
+      return { problems }
+    }
+    try {
+      await saveConfig(next)
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code
+      log.error('config', '写入配置文件失败', { changes, code: code ?? null })
+      throw err
+    }
     adoptConfig(live, next)
+    if (changes) log.info('config', '模块开关已保存', { changes })
     watchers.get(live)?.()
     return { config: live }
   })
