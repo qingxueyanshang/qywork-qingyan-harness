@@ -43,7 +43,10 @@ export interface LoopHost {
   /** 可被中止信号提前结束的退避等待。 */
   backoff(ms: number, signal: AbortSignal): Promise<void>
   summaryTrace(run: RunState, turnIndex: number): SummaryTrace & { opened: number; merged: boolean }
-  openStream(run: RunState, req: ChatRequest): Promise<AsyncIterable<ProviderEvent>>
+  openStream(
+    run: RunState,
+    req: ChatRequest,
+  ): Promise<{ stream: AsyncIterable<ProviderEvent>; media: ReadonlySet<string> }>
   buildRequest(run: RunState): ChatRequest
   /** 按 `buildRequest` 的同一装配估算消息部分，投影取 `project`（`CompactionRunInput.measure`）。 */
   measure(run: RunState, project: (messages: WireMessage[]) => WireMessage[]): number
@@ -140,10 +143,10 @@ export class RunState {
   readonly progress: ProgressEvidence[] = []
   /**
    * 请求账的轮次编号（`uq_provider_run_turn` 的第二段）。主循环每轮推进一次，
-   * 压缩的摘要请求占用编号时由压缩阶段另行推进。
+   * 摘要和客户端工具续接各占一个编号，用量明细与请求账共用此编号。
    */
   requestTurn = 0
-  /** 用量账的轮次编号，见 `mergeUsage`。 */
+  /** 逻辑轮次。客户端工具续接不开始新的逻辑轮次。 */
   turnIndex = 0
   /**
    * 带上下文继续发送时转入下一轮的重发次数。正文已显示的请求中断后，下一次请求是新的一轮
@@ -170,8 +173,13 @@ export class RunState {
    * 之后不复位。为 true 时 `density.video` 为 null，物化与工具上下文据此写出「接口拒绝视频输入」的说明。
    */
   videosRejected: boolean
-  /** 已提供给模型、尚未写入的「接口拒绝视频」执行事实（`attempt.ts` 的 `removeVideos`），写入时机同图片。 */
-  pendingVideosNotice: { seq: number; text: string } | null = null
+  audioRejected: boolean
+  /** 音视频拒绝记录与图片一样，仅在重发被接受时写入。 */
+  readonly pendingMediaNotices: {
+    seq: number
+    text: string
+    field: 'videosRejected' | 'audioRejected'
+  }[] = []
 
   // 每个 run 只创建一个 ToolContext。工具写入 ctx.state 的状态
   // （files 插件记录的本轮已读文件、目录大小缓存等）必须跨调用可见；
@@ -186,7 +194,8 @@ export class RunState {
     this.registry = deps.registry
     this.persist = deps.persist
     this.videosRejected = input.videosRejected === true
-    this.density = runDensity(deps.adapter, this.videosRejected)
+    this.audioRejected = input.audioRejected === true
+    this.density = runDensity(deps.adapter, this.videosRejected, this.audioRejected)
     this.threshold = {
       contextWindow: deps.adapter.spec.contextWindow,
       compactPercent: input.compactPercent,

@@ -70,10 +70,12 @@ import type {
   ProviderUsage,
   ToolSchema,
   WireMessage,
+  WireToolCall,
 } from '../types.ts'
-import { imageData, outputCap, PROVIDER_HEADERS, PROVIDER_HTTP, settleUsage } from '../types.ts'
+import { outputCap, PROVIDER_HEADERS, PROVIDER_HTTP, settleUsage } from '../types.ts'
 import { mergeContextIntoUsers } from './context.ts'
 import { normalizeBaseUrl, restoreStrictCalls } from './openai-compat.ts'
+import { isVideoCall, mediaError, ResponsesMedia } from './openai-responses-media.ts'
 import { fingerprintWireBody } from './prefix-fingerprint.ts'
 import { collectToolCalls } from './tool-calls.ts'
 
@@ -83,9 +85,14 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
   // 判据只有 `effortIsTransmittable` 一处，与 `buildReasoning` 实际发送的字段同源。
   // 两处各自判定时，此处声明可以发送而另一处按参数格式省略，
   // 探针因此恒为通过，并将无依据的结论写回目录。
-  get transmits(): { effort: boolean } {
-    return { effort: effortIsTransmittable(this.spec) }
+  get transmits(): LlmAdapter['transmits'] {
+    const effort = effortIsTransmittable(this.spec)
+    const audio = this.spec.audio === true
+    const video = this.spec.video && !!this.videoReader
+    if (!audio && !this.spec.video) return { effort }
+    return { effort, audio, video, ...(video ? { mediaPaths: true, mediaUploadAbove: 0 } : {}) }
   }
+  private readonly videoReader: ProviderProfile['videoReader']
   readonly spec: ModelSpec
   private readonly baseUrl: string
   private readonly headers: Record<string, string>
@@ -94,6 +101,7 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
 
   constructor(profile: ProviderProfile, spec: ModelSpec) {
     this.spec = spec
+    this.videoReader = profile.videoReader
     // 与兼容协议使用同一归一规则：缺少 `/v1` 的地址在多数第三方接口上会返回 200 的网页，
     // 而该失败是静默的（0 事件、0 token、记为正常完成）。
     this.baseUrl = normalizeBaseUrl(profile.baseUrl)
@@ -106,13 +114,47 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
     }
   }
 
-  async *stream(req: ChatRequest): AsyncGenerator<ProviderEvent, void, unknown> {
-    const body = this.buildBody(req)
+  private requestMedia() {
+    const { audio, video } = this.transmits
+    return new ResponsesMedia(audio, video ? this.videoReader : undefined)
+  }
 
+  async *stream(req: ChatRequest): AsyncGenerator<ProviderEvent, void, unknown> {
+    const media = this.requestMedia()
+    const body = this.buildBody(req, media)
+    let continuation = false
+    for (;;) {
+      const next = yield* this.streamResponse(req, body, continuation, media.hasVideo)
+      if (!next) return
+      await media.appendResults(body.input, next.output, next.calls, req.signal)
+      continuation = true
+    }
+  }
+
+  /** 每个 HTTP 请求独立报告指纹、响应头和用量。只有最后一次响应结束整条流。 */
+  private async *streamResponse(
+    req: ChatRequest,
+    body: Record<string, unknown>,
+    continuation: boolean,
+    hasVideo: boolean,
+  ): AsyncGenerator<
+    ProviderEvent,
+    { output: Record<string, unknown>[]; calls: Record<string, unknown>[] } | null,
+    unknown
+  > {
+    const payload = JSON.stringify({ ...body, stream: true })
     yield {
       type: 'request_prepared',
       measuredInputTokens: estimateRequestForSpec(req, this.spec),
       wirePrefix: fingerprintWireBody(this.kind, body),
+      ...(continuation
+        ? {
+            continuation: {
+              payloadHash: Bun.CryptoHasher.hash('sha256', payload, 'hex'),
+              requestBytes: Buffer.byteLength(payload),
+            },
+          }
+        : {}),
     }
 
     const usage: ProviderUsage = {
@@ -134,15 +176,12 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
     let settled = false
     /** 按 output_index 累积的工具调用。参数分片到达。 */
     const partial = new Map<number, { id: string; name: string; json: string }>()
-    const encryptedReasoning = new Map<number, Record<string, unknown>>()
-    const keepReasoning = (idx: number, item: Record<string, unknown>) => {
-      if (
-        this.spec.reasoningEcho === 'encrypted_content' &&
-        item.type === 'reasoning' &&
-        typeof item.encrypted_content === 'string' &&
-        item.encrypted_content
-      )
-        encryptedReasoning.set(idx, item)
+    // 视频续接必须保留原始条目及其次序，包括密文、消息 phase 和读取参数 compression。
+    const items = new Map<number, Record<string, unknown>>()
+    let completed = false
+    let textReceived = false
+    const keepItem = (index: number, item: Record<string, unknown>) => {
+      if (hasVideo || item.type === 'reasoning' || isVideoCall(item)) items.set(index, item)
     }
 
     /*
@@ -164,7 +203,7 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
       res = await traceFetch(trace)(`${this.baseUrl}/responses`, {
         method: 'POST',
         headers: this.headers,
-        body: JSON.stringify({ ...body, stream: true }),
+        body: payload,
         signal,
         // 关闭运行时的 socket 空闲超时，理由见 PROVIDER_HTTP。SDK 适配器由 SDK 合并该选项，此处自行调用 fetch，须手动展开。
         ...PROVIDER_HTTP.fetchOptions,
@@ -235,7 +274,10 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
 
         if (type === 'response.output_text.delta') {
           const delta = String(event.delta ?? '')
-          if (delta) yield { type: 'text_delta', delta, at }
+          if (delta) {
+            textReceived = true
+            yield { type: 'text_delta', delta, at }
+          }
           continue
         }
 
@@ -290,7 +332,7 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
 
         if (type === 'response.output_item.done') {
           const item = (event.item ?? {}) as Record<string, unknown>
-          keepReasoning(Number(event.output_index ?? 0), item)
+          keepItem(Number(event.output_index ?? items.size), item)
           if (item.type !== 'function_call') continue
           const idx = Number(event.output_index ?? 0)
           const name = String(item.name ?? '')
@@ -318,10 +360,10 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
           // 完整 output 是本轮最终快照，替换增量记录，避免参数缺失或重复调用。
           if (Array.isArray(response.output)) {
             partial.clear()
-            encryptedReasoning.clear()
+            items.clear()
             for (const [idx, item] of response.output.entries()) {
               if (!item || typeof item !== 'object') continue
-              keepReasoning(idx, item)
+              keepItem(idx, item)
               if (item?.type !== 'function_call') continue
               partial.set(idx, {
                 id: String(item.call_id ?? item.id ?? `call_${idx}`),
@@ -334,6 +376,9 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
           rawFinish = rawStatusOf(response)
           stopReason = normalizeStatus(response)
           settled = true
+          completed =
+            type === 'response.completed' &&
+            (response.status == null || response.status === 'completed')
           // 收到终态即结束读取：读取器随即取消 body，工具调用与用量无需等待 HTTP EOF 即可交付。
           break
         }
@@ -341,7 +386,12 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
         // 流内错误。SSE 已返回 200，错误只能出现在事件中；不识别该事件时，
         // 流正常结束但没有任何内容。
         const failure = streamErrorOf('openai_responses', frame.event, event)
-        if (failure) throw classifyStreamError('openai_responses', failure, this.vendor)
+        if (failure) {
+          const response = event.response as { usage?: Record<string, unknown> } | undefined
+          applyUsage(usage, response?.usage)
+          if (usage.source === 'provider') yield { type: 'usage', usage: settleUsage(usage) }
+          throw classifyStreamError('openai_responses', failure, this.vendor)
+        }
       }
 
       /*
@@ -375,19 +425,49 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
       )
     }
 
-    const calls = restoreStrictCalls(
-      collectToolCalls(partial, 'openai_responses', req.model),
-      req.tools,
-      this.spec.chatToolSchema,
+    const output = [...items].sort(([a], [b]) => a - b).map(([, item]) => item)
+    const videoCalls = output.filter(isVideoCall)
+    const encryptedReasoning = output.filter(
+      (item) =>
+        item.type === 'reasoning' &&
+        typeof item.encrypted_content === 'string' &&
+        item.encrypted_content,
     )
-    if (encryptedReasoning.size) {
+    if (this.spec.reasoningEcho === 'encrypted_content' && encryptedReasoning.length) {
       yield {
         type: 'response_reasoning',
-        reasoning: {
-          items: [...encryptedReasoning].sort(([a], [b]) => a - b).map(([, item]) => item),
-          tokens: usage.reasoningTokens,
-        },
+        reasoning: { items: encryptedReasoning, tokens: usage.reasoningTokens },
         at: Date.now(),
+      }
+    }
+    if (videoCalls.length && stopReason === 'end_turn') {
+      // 先交付已结算的用量，后续本地读取失败或取消均不重复报告。
+      yield { type: 'usage', usage: settleUsage(usage) }
+      if (!completed) throw mediaError('视频调用所在的响应未完成，无法续接')
+      if (partial.size) throw mediaError('同一响应同时包含视频读取和普通工具调用，无法分别提交结果')
+      return { output, calls: videoCalls }
+    }
+    let calls: WireToolCall[]
+    try {
+      calls = restoreStrictCalls(
+        collectToolCalls(partial, 'openai_responses', req.model),
+        req.tools,
+        this.spec.chatToolSchema,
+      )
+    } catch (err) {
+      if (usage.source === 'provider') yield { type: 'usage', usage: settleUsage(usage) }
+      throw err
+    }
+    if (hasVideo && !textReceived) {
+      // 仅返回终态快照的接口没有正文增量，不能将空响应视为视频分析完成。
+      for (const item of output) {
+        if (item.type !== 'message' || !Array.isArray(item.content)) continue
+        for (const part of item.content) {
+          if (part?.type === 'refusal') stopReason = 'refusal'
+          if (part?.type !== 'output_text' || typeof part.text !== 'string' || !part.text) continue
+          textReceived = true
+          yield { type: 'text_delta', delta: part.text, at: Date.now() }
+        }
       }
     }
     if (calls.length) {
@@ -398,24 +478,32 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
     }
 
     yield { type: 'usage', usage: settleUsage(usage) }
+    if (hasVideo && stopReason === 'end_turn' && !textReceived) {
+      throw mediaError('视频请求未返回回答或有效的工具调用')
+    }
     yield { type: 'done', stopReason, rawStopReason: rawFinish }
+    return null
   }
 
-  private buildBody(req: ChatRequest): Record<string, unknown> {
+  private buildBody(req: ChatRequest, media = this.requestMedia()) {
     const instructions = req.system
       .map((b) => b.text)
       .filter(Boolean)
       .join('\n\n')
 
     const cap = outputCap(req.maxOutputTokens, this.spec.maxOutputTokens)
+    const input = buildInput(req.messages, this.spec.reasoningEcho, this.spec.chatToolSchema, media)
+    const tools = buildTools(req.tools, this.spec.chatToolSchema)
+    if (media.hasVideo) tools.push({ type: 'video_read', execution: 'client' })
     return {
       model: req.model,
       ...(instructions ? { instructions } : {}),
-      input: buildInput(req.messages, this.spec.reasoningEcho, this.spec.chatToolSchema),
+      input,
       // 同时限制思考与正文。按「不思考」的口径调小该值，回答会在中途截断。
       // 未收录的模型不申报，由端点使用自身的默认值。
       ...(cap === null ? {} : { max_output_tokens: cap }),
-      ...(req.tools.length ? { tools: buildTools(req.tools, this.spec.chatToolSchema) } : {}),
+      ...(tools.length ? { tools } : {}),
+      ...(media.hasVideo ? { parallel_tool_calls: false } : {}),
       ...this.buildReasoning(req),
       // 是否发送 `prompt_cache_key` 由目录中该模型的条目决定，判据与 chat/completions 分支为同一
       // 字段；两条协议各自判定会导致同一模型更换协议后不再发送。
@@ -425,7 +513,7 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
       store: false,
       // 无状态请求中，Meta 只在请求 `include` 时返回加密推理；OpenAI 与 xAI 默认返回，同样接受该字段。
       // 不请求时 Meta 的推理条目不带密文，多轮工具调用之间没有可回放的推理，且不报错。
-      ...(this.spec.reasoningEcho === 'encrypted_content'
+      ...(media.hasVideo || this.spec.reasoningEcho === 'encrypted_content'
         ? { include: ['reasoning.encrypted_content'] }
         : {}),
     }
@@ -496,18 +584,20 @@ export function buildInput(
   messages: WireMessage[],
   echo: ReasoningEcho,
   schema: ModelSpec['chatToolSchema'],
+  media = new ResponsesMedia(),
 ): Record<string, unknown>[] {
   const items: Record<string, unknown>[] = []
   const echoesReasoning = echo === 'reasoning_text' || echo === 'reasoning_text_object'
   let declared: ToolSchema[] = []
-  const declare = () => {
+  const finishBatch = () => {
+    media.flushObservations(items)
     if (!declared.length) return
     items.push({ type: 'additional_tools', role: 'developer', tools: buildTools(declared, schema) })
     declared = []
   }
 
   for (const m of mergeContextIntoUsers(messages)) {
-    if (m.role !== 'tool') declare()
+    if (m.role !== 'tool') finishBatch()
     if (m.role === 'assistant' && echo === 'encrypted_content' && m.responseReasoning) {
       items.push(...m.responseReasoning.items)
     }
@@ -521,7 +611,7 @@ export function buildInput(
       items.push({
         type: 'function_call_output',
         call_id: m.toolCallId,
-        output: typeof m.content === 'string' ? m.content : toResponsesContent(m.content),
+        output: typeof m.content === 'string' ? m.content : media.content(m.content, m.role),
       })
       if (m.tools) declared.push(...m.tools)
       continue
@@ -566,21 +656,11 @@ export function buildInput(
       })
       continue
     }
-    items.push({ type: 'message', role, content: toResponsesContent(m.content) })
+    items.push({ type: 'message', role, content: media.content(m.content, role) })
   }
-  declare()
+  finishBatch()
 
   return items
-}
-
-function toResponsesContent(content: Exclude<WireMessage['content'], string>) {
-  return content.map((b) => {
-    if (b.type === 'text') return { type: 'input_text', text: b.text }
-    if (b.type === 'image') {
-      return { type: 'input_image', image_url: `data:${b.mimeType};base64,${imageData(b.source)}` }
-    }
-    throw new Error('Responses 适配器不支持视频内容块')
-  })
 }
 
 /** 工具定义是扁平结构，没有 chat 协议的 `function: {...}` 包装层。 */

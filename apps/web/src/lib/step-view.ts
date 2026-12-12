@@ -426,6 +426,7 @@ const RETRY_LABELS: Record<ProviderRetryDecision, string> = {
   media_recheck: '已原样重发',
   images_removed: '已移除图片后重发',
   videos_removed: '已移除视频后重发',
+  audio_removed: '已移除音频后重发',
   process_exit: '服务进程退出，结果不明',
   run_ended: '本轮已结束，未取得完整的请求结果',
 }

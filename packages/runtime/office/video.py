@@ -5,6 +5,7 @@
 不处理声音，并在回执中写明：模型不能依据画面回答与声音相关的问题。
 """
 
+from contextlib import contextmanager
 from pathlib import Path
 
 # 候选时间点个数：帧上限的 4 倍，至少 8 个，至多 48 个。每个候选都需从前一个关键帧开始解码，数量更多时耗时过长。
@@ -35,7 +36,7 @@ def clock(seconds):
     return f"{h}:{m:02d}:{s:02d}.{tenth}" if h else f"{m:02d}:{s:02d}.{tenth}"
 
 
-def _duration(container, stream):
+def duration_seconds(container, stream):
     if container.duration:
         return container.duration / 1_000_000
     if stream.duration and stream.time_base:
@@ -88,13 +89,13 @@ def _difference(a, b):
 def pick(times, thumbs, limit):
     """从候选中选出至多 limit 个下标，按时间排序。
 
-    首尾必选；其次选择画面明显变化的候选（与前一个候选的差超过 `CHANGE`），差值大的优先；剩余名额按时间
+    只取一帧时选择首帧，否则首尾必选；其次选择画面明显变化的候选（与前一个候选的差超过 `CHANGE`），差值大的优先；剩余名额按时间
     均匀补足：每次选择距已选时间点最远的候选，距离相同时取靠前者。不要改为全部按画面差排序：静止画面中
     候选之间的差都接近 0，排序退化为按下标排列，帧全部集中在区间开头。
     """
     n = len(times)
-    if n <= limit:
-        return list(range(n))
+    if n <= limit or limit == 1:
+        return list(range(min(n, limit)))
     chosen = {0, n - 1}
     diffs = {i: _difference(thumbs[i], thumbs[i - 1]) for i in range(1, n - 1)}
     for i in sorted((i for i in diffs if diffs[i] > CHANGE), key=lambda i: diffs[i], reverse=True):
@@ -108,29 +109,47 @@ def pick(times, thumbs, limit):
     return sorted(chosen)
 
 
-def _open(path):
-    """打开视频，返回 (容器, 视频轨)，调用方负责关闭容器。无法打开或没有视频轨时报告文件名。"""
+def _deny_external(url, flags, options):
+    raise PermissionError("不允许打开外部媒体资源")
+
+
+@contextmanager
+def open_local(path):
+    """只向解码器提供已打开的文件。探测时排除播放列表、脚本和设备，禁用协议及容器内的外部引用。"""
     import av
 
+    options = {
+        "format_whitelist": "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,wav,mp3,aac,flac,ogg",
+        "protocol_whitelist": "none",
+        "enable_drefs": "0",
+        "use_absolute_path": "0",
+        "max_streams": "64",
+    }
     try:
-        container = av.open(str(path))
+        with path.open("rb") as source, av.open(source, "r", container_options=options,
+                                                io_open=_deny_external) as container:
+            yield container
     except (av.FFmpegError, OSError) as e:
-        raise Unreadable(f"{path.name} 无法打开（{e}）") from e
-    stream = next(iter(container.streams.video), None)
-    if stream is None:
-        container.close()
-        raise Unreadable(f"{path.name} 中没有视频轨")
-    stream.thread_type = "AUTO"
-    return container, stream
+        raise Unreadable(f"{path.name} 无法打开") from e
+
+
+@contextmanager
+def _open(path):
+    """打开视频及其第一条视频轨。"""
+    with open_local(path) as container:
+        stream = next(iter(container.streams.video), None)
+        if stream is None:
+            raise Unreadable(f"{path.name} 中没有视频轨")
+        stream.thread_type = "AUTO"
+        yield container, stream
 
 
 def sample(path, out_dir, start=None, end=None, max_frames=12, max_edge=1024):
-    """抽帧并写出 JPEG。返回时长、画面尺寸、音轨、本次区间与每一帧的 (时间, 路径, 宽, 高)。"""
+    """在 [start, end) 内抽帧并写出 JPEG。返回时长、画面尺寸、音轨、本次区间与每一帧的 (时间, 路径, 宽, 高)。"""
     path = Path(path)
     max_frames = max(1, min(int(max_frames), MAX_FRAMES))
-    container, stream = _open(path)
-    with container:
-        duration = _duration(container, stream)
+    with _open(path) as (container, stream):
+        duration = duration_seconds(container, stream)
         has_audio = bool(container.streams.audio)
         lo = max(0.0, float(start or 0.0))
         hi = float(end) if end is not None else duration
@@ -147,6 +166,9 @@ def sample(path, out_dir, start=None, end=None, max_frames=12, max_edge=1024):
             if got is None:
                 continue
             actual, frame = got
+            # 定位可能返回下一段的首帧，也可能在流结束时返回起点之前的末帧。
+            if not lo <= actual < hi:
+                continue
             key = round(actual, 3)
             if key in seen:
                 continue
@@ -154,7 +176,7 @@ def sample(path, out_dir, start=None, end=None, max_frames=12, max_edge=1024):
             times.append(actual)
             frames.append(_fit(frame.to_image().convert("RGB"), max_edge))
         if not frames:
-            raise Unreadable(f"{path.name} 在 {clock(lo)}–{clock(hi)} 之间无法解码出画面")
+            raise Unreadable(f"{path.name} 在区间 [{lo}, {hi}) 秒内没有可读取的画面")
         thumbs = [img.convert("L").resize((THUMB, THUMB)).tobytes() for img in frames]
         keep = pick(times, thumbs, max_frames)
         out_dir = Path(out_dir)
@@ -184,9 +206,8 @@ def grab(path, target, t):
     返回实际时间、时长（无法读取时为 None）与宽高。帧用作生成素材，不缩小。
     """
     path = Path(path)
-    container, stream = _open(path)
-    with container:
-        duration = _duration(container, stream)
+    with _open(path) as (container, stream):
+        duration = duration_seconds(container, stream)
         at = max(0.0, float(t))
         if duration is not None:
             at = min(at, max(duration - END_MARGIN, 0.0))
@@ -219,7 +240,7 @@ def describe(name, result):
         if b - a > gap:
             gap, at = b - a, (a, b)
     lines.append(
-        f"仅查看了这些时间点的画面；相邻两帧最长相隔 {gap:.1f} 秒（{clock(at[0])}–{clock(at[1])}），"
+        f"仅查看了这些时间点的画面；最长的未查看区间为 {gap:.1f} 秒（{clock(at[0])}–{clock(at[1])}），"
         "其间的画面未查看。需要某一段的细节时，用 read_file 的 start 与 end（秒）指定该区间后重新读取。"
     )
     if result["has_audio"]:

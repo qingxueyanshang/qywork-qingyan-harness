@@ -13,15 +13,17 @@ import {
   estimateImage,
   estimateJson,
   estimateVideo,
-  imageSizeOfBase64,
   type TokenDensity,
   type VideoMeta,
 } from '@qywork/ai'
 import type { ImageSize, IntermediateResourceRef, ResourceCoverage, ResourceId } from '@qywork/core'
-import { isStoredToolImage } from '@qywork/store'
-import { type CompactThreshold, textsOf, thresholdBasis } from './loop/request.ts'
+import {
+  type CompactThreshold,
+  envelopeResult,
+  thresholdBasis,
+  toolResultContent,
+} from './loop/request.ts'
 import type { SinkPort, ToolContext, ToolOutcome } from './registry.ts'
-import { videoMetaOf } from './video-meta.ts'
 
 const SPENT_KEY = 'ctx.batchSpent'
 const SEQUENCE_KEY = 'ctx.batchSequence'
@@ -230,25 +232,8 @@ export function chargeVideo(
 }
 
 /**
- * 工具结果中一张图片的像素宽高：工具返回的 base64 读文件头，入库后的引用取记录的尺寸。
- * 与请求侧（`ai/tokens.ts` 的 `estimateContent`）取尺寸的方式相同。
- */
-function outcomeImageSize(entry: unknown): ImageSize | null {
-  if (isStoredToolImage(entry)) return entry.size ?? null
-  const data = (entry as { data?: unknown } | null)?.data
-  return typeof data === 'string' ? imageSizeOfBase64(data) : null
-}
-
-/** 工具结果中一段视频的元数据，按路径读取（`videoMetaOf`）。 */
-function outcomeVideoMeta(entry: unknown): VideoMeta | null {
-  const path = (entry as { path?: unknown } | null)?.path
-  return typeof path === 'string' && path ? videoMetaOf(path) : null
-}
-
-/**
  * 一条结果放入信封后的占用：message 与 data 按写入 JSON 后的形式估算，计入换行等转义字符；
- * 图片按宽高、视频按时长与画面尺寸计（`estimateImage`、`estimateVideo`），附带文本块按声明的特征计数计
- * （`loop/request.ts` 的 `textsOf`，经 `estimateContent`），与请求侧的计算方法一致。
+ * 媒体与附带文本块复用请求的装配与估算规则。
  *
  * 信封中 `tool` / `status` 等固定键约数十 token，不在此计算，由软阈值以上的预留空间覆盖。
  */
@@ -256,15 +241,11 @@ export function outcomeTokens(
   parts: { message: string; data?: Record<string, unknown> | undefined },
   density: TokenDensity,
 ): number {
-  const data = parts.data ?? {}
-  const images = Array.isArray(data.images) ? data.images : []
-  const videos = Array.isArray(data.videos) ? data.videos : []
-  const { images: _bytes, videos: _paths, texts: _texts, ...rest } = data
+  const result = envelopeResult(parts.data) ?? {}
+  const blocks = toolResultContent('', parts.data)
   return (
-    deliveredTokens(JSON.stringify({ summary: parts.message, result: rest }), density) +
-    estimateContent(textsOf(data), density) +
-    images.reduce((n: number, e) => n + estimateImage(outcomeImageSize(e), density), 0) +
-    videos.reduce((n: number, e) => n + estimateVideo(outcomeVideoMeta(e), density), 0)
+    deliveredTokens(JSON.stringify({ summary: parts.message, result }), density) +
+    estimateContent(blocks, density)
   )
 }
 

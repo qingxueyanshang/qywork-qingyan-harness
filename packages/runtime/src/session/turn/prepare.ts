@@ -26,6 +26,7 @@ import {
   isCloudSkillDir,
   LockedSkillsPort,
   listScopedEntries,
+  OfficePort,
   scanSkills,
   scopeRoots,
 } from '@qywork/tools'
@@ -45,6 +46,7 @@ import { findPython, OfficeStatusPort } from '../../office.ts'
 import { type AssignableModel, assignmentCatalog, buildTailNotes } from '../../prompt.ts'
 import { loadExtensionTools } from '../extension-tools.ts'
 import type { AskOptions, SessionState } from '../types.ts'
+import { videoReaderFor } from '../video-reader.ts'
 import { type KnownContext, registeredMediaCatalog } from './known-context.ts'
 import type { TurnPlan } from './state.ts'
 
@@ -103,7 +105,15 @@ export async function prepareTurn(
    * 在创建会话之前解析：无法解析、已下架或缺少 key 时抛出，不留下空会话。
    */
   const profile = profileOf(config, target)
-  const adapter = buildAdapter(profile)
+  const adapter = buildAdapter({
+    ...profile,
+    ...videoReaderFor(
+      session.ports.get(OfficePort),
+      session.opts.workspaceRoot,
+      config,
+      session.opts.signal,
+    ),
+  })
   // `profileOf` 在无法解析时已抛出，此处的接口必然存在。
   const ref = { provider: resolvedTarget?.provider ?? '', model }
 

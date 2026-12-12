@@ -59,6 +59,7 @@ export function makePersistence(
           ...(input.notice ? { notice: true as const } : {}),
           ...(input.imagesRejected ? { imagesRejected: input.imagesRejected } : {}),
           ...(input.videosRejected ? { videosRejected: input.videosRejected } : {}),
+          ...(input.audioRejected ? { audioRejected: input.audioRejected } : {}),
         },
       }).id,
     markImagesUndelivered: (runId, toolCallIds) => markImagesUndelivered(store, runId, toolCallIds),

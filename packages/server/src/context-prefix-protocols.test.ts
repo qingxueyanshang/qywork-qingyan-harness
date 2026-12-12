@@ -177,7 +177,7 @@ function fullDesktopPorts(): Ports {
     provide(CommandPort, { list: () => [], heldRuns: () => [] } as never),
     provide(ConversationPort, {} as never),
     provide(PluginPort, {} as never),
-    provide(OfficePort, { videoDecoder: true } as never),
+    provide(OfficePort, { videoDecoder: true, enabled: () => true } as never),
     provide(PersonalizationPort, {} as never),
     provide(PetPort, {} as never),
     provide(SquarePort, {} as never),

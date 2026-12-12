@@ -2,7 +2,7 @@
 
 用法：python worker.py <call_dir>/request.json
 写入 response.json 后以 0 退出，动作失败时同样如此；只有 worker 自身崩溃时才以非 0 退出。
-动作：probe、guide、read、write、view、frames、frame、cleanup。
+动作：probe、guide、read、write、view、frames、frame、video_read、cleanup。
 
 顶层只导入标准库与 util、com：缺少第三方包时 probe 仍须能够输出缺项清单。
 """
@@ -568,6 +568,23 @@ def do_frame(req, resp):
     resp["message"] = f"截取 {video.clock(result['time'])} 处的一帧"
 
 
+def do_video_read(req, resp):
+    """原生视频调用只返回协议内容或固定诊断，不转发异常、文件名及调用目录。"""
+    import native_video
+
+    try:
+        resp["output"] = native_video.read(Path(req["path"]), req["call"])
+        resp["ok"] = True
+        return
+    except native_video.InvalidRead as e:
+        resp["message"] = str(e)
+    except ImportError:
+        resp["message"] = "本地视频解码库不可用。"
+    except Exception:
+        resp["message"] = "无法打开媒体或解码指定区间。"
+    resp["output"] = resp["message"]
+
+
 def do_export_pdf(req, resp):
     """将已有的 Word / PPT / Excel 文件经办公软件只读打开并导出为 PDF。"""
     fmt = _check_readable(req.get("path", ""), resp)
@@ -598,7 +615,7 @@ def do_export_pdf(req, resp):
 
 HANDLERS = {"probe": do_probe, "guide": do_guide, "read": do_read, "write": do_write,
             "view": do_view, "export_pdf": do_export_pdf, "frames": do_frames, "frame": do_frame,
-            "cleanup": do_cleanup}
+            "video_read": do_video_read, "cleanup": do_cleanup}
 
 
 def main(argv):

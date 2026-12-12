@@ -15,6 +15,8 @@ import { lstat, mkdir, open, readdir, readFile, stat, writeFile } from 'node:fs/
 import { dirname, join, parse } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import {
+  audioCause,
+  audioMetaOf,
   chargeImage,
   chargeVideo,
   deliveryCap,
@@ -302,8 +304,7 @@ async function* oneChunk(text: string): AsyncGenerator<string> {
  * 无法作为文本读取的文件的回执。
  *
  * 必须给出下一步，并明确说明不要再次读取。只返回「无法作为文本读取」时，模型只能更换
- * 参数再读取一次，而每次都会失败。音频与压缩包另需说明：请求体中没有
- * 它们的内容块，更换模型也无效。视频在此之前单独分派（`readVideo`）。
+ * 参数再读取一次，而每次都会失败。音视频在此之前单独分派。
  */
 function notText(path: string, office: boolean): { status: 'failure'; message: string } {
   if (office && OFFICE_FILE.test(path)) {
@@ -316,7 +317,6 @@ function notText(path: string, office: boolean): { status: 'failure'; message: s
     status: 'failure',
     message:
       `${path} 不是文本文件，无法读取内容。不要再读取该文件：` +
-      `音频与压缩包无法作为文本读取，也不能作为内容发给模型；` +
       `如需其中的信息，用 run_command 调用外部工具处理，或请用户描述。`,
   }
 }
@@ -496,6 +496,7 @@ export const readFileTool: ToolSpec = withSubject(
       '读取工作区文件。已知命中行时用 line 核对局部原文；仅传路径时沿用上一批检索的文件内定位，并列候选返回行号供选择，否则从开头按页读取。显式指定起始行和行数时使用 offset + limit，不传 line。' +
       'PNG/JPG/GIF/WebP 按图片返回，长边超过 1568 时缩小并报告原图与发送尺寸。判断细线、小字或截图圈选处等细节时，用 region 从原图截取并放大。' +
       'MP4/MOV/WebM/MKV 在模型支持时按视频返回，否则抽帧并列出已查看时间点与未查看区间，按 start/end（秒）续读。' +
+      'WAV、MP3、M4A、OGG 和 Ogg Opus 在模型支持时按音频返回。' +
       'PDF 只提取正文，无文字层则失败；不保留版式，中文可能同形异码，不宜逐字匹配。' +
       '修改已有文件前，读取要改的区间即可登记文件版本；write_file 和 edit_file 均校验整个文件仍为最新。',
     parameters: {
@@ -591,7 +592,8 @@ export const readFileTool: ToolSpec = withSubject(
        */
       // PDF 提取缓存的键：文件修改后即为另一份内容，缓存不会命中。
       const fingerprint = `${Math.trunc(info.mtimeMs)}:${info.size}`
-      if (focus != null && (isInlineImage(abs) || isInlineVideo(abs)))
+      const audio = mimeOf(abs).startsWith('audio/')
+      if (focus != null && (isInlineImage(abs) || isInlineVideo(abs) || audio))
         return { status: 'failure', errorKind: 'invalid_args', message: 'line 仅用于文本行定位' }
       const region = regionArg(args.region)
       if (typeof region === 'string') {
@@ -693,6 +695,20 @@ export const readFileTool: ToolSpec = withSubject(
       }
 
       if (isInlineVideo(abs)) return readVideo(ctx, abs, info.size, args)
+      if (audio) {
+        const shown = displayPath(ctx.workspaceRoot, abs)
+        const mime = mimeOf(abs)
+        const rule = ctx.density.audio
+        const cause = audioCause(rule ? audioMetaOf(abs) : null, mime, rule)
+        if (cause) return { status: 'failure', message: `${shown} 未发送音频内容：${cause}。` }
+        const result = {
+          status: 'success' as const,
+          message: `读取 ${shown}（音频）`,
+          data: { audios: [{ path: abs, mime }] },
+        }
+        recordBatchSpent(ctx, outcomeTokens(result, ctx.density))
+        return result
+      }
 
       let pdf: string | null = null
       if (abs.toLowerCase().endsWith('.pdf')) {

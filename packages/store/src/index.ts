@@ -100,6 +100,7 @@ export {
   appendStep,
   appendStepFileChanges,
   appendTextToStep,
+  conversationRejectsAudio,
   conversationRejectsImages,
   conversationRejectsVideos,
   failThinkingSteps,

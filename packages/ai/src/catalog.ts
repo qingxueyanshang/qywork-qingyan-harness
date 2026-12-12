@@ -111,6 +111,8 @@ export interface ModelSpec {
   vision: boolean | null
   /** 只有官方协议与当前适配器都核实支持时才为 true。未知模型按 false 处理。 */
   video: boolean
+  /** 独立音频输入能力，不包含视频音轨。 */
+  audio?: boolean
   /**
    * 原生视频可接受的时长（秒），按厂商规格页填写，规格页未写明的按实测填写；省略表示没有依据，不限。
    * 超出范围的视频发送前改为由模型抽取关键帧（`agent` 的 `runDensity` 与 `videoDelivery`），不发出必然被拒的请求。
@@ -1529,7 +1531,19 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
       ...effort(['low', 'medium', 'high', 'xhigh', 'max']),
       id: 'gpt-6.3-astra',
       displayName: 'GPT-6.3 Astra',
-      density: GPT_6_DENSITY,
+      audio: true,
+      video: true,
+      density: {
+        ...GPT_6_DENSITY,
+        audio: {
+          tokensPerSecond: 600 / 60,
+          maxSeconds: 20 * 60,
+          maxDataUrlBytes: 50 * 1024 * 1024,
+          maxDecodedBytes: 64 * 1024 * 1024,
+        },
+        // 首次请求仅携带引用，按一条短标识及其元数据估算。
+        video: { referenceTokens: 32, accepts: ANY_VIDEO },
+      },
       vendor: 'openai',
       ...OPENAI_RESPONSES,
       vision: true,
@@ -2725,8 +2739,12 @@ export function lookupModel(
   // 另一种协议下的行为。因此它是后备处理，不代表支持；需要准确规格时，在目录中
   // 为该协议单独添加条目。
   if (found) {
-    // additional_tools 是 Responses 的输入条目，切换协议时不继承。
-    const { additionalTools: _responsesOnly, ...constraints } = found
+    // 切换协议时不继承 Responses 的工具条目、独立音频与客户端视频引用。
+    const { additionalTools: _responsesOnly, audio: _audio, ...constraints } = found
+    if (found.density.video && 'referenceTokens' in found.density.video) {
+      const { audio: _rule, ...density } = found.density
+      return { ...constraints, provider, video: false, density: { ...density, video: null } }
+    }
     return { ...constraints, provider }
   }
   return unknownModel(id, provider)

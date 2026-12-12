@@ -7,6 +7,7 @@ import { estimateMessages, reasoningReplay, wirePrefixRouteKey } from '@qywork/a
 import type { Attachment, ConversationId, MessageId } from '@qywork/core'
 import { envelopeHeadTokens } from '@qywork/core'
 import {
+  conversationRejectsAudio,
   conversationRejectsImages,
   conversationRejectsVideos,
   getRun,
@@ -41,6 +42,7 @@ async function requestHistory(
   history: WireMessage[]
   imagesRejected: boolean
   videosRejected: boolean
+  audioRejected: boolean
 }> {
   const preserveAssistantReasoning = adapter.spec.chatReasoningProtocol !== 'standard'
   const history = await buildHistory(
@@ -55,6 +57,9 @@ async function requestHistory(
     history,
     imagesRejected: conversationRejectsImages(store, conversationId, provider, adapter.spec.id),
     videosRejected: conversationRejectsVideos(store, conversationId, provider, adapter.spec.id),
+    audioRejected:
+      adapter.spec.audio === true &&
+      conversationRejectsAudio(store, conversationId, provider, adapter.spec.id),
   }
 }
 
@@ -73,7 +78,7 @@ export async function nextRequestMeasure(
   provider: string,
   definitions: ToolDefinitions,
 ): Promise<CompactionRunInput['measure']> {
-  const { history, imagesRejected, videosRejected } = await requestHistory(
+  const { history, imagesRejected, videosRejected, audioRejected } = await requestHistory(
     store,
     workspaceRoot,
     conversationId,
@@ -81,9 +86,9 @@ export async function nextRequestMeasure(
     adapter,
     provider,
   )
-  const density = runDensity(adapter, videosRejected)
+  const density = runDensity(adapter, videosRejected, audioRejected)
   const rules = {
-    caps: mediaCapabilitiesOf(adapter, { density, imagesRejected, videosRejected }),
+    caps: mediaCapabilitiesOf(adapter, { density, imagesRejected, videosRejected, audioRejected }),
     replay: reasoningReplay(adapter.spec),
     envelope: latestSentProviderRequest(store, conversationId)?.cacheRouteFingerprint ?? '',
     definitions,
@@ -94,7 +99,7 @@ export async function nextRequestMeasure(
 export async function buildRunHistory(session: SessionState, ask: AskState): Promise<RunHistory> {
   const { store } = session.opts
   const { adapter, conversationId, resolvedTarget, run } = ask
-  const { preserveAssistantReasoning, history, imagesRejected, videosRejected } =
+  const { preserveAssistantReasoning, history, imagesRejected, videosRejected, audioRejected } =
     await requestHistory(
       store,
       session.opts.workspaceRoot,
@@ -161,6 +166,7 @@ export async function buildRunHistory(session: SessionState, ask: AskState): Pro
     anchor,
     imagesRejected,
     videosRejected,
+    audioRejected,
     previousWirePrefix,
   }
 }

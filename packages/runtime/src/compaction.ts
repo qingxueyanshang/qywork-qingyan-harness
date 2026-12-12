@@ -20,6 +20,7 @@ import type {
 } from '@qywork/agent'
 import {
   advanceCondense,
+  audioMetaOf,
   COMPACTION_HARD_CAP_TOKENS,
   COMPACTION_PROJECTION_FLOOR_TOKENS,
   COMPACTION_TARGET_TOKENS,
@@ -39,7 +40,13 @@ import {
   videoMetaOf,
 } from '@qywork/agent'
 import type { TokenDensity, WireMessage } from '@qywork/ai'
-import { estimateImage, estimateMessages, estimateText, estimateVideo } from '@qywork/ai'
+import {
+  estimateAudio,
+  estimateImage,
+  estimateMessages,
+  estimateText,
+  estimateVideo,
+} from '@qywork/ai'
 import type {
   ActionKind,
   Attachment,
@@ -59,6 +66,7 @@ import {
   isInlineImage,
   isInlineVideo,
   isNoticeStep,
+  mimeOf,
 } from '@qywork/core'
 import {
   getConversation,
@@ -179,6 +187,10 @@ function attachmentMediaTokens(
     const abs = isAbsolute(a.path) ? resolve(a.path) : resolve(workspaceRoot, a.path)
     if (isInlineVideo(a.path)) {
       total += estimateVideo(videoMetaOf(abs), density)
+      continue
+    }
+    if (density.audio && mimeOf(a.path).startsWith('audio/')) {
+      total += estimateAudio(audioMetaOf(abs), mimeOf(a.path), density)
       continue
     }
     if (!isInlineImage(a.path)) continue

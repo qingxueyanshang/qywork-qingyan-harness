@@ -81,6 +81,12 @@ export interface TransportCapabilities {
 
 export interface ProviderProfile {
   kind: ProviderKind
+  /** 按模型请求读取客户端视频片段；路径由本次请求中的本地视频引用解析。 */
+  videoReader?: (
+    path: string,
+    call: Record<string, unknown>,
+    signal?: AbortSignal,
+  ) => Promise<Record<string, unknown> | string>
   /**
    * 仅当 baseUrl 指向本机回环地址时允许为空（本地模型服务无需鉴权）。
    * 其余情况下 `buildAdapter` 直接抛出 `no_api_key`，不发出必然返回 401 的请求。
@@ -249,6 +255,12 @@ export type MediaSource =
 export type ImageSource = MediaSource
 export type VideoSource = MediaSource
 
+/** 独立音频的原始字节数与播放时长（秒）。 */
+export interface AudioMeta {
+  bytes: number
+  seconds: number | null
+}
+
 /**
  * 视频文件的字节数、时长（秒）与画面尺寸，取自容器索引（`agent` 的 `videoMetaOf`），不解码画面。
  * 时长或尺寸无法读取时为 null（不写时长的 WebM、不完整的文件），这类视频不原生发送。估算（`estimateVideo`）据此计数。
@@ -265,7 +277,7 @@ export interface VideoMeta {
  * 消息正文中的一个内容块。
  *
  * 普通文件不放入内容块，装配层只把路径写入正文，由模型按需调用 `read_file`。
- * 图片和视频保留路径引用，请求发出前才读取字节。
+ * 音视频保留路径引用，内联发送时才读取字节。
  */
 export type ContentBlock =
   /**
@@ -281,6 +293,7 @@ export type ContentBlock =
   | { type: 'image'; mimeType: string; source: ImageSource; thumbnail?: true }
   /** `meta` 只用于估算，适配器不发送；文件已不存在时为 null。 */
   | { type: 'video'; mimeType: string; source: VideoSource; meta: VideoMeta | null }
+  | { type: 'audio'; mimeType: string; source: MediaSource; meta?: AudioMeta | null }
 
 /**
  * 取得图像块的 base64。
@@ -331,7 +344,13 @@ export interface ToolSchema {
 // ─────────────────────────────── 流式事件 ───────────────────────────────
 
 export type ProviderEvent =
-  | { type: 'request_prepared'; measuredInputTokens: number; wirePrefix?: PreparedWirePrefix }
+  | {
+      type: 'request_prepared'
+      measuredInputTokens: number
+      wirePrefix?: PreparedWirePrefix
+      /** 客户端工具执行后的下一次 HTTP 请求，单独记账，不消耗自动重发额度。 */
+      continuation?: { payloadHash: string; requestBytes: number }
+    }
   /**
    * 远端响应已建立，但尚无模型内容。
    *
@@ -476,7 +495,8 @@ export interface LlmAdapter {
   readonly transmits: {
     effort: boolean
     video?: boolean
-    /** 本地路径由适配器内联或上传；Agent 不预先读取整份媒体。 */
+    audio?: boolean
+    /** 适配器接受本地视频路径，按协议内联、上传或按需读取。 */
     mediaPaths?: boolean
     /** 本地路径媒体超过该字节数时先上传并改用地址，请求中只带地址；缺省表示一律内联。 */
     mediaUploadAbove?: number

@@ -1081,6 +1081,7 @@ function toMultimodal(content: Exclude<WireMessage['content'], string>): CompatP
 }
 
 function toPart(b: Exclude<Exclude<WireMessage['content'], string>[number], { type: 'text' }>) {
+  if (b.type === 'audio') throw new Error('Chat Completions 适配器不支持音频内容块')
   if (b.type === 'image') {
     return {
       type: 'image_url',

@@ -14,6 +14,7 @@ export interface HistoryStep {
   images?: { data: string; mime: string }[]
   /** 读取时交付的视频：以路径引用，见 `@qywork/agent` 的 `videosOf`。 */
   videos?: { path: string; mime: string }[]
+  audios?: { path: string; mime: string }[]
   /** 附带文本块：标记与声明的特征计数，见 `@qywork/agent` 的 `textsOf`。不序列化到 outcome 文本中。 */
   texts?: DeclaredText[]
 }

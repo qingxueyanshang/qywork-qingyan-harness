@@ -1,6 +1,6 @@
 /** 已折叠历史的读取通道（`HistoryPort`）：按地址取回消息与执行记录，以及全文搜索。 */
 
-import { envelopeResult, imagesOf, textsOf, videosOf } from '@qywork/agent'
+import { audiosOf, envelopeResult, imagesOf, textsOf, videosOf } from '@qywork/agent'
 import type { ConversationId, RunId, Step } from '@qywork/core'
 import {
   type ContentStore,
@@ -30,6 +30,7 @@ function stepRecord(st: Step): HistoryStep {
     i.source.kind === 'base64' ? [{ data: i.source.data, mime: i.mime }] : [],
   )
   const videos = videosOf(data)
+  const audios = audiosOf(data)
   const texts = textsOf(data)
   const rest = envelopeResult(data)
   const { data: _dropped, ...withoutData } = outcome
@@ -40,6 +41,7 @@ function stepRecord(st: Step): HistoryStep {
     outcome: JSON.stringify(data ? { ...withoutData, ...(rest ? { data: rest } : {}) } : outcome),
     ...(images.length ? { images } : {}),
     ...(videos.length ? { videos } : {}),
+    ...(audios.length ? { audios } : {}),
     ...(texts.length ? { texts } : {}),
   }
 }

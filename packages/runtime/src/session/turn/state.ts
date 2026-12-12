@@ -60,5 +60,6 @@ export interface RunHistory {
   readonly anchor: NonNullable<Parameters<AgentLoop['run']>[0]['anchor']> | null
   readonly imagesRejected: boolean
   readonly videosRejected: boolean
+  readonly audioRejected: boolean
   readonly previousWirePrefix: PreviousWirePrefix | null
 }

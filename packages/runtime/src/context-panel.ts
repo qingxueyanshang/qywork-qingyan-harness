@@ -58,6 +58,7 @@ import type {
 } from '@qywork/core'
 import { CLOUD_PROVIDER, emptyBreakdown, emptyOmitted, reconcileBreakdown } from '@qywork/core'
 import {
+  conversationRejectsAudio,
   conversationRejectsImages,
   conversationRejectsVideos,
   getConversation,
@@ -331,6 +332,12 @@ export function panelEnvelopeFor(opts: {
     transmits: {
       effort: effortIsTransmittable(opts.spec),
       ...(opts.kind === 'openai_chat_completions' ? { video: opts.spec.video } : {}),
+      ...(opts.kind === 'openai_responses' && opts.spec.audio ? { audio: true } : {}),
+      ...(opts.kind === 'openai_responses' &&
+      opts.spec.density.video &&
+      'referenceTokens' in opts.spec.density.video
+        ? { video: true, mediaPaths: true, mediaUploadAbove: 0 }
+        : {}),
     },
   }
   return envelopeFromRegistry(registry, adapter, opts.providerName, opts.extraSystem)
@@ -367,7 +374,10 @@ async function estimateNext(
     model.providerName,
     model.id,
   )
-  const density = runDensity(adapter, videosRejected)
+  const audioRejected =
+    adapter.spec.audio === true &&
+    conversationRejectsAudio(store, conversationId, model.providerName, model.id)
+  const density = runDensity(adapter, videosRejected, audioRejected)
   const p = new RuntimeCompaction({
     store,
     conversationId,
@@ -389,7 +399,7 @@ async function estimateNext(
     { preserveAssistantReasoning },
   )
   const { messages, projected } = assembleMessages(history, (raw) => p.project(raw), {
-    caps: mediaCapabilitiesOf(adapter, { density, imagesRejected, videosRejected }),
+    caps: mediaCapabilitiesOf(adapter, { density, imagesRejected, videosRejected, audioRejected }),
     replay: reasoningReplay(adapter.spec),
     envelope: head.fingerprint,
     definitions: head.definitions,

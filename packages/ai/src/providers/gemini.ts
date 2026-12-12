@@ -433,6 +433,7 @@ function userParts(content: WireMessage['content']): GeminiPart[] {
 }
 
 function inlinePart(block: Exclude<ContentBlock, { type: 'text' }>): GeminiPart {
+  if (block.type === 'audio') throw new Error('Gemini 原生适配器不支持音频内容块')
   if (block.type === 'video') throw new Error('Gemini 原生适配器不支持视频内容块')
   return { inlineData: { mimeType: block.mimeType, data: imageData(block.source) } }
 }

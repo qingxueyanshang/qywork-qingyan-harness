@@ -15,7 +15,16 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { deflateSync } from 'node:zlib'
-import { DelegatePort, deliveredTokens, Ports, provide, type ToolContext } from '@qywork/agent'
+import {
+  DelegatePort,
+  deliveredTokens,
+  materialize,
+  mediaCapabilitiesOf,
+  Ports,
+  provide,
+  runDensity,
+  type ToolContext,
+} from '@qywork/agent'
 import {
   buildAdapter,
   DEFAULT_DENSITY,
@@ -511,6 +520,84 @@ describe('附件请求形状', () => {
     ])
     const text = (out as { type: string; text?: string }[])[1]!.text!
     expect(text).toContain(`（附件 chart.png：${join(root, 'chart.png').replaceAll('\\', '/')}）`)
+  })
+
+  test('音频附件按请求能力内联或说明未发送，不影响同条消息中的图片、路径与正文', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'qywork-attachment-'))
+    const names = [
+      'voice.WAV',
+      'music.mp3',
+      'talk.m4a',
+      'clip.ogg',
+      'clip.opus',
+      'clip.aac',
+      'clip.flac',
+      'raw.pcm',
+    ]
+    for (const name of names) await writeFile(join(root, name), Buffer.alloc(64))
+    await writeFile(join(root, 'chart.png'), PNG_1X1)
+    const mixed = await withAttachments(root, '分析附件', [
+      ...names.map((name) => attachment(name, 'file')),
+      attachment('chart.png', 'image'),
+    ])
+    if (!Array.isArray(mixed)) throw new Error('缺少媒体块')
+    const model = 'gpt-6.3-astra'
+    const spec = lookupModel(model, 'openai_responses')
+    const send = async (audio: boolean) => {
+      const adapter = { spec, transmits: { effort: true, audio, mediaPaths: true } }
+      const caps = mediaCapabilitiesOf(adapter, {
+        density: runDensity(adapter),
+        imagesRejected: false,
+        videosRejected: false,
+      })
+      const request = await materialize(
+        {
+          model,
+          system: [],
+          messages: [{ role: 'user', content: mixed }],
+          tools: [],
+          maxOutputTokens: null,
+        },
+        caps,
+        null,
+      )
+      return request.messages[0]!.content as typeof mixed
+    }
+    const supported = await send(true)
+    expect(supported.filter((b) => b.type === 'audio').map((b) => b.mimeType)).toEqual([
+      'audio/wav',
+      'audio/mpeg',
+      'audio/mp4',
+      'audio/ogg',
+      'audio/ogg',
+    ])
+    for (const block of supported.slice(5, 7)) {
+      expect(block).toMatchObject({
+        type: 'text',
+        text: expect.stringContaining('转换为 WAV 或 MP3'),
+      })
+    }
+    expect(supported[0]).toMatchObject({
+      type: 'audio',
+      source: { kind: 'base64', data: Buffer.alloc(64).toString('base64') },
+    })
+    expect(supported[7]).toMatchObject({ type: 'text', text: expect.stringContaining('采样率') })
+    const unsupported = await send(false)
+    expect(unsupported.some((b) => b.type === 'audio')).toBe(false)
+    expect(unsupported[0]).toMatchObject({
+      type: 'text',
+      text: expect.stringContaining('未发送音频内容'),
+    })
+    for (const blocks of [supported, unsupported]) {
+      expect(blocks.at(-2)?.type).toBe('image')
+      expect(blocks.at(-1)).toEqual({
+        type: 'text',
+        text: expect.stringContaining(
+          `分析附件\n（附件 voice.WAV：${join(root, 'voice.WAV').replaceAll('\\', '/')}）`,
+        ),
+      })
+    }
+    expect(mixed[0]).toMatchObject({ type: 'audio', source: { kind: 'path' } })
   })
 
   test('视频放入路径块，普通文件只保留路径，无法读取的附件保留一行说明', async () => {

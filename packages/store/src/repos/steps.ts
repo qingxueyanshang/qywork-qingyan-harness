@@ -327,10 +327,19 @@ export function conversationRejectsVideos(
   return hasRejectionFact(store, conversationId, 'videosRejected', provider, model)
 }
 
+export function conversationRejectsAudio(
+  store: Store,
+  conversationId: ConversationId,
+  provider: string,
+  model: string,
+): boolean {
+  return hasRejectionFact(store, conversationId, 'audioRejected', provider, model)
+}
+
 function hasRejectionFact(
   store: Store,
   conversationId: ConversationId,
-  field: 'imagesRejected' | 'videosRejected',
+  field: 'imagesRejected' | 'videosRejected' | 'audioRejected',
   provider: string,
   model: string,
 ): boolean {

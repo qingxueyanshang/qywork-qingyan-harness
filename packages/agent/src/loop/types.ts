@@ -200,6 +200,8 @@ export interface LoopPersistence {
       imagesRejected?: { provider: string; model: string }
       /** 执行事实是「接口拒绝了包含视频的请求」，见 `core` 的 `StepPayload`。 */
       videosRejected?: { provider: string; model: string }
+      /** 接口拒绝了包含独立音频的请求。 */
+      audioRejected?: { provider: string; model: string }
     },
   ): string
   /**
@@ -453,6 +455,7 @@ export interface RunInput {
    * 视频替换为指向 `read_file` 抽帧的说明。由 runtime 从会话记录推导（`store` 的 `conversationRejectsVideos`）。
    */
   videosRejected?: true
+  audioRejected?: true
   /**
    * 本轮 transcript 所属的用户消息。
    *

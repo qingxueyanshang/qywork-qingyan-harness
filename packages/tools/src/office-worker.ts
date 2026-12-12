@@ -24,7 +24,7 @@ import { spawnGuarded } from './process/spawn.ts'
 import { redactSecrets } from './secrets.ts'
 import { commandEnv, commandPolicy } from './shell.ts'
 
-/** 只读动作（read、view、frames、frame）的超时。 */
+/** 只读动作（read、view、frames、frame、video_read）的超时。 */
 export const READ_TIMEOUT_MS = 180_000
 const CLEANUP_TIMEOUT_MS = 60_000
 /**
@@ -70,6 +70,8 @@ export interface WorkerResponse {
   images?: { path: string; key?: string; label: string; width: number; height: number }[]
   /** frame 动作：截取的实际时间与视频时长（秒）；时长无法读取时为 null。 */
   frame?: { time: number; duration: number | null }
+  /** video_read 只返回调用结果内部的媒体、元数据或固定诊断。 */
+  output?: Record<string, unknown> | string
   script_output?: string
   /** write：脚本以 `office.save_pages(输出, 目录)` 登记的页面图保存位置，提交并渲染后由调用方保存（`savePages`）。 */
   save_pages?: { path: string; dir: string }[]
@@ -271,6 +273,69 @@ export function stageNote(res: WorkerResponse): string {
         `- ${s.name}${s.file ? `（${s.file}）` : ''}：${s.status === 'failed' ? '失败' : '不可用'}，${s.detail}`,
     )
     .join('\n')}`
+}
+
+/** 路径由引用绑定方提供。仅传递解码参数，模型字段不得覆盖 worker 动作、工作区或文件路径。 */
+export async function readNativeVideo(
+  scope: WorkerScope,
+  port: OfficePort,
+  path: string,
+  call: Record<string, unknown>,
+): Promise<Record<string, unknown> | string> {
+  if (scope.signal.aborted) return '视频读取已取消。'
+  if (!port.videoDecoder || !port.enabled()) return '本地视频解码不可用。'
+  if (
+    (call.type !== 'video_metadata_call' && call.type !== 'video_read_call') ||
+    (call.execution !== undefined && call.execution !== 'client') ||
+    (call.status !== undefined && call.status !== 'completed')
+  ) {
+    return '视频调用无效。'
+  }
+  const { type, start_seconds, end_seconds, modalities, frames, compression } = call
+  const params: Record<string, unknown> = { type }
+  if (type === 'video_read_call') {
+    if (
+      !Number.isFinite(start_seconds) ||
+      !Number.isFinite(end_seconds) ||
+      !Array.isArray(modalities) ||
+      modalities.length < 1 ||
+      modalities.length > 2 ||
+      modalities.some((m) => m !== 'frames' && m !== 'audio') ||
+      (compression != null && !Number.isFinite(compression))
+    )
+      return '视频读取参数无效。'
+    Object.assign(params, { start_seconds, end_seconds, modalities, compression })
+    if (modalities.includes('frames')) {
+      const options = frames as Record<string, unknown> | undefined
+      if (!Number.isFinite(options?.fps)) return '读取画面需要指定帧率。'
+      const selected: Record<string, unknown> = { fps: options?.fps }
+      for (const key of ['crop', 'size'] as const) {
+        const box = options?.[key] as Record<string, unknown> | undefined
+        if (box == null) continue
+        const fields = key === 'crop' ? ['x', 'y', 'width', 'height'] : ['width', 'height']
+        if (!fields.every((field) => Number.isSafeInteger(box[field])))
+          return '画面尺寸和裁剪坐标必须为整数。'
+        selected[key] = Object.fromEntries(fields.map((field) => [field, box[field]]))
+      }
+      params.frames = selected
+    }
+  }
+  const request = { action: 'video_read', path, call: params }
+  const failure = '本地视频读取失败。'
+  let run: WorkerRun | undefined
+  try {
+    run = await runWorker({ ...scope, denyNetwork: true }, port, request, READ_TIMEOUT_MS)
+    if (run.aborted || scope.signal.aborted) return '视频读取已取消。'
+    if (run.timedOut) return '视频读取超时。'
+    if (run.response?.action !== 'video_read') return failure
+    const output = run.response.output
+    if (typeof output === 'string') return output
+    return run.response.ok && output ? output : failure
+  } catch {
+    return scope.signal.aborted ? '视频读取已取消。' : failure
+  } finally {
+    if (run) await releaseCall(run)
+  }
 }
 
 /** 按画面变化抽取的一帧：按图片发送的上限缩小后的字节、格式与时间（worker 写出的时刻文字）。 */

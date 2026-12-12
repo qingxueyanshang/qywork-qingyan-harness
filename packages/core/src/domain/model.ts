@@ -363,6 +363,10 @@ export function mimeOf(pathOrName: string): string {
   if (ext === 'mkv') return 'video/x-matroska'
   if (ext === 'wav') return 'audio/wav'
   if (ext === 'mp3') return 'audio/mpeg'
+  if (ext === 'm4a') return 'audio/mp4'
+  if (ext === 'flac') return 'audio/flac'
+  if (ext === 'aac') return 'audio/aac'
+  if (ext === 'pcm') return 'audio/pcm'
   if (ext === 'ogg' || ext === 'opus') return 'audio/ogg'
   if (ext === 'html' || ext === 'htm') return 'text/html'
   return 'application/octet-stream'
@@ -379,6 +383,10 @@ const EXTENSION_OF_MIME: Readonly<Record<string, string>> = {
   'video/x-matroska': 'mkv',
   'audio/wav': 'wav',
   'audio/mpeg': 'mp3',
+  'audio/mp4': 'm4a',
+  'audio/flac': 'flac',
+  'audio/aac': 'aac',
+  'audio/pcm': 'pcm',
   'audio/ogg': 'ogg',
   'text/html': 'html',
 }
@@ -1137,6 +1145,8 @@ export type StepPayload =
        * 判据只有本字段（`store` 的 `conversationRejectsVideos`）。
        */
       videosRejected?: { provider: string; model: string }
+      /** 接口拒绝了包含独立音频的请求。 */
+      audioRejected?: { provider: string; model: string }
     }
 
 /** 判定 step 是否为装配层提供给模型的执行事实（见 `StepPayload` 的 `notice`），而不是任何参与者的发言。 */
@@ -1654,12 +1664,13 @@ export type ProviderRetryDecision =
   | 'limit_exhausted'
   | 'context_compaction'
   | 'context_compaction_failed'
-  /** 接口以 400 / 422 拒绝了包含图片或视频的请求，原样重发一次；再次被拒才移除该媒体。 */
+  /** 接口以 400 / 422 拒绝了包含媒体的请求，原样重发一次；再次被拒才移除该媒体。 */
   | 'media_recheck'
   /** 接口拒绝了包含图片的请求，移除图片后重发。 */
   | 'images_removed'
   /** 接口拒绝了包含视频的请求，视频改为指向抽帧的说明后重发。 */
   | 'videos_removed'
+  | 'audio_removed'
   | 'process_exit'
   | 'run_ended'
 

@@ -94,9 +94,34 @@ class SampleTest(unittest.TestCase):
             make_clip(d / "c.mp4")
             res = video.sample(d / "c.mp4", d / "out", start=2.5, end=3.5, max_frames=4)
             for f in res["frames"]:
-                self.assertGreaterEqual(f["time"], 2.4)
-                self.assertLessEqual(f["time"], 3.5)
+                self.assertGreaterEqual(f["time"], 2.5)
+                self.assertLess(f["time"], 3.5)
                 self.assertEqual(dominant(f["path"]), "g")
+
+    def test_adjacent_ranges_do_not_share_the_cut(self):
+        with TempDir() as d:
+            make_clip(d / "c.mp4", fps=8)
+            for start, end, color in [(0, 2, "r"), (2, 4, "g"), (4, 6, "b")]:
+                with self.subTest(start=start):
+                    res = video.sample(d / "c.mp4", d / "out", start=start, end=end)
+                    self.assertEqual(res["frames"][0]["time"], start)
+                    for frame in res["frames"]:
+                        self.assertTrue(start <= frame["time"] < end)
+                        self.assertEqual(dominant(frame["path"]), color)
+
+    def test_no_frame_in_range_does_not_return_an_adjacent_frame(self):
+        with TempDir() as d:
+            make_clip(d / "c.mp4", fps=8)
+            for start, end in [(1.94, 2), (5.94, 6)]:
+                with self.subTest(start=start), self.assertRaises(video.Unreadable):
+                    video.sample(d / "c.mp4", d / "out", start=start, end=end)
+
+    def test_one_frame_limit_selects_only_the_first_frame(self):
+        with TempDir() as d:
+            make_clip(d / "c.mp4")
+            res = video.sample(d / "c.mp4", d / "out", start=2, max_frames=1)
+            self.assertEqual([f["time"] for f in res["frames"]], [2])
+            self.assertEqual(dominant(res["frames"][0]["path"]), "g")
 
     def test_frames_are_scaled_to_max_edge(self):
         with TempDir() as d:

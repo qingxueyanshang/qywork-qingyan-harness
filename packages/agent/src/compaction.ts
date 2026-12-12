@@ -194,6 +194,8 @@ export function condenseMessage(m: WireMessage, pruneReasoning = false): WireMes
 export const IMAGES_OMITTED =
   '此图像或视频此前已随请求发送给你，现已从请求中移出。已记录的观察结论仍可沿用；需要核实画面时，用 read_history 按 step_id 取回。'
 
+const AUDIO_OMITTED = '本次请求未携带该音频。需要时可用 read_history 按 step_id 取回。'
+
 export function toolEvidence(tool: unknown, result: unknown): string | undefined {
   if (!result || typeof result !== 'object') return undefined
   const d = result as Record<string, unknown>
@@ -283,6 +285,7 @@ function condenseToolResult(
       JSON.stringify({
         ...env,
         ...(dropped ? { images_omitted: IMAGES_OMITTED } : {}),
+        ...(content.some((b) => b.type === 'audio') ? { audio_omitted: AUDIO_OMITTED } : {}),
         ...(droppedText ? { result_omitted: true } : {}),
       }),
       record,
@@ -308,6 +311,7 @@ function condenseToolResult(
     ...(evidence ? { evidence } : {}),
     ...(env.resources ? { resources: env.resources } : {}),
     ...(env.images_omitted ? { images_omitted: IMAGES_OMITTED } : {}),
+    ...(env.audio_omitted ? { audio_omitted: AUDIO_OMITTED } : {}),
     // 已收纳的内容再次收纳必须逐字相同：每次构造请求都执行投影，产物一旦变化，缓存全部失效。
     ...(env.result !== undefined || env.result_omitted ? { result_omitted: true } : {}),
   })

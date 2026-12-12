@@ -331,7 +331,8 @@ function withStep(
     ...base,
     // 按调用读取 `RunState.imagesRejected` / `videosRejected`：它们可能在本 run 的上一次请求被拒时才置为 true。
     ...(run.imagesRejected ? { imagesRejected: true as const } : {}),
-    ...(run.videosRejected ? { videosRejected: true as const, density: run.density } : {}),
+    ...(run.videosRejected ? { videosRejected: true as const } : {}),
+    density: run.density,
     stepId,
     emit: (channel, delta) => {
       queue.push({ type: 'tool.delta', runId, stepId: stepId as never, channel, delta })

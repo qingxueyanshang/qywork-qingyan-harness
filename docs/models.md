@@ -9,7 +9,11 @@
 ## GPT-6.3 Astra
 
 模型 ID 为 `gpt-6.3-astra`，选择 OpenAI Responses。上下文为 1,050,000 token，最大输出为 128,000 token。
-固定思考档位为 `low / medium / high / xhigh / max`。当前接入支持文本和图片输入、文本输出与工具调用；未接入原生音频输入、视频理解工具或持续推理模式。
+固定思考档位为 `low / medium / high / xhigh / max`。支持文本、图片和音频输入、视频按需读取、文本输出与工具调用；未接入持续推理模式。
+
+- [音频理解](https://developers.openai.com/api/docs/guides/audio-understanding)：在会话中附加 WAV、MP3、M4A、OGG 或 Ogg Opus 文件，或由 `read_file` 读取。通过 `input_audio.audio_url` 内联原音频，不先转写。裸 PCM 缺少采样率，FLAC 和独立 AAC 文件需先转换为 WAV 或 MP3。单段最长 20 分钟，含编码和前缀的单个数据 URL 不超过 50 MiB。按每分钟约 600 个上下文 token 估算；官方计费为每分钟 1,200 个输入 token，以接口实际用量为准。
+- [视频理解](https://developers.openai.com/api/docs/guides/tools-video-understanding)：会话附件、`read_file` 和画布对话生成的参考视频使用 `input_video_reference` 和客户端 `video_read`。需要本机 Office 文档运行环境及 PyAV。视频不上传到 Files API；模型可以多次请求元数据、指定时间段的画面及音轨，所请求的内容可能覆盖整段视频。各次请求独立计费。
+- 模型服务须支持对应的 Responses 字段和工具。接口拒绝原生输入时，会话会说明未发送的媒体；支持图片时仍可用 `read_file` 抽帧，抽帧本身不包含声音。
 
 标准价与 GPT-6.2 Astra 相同（见下表）：输入总量不超过 272,000 token 时，每百万 token 的输入、缓存读取、30 分钟缓存写入和输出分别为 8、0.40、10 和 40 美元；超过时整条请求分别按 16、0.80、20 和 60 美元计价。12 小时缓存写入分别为 20 和 40 美元，当前请求不使用该档。
 

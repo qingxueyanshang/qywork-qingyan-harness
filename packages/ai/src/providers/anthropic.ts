@@ -768,6 +768,7 @@ function toBlocks(content: Exclude<WireMessage['content'], string>) {
         source: { type: 'base64', media_type: b.mimeType, data: imageData(b.source) },
       }
     }
+    if (b.type === 'audio') throw new Error('Anthropic 适配器不支持音频内容块')
     throw new Error('Anthropic 适配器不支持视频内容块')
   })
 }

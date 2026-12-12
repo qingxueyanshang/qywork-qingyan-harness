@@ -1,5 +1,5 @@
 /**
- * `office.test.ts`、`tools.test.ts`（视频抽帧）与 `canvas.test.ts`（取帧）使用的模拟 worker：按协议读取请求并写入 `response.json`，
+ * `office-worker.test.ts`、`office.test.ts`、`tools.test.ts`（视频抽帧）与 `canvas.test.ts`（取帧）使用的模拟 worker：按协议读取请求并写入 `response.json`，
  * 行为由脚本文件名决定。
  *
  * - `crash.py`：不写结果，以退出码 1 退出（工具随后应以 cleanup 动作再启动一次 worker）。
@@ -88,6 +88,23 @@ switch (req.action) {
       return { path: img, key, label: `第 ${key} 页`, width: 1, height: 1 }
     })
     respond({ action: 'view', message: '', images })
+    break
+  }
+  case 'video_read': {
+    const call = req.call as Record<string, unknown>
+    if (basename(String(req.path)) === 'broken.mp4') {
+      respond({ ok: false, action: 'video_read', message: `无法打开 ${String(req.path)}` })
+      break
+    }
+    const output =
+      call.type === 'video_metadata_call'
+        ? { width: 160, height: 120, source_fps: 8, has_audio: true, duration_seconds: 4 }
+        : {
+            frames: [
+              { timestamp_seconds: call.start_seconds, image_url: 'data:image/jpeg;base64,/9j/' },
+            ],
+          }
+    respond({ action: 'video_read', output })
     break
   }
   case 'frames': {

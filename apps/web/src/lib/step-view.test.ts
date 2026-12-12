@@ -44,6 +44,7 @@ describe('请求结果只显示产品文案', () => {
     errorMessage?: string | null
     decision?:
       | 'resend'
+      | 'audio_removed'
       | 'interrupted'
       | 'not_retryable'
       | 'limit_exhausted'
@@ -92,9 +93,10 @@ describe('请求结果只显示产品文案', () => {
     expect(outcome({})).toBe('被拒绝')
   })
 
-  test('七种重试裁决全部有唯一结果文案', () => {
+  test('重试裁决有唯一结果文案', () => {
     const decisions = [
       ['resend', '请求失败，已自动重发'],
+      ['audio_removed', '请求失败，已移除音频后重发'],
       ['interrupted', '已中断，结果不明'],
       ['not_retryable', '请求失败，未重发'],
       ['limit_exhausted', '请求失败，重试已用尽'],

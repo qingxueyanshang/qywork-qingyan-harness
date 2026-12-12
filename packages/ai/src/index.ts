@@ -225,7 +225,10 @@ export {
 // 字符估算：agent 在没有 count_tokens 的端点上将其作为后备
 export {
   ANY_VIDEO,
+  type AudioRule,
+  audioOutOfRange,
   DEFAULT_DENSITY,
+  estimateAudio,
   estimateContent,
   estimateImage,
   estimateJson,
@@ -261,10 +264,12 @@ export {
 export { CLOUD_REQUEST_ID_HEADER } from './transport.ts'
 // 协议无关的请求与事件形状
 export type {
+  AudioMeta,
   ChatRequest,
   ContentBlock,
   ImageSource,
   LlmAdapter,
+  MediaSource,
   ProviderEvent,
   ProviderProfile,
   ProviderUsage,

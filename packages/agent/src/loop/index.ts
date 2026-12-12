@@ -15,7 +15,7 @@
  * - 工具 schema 按名称排序（由 registry 保证）并排在最前，顺序变化即导致缓存全部失效。
  */
 
-import type { ChatRequest, ProviderEvent, WireMessage } from '@qywork/ai'
+import type { ChatRequest, WireMessage } from '@qywork/ai'
 import { estimateMessage, estimateMessages, ProviderError, reasoningReplay } from '@qywork/ai'
 import type { AgentEvent, ContextOmitted } from '@qywork/core'
 import { emptyOmitted, log, waitOrAbort } from '@qywork/core'
@@ -109,13 +109,18 @@ export class AgentLoop {
   }
 
   /** 装配完成的请求按模型能力物化媒体后提供给适配器。工具图片经本轮工具上下文的 `sink` 从正文库读取。 */
-  private async openStream(run: RunState, req: ChatRequest): Promise<AsyncIterable<ProviderEvent>> {
+  private async openStream(run: RunState, req: ChatRequest): ReturnType<LoopHost['openStream']> {
     const materialized = await materialize(
       req,
       mediaCapabilitiesOf(this.deps.adapter, run),
       run.ctx.sink,
     )
-    return this.deps.adapter.stream(materialized)
+    const media = new Set<string>()
+    for (const m of materialized.messages) {
+      if (Array.isArray(m.content))
+        for (const b of m.content) if (b.type !== 'text') media.add(b.type)
+    }
+    return { stream: this.deps.adapter.stream(materialized), media }
   }
 
   async *run(input: RunInput): AsyncGenerator<AgentEvent, void, unknown> {

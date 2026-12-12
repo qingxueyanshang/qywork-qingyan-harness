@@ -82,6 +82,8 @@ export { AgentLoop } from './loop/index.ts'
 // `materialize` 与 `videoDelivery`：runtime 的画布对话生成按会话的同一判定发送参考视频
 export {
   assembleMessages,
+  audioCause,
+  audiosOf,
   breakdownOf,
   type DeclaredText,
   envelopeHashOf,
@@ -105,7 +107,7 @@ export {
 export { createSummaryTrace } from './loop/summary-trace.ts'
 export type { CompactionPort, CompactionRunInput, LoopPersistence } from './loop/types.ts'
 // 视频的时长与画面尺寸：tools 的读取、runtime 的附件与压缩估算、server 的画布尺寸共用同一读取函数；媒体播放时长见 `mediaDurationOfFile`
-export { mediaDurationOfFile } from './media-duration.ts'
+export { audioMetaOf, mediaDurationOfFile } from './media-duration.ts'
 // 凭证文件的判定：命令裁决按命令全文、tools 的路径解析按真实路径调用同一个函数
 export { CREDENTIAL_FILES, mentionsCredentialFile } from './paths/credentials.ts'
 // 查找与启动外部程序所用的 PATH：tools、plugins、mcp、team、runtime 与 server 共用，含本进程启动后安装的程序

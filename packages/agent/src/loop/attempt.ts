@@ -21,7 +21,6 @@ import {
 } from '@qywork/core'
 import { COMPACTION_HARD_CAP_TOKENS } from '../delivery.ts'
 import { concurrencyRejected, type SendOutcome, sendLane, sendLimiter } from '../send-limit.ts'
-import { videoMetaOf } from '../video-meta.ts'
 import { recoverFromOverflow } from './compact.ts'
 import { contextEvent } from './context.ts'
 import {
@@ -37,7 +36,6 @@ import {
   reasoningPrefix,
   requestConfiguration,
   softLimit,
-  videoDelivery,
 } from './request.ts'
 import type { LoopHost, RunState, TurnState } from './run-state.ts'
 
@@ -188,6 +186,52 @@ interface StreamProbe {
   recordedFirstEvent: boolean
 }
 
+/** 首发、重试与客户端工具续接共用同一请求账。每个新请求从 retryIndex 0 开始。 */
+function openRequest(
+  host: LoopHost,
+  run: RunState,
+  turn: TurnState,
+  ledger: { sendIndex: number },
+  payload: { payloadHash: string; requestBytes: number },
+  occupancy: number,
+): void {
+  const { adapter, input, persist } = run
+  turn.requestId = persist.openRequest({
+    runId: input.runId,
+    turnIndex: run.requestTurn,
+    retryIndex: ledger.sendIndex++,
+    purpose: 'turn',
+    ...(host.deps.providerName ? { providerName: host.deps.providerName } : {}),
+    providerKind: adapter.kind,
+    model: adapter.spec.id,
+    measuredInputTokens: turn.measured,
+    occupancyTokens: occupancy,
+    configuration: {
+      ...requestConfiguration(turn.req, adapter),
+      compactAt: softLimit(run.threshold),
+    },
+    sentCategories: turn.breakdown,
+    omittedCategories: host.lastOmitted(),
+    payloadHash: payload.payloadHash,
+    requestBytes: payload.requestBytes,
+    cacheRouteFingerprint: envelopeHashOf(turn.req),
+    envelopeItems: () => envelopeItemsOf(turn.req, run.density, adapter.spec),
+  })
+  turn.turnUsage = null
+}
+
+function markSent(run: RunState, turn: TurnState, resends: number): AgentEvent {
+  run.persist.markRequestSent(turn.requestId)
+  return {
+    type: 'run.request',
+    runId: run.input.runId,
+    requestId: turn.requestId,
+    phase: 'sent',
+    ...attemptOf(run, resends),
+    at: Date.now(),
+  }
+}
+
 /**
  * ── 发送与消费：一次尝试，中断后携带当前上下文重新发送，次数上限见 `resendLimitOf` ──
  *
@@ -232,15 +276,10 @@ export async function* sendTurn(
   for (;;) {
     turn.attemptThinking = []
 
-    // 同一轮的第 N 次发送。`uq_provider_run_turn` 依据它区分各次发送，重发因此不会覆盖
-    // 上一次的记录行：两次发送都实际发生过，必须分开记录。**就地自增**，不要移到各个
-    // 重发分支中递增：遗漏一处就会以同一组键再次插入，整轮因唯一索引冲突而失败。
-    const retryIndex = ledger.sendIndex++
-
     // 账本行在**发出之前**写入。此时发送内容已经确定（分组与指纹均可计算），
     // provider 是否接收仍未知；两件事分开记录，「已发出但未返回」
     // 与「未发出」在账本上才可区分。
-    const payload = payloadSnapshotOf(turn.req)
+    const payload = payloadSnapshotOf(turn.req, run.density.video)
     // 读取 `run.density` 而不是循环外的副本：接口拒绝视频后本轮密度随之改变（`removeVideos`）。
     const measured = measureRequest(turn.req, adapter.spec, run.density)
     turn.measured = measured
@@ -256,29 +295,14 @@ export async function* sendTurn(
           : `上下文压缩的摘要未完成${shortfall ? `（${shortfall}）` : ''}，${over}。`,
       )
     }
-    turn.requestId = persist.openRequest({
-      runId: input.runId,
-      turnIndex: run.requestTurn,
-      retryIndex,
-      purpose: 'turn',
-      ...(host.deps.providerName ? { providerName: host.deps.providerName } : {}),
-      providerKind: adapter.kind,
-      model: adapter.spec.id,
-      measuredInputTokens: measured,
-      // 与 `request_prepared` 时提供给界面的读数采用同一估算口径、同一数值。
-      occupancyTokens: occupancy,
-      // 触发线随主请求写入：面板事后显示的刻度取自该值，不按读取时的设置重算。摘要请求不写。
-      configuration: {
-        ...requestConfiguration(turn.req, adapter),
-        compactAt: softLimit(run.threshold),
-      },
-      sentCategories: turn.breakdown,
-      omittedCategories: host.lastOmitted(),
-      payloadHash: payload.hash,
-      requestBytes: payload.bytes,
-      cacheRouteFingerprint: envelopeHashOf(turn.req),
-      envelopeItems: () => envelopeItemsOf(turn.req, run.density, adapter.spec),
-    })
+    openRequest(
+      host,
+      run,
+      turn,
+      ledger,
+      { payloadHash: payload.hash, requestBytes: payload.bytes },
+      occupancy,
+    )
 
     const probe: StreamProbe = {
       lastEventAt: Date.now(),
@@ -291,19 +315,13 @@ export async function* sendTurn(
      * 发出时刻不含排队时间。出错时在处理开头释放，重发前的退避不占名额；`finally` 覆盖生成器被提前关闭。
      */
     let release: ((outcome: SendOutcome) => void) | null = null
+    let sent: ReadonlySet<string> = new Set()
     try {
       release = await sendLimiter.acquire(sendLane(adapter), input.signal)
-      const stream = await host.openStream(run, turn.req)
-      persist.markRequestSent(turn.requestId)
-      yield {
-        type: 'run.request',
-        runId: input.runId,
-        requestId: turn.requestId,
-        phase: 'sent',
-        ...attemptOf(run, resends),
-        at: Date.now(),
-      }
-      yield* consumeStream(host, run, turn, stream, probe, resends)
+      const opened = await host.openStream(run, turn.req)
+      sent = opened.media
+      yield markSent(run, turn, resends)
+      yield* consumeStream(host, run, turn, opened.stream, probe, resends, ledger)
       release('completed')
       return 'received'
     } catch (err) {
@@ -350,12 +368,12 @@ export async function* sendTurn(
        * **用量与终态相互独立。** 流在结束之前中断时，provider 通常已经报告过用量
        * （实测：断流样本带有 `completion_tokens` 6476/5126）。该字段是实际数值，
        * 记为 `null` 会使账本与实际不符。`uncertain` 表示送达状态未知，
-       * 不表示未计费。`pe.usage` 缺失时仍记 `null`：缺失不等于零。
+       * 不表示未计费。客户端工具在用量事件之后失败时，保留当前请求已收到的用量。
        */
       persist.settleRequest(
         requestId,
         interrupted ? 'uncertain' : pe?.rejected ? 'rejected' : 'uncertain',
-        pe?.usage ?? null,
+        turn.turnUsage ?? pe?.usage ?? null,
         interrupted ? null : code,
         turn.rawStop,
         interrupted ? null : err instanceof Error ? err.message : String(err),
@@ -365,6 +383,15 @@ export async function* sendTurn(
       if (interrupted) {
         recordDecision('interrupted')
         throw err
+      }
+
+      // 请求体超限不代表模型拒绝音频。仅本轮停止内联音频，不改写图片、视频或会话能力。
+      if (pe?.status === 413 && sent.has('audio') && !turn.assistantText && !turn.calls.length) {
+        run.density = { ...run.density, audio: null }
+        turn.req = host.buildRequest(run)
+        turn.breakdown = breakdownOf(turn.req, run.density, run.adapter.spec)
+        recordDecision('audio_removed')
+        continue
       }
 
       if (
@@ -397,11 +424,12 @@ export async function* sendTurn(
       }
 
       /*
-       * 含视频或图片的请求被 400 / 422 拒绝：先原样重发一次，连续两次被拒才按接口拒绝该媒体处理。
+       * 含媒体的请求被 400 / 422 拒绝：先原样重发一次，连续两次被拒才按接口拒绝该媒体处理。
        * 不要省去原样重发：对端的偶发故障同样以 400 答复（实例：模型服务刷新凭据失败），移除媒体后的重发随即成功，
-       * 「接口拒绝该媒体」被写入会话，此后该会话不再向该模型发送图片或视频。
+       * 「接口拒绝该媒体」被写入会话，此后该会话不再向该模型发送该类媒体。
        */
-      const media = pe ? mediaRejectionOf(run, turn, pe) : null
+      const media =
+        pe && !turn.assistantText && !turn.calls.length ? mediaRejectionOf(sent, pe) : null
       if (media && !rechecked) {
         rechecked = true
         recordDecision('media_recheck')
@@ -409,9 +437,9 @@ export async function* sendTurn(
       }
       rechecked = false
 
-      if (pe && media === 'videos') {
-        removeVideos(host, run, turn, pe)
-        recordDecision('videos_removed')
+      if (pe && (media === 'audio' || media === 'videos')) {
+        removePathMedia(host, run, turn, pe, media)
+        recordDecision(media === 'audio' ? 'audio_removed' : 'videos_removed')
         continue
       }
 
@@ -449,7 +477,7 @@ export async function* sendTurn(
       const raw = (err as { cause?: unknown }).cause
       log.warn('agent', `请求失败：${raw instanceof Error ? raw.message : pe.message}`, {
         turn: run.requestTurn,
-        retry: retryIndex,
+        retry: ledger.sendIndex - 1,
         code,
         errno: String((raw as { code?: unknown })?.code ?? '-'),
         events: probe.providerEvents,
@@ -593,83 +621,47 @@ export async function* sendTurn(
   }
 }
 
-/** 被拒的请求可能因哪种媒体被拒：视频先于图片（`rejectedForVideos`）；与媒体无关时为 null。 */
+/** 只对实际发出的媒体执行原样复核。明确的音频错误不得使其他媒体被逐项移除。 */
 function mediaRejectionOf(
+  sent: ReadonlySet<string>,
+  pe: ProviderError,
+): 'audio' | 'videos' | 'images' | null {
+  if (pe.code !== 'invalid_request' || (pe.status !== 400 && pe.status !== 422)) return null
+  const detail = [pe.detail?.providerParam, pe.detail?.providerCode, pe.message].join(' ')
+  if (/audio|音频/i.test(detail)) return sent.has('audio') ? 'audio' : null
+  if (sent.has('audio')) {
+    if (sent.has('video') && /video|视频/i.test(detail)) return 'videos'
+    if (sent.has('image') && /image|图片|图像/i.test(detail)) return 'images'
+    return 'audio'
+  }
+  if (sent.has('video')) return 'videos'
+  return sent.has('image') ? 'images' : null
+}
+
+/** 音视频均保留原路径。移除后重发成功才写入对应的执行事实。 */
+function removePathMedia(
+  host: LoopHost,
   run: RunState,
   turn: TurnState,
   pe: ProviderError,
-): 'videos' | 'images' | null {
-  if (rejectedForVideos(run, turn, pe)) return 'videos'
-  if (rejectedForImages(run, turn, pe)) return 'images'
-  return null
-}
-
-/**
- * 被拒的请求是否按「接口拒绝视频」处理：provider 以 400 / 422 拒绝、本次请求含原生发送的视频、本 run 尚未停止发送视频。
- *
- * 先于图片判定：接受视频输入的接口比接受图片的少，同一请求中两者都有时先移除视频；重发仍被拒时再按图片判定。
- * 已在模型规格中写明的限制（时长范围）发送前即改为抽帧（`runDensity`），本判定处理规格中没有写明的拒绝原因。
- * 其余约定同 `rejectedForImages`。
- */
-function rejectedForVideos(run: RunState, turn: TurnState, pe: ProviderError): boolean {
-  const rule = run.density.video
-  return (
-    pe.code === 'invalid_request' &&
-    (pe.status === 400 || pe.status === 422) &&
-    !run.videosRejected &&
-    rule !== null &&
-    turn.req.messages.some(
-      (m) =>
-        Array.isArray(m.content) &&
-        m.content.some((b) => {
-          if (b.type !== 'video' || b.source.kind !== 'path') return false
-          const meta = videoMetaOf(b.source.path)
-          const upload = run.adapter.transmits.mediaUploadAbove
-          return meta !== null && videoDelivery(meta, rule, upload) !== 'frames'
-        }),
-    )
-  )
-}
-
-/**
- * ── 接口拒绝视频：改为抽取关键帧后重发一次 ──
- *
- * 与 `removeImages` 相同：被拒的事实连同接口返回的原因作为执行事实提供给模型，本 run 随即停止原生发送视频
- * （本轮密度的 `video` 置为 null，物化时视频替换为指向 `read_file` 抽帧的说明），请求按同一装配重建。
- * 重发被接口接受后才写入执行事实（`settleRejectionNotices`），其中的接口名与模型 id 是之后的 run 停止原生发送视频的判据。
- */
-function removeVideos(host: LoopHost, run: RunState, turn: TurnState, pe: ProviderError): void {
-  run.videosRejected = true
-  run.density = { ...run.density, video: null }
+  media: 'audio' | 'videos',
+): void {
+  const audio = media === 'audio'
+  if (audio) run.audioRejected = true
+  else run.videosRejected = true
+  run.density = { ...run.density, [audio ? 'audio' : 'video']: null }
   const reason = (pe.message.split(NEWLINE)[0] ?? '').trim().replace(/[，。,.;；]+$/u, '')
+  const kind = audio ? '音频' : '视频'
   const text =
-    `包含视频的请求被接口拒绝，接口返回 ${reason}。本会话此后发往该接口的请求不直接携带视频；` +
-    '需要画面时用 read_file 读取视频的路径，将按时间抽取若干帧。'
+    `包含${kind}的请求被接口拒绝，接口返回 ${reason}。本会话此后发往该接口的请求不直接携带${kind}；` +
+    (audio
+      ? '需要声音内容时可在本地转写或请用户提供文字稿。'
+      : '需要画面时用 read_file 读取视频的路径，将按时间抽取若干帧。')
   const seq = run.nextSeq()
   run.pushNotice(text, seq)
-  run.pendingVideosNotice = { seq, text }
+  run.pendingMediaNotices.push({ seq, text, field: audio ? 'audioRejected' : 'videosRejected' })
   turn.req = host.buildRequest(run)
   turn.breakdown = breakdownOf(turn.req, run.density, run.adapter.spec)
-}
-
-/**
- * 被拒的请求是否按「接口拒绝图片」处理：provider 以 400 / 422 拒绝、本次请求含图像块、本 run 尚未停止发送图片。
- *
- * 不按报错文字判断：各第三方接口的措辞不同。判断有误且移除图片后的重发成功时，本会话此后不再向该模型发送图片，
- * 因此调用方先原样重发一次（`media_recheck`），连续两次被拒才移除。移除后重发仍被拒时 `imagesRejected` 已为 true，
- * 按不可重发的错误结束本轮。模型声明不接受图片时（`vision === false`），图片已在物化时替换为说明，被拒与图片无关。
- *
- * 不要放宽为全部 `invalid_request`：413 同属该码，原因是请求体大小，移除图片后重发虽然成功，
- * 记录的「接口拒绝图片」却不成立，本会话会在该接口上停止发送图片。
- */
-function rejectedForImages(run: RunState, turn: TurnState, pe: ProviderError): boolean {
-  return (
-    pe.code === 'invalid_request' &&
-    (pe.status === 400 || pe.status === 422) &&
-    !run.imagesRejected &&
-    run.adapter.spec.vision !== false &&
-    turn.req.messages.some(hasImage)
-  )
 }
 
 function hasImage(m: WireMessage): boolean {
@@ -709,21 +701,19 @@ function removeImages(host: LoopHost, run: RunState, turn: TurnState, pe: Provid
 }
 
 /**
- * 移除视频或图片后的重发已被接口接受：写入执行事实；图片另标记未送达的工具 step。
- * 视频按路径保留在执行记录中，不标记：之后的请求中它们被替换为指向 `read_file` 抽帧的说明。
+ * 移除媒体后的重发已被接口接受：写入执行事实；图片另标记未送达的工具 step。
+ * 音视频按路径保留在执行记录中，之后的请求中替换为说明。
  */
 function* settleRejectionNotices(
   host: LoopHost,
   run: RunState,
 ): Generator<AgentEvent, void, unknown> {
   const { input, persist, adapter } = run
-  const videos = run.pendingVideosNotice
-  if (videos) {
-    run.pendingVideosNotice = null
-    persist.landUserStep(input.runId, videos.seq, {
-      text: videos.text,
+  for (const { seq, text, field } of run.pendingMediaNotices.splice(0)) {
+    persist.landUserStep(input.runId, seq, {
+      text,
       notice: true,
-      videosRejected: { provider: host.deps.providerName ?? '', model: adapter.spec.id },
+      [field]: { provider: host.deps.providerName ?? '', model: adapter.spec.id },
     })
   }
   const pending = run.pendingImagesNotice
@@ -748,6 +738,7 @@ async function* consumeStream(
   stream: AsyncIterable<ProviderEvent>,
   probe: StreamProbe,
   resends: number,
+  ledger: { sendIndex: number },
 ): AsyncGenerator<AgentEvent, void, unknown> {
   const { adapter, input, persist, usage } = run
   for await (const ev of stream) {
@@ -775,7 +766,7 @@ async function* consumeStream(
         persist.markRequestContent(turn.requestId, ev.at, kind, visible)
       }
     }
-    if (input.signal.aborted) break
+    if (input.signal.aborted && ev.type !== 'usage') break
 
     switch (ev.type) {
       case 'response_reasoning': {
@@ -808,6 +799,19 @@ async function* consumeStream(
         }
         break
       case 'request_prepared': {
+        if (ev.continuation) {
+          // 续接沿用当前逻辑步骤，前一笔 HTTP 不写入会话锚点。下一笔的诊断和内容归属新请求。
+          persist.settleRequest(turn.requestId, 'received', turn.turnUsage, null, turn.rawStop)
+          run.requestTurn++
+          ledger.sendIndex = 0
+          probe.providerEvents = 0
+          probe.recordedFirstEvent = false
+          turn.open = null
+          turn.pendingText = ''
+          turn.measured = ev.measuredInputTokens
+          openRequest(host, run, turn, ledger, ev.continuation, run.meter(turn.measured).tokens)
+          yield markSent(run, turn, resends)
+        }
         if (ev.wirePrefix) {
           const routeKey = wirePrefixRouteKey(host.deps.providerName, adapter.kind, adapter.spec.id)
           const comparison = compareWirePrefix(run.lastWirePrefix, {
@@ -868,7 +872,7 @@ async function* consumeStream(
       }
       case 'usage': {
         turn.turnUsage = ev.usage
-        mergeUsage(usage, ev.usage, adapter, run.turnIndex)
+        mergeUsage(usage, ev.usage, adapter, run.requestTurn)
         persist.saveUsage(input.runId, usage)
         yield { type: 'usage', runId: input.runId, usage: structuredClone(usage) }
         break

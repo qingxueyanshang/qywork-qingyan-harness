@@ -50,7 +50,10 @@ const measured = JSON.parse(
 }
 
 /** 只有一项系数非零的系数表，用于锁定单项计数；图片每 token 一像素、没有上下限与固定开销，没有视频规则。 */
-function only(feature: Exclude<keyof TokenDensity, 'image' | 'video'>, value = 1): TokenDensity {
+function only(
+  feature: Exclude<keyof TokenDensity, 'image' | 'video' | 'audio'>,
+  value = 1,
+): TokenDensity {
   const zero: TokenDensity = {
     cjk: 0,
     rareCjk: 0,
@@ -68,6 +71,30 @@ function only(feature: Exclude<keyof TokenDensity, 'image' | 'video'>, value = 1
   }
   return { ...zero, [feature]: value }
 }
+
+test('独立音频按时长计数，客户端视频仅计引用，不按时长或音轨计数', () => {
+  const d = lookupModel('gpt-6.3-astra', 'openai_responses').density
+  const audio = (seconds: number) => ({
+    type: 'audio' as const,
+    mimeType: 'audio/mp4',
+    source: { kind: 'path' as const, path: 'file.m4a' },
+    meta: { bytes: 123456, seconds },
+  })
+  expect(estimateContent([audio(60)], d)).toBe(600)
+  expect(estimateContent([audio(1200)], d)).toBe(12000)
+  expect(estimateContent([audio(1201)], d)).toBe(0)
+  expect(estimateContent([audio(60)], D)).toBe(0)
+  const meta = {
+    bytes: 1_000_000_000,
+    seconds: 7200,
+    audio: true,
+    size: { width: 3840, height: 2160 },
+  }
+  const cost = estimateVideo(meta, d)
+  expect(cost).toBeGreaterThan(0)
+  expect(cost).toBeLessThan(100)
+  expect(cost).toBe(estimateVideo({ ...meta, seconds: 1, audio: false }, d))
+})
 
 describe('词法计数', () => {
   test('空值一律为 0', () => {

@@ -6,6 +6,8 @@
 import { statSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import type {
+  AudioMeta,
+  AudioRule,
   ChatRequest,
   ContentBlock,
   EstimationSpec,
@@ -22,6 +24,7 @@ import type {
   WireMessage,
 } from '@qywork/ai'
 import {
+  audioOutOfRange,
   computeCost,
   diagnosticEndpoint,
   estimateJson,
@@ -35,9 +38,10 @@ import {
   videoOutOfRange,
 } from '@qywork/ai'
 import type { ContextBreakdown, ProviderRequestConfiguration, RunUsage } from '@qywork/core'
-import { COMPACT_TRIGGER_FLOOR, compactTierOf, emptyBreakdown } from '@qywork/core'
+import { COMPACT_TRIGGER_FLOOR, compactTierOf, emptyBreakdown, mimeOf } from '@qywork/core'
 import { type EnvelopeItem, isStoredToolImage } from '@qywork/store'
 import { IMAGES_OMITTED } from '../compaction.ts'
+import { audioMetaOf } from '../media-duration.ts'
 import type { SinkPort, ToolRegistry } from '../registry.ts'
 import { videoMetaOf } from '../video-meta.ts'
 import { THUMBNAIL_BYTES, thumbnailOf } from './thumbnail.ts'
@@ -190,12 +194,15 @@ export function mergeUsage(
  * 非加密哈希已足够：它只判定两行是否为同一请求的重复，不承担安全语义。
  * 加密哈希会使每次装配多耗费数毫秒。
  */
-export function payloadSnapshotOf(req: ChatRequest): { hash: string; bytes: number } {
+export function payloadSnapshotOf(
+  req: ChatRequest,
+  video?: VideoRule | null,
+): { hash: string; bytes: number } {
   // 该序列化结果用于计算指纹；在同一字符串上读取字节数，避免为测量再次遍历长历史。
   const serialized = JSON.stringify([req.system, req.messages, req.tools])
   return {
     hash: Bun.hash(serialized).toString(36),
-    bytes: Buffer.byteLength(serialized) + referenceExpansion(req),
+    bytes: Buffer.byteLength(serialized) + referenceExpansion(req, video),
   }
 }
 
@@ -206,16 +213,15 @@ const BASE64_SOURCE_FRAME = JSON.stringify({ kind: 'base64', data: '' }).length
  *
  * `requestBytes` 记录的是模型可见请求主体的大小，引用块按引用本身计时，带图请求只记录数十字节，
  * 请求体大小与响应头时间、413 拒绝之间的对照因此失效。
- * 路径引用按文件编码后的大小计：内联发送时即实际字节，上传后发送地址或改为抽帧时请求体更小，此时该值是上界。
- * 带视频的请求，占用锚点的准入（`turn-end.ts` 的 `inputLimit`）以该值作为输入 token 数的上限，不要把路径引用改为按引用本身计：
- * 带长视频的请求的真实回执会超过上限而不被采用，视频的占用从此无法计入读数。
+ * 客户端视频只计引用，其余路径按文件编码后的大小计；上传为地址或改为抽帧时该值是上界。
  */
-function referenceExpansion(req: ChatRequest): number {
+function referenceExpansion(req: ChatRequest, video?: VideoRule | null): number {
   let extra = 0
   for (const m of req.messages) {
     if (typeof m.content === 'string' || !m.content) continue
     for (const b of m.content) {
       if (b.type === 'text') continue
+      if (b.type === 'video' && video && 'referenceTokens' in video) continue
       const bytes =
         b.source.kind === 'resource'
           ? b.source.bytes
@@ -469,10 +475,10 @@ export function toolMessageContent(
  * 工具结果的模型可见内容。
  *
  * 信封 JSON 不得改动：估算（`breakdownOf`）与收纳（`condenseMessage`）都依赖解析它。
- * 附带文本块（`textsOf`）、图片与视频依次作为并列的内容块放在信封之后，不写入信封。
+ * 附带文本块、图片、视频与音频依次作为内容块放在信封之后，不写入信封。
  *
- * 图像块使用正文库引用（或尚未写入账本的 base64），视频块带路径与容器索引中的元数据（`videoMetaOf`，同步读取并缓存），
- * 均不读取正文，因此本函数是同步的，投影侧（`runtime/transcript.ts` 的 `toolContent`）才能用同一形状重建历史：
+ * 图像块使用正文库引用或 base64，音视频块带路径与同步读取的元数据。
+ * 本函数须为同步函数，投影侧（`runtime/transcript.ts` 的 `toolContent`）才能用同一形状重建历史：
  * 投影侧有一个同步调用方（压缩的单元装配），读取正文会使整条调用链变为 async。
  *
  * 两侧必须逐字同形。形状不同时，同一次调用在本轮与下一轮的内容不一致，
@@ -485,7 +491,8 @@ export function toolResultContent(
   const texts = textsOf(data)
   const images = imagesOf(data)
   const videos = videosOf(data)
-  if (!texts.length && !images.length && !videos.length) return envelope
+  const audios = audiosOf(data)
+  if (!texts.length && !images.length && !videos.length && !audios.length) return envelope
   return [
     { type: 'text', text: envelope },
     ...texts,
@@ -496,6 +503,14 @@ export function toolResultContent(
         mimeType: v.mime,
         source: { kind: 'path', path: v.path },
         meta: videoMetaOf(v.path),
+      }),
+    ),
+    ...audios.map(
+      ({ path, mime }): ContentBlock => ({
+        type: 'audio',
+        mimeType: mime,
+        source: { kind: 'path', path },
+        meta: audioMetaOf(path),
       }),
     ),
   ]
@@ -544,14 +559,23 @@ export function textsOf(data: Record<string, unknown> | undefined): DeclaredText
 export function videosOf(
   data: Record<string, unknown> | undefined,
 ): { path: string; mime: string }[] {
-  const raw = data?.videos
+  return mediaPathsOf(data?.videos, 'video/mp4')
+}
+
+export function audiosOf(
+  data: Record<string, unknown> | undefined,
+): { path: string; mime: string }[] {
+  return mediaPathsOf(data?.audios)
+}
+
+function mediaPathsOf(raw: unknown, fallback?: string): { path: string; mime: string }[] {
   if (!Array.isArray(raw)) return []
   const out: { path: string; mime: string }[] = []
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue
     const { path, mime } = item as { path?: unknown; mime?: unknown }
     if (typeof path === 'string' && path) {
-      out.push({ path, mime: typeof mime === 'string' ? mime : 'video/mp4' })
+      out.push({ path, mime: typeof mime === 'string' ? mime : (fallback ?? mimeOf(path)) })
     }
   }
   return out
@@ -601,10 +625,20 @@ export type VideoDelivery = 'inline' | 'upload' | 'frames'
 export function runDensity(
   adapter: Pick<LlmAdapter, 'spec' | 'transmits'>,
   videosRejected = false,
+  audioRejected = false,
 ): TokenDensity {
-  const { density, video, videoSeconds } = adapter.spec
+  const { density: declared, video, videoSeconds, audio } = adapter.spec
+  const density =
+    declared.audio && (audioRejected || !audio || !adapter.transmits.audio)
+      ? { ...declared, audio: null }
+      : declared
   if (!density.video) return density
-  if (videosRejected || !video || adapter.transmits.video !== true) {
+  if (
+    videosRejected ||
+    !video ||
+    adapter.transmits.video !== true ||
+    ('referenceTokens' in density.video && !adapter.transmits.mediaPaths)
+  ) {
     return { ...density, video: null }
   }
   return {
@@ -613,7 +647,7 @@ export function runDensity(
       ...density.video,
       accepts: {
         maxBytes:
-          adapter.transmits.mediaUploadAbove !== undefined
+          'referenceTokens' in density.video || adapter.transmits.mediaUploadAbove !== undefined
             ? Number.POSITIVE_INFINITY
             : MEDIA_RETAIN_HIGH_BYTES,
         minSeconds: videoSeconds?.min ?? 0,
@@ -635,7 +669,9 @@ export function videoDelivery(
   uploadAbove: number | undefined,
 ): VideoDelivery {
   if (!rule || videoOutOfRange(meta, rule.accepts)) return 'frames'
-  return uploadAbove !== undefined && meta.bytes > uploadAbove ? 'upload' : 'inline'
+  return 'referenceTokens' in rule || (uploadAbove !== undefined && meta.bytes > uploadAbove)
+    ? 'upload'
+    : 'inline'
 }
 
 /** 视频超出原生发送范围的原因，写给模型；在范围内时为 null。 */
@@ -662,7 +698,12 @@ const VIDEO_FRAMES_HINT = '需要画面时用 read_file 读取此路径，将按
  * 不要改为一律按文件大小计：上传后发送地址的大视频会被计为数十 MB，在下一步即被换出，模型只能读取一次。
  */
 function blockBytes(b: ContentBlock, caps: InputMediaCapabilities): number {
-  if (b.type !== 'image' && b.type !== 'video') return 0
+  if (b.type === 'text') return 0
+  if (b.type === 'audio') {
+    if (!caps.audio) return 0
+    const meta = audioMetadata(b)
+    return meta && !audioCause(meta, b.mimeType, caps.audio) ? meta.bytes : 0
+  }
   if (b.type === 'image' && caps.image === false) return 0
   if (b.type === 'video' && !caps.video) return 0
   if (b.source.kind === 'base64') return Math.floor((b.source.data.length * 3) / 4)
@@ -696,9 +737,10 @@ export function mediaBytes(m: WireMessage, caps: InputMediaCapabilities): number
  */
 export function thumbnailBytes(m: WireMessage, caps: InputMediaCapabilities): number {
   if (typeof m.content === 'string' || !m.content) return 0
-  if (m.content.some((b) => b.type === 'video')) return 0
+  if (m.content.some((b) => b.type === 'video' && blockBytes(b, caps) > 0)) return 0
   let total = 0
-  for (const b of m.content) total += Math.min(blockBytes(b, caps), THUMBNAIL_BYTES)
+  for (const b of m.content)
+    if (b.type === 'image') total += Math.min(blockBytes(b, caps), THUMBNAIL_BYTES)
   return total
 }
 
@@ -802,9 +844,15 @@ export const IMAGES_REDUCED = `此图像此前已按原尺寸随请求发送给�
  * 输出必须逐字稳定，且无媒体时返回原引用：投影在每次构造请求时都会执行，输出不稳定会使缓存
  * 断点之前的字节每次都变化。
  */
-export function omitImages(m: WireMessage, level: MediaLevel): WireMessage {
+export function omitImages(
+  m: WireMessage,
+  level: MediaLevel,
+  caps?: InputMediaCapabilities,
+): WireMessage {
   if (typeof m.content === 'string' || !m.content) return m
-  if (!m.content.some((b) => b.type === 'image' || b.type === 'video')) return m
+  const included = (b: ContentBlock) =>
+    b.type === 'image' || (b.type === 'video' && (!caps || blockBytes(b, caps) > 0))
+  if (!m.content.some(included)) return m
   const reduce = (b: ContentBlock): ContentBlock =>
     b.type === 'image' ? { ...b, thumbnail: true } : b
   if (m.role === 'user') {
@@ -814,7 +862,7 @@ export function omitImages(m: WireMessage, level: MediaLevel): WireMessage {
         content: [{ type: 'text', text: ATTACHMENT_IMAGES_REDUCED }, ...m.content.map(reduce)],
       }
     }
-    const rest = m.content.filter((b) => b.type !== 'image' && b.type !== 'video')
+    const rest = m.content.filter((b) => !included(b))
     return { ...m, content: [{ type: 'text', text: ATTACHMENT_MEDIA_OMITTED }, ...rest] }
   }
   if (m.role !== 'tool') return m
@@ -835,8 +883,8 @@ export function omitImages(m: WireMessage, level: MediaLevel): WireMessage {
     }
   }
   const omitted = JSON.stringify({ ...address, ...env, images_omitted: IMAGES_OMITTED })
-  const texts = m.content.filter((b) => b.type === 'text' && b !== text)
-  return { ...m, content: texts.length ? [{ type: 'text', text: omitted }, ...texts] : omitted }
+  const rest = m.content.filter((b) => b !== text && !included(b))
+  return { ...m, content: rest.length ? [{ type: 'text', text: omitted }, ...rest] : omitted }
 }
 
 /** 只替换本次投影中重复的完整加载回执，不改变步骤原文。摘要和收纳后的信封不能作为版本依据。 */
@@ -970,28 +1018,24 @@ export function assembleMessages(
   const mediaCaps =
     rules.caps.recoveryBytes === undefined ? { ...rules.caps, image: false } : rules.caps
   const evicted = evictedMedia(visible, mediaCaps, rules.caps.recoveryBytes)
-  const scoped = evicted.size
+  const retained = evicted.size
     ? visible.map((m, i) => {
         const level = evicted.get(i)
-        if (!level) return m
-        if (
-          rules.caps.recoveryBytes === undefined &&
-          Array.isArray(m.content) &&
-          m.content.some((b) => b.type === 'image')
-        ) {
-          // 混合结果在普通请求中只换出视频，保留同条消息中的图片与文字。
+        if (!level || !Array.isArray(m.content)) return m
+        // 只换出计入本次预算的音视频。客户端视频引用与同条消息中的未超限图片不受影响。
+        const content = m.content.map((b): ContentBlock => {
+          if ((b.type !== 'audio' && b.type !== 'video') || !blockBytes(b, mediaCaps)) return b
+          const path = b.source.kind === 'path' ? ` ${b.source.path}` : ''
           return {
-            ...m,
-            content: m.content.map((b) =>
-              b.type === 'video'
-                ? { type: 'text' as const, text: '历史视频已移出，需要时按原路径重新读取。' }
-                : b,
-            ),
+            type: 'text',
+            text: `历史${b.type === 'audio' ? '音频' : '视频'}${path} 已移出，需要时用 read_file 按原路径重新读取。`,
           }
-        }
-        return omitImages(m, level)
+        })
+        if (rules.caps.recoveryBytes === undefined) return { ...m, content }
+        return omitImages({ ...m, content }, level, mediaCaps)
       })
     : visible
+  const scoped = projectAudio(retained, rules.caps)
   const projected = projectVisibleReads(
     attachLoadedTools(projectLoadResults(scoped), rules.definitions),
     rules.caps.image !== false,
@@ -1048,8 +1092,9 @@ export function imagesOf(
 export function envelopeResult(
   data: Record<string, unknown> | undefined,
 ): Record<string, unknown> | undefined {
-  if (!data || !('images' in data || 'videos' in data || 'texts' in data)) return data
-  const { images: _bytes, videos: _paths, texts: _texts, ...rest } = data
+  if (!data || !('images' in data || 'videos' in data || 'audios' in data || 'texts' in data))
+    return data
+  const { images: _bytes, videos: _paths, audios: _audio, texts: _texts, ...rest } = data
   return Object.keys(rest).length ? rest : undefined
 }
 
@@ -1067,6 +1112,9 @@ export interface InputMediaCapabilities {
   video: VideoRule | null
   /** 接口拒绝了包含视频的请求（`RunState.videosRejected`）。为 true 时 `video` 为 null，替换说明不同。 */
   videoRejected?: true
+  audio?: AudioRule | null
+  audioRejected?: true
+  audioTooLarge?: true
   mediaPaths?: boolean
   /** 本地路径媒体超过该字节数时由适配器上传，请求中只带地址；缺失表示一律内联。 */
   mediaUploadAbove?: number
@@ -1085,6 +1133,7 @@ export function mediaCapabilitiesOf(
     density: TokenDensity
     imagesRejected: boolean
     videosRejected: boolean
+    audioRejected?: boolean
     recoveryBytes?: number | undefined
   },
 ): InputMediaCapabilities {
@@ -1094,14 +1143,84 @@ export function mediaCapabilitiesOf(
     ...(run.recoveryBytes !== undefined ? { recoveryBytes: run.recoveryBytes } : {}),
     ...(run.imagesRejected ? { imageRejected: true as const } : {}),
     video: run.density.video,
+    audio:
+      adapter.spec.audio && adapter.transmits.audio && !run.audioRejected
+        ? (run.density.audio ?? null)
+        : null,
+    ...(run.audioRejected ? { audioRejected: true as const } : {}),
+    ...(adapter.spec.audio && adapter.transmits.audio && !run.audioRejected && !run.density.audio
+      ? { audioTooLarge: true as const }
+      : {}),
     ...(run.videosRejected ? { videoRejected: true as const } : {}),
     mediaPaths: adapter.transmits.mediaPaths === true,
     ...(upload !== undefined ? { mediaUploadAbove: upload } : {}),
   }
 }
 
+/** 独立音频的投递判定。读取工具和附件物化共用限制与后续指引。 */
+export function audioCause(
+  meta: AudioMeta | null,
+  mime: string,
+  rule: AudioRule | null | undefined,
+  rejected = false,
+): string | null {
+  if (mime === 'audio/pcm') return '裸 PCM 未提供采样率，请先确认采样率与声道等参数并转换为 WAV'
+  if (!rule)
+    return `${rejected ? '接口拒绝音频输入' : '当前模型或接口不接受音频输入'}，请在本地转写或请用户提供文字稿`
+  if (!meta || !meta.bytes) return '文件为空或已不存在，请核对路径'
+  const cause = audioOutOfRange(meta, mime, rule)
+  if (cause === 'format') return '音频格式不受支持，请先转换为 WAV 或 MP3'
+  if (cause === 'long') return `时长超过 ${rule.maxSeconds / 60} 分钟，请先分段再用 read_file 读取`
+  if (cause === 'bytes')
+    return `音频 data URL 超过 ${rule.maxDataUrlBytes / 1024 / 1024} MiB，请压缩或分段后再用 read_file 读取`
+  return null
+}
+
+type AudioBlock = Extract<ContentBlock, { type: 'audio' }>
+function audioMetadata(b: AudioBlock): AudioMeta | null {
+  const s = b.source
+  if (s.kind === 'path') return audioMetaOf(s.path)
+  if (s.kind === 'url') return null
+  const bytes = s.kind === 'resource' ? s.bytes : Buffer.byteLength(s.data, 'base64')
+  return { bytes, seconds: b.meta?.seconds ?? null }
+}
+
+/** 先保留最近消息中的音频，同一条内按原顺序分配。先投影再估算，实际读取文件前再次核对。 */
+function projectAudio(messages: WireMessage[], caps: InputMediaCapabilities): WireMessage[] {
+  let room = caps.audio?.maxDecodedBytes ?? 0
+  let out = messages
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]!
+    if (!Array.isArray(m.content) || !m.content.some((b) => b.type === 'audio')) continue
+    const content = m.content.map((b): ContentBlock => {
+      if (b.type !== 'audio') return b
+      const path = b.source.kind === 'path' ? b.source.path : ''
+      const meta = caps.audio ? audioMetadata(b) : null
+      const cause = caps.audioTooLarge
+        ? '请求体过大，请压缩或分段后再读取'
+        : audioCause(
+            meta,
+            path && mimeOf(path) === 'audio/pcm' ? 'audio/pcm' : b.mimeType,
+            caps.audio,
+            caps.audioRejected,
+          )
+      if (!cause && meta && meta.bytes <= room) {
+        room -= meta.bytes
+        return { ...b, meta }
+      }
+      const why =
+        cause ??
+        `音频经 base64 解码后合计超过 ${caps.audio!.maxDecodedBytes / 1024 / 1024} MiB，请分批读取`
+      return { type: 'text', text: `［音频${path ? ` ${path}` : ''}：未发送音频内容，${why}］` }
+    })
+    if (out === messages) out = messages.slice()
+    out[i] = { ...m, content }
+  }
+  return out
+}
+
 /**
- * 将 path 与 resource 形态的图片和视频块转换为临时 base64，提供给适配器。标记为缩略图的图片转换为缩略图字节；
+ * 将 path 与 resource 形态的媒体块转换为临时 base64，提供给适配器。标记为缩略图的图片转换为缩略图字节；
  * 已替换为说明的媒体不读取。
  *
  * 只生成副本，不得修改原对象。原地修改会同时造成两个错误：
@@ -1112,7 +1231,7 @@ export function mediaCapabilitiesOf(
  * - `req.messages` 的元素与 `transcript` 是同一批对象，原地修改会使 base64 在
  *   整个 run 期间常驻内存。
  *
- * path 形态只剩视频（用户附件与工具读取的视频）。工具图片在消息中是正文库引用，经 `sink` 读取；
+ * 仅视频可将路径传给适配器。工具图片在消息中是正文库引用，经 `sink` 读取；
  * 附件图片由 `runtime` 的 `withAttachments` 编码为字节。
  *
  * 图片按模型能力裁决；视频按本轮的原生发送范围（`runDensity`），发送方式按 `videoDelivery`。
@@ -1127,7 +1246,7 @@ export async function materialize(
 ): Promise<ChatRequest> {
   if (!req.messages.some((m) => typeof m.content !== 'string')) return req
   const messages = await Promise.all(
-    req.messages.map(async (m) => {
+    projectAudio(req.messages, capabilities).map(async (m) => {
       if (typeof m.content === 'string') return m
       const blocks = await Promise.all(m.content.map((b) => loadBlock(b, capabilities, sink)))
       return { ...m, content: blocks }
@@ -1142,7 +1261,7 @@ async function loadBlock(
   sink: SinkPort | null,
 ): Promise<ContentBlock> {
   if (b.type === 'text') return b
-  const label = b.type === 'image' ? '图片' : '视频'
+  const label = b.type === 'image' ? '图片' : b.type === 'audio' ? '音频' : '视频'
   const where = b.source.kind === 'path' ? `${label} ${b.source.path}` : label
   const note = (why: string): ContentBlock => ({ type: 'text', text: `［${where}：${why}］` })
 
@@ -1164,6 +1283,14 @@ async function loadBlock(
    * 模型不接受原生视频：接受图片且有路径时，说明中指向 `read_file`，它按时间抽帧并返回图片。
    * 用户附件的视频同样经由此分支，不另建抽帧实现：附件与工具读取的视频由同一个入口转换为帧。
    */
+  if (
+    b.type === 'video' &&
+    capabilities.video &&
+    'referenceTokens' in capabilities.video &&
+    (!capabilities.mediaPaths || b.source.kind !== 'path')
+  ) {
+    return note('客户端视频引用需要本地文件路径，未发送视频，请用 read_file 读取本地文件')
+  }
   if (b.type === 'video' && !capabilities.video) {
     const next =
       b.source.kind === 'path' && capabilities.image !== false ? `；${VIDEO_FRAMES_HINT}` : ''
@@ -1203,9 +1330,11 @@ async function loadBlock(
     const info = await stat(path).catch(() => null)
     if (!info?.isFile()) return note('已不存在')
   }
-  if (capabilities.mediaPaths) return b
+  if (b.type === 'video' && capabilities.mediaPaths) return b
   const bytes = await readFile(path).catch(() => null)
   if (!bytes) return note('读取失败')
+  if (b.type === 'audio' && b.meta?.bytes !== bytes.length)
+    return note('文件已变化，未发送音频内容，请重新读取')
   return {
     ...b,
     source: { kind: 'base64', data: bytes.toString('base64') },

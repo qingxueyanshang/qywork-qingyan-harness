@@ -1,5 +1,5 @@
 /**
- * 使用对话模型的生成类别（`art`、`text`）共用的一次请求：选定卡片的对话模型，不带工具发送一条用户消息，
+ * 使用对话模型的生成类别（`art`、`text`）共用的一次请求：选定卡片的对话模型，不带会话工具发送一条用户消息，
  * 取得回复全文后交给该类别转为产物。各类别只提供系统提示词、用户消息与回复的取用方式（`ChatGeneration`）。
  * 参考视频的发送方式在此统一决定（`videoBlocks`），各类别只决定它们在消息中的位置。
  *
@@ -32,7 +32,6 @@ import {
   type MediaFile,
   type MediaInput,
   ProviderError,
-  type ProviderUsage,
 } from '@qywork/ai'
 import {
   CHAT_MENTION,
@@ -59,6 +58,7 @@ import {
   resolveModel,
   savedDisplayName,
 } from '../config.ts'
+import { videoReaderFor } from '../session/video-reader.ts'
 
 /** 回复转为产物的结果。`ok: false` 的 `message` 不含模型名称，由调用方在前面加上。 */
 export type ChatReply =
@@ -77,7 +77,7 @@ export interface ChatGeneration {
 }
 
 /**
- * 装配方提供的依赖。`office` 用于模型不接受原生视频时抽帧（Office 的 Python worker）；没有时这类视频无法发送，该次生成失败。
+ * `office` 提供按需读取视频片段与按画面变化抽帧的本地解码能力。
  */
 export interface ChatDeps {
   onSpend?: (spend: MediaSpend) => void
@@ -120,7 +120,7 @@ export function resolveChatModel(
 
 /**
  * 一段参考视频的内容块。发送方式与会话读取视频的判定相同（`videoDelivery`）：在模型的原生范围内时为视频块，
- * 发送前由 `materialize` 内联或由适配器上传；否则经 Office worker 按画面变化抽帧，帧作为图片发送。
+ * 按接口能力内联、上传或按需读取；否则经 Office worker 按画面变化抽帧，帧作为图片发送。
  * 两种方式都先写明名称、时长与画面尺寸。无法发送时返回原因。
  */
 async function videoBlocks(
@@ -242,6 +242,7 @@ export async function runChatGeneration(
     ...(target.headers ? { headers: target.headers } : {}),
     ...(target.spec ? { spec: target.spec } : {}),
     ...(target.transport ? { transport: target.transport } : {}),
+    ...videoReaderFor(deps.office, call.workspaceRoot, config, signal),
   })
   const videos = new Map<MediaInput, ContentBlock[]>()
   for (const input of call.inputs) {
@@ -259,7 +260,7 @@ export async function runChatGeneration(
     if (typeof blocks === 'string') return { ok: false, message: blocks }
     videos.set(input, blocks)
   }
-  // 原生发送的视频以路径给出，`materialize` 按适配器读取字节或保留路径交给适配器上传，与会话的请求相同。
+  // 原生视频以路径给出，`materialize` 按适配器读取字节或保留路径，与会话的请求相同。
   const density = runDensity(adapter)
   const req: ChatRequest = await materialize(
     {
@@ -276,7 +277,7 @@ export async function runChatGeneration(
 
   const label = named(target)
   let text = ''
-  let usage: ProviderUsage | null = null
+  let receivedUsage = false
   let truncated = false
   /** 接口拒答时附带的说明。拒答的回复没有可用的正文，生成失败时以它作为原因。 */
   let refusal: string | null = null
@@ -289,8 +290,22 @@ export async function runChatGeneration(
       release = granted
       for await (const ev of adapter.stream(req)) {
         if (ev.type === 'text_delta') text += ev.delta
-        else if (ev.type === 'usage') usage = ev.usage
-        else if (ev.type === 'done') {
+        else if (ev.type === 'usage') {
+          // 视频读取可产生多次请求。每笔独立选取价格档位，后续中止不撤销已收到的用量。
+          receivedUsage = true
+          const spend: MediaSpend = {
+            kind: adapter.kind,
+            provider: target.provider,
+            model: target.model,
+            output,
+            quantity: ev.usage.outputTokens,
+            cost: computeCost(adapter.spec, ev.usage),
+            currency: adapter.spec.pricing.currency ?? 'USD',
+            at: Date.now(),
+          }
+          onSpend?.(spend)
+          call.onSpend?.(spend)
+        } else if (ev.type === 'done') {
           truncated = ev.stopReason === 'max_tokens'
           refusal = ev.stopReason === 'refusal' ? (ev.refusal?.explanation ?? null) : null
         }
@@ -300,22 +315,6 @@ export async function runChatGeneration(
       release?.(concurrencyRejected(err) ? 'concurrency_rejected' : 'failed')
       if (signal.aborted || !(err instanceof ProviderError)) throw err
       failed = err
-    } finally {
-      // 对话接口按 token 计费，回复不完整同样计费：收到用量即记账。收到用量的请求不重发，用量只记一次。
-      if (usage) {
-        const spend: MediaSpend = {
-          kind: adapter.kind,
-          provider: target.provider,
-          model: target.model,
-          output,
-          quantity: usage.outputTokens,
-          cost: computeCost(adapter.spec, usage),
-          currency: adapter.spec.pricing.currency ?? 'USD',
-          at: Date.now(),
-        }
-        onSpend?.(spend)
-        call.onSpend?.(spend)
-      }
     }
     if (!failed) break
     /*
@@ -325,7 +324,7 @@ export async function runChatGeneration(
      */
     if (
       text ||
-      usage ||
+      receivedUsage ||
       failed.usage ||
       !transientErrorCode(failed.code) ||
       resends >= RESEND_LIMIT

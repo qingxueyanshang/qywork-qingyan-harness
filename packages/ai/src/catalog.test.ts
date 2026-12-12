@@ -572,6 +572,19 @@ describe('输出上限说明', () => {
   })
 })
 
+test('独立音频与客户端视频引用只用于 GPT-6.3 Astra 的 Responses 协议', () => {
+  expect(
+    builtinCatalog()
+      .filter((m) => m.audio)
+      .map((m) => `${m.provider}:${m.id}`),
+  ).toEqual(['openai_responses:gpt-6.3-astra'])
+  const chat = lookupModel('gpt-6.3-astra', 'openai_chat_completions')
+  expect(chat.audio).toBeUndefined()
+  expect(chat.density.audio).toBeUndefined()
+  expect(chat.video).toBe(false)
+  expect(chat.density.video).toBeNull()
+})
+
 describe('视频输入', () => {
   test('完整内置目录只放行官方协议与当前适配器都支持的模型', () => {
     const supported = builtinCatalog()
@@ -601,6 +614,7 @@ describe('视频输入', () => {
         'openai_chat_completions:qwen3.8-omni-flash',
         'openai_chat_completions:qwen4-max',
         'openai_chat_completions:step-5-preview',
+        'openai_responses:gpt-6.3-astra',
       ].sort(),
     )
   })
@@ -820,7 +834,11 @@ describe('长上下文阶梯价', () => {
 
   test('GPT-6.2 与 GPT-6.3 Astra 沿用 GPT-6 系列实测的估算系数', () => {
     const measured = lookupModel('gpt-6.1-sol', 'openai_responses').density
-    for (const id of ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol']) {
+    const { audio, video, ...common } = lookupModel('gpt-6.3-astra', 'openai_responses').density
+    expect(measured).toEqual({ ...common, video: null })
+    expect(audio?.tokensPerSecond).toBe(10)
+    expect(video).toHaveProperty('referenceTokens')
+    for (const id of ['gpt-6.2-astra', 'gpt-6.2-sol']) {
       expect(lookupModel(id, 'openai_responses').density).toEqual(measured)
     }
   })

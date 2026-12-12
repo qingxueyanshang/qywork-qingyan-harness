@@ -1,14 +1,14 @@
 /**
- * 用户附件转换为 provider 可接受的内容：图片缩放编码为图像块，视频为路径块，正文保留每个附件的名称与路径，
+ * 用户附件转换为 provider 可接受的内容：图片缩放编码为图像块，音视频为路径块，正文保留每个附件的名称与路径，
  * 1 万 token 以上的文本附件另写估算的 token 数。
  */
 
 import { open, readFile, stat } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
-import { videoMetaOf } from '@qywork/agent'
+import { audioMetaOf, videoMetaOf } from '@qywork/agent'
 import { type ContentBlock, DEFAULT_DENSITY } from '@qywork/ai'
 import type { Attachment } from '@qywork/core'
-import { imageSizeOf, isInlineImage, isInlineVideo, mimeOf, toPosixPath } from '@qywork/core'
+import { canvasFileKind, imageSizeOf, mimeOf, toPosixPath } from '@qywork/core'
 import { downscaleNote, readTokens, shrinkImage } from '@qywork/tools'
 
 const NEWLINE = String.fromCharCode(10)
@@ -90,8 +90,8 @@ async function textTokens(path: string, mtimeMs: number, size: number): Promise<
 /**
  * 将附件转换为 provider 可接受的内容。
  *
- * 每一轮的图片都进入内容块，按与工具图片相同的规则缩放编码（`tools` 的 `shrinkImage`）；视频进入路径块并带上
- * 时长与画面尺寸（`videoMetaOf`，供估算），发送前由 `materialize` 读取字节。去留不在此处决定：保留的媒体超过上限时，由装配
+ * 每一轮的图片都进入内容块，按与工具图片相同的规则缩放编码（`tools` 的 `shrinkImage`）；音视频进入路径块并带上
+ * 估算用的元数据，发送前由 `materialize` 读取字节。去留不在此处决定：保留的媒体超过上限时，由装配
  * （`agent` 的 `evictedMedia`）将最早的整批缩小为缩略图或替换为说明。每个附件都在正文中保留一行名称与路径，
  * 媒体被换出之后模型依据这一行找到原文件。
  *
@@ -128,9 +128,19 @@ export async function withAttachments(
     // 提供路径：模型无法读取时 `read_file` 会明确报告越界或不存在，而不是静默失败。
     // 附件路径在本会话中可由 `read_file` 读取（`readOnlyRoots`），缩小发送的截图据此截取局部放大。
     const line = notes.push(`（附件 ${a.name}：${toPosixPath(abs)}）`) - 1
-    // 按扩展名分类，与界面附件入口使用同一判据。
-    // 按 `a.type` 判定会读取历史行中按 mime 计算的旧值，两处结果不一致。
-    if (isInlineVideo(a.path)) {
+    // 旧附件分类可能来自浏览器的 MIME，按路径与 read_file 使用相同判据。
+    const kind = canvasFileKind(a.path)
+    if (mimeOf(a.path).startsWith('audio/')) {
+      const path = toPosixPath(abs)
+      blocks.push({
+        type: 'audio',
+        mimeType: mimeOf(path),
+        source: { kind: 'path', path },
+        meta: audioMetaOf(path),
+      })
+      continue
+    }
+    if (kind === 'video') {
       blocks.push({
         type: 'video',
         mimeType: mimeOf(a.path),
@@ -139,7 +149,7 @@ export async function withAttachments(
       })
       continue
     }
-    if (!isInlineImage(a.path)) {
+    if (kind !== 'image') {
       // 1 万 token 以下的附件不写：大小不影响读取方式，写入只增加每轮重复发送的字节。
       const tokens = await textTokens(abs, info.mtimeMs, info.size)
       if (tokens !== null && tokens >= 10_000) {

@@ -21,6 +21,7 @@
 import { type ImageSize, imageSizeOf } from '@qywork/core'
 import { COMMON_HANZI } from './common-hanzi.ts'
 import type {
+  AudioMeta,
   ChatRequest,
   ContentBlock,
   TextFeatureCounts,
@@ -89,6 +90,37 @@ export interface TokenDensity {
   image: ImageRule
   /** 原生视频的计数规则；`null` 表示该档的视频不原生发送（模型不接受，或本轮不能发送），视频块记 0。 */
   video: VideoRule | null
+  /** 独立音频的计数与内联限制，不适用于视频音轨。 */
+  audio?: AudioRule | null
+}
+
+export interface AudioRule {
+  tokensPerSecond: number
+  maxSeconds: number
+  maxDataUrlBytes: number
+  maxDecodedBytes: number
+}
+
+/** data URL 上限包含 MIME 前缀和补齐后的 base64 字符。 */
+export function audioOutOfRange(
+  meta: AudioMeta,
+  mime: string,
+  rule: AudioRule,
+): 'bytes' | 'long' | 'format' | null {
+  if (!['audio/wav', 'audio/mpeg', 'audio/mp4', 'audio/ogg', 'audio/webm'].includes(mime))
+    return 'format'
+  if (`data:${mime};base64,`.length + 4 * Math.ceil(meta.bytes / 3) > rule.maxDataUrlBytes)
+    return 'bytes'
+  return meta.seconds !== null && meta.seconds > rule.maxSeconds ? 'long' : null
+}
+
+export function estimateAudio(
+  meta: AudioMeta | null | undefined,
+  mime: string,
+  d: TokenDensity,
+): number {
+  if (!meta?.seconds || !d.audio || audioOutOfRange(meta, mime, d.audio)) return 0
+  return Math.ceil(meta.seconds * d.audio.tokensPerSecond)
 }
 
 /**
@@ -114,7 +146,9 @@ export interface ImageRule {
  * 标定方法：同一段文字带与不带一段视频各发一次相减，按合成视频（320×240 至 3840×2160，0.5 秒至 2 小时）与
  * 生成的成片拟合。
  */
-export interface VideoRule {
+export type VideoRule = { referenceTokens: number; accepts: VideoRange } | FrameVideoRule
+
+interface FrameVideoRule {
   framesPerSecond: number
   /** 单段视频最多取的帧数；`Infinity` 表示实测范围内没有上限。 */
   maxFrames: number
@@ -227,8 +261,10 @@ function imageTokens(size: ImageSize | null, r: ImageRule): number {
  */
 export function estimateVideo(meta: VideoMeta | null, d: TokenDensity): number {
   const r = d.video
-  if (!r || !meta || meta.seconds === null || meta.size === null) return 0
-  if (videoOutOfRange(meta, r.accepts)) return 0
+  if (!r || !meta || videoOutOfRange(meta, r.accepts)) return 0
+  // 客户端引用不预发帧或音轨，时长和分辨率不参与首笔估算。
+  if ('referenceTokens' in r) return r.referenceTokens
+  if (meta.seconds === null || meta.size === null) return 0
   const frames = Math.min(r.maxFrames, Math.max(1, Math.round(meta.seconds * r.framesPerSecond)))
   const maxPixels = Math.min(r.frame.maxPixels, r.maxTotalPixels / frames)
   const audio = meta.audio ? Math.round(meta.seconds * r.audioPerSecond) : 0
@@ -401,6 +437,7 @@ export function estimateContent(
     if (block.type === 'text')
       total += block.features ? weigh(block.features, d) : count(block.text, d)
     else if (block.type === 'image') total += estimateImage(imageBlockSize(block), d)
+    else if (block.type === 'audio') total += estimateAudio(block.meta, block.mimeType, d)
     else total += estimateVideo(block.meta, d)
   }
   return total
