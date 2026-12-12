@@ -74,10 +74,12 @@ function Region(props: {
   onShow?: () => void
   children: JSX.Element
 }): JSX.Element {
+  // 内层解除挂起时，外层仍可能保留上一页，内层容器尚未进入页面文档。
+  const outerPending = useContext(RegionPending)
   const [pending, setPending] = createSignal(true)
   return (
     <Suspense fallback={props.fallback}>
-      <RegionPending.Provider value={pending}>
+      <RegionPending.Provider value={() => pending() || (outerPending?.() ?? false)}>
         <Shown
           onShow={() => {
             setPending(false)

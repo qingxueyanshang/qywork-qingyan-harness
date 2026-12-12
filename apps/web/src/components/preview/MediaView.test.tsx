@@ -96,6 +96,48 @@ test('首帧已解码但预览仍挂起时不把播放器移入模板，显示�
   }
 })
 
+test('从画布切换到文件页时，内层预览先就绪也要等文件页显示后再插入播放器', async () => {
+  const { createSignal, render, MediaView, HoldSwitch, host, media } = await setup()
+  const { suspendUntil } = await import('../../lib/resource.ts')
+  const [page, setPage] = createSignal('canvas')
+  const [treeReady, setTreeReady] = createSignal(false)
+  let pane!: HTMLDivElement
+  const Files = () => {
+    suspendUntil(treeReady, null)
+    return (
+      <div ref={pane}>
+        <HoldSwitch key="clip.mp4">{(path) => <MediaView kind="video" src={path} />}</HoldSwitch>
+      </div>
+    )
+  }
+  document.body.append(host)
+  const dispose = render(
+    () => (
+      <HoldSwitch key={page()}>{(key) => (key === 'canvas' ? <p>画布</p> : <Files />)}</HoldSwitch>
+    ),
+    host,
+  )
+  try {
+    await flush()
+    setPage('files')
+    await flush()
+    const video = media[0]!
+    expect(video.src).toContain('clip.mp4')
+    video.dispatchEvent(new Event('loadeddata'))
+    await flush()
+    expect(host.textContent).toBe('画布')
+    expect(pane.querySelector('.preview-video')).not.toBeNull()
+    expect(pane.querySelector('video')).toBeNull()
+    setTreeReady(true)
+    await flush()
+    expect(host.querySelector('.preview-video video')).toBe(video)
+    expect(media).toHaveLength(1)
+  } finally {
+    dispose()
+    host.remove()
+  }
+})
+
 test.each([
   [1, '媒体加载已中止'],
   [2, '媒体加载发生网络错误'],

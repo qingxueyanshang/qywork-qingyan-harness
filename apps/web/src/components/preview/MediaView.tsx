@@ -1,5 +1,13 @@
-import { createMemo, createSignal, Match, onCleanup, onMount, Switch } from 'solid-js'
-import { suspendUntil } from '../../lib/resource.ts'
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  Match,
+  onCleanup,
+  Switch,
+  useContext,
+} from 'solid-js'
+import { RegionPending, suspendUntil } from '../../lib/resource.ts'
 
 const MEDIA_ERRORS: Readonly<Record<number, string>> = {
   1: '媒体加载已中止',
@@ -10,6 +18,7 @@ const MEDIA_ERRORS: Readonly<Record<number, string>> = {
 
 /** 当前帧可用后显示播放器。加载不能依赖挂载：未显示的分栏要等待同一个播放器就绪。 */
 export function MediaView(props: { kind: 'video' | 'audio'; src: string }) {
+  const pending = useContext(RegionPending)
   const current = createMemo(() => {
     const [state, setState] = createSignal<'loading' | 'ready' | 'failed'>('loading')
     // JSX 模板的克隆在插入前属于非活动文档；在页面文档中创建元素才可在挂起期间加载。
@@ -41,8 +50,10 @@ export function MediaView(props: { kind: 'video' | 'audio'; src: string }) {
           <div
             classList={{ 'preview-video': media instanceof HTMLVideoElement }}
             ref={(host) => {
-              // 先挂载容器，再插入播放器。移入未挂载的模板文档会重置已解码的首帧与固有尺寸。
-              onMount(() => host.append(media))
+              // 嵌套预览须等外层一并显示。移入非活动模板文档会中止已解码的媒体。
+              createEffect(() => {
+                if (!pending?.()) host.append(media)
+              })
             }}
           />
         )}
