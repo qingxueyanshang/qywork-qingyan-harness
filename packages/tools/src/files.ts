@@ -49,6 +49,7 @@ import {
 import { focusLength } from './files/focus-range.ts'
 import { FileReadPort } from './files/port.ts'
 import { matchQuoteStyle, quoteInsensitive, straightQuotes } from './files/quotes.ts'
+import { parseReadRange, readRangeSchema } from './files/read-range.ts'
 import { readTokens } from './files/read-size.ts'
 import { fitBudget, SCAN_LIMITS, truncationNote } from './files/scan.ts'
 import { previousSearchLines } from './files/search-handoff.ts'
@@ -487,9 +488,9 @@ export const readFileTool: ToolSpec = withSubject(
   {
     name: 'read_file',
     description:
-      '读取工作区文件。已知命中行时只传 line 核对局部原文；line 与 offset、limit 互斥。读取连续范围时只传 offset 和 limit，不传 line。仅传路径时沿用上一批检索的文件内定位，并列候选返回行号供选择，否则从开头按页读取。' +
-      'PNG/JPG/GIF/WebP 按图片返回，长边超过 1568 时缩小并报告原图与发送尺寸。查看细线、小字或圈选处时，用 region 从原图截取放大，四项均填 0 到 1 的比例，不填像素。' +
-      'MP4/MOV/WebM/MKV 在模型支持时按视频返回，否则抽帧并列出已查看时间点与未查看区间，按 start/end（秒）续读。' +
+      '读取工作区文件。默认只传 path，文本沿用上一批检索的位置，并列候选返回行号供选择，否则从开头按页读取。指定范围时只填一种 range：定位用 range.line，指定行段用 range.offset 和 range.limit。' +
+      'PNG/JPG/GIF/WebP 按图片返回，长边超过 1568 时缩小并报告原图与发送尺寸。查看细线、小字或圈选处时，用 range.region 从原图截取放大，四项均填 0 到 1 的比例，不填像素。' +
+      'MP4/MOV/WebM/MKV 在模型支持时按视频返回，否则抽帧并列出已查看时间点与未查看区间，按 range.start、range.end（秒）续读。' +
       'WAV、MP3、M4A、OGG 和 Ogg Opus 在模型支持时按音频返回。' +
       'PDF 只提取正文，无文字层则失败；不保留版式，中文可能同形异码，不宜逐字匹配。' +
       '修改已有文件前，读取要改的区间即可登记文件版本；write_file 和 edit_file 均校验整个文件仍为最新。',
@@ -497,38 +498,7 @@ export const readFileTool: ToolSpec = withSubject(
       type: 'object',
       properties: {
         path: { type: 'string', description: '工作区相对路径' },
-        line: {
-          type: 'integer',
-          minimum: 1,
-          description:
-            '本地文本的定位行。返回该行及紧随的局部代码，保留真实行号；只单独传 line，不与 offset 或 limit 同时使用。',
-        },
-        offset: {
-          type: 'integer',
-          description: '连续范围的起始行号（1 起），与 limit 一起使用；不传 line。默认 1',
-        },
-        limit: {
-          type: 'integer',
-          description: '连续范围的最大行数，与 offset 一起使用；不传 line。默认读取到文件末尾',
-        },
-        start: {
-          type: 'number',
-          description: '视频抽帧区间的起点（秒），默认从开头。只对视频有效',
-        },
-        end: { type: 'number', description: '视频抽帧区间的终点（秒），默认到结尾。只对视频有效' },
-        region: {
-          type: 'object',
-          properties: {
-            left: { type: 'number', minimum: 0, exclusiveMaximum: 1 },
-            top: { type: 'number', minimum: 0, exclusiveMaximum: 1 },
-            width: { type: 'number', exclusiveMinimum: 0, maximum: 1 },
-            height: { type: 'number', exclusiveMinimum: 0, maximum: 1 },
-          },
-          required: ['left', 'top', 'width', 'height'],
-          additionalProperties: false,
-          description:
-            '仅用于图片。left、width 按图宽取比例，top、height 按图高取比例，如右上四分之一为 {"left":0.5,"top":0,"width":0.5,"height":0.5}。长边放大至 1568，至多 4 倍',
-        },
+        range: readRangeSchema,
       },
       required: ['path'],
       additionalProperties: false,
@@ -543,43 +513,19 @@ export const readFileTool: ToolSpec = withSubject(
     parallelSafe: true,
     resourceKeys: (a) => (typeof a.path === 'string' ? [`file:${a.path}`] : []),
     async fn(args, ctx) {
-      const focus = args.line
-      if (
-        focus != null &&
-        (typeof focus !== 'number' ||
-          !Number.isSafeInteger(focus) ||
-          focus < 1 ||
-          args.offset != null ||
-          args.limit != null)
-      ) {
-        const fixedRange =
-          typeof focus === 'number' &&
-          Number.isSafeInteger(focus) &&
-          focus > 0 &&
-          args.offset == null &&
-          typeof args.limit === 'number' &&
-          Number.isSafeInteger(args.limit) &&
-          args.limit > 0
-            ? { path: args.path, offset: focus, limit: args.limit }
-            : undefined
-        return {
-          status: 'failure',
-          executed: false,
-          errorKind: 'invalid_args',
-          message: fixedRange
-            ? `指定行数时请用 offset 和 limit，不传 line：${JSON.stringify(fixedRange)}`
-            : 'line 须为正整数，不能与 offset、limit 同时指定',
-          ...(fixedRange ? { data: { read_file_args: fixedRange } } : {}),
-        }
-      }
+      const parsed = parseReadRange(args)
+      if ('status' in parsed) return parsed
+      const selection = parsed.value
+      const focus = selection.line as number | undefined
       const cloud = cloudTarget(ctx, args.path)
       if (cloud && focus != null)
         return {
           status: 'failure',
-          errorKind: 'invalid_args',
-          message: '云端文件请用 offset 和 limit 指定范围',
+          executed: false,
+          errorKind: 'invalid_tool_arguments',
+          message: '云端文件请用 range.offset 和 range.limit 指定范围',
         }
-      if (cloud) return 'status' in cloud ? cloud : readCloudFile(ctx, cloud, args)
+      if (cloud) return 'status' in cloud ? cloud : readCloudFile(ctx, cloud, selection)
       const abs = await resolveInWorkspace(rootsOf(ctx), String(args.path), { mustExist: true })
       const info = await stat(abs)
       if (info.isDirectory()) {
@@ -593,9 +539,7 @@ export const readFileTool: ToolSpec = withSubject(
       // PDF 提取缓存的键：文件修改后即为另一份内容，缓存不会命中。
       const fingerprint = `${Math.trunc(info.mtimeMs)}:${info.size}`
       const audio = mimeOf(abs).startsWith('audio/')
-      if (focus != null && (isInlineImage(abs) || isInlineVideo(abs) || audio))
-        return { status: 'failure', errorKind: 'invalid_args', message: 'line 仅用于文本行定位' }
-      const region = regionArg(args.region)
+      const region = regionArg(selection.region)
       if (typeof region === 'string') {
         return { status: 'failure', executed: false, message: region, errorKind: 'invalid_args' }
       }
@@ -694,7 +638,7 @@ export const readFileTool: ToolSpec = withSubject(
         }
       }
 
-      if (isInlineVideo(abs)) return readVideo(ctx, abs, info, args)
+      if (isInlineVideo(abs)) return readVideo(ctx, abs, info, selection)
       if (audio) {
         const shown = displayPath(ctx.workspaceRoot, abs)
         const mime = mimeOf(abs)
@@ -738,18 +682,18 @@ export const readFileTool: ToolSpec = withSubject(
 
       // 无法解析为整数时在此处终止。`Math.max` 是下界钳位（`offset: 0` 取 1），无法拦截 NaN：
       // `Math.max(1, NaN)` 仍为 NaN，继续执行会得到一次「成功读取 0 行」。
-      const rawOffset = intArg(args.offset, 1)
-      const rawLimit = intArg(args.limit, Number.MAX_SAFE_INTEGER)
+      const rawOffset = intArg(selection.offset, 1)
+      const rawLimit = intArg(selection.limit, Number.MAX_SAFE_INTEGER)
       if (rawOffset === null || rawLimit === null) {
         const bad = rawOffset === null ? 'offset' : 'limit'
         return {
           status: 'failure',
-          message: badIntMessage(bad, args[bad]),
+          message: badIntMessage(bad, selection[bad]),
           errorKind: 'invalid_args',
         }
       }
       const locations =
-        pdf === null && focus == null && args.offset == null && args.limit == null
+        pdf === null && focus == null && selection.offset == null && selection.limit == null
           ? previousSearchLines(ctx, abs, info)
           : []
       if (locations.length > 1) {
@@ -759,7 +703,7 @@ export const readFileTool: ToolSpec = withSubject(
         )
         return {
           status: 'success',
-          message: `${args.path}：上一批检索有 ${locations.length} 个并列位置，尚未读取正文；用 line 核对所需位置，或指定 offset/limit。`,
+          message: `${args.path}：上一批检索有 ${locations.length} 个并列位置，尚未读取正文；用 range.line 核对所需位置，或指定 range.offset 和 range.limit。`,
           data: {
             matches: fit.items,
             total: locations.length,
@@ -774,7 +718,7 @@ export const readFileTool: ToolSpec = withSubject(
 
       // 只保留本轮额度能容纳的行：保留量取余量折算为字节后的上界，计量后不超额度的前缀必然在其范围内。
       const cap = deliveryCap(ctx)
-      const defaultPage = focus == null && args.offset == null && args.limit == null
+      const defaultPage = focus == null && selection.offset == null && selection.limit == null
       const defaultInlineCap = defaultPage || focus != null ? firstPageCap(ctx) : cap
       const keepBytes = Math.max(MIN_DELIVERY_BYTES, tokensToMaxBytes(defaultInlineCap))
       const readRange = async () => {
@@ -857,7 +801,7 @@ export const readFileTool: ToolSpec = withSubject(
             ? '先返回开头部分'
             : '超出上下文剩余空间'
         return {
-          message: `读取 ${shown}${encodingNote}${anchor ? `；按上一批检索定位返回第 ${offset}–${end} 行，从头读取请指定 offset=1` : focus != null ? `；定位第 ${focus} 行，本段返回 ${offset}–${end} 行` : ''}${range ? `；${range}${sizeNote()}` : ''}`,
+          message: `读取 ${shown}${encodingNote}${anchor ? `；按上一批检索定位返回第 ${offset}–${end} 行，从头读取请指定 range.offset=1` : focus != null ? `；定位第 ${focus} 行，本段返回 ${offset}–${end} 行` : ''}${range ? `；${range}${sizeNote()}` : ''}`,
           data: {
             content: redactSecrets(numbered, secrets),
             startLine: offset,
@@ -893,7 +837,7 @@ export const readFileTool: ToolSpec = withSubject(
         if (content === original) return null
         const result = {
           status: 'success' as const,
-          message: `读取 ${shown}${encodingNote}（JSON 预览${sizeNote()}；长字符串未展开，用 offset 指定该行、limit=1 读取原文）`,
+          message: `读取 ${shown}${encodingNote}（JSON 预览${sizeNote()}；长字符串未展开，用 range.offset 指定该行、range.limit=1 读取原文）`,
           data: { ...part.data, content, truncated: true, preview: true },
         }
         const tokens = outcomeTokens(result, ctx.density)
@@ -969,7 +913,7 @@ export const readFileTool: ToolSpec = withSubject(
         },
         body: line,
         partial: (head, note) => ({
-          message: `${message}，该行只投递了开头部分${nextLine === null ? '' : `，下一行从 offset=${nextLine} 用 read_file 读取`}。${note}`,
+          message: `${message}，该行只投递了开头部分${nextLine === null ? '' : `，下一行从 range.offset=${nextLine} 用 read_file 读取`}。${note}`,
           data: {
             content: `${offset}\t${head}`,
             startLine: offset,

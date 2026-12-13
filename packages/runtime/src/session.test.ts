@@ -669,7 +669,7 @@ describe('附件请求形状', () => {
     }[]
     const text = out.find((b) => b.type === 'text')!.text!
     expect(text).toContain('原图 2560×1360，缩小为 1568×833 发送')
-    expect(text).toContain('read_file 的 region')
+    expect(text).toContain('read_file 的 range.region')
   })
 
   /** 附件是实时引用：文件修改后，下一轮读取新内容，不返回缓存中的旧编码。 */

@@ -191,7 +191,7 @@ export async function readCloudFile(
     message: complete
       ? `读取 ${target.shown}（${s.end - s.start + 1} 行${s.end < s.lines ? '，已截断' : ''}）`
       : `读取 ${target.shown} 第 ${s.start}–${s.end} 行（共 ${s.lines} 行）。` +
-        `超出上下文剩余空间，从 offset=${s.end + 1} 续读；已读取的段落在压缩时会被折叠，要点写在回复中。`,
+        `超出上下文剩余空间，从 range.offset=${s.end + 1} 续读；已读取的段落在压缩时会被折叠，要点写在回复中。`,
     data: {
       startLine: s.start,
       endLine: s.end,

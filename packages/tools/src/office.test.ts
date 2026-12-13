@@ -613,7 +613,7 @@ describe('read_file 读取视频：模型不接受原生视频时按时间抽帧
   test('接受图片、不接受视频：经 worker 抽帧，帧作为图片返回', async () => {
     const root = await clip()
     const res = await readFileTool.fn(
-      { path: 'clip.mp4', start: 2, end: 8 },
+      { path: 'clip.mp4', range: { start: 2, end: 8 } },
       { ...ctx(root), vision: true },
     )
     expect(res.status).toBe('success')
@@ -663,7 +663,7 @@ describe('read_file 读取视频：模型不接受原生视频时按时间抽帧
   test('区间无效时不启动 worker，直接返回原因', async () => {
     const root = await clip()
     const res = await readFileTool.fn(
-      { path: 'clip.mp4', start: 5, end: 5 },
+      { path: 'clip.mp4', range: { start: 5, end: 5 } },
       { ...ctx(root), vision: true },
     )
     expect(res).toEqual({ status: 'failure', message: 'end 必须大于 start' })

@@ -835,7 +835,7 @@ export const ATTACHMENT_IMAGES_REDUCED = `（本条消息附带的图片此前�
  *
  * 写明这是缩略图与原图的取回方式：缺少说明时模型会把缩略图当作原图，把无法看清的细线、描边、小字判为不存在。
  */
-export const IMAGES_REDUCED = `此图像此前已按原尺寸随请求发送给你。请求体被接口拒绝后，本次提供长边 ${THUMBNAIL_EDGE} 像素的缩略图。需要原尺寸细节时，用 read_file 的 region 截取局部，或用 read_history 按 step_id 取回原图。`
+export const IMAGES_REDUCED = `此图像此前已按原尺寸随请求发送给你。请求体被接口拒绝后，本次提供长边 ${THUMBNAIL_EDGE} 像素的缩略图。需要原尺寸细节时，用 read_file 的 range.region 截取局部，或用 read_history 按 step_id 取回原图。`
 
 /**
  * 按 `evictedMedia` 的结果改写一条消息的媒体。

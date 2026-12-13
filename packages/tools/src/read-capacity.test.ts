@@ -89,7 +89,7 @@ describe('整份优先', () => {
     expect(page.data?.nextOffset).toBe(Number(page.data?.endLine) + 1)
     expect(batchCapped(c.state)).toBe(false)
     for (const range of [{ offset: 1 }, { limit: 2401 }]) {
-      const r = await reg.execute('read_file', { path: 'big.ts', ...range }, c)
+      const r = await reg.execute('read_file', { path: 'big.ts', range }, c)
       expect(r.status).toBe('success')
       expect(outcomeTokens(r, flash.density)).toBeGreaterThan(30_000)
       expect(contentOf(r).endsWith(`2401\t${MARKER}`)).toBe(true)
@@ -101,7 +101,7 @@ describe('整份优先', () => {
     const root = await workspace()
     const r = await registry().execute(
       'read_file',
-      { path: 'big.ts', offset: 10, limit: 5 },
+      { path: 'big.ts', range: { offset: 10, limit: 5 } },
       ctx(root, 1_000_000),
     )
     expect(contentOf(r).split('\n')).toHaveLength(5)
@@ -136,7 +136,7 @@ describe('大 JSON 默认预览', () => {
       expect(
         (await r.execute('write_file', { path, mode: 'overwrite', content: '[]' }, c)).status,
       ).toBe('failure')
-      const raw = await r.execute('read_file', { path, offset: 1, limit: end }, c)
+      const raw = await r.execute('read_file', { path, range: { offset: 1, limit: end } }, c)
       expect(contentOf(raw)).toBe(
         source
           .split('\n')
@@ -145,7 +145,7 @@ describe('大 JSON 默认预览', () => {
           .join('\n'),
       )
       expect(outcomeTokens(page, flash.density)).toBeLessThan(outcomeTokens(raw, flash.density) / 4)
-      const next = await r.execute('read_file', { path, offset: end + 1, limit: 1 }, c)
+      const next = await r.execute('read_file', { path, range: { offset: end + 1, limit: 1 } }, c)
       expect(contentOf(next)).toBe(`${end + 1}\t${source.split('\n')[end]}`)
       expect(next.data?.truncated).toBe(false)
       expect(next.data?.nextOffset).toBe(end + 2)
@@ -171,7 +171,7 @@ describe('大 JSON 默认预览', () => {
       expect(small.data?.preview).toBeUndefined()
       expect(contentOf(small)).toContain(`3\t  "scalar": "${big}"`)
       await writeFile(join(root, path), `${head}  "rest": ${JSON.stringify(big.repeat(50))}\n}`)
-      const page = await r.execute('read_file', { path, offset: null, limit: null }, c)
+      const page = await r.execute('read_file', { path, range: null }, c)
       expect(page.data?.preview).toBe(true)
       expect(contentOf(page)).toContain(`2\t${sameLine}`)
       expect(contentOf(page)).toContain('3\t  "scalar": [长字符串未展开]')
@@ -197,7 +197,7 @@ describe('大 JSON 默认预览', () => {
       expect(contentOf(page)).not.toContain(secret)
       expect(contentOf(page)).toContain('3\t  "body": [长字符串未展开]')
       expect(page.data?.nextOffset).toBe(4)
-      const tail = await r.execute('read_file', { path, offset: 4, limit: 1 }, c)
+      const tail = await r.execute('read_file', { path, range: { offset: 4, limit: 1 } }, c)
       expect(contentOf(tail)).toContain('"count": 9')
     } finally {
       await rm(root, { recursive: true, force: true })
@@ -220,10 +220,14 @@ describe('无法容纳时部分投递并给出续读位置', () => {
     // 下一次决策重新计算额度。
     const rest = await r.execute(
       'read_file',
-      { path: 'big.ts', offset: next },
+      { path: 'big.ts', range: { offset: next } },
       ctx(root, 1_000_000),
     )
-    const whole = await r.execute('read_file', { path: 'big.ts', offset: 1 }, ctx(root, 1_000_000))
+    const whole = await r.execute(
+      'read_file',
+      { path: 'big.ts', range: { offset: 1 } },
+      ctx(root, 1_000_000),
+    )
     expect(`${contentOf(first)}\n${contentOf(rest)}`).toBe(contentOf(whole))
   })
 
@@ -286,9 +290,9 @@ describe('失败的读取不计为已读', () => {
     const root = await workspace()
     const r = registry()
     const c = ctx(root, 1_000_000)
-    expect((await r.execute('read_file', { path: 'big.ts', offset: 'x' }, c)).status).toBe(
-      'failure',
-    )
+    expect(
+      (await r.execute('read_file', { path: 'big.ts', range: { offset: 'x' } }, c)).status,
+    ).toBe('failure')
     const edit = {
       path: 'big.ts',
       edits: [{ old_string: `const v7 = f(7)`, new_string: `const v7 = f(70)` }],

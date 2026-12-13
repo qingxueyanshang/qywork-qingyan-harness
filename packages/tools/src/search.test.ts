@@ -105,11 +105,13 @@ describe('全范围精准定位', () => {
       })
       expect(hit.message).toContain('上一批检索')
       expect(hit.data?.content).toBe(`91\t${rows[90]}`)
-      expect((await readFileTool.fn({ path, offset: 1 }, at(2))).data).toMatchObject({
+      expect((await readFileTool.fn({ path, range: { offset: 1 } }, at(2))).data).toMatchObject({
         startLine: 1,
         endLine: 101,
       })
-      expect((await readFileTool.fn({ path, offset: 89, limit: 5 }, at(2))).data).toMatchObject({
+      expect(
+        (await readFileTool.fn({ path, range: { offset: 89, limit: 5 } }, at(2))).data,
+      ).toMatchObject({
         startLine: 89,
         endLine: 93,
       })
@@ -158,7 +160,7 @@ describe('全范围精准定位', () => {
           )
         ).status,
       ).toBe('failure')
-      const focus = await readFileTool.fn({ path: name, line: 200 }, c)
+      const focus = await readFileTool.fn({ path: name, range: { line: 200 } }, c)
       expect(focus.data).toMatchObject({
         startLine: 200,
         endLine: 204,
@@ -166,24 +168,28 @@ describe('全范围精准定位', () => {
         nextOffset: 205,
       })
       expect(String(focus.data?.content)).not.toContain('wide')
-      expect((await readFileTool.fn({ path: name, line: 250 }, c)).status).toBe('failure')
-      const mixed = await readFileTool.fn({ path: name, line: 200, limit: 3 }, c)
+      expect((await readFileTool.fn({ path: name, range: { line: 250 } }, c)).status).toBe(
+        'failure',
+      )
+      const mixed = await readFileTool.fn({ path: name, range: { line: 200, limit: 3 } }, c)
       expect(mixed).toMatchObject({
         status: 'failure',
         executed: false,
-        errorKind: 'invalid_args',
-        data: { read_file_args: { path: name, offset: 200, limit: 3 } },
+        errorKind: 'invalid_tool_arguments',
+        data: { read_file_args: { path: name, range: { offset: 200, limit: 3 } } },
       })
-      expect(mixed.message).toContain('"offset":200')
+      expect(mixed.message).toContain('range.offset')
       const retried = await readFileTool.fn(
         mixed.data?.read_file_args as Record<string, unknown>,
         c,
       )
       expect(retried.data).toMatchObject({ startLine: 200, endLine: 202 })
-      expect((await readFileTool.fn({ path: name, line: 200, offset: 1 }, c)).errorKind).toBe(
-        'invalid_args',
-      )
-      expect((await readFileTool.fn({ path: name, offset: 1, limit: 3 }, c)).data?.endLine).toBe(3)
+      expect(
+        (await readFileTool.fn({ path: name, range: { line: 200, offset: 1 } }, c)).errorKind,
+      ).toBe('invalid_tool_arguments')
+      expect(
+        (await readFileTool.fn({ path: name, range: { offset: 1, limit: 3 } }, c)).data?.endLine,
+      ).toBe(3)
       expect(
         (
           await editFileTool.fn(
@@ -211,7 +217,7 @@ describe('全范围精准定位', () => {
       expect(ms[0]).toContain('5-flex-direction: column;')
       expect(ms[0]).not.toContain('.second')
       expect(ms[1]).not.toContain('flex-direction:')
-      expect(initial.data?.read_file_args).toEqual({ path: 'settings.css', line: 1 })
+      expect(initial.data?.read_file_args).toEqual({ path: 'settings.css', range: { line: 1 } })
       const follow = await readFileTool.fn(
         initial.data!.read_file_args as Record<string, unknown>,
         ctx(root),
@@ -274,7 +280,7 @@ describe('全范围精准定位', () => {
         const c = ctx(root)
         const result = await grepTool.fn({ pattern, context: 0 }, c)
         expect(result.data?.total).toBe(5)
-        expect(result.data?.read_file_args).toEqual({ path, line: 2 })
+        expect(result.data?.read_file_args).toEqual({ path, range: { line: 2 } })
         openBatchBudget(c.state, Infinity, 0)
         expect((await readFileTool.fn({ path }, c)).data?.focusLine).toBe(2)
       }
@@ -306,13 +312,15 @@ describe('全范围精准定位', () => {
       const context = ctx(root)
       const query = { pattern: 'Locate', context: 3 }
       const first = await grepTool.fn(query, context)
-      expect(first.data?.read_file_args).toEqual({ path, line: 2 })
+      expect(first.data?.read_file_args).toEqual({ path, range: { line: 2 } })
       openBatchBudget(context.state, Infinity, 0)
       const follow = await readFileTool.fn({ path }, context)
-      const explicit = await readFileTool.fn({ path, line: 2 }, context)
+      const explicit = await readFileTool.fn({ path, range: { line: 2 } }, context)
       expect(follow.data).toEqual(explicit.data)
       expect(follow.data).toMatchObject({ startLine: 2, endLine: 6 })
-      expect((await readFileTool.fn({ path, offset: 1, limit: 3 }, context)).data?.endLine).toBe(3)
+      expect(
+        (await readFileTool.fn({ path, range: { offset: 1, limit: 3 } }, context)).data?.endLine,
+      ).toBe(3)
       await put(root, 'other.ts', code)
       expect((await grepTool.fn(query, context)).data?.read_file_args).toBeUndefined()
     })
@@ -334,7 +342,7 @@ describe('全范围精准定位', () => {
           'export function unrelated() {}',
         ].join('\n'),
       )
-      const focused = await readFileTool.fn({ path, line: 1 }, ctx(root))
+      const focused = await readFileTool.fn({ path, range: { line: 1 } }, ctx(root))
       expect(focused.data).toMatchObject({
         startLine: 1,
         endLine: 65,
@@ -342,9 +350,9 @@ describe('全范围精准定位', () => {
         nextOffset: 66,
       })
       expect(focused.data?.content).not.toContain('unrelated')
-      expect((await readFileTool.fn({ path, offset: 1, limit: 24 }, ctx(root))).data?.endLine).toBe(
-        24,
-      )
+      expect(
+        (await readFileTool.fn({ path, range: { offset: 1, limit: 24 } }, ctx(root))).data?.endLine,
+      ).toBe(24)
     })
   })
 
@@ -380,7 +388,7 @@ describe('全范围精准定位', () => {
         expect(first.data?.engine).toBe(engine)
         expect(locations(first.data?.matches as string[])[0]).toBe('z/same.txt:72')
         expect(first.data?.total).toBe(421)
-        expect(first.data?.read_file_args).toEqual({ path: 'z/same.txt', line: 72 })
+        expect(first.data?.read_file_args).toEqual({ path: 'z/same.txt', range: { line: 72 } })
         const found = new Set<string>()
         let cursor: unknown
         for (let i = 0; i < 10; i++) {

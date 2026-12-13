@@ -133,7 +133,7 @@ async function deliverGrep(
     (meta.total === 1 ||
       (ranked.length > 1 && comparePriority(ranked[0]!.key, ranked[1]!.key) < 0)) &&
     redactSecrets(leading.path, secrets) === leading.path
-      ? { path: leading.path, line: leading.line }
+      ? { path: leading.path, range: { line: leading.line } }
       : undefined
   // 用户按路径选择文件时，只比较该文件内的候选。同分时交接所有位置，由调用方选择。
   if (locate && engine !== 'cloud' && meta.scanComplete && batchSequence(ctx.state) !== undefined) {
@@ -143,7 +143,8 @@ async function deliverGrep(
     >()
     for (const entry of page.entries.slice(0, kept.length)) {
       const { path, line, rows } = entry.value
-      if (kept.length < meta.total && !(nextRead?.path === path && nextRead.line === line)) continue
+      if (kept.length < meta.total && !(nextRead?.path === path && nextRead.range.line === line))
+        continue
       const local = files.get(path) ?? { priority: entry.key, lines: [] }
       if (comparePriority(entry.key, local.priority) !== 0) continue
       const body = rows.find((r) => r.line === line)?.body
@@ -335,7 +336,7 @@ function globPlan(pattern: string): GlobPlan {
 export const grepTool: ToolSpec = {
   name: 'grep',
   description:
-    '按正则搜索，返回文件、行号及命中片段。代码块入口可显示相邻的首个子项；context 只能是 0 到 10 的整数。选定候选后，read_file 的 line 参数从命中行核对局部正文。' +
+    '按正则搜索，返回文件、行号及命中片段。代码块入口可显示相邻的首个子项；context 只能是 0 到 10 的整数。选定候选后，read_file 的 range.line 从命中行核对局部正文。' +
     '可用 glob 限定文件类型；hints 按命中位置、邻域和路径排序，不作过滤。单页不限制扫描范围，使用 next_cursor 续取。',
   parameters: {
     type: 'object',

@@ -79,6 +79,8 @@ export const writeTodosTool: ToolSpec = {
       todos: {
         type: 'array',
         description: '完整的待办清单，按执行顺序排列',
+        minItems: 1,
+        maxItems: MAX_ITEMS,
         items: {
           anyOf: [
             todoVariant(TODO_STATUSES.filter((s) => !Object.hasOwn(REASON_FIELDS, s))),
@@ -127,6 +129,7 @@ export const writeTodosTool: ToolSpec = {
         executed: false,
         message: parsed.message,
         errorKind: 'invalid_tool_arguments',
+        ...(parsed.example ? { data: { write_todos_args: { todos: parsed.example } } } : {}),
       }
     }
 
@@ -161,7 +164,9 @@ function progressLine(todos: TodoItem[]): string {
   return `已完成 ${p.done}/${p.total} 步，未认领下一条`
 }
 
-type ParseResult = { ok: true; todos: TodoItem[] } | { ok: false; message: string }
+type ParseResult =
+  | { ok: true; todos: TodoItem[] }
+  | { ok: false; message: string; example?: Record<string, unknown>[] }
 
 /** 可选参数是否填写。null 与空字符串同样视为未填写。 */
 function filled(value: unknown): boolean {
@@ -192,6 +197,7 @@ function parseTodos(raw: unknown): ParseResult {
 
   const todos: TodoItem[] = []
   let inProgress = 0
+  let conflict: string | undefined
 
   for (const [i, item] of raw.entries()) {
     if (typeof item !== 'object' || item === null) {
@@ -212,10 +218,7 @@ function parseTodos(raw: unknown): ParseResult {
     const allowed = status === 'blocked' || status === 'failed' ? REASON_FIELDS[status] : {}
     const extra = ALL_REASON_FIELDS.filter((f) => !Object.hasOwn(allowed, f) && filled(row[f]))
     if (extra.length) {
-      return {
-        ok: false,
-        message: `第 ${i + 1} 条的 status 为 ${status}，不填写 ${extra.join('、')}；blocked 只填写 blocker 与 need，failed 只填写 failure、cause 与 attempts，其余状态都不填写。`,
-      }
+      conflict ??= `第 ${i + 1} 条的 status 为 ${status}，不填写 ${extra.join('、')}。请按 write_todos_args 重新提交完整清单。`
     }
     if (status === 'blocked') {
       const blocker = TODO_BLOCKERS.find((b) => b === row.blocker)
@@ -252,5 +255,8 @@ function parseTodos(raw: unknown): ParseResult {
     }
   }
 
+  // 只有整表其余约束都满足时才给出完整示例。保持拒绝，不广播、不改变待办状态。
+  if (conflict)
+    return { ok: false, message: conflict, example: todos.map(({ id: _, ...row }) => row) }
   return { ok: true, todos }
 }

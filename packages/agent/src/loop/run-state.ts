@@ -308,7 +308,13 @@ export class RunState {
   /** 无进展判据：重复满三次即停止；满两次时先将重复的事实提供给模型。 */
   stalled(): boolean {
     if (repeatsNoProgress(this.progress)) return true
-    if (repeatsNoProgress(this.progress, MAX_CYCLE_WIDTH, 2)) this.notify(REPEAT_NOTICE)
+    if (repeatsNoProgress(this.progress, MAX_CYCLE_WIDTH, 2)) {
+      this.notify(
+        this.progress.at(-1)?.rejected?.size
+          ? '参数校验错误已连续两轮重复，未取得进展。请按工具回执改正参数；连续三轮重复时本次运行停止。'
+          : REPEAT_NOTICE,
+      )
+    }
     return false
   }
 

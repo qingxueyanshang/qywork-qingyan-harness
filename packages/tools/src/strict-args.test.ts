@@ -241,8 +241,13 @@ test('OpenAI Responses 的 native 型号显式发送 strict: false 与原生可�
     expect(sentTools.every((t) => t.strict === false)).toBe(true)
     const sentReadFile = sentTools.find((t) => t.name === 'read_file')!
     expect(sentReadFile.parameters.required).toEqual(['path'])
-    expect(sentReadFile.parameters.properties.line!.type).toBe('integer')
-    expect(sentReadFile.parameters.properties.offset!.type).toBe('integer')
+    expect(Object.keys(sentReadFile.parameters.properties)).toEqual(['path', 'range'])
+    expect(sentReadFile.parameters.properties.range).toMatchObject({
+      anyOf: expect.arrayContaining([
+        expect.objectContaining({ required: ['line'], additionalProperties: false }),
+        expect.objectContaining({ required: ['offset'], additionalProperties: false }),
+      ]),
+    })
 
     expect(outcomes).toHaveLength(1)
     expect(outcomes[0]).toMatchObject({ status: 'success', executed: true })
@@ -334,6 +339,48 @@ async function restoredArguments(
     await server.stop(true)
   }
 }
+
+test('读取范围在严格协议中可省略，区间只还原可选端点，不删除必填键', async () => {
+  const args = [
+    { path: 'a.jpg', range: null },
+    { path: 'x.md', range: { offset: 5, limit: null } },
+    { path: 'v.mp4', range: { start: 3, end: null } },
+    { path: 'x.md', range: { line: null } },
+    { path: 'a.jpg', range: { region: { left: 0, top: 0, width: 1, height: 1 } } },
+  ]
+  const result = await restoredArguments(
+    builtinSchemas(),
+    args.map((a) => ({ name: 'read_file', args: a })),
+  )
+  expect(result).toEqual([
+    { path: 'a.jpg' },
+    { path: 'x.md', range: { offset: 5 } },
+    { path: 'v.mp4', range: { start: 3 } },
+    ...args.slice(3),
+  ])
+})
+
+test('读取范围各分支封闭，定位、行段、图片、视频不能混填', () => {
+  const schema = builtinSchemas().find((t) => t.name === 'read_file')!.parameters
+  const { range } = schema.properties as {
+    range: {
+      anyOf: {
+        required: string[]
+        properties: Record<string, unknown>
+        additionalProperties: boolean
+      }[]
+    }
+  }
+  expect(schema.additionalProperties).toBe(false)
+  const combinations = range.anyOf.flatMap((v) => {
+    expect(v.additionalProperties).toBe(false)
+    const all = Object.keys(v.properties)
+    return [v.required.join(','), ...(all.length === v.required.length ? [] : [all.join(',')])]
+  })
+  expect(combinations.sort()).toEqual(
+    ['line', 'offset', 'offset,limit', 'limit', 'region', 'start', 'start,end', 'end'].sort(),
+  )
+})
 
 describe('全部内置工具的可选参数', () => {
   /**

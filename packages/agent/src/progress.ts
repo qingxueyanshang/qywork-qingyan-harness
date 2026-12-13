@@ -17,6 +17,18 @@ function digest(payload: string): string {
   return Bun.hash(payload).toString(36)
 }
 
+export function rejectedArguments(outcome: {
+  status: string
+  executed?: boolean
+  errorKind?: string
+}): boolean {
+  return (
+    outcome.status === 'failure' &&
+    outcome.executed === false &&
+    outcome.errorKind === 'invalid_tool_arguments'
+  )
+}
+
 export function cycleFingerprint(
   toolName: string,
   args: Record<string, unknown>,
@@ -31,20 +43,27 @@ export function cycleFingerprint(
 ): string {
   // 只有明确未执行的参数校验失败可以忽略参数。缺参项或其他结果变化仍会改变指纹，
   // 修正后真正执行的调用也重新按完整参数比较；权限拒绝、外部执行失败等保持原口径。
-  const rejectedArguments =
-    outcome.status === 'failure' &&
-    outcome.executed === false &&
-    outcome.errorKind === 'invalid_tool_arguments'
+  const invalid = rejectedArguments(outcome)
+  // 建议参数中的路径和文本随输入变化，不是新的校验结论。其余返回内容仍参与比较。
+  const data =
+    invalid &&
+    outcome.data &&
+    typeof outcome.data === 'object' &&
+    Object.hasOwn(outcome.data, `${toolName}_args`)
+      ? Object.fromEntries(
+          Object.entries(outcome.data).filter(([key]) => key !== `${toolName}_args`),
+        )
+      : outcome.data
   return digest(
     stable({
       tool: toolName,
-      arguments: rejectedArguments ? null : args,
+      arguments: invalid ? null : args,
       status: outcome.status,
       executed: outcome.executed ?? null,
       errorKind: outcome.errorKind ?? null,
       summary: outcome.message ?? '',
       resources: outcome.resources?.map((r) => r.resourceId) ?? [],
-      result: outcome.data ?? null,
+      result: data ?? null,
     }),
   )
 }

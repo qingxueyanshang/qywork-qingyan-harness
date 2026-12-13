@@ -818,6 +818,7 @@ export function strictify(schema: Record<string, unknown>): Record<string, unkno
     out.required = Object.keys(props)
     out.additionalProperties = false
   }
+  if (Array.isArray(schema.anyOf)) out.anyOf = schema.anyOf.map(strictify)
   const items = schema.items as Record<string, unknown> | undefined
   if (items) out.items = strictify(items)
   return out
@@ -827,6 +828,7 @@ export function strictify(schema: Record<string, unknown>): Record<string, unkno
 function nullable(node: Record<string, unknown>): Record<string, unknown> {
   const type = node.type
   if (!addsNull(node)) return node
+  if (Array.isArray(node.anyOf)) return { ...node, anyOf: [...node.anyOf, { type: 'null' }] }
   return {
     ...node,
     type: [type, 'null'],
@@ -836,8 +838,9 @@ function nullable(node: Record<string, unknown>): Record<string, unknown> {
   }
 }
 
-/** `strictify` 只为单一的非 null 类型加入 null。参数还原（`omitStrictNulls`）使用同一判据。 */
+/** 可选的单一类型和 anyOf 都要能表示缺省。参数还原使用同一判据。 */
 function addsNull(node: Record<string, unknown>): boolean {
+  if (Array.isArray(node.anyOf)) return !node.anyOf.some((v) => v.type === 'null')
   return typeof node.type === 'string' && node.type !== 'null'
 }
 
@@ -869,15 +872,25 @@ export function restoreStrictCalls(
 }
 
 /**
- * `strictify` 对参数的逆变换：删除值为 `null` 且由 `strictify` 改为可空的属性（不在原 `required` 中、类型为单一的非 null 类型）。
+ * 只删除由 `strictify` 引入的 null。内置 anyOf 各分支均为封闭对象，按键集唯一匹配才还原其可选参数。
  * 原 schema 已允许 null 的属性与必填属性保留 `null`，schema 未声明的键原样保留。
- * 递归范围与 `strictify` 相同：嵌套对象的 `properties` 与数组的 `items`。
  */
 function omitStrictNulls(value: unknown, schema: Record<string, unknown>): unknown {
   const items = schema.items as Record<string, unknown> | undefined
   if (Array.isArray(value)) return items ? value.map((v) => omitStrictNulls(v, items)) : value
+  if (value === null || typeof value !== 'object') return value
+  if (Array.isArray(schema.anyOf)) {
+    const keys = Object.keys(value)
+    const matching = schema.anyOf.filter(
+      (branch) =>
+        branch.properties &&
+        keys.every((key) => Object.hasOwn(branch.properties, key)) &&
+        branch.required?.every((key: string) => Object.hasOwn(value, key)),
+    )
+    return matching.length === 1 ? omitStrictNulls(value, matching[0]) : value
+  }
   const props = schema.properties as Record<string, Record<string, unknown>> | undefined
-  if (!props || value === null || typeof value !== 'object') return value
+  if (!props) return value
   const required = new Set((schema.required as string[] | undefined) ?? [])
   const out: Record<string, unknown> = {}
   for (const [key, v] of Object.entries(value)) {

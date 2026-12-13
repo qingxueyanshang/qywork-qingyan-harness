@@ -171,7 +171,10 @@ test('read_file 读取 SKILL.md、按行段读取、网关替换与收纳后移�
     const next = result.nextOffset
     if (typeof next === 'number' && reads < 3) {
       reads++
-      return toolCallReply(body, `c_read_${reads}`, 'read_file', { path: BIG_PATH, offset: next })
+      return toolCallReply(body, `c_read_${reads}`, 'read_file', {
+        path: BIG_PATH,
+        range: { offset: next },
+      })
     }
     return textReply(body, '已读完。')
   }

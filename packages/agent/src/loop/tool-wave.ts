@@ -9,7 +9,7 @@ import { recordAddress } from '../compaction.ts'
 import { COMPACTION_HARD_CAP_TOKENS, openBatchBudget, tailRetain } from '../delivery.ts'
 import type { EventQueue } from '../event-queue.ts'
 import { drainUntil } from '../event-queue.ts'
-import { cycleFingerprint } from '../progress.ts'
+import { cycleFingerprint, rejectedArguments } from '../progress.ts'
 import {
   isParallelSafe,
   type PermissionEffect,
@@ -87,6 +87,7 @@ export async function* executeCalls(
   const batchEvidence: {
     callIndex: number
     cycle: string
+    rejected?: boolean
     noProgress: boolean
   }[] = []
 
@@ -260,6 +261,7 @@ export async function* executeCalls(
       batchEvidence.push({
         callIndex: originalIndexes[s.callIndex]!,
         cycle: cycleFingerprint(s.call.name, s.call.arguments, s.outcome),
+        rejected: rejectedArguments(s.outcome),
         noProgress: provablyNoEffect(
           resolvePermissionEffect(registry.get(s.call.name)!, s.call.arguments),
           s.outcome,
@@ -276,13 +278,15 @@ export async function* executeCalls(
    */
   if (batchEvidence.length) {
     const ordered = [...batchEvidence].sort((a, b) => a.callIndex - b.callIndex)
+    const cycles = ordered.map((e) => e.cycle)
     run.progress.push({
+      ...(ordered.every((e) => e.rejected) ? { rejected: new Set(cycles) } : {}),
       cycle: cycleFingerprint(
         'provider_batch',
         {},
         {
           status: 'results',
-          data: ordered.map((e) => e.cycle),
+          data: cycles,
         },
       ),
       noProgress: ordered.every((e) => e.noProgress),

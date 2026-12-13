@@ -10,8 +10,8 @@
  * 周期指纹；工具名、参数与结果共同进入该指纹，响应结束动作则与未完成待办快照共同进入。
  * 执行前被拒的参数校验失败只比较工具与校验结果：改变参数却没有解决同一错误，不是进展。
  *
- * 只有周期指纹逐项相同，且这些周期都确定没有产生副作用
- * 时，才计为一个无进展周期。三项缺一不可：
+ * 整批都因参数错误未执行时，逐轮比较共同的校验错误；批内数量和顺序不代表进展。
+ * 其余情况要求周期指纹逐项相同，且这些周期都确定没有产生副作用：
  *
  * - 只比较动作而不比较结果时，轮询类调用（等待构建、等待文件出现）会被误判：
  *   相同的命令返回不同的输出，属于有进展。
@@ -38,6 +38,8 @@
 export interface ProgressEvidence {
   /** 足以判断该周期是否变化的指纹（定长摘要）。 */
   cycle: string
+  /** 仅当整批均因参数校验被拒时记录各工具的错误指纹。 */
+  rejected?: ReadonlySet<string>
   /**
    * 本次调用是否确定没有产生副作用。
    *
@@ -58,9 +60,8 @@ export const REQUIRED_REPEATS = 3
 /**
  * 历史末尾是否为一个已由事实确认的无进展周期。
  *
- * 查找最近的三个等宽周期：逐项周期指纹相同，且其中每一次调用都确定没有副作用。
- * 校验失败按工具与错误结果比较，其余调用仍比较完整参数；结果、状态或文件变更
- * 任一不同即不构成循环。
+ * 整批参数被拒时，查找连续各轮都出现的同一工具校验错误。
+ * 其余调用比较等宽周期：逐项指纹相同，且其中每一次调用都确定没有副作用。
  */
 export function repeatsNoProgress(
   history: readonly ProgressEvidence[],
@@ -69,6 +70,13 @@ export function repeatsNoProgress(
   repeats = REQUIRED_REPEATS,
 ): boolean {
   if (history.length < repeats) return false
+  const last = history.at(-1)?.rejected
+  if (last?.size) {
+    const recent = history.slice(-repeats)
+    for (const fingerprint of last) {
+      if (recent.every((e) => e.noProgress && e.rejected?.has(fingerprint))) return true
+    }
+  }
   const upper = Math.min(Math.max(1, maxWidth), Math.floor(history.length / repeats))
   for (let w = 1; w <= upper; w++) {
     const windows: ProgressEvidence[][] = []

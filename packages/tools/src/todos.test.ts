@@ -8,6 +8,7 @@ import { AgentLoop, Ports, provide, TodoPort, type ToolContext, ToolRegistry } f
 import { baseCtx, call, fakeAdapter, noopPersistence } from '@qywork/agent/fixtures.test-helper'
 import { DEFAULT_DENSITY } from '@qywork/ai'
 import type { AgentEvent, TodoItem } from '@qywork/core'
+import { readFileTool } from './files.ts'
 import { TodoBroadcast } from './todos/port.ts'
 import { writeTodosTool } from './todos.ts'
 
@@ -308,6 +309,39 @@ describe('受阻：停止并等待用户的唯一方式', () => {
     expect(blocked.r.message).toContain('第 1 条的 status 为 blocked，不填写 cause')
   })
 
+  test('状态混填时返回可直接提交的整表，不补造原因、不广播错误清单', async () => {
+    const rows = [
+      { content: '检查图片', status: 'in_progress' as const },
+      { content: '对照文字', status: 'pending' as const },
+    ]
+    const mixed = rows.map((row) => ({
+      ...row,
+      blocker: 'review',
+      failure: 'unknown',
+      need: '',
+      cause: '',
+      attempts: '',
+    }))
+    const { r, c } = await run(mixed)
+    expect(r).toMatchObject({
+      status: 'failure',
+      executed: false,
+      data: { write_todos_args: { todos: rows } },
+    })
+    expect(c.emitted).toHaveLength(0)
+    const retry = await writeTodosTool.fn(r.data!.write_todos_args as Record<string, unknown>, c)
+    expect(retry.status).toBe('success')
+    expect(c.emitted[0]?.map(({ id: _, ...row }) => row)).toEqual(rows)
+    for (const last of [
+      { content: '等待', status: 'blocked' },
+      { content: '并行', status: 'in_progress' },
+    ]) {
+      const bad = await run([...mixed, last])
+      expect(bad.r.status).toBe('failure')
+      expect(bad.r.data?.write_todos_args).toBeUndefined()
+    }
+  })
+
   test('受阻条目不计入 in_progress 上限', async () => {
     const { r } = await run([
       { content: '甲', status: 'blocked', blocker: 'user_only', need: '用户扫码登录' },
@@ -327,6 +361,7 @@ describe('提交的清单与本轮结束', () => {
   async function runLoop(turns: Parameters<typeof fakeAdapter>[0]) {
     const registry = new ToolRegistry()
     registry.register(writeTodosTool)
+    registry.register(readFileTool)
     let ledger: TodoItem[] | null = null
     const tails: string[] = []
     const inner = fakeAdapter(turns)
@@ -390,6 +425,41 @@ describe('提交的清单与本轮结束', () => {
     })
     expect(tails[2]).toContain('连续两轮重复')
     expect(finished).toMatchObject({ stopReason: 'no_progress' })
+  })
+
+  test('同一参数错误穿插其他被拒调用时按决策计次，不按调用数或整批顺序计次', async () => {
+    const image = (i: number) =>
+      call('read_file', {
+        path: `${i}.png`,
+        line: 1,
+        limit: 1,
+        offset: 1,
+        start: 0,
+        end: 0,
+        region: { left: 0, top: 0, width: 1, height: 1 },
+      })
+    const { finished, tails } = await runLoop([
+      conflicting('review'),
+      [image(0), ...conflicting('spend'), image(1), image(2)],
+      [...conflicting('review'), image(3)],
+      null,
+    ])
+    expect(tails).toHaveLength(3)
+    expect(tails[2]).toContain('请按工具回执改正参数')
+    expect(finished.stopReason).toBe('no_progress')
+  })
+
+  test('中途成功完成另一项工作会打断连续参数错误', async () => {
+    const { finished, tails } = await runLoop([
+      conflicting('review'),
+      [...conflicting('spend'), call('write_todos', { todos: [checked] })],
+      conflicting('review'),
+      [call('write_todos', { todos: [checked, switched] })],
+      null,
+    ])
+    expect(tails).toHaveLength(5)
+    expect(tails.join('')).not.toContain('连续两轮重复')
+    expect(finished.stopReason).toBe('completed')
   })
 
   test('重复后删除多余字段可继续更新待办并正常结束', async () => {

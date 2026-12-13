@@ -1047,7 +1047,7 @@ describe('文件工具', () => {
     const root = await workspace()
     const out = await registry().execute(
       'read_file',
-      { path: 'a.txt', offset: '1,4000' },
+      { path: 'a.txt', range: { offset: '1,4000' } },
       ctx(root),
     )
     expect(out.status).toBe('failure')
@@ -1058,10 +1058,14 @@ describe('文件工具', () => {
   test('字符串形式的整数照常接受，越界的整数仍限定为第一行', async () => {
     const root = await workspace()
     const r = registry()
-    const asText = await r.execute('read_file', { path: 'a.txt', offset: '2' }, ctx(root))
+    const asText = await r.execute(
+      'read_file',
+      { path: 'a.txt', range: { offset: '2' } },
+      ctx(root),
+    )
     expect(asText.status).toBe('success')
     expect(String(asText.data?.content)).toStartWith('2\tworld')
-    const clamped = await r.execute('read_file', { path: 'a.txt', offset: 0 }, ctx(root))
+    const clamped = await r.execute('read_file', { path: 'a.txt', range: { offset: 0 } }, ctx(root))
     expect(clamped.status).toBe('success')
     expect(String(clamped.data?.content)).toStartWith('1\thello')
   })
@@ -1092,7 +1096,11 @@ describe('文件工具', () => {
     expect(batchCapped(first.state)).toBe(false)
 
     const next = budget()
-    const more = await r.execute('read_file', { path: 'novel.txt', offset: head.nextOffset }, next)
+    const more = await r.execute(
+      'read_file',
+      { path: 'novel.txt', range: { offset: head.nextOffset } },
+      next,
+    )
     expect(more.status).toBe('success')
     const tail = more.data as { startLine: number; endLine: number }
     expect(tail.startLine).toBe(head.endLine + 1)
@@ -1128,9 +1136,13 @@ describe('文件工具', () => {
 
     const opening = await r.execute('read_file', { path: 'novel.txt' }, first)
     expect(Math.abs(estimateOf(opening.message) - actual) / actual).toBeLessThan(0.15)
-    const capped = await r.execute('read_file', { path: 'novel.txt', offset: 5_000 }, c())
+    const capped = await r.execute(
+      'read_file',
+      { path: 'novel.txt', range: { offset: 5_000 } },
+      c(),
+    )
     expect(Math.abs(estimateOf(capped.message) - actual) / actual).toBeLessThan(0.15)
-    const limited = await r.execute('read_file', { path: 'novel.txt', limit: 50 }, c())
+    const limited = await r.execute('read_file', { path: 'novel.txt', range: { limit: 50 } }, c())
     expect(limited.message).toContain('指定范围已完整返回，全文约')
     expect(Math.abs(estimateOf(limited.message) - actual) / actual).toBeLessThan(0.15)
 
@@ -1956,7 +1968,7 @@ describe('搜索与命令', () => {
         .list()
         .map((tool) => [tool.name, tool.description]),
     )
-    expect(descriptions.read_file).toContain('line 与 offset、limit 互斥')
+    expect(descriptions.read_file).toContain('只填一种 range')
     expect(descriptions.edit_file).toContain('不要重复提交旧 edits')
     // 三档共用一条断言：提示中必须出现实际被 spawn 的可执行文件名。
     const exe = basename(shell.path).toLowerCase().replace('.exe', '')
@@ -3002,7 +3014,7 @@ describe('read_file 识别图片', () => {
     await writeFile(join(root, 'shot.png'), await canvasPng(3000, 1000, [1500, 500, 1510, 502]))
     const out = await registry().execute(
       'read_file',
-      { path: 'shot.png', region: { left: 0.5, top: 0.5, width: 0.1, height: 0.1 } },
+      { path: 'shot.png', range: { region: { left: 0.5, top: 0.5, width: 0.1, height: 0.1 } } },
       ctx(root),
     )
     expect(out.status).toBe('success')
@@ -3020,6 +3032,46 @@ describe('read_file 识别图片', () => {
     expect(dark(20, 12)).toBe(false)
   })
 
+  test('文本、图片和视频参数混填时不执行，只在范围明确时返回可用的重试参数', async () => {
+    const root = await workspace()
+    await writeFile(join(root, 'a.png'), PNG)
+    const r = registry(),
+      c = ctx(root)
+    const mixed = {
+      line: 1,
+      offset: 1,
+      limit: 1,
+      region: { left: 0, top: 0, width: 1, height: 1 },
+      start: 0,
+      end: 0,
+    }
+    for (const extra of [mixed, { range: mixed }]) {
+      const bad = await r.execute('read_file', { path: 'a.png', ...extra }, c)
+      expect(bad).toMatchObject({
+        status: 'failure',
+        executed: false,
+        errorKind: 'invalid_tool_arguments',
+        data: { read_file_args: { path: 'a.png' } },
+      })
+      expect(bad.data?.images).toBeUndefined()
+      const retry = await r.execute(
+        'read_file',
+        bad.data!.read_file_args as Record<string, unknown>,
+        c,
+      )
+      expect(retry.status).toBe('success')
+      expect(retry.data?.images).toHaveLength(1)
+    }
+    for (const args of [
+      { path: 'a.txt', range: { line: 1, offset: 2, limit: 3 } },
+      { path: 'a.png', range: { ...mixed, region: { ...mixed.region, width: 0.5 } } },
+    ]) {
+      const bad = await r.execute('read_file', args, c)
+      expect(bad.executed).toBe(false)
+      expect(bad.data?.read_file_args).toBeUndefined()
+    }
+  })
+
   test('read_file 的四项区域参数均限定为比例，整像素和混合单位均明确拒绝', async () => {
     const root = await mkdtemp(join(tmpdir(), 'qywork-img-units-'))
     await writeFile(join(root, 'a.png'), PNG)
@@ -3028,10 +3080,12 @@ describe('read_file 识别图片', () => {
     expect(spec?.description).toContain('不填像素')
     const origin = { minimum: 0, exclusiveMaximum: 1 }
     const size = { exclusiveMinimum: 0, maximum: 1 }
-    expect(spec?.parameters).toMatchObject({
-      properties: {
-        region: { properties: { left: origin, top: origin, width: size, height: size } },
-      },
+    const { range } = spec!.parameters.properties as {
+      range: { anyOf: { properties: { region?: unknown } }[] }
+    }
+    const crop = range.anyOf.find((v) => v.properties.region)?.properties.region
+    expect(crop).toMatchObject({
+      properties: { left: origin, top: origin, width: size, height: size },
     })
     for (const region of [
       { left: 1045, top: 435, width: 400, height: 300 },
@@ -3040,12 +3094,12 @@ describe('read_file 识别图片', () => {
       { left: 0, top: 1, width: 1, height: 1 },
       { left: 0, top: 0, width: 0, height: 1 },
     ]) {
-      const out = await r.execute('read_file', { path: 'a.png', region }, ctx(root))
+      const out = await r.execute('read_file', { path: 'a.png', range: { region } }, ctx(root))
       expect(out).toMatchObject({ status: 'failure', executed: false, errorKind: 'invalid_args' })
       expect(out.message).toContain('不填像素')
     }
     const region = { left: 0, top: 0, width: 1, height: 1 }
-    const full = await r.execute('read_file', { path: 'a.png', region }, ctx(root))
+    const full = await r.execute('read_file', { path: 'a.png', range: { region } }, ctx(root))
     expect(full.status).toBe('success')
   })
 
@@ -3056,14 +3110,14 @@ describe('read_file 识别图片', () => {
     await writeFile(join(root, 'a.txt'), 'x')
     const bad = await registry().execute(
       'read_file',
-      { path: 'a.png', region: { left: 1.2, top: 0, width: 0.1, height: 0.1 } },
+      { path: 'a.png', range: { region: { left: 1.2, top: 0, width: 0.1, height: 0.1 } } },
       ctx(root),
     )
     expect(bad.status).toBe('failure')
     expect(bad.message).toContain('region')
     const text = await registry().execute(
       'read_file',
-      { path: 'a.txt', region: { left: 0, top: 0, width: 0.5, height: 0.5 } },
+      { path: 'a.txt', range: { region: { left: 0, top: 0, width: 0.5, height: 0.5 } } },
       ctx(root),
     )
     expect(text.status).toBe('failure')
@@ -3101,7 +3155,7 @@ describe('read_file 读取大文本', () => {
     )
     const out = await registry().execute(
       'read_file',
-      { path: 'big.log', offset: 1, limit: 1 },
+      { path: 'big.log', range: { offset: 1, limit: 1 } },
       ctx(root),
     )
     expect(out.status).toBe('success')
@@ -3115,15 +3169,15 @@ describe('read_file 读取大文本', () => {
     await writeFile(join(root, 'big.log'), body)
     const r = registry()
     const c = ctx(root)
-    expect((await r.execute('read_file', { path: 'big.log', offset: 5, limit: 2 }, c)).status).toBe(
-      'success',
-    )
+    expect(
+      (await r.execute('read_file', { path: 'big.log', range: { offset: 5, limit: 2 } }, c)).status,
+    ).toBe('success')
     await writeFile(join(root, 'big.log'), `${body}\nappended`)
     const edit = { path: 'big.log', edits: [{ old_string: 'row 7 ', new_string: 'row seven ' }] }
     expect((await r.execute('edit_file', edit, c)).status).toBe('failure')
-    expect((await r.execute('read_file', { path: 'big.log', offset: 5, limit: 2 }, c)).status).toBe(
-      'success',
-    )
+    expect(
+      (await r.execute('read_file', { path: 'big.log', range: { offset: 5, limit: 2 } }, c)).status,
+    ).toBe('success')
     expect((await r.execute('edit_file', edit, c)).status).toBe('success')
   })
 
@@ -3137,7 +3191,7 @@ describe('read_file 读取大文本', () => {
     )
     const out = await registry().execute(
       'read_file',
-      { path: 'huge.log', offset: rows - 1, limit: 2 },
+      { path: 'huge.log', range: { offset: rows - 1, limit: 2 } },
       ctx(root),
     )
     expect(out.status).toBe('success')
@@ -3198,7 +3252,11 @@ describe('执行后确定的对象', () => {
       'utf8',
     )
     const r = registry()
-    const part = await r.execute('read_file', { path: 'long.txt', offset: 10, limit: 5 }, ctx(root))
+    const part = await r.execute(
+      'read_file',
+      { path: 'long.txt', range: { offset: 10, limit: 5 } },
+      ctx(root),
+    )
     expect(part.subject).toBe('long.txt:10-14')
     const whole = await r.execute('read_file', { path: 'long.txt' }, ctx(root))
     expect(whole.subject).toBeUndefined()

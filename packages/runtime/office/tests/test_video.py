@@ -151,7 +151,7 @@ class SampleTest(unittest.TestCase):
             self.assertIn("时长 6.0 秒", text)
             self.assertIn("没有音轨", text)
             self.assertIn("其间的画面未查看", text)
-            self.assertIn("read_file 的 start 与 end", text)
+            self.assertIn("read_file 的 range.start 与 range.end", text)
             res["has_audio"] = True
             self.assertIn("声音未处理", video.describe("c.mp4", res))
 

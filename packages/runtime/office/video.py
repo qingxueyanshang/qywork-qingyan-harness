@@ -241,7 +241,7 @@ def describe(name, result):
             gap, at = b - a, (a, b)
     lines.append(
         f"仅查看了这些时间点的画面；最长的未查看区间为 {gap:.1f} 秒（{clock(at[0])}–{clock(at[1])}），"
-        "其间的画面未查看。需要某一段的细节时，用 read_file 的 start 与 end（秒）指定该区间后重新读取。"
+        "其间的画面未查看。需要某一段的细节时，用 read_file 的 range.start 与 range.end（秒）指定该区间后重新读取。"
     )
     if result["has_audio"]:
         lines.append("声音未处理：不能依据这些画面回答与声音或对白相关的问题。")

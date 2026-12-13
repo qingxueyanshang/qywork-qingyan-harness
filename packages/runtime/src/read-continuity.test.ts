@@ -87,7 +87,7 @@ function readerAdapter(seen: ChatRequest[]): LlmAdapter {
         yield { type: 'text_delta', delta: '读完了', at: Date.now() }
       } else {
         const args = result?.nextOffset
-          ? { path: 'big.txt', offset: result.nextOffset }
+          ? { path: 'big.txt', range: { offset: result.nextOffset } }
           : { path: 'big.txt' }
         yield {
           type: 'tool_calls',
@@ -324,7 +324,7 @@ function scriptedAdapter(
         ? (JSON.parse(String(last.content)) as { result?: { nextOffset?: number } }).result
         : undefined
       const args = result?.nextOffset
-        ? { path: plan[next - 1]!, offset: result.nextOffset }
+        ? { path: plan[next - 1]!, range: { offset: result.nextOffset } }
         : next < plan.length
           ? { path: plan[next++]! }
           : null

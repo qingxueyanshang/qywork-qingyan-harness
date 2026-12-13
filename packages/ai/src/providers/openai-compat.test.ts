@@ -1762,6 +1762,35 @@ describe('strict 工具定义', () => {
     expect(props.offset?.description).toBe('起始行号（1 起），默认 1')
   })
 
+  test('可选 anyOf 在严格模式允许省略，各分支递归约束，原定义不变', () => {
+    const branch = {
+      type: 'object',
+      properties: { offset: { type: 'integer' }, limit: { type: 'integer' } },
+      required: ['offset'],
+    }
+    const schema = { type: 'object', properties: { range: { anyOf: [branch] } } }
+    const converted = strictify(schema)
+    expect(converted).toMatchObject({
+      required: ['range'],
+      properties: {
+        range: {
+          anyOf: [
+            {
+              type: 'object',
+              required: ['offset', 'limit'],
+              additionalProperties: false,
+              properties: { offset: { type: 'integer' }, limit: { type: ['integer', 'null'] } },
+            },
+            { type: 'null' },
+          ],
+        },
+      },
+    })
+    expect(branch.required).toEqual(['offset'])
+    expect(schema.properties.range.anyOf).toHaveLength(1)
+    expect(strictify(converted)).toEqual(converted)
+  })
+
   test('可选枚举允许 null，必填枚举仍只接受原值且不改写原始 schema', () => {
     const schema = {
       type: 'object',

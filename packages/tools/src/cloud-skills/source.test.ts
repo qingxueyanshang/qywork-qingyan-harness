@@ -169,13 +169,10 @@ describe('read_file 按行段读取云端技能文件', () => {
     const root = await workspace()
     const port = fakePort({ 'SKILL.md': SKILL_MD })
     const path = 'cloud-skill://demo-pkg/SKILL.md'
-    const out = await readFileTool.fn(
-      { path, offset: null, limit: null, start: null, end: null, region: null },
-      ctx(root, port),
-    )
+    const out = await readFileTool.fn({ path, range: null }, ctx(root, port))
     expect(out.status).toBe('success')
     expect(out.data).toMatchObject({ startLine: 1, endLine: 6, totalLines: 6 })
-    const bad = await readFileTool.fn({ path, region: '0,0,10,10' }, ctx(root, port))
+    const bad = await readFileTool.fn({ path, range: { region: '0,0,10,10' } }, ctx(root, port))
     expect([bad.status, bad.errorKind]).toEqual(['failure', 'invalid_args'])
   })
 
@@ -200,7 +197,7 @@ describe('read_file 按行段读取云端技能文件', () => {
     const root = await workspace()
     const port = fakePort({ 'references/guide.md': BIG })
     const out = await readFileTool.fn(
-      { path: 'cloud-skill://demo-pkg/references/guide.md', offset: 10, limit: 5 },
+      { path: 'cloud-skill://demo-pkg/references/guide.md', range: { offset: 10, limit: 5 } },
       ctx(root, port),
     )
     expect(out.status).toBe('success')
@@ -220,7 +217,7 @@ describe('read_file 按行段读取云端技能文件', () => {
       const c = ctx(root, port, 10_000, 32_000)
       const cap = deliveryCap(c)
       const out = await readFileTool.fn(
-        { path: 'cloud-skill://demo-pkg/references/guide.md', offset },
+        { path: 'cloud-skill://demo-pkg/references/guide.md', range: { offset } },
         c,
       )
       expect(out.status).toBe('success')
