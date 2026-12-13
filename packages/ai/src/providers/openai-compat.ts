@@ -178,7 +178,7 @@ export class OpenAICompatAdapter implements LlmAdapter {
        * 官方类型中），因此请求体与响应在此边界处做类型断言，内部按 Record 处理。
        */
       const res = await this.client
-        .withOptions({ fetch: traceFetch(trace) })
+        .withOptions({ fetch: traceFetch(trace, fetch, req.cloudAttempt?.()) })
         .chat.completions.create(
           { ...body, stream: true, stream_options: { include_usage: true } } as never,
           {

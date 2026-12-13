@@ -26,8 +26,10 @@ import {
 import { loadConfig, type QyConfig, saveConfig } from '@qywork/runtime'
 import { ContentStore, contentPathFor, Store } from '@qywork/store'
 import type { ServerWebSocket } from 'bun'
+import { EventBus } from '../bus.ts'
 import { serve } from '../server.ts'
 import { RemoteAccess } from './remote.ts'
+import { watchRequestProgress } from './request-progress.ts'
 import { TunnelClient, type TunnelStatus } from './tunnel.ts'
 
 type Received =
@@ -450,6 +452,74 @@ describe('隧道客户端', () => {
     // 确认没有重连：退避为 20 ms，重连的 hello 会在这段时间内到达；不重连时没有可等待的事件。
     await Bun.sleep(100)
     expect(cloud.hellos.length).toBe(hellos)
+  })
+
+  test('请求进度只更新本次发送，保活响应头不重置阶段，重试、输出、停止后不接收旧进度', async () => {
+    const bus = new EventBus()
+    const tracking = watchRequestProgress(bus)
+    const client = new TunnelClient({
+      apiOrigin: cloud.origin,
+      key: 'qyd_key',
+      localPort: null,
+      pairing: () => ({ token: 'tok', deviceName: '电脑' }),
+      onStatus: (status) => {
+        if (status.state !== 'online') tracking.disconnected()
+      },
+      onProgress: tracking.update,
+    })
+    const runId = 'rn_tracking' as const
+    const send = (requestId: string, phase = 'sent') =>
+      bus.publish(
+        { type: 'run.request', runId, requestId, phase, attempt: 0, max: 5, at: 0 } as never,
+        'cv_tracking' as never,
+      )
+    const push = (requestId: string, percent: number) =>
+      cloud.send({ type: 'request.progress', requestId, stage: 'upload', percent })
+    try {
+      client.start()
+      await until(() => cloud.ws !== null)
+      send('pr_old')
+      push('pr_old', 20)
+      await until(() => tracking.read('pr_old') !== undefined)
+      const first = tracking.read('pr_old')
+      expect(first).toEqual({ stage: 'upload', waitingSince: null })
+      tracking.update({
+        type: 'request.progress',
+        requestId: 'pr_old',
+        stage: 'upload',
+        percent: 43,
+      })
+      send('pr_old', 'headers')
+      expect(tracking.read('pr_old')).toBe(first)
+      tracking.disconnected()
+      expect(tracking.read('pr_old')).toBeUndefined()
+      bus.publish({ type: 'run.retrying', runId } as never, 'cv_tracking' as never)
+      send('pr_new')
+      push('pr_old', 95)
+      cloud.send({ type: 'request.progress', requestId: 'pr_new', stage: 'received' })
+      await until(() => tracking.read('pr_new')?.stage === 'received')
+      expect(tracking.read('pr_new')?.waitingSince).toBeNull()
+      expect(tracking.read('pr_old')).toBeUndefined()
+      tracking.update({ type: 'request.progress', requestId: 'pr_new', stage: 'forwarding' })
+      const waitingSince = tracking.read('pr_new')?.waitingSince
+      if (waitingSince == null) throw new Error('云端发起上游请求后没有记录等待起点')
+      for (const stage of ['upstream', 'returning'] as const) {
+        tracking.update({ type: 'request.progress', requestId: 'pr_new', stage })
+        expect(tracking.read('pr_new')).toEqual({ stage, waitingSince })
+      }
+      tracking.disconnected()
+      expect(tracking.read('pr_new')).toEqual({ stage: 'received', waitingSince })
+      bus.publish({ type: 'text.delta', runId, delta: '好' } as never, 'cv_tracking' as never)
+      tracking.update({ type: 'request.progress', requestId: 'pr_new', stage: 'returning' })
+      expect(tracking.read('pr_new')).toBeUndefined()
+      send('pr_stop')
+      bus.publish({ type: 'run.finished', runId } as never, 'cv_tracking' as never)
+      tracking.update({ type: 'request.progress', requestId: 'pr_stop', stage: 'received' })
+      expect(tracking.read('pr_stop')).toBeUndefined()
+    } finally {
+      client.stop()
+      tracking.stop()
+    }
   })
 
   /** 原始失败形状：云端上架或调价、发布公告后，电脑端要等用户打开账号窗口或窗口重新获得焦点才重新读取。 */

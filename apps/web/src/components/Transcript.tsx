@@ -15,6 +15,7 @@ import { NoticeCard } from './NoticeCard.tsx'
 import { ConversationHistoryBoundary } from './transcript/ConversationHistoryBoundary.tsx'
 import { createConversationScroll } from './transcript/conversation-scroll.ts'
 import { LiveRunBar } from './transcript/status/LiveRunBar.tsx'
+import { failureSummary } from './transcript/status/run-failure.ts'
 import { TranscriptRows } from './transcript/TranscriptRows.tsx'
 
 /**
@@ -167,8 +168,8 @@ export function Transcript() {
            */}
           <Show when={viewOf(id()).error}>
             {(e) => (
-              <div class="error-card" role="alert">
-                {e().message}
+              <div class="error-card" role="alert" data-tip={e().message}>
+                {failureSummary(e().message, e().code)}
               </div>
             )}
           </Show>

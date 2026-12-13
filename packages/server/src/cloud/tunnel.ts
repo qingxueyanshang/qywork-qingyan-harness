@@ -62,6 +62,7 @@ export interface TunnelClientOptions {
   slowRequestMs?: number
   /** 云端的推送帧（`TunnelPush`）。 */
   onPush?: (type: TunnelPush) => void
+  onProgress?: (frame: Extract<TunnelControl, { type: 'request.progress' }>) => void
 }
 
 interface HttpStream {
@@ -300,6 +301,9 @@ export class TunnelClient {
         return
       case 'pair.request':
         this.send({ type: 'pair.reply', rid: frame.rid, ...this.opts.pairing() })
+        return
+      case 'request.progress':
+        this.opts.onProgress?.(frame)
         return
       case 'catalog.changed':
       case 'support.changed':

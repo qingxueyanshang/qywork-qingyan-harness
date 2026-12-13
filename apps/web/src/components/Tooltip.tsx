@@ -40,8 +40,14 @@ export function Tooltip() {
   /** 最近一次按下的指针类型：`click` 不一定带有指针类型，按它判断轻点是否来自触屏。 */
   let lastPointer = ''
 
+  // 悬停期间进度仍会变化，只观察当前显示提示的元素。
+  const updates = new MutationObserver(() => {
+    if (target?.isConnected && target.dataset.tip) show(target)
+    else hide()
+  })
   const hide = () => {
     clearTimeout(timer)
+    updates.disconnect()
     target = null
     el.classList.remove('show')
   }
@@ -78,6 +84,7 @@ export function Tooltip() {
     const x = Math.min(Math.max(GAP, center - w / 2), right - w - GAP)
     el.style.transform = `translate(${Math.round(x)}px, ${Math.round(Math.max(0, y))}px)`
     el.classList.add('show')
+    updates.observe(t, { attributeFilter: ['data-tip'] })
   }
 
   createEffect(() => {
@@ -135,6 +142,7 @@ export function Tooltip() {
   })
 
   onCleanup(() => {
+    updates.disconnect()
     clearTimeout(timer)
     document.removeEventListener('pointerover', onOver)
     document.removeEventListener('pointerdown', onDown)

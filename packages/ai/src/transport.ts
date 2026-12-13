@@ -13,7 +13,7 @@
  * 不放在适配器实例上：同一个适配器会被并发请求共用。
  */
 
-import type { ProviderTransportReading } from '@qywork/core'
+import { type ProviderTransportReading, REQUEST_PROGRESS_HEADER } from '@qywork/core'
 
 /**
  * 云端模型网关在响应头中返回的请求号，即云端请求记录（`request_log`）的 id。成功、失败与网关自身的拒绝都返回。
@@ -196,10 +196,17 @@ async function boundedErrorBody(
  * 与调用方的停止信号并联，正文提前结束（读取出错、调用方取消、错误正文读取到上限）时
  * 中止请求。调用方的信号仍然独立有效，两者不互相替代。
  */
-export function traceFetch(trace: TransportTrace, base: Fetch = fetch): Fetch {
+export function traceFetch(trace: TransportTrace, base: Fetch = fetch, attempt?: string): Fetch {
   return async (input, init) => {
     const closing = new AbortController()
     const caller = init?.signal
+    if (attempt) {
+      const headers = new Headers(
+        init?.headers ?? (input instanceof Request ? input.headers : undefined),
+      )
+      headers.set(REQUEST_PROGRESS_HEADER, attempt)
+      init = { ...init, headers }
+    }
     const res = await base(input, {
       ...init,
       signal: caller ? AbortSignal.any([caller, closing.signal]) : closing.signal,

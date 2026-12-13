@@ -3630,7 +3630,49 @@ describe('报错正文并入本轮的读数条', () => {
 
     const item = transcript().find((t) => t.kind === 'run')
     expect(item?.run?.errorMessage).toBe('网络不可达：检查接口地址与代理')
+    expect(item?.run?.errorCode).toBe('network_error')
     expect(view().error).toBe(null)
+  })
+
+  test('刷新后错误分类和原文与实时收尾一致', async () => {
+    setState({ activeConversation: 'cv_now', busyConversations: [] })
+    freshView('cv_now')
+    const message = 'HTTP 402 需要付费：积分不足，请充值'
+    const original = client.api
+    const stub = client as unknown as { api: (p: string) => Promise<unknown> }
+    stub.api = async (path) => {
+      if (!path.includes('/history')) throw new Error('该接口不在本组范围内')
+      return {
+        messages: [{ id: 'ms_failure', role: 'user', content: '继续', createdAt: 0 }],
+        steps: [],
+        todos: [],
+        workflowStarts: [],
+        earlierTurns: [],
+        nextCursor: null,
+        live: { runId: null, seq: 3, request: null },
+        runs: [
+          {
+            id: 'rn_failure',
+            userMessageId: 'ms_failure',
+            createdAt: 1,
+            finishedAt: 2,
+            usage: null,
+            stopReason: 'provider_error',
+            errorCode: 'insufficient_quota',
+            errorMessage: message,
+          },
+        ],
+      }
+    }
+    try {
+      await reloadActiveConversation()
+      expect(transcript().find((t) => t.kind === 'run')?.run).toMatchObject({
+        errorCode: 'insufficient_quota',
+        errorMessage: message,
+      })
+    } finally {
+      client.api = original
+    }
   })
 
   /** 正常结束时没有报错正文，读数条使用停止原因的通用文字。 */
@@ -3813,6 +3855,27 @@ describe('刷新按同一份请求账恢复当前请求', () => {
     stubHistory(live)
     await reloadActiveConversation()
   }
+
+  test('刷新恢复云端读数，过期请求号和过期序号不改变进度', async () => {
+    const transfer = { stage: 'upload', waitingSince: null } as const
+    await reload(snapshot({ ...baseRequest, transfer }))
+    const current = () => viewOf('cv_live').request?.transfer
+    expect(current()).toEqual(transfer)
+    const push = (seq: number, requestId: string, reading: unknown) =>
+      applyEvent({
+        conversationId: 'cv_live',
+        seq,
+        at: 2000,
+        event: { type: 'run.transfer', runId: 'rn_live', requestId, transfer: reading },
+      } as never)
+    push(99, 'pr_live', null)
+    push(101, 'pr_old', null)
+    expect(current()).toEqual(transfer)
+    push(102, 'pr_live', { stage: 'forwarding', waitingSince: 1600 })
+    expect(current()).toEqual({ stage: 'forwarding', waitingSince: 1600 })
+    push(103, 'pr_live', null)
+    expect(current()).toBeNull()
+  })
 
   test('退避中：阶段、N / M 与截止点均恢复', async () => {
     await reload(

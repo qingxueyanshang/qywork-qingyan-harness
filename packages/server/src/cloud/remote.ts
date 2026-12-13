@@ -44,6 +44,7 @@ export interface RemoteAccessDeps {
   /** 推送通道连上（true）或断开、停止（false）。 */
   onPushChannel?: (online: boolean) => void
   onPush?: (type: TunnelPush) => void
+  onProgress?: TunnelClientOptions['onProgress']
   backoffMs?: TunnelClientOptions['backoffMs']
 }
 
@@ -109,6 +110,7 @@ export class RemoteAccess {
         }
       },
       ...(this.deps.onPush ? { onPush: this.deps.onPush } : {}),
+      ...(this.deps.onProgress ? { onProgress: this.deps.onProgress } : {}),
       ...(this.deps.backoffMs ? { backoffMs: this.deps.backoffMs } : {}),
     })
     this.tunnel = tunnel

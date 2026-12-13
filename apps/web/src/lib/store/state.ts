@@ -32,6 +32,7 @@ import type {
   StopReason,
   TodoItem,
   ToolOutcomeWire,
+  TransferReading,
   WorkflowProjection,
 } from '@qywork/core'
 import { type FoldedFileChange, foldFileChanges } from '@qywork/core'
@@ -104,6 +105,8 @@ export interface TranscriptItem {
      * 全局单份状态，重连即丢失，不能作为唯一存储位置。
      */
     errorMessage: string | null
+    /** 实时错误与历史记录使用同一分类，原文保留在 errorMessage。 */
+    errorCode?: string | null
   }
   /** kind='compaction' 专有 */
   compaction?: {
@@ -198,6 +201,8 @@ export interface RequestProjection {
   /** 同一故障链上次失败的分类说明，响应恢复后不再显示。 */
   retryReason?: string | null
   phase: 'backoff' | 'sent' | 'headers' | 'content'
+  /** 补充发送和等待阶段的云端读数；不替代响应头、实际内容和退避事件。 */
+  transfer?: TransferReading | null
   /** 退避倒计时的截止点；只有 `backoff` 阶段非空。 */
   backoffUntil: number | null
   sentAt: number | null

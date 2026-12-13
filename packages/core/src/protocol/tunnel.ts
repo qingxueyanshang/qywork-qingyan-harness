@@ -93,6 +93,18 @@ export type TunnelControl =
   | { type: 'pair.reply'; rid: string; token: string; deviceName: string }
   | { type: 'notify'; event: TunnelNotifyEvent; conversationId: string; title: string }
   | { type: TunnelPush }
+  | ({ type: 'request.progress'; requestId: string } & RequestTransfer)
+
+/** 电脑端的单次请求号，只用于把本设备收到的进度对应到请求账，不替代云端请求号。 */
+export const REQUEST_PROGRESS_HEADER = 'x-qywork-attempt'
+
+/** 云端实际观察到的阶段。百分比以云端实际读取的字节数为准，未声明大小时不提供。 */
+export type RequestTransfer =
+  | { stage: 'upload'; percent?: number }
+  | { stage: 'queued' | 'received' | 'forwarding' | 'upstream' | 'returning' }
+
+/** 最近一次云端进度。等待从电脑端首次获知上游请求已发起时开始，上传百分比不进入会话。 */
+export type TransferReading = { stage: RequestTransfer['stage']; waitingSince: number | null }
 
 /**
  * 云端发给电脑端的推送帧，电脑端收到后重新读取对应的内容：
@@ -155,6 +167,7 @@ const FIELDS: { [T in TunnelControl['type']]: Record<string, FieldKind> } = {
   'pair.request': { rid: 'string' },
   'pair.reply': { rid: 'string', token: 'string', deviceName: 'string' },
   notify: { event: 'string', conversationId: 'string', title: 'string' },
+  'request.progress': { requestId: 'string', stage: 'string', percent: 'number?' },
   'catalog.changed': {},
   'support.changed': {},
   'announcements.changed': {},
@@ -191,7 +204,25 @@ export function parseControl(raw: string): TunnelControl | null {
   for (const [name, kind] of Object.entries(fields)) {
     if (!fieldOk((frame as Record<string, unknown>)[name], kind)) return null
   }
-  return frame as TunnelControl
+  const control = frame as TunnelControl
+  if (control.type === 'request.progress') {
+    switch (control.stage) {
+      case 'upload':
+        if (control.percent !== undefined && (control.percent < 0 || control.percent >= 100))
+          return null
+        break
+      case 'queued':
+      case 'received':
+      case 'forwarding':
+      case 'upstream':
+      case 'returning':
+        if ('percent' in control) return null
+        break
+      default:
+        return null
+    }
+  }
+  return control
 }
 
 /** 数据帧的类型：HTTP 请求体或响应体的一块、WebSocket 的文本消息、WebSocket 的二进制消息。 */

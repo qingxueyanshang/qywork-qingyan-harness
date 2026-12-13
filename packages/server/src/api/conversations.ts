@@ -336,6 +336,7 @@ function liveSnapshot(d: ApiRequestDeps, id: ConversationId): ConversationLiveSn
    * 该值即为本行的序号。
    */
   const settled = last.completedAt !== null
+  const transfer = !settled && last.firstContentAt === null && d.requestTransfer?.(last.id)
   const decided = settled ? last : rows.at(-2)
   const retry = decided?.diagnostic?.retry
   // 等待服务恢复与快速重发写入同一份诊断，次数、上限与截止点的读取方式相同。
@@ -345,6 +346,7 @@ function liveSnapshot(d: ApiRequestDeps, id: ConversationId): ConversationLiveSn
     seq,
     request: {
       requestId: last.id,
+      ...(transfer ? { transfer } : {}),
       attempt: resend?.attempt ?? 0,
       max: resend?.max ?? RESEND_LIMIT,
       recovering: resend?.decision === 'recovery_wait',
@@ -358,7 +360,11 @@ function liveSnapshot(d: ApiRequestDeps, id: ConversationId): ConversationLiveSn
       lastVisibleAt: last.lastVisibleAt,
       // 仅当本次请求已失败且下一次尚未登记时处于等待状态：下一行登记后，本行不再是当前请求。
       backoffUntil:
-        settled && resend && resend.at !== null ? resend.at + (resend.backoffMs ?? 0) : null,
+        settled && resend && resend.at !== null
+          ? resend.backoffMs === 0
+            ? 0
+            : resend.at + (resend.backoffMs ?? 0)
+          : null,
     },
   }
 }

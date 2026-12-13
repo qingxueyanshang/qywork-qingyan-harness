@@ -33,6 +33,7 @@ import type {
 import type { CacheMissAttribution } from '../domain/monitor/cache-miss.ts'
 import type { SubagentKind } from '../domain/workflow.ts'
 import type { LogLevel } from '../log.ts'
+import type { TransferReading } from './tunnel.ts'
 
 /**
  * `POST /api/client-log`：界面上报的运行记录，写入电脑端的运行日志。
@@ -135,6 +136,8 @@ export interface ConversationLiveSnapshot {
 /** 最近一次主请求（`purpose='turn'`）在账本中的记录。 */
 export interface LiveRequestSnapshot {
   requestId: string
+  /** 仅在云端进度可用且尚未收到内容时提供。 */
+  transfer?: TransferReading
   /** 本次故障链内的重发序号，首发为 0。与 `run.request` 口径相同。 */
   attempt: number
   max: number
@@ -151,7 +154,7 @@ export interface LiveRequestSnapshot {
   lastVisibleAt: number | null
   /**
    * 退避倒计时的截止点（等待开始时刻 + 退避时长）。
-   * 仅在本次请求已失败且下一次尚未发出时非空。
+   * 仅在本次请求已失败且下一次尚未发出时非空。立即重发时为 0，避免时钟偏差产生倒计时。
    */
   backoffUntil: number | null
 }

@@ -79,6 +79,7 @@ function projectLive(live: ConversationLiveSnapshot): RequestProjection | null {
           : 'sent'
   return {
     requestId: r.requestId,
+    ...(r.transfer ? { transfer: r.transfer } : {}),
     attempt: r.attempt,
     max: r.max,
     recovering: r.recovering,
@@ -342,6 +343,7 @@ function foldTranscript({ messages, runs, stepsByRun }: Folded): TranscriptItem[
             startedAt: r.createdAt,
             endedAt: r.finishedAt,
             errorMessage: r.errorMessage,
+            errorCode: r.errorCode,
           },
         })
       }

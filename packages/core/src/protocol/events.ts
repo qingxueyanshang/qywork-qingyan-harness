@@ -31,6 +31,7 @@ import type {
   ToolOutcomeWire,
 } from '../domain/model.ts'
 import type { BrowserCapability, DesktopCapability } from './transport.ts'
+import type { TransferReading } from './tunnel.ts'
 
 export interface EventEnvelope<T extends AgentEvent = AgentEvent> {
   /** 本连接内全序单调递增，从 1 开始。 */
@@ -60,6 +61,7 @@ export type AgentEvent =
   // ── run 生命周期 ──
   | RunStartedEvent
   | RunRequestEvent
+  | { type: 'run.transfer'; runId: RunId; requestId: string; transfer: TransferReading | null }
   | RunRetryingEvent
   | RunFinishedEvent
   | RunErrorEvent
@@ -359,7 +361,7 @@ export interface RunRetryingEvent {
   recovery?: true
   /** 上次失败的分类说明，与请求诊断中的首个 cause 相同；旧服务端可省略。 */
   reason?: string
-  /** 本次等待时长。0 表示上游要求立即重发。 */
+  /** 本次等待时长。0 表示立即重发，不进入倒计时。 */
   backoffMs: number
   /** 等待开始的时刻。倒计时截止点为 `at + backoffMs`，客户端不使用本地当前时刻计算。 */
   at: number

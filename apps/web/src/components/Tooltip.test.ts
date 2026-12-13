@@ -88,6 +88,30 @@ describe('提示的位置', () => {
     expect(await tipTop('above')).toBe(70)
   })
 
+  test('持续悬停在等待响应上时，提示随最新进度更新', async () => {
+    const { render } = await import('solid-js/web')
+    const { Tooltip } = await import('./Tooltip.tsx')
+    const host = document.createElement('div')
+    const target = document.createElement('span')
+    target.textContent = '等待响应…'
+    target.dataset.tip = '云端已请求上游，尚未收到响应'
+    document.body.append(host, target)
+    const dispose = render(Tooltip, host as unknown as HTMLElement)
+    const tip = host.querySelector('.tooltip')!
+    try {
+      target.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))
+      await Bun.sleep(400)
+      expect(tip.textContent).toBe(target.dataset.tip)
+      target.dataset.tip = '上游已响应，尚未收到模型输出'
+      await Bun.sleep(0)
+      expect(tip.textContent).toBe(target.dataset.tip)
+    } finally {
+      dispose()
+      host.remove()
+      target.remove()
+    }
+  })
+
   test('150% 缩放时文件树提示向左避开网页，网页工具栏提示在上方显示', async () => {
     const { render } = await import('solid-js/web')
     const { Tooltip } = await import('./Tooltip.tsx')

@@ -2,6 +2,7 @@ import type { RunUsage, StopReason } from '@qywork/core'
 import { formatCosts, runCosts } from '@qywork/core'
 import { Show } from 'solid-js'
 import { compact, hitRate, stopReasonLabel } from '../../../lib/step-view.ts'
+import { failureSummary } from './run-failure.ts'
 
 /**
  * Run 收尾条：停止原因、实际用量与耗时，每轮一条。
@@ -31,20 +32,20 @@ export function RunStatusBar(props: {
    * 由调用方传入而不在此处计算：静默判定需要按当前时刻计算，而只有 `LiveRunBar`
    * 持有逐秒更新的定时器；在此处读取 `Date.now()` 时，界面不会自动更新。
    */
-  liveNote?: string
+  liveNote?: string | { text: string; tip: string }
   /** 错误正文或停止依据（`stopDetail`），没有时为 null。显示时它替代停止原因，而不是与停止原因并列显示。 */
   errorMessage?: string | null
+  errorCode?: string | null
 }) {
+  const live = () => {
+    const note = props.liveNote
+    return typeof note === 'string' ? { text: note, tip: note } : note
+  }
   const normal = () => !props.stopReason || props.stopReason === 'completed'
   /**
    * 停止原因的文字。
    *
-   * 有错误正文时显示正文：「模型服务出错」只说明了出错方，而「网络不可达：检查接口
-   * 地址与代理」说明了下一步操作；两句同时显示即为重复，且该字段位于读数条末位，
-   * 用途就是说明停止原因。
-   *
-   * 正文在读数条中单行显示、超出部分省略，悬停提示显示全文。读数条只有一行，整段换行显示会增加该行高度；
-   * 而报错的后半段（对端原文、故障编号、request id）在其他位置均不显示，不能只取首行。
+   * 本轮只显示一个停止原因。故障编号、请求号和此前的失败原文保留在悬停提示中。
    *
    * 以等待用户回复或完成结束的一轮，正文是待办中受阻项的条件与失败项的原因（`agent/loop/turn-end.ts` 的 `stopDetail`），
    * 待办清单每一行下方已显示同一内容：读数条不显示该正文，等待用户回复只显示停止原因的名称，完成不显示。
@@ -53,9 +54,16 @@ export function RunStatusBar(props: {
     props.stopReason === 'awaiting_user' || props.stopReason === 'completed'
       ? null
       : props.errorMessage?.trim() || null
-  const reason = () => detail() ?? (props.stopReason ? stopReasonLabel(props.stopReason) : null)
-  const showReason = () =>
-    !props.running && Boolean(reason()) && (props.stopReason !== 'completed' || Boolean(detail()))
+  const reason = () => {
+    if (props.running || !props.stopReason || props.stopReason === 'completed') return null
+    const message = detail()
+    if (props.stopReason === 'provider_error') {
+      return failureSummary(message ?? '', props.errorCode) || stopReasonLabel(props.stopReason)
+    }
+    // 进程退出、输出截断等已有明确的停止原因；中断来源单独保留。
+    if (props.stopReason === 'user_interrupt' && message) return message
+    return stopReasonLabel(props.stopReason) ?? message
+  }
 
   return (
     <div class="run-strip" classList={{ done: !props.running, abnormal: !normal() }}>
@@ -106,14 +114,14 @@ export function RunStatusBar(props: {
          * 即尺寸随内容变化。该字段的用途是显示本轮状态：运行时说明正在进行的操作，
          * 执行完毕后说明停止原因，位置与语义一致。
          */}
-        <Show when={props.running && props.liveNote}>
-          <span class="run-live" data-tip={props.liveNote}>
-            {props.liveNote}
+        <Show when={props.running && live()?.text}>
+          <span class="run-live" data-tip={live()?.tip}>
+            {live()?.text}
           </span>
         </Show>
         {/* 停止原因排在末位：它长度不定，排在最前会把后续读数整体右移，
             出错的轮次与正常轮次的列无法对齐。排在末位时，前面各字段的位置固定。 */}
-        <Show when={showReason()}>
+        <Show when={reason()}>
           <span class="run-reason" data-tip={detail() ?? undefined}>
             {reason()}
           </span>

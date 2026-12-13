@@ -13,6 +13,7 @@ import {
 } from '@qywork/ai'
 import type { AgentEvent, ProviderRequestId, ProviderRetryDecision, StepId } from '@qywork/core'
 import {
+  CLOUD_PROVIDER,
   log,
   RECOVERY_WAITS_MS,
   RESEND_LIMIT,
@@ -335,7 +336,12 @@ export async function* sendTurn(
     let sent: ReadonlySet<string> = new Set()
     try {
       release = await sendLimiter.acquire(sendLane(adapter), input.signal)
-      const opened = await host.openStream(run, turn.req)
+      // 同一次适配器调用可续接多个 HTTP 请求，发送时读取对应的新请求号。
+      const request =
+        host.deps.providerName === CLOUD_PROVIDER
+          ? { ...turn.req, cloudAttempt: () => turn.requestId }
+          : turn.req
+      const opened = await host.openStream(run, request)
       sent = opened.media
       yield markSent(run, turn, resends)
       yield* consumeStream(host, run, turn, opened.stream, probe, resends, ledger)

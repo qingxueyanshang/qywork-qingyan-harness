@@ -10,7 +10,7 @@
  * 接口定义在上层，实现由下层注入（`SinkPort` 采用同一做法）。
  */
 
-import type { Conversation, ConversationId, Step, Workspace } from '@qywork/core'
+import type { Conversation, ConversationId, Step, TransferReading, Workspace } from '@qywork/core'
 import type { CurrentEnvelope, OfficeHost, panelEnvelopeFor, QyConfig } from '@qywork/runtime'
 import type { ScheduleClaim, Store } from '@qywork/store'
 import type { BrowserPages } from '../browser/remote/pages.ts'
@@ -41,6 +41,7 @@ export interface ApiDeps {
   cloud: CloudAccount | null
   /** 远程访问的开关与隧道状态。 */
   remote: RemoteAccess
+  requestTransfer?: (requestId: string) => TransferReading | undefined
   /** 顶层会话换模型时，按本轮可用的工具估算，不以无端口的工具表代替。 */
   topLevelEnvelope?(
     id: ConversationId,

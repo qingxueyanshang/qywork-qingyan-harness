@@ -18,6 +18,7 @@ export function RunCard(props: { item: TranscriptItem }) {
           stopReason={r().stopReason}
           elapsed={elapsed()}
           running={false}
+          errorCode={r().errorCode ?? null}
           errorMessage={r().errorMessage}
         />
       )}

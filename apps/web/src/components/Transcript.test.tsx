@@ -731,7 +731,10 @@ test('间隔按最后内容时刻计算，刷新前后取值相同', async () =>
     // 再过 30 秒超过阈值：显示距末段的 35 秒。按首段计算会显示 95 秒。
     now = t0 + 95_000
     await until(() => elapsed() === '95.0s', '耗时栏显示 95.0s')
-    expect(note()).toBe('已 35 秒无新增内容')
+    expect(note()).toBe('等待响应 · 35 秒')
+    expect(host.querySelector('.run-live')?.getAttribute('data-tip')).toBe(
+      '已收到部分内容，正在等待下一段',
+    )
 
     /*
      * 刷新：投影改由历史接口的快照写入，最后内容时刻取账本中的同一个值，
@@ -747,7 +750,10 @@ test('间隔按最后内容时刻计算，刷新前后取值相同', async () =>
       headersAt: t0,
       lastContentAt: t0 + 60_000,
     })
-    expect(note()).toBe('已 35 秒无新增内容')
+    expect(note()).toBe('等待响应 · 35 秒')
+    expect(host.querySelector('.run-live')?.getAttribute('data-tip')).toBe(
+      '已收到部分内容，正在等待下一段',
+    )
   } finally {
     dispose()
     host.remove()
@@ -820,18 +826,18 @@ test('主会话与子会话状态行按真实参数进度显示，退避与重�
     } as never)
   const notes = () => [...host.querySelectorAll('.run-live')].map((el) => el.textContent)
   try {
-    expect(notes().every((note) => note?.includes('无新增内容'))).toBe(true)
+    expect(notes()).toEqual(['等待响应 · 31 秒', '等待响应 · 31 秒'])
     expect(host.querySelector('.fold-label')?.textContent).toContain('思考中')
     progress(ids[0]!)
-    expect(notes()[0]).toMatch(/^等待响应，已 60 秒无可见进展$/)
-    expect(notes()[1]).toContain('无新增内容')
+    expect(notes()[0]).toBe('正在执行…')
+    expect(notes()[1]).toBe('等待响应 · 31 秒')
     expect(store.viewOf(ids[0]!).transcript).toHaveLength(0)
     progress(ids[1]!)
-    expect(notes().every((note) => note?.includes('无可见进展'))).toBe(true)
+    expect(notes()).toEqual(['正在执行…', '正在执行…'])
     expect(host.querySelector('.fold-label')?.textContent).toContain('已思考')
 
     silent(ids[0]!)
-    expect(notes()[0]).toContain('无新增内容')
+    expect(notes()[0]).toBe('等待响应 · 31 秒')
     store.applyEvent({
       at: Date.now(),
       conversationId: ids[0],
@@ -846,9 +852,7 @@ test('主会话与子会话状态行按真实参数进度显示，退避与重�
         at: Date.now(),
       },
     } as never)
-    expect(notes()[0]).toMatch(
-      /^第 1\/5 次重试 · 等待重试，(60|61) 秒后… · 上次失败：网络连接中断$/,
-    )
+    expect(notes()[0]).toMatch(/^第 1\/5 次重试 · (60|61) 秒后$/)
     expect(host.querySelector('.run-live')?.getAttribute('data-tip')).toBe(notes()[0])
     store.applyEvent({
       at: Date.now(),
@@ -863,9 +867,9 @@ test('主会话与子会话状态行按真实参数进度显示，退避与重�
         at: Date.now(),
       },
     } as never)
-    expect(notes()[0]).toBe('第 1/5 次重试 · 等待响应… · 上次失败：网络连接中断')
+    expect(notes()[0]).toBe('第 1/5 次重试 · 正在请求…')
     store.setState('views', ids[0]!, 'request', 'sentAt', Date.now() - 78_000)
-    expect(notes()[0]).toMatch(/^第 1\/5 次重试 · 已 7[78] 秒没有响应 · 上次失败：网络连接中断$/)
+    expect(notes()[0]).toMatch(/^第 1\/5 次重试 · 正在请求 · 7[78] 秒$/)
     store.applyEvent({
       at: Date.now(),
       conversationId: ids[0],
@@ -879,12 +883,12 @@ test('主会话与子会话状态行按真实参数进度显示，退避与重�
         at: Date.now(),
       },
     } as never)
-    expect(notes()[0]).toBe('第 1/5 次重试 · 等待响应… · 上次失败：网络连接中断')
+    expect(notes()[0]).toBe('第 1/5 次重试 · 等待响应…')
     store.setState('views', ids[0]!, 'request', 'headersAt', Date.now() - 45_000)
-    expect(notes()[0]).toMatch(/^第 1\/5 次重试 · 已 4[45] 秒没有响应 · 上次失败：网络连接中断$/)
+    expect(notes()[0]).toMatch(/^第 1\/5 次重试 · 等待响应 · 4[45] 秒$/)
     store.setState('views', ids[0]!, 'request', 'headersAt', Date.now())
     progress(ids[0]!)
-    expect(notes()[0]).toBe('第 1/5 次重试 · 等待响应… · 上次失败：网络连接中断')
+    expect(notes()[0]).toBe('正在执行…')
 
     // 重发用尽之后等待服务恢复：不显示第几次重试，按恢复阶段的最长等待倒计时。
     store.applyEvent({
@@ -902,9 +906,7 @@ test('主会话与子会话状态行按真实参数进度显示，退避与重�
         at: Date.now(),
       },
     } as never)
-    expect(notes()[0]).toMatch(
-      /^等待服务恢复 · 等待重试，(120|121) 秒后… · 上次失败：网络连接中断$/,
-    )
+    expect(notes()[0]).toMatch(/^等待服务恢复 · 最多 (120|121) 秒$/)
     store.applyEvent({
       at: Date.now(),
       conversationId: ids[0],
@@ -919,7 +921,7 @@ test('主会话与子会话状态行按真实参数进度显示，退避与重�
         at: Date.now(),
       },
     } as never)
-    expect(notes()[0]).toBe('等待服务恢复 · 等待响应… · 上次失败：网络连接中断')
+    expect(notes()[0]).toBe('正在请求…')
     store.applyEvent({
       at: Date.now(),
       conversationId: ids[0],
@@ -932,6 +934,83 @@ test('主会话与子会话状态行按真实参数进度显示，退避与重�
       },
     } as never)
     expect(notes()[0]).toBe('正在回复…')
+    const tip = () => host.querySelector('.run-live')?.getAttribute('data-tip')
+    const transfer = (stage: string, waitingSince: number | null) =>
+      store.applyEvent({
+        at: Date.now(),
+        conversationId: ids[0],
+        event: {
+          type: 'run.transfer',
+          runId: 'rn_progress',
+          requestId: 'pr_live',
+          transfer: { stage, waitingSince },
+        },
+      } as never)
+    const request = (phase: string) =>
+      store.applyEvent({
+        at: Date.now(),
+        conversationId: ids[0],
+        event: {
+          type: 'run.request',
+          runId: 'rn_progress',
+          requestId: 'pr_live',
+          phase,
+          attempt: 0,
+          max: 5,
+          at: Date.now(),
+        },
+      } as never)
+    request('sent')
+    transfer('upload', null)
+    expect(notes()[0]).toBe('正在请求…')
+    expect(tip()).toBe('云端尚未收齐请求')
+    store.setState('views', ids[0]!, 'request', 'sentAt', Date.now() - 269_000)
+    expect(notes()[0]).toMatch(/^正在请求 · 26[89] 秒$/)
+    expect(notes()[1]).not.toContain('正在请求')
+    transfer('received', null)
+    expect(notes()[0]).toMatch(/^正在请求 · 26[89] 秒$/)
+    expect(tip()).toBe('云端已收齐请求')
+    transfer('forwarding', Date.now())
+    expect(notes()[0]).toBe('等待响应…')
+    const waitingSince = Date.now() - 48_000
+    transfer('forwarding', waitingSince)
+    request('headers')
+    expect(notes()[0]).toMatch(/^等待响应 · 4[78] 秒$/)
+    expect(tip()).toBe('云端已请求上游，尚未收到响应')
+    transfer('upstream', waitingSince)
+    expect(notes()[0]).toMatch(/^等待响应 · 4[78] 秒$/)
+    expect(tip()).toBe('上游已响应，尚未收到模型输出')
+    transfer('returning', waitingSince)
+    expect(notes()[0]).toMatch(/^等待响应 · 4[78] 秒$/)
+    expect(tip()).toBe('云端已收到响应，正在回传')
+    progress(ids[0]!)
+    transfer('returning', waitingSince)
+    expect(tip()).toBe('正在接收调用参数，工具尚未启动')
+    expect(notes()[0]).toBe('正在执行…')
+    // 只有参数也停止到达才计入静默；再次收到参数即恢复执行状态。
+    store.setState('views', ids[0]!, 'request', 'lastContentAt', Date.now() - 36_000)
+    expect(notes()[0]).toMatch(/^等待响应 · 3[56] 秒$/)
+    progress(ids[0]!)
+    expect(notes()[0]).toBe('正在执行…')
+    const reason = `连接被关闭：${'请求详情'.repeat(50)}`
+    store.applyEvent({
+      at: Date.now(),
+      conversationId: ids[0],
+      event: {
+        type: 'run.retrying',
+        runId: 'rn_progress',
+        requestId: 'pr_live',
+        attempt: 1,
+        max: 5,
+        reason,
+        backoffMs: 0,
+        at: Date.now(),
+      },
+    } as never)
+    transfer('upload', null)
+    expect(notes()[0]).toBe('第 1/5 次重试')
+    expect(tip()).toBe(notes()[0])
+    expect(host.textContent).not.toContain(reason)
     store.applyEvent({
       at: Date.now(),
       conversationId: ids[0],
@@ -955,9 +1034,13 @@ test('主会话与子会话状态行按真实参数进度显示，退避与重�
       },
     } as never)
     expect(notes()[0]).toBe('正在执行…')
+    expect(tip()).toBe('工具正在运行')
     expect(store.viewOf(ids[0]!).generatingToolCall).toBe(false)
     store.setState('connection', 'reconnecting')
     expect(notes()).toEqual([])
+    store.setState('connection', 'ready')
+    expect(notes()).toEqual(['正在执行…', '正在执行…'])
+    expect(tip()).toBe('工具正在运行')
   } finally {
     dispose()
     host.remove()
@@ -3025,7 +3108,7 @@ describe('定稿的正文不随会话流的增长重建', () => {
    * 原始失败形状：读数条只取首行并截去超出部分，报错要求联系管理员，而故障编号与 request id
    * 恰好在被截去的后半段，界面上没有其他位置显示全文。
    */
-  test('报错正文整段显示在读数条中，悬停提示为全文', async () => {
+  test('收尾条只显示本次失败原因，悬停保留完整原文和故障编号', async () => {
     const full =
       'HTTP 400 请求无效：Notion createAgentThread returned HTTP 400；故障编号 INC-6A3C32ED4D39，' +
       '进度已保留，请联系管理员 (request id: 202610250350312720216048268d9d6aEZBO2aj)\n第二行'
@@ -3070,10 +3153,70 @@ describe('定稿的正文不随会话流的增长重建', () => {
     const dispose = render(() => <Transcript />, host as unknown as HTMLElement)
     try {
       const reason = host.querySelector('.run-reason')!
-      expect(reason.textContent).toBe(full)
+      expect(reason.textContent).toBe('HTTP 400 请求无效')
       expect(reason.getAttribute('data-tip')).toBe(full)
     } finally {
       dispose()
+    }
+  })
+
+  test('会话尾部只显示一次本次原因，积分、输入、输出、网络错误的原文均可查看', async () => {
+    const { render } = await import('solid-js/web')
+    const { RunStatusBar } = await import('./transcript/status/RunStatusBar.tsx')
+    const samples = [
+      ['HTTP 402 需要付费：积分不足：本次请求需预留 1.234 积分，请充值', '本次请求积分不足'],
+      ['HTTP 402 需要付费：积分不足，请充值', '本次请求积分不足'],
+      ['HTTP 402 需要付费：Insufficient Balance', '余额不足'],
+      ['HTTP 402 需要付费：Payment required', 'HTTP 402 需要付费'],
+      ['上下文超出模型窗口：201,000 / 200,000 token', '上下文超出模型窗口'],
+      [
+        '压后首个请求预计 160,000 token，超过 150,000 token，未发送。请减少必须保留的输入后继续。',
+        '压缩后仍超出输入上限，未发送',
+      ],
+      [
+        '上下文压缩的摘要未完成，压后首个请求预计 160,000 token，超过 150,000 token，未发送。',
+        '摘要未完成，输入仍超限',
+      ],
+      [
+        '模型服务计入的输入由 100,000 token 降至 22,000 token，会话历史未完整送达模型',
+        '会话历史未完整送达模型',
+      ],
+      ['输出连续三次达到单次上限', '输出被截断'],
+      ['HTTP 502 网关错误：HTTP 502', 'HTTP 502 网关错误'],
+      ['HTTP 502 网关错误：无法连接上游服务', 'HTTP 502 无法连接上游服务'],
+      [
+        'HTTP 429 请求过多：上游请求过多，请稍后重试，已重发 5 次，此前的失败：网络连接中断',
+        '上游请求过多，已重发 5 次',
+      ],
+      ['HTTP 503 服务不可用：上游服务暂时不可用，请稍后重试', '上游服务暂时不可用'],
+      [
+        '请求超时，180 秒未收到后续数据，已重发 5 次',
+        '请求超时，180 秒未收到后续数据，已重发 5 次',
+      ],
+      ['无法识别的原始报错，不猜测原因', '无法识别的原始报错，不猜测原因'],
+    ] as const
+    for (const [message, short] of samples) {
+      const host = document.createElement('div')
+      const dispose = render(
+        () => (
+          <RunStatusBar
+            usage={null}
+            elapsed={1}
+            running={false}
+            stopReason={short === '输出被截断' ? 'output_truncated' : 'provider_error'}
+            errorMessage={message}
+          />
+        ),
+        host as unknown as HTMLElement,
+      )
+      try {
+        const reasons = host.querySelectorAll('.run-reason')
+        expect(reasons).toHaveLength(1)
+        expect(reasons[0]?.textContent).toBe(short)
+        expect(reasons[0]?.getAttribute('data-tip')).toBe(message)
+      } finally {
+        dispose()
+      }
     }
   })
 

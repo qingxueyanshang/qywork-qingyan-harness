@@ -11,6 +11,7 @@
  * `withFault`）：夹具与驱动分开维护会导致两者不一致。
  */
 
+import { REQUEST_PROGRESS_HEADER } from '@qywork/core'
 import { buildAdapter } from '../factory.ts'
 import type { ProviderEvent, ProviderProfile } from '../types.ts'
 
@@ -62,6 +63,8 @@ export interface FaultServer {
   openaiBaseUrl: string
   /** 每次收到请求的时刻，按到达顺序追加。 */
   receipts: number[]
+  /** 实际收到的进度关联号；自接接口不应携带。 */
+  attempts: (string | null)[]
   /**
    * 每次收到的请求正文原文，与 `receipts` 同下标。
    *
@@ -586,6 +589,7 @@ export function startFaultServer(mode: FaultMode): FaultServer {
     anthropicBaseUrl: '',
     openaiBaseUrl: '',
     receipts: [],
+    attempts: [],
     bodies: [],
     mode,
     retryAfterSeconds: 1,
@@ -598,6 +602,7 @@ export function startFaultServer(mode: FaultMode): FaultServer {
     port: 0,
     async fetch(req) {
       fault.receipts.push(Date.now())
+      fault.attempts.push(req.headers.get(REQUEST_PROGRESS_HEADER))
       const protocol = protocolOf(new URL(req.url).pathname)
       // 请求体必须读完，否则未消费的正文会延迟该连接的关闭。
       fault.bodies.push(await req.text())

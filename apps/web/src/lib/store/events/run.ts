@@ -16,6 +16,7 @@ import {
   type RequestProjection,
   setState,
   type TranscriptItem,
+  viewOf,
 } from '../state.ts'
 import { refreshLatestChangeTurn } from '../views/changes.ts'
 import { latestCompaction } from '../views/history.ts'
@@ -80,6 +81,7 @@ function writeContent(
         ? {
             ...prev,
             phase: 'content',
+            transfer: null,
             lastContentAt: at,
             lastContentKind: kind,
             lastVisibleAt: visible ? at : prev.lastVisibleAt,
@@ -210,12 +212,25 @@ export const runEvents = handlers({
                 ? (prev?.sentAt ?? null)
                 : null,
           headersAt: ev.phase === 'headers' ? ev.at : null,
+          transfer:
+            ev.phase === 'headers' && prev?.requestId === ev.requestId
+              ? (prev.transfer ?? null)
+              : null,
           lastContentAt: null,
           lastContentKind: null,
           lastVisibleAt: null,
         }),
         false,
       )
+    },
+  },
+
+  'run.transfer': {
+    conversation(ev, cid, seq) {
+      const req = viewOf(cid).request
+      if (req?.requestId !== ev.requestId || req.phase === 'content' || req.phase === 'backoff')
+        return
+      writeRequest(cid, seq, (prev) => prev && { ...prev, transfer: ev.transfer })
     },
   },
 
@@ -248,7 +263,7 @@ export const runEvents = handlers({
           recovering: ev.recovery === true,
           phase: 'backoff',
           retryReason: ev.reason ?? null,
-          backoffUntil: ev.at + ev.backoffMs,
+          backoffUntil: ev.backoffMs === 0 ? 0 : ev.at + ev.backoffMs,
           sentAt: null,
           headersAt: null,
           lastContentAt: null,
@@ -386,6 +401,7 @@ export const runEvents = handlers({
                 // （待办受阻的条件、无进展的判据）。服务端按同一顺序写入 `runs.error_message`，
                 // 刷新后由投影层原样恢复。
                 errorMessage: (owns ? v.error?.message : null) ?? ev.stopDetail ?? null,
+                errorCode: owns ? (v.error?.code ?? null) : null,
               },
             })
           }

@@ -10,7 +10,7 @@
 import { expect, test } from 'bun:test'
 import { buildAdapter, DEFAULT_DENSITY } from '@qywork/ai'
 import { type FaultServer, startFaultServer } from '@qywork/ai/fault-server.test-helper'
-import type { AgentEvent, ProviderRequest, RunId } from '@qywork/core'
+import { type AgentEvent, CLOUD_PROVIDER, type ProviderRequest, type RunId } from '@qywork/core'
 import {
   createConversation,
   createRun,
@@ -113,8 +113,13 @@ function baseCtx(runId: string): ToolContextBase {
   }
 }
 
-async function runAgainst(led: Ledger, baseUrl: string): Promise<AgentEvent[]> {
+async function runAgainst(
+  led: Ledger,
+  baseUrl: string,
+  providerName = 'fault',
+): Promise<AgentEvent[]> {
   const loop = new AgentLoop({
+    providerName,
     adapter: buildAdapter({
       kind: 'openai_responses',
       baseUrl,
@@ -140,12 +145,29 @@ async function runAgainst(led: Ledger, baseUrl: string): Promise<AgentEvent[]> {
   return events
 }
 
+test('内置接口重发时，网关收到的进度关联号逐次对应本地请求行，不写入模型输入', async () => {
+  const fault = startFaultServer('retry_after_then_ok')
+  const led = ledger()
+  try {
+    await runAgainst(led, fault.openaiBaseUrl, CLOUD_PROVIDER)
+    const rows = led.rows()
+    expect(rows).toHaveLength(2)
+    expect(fault.attempts).toEqual(rows.map((r) => r.id))
+    expect(rows[0]!.id).not.toBe(rows[1]!.id)
+    for (const row of rows) expect(fault.bodies.join('')).not.toContain(row.id)
+  } finally {
+    led.close()
+    await fault.stop()
+  }
+})
+
 test('退避重发的阶段事件：退避 → 发出 → 响应头 → 内容，次数与请求行一一对应', async () => {
   const fault: FaultServer = startFaultServer('retry_after_then_ok')
   fault.retryAfterSeconds = 60
   const led = ledger()
   try {
     const events = await runAgainst(led, fault.openaiBaseUrl)
+    expect(fault.attempts).toEqual([null, null])
     const phases = events
       .filter(
         (e) => e.type === 'run.request' || e.type === 'run.retrying' || e.type === 'text.delta',

@@ -1806,6 +1806,12 @@ describe('会话历史分页接口', () => {
     const live = open(1)
     markProviderRequestSent(d.store, live.id)
     markProviderRequestHeaders(d.store, live.id, 1_700_000_061_000)
+    // 网关保活时响应头已经到达。刷新仍使用本次请求的云端进度，正文到达后不再采用它。
+    const transfer = { stage: 'forwarding', waitingSince: 1_700_000_060_500 } as const
+    d.requestTransfer = (id) => (id === live.id ? transfer : undefined)
+    const waiting = await call(`/api/conversations/${conv.id}/history`, undefined, d)
+    const before = (await waiting?.json()) as ConversationHistoryPageResponse
+    expect(before.live?.request?.transfer).toEqual(transfer)
     markProviderRequestContent(d.store, live.id, 1_700_000_062_000, 'thinking', true)
     markProviderRequestContent(d.store, live.id, 1_700_000_065_000, 'tool_arguments', false)
 
@@ -1830,6 +1836,7 @@ describe('会话历史分页接口', () => {
       backoffUntil: null,
     })
     expect(page.live?.request?.sentAt).toBeNumber()
+    expect(page.live?.request?.transfer).toBeUndefined()
   })
 
   /** 退避期间：最近一行已进入终态且裁决为重发，截止点由等待起点加退避时长计算。 */

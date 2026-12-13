@@ -21,6 +21,7 @@ import {
   workflowRailWidth,
 } from '../../../lib/workflow-layout.ts'
 import { RowStream } from '../row-stream.ts'
+import { failureSummary } from '../status/run-failure.ts'
 
 /**
  * 任务派发的图卡片。派发单个任务与派发工作流图共用该卡片：单个任务即只有一个节点的图，
@@ -356,11 +357,10 @@ export function DelegateCard(props: { item: TranscriptItem }) {
             : props.item.status === 'failure') && props.item.outcome?.message
         }
       >
-        {/* 与读数条的停止原因同一做法：单行显示开头、超出部分省略，悬停提示显示全文；
-            全文同时保留在模型上下文的工具结果中。 */}
+        {/* 只归纳已知错误，工具回执与悬停提示保留原文。 */}
         {(msg) => (
           <div class="wf-error" data-tip={msg()}>
-            {msg()}
+            {failureSummary(msg())}
           </div>
         )}
       </Show>

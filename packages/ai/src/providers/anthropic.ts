@@ -141,7 +141,7 @@ export class AnthropicAdapter implements LlmAdapter {
        * 对端发送 `message_stop` 后不关闭连接时，工具调用与用量将无法交付。
        */
       const res = await this.client
-        .withOptions({ fetch: traceFetch(trace) })
+        .withOptions({ fetch: traceFetch(trace, fetch, req.cloudAttempt?.()) })
         .messages.create(
           { ...body, stream: true } as never,
           req.signal ? { signal: req.signal } : {},

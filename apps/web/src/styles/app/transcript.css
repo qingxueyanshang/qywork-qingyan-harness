@@ -959,7 +959,6 @@
   column-gap: 7px;
   min-height: 16px;
   margin: 7px 0 2px;
-  overflow: hidden;
   color: var(--text-tertiary);
   font-size: var(--fs-xs);
   line-height: 16px;
@@ -1008,6 +1007,9 @@
  * 该半像素每帧向不同方向取整，方块相对文字上下抖动。
  */
 .run-galaxy {
+  /* 多行读数时仍与首行耗时对齐。 */
+  align-self: start;
+  margin-top: 4px;
   display: flex;
   gap: 4px;
   height: 8px;
@@ -1148,16 +1150,20 @@
   }
 }
 
+/* 读数保持原顺序，空间不足时先把完整状态移到下一行，再在状态内部换行。 */
 .run-readout {
   display: inline-flex;
   align-items: center;
-  gap: 9px;
+  flex-wrap: wrap;
+  gap: 2px 9px;
   min-width: 0;
   max-width: 100%;
-  overflow: hidden;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .run-metric {
   flex: 0 0 auto;
+  max-width: 100%;
   min-width: 0;
 }
 /* 耗时按 ch 预留宽度：配合固定一位小数与 tabular-nums，秒数变化时右侧读数不移位。
@@ -1171,6 +1177,9 @@
 }
 /* 运行中该项显示当前动作，执行完毕后同一位置改由 `.run-reason` 显示停止原因。 */
 .run-live {
+  min-width: 0;
+  max-width: 100%;
+  text-wrap: pretty;
   color: var(--text-tertiary);
 }
 /* 非正常停止的原因使用警告色。它比其他读数重要，但排在末位（见 RunStatusBar）：
@@ -1179,9 +1188,8 @@
 .run-reason {
   flex: 0 1 auto;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  max-width: 100%;
+  text-wrap: pretty;
   color: var(--warning);
 }
 

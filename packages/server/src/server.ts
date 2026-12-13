@@ -76,6 +76,7 @@ import { cloudOrigin } from './cloud/origin.ts'
 import { RemoteAccess } from './cloud/remote.ts'
 import { remoteTransfer } from './cloud/remote-transfer.ts'
 import { renameCloudConversations } from './cloud/rename.ts'
+import { watchRequestProgress } from './cloud/request-progress.ts'
 import { cloudSkillPort } from './cloud/skills/port.ts'
 import { CommandTaskTable } from './command-tasks/table.ts'
 import { handleCommand, reject } from './commands.ts'
@@ -593,6 +594,7 @@ export function serve(opts: ServeOptions) {
    * 云端账号与远程访问。未配置云端地址时账号为 null（`/api/cloud/state` 回答 unavailable），远程访问始终不可用。
    * 登录与退出改变云端接口后，远程访问按新的登录状态启停隧道。账号在运行依赖之前声明。
    */
+  const progress = watchRequestProgress(bus)
   const remote: RemoteAccess = new RemoteAccess({
     config: opts.config,
     origin,
@@ -603,11 +605,12 @@ export function serve(opts: ServeOptions) {
     // 隧道是云端的推送通道（`PUSH`）。重新连上时界面重新读取公告与客服对话：断开期间的变化没有推送。
     onPushChannel: (online) => {
       cloud?.setPushChannel(online)
-      if (!online) return
+      if (!online) return progress.disconnected()
       bus.publish({ type: 'announcements.changed' })
       bus.publish({ type: 'support.changed' })
     },
     onPush: (type) => PUSH[type](),
+    onProgress: progress.update,
   })
   /** 云端推送帧的处理：型号清单由账号同步写入配置（`cloud/account.ts`），公告与客服消息由界面重新读取。 */
   const PUSH: Record<TunnelPush, () => void> = {
@@ -765,6 +768,7 @@ export function serve(opts: ServeOptions) {
             port: srv.port ?? opts.port,
             cloud,
             remote,
+            requestTransfer: progress.read,
             // 定时任务的「立即运行」经由此处，与自动触发使用同一个函数。
             // 以注入方式提供而不由 api 模块 import：后者会形成循环依赖（server → api → server）。
             //
@@ -1022,6 +1026,7 @@ export function serve(opts: ServeOptions) {
       // 下次启动按进程退出回收，与正常关闭的轮次记为不同的结论。
       await Promise.all([runs.idle(), subagents.idle()])
       offRunNotify()
+      progress.stop()
       remote.stop()
       server.stop(true)
       // 插件是子进程，不显式关闭会留下孤儿进程；sidecar 与截图脚本遵循同一约束。

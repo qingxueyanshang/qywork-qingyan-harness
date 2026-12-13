@@ -137,17 +137,18 @@ export class GeminiAdapter implements LlmAdapter {
     const trace = newTrace()
     let res: Response
     try {
-      res = await traceFetch(trace)(
-        `${this.base}/models/${encodeURIComponent(req.model)}:streamGenerateContent?alt=sse`,
-        {
-          method: 'POST',
-          headers: this.headers,
-          body: JSON.stringify(body),
-          signal,
-          // 关闭运行时的 socket 空闲超时，理由见 PROVIDER_HTTP。
-          ...PROVIDER_HTTP.fetchOptions,
-        },
-      )
+      res = await traceFetch(
+        trace,
+        fetch,
+        req.cloudAttempt?.(),
+      )(`${this.base}/models/${encodeURIComponent(req.model)}:streamGenerateContent?alt=sse`, {
+        method: 'POST',
+        headers: this.headers,
+        body: JSON.stringify(body),
+        signal,
+        // 关闭运行时的 socket 空闲超时，理由见 PROVIDER_HTTP。
+        ...PROVIDER_HTTP.fetchOptions,
+      })
     } catch (err) {
       if (connect.signal.aborted) {
         throw classifyProviderError(
