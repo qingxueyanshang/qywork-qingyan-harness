@@ -1155,8 +1155,15 @@ mod tests {
         let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let (x, y) = (-22_000, -22_000);
         let target = TestWindow::open(Kind::Tool, rect(x, y, 200, 100), 0x0000_00FF, None);
-        let dropdown = TestWindow::open(Kind::Tool, rect(x + 50, y + 50, 80, 120), 0x0000_FF00, None);
+        // 移动之前弹窗必须已出现在图像中。由所有者关系保证弹窗位于目标窗口之上。
+        let dropdown = TestWindow::open(
+            Kind::Tool,
+            rect(x + 50, y + 50, 80, 120),
+            0x0000_FF00,
+            Some(target.hwnd),
+        );
         let (generation, popups) = popups_of(&target);
+        assert_eq!(popups.iter().map(|p| p.window).collect::<Vec<_>>(), vec![dropdown.id()]);
         clicks_on(target.hwnd);
         let on_dropdown = ScreenPoint { x: x + 60, y: y + 60 };
 
