@@ -337,7 +337,17 @@ test('从文件树拖入输入框的文件以绝对路径加入附件，松开�
   try {
     at('pointerdown', 100, 100)
     at('pointermove', 150, 300)
-    expect(document.querySelector('.tree-drag-ghost')?.textContent).toBe('成品.pptx')
+    const ghost = document.querySelector<HTMLElement>('.tree-drag-ghost')!
+    expect(ghost.textContent).toBe('成品.pptx')
+    const { placeBrowserView, parkBrowserView } = await import('../lib/browser.ts')
+    Object.defineProperty(ghost, 'offsetWidth', { value: 90 })
+    try {
+      placeBrowserView('html', { x: 380, y: 100, width: 420, height: 400 })
+      at('pointermove', 350, 300)
+      expect(ghost.style.transform).toBe('translate(282px, 308px)')
+    } finally {
+      parkBrowserView('html')
+    }
     at('pointermove', 300, 600)
     expect(wrap.classList.contains('drag-over')).toBe(true)
     at('pointerup', 300, 600)

@@ -1,4 +1,5 @@
-import { createEffect, onCleanup, onMount, Show } from 'solid-js'
+import { createEffect, onCleanup, Show } from 'solid-js'
+import { browserViewBounds } from '../../lib/browser.ts'
 import { absPath, isDesktopShell, revealFile, revealWorkspace } from '../../lib/store/index.ts'
 import type { FileNode } from './FileTree.tsx'
 
@@ -35,8 +36,11 @@ export function TreeMenu(props: {
       if (e.key === 'Escape') props.onClose()
     }
     window.addEventListener('pointerdown', onDown)
+    // 原生网页不向主界面派发指针事件，点击网页时主界面失去焦点。
+    window.addEventListener('blur', props.onClose)
     window.addEventListener('keydown', onKey)
     onCleanup(() => {
+      window.removeEventListener('blur', props.onClose)
       window.removeEventListener('pointerdown', onDown)
       window.removeEventListener('keydown', onKey)
     })
@@ -48,29 +52,20 @@ export function TreeMenu(props: {
     props.onClose()
   }
 
-  /*
-   * 在靠近窗口右下边缘处右键时，将菜单移回窗口内。
-   *
-   * **先测量再定位，不使用估算值**：菜单高度随项数变化（桌面端多一项），固定的
-   * 常量会与实际项数不一致。`onMount` 在插入 DOM 之后、当前帧绘制之前执行，
-   * 因此定位时不会闪烁。
-   */
+  // 原生网页可能晚于菜单显示。按菜单实测尺寸与当前网页边界定位，不移动网页。
   let el!: HTMLDivElement
-  onMount(() => {
+  createEffect(() => {
     const box = el.getBoundingClientRect()
-    const x = Math.min(props.x - 4, window.innerWidth - box.width - 8)
-    const y = Math.min(props.y - 4, window.innerHeight - box.height - 8)
-    el.style.left = `${Math.max(8, x)}px`
-    el.style.top = `${Math.max(8, y)}px`
+    const view = browserViewBounds()
+    const y = Math.max(8, Math.min(props.y - 4, window.innerHeight - box.height - 8))
+    const right =
+      view && y < view.bottom && y + box.height > view.top ? view.left : window.innerWidth
+    el.style.left = `${Math.max(8, Math.min(props.x - 4, right - box.width - 8))}px`
+    el.style.top = `${y}px`
   })
 
   return (
-    <div
-      class="tree-menu"
-      role="menu"
-      ref={el}
-      style={{ left: `${Math.max(8, props.x - 4)}px`, top: `${Math.max(8, props.y - 4)}px` }}
-    >
+    <div class="tree-menu" role="menu" ref={el}>
       <Show when={isDesktopShell()}>
         <button
           class="tree-menu-item"

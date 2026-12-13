@@ -10,6 +10,7 @@
  * 工具栏是标准浏览器 chrome，不区分用户打开的页面与 AI 打开的页面。
  */
 
+import { createSignal, untrack } from 'solid-js'
 import { tauriInvoke, tauriListen } from './store/shell.ts'
 
 /**
@@ -89,7 +90,20 @@ export function activateBrowserPage(tabId: string): Promise<void> {
  * 原生子视图是窗口的子 HWND，渲染在所有 DOM 之上，不受 CSS 层叠控制；因此
  * 「哪个页面可见」只能有一处记录，`parkBrowserView` 据此判断是否收起当前页面。
  */
-let placed: string | null = null
+const [placed, setPlaced] = createSignal<{ tabId: string; rect: ViewRect } | null>(null)
+
+/** 原生网页占用的视口区域。浮层按 CSS 像素定位，不能直接使用宿主的物理像素。 */
+export function browserViewBounds() {
+  const rect = placed()?.rect
+  if (!rect) return null
+  const scale = window.devicePixelRatio
+  return {
+    left: rect.x / scale,
+    top: rect.y / scale,
+    right: (rect.x + rect.width) / scale,
+    bottom: (rect.y + rect.height) / scale,
+  }
+}
 
 /** 宿主所需的矩形：窗口客户区中的物理像素。 */
 export interface ViewRect {
@@ -121,7 +135,7 @@ export function viewRect(
 
 /** 将指定页面放置到该矩形上，其余页面移出可视区。 */
 export function placeBrowserView(tabId: string, rect: ViewRect): void {
-  placed = tabId
+  setPlaced({ tabId, rect })
   void tauriInvoke('browser_layout', { tabId, ...rect }).catch(() => {})
 }
 
@@ -132,7 +146,7 @@ export function placeBrowserView(tabId: string, rect: ViewRect): void {
  * 不做此判断会把刚放置的新页面收起。
  */
 export function parkBrowserView(tabId?: string): void {
-  if (tabId !== undefined && placed !== tabId) return
-  placed = null
+  if (tabId !== undefined && untrack(placed)?.tabId !== tabId) return
+  setPlaced(null)
   void tauriInvoke('browser_layout', { x: 0, y: 0, width: 0, height: 0 }).catch(() => {})
 }

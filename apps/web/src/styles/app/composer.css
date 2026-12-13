@@ -501,6 +501,15 @@
   background: var(--bg-raised);
   box-shadow: var(--shadow-lg);
 }
+.model-sub.open-left {
+  left: auto;
+  right: calc(100% + 4px);
+}
+.model-sub.open-above {
+  left: auto;
+  right: 0;
+  bottom: calc(100% + 4px);
+}
 /* 接口名作为分组标题。选择器的第一层是接口而不是模型：凭证与端点属于接口，
    切换模型实质上是切换接口与模型。 */
 .model-group-name {

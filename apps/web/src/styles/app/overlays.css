@@ -425,6 +425,7 @@
   left: 0;
   z-index: 95;
   max-width: 300px;
+  overflow-wrap: anywhere;
   padding: 5px var(--s-2);
   border-radius: var(--r-sm);
   background: var(--bg-inverse);

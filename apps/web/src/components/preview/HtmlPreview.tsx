@@ -8,7 +8,16 @@
  * - 页面位于浏览器独立窗口中的宿主（macOS 与 Linux）无法嵌入文件页，只提供在浏览器中打开的按钮。
  */
 
-import { createComputed, createEffect, createSignal, on, onCleanup, onMount, Show } from 'solid-js'
+import {
+  createComputed,
+  createEffect,
+  createMemo,
+  createSignal,
+  on,
+  onCleanup,
+  onMount,
+  Show,
+} from 'solid-js'
 import {
   closeBrowserPage,
   navigateBrowserPage,
@@ -128,7 +137,7 @@ export default function HtmlPreview(props: { path: string; mtime: number }) {
 
   createEffect(
     on(
-      () => props.mtime,
+      createMemo(() => props.mtime),
       () => {
         const id = tabId()
         if (id) void navigateBrowserPage(id, 'reload').catch(() => {})

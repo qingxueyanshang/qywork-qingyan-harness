@@ -3,13 +3,26 @@
  */
 
 import { For, Show } from 'solid-js'
+import { browserViewBounds } from '../../lib/browser.ts'
 import { dismissSquareNotice, squareNotices } from '../../lib/store/square.ts'
+import { holdOverlay, panelMaximized, sidebarCollapsed } from '../../lib/store/ui.ts'
 import { IconX } from '../Icons.tsx'
 
 export function SquareNotices() {
+  const visible = () => squareNotices().length > 0
+  // 放大面板且侧栏收起时，网页可占满窗口宽度。
+  holdOverlay(() => visible() && panelMaximized() && sidebarCollapsed())
+  const available = () => {
+    const view = browserViewBounds()
+    return view ? `${view.left}px` : undefined
+  }
   return (
-    <Show when={squareNotices().length > 0}>
-      <output class="square-toast-stack" aria-live="polite">
+    <Show when={visible()}>
+      <output
+        class="square-toast-stack"
+        style={{ '--notice-space': available() }}
+        aria-live="polite"
+      >
         <For each={squareNotices()}>
           {(notice) => (
             <div class={`square-toast ${notice.tone}`}>

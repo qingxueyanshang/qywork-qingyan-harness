@@ -360,6 +360,7 @@ describe('在资源管理器中显示', () => {
     g.__TAURI_INTERNALS__ = {
       metadata: { currentWebview: { label: 'main' } },
       invoke: (cmd: string, args: { path: string }) => {
+        if (cmd === 'browser_layout') return Promise.resolve()
         if (cmd !== 'reveal_workspace' && cmd !== 'reveal_file')
           throw new Error(`未预期命令：${cmd}`)
         return reveal(args.path, cmd)
@@ -465,6 +466,38 @@ describe('在资源管理器中显示', () => {
       () => second.host.innerHTML,
     )
     expect(second.row('素材 文件').classList.contains('selected')).toBe(true)
+  })
+
+  test('文件树右键菜单避开后加载的原生网页；切换到网页焦点后关闭', async () => {
+    const { placeBrowserView, parkBrowserView } = await import('../lib/browser.ts')
+    const page = await mount('C:/ws', async () => {})
+    const rect = HTMLElement.prototype.getBoundingClientRect
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      return this.classList.contains('tree-menu') ? new DOMRect(0, 0, 176, 185) : rect.call(this)
+    }
+    try {
+      page
+        .row('根目录.txt')
+        .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 647, clientY: 142 }))
+      const menu = page.host.querySelector<HTMLElement>('.tree-menu')!
+      expect(menu.style.left).toBe('643px')
+      const place = (x: number) => placeBrowserView('html', { x, y: 105, width: 328, height: 715 })
+      place(752)
+      expect(menu.style.left).toBe('568px')
+      expect(menu.style.top).toBe('138px')
+      place(700)
+      expect(menu.style.left).toBe('516px')
+      parkBrowserView('other')
+      expect(menu.style.left).toBe('516px')
+      parkBrowserView('html')
+      expect(menu.style.left).toBe('643px')
+      place(752)
+      window.dispatchEvent(new Event('blur'))
+      expect(page.host.querySelector('.tree-menu')).toBeNull()
+    } finally {
+      parkBrowserView('html')
+      HTMLElement.prototype.getBoundingClientRect = rect
+    }
   })
 
   test('桌面命令失败后显示原因，再次操作清除旧错误', async () => {
@@ -1585,6 +1618,9 @@ test('浏览器页的标题与地址变化时正文不重建', async () => {
   expect(host.querySelector('.remote-stub')).toBe(first)
   expect(mounts).toBe(1)
   expect(host.querySelector('.side-tab .tab-name')?.textContent).toBe('clicked')
+  // 先卸载面板，避免清空页签后切回文件页并请求文件树。
+  dispose()
+  dispose = undefined
   ui.syncBrowserTabs([])
 })
 
@@ -1916,10 +1952,10 @@ describe('文件预览的切换与 PDF', () => {
 })
 
 describe('文件预览的 Markdown 与归档', () => {
-  async function mount(result: Record<string, unknown>) {
+  async function mount(result: Record<string, unknown>, refresh = () => 0) {
     const store = await import('../lib/store/index.ts')
     const originalApi = store.client.api
-    ;(store.client as unknown as { api: () => Promise<unknown> }).api = async () => result
+    ;(store.client as unknown as { api: () => Promise<unknown> }).api = async () => ({ ...result })
     restoreApi = () => {
       ;(store.client as unknown as { api: typeof originalApi }).api = originalApi
     }
@@ -1928,7 +1964,7 @@ describe('文件预览的 Markdown 与归档', () => {
     const host = document.createElement('div')
     document.body.append(host)
     dispose = render(
-      () => <FileView path={result.path as string} />,
+      () => <FileView path={result.path as string} refresh={refresh()} />,
       host as unknown as HTMLElement,
     )
     return host
@@ -2041,7 +2077,9 @@ describe('文件预览的 Markdown 与归档', () => {
     HTMLElement.prototype.getBoundingClientRect = () =>
       ({ left: 10, top: 64, width: 400, height: 300 }) as DOMRect
     try {
-      const host = await mount({
+      const { createSignal } = await import('solid-js')
+      const [revision, setRevision] = createSignal(0)
+      const file = {
         path: 'page.html',
         kind: 'text',
         mime: 'text/html',
@@ -2050,7 +2088,8 @@ describe('文件预览的 Markdown 与归档', () => {
         content: '<h1>页</h1>',
         language: 'html',
         truncated: false,
-      })
+      }
+      const host = await mount(file, revision)
       await waitFor(
         () => invokes.some((i) => i.cmd === 'browser_layout' && i.args?.tabId === 'bt_html'),
         () => JSON.stringify(invokes),
@@ -2066,6 +2105,20 @@ describe('文件预览的 Markdown 与归档', () => {
         )
       expect(button('预览')?.getAttribute('aria-pressed')).toBe('true')
       expect(host.querySelector('.cm-editor')).toBeNull()
+
+      // 从网页返回文件树时主窗口获得焦点并重新读取文件信息，只有修改时间变化才重载网页。
+      const reloads = () => invokes.filter((i) => i.args?.action === 'reload')
+      setRevision(1)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(reloads()).toHaveLength(0)
+      file.mtime++
+      setRevision(2)
+      await waitFor(
+        () => reloads().length > 0,
+        () => JSON.stringify(invokes),
+      )
+      expect(reloads()).toHaveLength(1)
+      expect(invokes.filter((i) => i.cmd === 'browser_open')).toHaveLength(1)
 
       button('源码')?.click()
       await waitFor(

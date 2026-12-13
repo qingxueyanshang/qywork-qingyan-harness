@@ -596,6 +596,15 @@ test('安装进行中关闭弹窗后在后台完成，全局通知送达且重�
   first.close()
   release()
   await until(() => notices.text().includes('已安装全局技能 发版流程'))
+  const { placeBrowserView, parkBrowserView } = await import('../../lib/browser.ts')
+  const stack = notices.host.querySelector<HTMLElement>('.square-toast-stack')!
+  try {
+    placeBrowserView('html', { x: 600, y: 105, width: 500, height: 600 })
+    expect(stack.style.getPropertyValue('--notice-space')).toBe('600px')
+  } finally {
+    parkBrowserView('html')
+  }
+  expect(stack.style.getPropertyValue('--notice-space')).toBe('')
   const reopened = await mount(() => <SquareDialog />)
   const again = await rowOf(reopened.host, '技能', '发版流程')
   expect(again.querySelector('.square-status-text')?.textContent).toBe('已安装全局技能 发版流程')

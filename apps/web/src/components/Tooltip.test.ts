@@ -88,6 +88,47 @@ describe('提示的位置', () => {
     expect(await tipTop('above')).toBe(70)
   })
 
+  test('150% 缩放时文件树提示向左避开网页，网页工具栏提示在上方显示', async () => {
+    const { render } = await import('solid-js/web')
+    const { Tooltip } = await import('./Tooltip.tsx')
+    const { placeBrowserView, parkBrowserView } = await import('../lib/browser.ts')
+    const host = document.createElement('div')
+    const target = document.createElement('button')
+    document.body.append(host, target)
+    const dispose = render(Tooltip, host as unknown as HTMLElement)
+    const tip = host.querySelector<HTMLElement>('.tooltip')!
+    Object.defineProperty(tip, 'offsetWidth', { value: 68 })
+    Object.defineProperty(tip, 'offsetHeight', { value: 30 })
+    const ratio = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio')
+    Object.defineProperty(window, 'devicePixelRatio', { value: 1.5, configurable: true })
+    jest.useFakeTimers()
+    try {
+      const hover = (x: number, y: number) => {
+        target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+        target.getBoundingClientRect = () => new DOMRect(x, y, 20, 20)
+        target.dataset.tip = '全部折叠'
+        target.dispatchEvent(
+          new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }),
+        )
+        jest.advanceTimersByTime(400)
+        return tip.style.transform
+      }
+      placeBrowserView('html', { x: 900, y: 156, width: 600, height: 990 })
+      expect(hover(573, 111)).toBe('translate(526px, 137px)')
+      expect(hover(730, 78)).toBe('translate(706px, 42px)')
+      parkBrowserView('html')
+      expect(hover(573, 111)).toBe('translate(549px, 137px)')
+    } finally {
+      parkBrowserView('html')
+      if (ratio) Object.defineProperty(window, 'devicePixelRatio', ratio)
+      else Reflect.deleteProperty(window, 'devicePixelRatio')
+      jest.useRealTimers()
+      dispose()
+      host.remove()
+      target.remove()
+    }
+  })
+
   /** 触屏轻点一个元素，返回提示是否显示。 */
   async function tapShows(tag: string, text: string, tip: string): Promise<boolean> {
     const { render } = await import('solid-js/web')

@@ -1,4 +1,5 @@
-import { onCleanup, onMount } from 'solid-js'
+import { createEffect, onCleanup, onMount } from 'solid-js'
+import { browserViewBounds } from '../lib/browser.ts'
 
 /** 提示与触发元素之间的间距。 */
 const GAP = 6
@@ -50,16 +51,39 @@ export function Tooltip() {
     if (!text || !t.isConnected) return
     el.textContent = text
     // 先测量再定位：offsetWidth 不受 transform 影响，读取的是排版后的实际尺寸。
+    const view = browserViewBounds()
     const r = t.getBoundingClientRect()
-    const w = el.offsetWidth
-    const h = el.offsetHeight
-    const below =
-      t.dataset.tipPlace === 'above' ? r.top - GAP - h < 0 : r.bottom + GAP + h <= innerHeight
-    const y = below ? r.bottom + GAP : r.top - GAP - h
-    const x = Math.min(Math.max(GAP, r.left + r.width / 2 - w / 2), innerWidth - w - GAP)
-    el.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`
+    el.style.maxWidth = ''
+    let w = el.offsetWidth
+    let h = el.offsetHeight
+    const above = r.top - GAP - h
+    const below = r.bottom + GAP
+    let y =
+      (t.dataset.tipPlace === 'above' && above >= 0) || below + h > innerHeight ? above : below
+    let right = innerWidth
+    const center = r.left + r.width / 2
+    // 工具栏提示优先移至上方；网页左侧的提示在剩余宽度内换行。
+    if (view && center + w / 2 > view.left && y + h > view.top && y < view.bottom) {
+      if (r.bottom <= view.top && above >= 0) y = above
+      else if (view.left > 2 * GAP) {
+        right = view.left
+        if (w > right - 2 * GAP) {
+          el.style.maxWidth = `${right - 2 * GAP}px`
+          w = el.offsetWidth
+          h = el.offsetHeight
+          y = y === below && below + h <= innerHeight ? below : r.top - GAP - h
+        }
+      } else y = view.top - GAP - h
+    }
+    const x = Math.min(Math.max(GAP, center - w / 2), right - w - GAP)
+    el.style.transform = `translate(${Math.round(x)}px, ${Math.round(Math.max(0, y))}px)`
     el.classList.add('show')
   }
+
+  createEffect(() => {
+    browserViewBounds()
+    if (target && el.classList.contains('show')) show(target)
+  })
 
   const pick = (e: Event): HTMLElement | null =>
     (e.target as Element | null)?.closest<HTMLElement>('[data-tip]') ?? null

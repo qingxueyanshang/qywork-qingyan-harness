@@ -168,6 +168,25 @@ test('未配置任何模型时 chip 显示「选择模型」，模型面板给�
     expect(host.textContent).toContain('尚未配置模型')
     // 没有任何档位的模型不显示「推理等级」入口。
     expect(host.textContent).not.toContain('推理等级')
+    const { placeBrowserView, parkBrowserView } = await import('../lib/browser.ts')
+    const menu = host.querySelector<HTMLElement>('.model-menu')!
+    const sub = host.querySelector<HTMLElement>('.model-sub')!
+    menu.getBoundingClientRect = () => new DOMRect(440, 404, 212, 47)
+    Object.defineProperty(sub, 'offsetWidth', { value: 240 })
+    try {
+      placeBrowserView('browser', { x: 743, y: 105, width: 537, height: 715 })
+      expect(sub.classList.contains('open-left')).toBe(true)
+      placeBrowserView('html', { x: 952, y: 105, width: 328, height: 715 })
+      expect(sub.classList.contains('open-left')).toBe(false)
+      menu.getBoundingClientRect = () => new DOMRect(208, 404, 212, 47)
+      placeBrowserView('browser', { x: 511, y: 105, width: 769, height: 715 })
+      expect(sub.classList.contains('open-above')).toBe(true)
+    } finally {
+      parkBrowserView()
+    }
+    expect(sub.classList.contains('open-above')).toBe(false)
+    window.dispatchEvent(new Event('blur'))
+    expect(host.querySelector('.model-menu')).toBeNull()
   } finally {
     dispose()
     store.client.api = originalApi

@@ -5,6 +5,7 @@
  * 不要改用 HTML5 拖放（`draggable` 与 `ondrop`）：桌面外壳截获拖放以取得系统文件的绝对路径，
  * Windows 上页面内部的 HTML5 拖放随之不触发 `drop` 事件。触屏不拖动：长按用于打开菜单。
  */
+import { browserViewBounds } from '../../lib/browser.ts'
 import { dropFile, hoverDropSinks } from '../../lib/store/index.ts'
 
 /** 按下后移动超过该距离（CSS 像素）才开始拖动，更小的移动按点击处理。 */
@@ -39,7 +40,9 @@ export function attachTreeDrag(el: HTMLElement, file: () => { path: string; name
         ghost.textContent = source.name
         document.body.append(ghost)
       }
-      ghost.style.transform = `translate(${e.clientX + 12}px, ${e.clientY + 8}px)`
+      const right = browserViewBounds()?.left ?? window.innerWidth
+      const x = Math.max(0, Math.min(e.clientX + 12, right - ghost.offsetWidth - 8))
+      ghost.style.transform = `translate(${x}px, ${e.clientY + 8}px)`
       hoverDropSinks({ x: e.clientX, y: e.clientY })
     }
     const onUp = (e: PointerEvent) => {

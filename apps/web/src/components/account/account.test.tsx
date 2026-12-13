@@ -719,10 +719,13 @@ test('首次启动且没有任何接口时显示登录页；已有接口时不�
   cloud = { state: 'signed_out' }
   await cloudStore.refreshCloudState()
   const { LoginGate } = await import('../LoginGate.tsx')
+  const { overlayOpen } = await import('../../lib/store/ui.ts')
   const first = await mount(() => <LoginGate />)
   await until(() => first.host.querySelector('.login-gate .account-form') !== null)
   expect(first.text()).toContain('使用自己的 API key')
+  expect(overlayOpen()).toBe(true)
   first.close()
+  expect(overlayOpen()).toBe(false)
 
   providers = [{ name: 'mine', kind: 'openai_chat_completions', models: [] }]
   await (await import('../../lib/store/settings.ts')).reloadModelCatalog()
@@ -730,6 +733,7 @@ test('首次启动且没有任何接口时显示登录页；已有接口时不�
   // 显示条件取自已读取的状态，挂载时发起的读取由桩立即返回：让出一轮事件循环后即可判定。
   await new Promise((r) => setTimeout(r, 0))
   expect(later.host.querySelector('.login-gate')).toBeNull()
+  expect(overlayOpen()).toBe(false)
   later.close()
 })
 

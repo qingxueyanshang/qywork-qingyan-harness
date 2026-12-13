@@ -1,5 +1,6 @@
 import type { EffortLevel } from '@qywork/core'
-import { createSignal, For, onCleanup, onMount, Show } from 'solid-js'
+import { createEffect, createSignal, For, onCleanup, onMount, Show } from 'solid-js'
+import { browserViewBounds } from '../lib/browser.ts'
 import { cloudState } from '../lib/store/cloud.ts'
 import {
   activeModel,
@@ -73,7 +74,27 @@ export function ModelPicker() {
     if (!(e.target as HTMLElement).closest('.model-picker')) close()
   }
   document.addEventListener('pointerdown', onOutside)
-  onCleanup(() => document.removeEventListener('pointerdown', onOutside))
+  window.addEventListener('blur', close)
+  onCleanup(() => {
+    document.removeEventListener('pointerdown', onOutside)
+    window.removeEventListener('blur', close)
+  })
+
+  // 模型目录可能晚于菜单加载，按二级菜单的实际宽度选择展开方向。
+  const positionSub = (el: HTMLDivElement) => {
+    const position = () => {
+      const view = browserViewBounds()
+      const menu = el.parentElement!.getBoundingClientRect()
+      const room = el.offsetWidth + 8
+      const overlaps = view && menu.bottom > view.top && menu.right + room > view.left
+      el.classList.toggle('open-left', !!overlaps && menu.left >= room)
+      el.classList.toggle('open-above', !!overlaps && menu.left < room)
+    }
+    createEffect(position)
+    const observer = new ResizeObserver(position)
+    observer.observe(el)
+    onCleanup(() => observer.disconnect())
+  }
 
   /**
    * 档位选项与当前选定档位**取自目录中的同一行**。
@@ -178,7 +199,7 @@ export function ModelPicker() {
           </Show>
 
           <Show when={sub() === 'model'}>
-            <div class="model-sub" role="listbox">
+            <div class="model-sub" role="listbox" ref={positionSub}>
               <Show when={modelCatalogError()}>
                 <div class="model-menu-error">{modelCatalogError()}</div>
               </Show>
@@ -223,7 +244,7 @@ export function ModelPicker() {
           </Show>
 
           <Show when={sub() === 'effort'}>
-            <div class="model-sub" role="listbox">
+            <div class="model-sub" role="listbox" ref={positionSub}>
               <For each={levels()}>
                 {(lv) => (
                   <button

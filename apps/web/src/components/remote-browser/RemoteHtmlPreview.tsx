@@ -5,7 +5,7 @@
  * 挂载时打开、卸载时关闭；文件被改写（修改时间变化）后重新加载，理由同桌面外壳的 `HtmlPreview`。
  */
 
-import { createEffect, createSignal, on, onCleanup, Show } from 'solid-js'
+import { createEffect, createMemo, createSignal, on, onCleanup, Show } from 'solid-js'
 import { fileUrl } from '../../lib/links.ts'
 import { suspendUntil } from '../../lib/resource.ts'
 import {
@@ -38,7 +38,7 @@ export default function RemoteHtmlPreview(props: { path: string; mtime: number }
 
   createEffect(
     on(
-      () => props.mtime,
+      createMemo(() => props.mtime),
       () => {
         const id = tabId()
         if (id) void navigateRemotePage(id, 'reload').catch(() => {})

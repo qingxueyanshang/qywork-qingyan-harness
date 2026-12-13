@@ -1,7 +1,7 @@
 import { createSignal, Show } from 'solid-js'
 import { cloudState } from '../lib/store/cloud.ts'
 import { ensureModelCatalog, modelCatalog, modelCatalogError } from '../lib/store/settings.ts'
-import { openSettings } from '../lib/store/ui.ts'
+import { holdOverlay, openSettings } from '../lib/store/ui.ts'
 import { LoginForm } from './account/LoginForm.tsx'
 import { WindowControls } from './WindowControls.tsx'
 
@@ -18,6 +18,7 @@ export function LoginGate() {
   const noProviders = () =>
     modelCatalog() !== null && !modelCatalogError() && modelCatalog()?.providers.length === 0
   const visible = () => !dismissed() && noProviders() && cloudState()?.state === 'signed_out'
+  holdOverlay(visible)
 
   return (
     <Show when={visible()}>
