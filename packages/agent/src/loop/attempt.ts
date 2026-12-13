@@ -8,6 +8,7 @@ import {
   failureDiagnostics,
   ProviderError,
   providerContentKind,
+  transportFailureKind,
   wirePrefixRouteKey,
 } from '@qywork/ai'
 import type { AgentEvent, ProviderRequestId, ProviderRetryDecision, StepId } from '@qywork/core'
@@ -84,16 +85,31 @@ export function transientErrorCode(code: string): boolean {
 /**
  * 重发前的等待时长。不可重发的失败返回 undefined。
  *
- * **可重发的失败一律先等待**。顶层会话的时长由 `resendDelay`（`core`）按指数退避与上游给出的 `Retry-After` 计算，
- * 与生成的重试相同；子 agent 的轮次（`transientResend`）按暂时故障的间隔表 `transientRetryDelay` 等待。
- * 不要在此另行处理 `Retry-After`：连接层失败或上游给出 0 秒后立即原样重发不能加快恢复，
- * 只会在对端仍不可用时在数毫秒内用尽次数。
+ * 顶层会话首次在响应头前断线时立即重连，仍占用一次重发额度。未收到响应不代表请求未送达，
+ * 仅在传输层已报告连接关闭时免去等待，不因静默补发。后续失败按已用次数退避。
  */
-function resendBackoffMs(run: RunState, error: ProviderError, resends: number): number | undefined {
+function resendBackoffMs(
+  run: RunState,
+  error: ProviderError,
+  resends: number,
+  probe: StreamProbe,
+): number | undefined {
   if (!RESENDABLE_CODES.has(error.code)) return undefined
-  return run.input.transientResend
-    ? transientRetryDelay(resends, error.retryAfterMs)
-    : resendDelay(resends, error.retryAfterMs)
+  if (run.input.transientResend) return transientRetryDelay(resends, error.retryAfterMs)
+  if (
+    resends === 0 &&
+    error.code === 'network_error' &&
+    !error.timedOut &&
+    !error.rejected &&
+    error.retryAfterMs === null &&
+    error.transport?.headersAt === null &&
+    error.transport.bytes === 0 &&
+    probe.providerEvents === 0 &&
+    transportFailureKind(error.cause) === 'closed'
+  ) {
+    return 0
+  }
+  return resendDelay(resends, error.retryAfterMs)
 }
 
 /**
@@ -457,7 +473,7 @@ export async function* sendTurn(
         yield* abandonThinking(run, turn)
         throw err
       }
-      const backoffMs = resendBackoffMs(run, pe, resends)
+      const backoffMs = resendBackoffMs(run, pe, resends, probe)
       if (backoffMs === undefined) {
         recordDecision('not_retryable')
         yield* abandonThinking(run, turn)
@@ -527,8 +543,11 @@ export async function* sendTurn(
           backoffMs: waitMs,
           at: waitingSince,
         }
-        const wait = () =>
-          recovering ? waitForRecovery(host, run, waitMs) : host.backoff(waitMs, input.signal)
+        const wait = () => {
+          if (waitMs === 0) return input.signal.throwIfAborted()
+          if (recovering) return waitForRecovery(host, run, waitMs)
+          return host.backoff(waitMs, input.signal)
+        }
         if (turn.assistantText === '') {
           /*
            * 正文尚未显示：原样重发，并一并处置本次尝试留下的状态。

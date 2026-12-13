@@ -798,6 +798,7 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
   function scriptedAdapter(
     script: (
       | 'break'
+      | 'break-after-headers'
       | 'connect-timeout'
       | 'break-after-text'
       | 'break-after-thinking'
@@ -827,15 +828,18 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
         yield { type: 'request_prepared', measuredInputTokens: 10 }
         if (
           act === 'break' ||
+          act === 'break-after-headers' ||
           act === 'connect-timeout' ||
           act === 'break-after-text' ||
           act === 'break-after-thinking'
         ) {
+          const headersAt = act === 'break' || act === 'connect-timeout' ? null : Date.now()
+          if (headersAt !== null) yield { type: 'response_started', headersAt }
           if (act === 'break-after-text')
             yield { type: 'text_delta', delta: '我先看看', at: Date.now() }
           if (act === 'break-after-thinking')
             yield { type: 'thinking_delta', delta: '失败那段思考', at: Date.now() }
-          throw new ProviderError({
+          const error = new ProviderError({
             code: 'network_error',
             message: act === 'connect-timeout' ? '连接超时' : '网络连接中断',
             provider: 'anthropic_messages',
@@ -844,6 +848,15 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
               code: 'ECONNRESET',
             }),
           })
+          error.transport = {
+            headersAt,
+            headersAfterMs: headersAt === null ? null : 1,
+            status: headersAt === null ? null : 200,
+            bytes: 0,
+            sinceLastByteMs: null,
+            keepAliveLines: 0,
+          }
+          throw error
         }
         if (act === 'protocol-failure') {
           throw new ProviderError({
@@ -967,7 +980,7 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
     return { rec, events }
   }
 
-  test('零输出的断流：原样重发，第二次成功时视为无事发生', async () => {
+  test('响应头前首次断线：立即原样重发，诊断与事件均计为第一次重试', async () => {
     const { rec, events } = await collect(scriptedAdapter(['break', 'ok']))
 
     // 两行请求记录，`retry_index` 为 0 与 1。覆盖上一行会丢失「实际发送过两次」这一事实。
@@ -977,14 +990,57 @@ describe('传输中断：进入终态、零输出时原样重发、报告失败�
         { name: 'ProviderError', code: 'network_error', message: '网络连接中断' },
         { name: 'Error', code: 'ECONNRESET' },
       ],
-      retry: { decision: 'resend', attempt: 1, max: RESEND_LIMIT },
+      retry: { decision: 'resend', attempt: 1, max: RESEND_LIMIT, backoffMs: 0 },
     })
-    // 传输失败同样先等待：立即重发不能加快恢复，只会在数毫秒内耗尽五次额度。
-    expectBackoff(rec.diagnostics[0]?.retry?.backoffMs, 0)
-    expect(backoffs).toEqual([rec.diagnostics[0]!.retry!.backoffMs!])
+    expect(events.filter((e) => e.type === 'run.retrying')).toEqual([
+      expect.objectContaining({ attempt: 1, max: RESEND_LIMIT, backoffMs: 0 }),
+    ])
+    expect(backoffs).toEqual([])
     expect(events.find((e) => e.type === 'run.error')).toBeUndefined()
     const finished = events.find((e) => e.type === 'run.finished')
     expect(finished?.type === 'run.finished' && finished.stopReason).toBe('completed')
+  })
+
+  test('仅首次断线免等待，连续断线或先被拒绝再断线均使用第二档退避', async () => {
+    for (const first of ['break', 'reject'] as const) {
+      const { rec } = await collect(scriptedAdapter([first, 'break', 'ok']))
+      expect(rec.opened).toEqual([0, 1, 2])
+      expect(backoffs).toHaveLength(first === 'break' ? 1 : 2)
+      expectBackoff(backoffs.at(-1), 1)
+      expect(rec.diagnostics[1]?.retry?.backoffMs).toBe(backoffs.at(-1))
+    }
+  })
+
+  test('响应头已到达、已有输出或超时，仍按首档退避', async () => {
+    for (const first of [
+      'break-after-headers',
+      'break-after-thinking',
+      'break-after-text',
+      'connect-timeout',
+    ] as const) {
+      await collect(scriptedAdapter([first, 'ok']))
+      expectBackoff(backoffs[0], 0)
+    }
+  })
+
+  test('子任务响应头前断线仍按暂时故障间隔等待', async () => {
+    await collect(scriptedAdapter(['break', 'ok']), true)
+    expect(backoffs[0]).toBeGreaterThanOrEqual(30_000)
+    expect(backoffs[0]).toBeLessThanOrEqual(33_000)
+  })
+
+  test('首次断线后立即停止，不发出第二次请求', async () => {
+    const controller = new AbortController()
+    const rec: Recorded = { opened: [], settled: [], diagnostics: [], thinking: [], failed: [] }
+    const adapter = scriptedAdapter(['break', 'ok'])
+    const events: AgentEvent[] = []
+    for await (const ev of run(adapter, rec, controller.signal)) {
+      events.push(ev)
+      if (ev.type === 'run.retrying') controller.abort()
+    }
+    expect(rec.opened).toEqual([0])
+    expect(adapter.requests).toHaveLength(1)
+    expect(events.at(-1)).toMatchObject({ type: 'run.finished', stopReason: 'user_interrupt' })
   })
 
   test('断流必须进入终态：无法确定 provider 是否收到时记为 uncertain', async () => {

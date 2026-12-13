@@ -16,6 +16,8 @@
  */
 
 import { expect, spyOn, test } from 'bun:test'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { buildAdapter, DEFAULT_DENSITY } from '@qywork/ai'
 import {
@@ -172,6 +174,48 @@ test.each([
   },
   20_000,
 )
+
+/** 服务端读完请求后在响应头之前断开。客户端未收到任何字节，不代表请求未送达。 */
+test('响应头前重置连接：不等待即重连一次，第二次返回完整响应', async () => {
+  const bodies: string[] = []
+  const server = createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    bodies.push(body)
+    if (bodies.length === 1) {
+      req.socket.destroy()
+      return
+    }
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.end(
+      'data: {"type":"response.output_text.delta","delta":"完成"}\n\n' +
+        'data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":11,"output_tokens":3}}}\n\n',
+    )
+  })
+  server.listen(0, '127.0.0.1')
+  try {
+    await once(server, 'listening')
+    const addr = server.address()
+    if (!addr || typeof addr === 'string') throw new Error('缺少端口')
+    const waits: number[] = []
+    const events = await runAgainst({
+      baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+      runId: 'rn_reset_before_headers',
+      sleep: async (ms) => {
+        waits.push(ms)
+      },
+    })
+    expect(bodies).toHaveLength(2)
+    expect(bodies[1]).toBe(bodies[0])
+    expect(waits).toEqual([])
+    expect(events.filter((e) => e.type === 'run.retrying')).toEqual([
+      expect.objectContaining({ attempt: 1, backoffMs: 0 }),
+    ])
+    expect(events.at(-1)).toMatchObject({ type: 'run.finished', stopReason: 'completed' })
+  } finally {
+    server.close()
+  }
+}, 20_000)
 
 /** 连接被拒时没有可用的等待时间：快速重发按指数退避，用尽后按恢复间隔表等待。 */
 test('连接被拒：快速重发按 4 / 8 / 16 / 32 / 60 秒递增，用尽后按恢复间隔表等待，全部用尽才报错', async () => {
