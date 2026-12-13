@@ -3724,7 +3724,7 @@ describe('检查点节点', () => {
   })
 })
 
-test('搜索无匹配不标红也不计为失败，命令组中的缺失文件仍显示诊断', async () => {
+test('命令组只统计失败总数，展开后区分搜索无匹配和缺失文件', async () => {
   const { render } = await import('solid-js/web')
   const { TranscriptRows } = await import('./transcript/TranscriptRows.tsx')
   const pipe = '命令退出码 1（管道各段退出码依次为 1、0）'
@@ -3770,10 +3770,11 @@ test('搜索无匹配不标红也不计为失败，命令组中的缺失文件�
   }
   try {
     const group = host.querySelector<HTMLDetailsElement>('details.fold')!
-    expect(group.querySelector('.fold-failure-count')?.textContent).toBe('失败 1 次')
-    expect(group.querySelector('summary')?.textContent).toContain('未找到匹配内容 1 次')
+    const title = () => group.querySelector('summary .fold-label')?.textContent
+    expect(title()).toBe('命令执行 2 次，失败 2 次')
     open(group)
     await Promise.resolve()
+    expect(title()).toBe('命令执行 2 次，失败 2 次')
     const calls = group.querySelectorAll<HTMLDetailsElement>('.fold-group > details')
     expect(calls).toHaveLength(2)
     for (const el of calls) open(el)
@@ -3788,6 +3789,50 @@ test('搜索无匹配不标红也不计为失败，命令组中的缺失文件�
     expect(calls[1]!.querySelector('.err')?.textContent).toBe(
       '未找到指定的文件：missing.txt（退出码 2）',
     )
+  } finally {
+    dispose()
+  }
+})
+
+test('工具组标题只显示类别、次数与一个失败总数，不按结果文字分组', async () => {
+  const { render } = await import('solid-js/web')
+  const { ToolGroup } = await import('./transcript/tools/ToolGroup.tsx')
+  const members = ['timeout', 'interrupted', 'permission_denied', 'browser_unknown', null].map(
+    (kind, i) => ({
+      id: `summary-${i}`,
+      kind: 'tool' as const,
+      text: '',
+      toolName: 'run_command',
+      action: {
+        kind: 'run' as const,
+        head: i < 3 ? '命令执行' : '网页控制',
+        verb: '运行',
+        object: '示例',
+        target: '示例',
+      },
+      status: kind ? ('failure' as const) : ('success' as const),
+      ...(kind
+        ? {
+            outcome: {
+              status: 'failure' as const,
+              executed: true,
+              errorKind: kind,
+              message: '详细原因',
+            },
+          }
+        : { imagesUndelivered: true as const }),
+    }),
+  )
+  const host = document.createElement('div')
+  const dispose = render(
+    () => <ToolGroup id="summary-mixed" members={members} />,
+    host as unknown as HTMLElement,
+  )
+  try {
+    expect(host.querySelector('summary .fold-label')?.textContent).toBe(
+      '命令执行 3 次，网页控制 2 次，失败 4 次',
+    )
+    expect(host.querySelectorAll('.fold-failure-count')).toHaveLength(1)
   } finally {
     dispose()
   }

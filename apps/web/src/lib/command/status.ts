@@ -56,14 +56,10 @@ function noMatch(item: TranscriptItem): boolean {
   return possible.length > 0 && possible.every((parts) => ordinarySearch(parts[index]!))
 }
 
-/** 部分完成只在单条调用中显示；搜索无匹配不计入分组的失败次数。 */
-export function toolStatus(item: TranscriptItem, grouped = false) {
+/** 单条调用的结果。普通搜索无匹配时说明原因，不标红。 */
+export function toolStatus(item: TranscriptItem) {
   if (noMatch(item)) return { failed: false, word: '未找到匹配内容', tip: item.outcome?.message }
   const failed = item.status === 'failure'
-  const word = statusWord(
-    item.status,
-    grouped && !failed ? undefined : item.outcome,
-    item.imagesUndelivered,
-  )
+  const word = statusWord(item.status, item.outcome, item.imagesUndelivered)
   return { failed, word, tip: undefined }
 }

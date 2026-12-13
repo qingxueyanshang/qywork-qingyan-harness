@@ -33,7 +33,6 @@ test.each([
     word: '未找到匹配内容',
     tip: row.outcome!.message,
   })
-  expect(toolStatus(row, true)).toEqual(toolStatus(row))
   expect(row.outcome?.status).toBe('failure')
 })
 
@@ -56,7 +55,6 @@ test.each([
 ])('不能确认普通搜索无匹配时保留失败：%s', (cmd, codes) => {
   const row = failure(cmd, codes)
   expect(toolStatus(row)).toMatchObject({ failed: true, word: '失败' })
-  expect(toolStatus(row, true)).toEqual(toolStatus(row))
 })
 
 test('有错误输出、执行未开始或尚无错误流时不按无匹配显示', () => {
