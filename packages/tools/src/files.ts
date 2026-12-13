@@ -432,18 +432,11 @@ function regionArg(v: unknown): ImageRegion | null | string {
     width: Number(r.width),
     height: Number(r.height),
   }
-  if (!Object.values(out).every(Number.isFinite)) {
-    return 'region 应为 {left, top, width, height}，取值 0 到 1'
-  }
   if (
-    out.width <= 0 ||
-    out.height <= 0 ||
-    out.left < 0 ||
-    out.top < 0 ||
-    out.left >= 1 ||
-    out.top >= 1
+    !(out.left >= 0 && out.left < 1 && out.top >= 0 && out.top < 1) ||
+    !(out.width > 0 && out.width <= 1 && out.height > 0 && out.height <= 1)
   ) {
-    return 'region 的 left/top 应在 0 到 1 之间，width/height 应大于 0'
+    return 'region 使用比例，不填像素。left、width 除以图宽，top、height 除以图高；起点范围为 [0, 1)，宽高范围为 (0, 1]。'
   }
   return out
 }
@@ -495,7 +488,7 @@ export const readFileTool: ToolSpec = withSubject(
     name: 'read_file',
     description:
       '读取工作区文件。已知命中行时只传 line 核对局部原文；line 与 offset、limit 互斥。读取连续范围时只传 offset 和 limit，不传 line。仅传路径时沿用上一批检索的文件内定位，并列候选返回行号供选择，否则从开头按页读取。' +
-      'PNG/JPG/GIF/WebP 按图片返回，长边超过 1568 时缩小并报告原图与发送尺寸。判断细线、小字或截图圈选处等细节时，用 region 从原图截取并放大。' +
+      'PNG/JPG/GIF/WebP 按图片返回，长边超过 1568 时缩小并报告原图与发送尺寸。查看细线、小字或圈选处时，用 region 从原图截取放大，四项均填 0 到 1 的比例，不填像素。' +
       'MP4/MOV/WebM/MKV 在模型支持时按视频返回，否则抽帧并列出已查看时间点与未查看区间，按 start/end（秒）续读。' +
       'WAV、MP3、M4A、OGG 和 Ogg Opus 在模型支持时按音频返回。' +
       'PDF 只提取正文，无文字层则失败；不保留版式，中文可能同形异码，不宜逐字匹配。' +
@@ -526,15 +519,15 @@ export const readFileTool: ToolSpec = withSubject(
         region: {
           type: 'object',
           properties: {
-            left: { type: 'number' },
-            top: { type: 'number' },
-            width: { type: 'number' },
-            height: { type: 'number' },
+            left: { type: 'number', minimum: 0, exclusiveMaximum: 1 },
+            top: { type: 'number', minimum: 0, exclusiveMaximum: 1 },
+            width: { type: 'number', exclusiveMinimum: 0, maximum: 1 },
+            height: { type: 'number', exclusiveMinimum: 0, maximum: 1 },
           },
           required: ['left', 'top', 'width', 'height'],
           additionalProperties: false,
           description:
-            '只对图片有效。按图片宽高的比例（0 到 1）指定局部，从原图截取后放大到长边 1568（至多 4 倍）发送',
+            '仅用于图片。left、width 按图宽取比例，top、height 按图高取比例，如右上四分之一为 {"left":0.5,"top":0,"width":0.5,"height":0.5}。长边放大至 1568，至多 4 倍',
         },
       },
       required: ['path'],

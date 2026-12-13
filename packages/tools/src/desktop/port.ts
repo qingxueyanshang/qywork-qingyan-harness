@@ -32,7 +32,7 @@ import type {
 } from '@qywork/core'
 
 /**
- * 一个可操作的顶层窗口。
+ * 一个已发现的顶层窗口。
  *
  * `windowId` 只能来自 `windows()`：它绑定窗口句柄、进程与进程启动时刻，
  * 三者任一变化即失效，调用方遇到失效 id 时需重新发现窗口。
@@ -42,6 +42,8 @@ export interface DesktopWindowInfo {
   /** 应用名，取自可执行文件。 */
   app: string
   title: string
+  /** 列出时由其他执行者占用。实际访问时重新核对归属。 */
+  busy?: true
 }
 
 /**
@@ -214,7 +216,7 @@ export type DesktopFollowUp =
 /**
  * 动作调用尚未返回时一并返回的顶层窗口。
  *
- * `windowId` 经由 `windows()` 的同一登记路径产生，取得后可直接 `observe`。
+ * `windowId` 经由 `windows()` 的同一登记路径产生，未被占用时可直接 `observe`。
  */
 export interface DesktopBlockingWindowInfo extends DesktopWindowInfo {
   /** 动作调用之前该窗口不存在。 */
@@ -270,7 +272,7 @@ export interface DesktopRefusal {
 export interface DesktopPort {
   /** 当前配置是否允许前台操作；每次从请求使用的同一配置读取，不缓存。 */
   foregroundEnabled(): boolean
-  /** 当前可操作的顶层窗口。每次调用重新发现，旧的 `windowId` 不因此失效。 */
+  /** 每次重新列出顶层窗口及其占用状态，身份不变的窗口沿用原 `windowId`。 */
   windows(): Promise<DesktopWindowInfo[]>
   /**
    * 读取一个窗口的控件树，返回展平后的控件表与新的观察编号。

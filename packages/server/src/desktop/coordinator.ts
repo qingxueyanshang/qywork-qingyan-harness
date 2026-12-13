@@ -467,7 +467,7 @@ export class DesktopCoordinator {
     this.#liveHost(lease)
     const result = await this.#bridge.request('list_windows', { executorId: lease.executorId })
     const observation = expect(result, 'windows')
-    const out = this.#register(observation.windows)
+    const out = this.#register(lease, observation.windows)
     // 本次未再出现的窗口立即作废：句柄会被 OS 复用，保留旧 id 等于提供一个可能
     // 指向另一个窗口的目标。**只有整机清单可用于这种裁剪**：动作回执带回的只是单个进程的窗口，
     // 据此裁剪会把其他进程的窗口一并作废。
@@ -484,7 +484,7 @@ export class DesktopCoordinator {
    * 把一批窗口登记为不透明 id。**这是 id 的唯一产生处**：同一个窗口在窗口清单中与在
    * 动作回执中取得的是同一个 id，模型因此无需区分它来自哪条路径。
    */
-  #register(windows: DesktopWindow[]): DesktopWindowInfo[] {
+  #register(lease: Lease, windows: DesktopWindow[]): DesktopWindowInfo[] {
     const out: DesktopWindowInfo[] = []
     for (const w of windows) {
       const key = identityKey(w)
@@ -497,7 +497,13 @@ export class DesktopCoordinator {
       // 编号表随窗口身份保留，再次发现同一窗口时沿用：新建编号表会使同一个控件更换编号。
       const refs = this.#windows.get(windowId)?.refs ?? new WindowRefs()
       this.#windows.set(windowId, { windowId, ...w, refs })
-      out.push({ windowId, app: w.app, title: w.title })
+      const owner = this.#owners.get(windowId)
+      out.push({
+        windowId,
+        app: w.app,
+        title: w.title,
+        ...(owner && owner !== lease ? { busy: true } : {}),
+      })
     }
     return out
   }
@@ -818,7 +824,7 @@ export class DesktopCoordinator {
         dispatch: result.dispatch,
         actionId,
         ...(result.reason !== undefined ? { reason: result.reason } : {}),
-        ...this.#blockedBy(result.blocking),
+        ...this.#blockedBy(lease, result.blocking),
         ...this.#followUp(
           lease,
           input.windowId,
@@ -1022,14 +1028,17 @@ export class DesktopCoordinator {
   /**
    * 随动作回执一并带回的阻塞窗口清单。
    *
-   * 经由 `#register`，与 `desktop_windows` 使用同一条登记路径：调用方取得的 `windowId` 可以
-   * 直接用于观察，无需先重新列出窗口。这一批不裁剪旧窗口，因为它只覆盖目标所在的进程。
+   * 与 `desktop_windows` 共用窗口编号和占用状态，未被占用的窗口可直接观察。
+   * 这一批不裁剪旧窗口，因为它只覆盖目标所在的进程。
    */
-  #blockedBy(blocking: DesktopBlockingWindow[] | undefined): {
+  #blockedBy(
+    lease: Lease,
+    blocking: DesktopBlockingWindow[] | undefined,
+  ): {
     blocking?: DesktopBlockingWindowInfo[]
   } {
     if (!blocking || blocking.length === 0) return {}
-    const registered = this.#register(blocking)
+    const registered = this.#register(lease, blocking)
     return {
       blocking: registered.map((info, at) => ({
         ...info,

@@ -132,7 +132,7 @@ describe('局部放大', () => {
 
   test('缩小说明：只在发送尺寸小于原图时给出', () => {
     expect(downscaleNote({ width: 2560, height: 1360 }, { width: 1568, height: 833 })).toBe(
-      '，原图 2560×1360，缩小为 1568×833 发送；细线、描边、小字无法看清时用 read_file 的 region 截取局部放大',
+      '，原图 2560×1360，缩小为 1568×833 发送；细线、描边、小字无法看清时用 read_file 的 region 截取局部放大（填 0 到 1 的比例，不填像素）',
     )
     expect(downscaleNote({ width: 800, height: 600 }, { width: 800, height: 600 })).toBe('')
     expect(downscaleNote(null, { width: 1, height: 1 })).toBe('')

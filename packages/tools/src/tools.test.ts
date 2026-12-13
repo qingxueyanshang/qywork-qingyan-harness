@@ -1943,9 +1943,13 @@ describe('搜索与命令', () => {
       .find((t) => t.name === 'run_command')
     expect(spec?.description.startsWith(shell.hint)).toBe(true)
     expect(spec?.description).toContain('files.path 相对工作区根目录，独立于 cwd')
-    expect(spec?.description).toContain(
-      'Windows 上 Python 子进程可通过列表参数启动 PATH 中的 bun.exe',
-    )
+    expect(spec?.description).toContain('独立任务分次调用')
+    expect(spec?.description).toContain('路径不确定时先用 glob 或项目配置定位')
+    expect(spec?.description).toContain('rg 用 -g')
+    if (process.platform === 'win32') {
+      expect(spec?.description).toContain('先确认可执行文件路径')
+      expect(spec?.description).not.toContain('PATH 中的 bun.exe')
+    }
     expect(spec?.description).toContain('rg 与 grep 退出码 1 表示无匹配')
     const descriptions = Object.fromEntries(
       registry()
@@ -3014,6 +3018,35 @@ describe('read_file 识别图片', () => {
     expect(dark(20, 4)).toBe(true)
     expect(dark(60, 4)).toBe(false)
     expect(dark(20, 12)).toBe(false)
+  })
+
+  test('read_file 的四项区域参数均限定为比例，整像素和混合单位均明确拒绝', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'qywork-img-units-'))
+    await writeFile(join(root, 'a.png'), PNG)
+    const r = registry()
+    const spec = r.schemas().find((s) => s.name === 'read_file')
+    expect(spec?.description).toContain('不填像素')
+    const origin = { minimum: 0, exclusiveMaximum: 1 }
+    const size = { exclusiveMinimum: 0, maximum: 1 }
+    expect(spec?.parameters).toMatchObject({
+      properties: {
+        region: { properties: { left: origin, top: origin, width: size, height: size } },
+      },
+    })
+    for (const region of [
+      { left: 1045, top: 435, width: 400, height: 300 },
+      { left: 0, top: 0, width: 400, height: 300 },
+      { left: 0.4, top: 0.3, width: 0.1, height: 300 },
+      { left: 0, top: 1, width: 1, height: 1 },
+      { left: 0, top: 0, width: 0, height: 1 },
+    ]) {
+      const out = await r.execute('read_file', { path: 'a.png', region }, ctx(root))
+      expect(out).toMatchObject({ status: 'failure', executed: false, errorKind: 'invalid_args' })
+      expect(out.message).toContain('不填像素')
+    }
+    const region = { left: 0, top: 0, width: 1, height: 1 }
+    const full = await r.execute('read_file', { path: 'a.png', region }, ctx(root))
+    expect(full.status).toBe('success')
   })
 
   /** 不合法的 region 与用在非图片上都拒绝：不经说明改读整图会使模型把无法辨认的细节判为不存在。 */

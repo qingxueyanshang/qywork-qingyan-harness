@@ -39,7 +39,7 @@ import type {
 } from './port.ts'
 import { ArgError, blank, bounded, given, oneOf, str } from './shared/args.ts'
 import { delivered, followResult, isBareWindow, withShot } from './shared/delivery.ts'
-import { fieldLine, snapshotLine } from './shared/lines.ts'
+import { fieldLine, snapshotLine, windowLine } from './shared/lines.ts'
 import {
   actScope,
   BASE,
@@ -376,9 +376,7 @@ function tailLine(cursor: Cursor): string {
   const blocking = cursor.unread.blocking ?? []
   if (blocking.length) {
     const appearedWindows = blocking.filter((w) => w.appeared)
-    const listed = (appearedWindows.length ? appearedWindows : blocking)
-      .map((w) => `${w.windowId} ${w.app} ${w.title || '(无标题)'}`)
-      .join(' · ')
+    const listed = (appearedWindows.length ? appearedWindows : blocking).map(windowLine).join(' · ')
     return `调用未返回 · ${appearedWindows.length ? '新窗口' : '当前窗口'} ${listed}`
   }
   if (cursor.table) return '控件表仍然有效'

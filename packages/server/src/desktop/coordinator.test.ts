@@ -292,6 +292,12 @@ test('不同窗口互不等待；同一窗口已归属他人时当场拒绝并�
   await discover(host, () => a.windows())
 
   const readA = await observed(host, a.observe({ windowId: 'dw_1' }))
+  const listed = await discover(host, () => b.windows())
+  expect(listed.map((w) => [w.windowId, w.busy])).toEqual([
+    ['dw_1', true],
+    ['dw_2', undefined],
+  ])
+  expect((await discover(host, () => a.windows()))[0]).not.toHaveProperty('busy')
 
   // 另一个窗口：立即发出读取请求，不等待 A。
   const readB = await observed(host, b.observe({ windowId: 'dw_2' }))
@@ -308,6 +314,7 @@ test('不同窗口互不等待；同一窗口已归属他人时当场拒绝并�
 
   // 同一会话的另一个执行者同样被拒绝，原因写明归属。
   const sibling = desktop.portFor('cv_a')
+  expect((await discover(host, () => sibling.windows()))[0]?.busy).toBe(true)
   await expect(sibling.observe({ windowId: 'dw_1' })).rejects.toThrow('本会话的另一个执行者')
 
   // A 释放并经宿主确认后交还窗口。
@@ -317,6 +324,8 @@ test('不同窗口互不等待；同一窗口已归属他人时当场拒绝并�
   expect(cancel.executorId).toBe(readA.executorId)
   host.settle(cancel, 'not_dispatched')
   await released
+  expect((await discover(host, () => b.windows()))[0]).not.toHaveProperty('busy')
+  expect(listed[0]?.busy).toBe(true)
   const again = await observed(host, b.observe({ windowId: 'dw_1' }))
   expect(again.target?.window).toBe(WINDOW.handle)
 })
@@ -336,6 +345,7 @@ test('释放时执行状态未知则其窗口不交还，其他窗口照常可�
 
   // 该窗口拒绝他人，且不发送任何帧；其他窗口不受影响。
   const b = desktop.portFor('cv_b')
+  expect((await discover(host, () => b.windows()))[0]?.busy).toBe(true)
   const before = host.received.length
   await expect(b.observe({ windowId: 'dw_1' })).rejects.toThrow('尚未确认结束')
   expect(host.received.length).toBe(before)

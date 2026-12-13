@@ -1,7 +1,12 @@
 /** 回执 message 中的读数行：控件、歧义候选、观察、输入框与窗口标题。 */
 
 import { MAX_TITLE_CHARS } from '../../desktop-results.ts'
-import type { DesktopElement, DesktopSnapshot } from '../port.ts'
+import type { DesktopElement, DesktopSnapshot, DesktopWindowInfo } from '../port.ts'
+
+/** 窗口清单与动作返回的弹窗使用相同的占用提示。 */
+export function windowLine(w: DesktopWindowInfo): string {
+  return `${w.windowId} ${w.app} ${w.title || '(无标题)'}${w.busy ? '（已占用）' : ''}`
+}
 
 /**
  * message 中控件值最多输出的字数。

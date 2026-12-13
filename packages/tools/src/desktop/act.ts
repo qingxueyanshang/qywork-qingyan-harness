@@ -22,7 +22,7 @@ import {
 import type { DesktopActResult, DesktopElement } from './port.ts'
 import { given, str } from './shared/args.ts'
 import { delivered, followResult, isBareWindow, withShot } from './shared/delivery.ts'
-import { elementLine, fieldLine, fieldValue, snapshotLine } from './shared/lines.ts'
+import { elementLine, fieldLine, fieldValue, snapshotLine, windowLine } from './shared/lines.ts'
 import { actScope, BASE, onDesktop, windowTarget } from './shared/run.ts'
 import { type Aim, inputField, landingLine, planAct } from './shared/target.ts'
 
@@ -143,9 +143,7 @@ function actOutcome(
   // 窗口，不是目标窗口。
   if (r.blocking) {
     const appeared = r.blocking.filter((w) => w.appeared)
-    const listed = (appeared.length ? appeared : r.blocking)
-      .map((w) => `${w.windowId} ${w.app} ${w.title || '(无标题)'}`)
-      .join(' · ')
+    const listed = (appeared.length ? appeared : r.blocking).map(windowLine).join(' · ')
     return {
       status: unknown ? 'failure' : 'success',
       ...(unknown ? { executed: true, errorKind: 'desktop_unknown' } : {}),

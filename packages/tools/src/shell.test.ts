@@ -222,6 +222,39 @@ describe('run_command 的子进程环境', () => {
     },
   )
 
+  test.if(process.platform === 'win32')(
+    '安装版的子进程能定位 npm 启动脚本对应的 bun.exe，不改动现有 PATH 的顺序',
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), 'qywork-shell-npm-'))
+      const npm = join(root, 'npm bin')
+      const bin = join(npm, 'node_modules', 'bun', 'bin')
+      await mkdir(bin, { recursive: true })
+      await writeFile(join(npm, 'bun.cmd'), '')
+      const savedPath = process.env.PATH
+      const runtime = process.execPath
+      const paths = async () => {
+        const env = await commandEnv({ workspaceRoot: root, conversationId: 'cv_bun' })
+        return Object.entries(env)
+          .find(([k]) => k.toUpperCase() === 'PATH')![1]
+          .split(delimiter)
+      }
+      try {
+        process.execPath = join(root, 'qy.exe')
+        process.env.PATH = npm
+        const before = await paths()
+        expect(before).not.toContain(bin)
+        await writeFile(join(bin, 'bun.exe'), '')
+        expect(await paths()).toEqual([...before, bin])
+        expect(process.env.PATH).toBe(npm)
+        await writeFile(join(npm, 'bun.exe'), '')
+        expect(await paths()).toEqual(before)
+      } finally {
+        process.execPath = runtime
+        process.env.PATH = savedPath
+      }
+    },
+  )
+
   /** 工作区 Python 环境由 runtime 创建；此处直接用 venv 创建同样的目录，验证命令中的 python 取自它。 */
   const python = Bun.which(process.platform === 'win32' ? 'python.exe' : 'python3')
   test.skipIf(!python || /WindowsApps/i.test(python))(

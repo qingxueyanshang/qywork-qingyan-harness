@@ -2002,6 +2002,20 @@ describe('等待', () => {
   })
 })
 
+test('窗口发现向模型标明已占用的窗口，不发出观察请求', async () => {
+  const windows = [
+    { windowId: 'dw_1', app: '记事本', title: '文档甲', busy: true as const },
+    { windowId: 'dw_2', app: '记事本', title: '文档乙' },
+  ]
+  const { port, calls } = fakeDesktop({ windows: async () => windows })
+  const result = await run(desktopWindowsTool, {}, ctxWith(port))
+  expect(result.status).toBe('success')
+  expect(result.data).toEqual({ windows, foregroundEnabled: true })
+  expect(result.message).toBe('2 个窗口 · dw_1 记事本 文档甲（已占用） · dw_2 记事本 文档乙')
+  expect(desktopWindowsTool.description).toContain('不要观察、操作或轮询')
+  expect(calls).toEqual([])
+})
+
 test('窗口发现把不透明 id 与应用名交给模型', async () => {
   const { port } = fakeDesktop()
   const r = await run(desktopWindowsTool, {}, ctxWith(port))

@@ -148,7 +148,7 @@ export function downscaleNote(
   if (Math.max(sent.width, sent.height) >= Math.max(source.width, source.height)) return ''
   return (
     `，原图 ${source.width}×${source.height}，缩小为 ${sent.width}×${sent.height} 发送；` +
-    `细线、描边、小字无法看清时用 ${tool} 的 region 截取局部放大`
+    `细线、描边、小字无法看清时用 ${tool} 的 region 截取局部放大（填 0 到 1 的比例，不填像素）`
   )
 }
 
