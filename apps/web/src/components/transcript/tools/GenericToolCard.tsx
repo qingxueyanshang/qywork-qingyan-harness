@@ -1,6 +1,7 @@
-import { For, Show } from 'solid-js'
+import { createMemo, For, Show } from 'solid-js'
+import { toolStatus } from '../../../lib/command/status.ts'
 import { actionDetail } from '../../../lib/render-items.ts'
-import { fileDelta, resultImages, statusWord } from '../../../lib/step-view.ts'
+import { fileDelta, resultImages } from '../../../lib/step-view.ts'
 import type { TranscriptItem } from '../../../lib/store/index.ts'
 import { Fold, foldKey } from '../Fold.tsx'
 import { StepBody } from './StepBody.tsx'
@@ -11,6 +12,7 @@ import { StepBody } from './StepBody.tsx'
  * `onHeadDblClick` 由专用卡片传入。
  */
 export function GenericToolCard(props: { item: TranscriptItem; onHeadDblClick?: () => void }) {
+  const status = createMemo(() => toolStatus(props.item))
   const changes = () => fileDelta(props.item.outcome?.fileChanges)
   const detail = () => actionDetail(props.item)
   const images = () =>
@@ -21,14 +23,15 @@ export function GenericToolCard(props: { item: TranscriptItem; onHeadDblClick?: 
     <>
       <Fold
         id={foldKey('tool', props.item.id)}
-        failed={props.item.status === 'failure'}
+        failed={status().failed}
         label={props.item.action?.head ?? ''}
-        statusWord={statusWord(props.item.status, props.item.outcome, props.item.imagesUndelivered)}
+        statusWord={status().word}
+        statusTip={status().tip}
         {...(detail() ? { target: detail() } : {})}
         {...(changes() ? { changes: changes()! } : {})}
         {...(props.onHeadDblClick ? { onHeadDblClick: props.onHeadDblClick } : {})}
       >
-        <StepBody item={props.item} />
+        <StepBody item={props.item} failed={status().failed} />
       </Fold>
       {/* 模型的视觉输入默认不在会话流中显示。只有工具结果明确声明 inline 时，才把账本中的
           同一份图片渲染到会话流；read_file 读取的图片因此不会显示为用户附件。 */}

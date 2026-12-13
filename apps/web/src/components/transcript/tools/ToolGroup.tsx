@@ -1,6 +1,6 @@
 import { For, Show } from 'solid-js'
+import { toolStatus } from '../../../lib/command/status.ts'
 import { groupTitle } from '../../../lib/render-items.ts'
-import { statusWord } from '../../../lib/step-view.ts'
 import { foldOpen, seedFoldOpen, type TranscriptItem } from '../../../lib/store/index.ts'
 import { Fold, foldKey } from '../Fold.tsx'
 import { ThinkingFold } from '../ThinkingFold.tsx'
@@ -8,14 +8,13 @@ import { ToolCard } from './ToolCard.tsx'
 
 export function ToolGroup(props: { id: string; members: TranscriptItem[] }) {
   /**
-   * 标题统计调用失败与图片未发送的次数。部分完成是一次批量调用的结果，只在该调用的明细中显示。
+   * 搜索无匹配与执行失败分别计数。部分完成只在该调用的明细中显示。
    */
   const states = () => {
     const counts = new Map<string, { n: number; failed: boolean }>()
     for (const m of props.members) {
       if (m.kind !== 'tool') continue
-      const failed = m.status === 'failure'
-      const word = statusWord(m.status, failed ? m.outcome : undefined, m.imagesUndelivered)
+      const { failed, word } = toolStatus(m, true)
       if (!word) continue
       const c = counts.get(word) ?? { n: 0, failed }
       c.n += 1

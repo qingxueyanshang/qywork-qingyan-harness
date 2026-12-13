@@ -3174,6 +3174,7 @@ describe('定稿的正文不随会话流的增长重建', () => {
                 executed: true,
                 message: '命令退出码 1',
                 data: {
+                  exitCode: 1,
                   stdout: 'search status 200',
                   stderr: "TypeError: 'URL' object is not subscriptable",
                 },
@@ -3198,11 +3199,14 @@ describe('定稿的正文不随会话流的增长重建', () => {
         (el) => el.textContent,
       )
       expect(titles).toEqual(['输入', '输出', '错误'])
-      expect(body.querySelector('.fold-out.err')?.textContent).toBe('命令退出码 1')
+      const error = body.querySelector('.fold-out.err')!
+      expect(error.textContent).toBe("TypeError: 'URL' object is not subscriptable（退出码 1）")
+      expect(error.getAttribute('data-tip')).toBe(
+        "TypeError: 'URL' object is not subscriptable\n命令退出码 1",
+      )
       expect(body.querySelector('.fold-code')?.textContent).toBe(command)
-      // 失败时错误流排在标准输出之前；错误行已显示 message，结果不再重复它。
       const outputs = [...body.querySelectorAll('.fold-out:not(.err)')].map((el) => el.textContent)
-      expect(outputs).toEqual(["TypeError: 'URL' object is not subscriptable"])
+      expect(outputs).toEqual(["TypeError: 'URL' object is not subscriptable\nsearch status 200"])
     } finally {
       dispose()
     }
@@ -3575,6 +3579,75 @@ describe('检查点节点', () => {
       dispose()
     }
   })
+})
+
+test('搜索无匹配不标红也不计为失败，命令组中的缺失文件仍显示诊断', async () => {
+  const { render } = await import('solid-js/web')
+  const { TranscriptRows } = await import('./transcript/TranscriptRows.tsx')
+  const pipe = '命令退出码 1（管道各段退出码依次为 1、0）'
+  const items = [
+    {
+      command: `echo ok && rg 'a|b' notes.md | cut -c 1-80`,
+      exitCode: 1,
+      stdout: 'ok',
+      stderr: '',
+    },
+    {
+      command: 'rg a missing.txt',
+      exitCode: 2,
+      stdout: '',
+      stderr: 'rg: missing.txt: No such file or directory (os error 2)',
+    },
+  ].map(({ command, ...data }) => ({
+    id: `command-${data.exitCode}`,
+    kind: 'tool' as const,
+    text: '',
+    toolName: 'run_command',
+    action: {
+      kind: 'run' as const,
+      head: '命令执行',
+      verb: '运行',
+      object: command,
+      target: command,
+    },
+    args: { command },
+    status: 'failure' as const,
+    outcome: {
+      status: 'failure' as const,
+      executed: true,
+      message: data.exitCode === 1 ? pipe : '命令退出码 2',
+      data,
+    },
+  }))
+  const host = document.createElement('div')
+  const dispose = render(() => <TranscriptRows items={items} />, host as unknown as HTMLElement)
+  const open = (el: HTMLDetailsElement) => {
+    el.open = true
+    el.dispatchEvent(new Event('toggle'))
+  }
+  try {
+    const group = host.querySelector<HTMLDetailsElement>('details.fold')!
+    expect(group.querySelector('.fold-failure-count')?.textContent).toBe('失败 1 次')
+    expect(group.querySelector('summary')?.textContent).toContain('未找到匹配内容 1 次')
+    open(group)
+    await Promise.resolve()
+    const calls = group.querySelectorAll<HTMLDetailsElement>('.fold-group > details')
+    expect(calls).toHaveLength(2)
+    for (const el of calls) open(el)
+    await Promise.resolve()
+    const miss = calls[0]!
+    expect(miss.classList.contains('failed')).toBe(false)
+    expect(miss.querySelector('.fold-word')?.textContent).toBe('未找到匹配内容')
+    expect(miss.querySelector('.fold-word')?.getAttribute('data-tip')).toBe(pipe)
+    expect(miss.querySelector('.err')).toBeNull()
+    expect(miss.querySelector('.fold-out')?.textContent).toBe('ok')
+    expect(calls[1]!.classList.contains('failed')).toBe(true)
+    expect(calls[1]!.querySelector('.err')?.textContent).toBe(
+      '未找到指定的文件：missing.txt（退出码 2）',
+    )
+  } finally {
+    dispose()
+  }
 })
 
 test('画布编辑的部分完成状态只显示在具体调用上，组标题仍统计失败次数', async () => {

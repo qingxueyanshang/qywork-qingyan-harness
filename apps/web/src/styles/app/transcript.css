@@ -738,6 +738,17 @@
 .fold-out.err {
   color: var(--danger);
 }
+/* 仅省略错误正文，保留错误数量与退出码。 */
+.fold-out.command-error {
+  display: flex;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.command-error > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 /* 只用于工具明确声明为 inline 的用户可见图片；模型内部读取的图片不渲染。
    按原比例完整显示；大图宽度限制在会话列内，长图向下延伸。 */

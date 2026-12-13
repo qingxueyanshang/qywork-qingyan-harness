@@ -1,4 +1,5 @@
-import { createEffect, For, type JSX, Match, Show, Switch } from 'solid-js'
+import { createEffect, createMemo, For, type JSX, Match, Show, Switch } from 'solid-js'
+import { commandError } from '../../../lib/command/diagnostic.ts'
 import {
   argsRows,
   clamp,
@@ -40,13 +41,13 @@ function LiveOutput(props: { item: TranscriptItem }) {
  * - 输入：待办清单、修改的差异、命令或脚本原文、写入的内容，其余工具为参数表。按参数的形状选择，
  *   不按工具名选择。待办清单不交给参数表：整个清单的 JSON 位于一个单元格中，无法逐条辨认状态。
  * - 输出：运行中为实时输出，结束后为结果正文（`outcome.data` 的 `content` / `stdout` / 列表）。
- * - 错误：失败时的原因（`outcome.message`）。
+ * - 错误：命令的诊断摘要或工具提供的失败原因。
  *
  * 只显示 `outcome.message` 等于复述标题行：「读取 a.ts」展开后显示「读取 a.ts（278 行）」，用户没有获得新信息。
  * 因此输入已有专用内容（差异、写入内容、待办）时输出不回退到 message：编辑与创建的 message 复述标题。
  * 参数表下的输出保留回退：搜索无匹配时，「匹配 0 个文件」是展开内容中唯一的结论。
  */
-export function StepBody(props: { item: TranscriptItem }) {
+export function StepBody(props: { item: TranscriptItem; failed: boolean }) {
   const args = () => props.item.args ?? {}
   const kind = () => props.item.action?.kind
   // 历史页只带了结果的小字段：展开时读取完整结果（`views/deferred.ts`）。
@@ -61,7 +62,7 @@ export function StepBody(props: { item: TranscriptItem }) {
   // 输入已有专用内容时，输出不回退到复述标题的 message。
   const dedicated = () => todos() !== null || diff() !== null || content() !== ''
   const running = () => props.item.status === 'running'
-  const failed = () => props.item.status === 'failure'
+  const diagnostic = createMemo(() => (props.failed ? commandError(props.item) : undefined))
 
   return (
     <>
@@ -119,9 +120,21 @@ export function StepBody(props: { item: TranscriptItem }) {
           </Section>
         </Show>
       </Show>
-      <Show when={failed()}>
+      <Show when={props.failed}>
         <Section title="错误">
-          <pre class="fold-out err">{props.item.outcome?.message || '（无错误正文）'}</pre>
+          <Show
+            when={diagnostic()}
+            fallback={
+              <pre class="fold-out err">{props.item.outcome?.message || '（无错误正文）'}</pre>
+            }
+          >
+            {(error) => (
+              <pre class="fold-out err command-error" data-tip={error().detail}>
+                <span>{error().text}</span>
+                {error().suffix}
+              </pre>
+            )}
+          </Show>
         </Section>
       </Show>
     </>
@@ -145,10 +158,7 @@ function Section(props: { title: string; children: JSX.Element }) {
  * `outcome.message`。`output` 键供 MCP 与插件工具使用：它们的 data 结构由第三方
  * 决定，`output` 是其中的常见键；内置工具不产生该键（派发任务的两个工具渲染为图卡片，不经过此处）。
  *
- * 失败时把 `stderr` 提到最前：错误信息通常只写入错误流，而 stdout 往往另有内容
- * （测试的进度输出、服务器的启动日志），按成功时的顺序取值会取得 stdout，实际的
- * 错误信息被排在后面。内容为空时整个字段不渲染：空 `<pre>` 只会在展开内容中留下
- * 一个没有内容的边框。
+ * 失败的命令同时保留两条输出流，错误流在前。其余工具按字段顺序取第一个非空值。
  */
 function Result(props: {
   item: TranscriptItem
@@ -160,6 +170,12 @@ function Result(props: {
 }) {
   const text = () => {
     const data = (props.item.outcome?.data ?? {}) as Record<string, unknown>
+    if (props.item.toolName === 'run_command' && props.item.status === 'failure') {
+      const streams = [data.stderr, data.stdout].filter(
+        (s): s is string => typeof s === 'string' && !!s.trim(),
+      )
+      if (streams.length) return streams.map((s) => s.trimEnd()).join(NEWLINE)
+    }
     const keys =
       props.item.status === 'failure'
         ? ['stderr', 'content', 'stdout', 'output']

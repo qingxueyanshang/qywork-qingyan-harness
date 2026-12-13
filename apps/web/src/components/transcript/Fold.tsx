@@ -23,6 +23,7 @@ export function Fold(props: {
   label: JSX.Element
   /** 终态文字。成功时不显示：一屏数十行都显示「成功」不提供任何信息。 */
   statusWord?: string
+  statusTip?: string | undefined
   target?: string
   /**
    * 增删的行数。不放入文本槽：文本槽负责单行省略，
@@ -103,7 +104,9 @@ export function Fold(props: {
           </Show>
           {/* 状态词紧跟在对象与增删行数之后，理由同上：它描述的是这一次调用。 */}
           <Show when={props.statusWord}>
-            <span class="fold-word">{props.statusWord}</span>
+            <span class="fold-word" data-tip={props.statusTip}>
+              {props.statusWord}
+            </span>
           </Show>
         </span>
       </summary>
