@@ -73,6 +73,7 @@ export {
   markProviderRequestFirstEvent,
   markProviderRequestHeaders,
   markProviderRequestSent,
+  markProviderRequestWaiting,
   openProviderRequest,
   providerFinishRates,
   type RouteCalibrationSample,

@@ -530,6 +530,11 @@ export interface MonitorRequestDetail {
   id: ProviderRequestId
   sentAt: number | null
   headersAt: number | null
+  /** 首次获知云端发起模型请求的时刻。缺少进度时与会话状态栏一样按响应头分段。 */
+  waitingSince: number | null
+  /** 首段至完成之间的等待和接收调用参数时长，均不再计入输出。 */
+  contentWaitMs: number
+  toolArgumentMs: number
   firstContentAt: number | null
   completedAt: number | null
   /** 上游回报的用量；未回报时为 null。其中的 null 表示上游未回报该项，不表示 0。 */
@@ -546,7 +551,7 @@ export interface MonitorRequestDetail {
   toolMs: number | null
   /**
    * 本次请求发出之前的重试等待（毫秒）：同一轮中紧邻的上一次往返是未成功的主请求（`rejected` / `uncertain`）时，
-   * 为其完成至本次发出的间隔，即退避时长；其余情况为 null。两者之间夹有摘要请求时为 null，该段时间计入压缩。
+   * 取实际等待，不超过重试裁决的计划时长；无裁决时取其完成至本次发出的间隔。两者之间夹有摘要请求时为 null，该段时间计入压缩。
    */
   retryWaitMs: number | null
   /** 金额。只在带用量且状态为 `received` 的行上有值；该轮的用量账中没有对应记录时为 null。 */

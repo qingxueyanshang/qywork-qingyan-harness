@@ -200,6 +200,14 @@
 .run-donut > svg {
   flex: none;
 }
+/* 宽度不足时图例移到圆环下方，保留完整名称、时长和占比。 */
+.run-a-time .run-donut {
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.run-a-time .run-legend {
+  flex-basis: max-content;
+}
 .run-donut-track {
   stroke: var(--content-inset);
 }

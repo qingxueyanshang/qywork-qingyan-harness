@@ -456,7 +456,8 @@ describe('隧道客户端', () => {
 
   test('请求进度只更新本次发送，保活响应头不重置阶段，重试、输出、停止后不接收旧进度', async () => {
     const bus = new EventBus()
-    const tracking = watchRequestProgress(bus)
+    const waits: [string, number][] = []
+    const tracking = watchRequestProgress(bus, (id, at) => waits.push([id, at]))
     const client = new TunnelClient({
       apiOrigin: cloud.origin,
       key: 'qyd_key',
@@ -516,6 +517,7 @@ describe('隧道客户端', () => {
       bus.publish({ type: 'run.finished', runId } as never, 'cv_tracking' as never)
       tracking.update({ type: 'request.progress', requestId: 'pr_stop', stage: 'received' })
       expect(tracking.read('pr_stop')).toBeUndefined()
+      expect(waits).toEqual([['pr_new', waitingSince]])
     } finally {
       client.stop()
       tracking.stop()

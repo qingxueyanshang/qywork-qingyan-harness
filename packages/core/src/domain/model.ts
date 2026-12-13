@@ -1520,6 +1520,9 @@ export function envelopeHeadTokens(breakdown: ContextBreakdown): number {
 
 // ─────────────────────────── 逐请求记录 ───────────────────────────
 
+/** 内容间隔达到该值时，状态栏与耗时构成都把整段间隔计作等待。不影响超时与重试。 */
+export const CONTENT_SILENCE_MS = 30_000
+
 export type ProviderRequestPurpose = 'turn' | 'summary'
 export type ProviderRequestContentKind = 'thinking' | 'text' | 'tool_arguments' | 'other'
 
@@ -1619,13 +1622,13 @@ export interface ProviderRequest {
   requestBytes: number | null
   cacheRouteFingerprint: string | null
   sentAt: number | null
-  /**
-   * 响应头到达的时刻，由传输层在 `fetch` 返回时观察。
-   *
-   * 它与 `firstEventAt` 之间的时段表示远端已接收请求、模型尚未产出；缺少该值时，
-   * 连接未建立与接收后等待在账本中无法区分。
-   */
+  /** 响应头到达时刻，可能是提前保活，不能据此判断模型是否已开始输出。 */
   headersAt: number | null
+  /** 电脑端首次获知云端发起模型请求的时刻。未收到该进度时为 null。 */
+  waitingSince: number | null
+  /** 已结束的内容间隔中，等待下一段与接收工具调用参数的时长，单位为毫秒。 */
+  contentWaitMs: number
+  toolArgumentMs: number
   /**
    * 云端模型网关返回的请求号，等于云端请求记录（`request_log`）的 id，两边按它对照同一次请求。
    * 与 `headersAt` 同时写入：成功时经 `response_started`，失败时经诊断中的传输读数。

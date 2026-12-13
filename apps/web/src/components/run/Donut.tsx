@@ -7,6 +7,7 @@ export interface DonutPart {
   value: number
   color: string
   text: string
+  tip?: string
 }
 
 const R = 38
@@ -69,7 +70,7 @@ export function Donut(props: {
       <ul class="run-legend">
         <For each={props.parts}>
           {(p) => (
-            <li>
+            <li data-tip={p.tip}>
               <i class="run-swatch" style={{ background: p.color }} />
               <span class="run-legend-name">{p.label}</span>
               <span class="run-legend-value">{p.text}</span>

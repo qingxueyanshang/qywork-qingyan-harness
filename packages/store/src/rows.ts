@@ -189,6 +189,9 @@ export interface ProviderRequestRow {
   first_event_at: number | null
   first_content_at: number | null
   last_content_at: number | null
+  waiting_since: number | null
+  content_wait_ms: number
+  tool_argument_ms: number
   last_content_kind: ProviderRequestContentKind | null
   last_visible_at: number | null
   completed_at: number | null
@@ -358,6 +361,9 @@ export const ROW_COLUMNS: Record<string, readonly string[]> = {
     'first_event_at',
     'first_content_at',
     'last_content_at',
+    'waiting_since',
+    'content_wait_ms',
+    'tool_argument_ms',
     'last_content_kind',
     'last_visible_at',
     'completed_at',

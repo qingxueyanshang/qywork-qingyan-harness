@@ -1,18 +1,11 @@
-import { retryAttemptText, type TransferReading } from '@qywork/core'
+import {
+  retryAttemptText,
+  CONTENT_SILENCE_MS as SILENT_MS,
+  type TransferReading,
+} from '@qywork/core'
 import { createEffect, createSignal, on, onCleanup, Show } from 'solid-js'
 import { isConversationRunning, state, viewOf } from '../../../lib/store/index.ts'
 import { RunStatusBar } from './RunStatusBar.tsx'
-
-/**
- * 超过该时长仍未收到下一段内容，状态由「正在回复…」改为「等待响应」并显示等待时长。
- *
- * 该值是保守取值，不是测量结果。账本中有整轮往返耗时的分布（p90 约 32 秒），
- * 但它衡量的是整轮，不是两个事件之间的间隔，不能用作间隔阈值。
- *
- * 取值偏大只推迟该提示出现的时间；静默期间「正在回复…」始终不属实，
- * 因此即使提示出现较晚，也必须替换该文字。
- */
-const SILENT_MS = 30_000
 
 /** 只在悬停时说明等待位置。响应头与模型输出是两个不同的信号。 */
 const waitTip: Record<TransferReading['stage'], string> = {

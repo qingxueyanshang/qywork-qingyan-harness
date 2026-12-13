@@ -281,6 +281,7 @@ export {
   type CacheRouting,
   CLOUD_PROTOCOLS_HEADER,
   CLOUD_PROVIDER,
+  CONTENT_SILENCE_MS,
   CONTEXT_GROUPS,
   type CompactionCut,
   type CompactionFacts,

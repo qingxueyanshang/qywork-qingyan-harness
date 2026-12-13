@@ -50,7 +50,12 @@ export async function readSeries(
   conversationId: ConversationId,
   prev: RequestSeries | null,
 ): Promise<RequestSeries> {
-  const tail = prev?.conversationId === conversationId ? settledTail(prev.requests) : null
+  // 回复先结束，随后的工具才陆续完成。保留最后一条成功请求在刷新范围内，避免遗漏工具耗时。
+  const settled = prev?.conversationId === conversationId ? settledTail(prev.requests) : null
+  const tail =
+    settled?.status === 'received' && prev?.requests.at(-1) === settled
+      ? (prev.requests.at(-2) ?? null)
+      : settled
   if (!prev || !tail) return fetchSeries(api, conversationId, null, null)
   try {
     return await fetchSeries(api, conversationId, tail, prev)

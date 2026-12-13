@@ -19,7 +19,7 @@ import type {
   RunUsage,
   StepPayload,
 } from '@qywork/core'
-import { attributeCacheMisses, reconcileBreakdown } from '@qywork/core'
+import { attributeCacheMisses, CONTENT_SILENCE_MS, reconcileBreakdown } from '@qywork/core'
 import type { Store } from '../db.ts'
 import { readJson } from '../db.ts'
 import { rowToProviderRequest } from '../repos/provider-requests.ts'
@@ -199,7 +199,12 @@ function summaryDuration(store: Store, conversationId: ConversationId): number {
  * 各主请求发出之前的重试等待（毫秒），键为请求 id，含义见 `MonitorRequestDetail.retryWaitMs`。
  * 按轮次逐条比较紧邻的两次往返，摘要请求也参与排列，使压缩期间的间隔不被计为退避。
  */
-function retryWaits(store: Store, conversationId: ConversationId): Map<ProviderRequestId, number> {
+function retryWaits(
+  store: Store,
+  conversationId: ConversationId,
+  requests: ProviderRequest[],
+): Map<ProviderRequestId, number> {
+  const decisions = new Map(requests.map((r) => [r.id, r.diagnostic?.retry]))
   const rows = store.db
     .query<
       Pick<ProviderRequestRow, 'id' | 'run_id' | 'purpose' | 'status' | 'sent_at' | 'completed_at'>,
@@ -223,7 +228,11 @@ function retryWaits(store: Store, conversationId: ConversationId): Map<ProviderR
       row.purpose === 'turn' &&
       row.sent_at !== null
     ) {
-      waits.set(row.id, Math.max(0, row.sent_at - prev.completed_at))
+      // 立即重发没有退避。服务恢复可能提前唤醒，按实际经过的时间与计划等待的较小者计算。
+      const retry = decisions.get(prev.id)
+      const start = Math.max(prev.completed_at, retry?.at ?? prev.completed_at)
+      const elapsed = Math.max(0, row.sent_at - start)
+      waits.set(row.id, Math.min(elapsed, retry?.backoffMs ?? elapsed))
     }
   }
   return waits
@@ -249,6 +258,20 @@ function costOf(
   return turn ? { amount: turn.costUsd, currency: usage.currency } : null
 }
 
+/** 每段内容到达时已累计前一段的间隔。最后一段没有后继，只补到本次请求结束。 */
+function contentTiming(r: ProviderRequest) {
+  const tail =
+    r.completedAt !== null && r.lastContentAt !== null
+      ? Math.max(0, r.completedAt - r.lastContentAt)
+      : 0
+  const waiting = tail >= CONTENT_SILENCE_MS || r.lastContentKind === 'other'
+  return {
+    contentWaitMs: r.contentWaitMs + (waiting ? tail : 0),
+    toolArgumentMs:
+      r.toolArgumentMs + (!waiting && r.lastContentKind === 'tool_arguments' ? tail : 0),
+  }
+}
+
 /** 本会话主请求的明细，行与 `conversationRequests` 的序列逐条对应，`after` 的含义相同。 */
 export function conversationRequestDetails(
   store: Store,
@@ -258,7 +281,7 @@ export function conversationRequestDetails(
   const found = mainRequests(store, conversationId, after)
   if (!found) return null
   const toolMs = requestToolDurations(store, conversationId)
-  const retryWaitMs = retryWaits(store, conversationId)
+  const retryWaitMs = retryWaits(store, conversationId, found.requests)
   const usageByRun = new Map(
     store.db
       .query<Pick<RunRow, 'id' | 'currency' | 'usage_turns'>, [string]>(
@@ -280,6 +303,8 @@ export function conversationRequestDetails(
         id: r.id,
         sentAt: r.sentAt,
         headersAt: r.headersAt,
+        waitingSince: r.waitingSince,
+        ...contentTiming(r),
         firstContentAt: r.firstContentAt,
         completedAt: r.completedAt,
         // 输入与输出由 `settleProviderRequest` 从同一份用量一并写入，两者同为空或同不为空。

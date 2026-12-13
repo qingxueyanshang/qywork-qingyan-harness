@@ -51,6 +51,7 @@ import {
   getWorkspaceByPath,
   listWorkspaces,
   loadToolImages,
+  markProviderRequestWaiting,
   mostRecentWorkspace,
   nextScheduledAt,
   recoverStaleRuns,
@@ -594,7 +595,9 @@ export function serve(opts: ServeOptions) {
    * 云端账号与远程访问。未配置云端地址时账号为 null（`/api/cloud/state` 回答 unavailable），远程访问始终不可用。
    * 登录与退出改变云端接口后，远程访问按新的登录状态启停隧道。账号在运行依赖之前声明。
    */
-  const progress = watchRequestProgress(bus)
+  const progress = watchRequestProgress(bus, (id, at) =>
+    markProviderRequestWaiting(opts.store, id, at),
+  )
   const remote: RemoteAccess = new RemoteAccess({
     config: opts.config,
     origin,

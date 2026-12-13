@@ -17,7 +17,12 @@ import { Store } from '../db.ts'
 import { createConversation } from '../repos/conversations.ts'
 import {
   listProviderRequests,
+  markProviderRequestContent,
+  markProviderRequestHeaders,
+  markProviderRequestSent,
+  markProviderRequestWaiting,
   openProviderRequest,
+  recordProviderRequestDiagnostic,
   settleProviderRequest,
 } from '../repos/provider-requests.ts'
 import { createRun, listRuns, updateRunUsage } from '../repos/runs.ts'
@@ -310,6 +315,54 @@ describe('conversationRequests', () => {
         [false, 2_200],
         [true, 1_001],
       ])
+    } finally {
+      store.close()
+    }
+  })
+
+  test('转发时刻只记一次，跨段停顿、参数接收与末段等待各计一次', () => {
+    const { store, a, r5 } = seed()
+    try {
+      markProviderRequestSent(store, r5)
+      markProviderRequestHeaders(store, r5, T0 + 1_000)
+      markProviderRequestWaiting(store, r5, T0 + 20_000)
+      markProviderRequestWaiting(store, r5, T0 + 28_000)
+      markProviderRequestContent(store, r5, T0 + 60_000, 'thinking')
+      markProviderRequestContent(store, r5, T0 + 89_999, 'tool_arguments')
+      markProviderRequestContent(store, r5, T0 + 91_999, 'tool_arguments')
+      markProviderRequestContent(store, r5, T0 + 121_999, 'text')
+      markProviderRequestContent(store, r5, T0 + 156_999, 'tool_arguments')
+      settleProviderRequest(store, r5, 'received', null)
+      const finish = (at: number) => {
+        store.db
+          .query('UPDATE provider_requests SET sent_at=?, completed_at=? WHERE id=?')
+          .run(T0, T0 + at, r5)
+        return conversationRequestDetails(store, a, null)!.details.at(-1)
+      }
+      expect(finish(157_999)).toMatchObject({
+        waitingSince: T0 + 20_000,
+        contentWaitMs: 65_000,
+        toolArgumentMs: 3_000,
+      })
+      expect(finish(186_999)).toMatchObject({ contentWaitMs: 95_000, toolArgumentMs: 2_000 })
+    } finally {
+      store.close()
+    }
+  })
+
+  test('立即重发不把装配时间算作等待，提前恢复只计实际等待', () => {
+    const { store, a, r2, r3 } = seed()
+    try {
+      const result = (ms: number) => {
+        recordProviderRequestDiagnostic(store, r2, {
+          retry: { decision: 'resend', attempt: 1, max: 5, at: T0 + 3_600, backoffMs: ms },
+        })
+        return conversationRequestDetails(store, a, null)!.details.find((r) => r.id === r3)
+          ?.retryWaitMs
+      }
+      expect(result(0)).toBe(0)
+      expect(result(4_000)).toBe(410)
+      expect(result(250)).toBe(250)
     } finally {
       store.close()
     }

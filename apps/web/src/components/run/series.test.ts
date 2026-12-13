@@ -48,7 +48,10 @@ function detail(id: ProviderRequestId, toolMs: number | null = null): MonitorReq
   return {
     id,
     sentAt: 0,
-    headersAt: null,
+    headersAt: 100,
+    waitingSince: null,
+    contentWaitMs: 0,
+    toolArgumentMs: 0,
     firstContentAt: 400,
     completedAt: 1_000,
     usage: null,
@@ -115,6 +118,25 @@ describe('请求序列', () => {
     expect([...next.details.keys()]).toEqual(next.requests.map((r) => r.id))
     expect(next.tools[0]!.calls).toBe(4)
     expect(calls).toHaveLength(2)
+  })
+
+  test('请求结束后工具才完成，下一次增量读取更新工具耗时而不重复计算请求', async () => {
+    const rows = [req(1), req(2)]
+    const first = await readSeries(server(rows, []).api, CV, null)
+    const second = server([...rows, req(3, 'in_flight')], [])
+    const next = await readSeries(
+      async <T>(path: string) => {
+        const data = await second.api<T>(path)
+        if (path.includes('/request-details'))
+          (data as { details: MonitorRequestDetail[] }).details[0]!.toolMs = 3_000
+        return data
+      },
+      CV,
+      first,
+    )
+    expect(second.calls.every((p) => p.includes('after=pr_001'))).toBe(true)
+    expect(next.requests.map((r) => String(r.id))).toEqual(['pr_001', 'pr_002', 'pr_003'])
+    expect(next.details.get(rows[1]!.id)?.toolMs).toBe(3_000)
   })
 
   test('切换会话时整段读取', async () => {
@@ -213,7 +235,7 @@ describe('趋势图与耗时', () => {
     expect(cacheColumn(rows, details, { first: 2, index: 2 })).toBeNull()
   })
 
-  test('耗时：首段内容之前计为等待，之后计为输出；工具与压缩取服务端合计', () => {
+  test('耗时：没有进度的记录按响应头分段；首段缺失时等到结束，未完成的请求不计', () => {
     const rows = [req(1), req(2), req(3)]
     const t = timingTotals(
       rows,
@@ -224,7 +246,54 @@ describe('趋势图与耗时', () => {
       ]),
       250,
     )
-    expect(t).toEqual({ wait: 400 + 1_000, output: 600, retry: 0, tools: 700, compaction: 250 })
+    expect(t).toEqual({
+      request: 200,
+      wait: 300 + 900,
+      output: 600,
+      retry: 0,
+      tools: 700,
+      compaction: 250,
+    })
+  })
+
+  test('耗时：转发优先于保活响应头，停顿和工具调用从输出扣除，合计不变', () => {
+    const row = req(1)
+    const d = {
+      ...detail(row.id, 7_000),
+      headersAt: 5_000,
+      waitingSince: 20_000,
+      firstContentAt: 60_000,
+      contentWaitMs: 35_000,
+      toolArgumentMs: 4_000,
+      completedAt: 105_000,
+    }
+    const t = timingTotals([row], new Map([[row.id, d]]), 2_000)
+    expect(t).toEqual({
+      request: 20_000,
+      wait: 75_000,
+      output: 6_000,
+      tools: 11_000,
+      retry: 0,
+      compaction: 2_000,
+    })
+    expect(Object.values(t).reduce((sum, n) => sum + n, 0)).toBe(114_000)
+  })
+
+  test('耗时：进度晚于首段或无分界时，不虚构等待；时钟回拨不会产生负值', () => {
+    const row = req(1)
+    for (const waitingSince of [null, 600]) {
+      const d = { ...detail(row.id), headersAt: null, waitingSince }
+      expect(timingTotals([row], new Map([[row.id, d]]), 0)).toMatchObject({
+        request: 400,
+        wait: 0,
+        output: 600,
+      })
+      expect(timingTotals([row], new Map([[row.id, { ...d, completedAt: -1 }]]), 0)).toMatchObject({
+        request: 0,
+        wait: 0,
+        output: 0,
+      })
+    }
   })
 
   test('耗时：未取得结果的请求整段与重发前的退避计为失败与重试，不计入等待与输出', () => {
@@ -239,7 +308,8 @@ describe('趋势图与耗时', () => {
       0,
     )
     expect(t).toEqual({
-      wait: 400,
+      request: 100,
+      wait: 300,
       output: 600,
       retry: 1_000 + 4_000 + 1_000 + 8_000,
       tools: 0,

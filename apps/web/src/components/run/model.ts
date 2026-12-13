@@ -185,12 +185,12 @@ export function hitRateOf(d: MonitorRequestDetail | undefined): number | null {
 }
 
 /**
- * 耗时构成（毫秒）。等待响应：发出至首段内容；输出：首段内容至完成；没有首段内容的请求整段计为等待。
- * 这两项只统计取得结果的请求；未取得结果的请求（`failedRequest`）整段与重发前的退避等待计为失败与重试。
- * 工具执行取各请求按波次合并后的时长，压缩取服务端合计的摘要请求时长。
- * 缺少发出或完成时刻的请求（进行中、未发出）不计入前三项。
+ * 耗时构成（毫秒）。只拆分已取得结果的请求；失败的往返与重试等待单独统计。
+ * 与状态栏一致：按云端发起模型请求的通知分段，没有通知时取响应头；两者都没有则保持请求阶段。
+ * 首段到达后，等待下一段和接收工具调用参数的时长分别归入等待和工具，不重复计入输出。
  */
 export interface TimingTotals {
+  request: number
   wait: number
   output: number
   retry: number
@@ -203,7 +203,14 @@ export function timingTotals(
   details: ReadonlyMap<ProviderRequestId, MonitorRequestDetail>,
   compactionMs: number,
 ): TimingTotals {
-  const t: TimingTotals = { wait: 0, output: 0, retry: 0, tools: 0, compaction: compactionMs }
+  const t: TimingTotals = {
+    request: 0,
+    wait: 0,
+    output: 0,
+    retry: 0,
+    tools: 0,
+    compaction: compactionMs,
+  }
   for (const r of requests) {
     const d = details.get(r.id)
     if (!d) continue
@@ -214,9 +221,16 @@ export function timingTotals(
       t.retry += Math.max(0, d.completedAt - d.sentAt)
       continue
     }
-    const first = d.firstContentAt ?? d.completedAt
-    t.wait += Math.max(0, first - d.sentAt)
-    t.output += Math.max(0, d.completedAt - first)
+    // 进度和内容来自不同连接。迟到的读数不能越过首段或请求结束时刻。
+    const end = Math.max(d.sentAt, d.completedAt)
+    const first = Math.max(d.sentAt, Math.min(end, d.firstContentAt ?? end))
+    const since = Math.max(d.sentAt, Math.min(first, d.waitingSince ?? d.headersAt ?? first))
+    const pauses = Math.min(end - first, d.contentWaitMs ?? 0)
+    const args = Math.min(end - first - pauses, d.toolArgumentMs ?? 0)
+    t.request += since - d.sentAt
+    t.wait += first - since + pauses
+    t.output += end - first - pauses - args
+    t.tools += args
   }
   return t
 }

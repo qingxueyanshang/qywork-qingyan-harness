@@ -9,7 +9,7 @@ interface Pending {
 }
 
 /** 每轮只保留当前请求。重试与工具续接更换请求号，旧连接上迟到的推送不能更新新请求。 */
-export function watchRequestProgress(bus: EventBus) {
+export function watchRequestProgress(bus: EventBus, onWaiting: (id: string, at: number) => void) {
   const pending = new Map<RunId, Pending>()
   const off = bus.subscribe({
     id: `request-progress-${crypto.randomUUID()}`,
@@ -54,10 +54,16 @@ export function watchRequestProgress(bus: EventBus) {
       const { stage } = frame
       if (!item || item.transfer?.stage === stage) return
       // 收齐请求还要校验、预扣。发起上游请求后才开始等待，响应头、切换线路与回传不重新计时。
-      const waitingSince =
-        stage === 'queued' || stage === 'upload' || stage === 'received'
-          ? null
-          : (item.transfer?.waitingSince ?? Date.now())
+      let waitingSince = item.transfer?.waitingSince ?? null
+      if (
+        waitingSince === null &&
+        stage !== 'queued' &&
+        stage !== 'upload' &&
+        stage !== 'received'
+      ) {
+        waitingSince = Date.now()
+        onWaiting(item.requestId, waitingSince)
+      }
       publish(item, { stage, waitingSince })
     },
     disconnected() {

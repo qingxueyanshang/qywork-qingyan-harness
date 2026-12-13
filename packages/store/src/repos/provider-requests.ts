@@ -3,6 +3,7 @@
  */
 
 import {
+  CONTENT_SILENCE_MS,
   type ContextBreakdown,
   type ContextOmitted,
   type ConversationId,
@@ -81,6 +82,9 @@ export function openProviderRequest(
     cacheRouteFingerprint: input.cacheRouteFingerprint ?? null,
     sentAt: null,
     headersAt: null,
+    waitingSince: null,
+    contentWaitMs: 0,
+    toolArgumentMs: 0,
     cloudRequestId: null,
     firstEventAt: null,
     firstContentAt: null,
@@ -149,6 +153,14 @@ export function markProviderRequestHeaders(
     .run(at, cloudRequestId, id)
 }
 
+/** 转发通知与回复分开传输。只写本次发送首段内容之前的第一次通知。 */
+export function markProviderRequestWaiting(store: Store, id: string, at: number): void {
+  store.db
+    .query(`UPDATE provider_requests SET waiting_since = ?
+            WHERE id = ? AND status = 'in_flight' AND waiting_since IS NULL AND first_content_at IS NULL`)
+    .run(at, id)
+}
+
 /** provider 的第一个实际流事件。重复调用时保留首次的值，不被后续事件覆盖。 */
 export function markProviderRequestFirstEvent(store: Store, id: ProviderRequestId): void {
   store.db
@@ -162,7 +174,7 @@ export function markProviderRequestFirstEvent(store: Store, id: ProviderRequestI
  * 每一段都调用，`at` 由适配器在解析该段时观测，不要在此处取当前时刻：
  * 事件传到此处已延迟若干毫秒，而 `last_content_at` 的用途正是计算当前已静默的时长。
  * 首值由 `COALESCE` 保留在 `first_content_at`，末值每次覆盖 `last_content_at`，
- * 两列在一次更新中写入：分成两条语句时，中途失败会使两列不一致。
+ * 同一次更新按上一段的类型归集间隔。达到静默阈值时整段计入等待，不重复计入工具耗时。
  */
 export function markProviderRequestContent(
   store: Store,
@@ -174,11 +186,17 @@ export function markProviderRequestContent(
   store.db
     .query(
       `UPDATE provider_requests SET
-       first_content_at = COALESCE(first_content_at, ?), last_content_at = ?,
-       last_content_kind = ?, last_visible_at = CASE WHEN ? THEN ? ELSE last_visible_at END
-       WHERE id = ?`,
+       content_wait_ms = content_wait_ms + CASE
+         WHEN ?1 - last_content_at >= ${CONTENT_SILENCE_MS} OR last_content_kind = 'other'
+         THEN max(0, ?1 - last_content_at) ELSE 0 END,
+       tool_argument_ms = tool_argument_ms + CASE
+         WHEN last_content_kind = 'tool_arguments' AND ?1 - last_content_at < ${CONTENT_SILENCE_MS}
+         THEN max(0, ?1 - last_content_at) ELSE 0 END,
+       first_content_at = COALESCE(first_content_at, ?1), last_content_at = ?1,
+       last_content_kind = ?2, last_visible_at = CASE WHEN ?3 THEN ?1 ELSE last_visible_at END
+       WHERE id = ?4`,
     )
-    .run(at, at, kind, visible ? 1 : 0, at, id)
+    .run(at, kind, visible ? 1 : 0, id)
 }
 
 /**
@@ -349,6 +367,9 @@ export function rowToProviderRequest(r: ProviderRequestRow): ProviderRequest {
     cacheRouteFingerprint: r.cache_route_fingerprint,
     sentAt: r.sent_at,
     headersAt: r.headers_at,
+    waitingSince: r.waiting_since,
+    contentWaitMs: r.content_wait_ms,
+    toolArgumentMs: r.tool_argument_ms,
     cloudRequestId: r.cloud_request_id,
     firstEventAt: r.first_event_at,
     firstContentAt: r.first_content_at,

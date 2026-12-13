@@ -1,4 +1,5 @@
-import { Show } from 'solid-js'
+import { CONTENT_SILENCE_MS } from '@qywork/core'
+import { createMemo, Show } from 'solid-js'
 import { IconClock } from '../Icons.tsx'
 import { LoadState } from '../settings/LoadState.tsx'
 import type { RunMonitor } from './controller.ts'
@@ -7,27 +8,60 @@ import { duration } from './format.ts'
 import { timingTotals } from './model.ts'
 
 /**
- * 耗时构成：本会话主请求的等待响应与输出、失败与重试、工具执行、压缩。范围是本会话自身的轮次，不含子会话。
- * 等待响应与输出只统计取得结果的请求；被拒或结果未知的请求整段与重发前的退避等待单列为失败与重试。
+ * 耗时构成只统计本会话，不含子会话。失败的请求与退避等待单列。
  *
  * 工具执行取各请求按波次合并后的时长之和，不取各工具累计时长之和：后者把同一波次的并行调用分别计入，
  * 合计会远大于实际经过的时间。颜色与上下文分组对应：工具执行用工具的颜色，压缩用会话摘要的颜色。
  */
 export function TimingCard(props: { monitor: RunMonitor }) {
-  const totals = () => {
+  const parts = createMemo(() => {
     const s = props.monitor.series()
-    return s ? timingTotals(s.requests, s.details, s.compactionMs) : null
-  }
-  const parts = () => {
-    const t = totals() ?? { wait: 0, output: 0, retry: 0, tools: 0, compaction: 0 }
+    const t = timingTotals(s?.requests ?? [], s?.details ?? new Map(), s?.compactionMs ?? 0)
     return [
-      { key: 'wait', label: '等待响应', value: t.wait, color: 'var(--data-neutral-2)' },
-      { key: 'output', label: '输出', value: t.output, color: 'var(--data-output)' },
-      { key: 'retry', label: '失败与重试', value: t.retry, color: 'var(--warning)' },
-      { key: 'tools', label: '工具执行', value: t.tools, color: 'var(--ctx-tools)' },
-      { key: 'compaction', label: '压缩', value: t.compaction, color: 'var(--ctx-summary)' },
+      {
+        key: 'request',
+        label: '发送请求',
+        value: t.request,
+        color: 'var(--data-neutral-1)',
+        tip: '从发出到云端发起模型请求。没有云端进度时，以收到响应头为界。',
+      },
+      {
+        key: 'wait',
+        label: '等待响应',
+        value: t.wait,
+        color: 'var(--data-neutral-2)',
+        tip: `等待首段内容，以及输出中达到 ${CONTENT_SILENCE_MS / 1000} 秒的整段停顿。`,
+      },
+      {
+        key: 'output',
+        label: '输出',
+        value: t.output,
+        color: 'var(--data-output)',
+        tip: '模型输出思考和回复正文的时间。',
+      },
+      {
+        key: 'retry',
+        label: '失败与重试',
+        value: t.retry,
+        color: 'var(--warning)',
+        tip: '失败请求的耗时及重试前的等待时间。',
+      },
+      {
+        key: 'tools',
+        label: '工具执行',
+        value: t.tools,
+        color: 'var(--ctx-tools)',
+        tip: '接收调用参数和执行工具的时间。同批并行执行按最长一次计算。',
+      },
+      {
+        key: 'compaction',
+        label: '压缩',
+        value: t.compaction,
+        color: 'var(--ctx-summary)',
+        tip: '生成会话摘要的请求耗时。',
+      },
     ].map((p) => ({ ...p, text: duration(p.value) }))
-  }
+  })
   const sum = () => parts().reduce((n, p) => n + p.value, 0)
 
   return (
