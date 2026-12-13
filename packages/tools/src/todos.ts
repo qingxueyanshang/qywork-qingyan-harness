@@ -28,12 +28,42 @@ import {
   TODO_FAILURES,
   TODO_STATUSES,
   type TodoItem,
+  type TodoStatus,
   todoProgress,
 } from '@qywork/core'
 import { TodoBroadcast } from './todos/port.ts'
 
 /** 待办条目上限。超过此数说明应拆分任务，而不是把清单当作笔记使用。 */
 const MAX_ITEMS = 40
+
+/** 工具定义与执行校验共用各状态的原因字段。 */
+const REASON_FIELDS = {
+  blocked: {
+    blocker: { type: 'string', enum: [...TODO_BLOCKERS], description: '受阻类别' },
+    need: { type: 'string', description: '需要谁提供什么，一句话' },
+  },
+  failed: {
+    failure: { type: 'string', enum: [...TODO_FAILURES], description: '失败类别' },
+    cause: { type: 'string', description: '失败原因' },
+    attempts: { type: 'string', description: '做过的尝试，包括次数与每次的改动' },
+  },
+}
+const ALL_REASON_FIELDS = Object.keys({ ...REASON_FIELDS.blocked, ...REASON_FIELDS.failed })
+
+/** 各分支只声明必填字段，严格模式下无需为无关字段提供占位值。 */
+function todoVariant(statuses: TodoStatus[], reasons: Record<string, unknown> = {}) {
+  const properties = {
+    content: { type: 'string', description: '该步骤要完成的工作，一句话' },
+    status: { type: 'string', enum: statuses, description: '当前状态' },
+    ...reasons,
+  }
+  return {
+    type: 'object',
+    properties,
+    required: Object.keys(properties),
+    additionalProperties: false,
+  }
+}
 
 export const writeTodosTool: ToolSpec = {
   name: 'write_todos',
@@ -50,39 +80,11 @@ export const writeTodosTool: ToolSpec = {
         type: 'array',
         description: '完整的待办清单，按执行顺序排列',
         items: {
-          type: 'object',
-          properties: {
-            content: { type: 'string', description: '该步骤要完成的工作，一句话' },
-            status: {
-              type: 'string',
-              enum: [...TODO_STATUSES],
-              description: '当前状态',
-            },
-            blocker: {
-              type: 'string',
-              enum: [...TODO_BLOCKERS],
-              description: '受阻类别，仅 status 为 blocked 时填写',
-            },
-            need: {
-              type: 'string',
-              description: '仅 status 为 blocked 时填写：需要谁提供什么，一句话',
-            },
-            failure: {
-              type: 'string',
-              enum: [...TODO_FAILURES],
-              description: '失败类别，仅 status 为 failed 时填写',
-            },
-            cause: {
-              type: 'string',
-              description: '仅 status 为 failed 时填写：失败原因',
-            },
-            attempts: {
-              type: 'string',
-              description: '仅 status 为 failed 时填写：做过的尝试，包括次数与每次的改动',
-            },
-          },
-          required: ['content', 'status'],
-          additionalProperties: false,
+          anyOf: [
+            todoVariant(TODO_STATUSES.filter((s) => !Object.hasOwn(REASON_FIELDS, s))),
+            todoVariant(['blocked'], REASON_FIELDS.blocked),
+            todoVariant(['failed'], REASON_FIELDS.failed),
+          ],
         },
       },
     },
@@ -124,7 +126,7 @@ export const writeTodosTool: ToolSpec = {
         status: 'failure',
         executed: false,
         message: parsed.message,
-        errorKind: 'invalid_plan',
+        errorKind: 'invalid_tool_arguments',
       }
     }
 
@@ -165,13 +167,6 @@ type ParseResult = { ok: true; todos: TodoItem[] } | { ok: false; message: strin
 function filled(value: unknown): boolean {
   return value !== undefined && value !== null && !(typeof value === 'string' && !value.trim())
 }
-
-/** 各状态允许填写的原因字段。不在其中的字段一律拒绝。 */
-const REASON_FIELDS = {
-  blocked: ['blocker', 'need'],
-  failed: ['failure', 'cause', 'attempts'],
-} as const
-const ALL_REASON_FIELDS = ['blocker', 'need', 'failure', 'cause', 'attempts'] as const
 
 /** 去除首尾空白后的字符串；不是字符串时为空串。 */
 function trimmed(value: unknown): string {
@@ -214,9 +209,8 @@ function parseTodos(raw: unknown): ParseResult {
     // id 由序号生成而不由模型提供：模型提供的 id 经常在两次提交之间变化，
     // 而整表替换语义下 id 只用于前端 diff，序号足够且稳定。
     const id = `todo_${i + 1}`
-    const allowed: readonly string[] =
-      status === 'blocked' || status === 'failed' ? REASON_FIELDS[status] : []
-    const extra = ALL_REASON_FIELDS.filter((f) => !allowed.includes(f) && filled(row[f]))
+    const allowed = status === 'blocked' || status === 'failed' ? REASON_FIELDS[status] : {}
+    const extra = ALL_REASON_FIELDS.filter((f) => !Object.hasOwn(allowed, f) && filled(row[f]))
     if (extra.length) {
       return {
         ok: false,

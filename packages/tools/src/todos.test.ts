@@ -33,6 +33,33 @@ function ctx(): ToolContext & { emitted: TodoItem[][] } {
 
 const run = (todos: unknown, c = ctx()) => writeTodosTool.fn({ todos }, c).then((r) => ({ r, c }))
 
+test('发给模型的待办定义按状态限定全部必填字段，不允许混用原因字段', () => {
+  const registry = new ToolRegistry()
+  registry.register(writeTodosTool)
+  const { todos } = registry.schemas()[0]!.parameters.properties as {
+    todos: {
+      items: { anyOf: { properties: { status: { enum: string[] } }; required: string[] }[] }
+    }
+  }
+  const variants = todos.items.anyOf
+  expect(variants).toHaveLength(3)
+  for (const [status, fields] of Object.entries({
+    pending: [],
+    in_progress: [],
+    completed: [],
+    blocked: ['blocker', 'need'],
+    failed: ['failure', 'cause', 'attempts'],
+  })) {
+    const matches = variants.filter((v) => v.properties.status.enum.includes(status))
+    expect(matches).toHaveLength(1)
+    const variant = matches[0]!
+    expect(variant).toMatchObject({ type: 'object', additionalProperties: false })
+    const keys = ['content', 'status', ...fields].sort()
+    expect(Object.keys(variant.properties).sort()).toEqual(keys)
+    expect([...variant.required].sort()).toEqual(keys)
+  }
+})
+
 describe('todos 事件的生产者', () => {
   test('提交待办会广播整表快照', async () => {
     const { r, c } = await run([
@@ -132,7 +159,7 @@ describe('硬约束：拒绝而不是静默纠正', () => {
         expect(event.outcome).toMatchObject({
           status: 'failure',
           executed: false,
-          errorKind: 'invalid_plan',
+          errorKind: 'invalid_tool_arguments',
         })
       }
       if (event.type === 'run.finished') stopReason = event.stopReason
@@ -148,7 +175,7 @@ describe('硬约束：拒绝而不是静默纠正', () => {
       { content: '乙', status: 'in_progress' },
     ])
     expect(r.status).toBe('failure')
-    expect(r.errorKind).toBe('invalid_plan')
+    expect(r.errorKind).toBe('invalid_tool_arguments')
     expect(r.message).toContain('只能有一条')
     // 拒绝时不应广播：广播后前端会显示一份服务端并不认可的清单。
     expect(c.emitted).toHaveLength(0)
@@ -247,7 +274,7 @@ describe('受阻：停止并等待用户的唯一方式', () => {
     ]) {
       const { r, c } = await run([{ content: '甲', status: 'completed' }, row])
       expect(r.status).toBe('failure')
-      expect(r.errorKind).toBe('invalid_plan')
+      expect(r.errorKind).toBe('invalid_tool_arguments')
       expect(r.message).toContain('第 2 条标为 blocked')
       expect(r.message).toContain('spend、user_only、review、irreversible 之一')
       expect(c.emitted).toHaveLength(0)
@@ -338,6 +365,47 @@ describe('提交的清单与本轮结束', () => {
 
   const checked = { content: '核对画布', status: 'completed' }
   const switched = { content: '切换视频卡模型', status: 'completed' }
+
+  function conflicting(blocker: string) {
+    return [
+      call('write_todos', {
+        todos: [{ content: '核对画布', status: 'in_progress', blocker, failure: 'unknown' }],
+      }),
+    ]
+  }
+
+  test('进行中条目连续混用受阻与失败字段：仅更换类别仍在第三轮停止', async () => {
+    const { finished, tails } = await runLoop([
+      conflicting('review'),
+      conflicting('spend'),
+      conflicting('user_only'),
+      conflicting('irreversible'),
+    ])
+    expect(tails).toHaveLength(3)
+    expect(JSON.parse(tails[1]!)).toMatchObject({
+      tool: 'write_todos',
+      status: 'failure',
+      executed: false,
+      summary: expect.stringContaining('第 1 条的 status 为 in_progress，不填写 blocker、failure'),
+    })
+    expect(tails[2]).toContain('连续两轮重复')
+    expect(finished).toMatchObject({ stopReason: 'no_progress' })
+  })
+
+  test('重复后删除多余字段可继续更新待办并正常结束', async () => {
+    const { finished, tails } = await runLoop([
+      conflicting('review'),
+      conflicting('spend'),
+      [call('write_todos', { todos: [{ content: '核对画布', status: 'in_progress' }] })],
+      [call('write_todos', { todos: [checked] })],
+      null,
+    ])
+    expect(JSON.parse(tails[3]!)).toMatchObject({
+      status: 'success',
+      summary: '第 1/1 步：核对画布',
+    })
+    expect(finished).toMatchObject({ status: 'done', stopReason: 'completed' })
+  })
 
   test('标记完成后未认领下一条即结束回复：继续执行，清单完成后才结束', async () => {
     const { finished, tails } = await runLoop([
