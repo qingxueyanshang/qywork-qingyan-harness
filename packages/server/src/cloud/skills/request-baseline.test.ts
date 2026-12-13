@@ -34,9 +34,9 @@ const PROTOCOLS: { provider: string; kind: ProviderKind; model: string }[] = [
 
 /** 期望值：各协议全部请求体按顺序以换行连接、替换占位后的 SHA-256。 */
 const EXPECTED: Record<string, string> = {
-  anthropic: 'a0e676cddbbbaa67c9efcdf88000a8c7acf3139859a5b9a8c375d078c178cf5a',
-  chat: '2019e0db0f75c2c458443804164cdd6989e98673cdbf50b2cb4b800b7485f942',
-  responses: '66a13784e5d718cec95dc8864fac923a2a9471a0f127d3ef7afedd0a8ab15938',
+  anthropic: '74c7cb5e4647e575fc95c1e4e10a84575b42d5c4542456cf069e7ff72acdeb6d',
+  chat: 'a89b2fd34a1bf9d057282fd3e620085c0eecffb1bd17efece4a91887c8c8d68f',
+  responses: 'a8cc5376fee2b0a0b5ffc24c9d15a9308efb6f2ff82047d6ddab3ea121d02d5f',
 }
 
 function sse(events: Record<string, unknown>[], named: boolean): string {
@@ -249,6 +249,11 @@ test('未提供云端技能端口时三种协议的请求体与期望值逐字�
     expect(errors).toEqual([])
     expect(bodies).toHaveLength(SCRIPT.length + 1)
     const joined = bodies.map((b) => normalize(b, workspace)).join('\n')
+    for (const body of bodies) {
+      expect(body).toContain('不得放弃指定技能、改用其他方案或降低交付标准')
+      expect(body).toContain('按 review 等待用户明确同意')
+      expect(body).toContain('须先说明原因并取得用户明确同意')
+    }
     // 内部记账字段不发送；工具结果正文不含调用编号（协议字段之外）。
     expect(joined).not.toContain('_record')
     expect(joined).not.toContain('\\"call_id\\"')
