@@ -9,6 +9,7 @@ import type { ErrorCode } from '../protocol/events.ts'
 import type { MentionStyle } from './canvas.ts'
 import { channelVendorOf, hostOf } from './channel-vendors.ts'
 import type { MediaOperation, MediaParamSpec } from './media-params.ts'
+import { mediaPriceDimensions, mediaPriceTiers } from './media-pricing.ts'
 import type { Currency, ProviderKind } from './model.ts'
 
 /**
@@ -69,7 +70,7 @@ export type MediaUnit = (typeof MEDIA_UNITS)[number]
 /** 官方计价型号的计费基准：四类计费单位，以及每分钟、每百万 token。 */
 export const MEDIA_SCHEDULE_UNITS = [...MEDIA_UNITS, 'minute', '1m_tokens'] as const
 export type MediaScheduleUnit = (typeof MEDIA_SCHEDULE_UNITS)[number]
-/** 单价：一个数，或按分辨率档位的「档位 → 单价」。 */
+/** 单价为统一价或档位表。单分辨率键保留原值，其余键为 [分辨率, 画质, 时长上界] 的 JSON，未选维度为 null。 */
 export type UnitPrice = number | Readonly<Record<string, number>>
 
 export interface MediaPriceTerm {
@@ -138,11 +139,12 @@ export interface MediaInputLimits {
   }[]
 }
 
-/** 计量取值的参数名：张数、时长与分辨率档位。参数表中没有该参数时省略。 */
+/** 计量取值的参数名。画质默认读取参数表中的 quality。 */
 export interface MediaMeterParams {
   count?: string
   seconds?: string
   resolution?: string
+  quality?: string
 }
 
 /**
@@ -458,12 +460,15 @@ export function cloudMediaSpecProblem(value: unknown, kind: MediaKind): string |
     !(
       price &&
       typeof price === 'object' &&
+      !Array.isArray(price) &&
       Object.values(price).length > 0 &&
       Object.values(price).every(positive)
     )
   )
     return '单价须为正数，或按档位分别填写的正数'
-  return null
+  if (typeof price === 'number') return null
+  const tiers = mediaPriceTiers(price, mediaPriceDimensions(c.spec, c.spec.meter))
+  return typeof tiers === 'string' ? tiers : null
 }
 
 /**

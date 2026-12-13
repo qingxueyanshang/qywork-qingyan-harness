@@ -72,9 +72,7 @@ export {
 export { CLOUD_JOB_ID, newCloudJobId } from './media/adapters/qywork.ts'
 // 生成模型：目录（设置页与生成工具共用）、参数校验、发送前的花费、唯一的生成适配器构造入口
 export {
-  cloudModelSpec,
   findMediaModel,
-  lookupMediaModel,
   type MediaInputCount,
   type MediaModelSpec,
   type MediaPrice,
@@ -139,6 +137,8 @@ export {
   type MediaUsage,
 } from './media/types.ts'
 export {
+  cloudModelSpec,
+  lookupMediaModel,
   MEDIA_UNITS,
   type MediaUnit,
   meterMedia,

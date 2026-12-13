@@ -1,8 +1,16 @@
 /** 覆盖 `units.ts`：按计费单位从请求参数取得计量、按档位取单价，以及上架时的校验。 */
 
 import { expect, test } from 'bun:test'
+import { cloudMediaSpecProblem, mediaPriceDimensions, mediaTierLabel } from '@qywork/core'
+import {
+  cloudModelSpec,
+  lookupMediaModel,
+  meterMedia,
+  quoteMedia,
+  unitAmount,
+  unitProblem,
+} from '../index.ts'
 import { registerMediaChannel } from './extension.ts'
-import { meterMedia, unitAmount, unitProblem } from './units.ts'
 
 /** 登记的渠道：时长参数为字符串，档位由尺寸决定（`resolutionBySize`）。 */
 registerMediaChannel({
@@ -20,9 +28,16 @@ registerMediaChannel({
             {
               name: 'seconds',
               type: 'enum',
-              values: ['5', '10'],
+              values: ['5', '7', '10'],
               default: '5',
               description: '时长',
+            },
+            {
+              name: 'quality',
+              type: 'enum',
+              values: ['sd', 'hd'],
+              default: 'sd',
+              description: '画质',
             },
             {
               name: 'size',
@@ -83,6 +98,145 @@ test('登记的渠道规格：时长参数为字符串，档位由尺寸决定�
     units: 1,
     resolution: '720p',
   })
+})
+
+const video = { id: 'video-a', kind: 'openai_videos', spec: { channel: 'units-example' } } as const
+const cloudSpec = cloudModelSpec(video.id, video.kind, video.spec)
+const none = { images: 0, videos: 0 }
+const grid = (
+  resolutions: (string | null)[],
+  qualities: (string | null)[],
+  seconds: (number | null)[],
+) => {
+  const price: Record<string, number> = {}
+  let i = 0
+  for (const r of resolutions)
+    for (const q of qualities) for (const s of seconds) price[JSON.stringify([r, q, s])] = ++i
+  return price
+}
+
+test('规格、上架、下发与报价共用价格键；按次和按秒均取首个覆盖时长的上界', () => {
+  const { resolutions, qualities, seconds } = mediaPriceDimensions(cloudSpec, cloudSpec.meter)
+  expect({ resolutions, qualities, seconds }).toEqual({
+    resolutions: ['720p', '1080p'],
+    qualities: ['sd', 'hd'],
+    seconds: [5, 7, 10],
+  })
+  for (const r of [null, '1080p']) {
+    for (const q of [null, 'hd']) {
+      for (const s of [null, 10]) {
+        if (!q && !s) continue
+        const unitPrice = grid(
+          r ? resolutions : [null],
+          q ? qualities : [null],
+          s ? [10, 5] : [null],
+        )
+        for (const unit of ['request', 'second'] as const) {
+          const saved = { cloud: { spec: cloudSpec, unit, unitPrice } }
+          expect(cloudMediaSpecProblem(saved, 'qywork_videos')).toBeNull()
+          expect(unitProblem(video, 'video', unit, unitPrice)).toBeNull()
+          const model = lookupMediaModel('opaque', 'qywork_videos', saved)
+          for (const duration of seconds) {
+            const params = { seconds: String(duration), quality: 'hd', size: '1080x1920' }
+            const key = JSON.stringify([r, q, s && (duration <= 5 ? 5 : 10)])
+            const units = unit === 'request' ? 1 : duration
+            const meter = meterMedia(video, unit, unitPrice, request(params))
+            expect(meter).toEqual({ units, resolution: key })
+            expect(quoteMedia(model, params, none)).toEqual({
+              currency: 'CREDIT',
+              cost: units * unitPrice[key]!,
+            })
+            expect(unitAmount(unitPrice, meter!)).toBe(units * unitPrice[key]!)
+          }
+        }
+      }
+    }
+  }
+  const full = grid(resolutions, qualities, [10, 5])
+  expect(meterMedia(video, 'request', full, request({}))).toEqual({
+    units: 1,
+    resolution: '["720p","sd",5]',
+  })
+  expect(mediaTierLabel('["720p","sd",5]')).toBe('720p · sd · ≤5秒')
+  for (const invalid of [
+    { seconds: '6' },
+    { seconds: 7 },
+    { seconds: '11' },
+    { quality: 'HD' },
+    { size: 'invalid' },
+  ]) {
+    expect(meterMedia(video, 'request', full, request(invalid))).toBeNull()
+  }
+})
+
+test('拒绝缺项、重复写法、无效取值、不一致的区间、未覆盖最大秒数及非规范价格键', () => {
+  const price = grid(['720p', '1080p'], ['sd', 'hd'], [5, 10])
+  const { '["720p","hd",5]': omitted, ...partial } = price
+  for (const invalid of [
+    partial,
+    { ...price, '["720p", "hd",5]': omitted! },
+    { ...price, '720p': 1 },
+    { ...price, '["720p","hd",7]': 1 },
+    { '["720p",null,null]': 1 },
+    { '[null,null,null]': 1 },
+    { '[null,"invalid",null]': 1 },
+    { '[null,null,5]': 1 },
+    { '[null,null,11]': 1 },
+    { '[null,null,6]': 1, '[null,null,10]': 2 },
+    { '[null,null,"10"]': 1 },
+    { '[null,10]': 1 },
+    { '720p': 1, '1080p': 2, '1080P': 3 },
+    { '[null,null,10]': 0 },
+  ]) {
+    expect(unitProblem(video, 'video', 'request', invalid)).not.toBeNull()
+    expect(
+      cloudMediaSpecProblem(
+        { cloud: { spec: cloudSpec, unit: 'request', unitPrice: invalid } },
+        'qywork_videos',
+      ),
+    ).not.toBeNull()
+  }
+  expect(() => unitAmount(partial, { units: 1, resolution: '["720p","hd",5]' })).toThrow(
+    '计量未命中单价表',
+  )
+})
+
+test('按张的分辨率与画质组合区分大小写，默认画质按规格取值', () => {
+  const model = { id: 'grok-imagine-image-2.0', kind: 'xai_images' } as const
+  const spec = cloudModelSpec(model.id, model.kind)
+  const unitPrice = grid(['1k', '2k'], ['low', 'medium', 'auto'], [null])
+  const cloud = lookupMediaModel('opaque', 'qywork_images', {
+    cloud: { spec, unit: 'image', unitPrice },
+  })
+  expect(meterMedia(model, 'image', unitPrice, request({ n: 2, resolution: '2k' }))).toEqual({
+    units: 2,
+    resolution: '["2k","auto",null]',
+  })
+  expect(quoteMedia(cloud, { n: 2, resolution: '2k' }, none)?.cost).toBe(12)
+  expect(quoteMedia(cloud, { n: 2, resolution: '2K' }, none)).toBeNull()
+  expect(quoteMedia(cloud, { n: 2, resolution: '2k', quality: 'medium' }, none)?.cost).toBe(10)
+})
+
+test('通用协议沿用对应型号的参数表时按真实时长字段下发、报价和计量', () => {
+  for (const [base, seconds, max] of [
+    ['veo-3.1-generate-preview', 'durationSeconds', 8],
+    ['wan3.0-video', 'duration', 30],
+  ] as const) {
+    const model = { id: 'video-alias', kind: 'openai_videos', spec: { base } } as const
+    const spec = cloudModelSpec(model.id, model.kind, model.spec)
+    expect(spec.meter.seconds).toBe(seconds)
+    const unitPrice = grid([null], [null], [max])
+    expect(unitProblem(model, 'video', 'second', unitPrice)).toBeNull()
+    const params = { [seconds]: 6 }
+    expect(meterMedia(model, 'second', unitPrice, request(params))).toEqual({
+      units: 6,
+      resolution: JSON.stringify([null, null, max]),
+    })
+    const cloud = lookupMediaModel('opaque', 'qywork_videos', {
+      cloud: { spec, unit: 'second', unitPrice },
+    })
+    expect(quoteMedia(cloud, params, none)?.cost).toBe(6)
+  }
 })
 
 test('按万字符：字符数取提示词，按码点计', () => {

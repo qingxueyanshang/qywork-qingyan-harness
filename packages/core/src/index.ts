@@ -271,6 +271,7 @@ export {
   resolveMediaParam,
   shapeChoices,
 } from './domain/media-params.ts'
+export { mediaPriceDimensions, mediaPriceTiers, mediaTierLabel } from './domain/media-pricing.ts'
 // 领域模型：落库结构与读数规则，几乎每个包都依赖
 export {
   type Attachment,
