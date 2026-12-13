@@ -1,13 +1,8 @@
 /**
  * 文件工具：read / write / edit / list。
  *
- * 全部写操作遵循的两条规则：
- *
- * 1. **新建不覆盖；修改前必须已读取。** edit/write 的修改模式要求先读取且内容未变。
- *    该规则防止模型基于过期内容覆盖用户刚做的修改：此类覆盖代价最高，
- *    且通常很晚才被发现。
- * 2. **edit 每一项的 old_string 必须唯一命中。** 命中 0 次或多次的项不写入，不推测为第一处。
- *    推测错误时会静默修改错误的位置。
+ * 新建不覆盖。整份覆盖与全部替换校验会话记录的文件版本。
+ * 局部替换以当前正文中唯一匹配的原文为准，保留其他位置的改动。
  */
 
 import { createReadStream } from 'node:fs'
@@ -39,6 +34,7 @@ import { badIntMessage, intArg } from './args.ts'
 import { CanvasPort } from './canvas/port.ts'
 import { cloudReadOnly, cloudTarget, listCloudDir, readCloudFile } from './cloud-skills/source.ts'
 import { dominantEol, eolInsensitivePattern, fromLf, toLf } from './eol.ts'
+import { withFileLocks } from './file-lock.ts'
 import {
   decodeText,
   strictDecoder,
@@ -80,8 +76,7 @@ const READ_STATE_KEY = 'files.readHashes'
  * 读取记录的访问入口。
  *
  * 生命周期由装配方决定，不由此处决定。提供了 `FileReadPort`（runtime 按会话写入账本）时
- * 为会话级；未接入时退回 run 内的临时存储：这是更严格的一侧（每轮首次写入前必须先读取），
- * 因此遗漏接入不会放宽边界。此处只负责读取时记录、写入前比对。
+ * 为会话级；未接入时仅在当前 run 内有效。整份覆盖与全部替换不接受其他 run 的临时记录。
  */
 export interface ReadHashes {
   get(path: string): string | null
@@ -493,7 +488,7 @@ export const readFileTool: ToolSpec = withSubject(
       'MP4/MOV/WebM/MKV 在模型支持时按视频返回，否则抽帧并列出已查看时间点与未查看区间，按 range.start、range.end（秒）续读。' +
       'WAV、MP3、M4A、OGG 和 Ogg Opus 在模型支持时按音频返回。' +
       'PDF 只提取正文，无文字层则失败；不保留版式，中文可能同形异码，不宜逐字匹配。' +
-      '修改已有文件前，读取要改的区间即可登记文件版本；write_file 和 edit_file 均校验整个文件仍为最新。',
+      '读取文本区间即可登记文件版本，供整份覆盖和全部替换校验。',
     parameters: {
       type: 'object',
       properties: {
@@ -781,7 +776,7 @@ export const readFileTool: ToolSpec = withSubject(
        * 工作区中的 `.env`、误提交的私钥、`config/*.local.json` 中的 token，读取一次即进入上下文
        * 并随下一次请求发送给 provider，且无法撤回。模型无法取得 `cat .env` 的输出，却能经由 `read_file`
        * 取得时，拦截即失效。脱敏只作用于交给模型的文本，磁盘上的文件不做任何修改；
-       * `edit_file` 的读取校验使用原文哈希，不受影响。
+       * 文件版本按磁盘原文计算。
        */
       const firstLines = (
         n: number,
@@ -816,7 +811,7 @@ export const readFileTool: ToolSpec = withSubject(
 
       // 哈希按磁盘原文计算：它表示磁盘上的当前内容；改用归一后的文本时，
       // 无法检测到文件行尾被他人修改。只有交给模型的正文经过归一。
-      // 只在确实返回内容之后记录：失败的读取不能作为 edit 的前置证据。
+      // 只有返回正文的读取才能登记版本。
       const markRead = () => readHashes(ctx).set(abs, scan.digest)
 
       /*
@@ -941,7 +936,7 @@ export const writeFileTool: ToolSpec = withSubject(
       '写入整个文件，必须用 mode 明确区分新建与覆盖修改。' +
       'create 只新建，不覆盖已有文件；重名时自动追加 -2、-3 等后缀，写入未占用的名称，无需重新生成，后续操作使用回执中的实际 path。' +
       '用户明确要求必须使用原文件名时传 on_conflict=error，重名即失败、不写入。' +
-      'overwrite 只修改已有文件，必须先 read_file 且内容未变；局部修改优先 edit_file。',
+      'overwrite 仅覆盖本会话已读取或创建且版本未变的文件；局部修改用 edit_file。',
     parameters: {
       type: 'object',
       properties: {
@@ -949,7 +944,7 @@ export const writeFileTool: ToolSpec = withSubject(
         mode: {
           type: 'string',
           enum: ['create', 'overwrite'],
-          description: 'create 新建独立文件；overwrite 覆盖修改已有文件，必须先读取。',
+          description: 'create 新建独立文件；overwrite 覆盖已有文件。',
         },
         on_conflict: {
           type: 'string',
@@ -1007,8 +1002,6 @@ export async function writeWholeFile(
   const cloud = cloudTarget(ctx, requested)
   if (cloud) return 'status' in cloud ? cloud : cloudReadOnly(cloud)
   let abs = ''
-  let existing: string | null = null
-  let bytes = content
   /** 已独占创建；为 false 时按覆盖修改执行。 */
   let created = false
   /** 原名已被占用，已改用带后缀的名称。 */
@@ -1031,7 +1024,7 @@ export async function writeWholeFile(
       if (!occupied) {
         try {
           // 独占创建（`wx`）处理检查名称之后被其他创建者占用的情况；内容在本次调用内复用。
-          await writeFile(abs, bytes, { encoding: 'utf8', flag: 'wx' })
+          await writeFile(abs, content, { encoding: 'utf8', flag: 'wx' })
           created = true
           renamed = suffix > 1
           break
@@ -1052,68 +1045,18 @@ export async function writeWholeFile(
       }
     }
   }
-  if (!created) {
-    abs = await resolveWritablePath(rootsOf(ctx), requested, { mustExist: true })
-    const decoded = decodeText(new Uint8Array(await readFile(abs)))
-    existing = decoded.text
-    const seen = readHashes(ctx).get(abs)
-    if (seen === null) {
-      return {
-        status: 'failure',
-        executed: false,
-        message: `${requested} 尚未读取，已拒绝覆盖修改。本次未写入；先 read_file，再重新决定覆盖内容。`,
-        errorKind: 'stale_write',
-      }
-    }
-    if (seen !== hash(existing)) {
-      return {
-        status: 'failure',
-        executed: false,
-        message: `${requested} 在读取之后已被修改，已拒绝覆盖。本次未写入；请重新 read_file 并基于最新内容重新决定，不要重试旧内容。`,
-        errorKind: 'stale_write',
-      }
-    }
-    bytes = fromLf(content, dominantEol(existing))
-    // 写回沿用原有编码。无法按字符串写回的文件（`codec` 为 null）整份替换为 UTF-8：覆盖不保留任何原有内容，与新建相同。
-    const encoded = (decoded.codec ?? UTF8).encode(bytes)
-    if (!(encoded instanceof Uint8Array)) {
-      return {
-        status: 'failure',
-        executed: false,
-        message: unencodableMessage(
-          requested,
-          decoded.codec?.charset ?? 'utf-8',
-          encoded.unencodable,
-        ),
-        errorKind: 'unencodable_text',
-      }
-    }
-    // r+ 不创建文件：目标被并发删除时不能把覆盖修改变成新建。
-    const file = await open(abs, 'r+')
-    try {
-      await file.writeFile(encoded)
-      await file.truncate(encoded.byteLength)
-    } finally {
-      await file.close()
-    }
-  }
-  // 记录的必须是落盘后的内容：记录 content 时，下一次 edit_file 会立即判定文件在读取后已被修改。
-  readHashes(ctx).set(abs, hash(bytes))
-
+  if (!created) return modifyExisting(ctx, requested, content)
+  readHashes(ctx).set(abs, hash(content))
   const change: FileChange = {
     path: displayPath(ctx.workspaceRoot, abs),
-    changeType: existing === null ? 'created' : 'modified',
-    // 两侧都归一后再比较：否则整份行尾变化会被报告为每一行都已修改。
-    ...countDiff(toLf(existing ?? ''), toLf(bytes)),
+    changeType: 'created',
+    ...countDiff('', toLf(content)),
   }
   return {
     status: 'success',
     message:
-      (existing !== null
-        ? `写入 ${change.path}`
-        : renamed
-          ? `${requested} 已存在，已创建 ${change.path}`
-          : `创建 ${change.path}`) + (await canvasNote(ctx, change.path)),
+      (renamed ? `${requested} 已存在，已创建 ${change.path}` : `创建 ${change.path}`) +
+      (await canvasNote(ctx, change.path)),
     data: { path: change.path },
     fileChanges: [change],
   }
@@ -1133,12 +1076,10 @@ async function canvasNote(ctx: ToolContext, path: string): Promise<string> {
 export const editFileTool: ToolSpec = {
   name: 'edit_file',
   description:
-    '在一个文件中按顺序执行一组精确文本替换，同一文件的多处修改放在同一次调用的 edits 中。' +
-    '每一项的 old_string 必须在文件中恰好出现一次：出现 0 次或多次时该项不写入，回执给出实际次数，' +
-    '此时请加长 old_string 使其唯一。各项依次在前一项替换后的内容上执行；命中的项写入文件，' +
-    '未写入的项在回执中逐项列出，只需重新提交这些项。' +
-    '若文件在读取后已修改，本次拒绝写入；重新读取最新区间并按新原文构造 old_string，不要重复提交旧 edits。' +
-    '调用前必须先 read_file。修改已有文件优先使用本工具：替换范围由 old_string 限定，不影响文件其余内容。',
+    '按顺序替换文件中的原文。同一文件的多处修改合并到一次调用的 edits 中。' +
+    '局部替换时，已有准确原文即可直接修改，无须重复读取。old_string 须包含足以唯一定位的上下文。' +
+    '每项以此前各项替换后的正文为准，未匹配或匹配多处时仅跳过该项。只重新提交未写入的项。' +
+    '仅在需要替换全部匹配项时使用 replace_all=true，须先通过 read_file 核对文件版本。',
   parameters: {
     type: 'object',
     properties: {
@@ -1173,146 +1114,206 @@ export const editFileTool: ToolSpec = {
   async fn(args, ctx) {
     const cloud = cloudTarget(ctx, args.path)
     if (cloud) return 'status' in cloud ? cloud : cloudReadOnly(cloud)
-    const abs = await resolveWritablePath(rootsOf(ctx), String(args.path), {
-      mustExist: true,
-    })
     const edits = Array.isArray(args.edits) ? (args.edits as Record<string, unknown>[]) : []
     if (edits.length === 0) {
       return { status: 'failure', message: 'edits 不能为空', errorKind: 'invalid_tool_arguments' }
     }
+    return modifyExisting(ctx, String(args.path), edits)
+  },
+}
 
-    const { text: current, codec } = decodeText(new Uint8Array(await readFile(abs)))
-    const seen = readHashes(ctx).get(abs)
-    if (seen === null) {
+/** 同一宿主内的文件修改按真实路径串行执行。整份覆盖和全部替换共用会话版本校验。 */
+async function modifyExisting(
+  ctx: ToolContext,
+  requested: string,
+  update: string | Record<string, unknown>[],
+): Promise<ToolOutcome> {
+  const abs = await resolveWritablePath(rootsOf(ctx), requested, { mustExist: true })
+  return withFileLocks([abs], async (): Promise<ToolOutcome> => {
+    ctx.signal.throwIfAborted()
+    const source = await readFile(abs)
+    const { text: current, codec } = decodeText(source)
+    const reads = readHashes(ctx)
+    const seen = reads.get(abs)
+    const versionError =
+      seen === null
+        ? '本会话尚未登记文件版本，请使用 read_file 读取文件。'
+        : seen !== hash(current)
+          ? '文件内容已发生变化，请使用 read_file 重新读取并核对。'
+          : null
+    if (typeof update === 'string' && versionError) {
       return {
         status: 'failure',
-        message: `${args.path} 尚未读取。本次未修改；先 read_file。`,
+        executed: false,
         errorKind: 'stale_write',
+        message: `${requested} 本次未写入：${versionError}`,
       }
     }
-    if (seen !== hash(current)) {
+    if (!codec && typeof update !== 'string') {
       return {
         status: 'failure',
-        message: `${args.path} 在读取之后已被修改。本次未修改；重新 read_file 并按最新原文重新构造 old_string，不要重提旧 edits。`,
-        errorKind: 'stale_write',
-      }
-    }
-    if (!codec) {
-      return {
-        status: 'failure',
-        message: undecodableMessage(String(args.path)),
+        message: undecodableMessage(requested),
         errorKind: 'unsupported_encoding',
       }
     }
-
-    /*
-     * 定位时不区分行尾，在原文上执行。
-     *
-     * 模型看到的正文经过归一（`read_file` 返回时去除了 CR），它复述的
-     * `old_string` 必然是 LF；而 CRLF 文件中各行之间是 `\r\n`。用原串精确匹配时，
-     * 跨行的 old_string 在 CRLF 文件上始终无法匹配，而目标仓库的行尾不受本仓库控制。
-     *
-     * 只替换命中的片段，其余字节原样保留：混合行尾的文件不会因一次单行编辑
-     * 被整份重写。
-     *
-     * 定位时同样不区分直双引号与弯双引号，替换文本按命中原文的引号写法改写（`files/quotes.ts`）。
-     *
-     * 各项逐一生效，未命中的项跳过。不要改为整组不写入：一项未命中即须重发全部项。
-     */
-    const eol = dominantEol(current)
-    let next = current
-    const skipped: {
-      index: number
-      message: string
-      errorKind: 'no_match' | 'ambiguous_match' | 'invalid_tool_arguments'
-    }[] = []
-    edits.forEach((edit, index) => {
-      const oldStr = edit?.old_string
-      const newStr = edit?.new_string
-      if (typeof oldStr !== 'string' || oldStr.length === 0 || typeof newStr !== 'string') {
-        skipped.push({
-          index,
-          message:
-            typeof oldStr !== 'string' || oldStr.length === 0
-              ? '必须提供非空字符串 old_string'
-              : '必须提供字符串 new_string；删除原文时请显式传入空字符串',
-          errorKind: 'invalid_tool_arguments',
-        })
-        return
-      }
-      const replaceAll = edit.replace_all === true
-      const hits = [
-        ...next.matchAll(new RegExp(quoteInsensitive(eolInsensitivePattern(oldStr)), 'g')),
-      ].map((m) => ({ at: m.index, text: m[0] }))
-      if (hits.length === 0) {
-        skipped.push({
-          index,
-          message: `old_string 未在文件中找到${mismatchAt(next, oldStr)}`,
-          errorKind: 'no_match',
-        })
-        return
-      }
-      if (hits.length > 1 && !replaceAll) {
-        skipped.push({
-          index,
-          message: `old_string 命中 ${hits.length} 处，不唯一。请加长上下文，或设 replace_all=true`,
-          errorKind: 'ambiguous_match',
-        })
-        return
-      }
-      // 替换片段按文件的主导行尾编码。从后向前拼接：从前向后拼接时，前一次替换会使后续下标全部偏移。
-      const replacement = fromLf(newStr, eol)
-      for (let i = (replaceAll ? hits.length : 1) - 1; i >= 0; i--) {
-        const hit = hits[i]
-        if (!hit) continue
-        next =
-          next.slice(0, hit.at) +
-          matchQuoteStyle(replacement, oldStr, hit.text) +
-          next.slice(hit.at + hit.text.length)
-      }
-    })
-
+    const prepared =
+      typeof update === 'string'
+        ? { next: fromLf(update, dominantEol(current)), skipped: [] }
+        : applyEdits(current, update, versionError)
+    const { next, skipped } = prepared
     const notes = skipped.map((s) => `第 ${s.index + 1} 项未写入：${s.message}`)
     const first = skipped[0]
-    if (skipped.length === edits.length && first) {
+    if (first && skipped.length === update.length) {
       return { status: 'failure', message: notes.join('\n'), errorKind: first.errorKind }
     }
-    const encoded = codec.encode(next)
+    // 仅整份覆盖可将无法无损解码的文件改写为 UTF-8。
+    const encoding = codec ?? UTF8
+    const encoded = encoding.encode(next)
     if (!(encoded instanceof Uint8Array)) {
       return {
         status: 'failure',
-        message: unencodableMessage(String(args.path), codec.charset, encoded.unencodable),
+        message: unencodableMessage(requested, encoding.charset, encoded.unencodable),
         errorKind: 'unencodable_text',
       }
     }
-    await writeFile(abs, encoded)
-    readHashes(ctx).set(abs, hash(next))
-
+    // 外部程序不受进程内锁约束，提交前核对实际字节。r+ 不会重建已删除的文件。
+    const file = await open(abs, 'r+')
+    try {
+      if (!source.equals(await file.readFile())) {
+        return {
+          status: 'failure',
+          executed: false,
+          errorKind: 'stale_write',
+          message: `${requested} 在写入前发生变化，本次未写入。请使用 read_file 重新核对相关内容。`,
+        }
+      }
+      ctx.signal.throwIfAborted()
+      for (let offset = 0; offset < encoded.length; ) {
+        const { bytesWritten } = await file.write(encoded, offset, encoded.length - offset, offset)
+        if (!bytesWritten) throw new Error(`无法继续写入 ${requested}`)
+        offset += bytesWritten
+      }
+      await file.truncate(encoded.length)
+    } finally {
+      await file.close()
+    }
+    // 局部匹配不能证明会话已读取其余内容，只有已核对的版本可随写入更新。
+    if (!versionError) reads.set(abs, hash(next))
     const change: FileChange = {
       path: displayPath(ctx.workspaceRoot, abs),
       changeType: 'modified',
-      ...countDiff(current, next),
+      ...countDiff(toLf(current), toLf(next)),
     }
-    // 部分写入时写明已写入项的序号：只给出数量时模型须自行推算，会重新提交已写入的项。
-    const writtenItems = edits.flatMap((_, i) =>
-      skipped.some((s) => s.index === i) ? [] : [i + 1],
-    )
-    const written =
-      (first
-        ? `编辑 ${change.path}：已写入第 ${writtenItems.join('、')} 项，共 ${edits.length} 项`
-        : `编辑 ${change.path}（${edits.length}/${edits.length} 项已写入）`) +
-      (await canvasNote(ctx, change.path))
-    // 部分写入记为失败：文件已改动，但请求未全部完成；fileChanges 照常记录实际改动。
+    const note = await canvasNote(ctx, change.path)
+    if (typeof update === 'string') {
+      return {
+        status: 'success',
+        message: `写入 ${change.path}${note}`,
+        data: { path: change.path },
+        fileChanges: [change],
+      }
+    }
     if (first) {
+      const written = update.flatMap((_, i) => (skipped.some((s) => s.index === i) ? [] : [i + 1]))
+      const message = `编辑 ${change.path}：已写入第 ${written.join('、')} 项，共 ${update.length} 项${note}`
       return {
         status: 'failure',
-        message: [written, ...notes].join('\n'),
+        message: [message, ...notes].join('\n'),
         errorKind: first.errorKind,
         fileChanges: [change],
       }
     }
-    return { status: 'success', message: written, fileChanges: [change] }
-  },
+    return {
+      status: 'success',
+      message: `编辑 ${change.path}（${update.length}/${update.length} 项已写入）${note}`,
+      fileChanges: [change],
+    }
+  })
+}
+
+function applyEdits(
+  current: string,
+  edits: Record<string, unknown>[],
+  versionError: string | null,
+) {
+  /*
+   * 定位时不区分行尾，在原文上执行。
+   *
+   * 模型看到的正文经过归一（`read_file` 返回时去除了 CR），它复述的
+   * `old_string` 必然是 LF；而 CRLF 文件中各行之间是 `\r\n`。用原串精确匹配时，
+   * 跨行的 old_string 在 CRLF 文件上始终无法匹配，而目标仓库的行尾不受本仓库控制。
+   *
+   * 只替换命中的片段，其余字节原样保留：混合行尾的文件不会因一次单行编辑
+   * 被整份重写。
+   *
+   * 定位时同样不区分直双引号与弯双引号，替换文本按命中原文的引号写法改写（`files/quotes.ts`）。
+   *
+   * 各项逐一生效，未命中的项跳过。不要改为整组不写入：一项未命中即须重发全部项。
+   */
+  const eol = dominantEol(current)
+  let next = current
+  const skipped: {
+    index: number
+    message: string
+    errorKind: 'no_match' | 'ambiguous_match' | 'invalid_tool_arguments' | 'stale_write'
+  }[] = []
+  edits.forEach((edit, index) => {
+    const oldStr = edit?.old_string
+    const newStr = edit?.new_string
+    if (typeof oldStr !== 'string' || oldStr.length === 0 || typeof newStr !== 'string') {
+      skipped.push({
+        index,
+        message:
+          typeof oldStr !== 'string' || oldStr.length === 0
+            ? '必须提供非空字符串 old_string'
+            : '必须提供字符串 new_string；删除原文时请显式传入空字符串',
+        errorKind: 'invalid_tool_arguments',
+      })
+      return
+    }
+    const replaceAll = edit.replace_all === true
+    if (replaceAll && versionError) {
+      skipped.push({ index, message: versionError, errorKind: 'stale_write' })
+      return
+    }
+    const pattern = new RegExp(quoteInsensitive(eolInsensitivePattern(oldStr)), 'g')
+    const hits: { at: number; text: string }[] = []
+    let count = 0
+    for (let m = pattern.exec(next); m; m = pattern.exec(next)) {
+      count++
+      if (replaceAll || count === 1) hits.push({ at: m.index, text: m[0] })
+      // 局部定位须计入重叠命中；行首的 CRLF 只算一个换行。
+      if (!replaceAll) pattern.lastIndex = m.index + (m[0].startsWith('\r\n') ? 2 : 1)
+    }
+    if (hits.length === 0) {
+      skipped.push({
+        index,
+        message: `未找到待替换的原文，请重新读取相关内容后修改${mismatchAt(next, oldStr)}。`,
+        errorKind: 'no_match',
+      })
+      return
+    }
+    if (count > 1 && !replaceAll) {
+      skipped.push({
+        index,
+        message: `待替换的原文匹配 ${count} 处，请补充上下文以明确修改位置。`,
+        errorKind: 'ambiguous_match',
+      })
+      return
+    }
+    // 替换片段按文件的主导行尾编码。从后向前拼接：从前向后拼接时，前一次替换会使后续下标全部偏移。
+    const replacement = fromLf(newStr, eol)
+    for (let i = (replaceAll ? hits.length : 1) - 1; i >= 0; i--) {
+      const hit = hits[i]
+      if (!hit) continue
+      next =
+        next.slice(0, hit.at) +
+        matchQuoteStyle(replacement, oldStr, hit.text) +
+        next.slice(hit.at + hit.text.length)
+    }
+  })
+
+  return { next, skipped }
 }
 
 export const listDirTool: ToolSpec = {

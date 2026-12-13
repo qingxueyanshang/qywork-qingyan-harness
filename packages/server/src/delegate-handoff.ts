@@ -353,7 +353,7 @@ export async function prepareSubagentHandoff(input: HandoffCheckInput): Promise<
   const sections: string[] = [
     '## 父会话交接（同模型接续）',
     '以下信息由同模型父会话显式交接，仅代表交接时刻的核对结果：',
-    '- 即使文件标注为「版本未变」，也只表明磁盘内容与父会话核对时一致，不代表你已掌握该文件全文；需要未列出的细节、逐字依据或准备修改文件前，仍须先调用 read_file 读取。',
+    '- 即使文件标注为「版本未变」，也只表明磁盘内容与父会话核对时一致，不代表你已掌握该文件全文；缺少所需原文时，使用 read_file 读取相关区间。',
     '- 标注为「版本已变化」或「无法核实」的文件，其原交接要点已作废，必须先调用 read_file 重新读取磁盘内容后再判断或修改。',
   ]
 
@@ -377,7 +377,7 @@ export async function prepareSubagentHandoff(input: HandoffCheckInput): Promise<
       const where = item.lines ? `（${item.lines}）` : ''
       if (item.status === 'unchanged') {
         sections.push(
-          `- \`${item.display}\`${where}｜版本 \`sha256:${item.currentShort}\`｜版本未变（仅表示磁盘未改，不代表你已掌握全文；需要细节或编辑前仍须 read_file）`,
+          `- \`${item.display}\`${where}｜版本 \`sha256:${item.currentShort}\`｜版本未变（不代表你已掌握全文）`,
         )
         if (item.summary) sections.push(`  已核实要点：${item.summary}`)
       } else if (item.status === 'changed') {

@@ -1182,7 +1182,7 @@ describe('run_command 的 files', () => {
     const refused = await r.execute('run_command', args, c)
     expect(refused).toMatchObject({ status: 'failure', executed: true, errorKind: 'stale_write' })
     expect(refused.message).toStartWith('创建 new.txt\nfiles 第 2 项 data.txt 未写入，命令未执行：')
-    expect(refused.message).toContain('尚未读取')
+    expect(refused.message).toContain('尚未登记文件版本')
     expect(refused.message).toContain('read_file')
     // 已写入的第 1 项随结果返回。
     expect(pathsOf(refused.fileChanges)).toEqual([['new.txt', 'created']])
@@ -1219,7 +1219,7 @@ describe('run_command 的 files', () => {
       c,
     )
     expect(stale).toMatchObject({ status: 'failure', executed: false, errorKind: 'stale_write' })
-    expect(stale.message).toContain('在读取之后已被修改')
+    expect(stale.message).toContain('文件内容已发生变化')
     expect(await readFile(join(root, 'data.txt'), 'utf8')).toBe('edited elsewhere\n')
   }, 30_000)
 

@@ -154,12 +154,18 @@ describe('全范围精准定位', () => {
           await editFileTool.fn(
             {
               path: name,
-              edits: [{ old_string: 'overflow: auto;', new_string: 'overflow: scroll;' }],
+              edits: [
+                {
+                  old_string: 'overflow: auto;',
+                  new_string: 'overflow: scroll;',
+                  replace_all: true,
+                },
+              ],
             },
             c,
           )
-        ).status,
-      ).toBe('failure')
+        ).errorKind,
+      ).toBe('stale_write')
       const focus = await readFileTool.fn({ path: name, range: { line: 200 } }, c)
       expect(focus.data).toMatchObject({
         startLine: 200,

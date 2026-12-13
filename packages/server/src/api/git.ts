@@ -25,8 +25,7 @@ export const handleGitApi: ApiHandler = async (url, req, d) => {
 
     /*
      * 运行中照常切换，不拦截。文件在模型读取之后发生变化，由文件工具裁决：
-     * `edit_file` / `write_file` 写入前用读取时记录的哈希重新校验，不一致时以
-     * `stale_write` 拒绝并要求重新 `read_file`（`packages/tools/src/files.ts`）。
+     * 局部替换校验当前原文是否唯一匹配，整份覆盖和全部替换校验文件版本。
      * 在此处再拦截一次会为同一件事增加第二个裁决者，且拦截的是用户明确要求的操作。
      * 用户在编辑器中修改同一个文件是相同的情形，该情形同样不拦截。
      */

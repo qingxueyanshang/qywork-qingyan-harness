@@ -2754,7 +2754,7 @@ describe('同模型有意接续显式交接与隔离边界', () => {
     if (outsideDir) await rm(outsideDir, { recursive: true, force: true }).catch(() => {})
   })
 
-  test('同模型有意接续传递已核实结论与版本，但不把未变等同于子任务已掌握内容（子会话直接编辑仍被拒）', async () => {
+  test('同模型接续仅传递已核实结论与版本，子会话不能继承父会话的全部替换权限', async () => {
     const rel = 'handoff-unchanged.ts'
     const filePath = join(dir, rel)
     await writeFile(filePath, 'export const timeoutMs = 30_000\n', 'utf8')
@@ -2796,11 +2796,11 @@ describe('同模型有意接续显式交接与隔离边界', () => {
       childBodies.push(body)
       childTurn++
       if (childTurn === 1) {
-        // 子任务未先调用 read_file 就直接 edit_file，必须因尚未读取被拒绝。
+        // 全部替换须依据子会话自己的读取记录。
         return new Response(
           callTurn('c_edit', 'edit_file', {
             path: rel,
-            edits: [{ old_string: '30_000', new_string: '60_000' }],
+            edits: [{ old_string: '30_000', new_string: '60_000', replace_all: true }],
           }),
           { headers: SSE_HEADERS },
         )
@@ -2838,9 +2838,9 @@ describe('同模型有意接续显式交接与隔离边界', () => {
     expect(childBodies[0]).toContain('版本未变')
     expect(childBodies[0]).toContain('timeoutMs 当前为 30_000')
     expect(childBodies[0]).toContain('不代表你已掌握全文')
-    // 子会话的 file_reads 绝不继承父会话读取记录，直接编辑必须被工具守卫拒绝。
+    // 交接不登记子会话的文件版本。
     expect(fileReadHash(store, res.subagentId as ConversationId, abs)).toBeNull()
-    expect(childBodies[1]).toContain('尚未读取')
+    expect(childBodies[1]).toContain('尚未登记文件版本')
     expect(await Bun.file(filePath).text()).toBe('export const timeoutMs = 30_000\n')
   }, 15_000)
 

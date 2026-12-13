@@ -1440,7 +1440,7 @@ describe('文件工具', () => {
     )
     expect(stale.errorKind).toBe('stale_write')
     expect(stale.message).toContain('read_file')
-    expect(stale.message).toContain('不要重试旧内容')
+    expect(stale.message).toContain('文件内容已发生变化')
     expect(stale.message).not.toContain('list_dir')
     expect(await readFile(join(root, 'a.txt'), 'utf8')).toBe('changed externally')
   })
@@ -1534,13 +1534,7 @@ describe('文件工具', () => {
   })
 
   /**
-   * 读取记录的生命周期由装配方决定，此处只验证两端。
-   *
-   * 上一轮读取、本轮直接修改是正常用法。记录存放在 run 内的临时状态中时
-   * 每轮清零一次，因此该用法必然先失败一次「本轮未读取过」。
-   *
-   * 接入会话级 port 后不再需要重新读取；未接入时行为完全不变（更严格的一侧），
-   * 因此两种情况都测试。
+   * 全部替换依赖会话的读取记录。局部替换仅依据磁盘原文，不能为未经核对的版本登记读取记录。
    */
   describe('跨轮读取记录', () => {
     /** 最小的会话级 port：两个 run 共用同一份，与 runtime 注入的结构相同。 */
@@ -1552,7 +1546,7 @@ describe('文件工具', () => {
       }
     }
 
-    test('接入会话级记录后，上一轮读取过的文件本轮可直接修改', async () => {
+    test('同一会话上一轮读取过的版本可在本轮全部替换', async () => {
       const root = await workspace()
       const r = registry()
       const reads = sessionReads()
@@ -1564,27 +1558,27 @@ describe('文件工具', () => {
       )
       const out = await r.execute(
         'edit_file',
-        { path: 'a.txt', edits: [{ old_string: 'world', new_string: 'there' }] },
+        { path: 'a.txt', edits: [{ old_string: 'world', new_string: 'there', replace_all: true }] },
         { ...ctx(root), port: new Ports([provide(FileReadPort, reads)]).get },
       )
       expect(out.status).toBe('success')
       expect(await readFile(join(root, 'a.txt'), 'utf8')).toBe('hello\nthere\n')
     })
 
-    test('未接入 port 时仍要求本 run 读取过：采用更严格的一侧', async () => {
+    test('未接入会话级记录时，全部替换不接受上一轮的临时记录', async () => {
       const root = await workspace()
       const r = registry()
       await r.execute('read_file', { path: 'a.txt' }, ctx(root))
       const out = await r.execute(
         'edit_file',
-        { path: 'a.txt', edits: [{ old_string: 'world', new_string: 'there' }] },
+        { path: 'a.txt', edits: [{ old_string: 'world', new_string: 'there', replace_all: true }] },
         ctx(root),
       )
       expect(out.status).toBe('failure')
       expect(out.errorKind).toBe('stale_write')
     })
 
-    test('会话级记录同样能拦截「读取之后文件被修改」', async () => {
+    test('文件其他位置变化后，跨轮局部替换保留外部改动，不能据此覆盖文件或全部替换', async () => {
       const root = await workspace()
       const r = registry()
       const reads = sessionReads()
@@ -1600,13 +1594,110 @@ describe('文件工具', () => {
         { path: 'a.txt', edits: [{ old_string: 'world', new_string: 'there' }] },
         { ...ctx(root), port: new Ports([provide(FileReadPort, reads)]).get },
       )
-      expect(out.status).toBe('failure')
-      expect(out.errorKind).toBe('stale_write')
-      expect(out.message).toContain('本次未修改')
-      expect(out.message).toContain('重新 read_file')
-      expect(out.message).toContain('按最新原文重新构造 old_string')
-      expect(out.message).toContain('不要重提旧 edits')
+      expect(out.status).toBe('success')
+      expect(out.fileChanges?.[0]).toMatchObject({ additions: 1, deletions: 1 })
+      const c = { ...ctx(root), port: new Ports([provide(FileReadPort, reads)]).get }
+      const all = {
+        path: 'a.txt',
+        edits: [{ old_string: 'there', new_string: 'here', replace_all: true }],
+      }
+      const refused = await r.execute('edit_file', all, c)
+      expect(refused.errorKind).toBe('stale_write')
+      expect(refused.message).toContain('文件内容已发生变化')
+      expect(
+        (await r.execute('write_file', { path: 'a.txt', mode: 'overwrite', content: 'x' }, c))
+          .errorKind,
+      ).toBe('stale_write')
+      expect(await readFile(join(root, 'a.txt'), 'utf8')).toBe('hello\nthere\nplus\n')
+      await r.execute('read_file', { path: 'a.txt' }, c)
+      expect((await r.execute('edit_file', all, c)).status).toBe('success')
+      expect(await readFile(join(root, 'a.txt'), 'utf8')).toBe('hello\nhere\nplus\n')
     })
+  })
+
+  test('已有准确原文时可直接局部替换，不为整份覆盖和全部替换登记版本', async () => {
+    const root = await workspace()
+    const r = registry()
+    const c = ctx(root)
+    const path = 'a.txt'
+    const local = { old_string: 'world', new_string: 'there' }
+    const all = { old_string: 'hello', new_string: 'hi', replace_all: true }
+    const res = await r.execute('edit_file', { path, edits: [all, local] }, c)
+    expect(res).toMatchObject({
+      status: 'failure',
+      errorKind: 'stale_write',
+      fileChanges: [{ path }],
+    })
+    expect(res.message).toContain('第 1 项未写入：本会话尚未登记文件版本')
+    expect(res.message).toContain('已写入第 2 项')
+    expect((await r.execute('edit_file', { path, edits: [all] }, c)).errorKind).toBe('stale_write')
+    expect(
+      (await r.execute('write_file', { path, mode: 'overwrite', content: 'x' }, c)).errorKind,
+    ).toBe('stale_write')
+    expect(await readFile(join(root, path), 'utf8')).toBe('hello\nthere\n')
+  })
+
+  test('目标已改变或新增相同片段时，仅修改仍唯一匹配的原文', async () => {
+    const root = await workspace()
+    const r = registry()
+    const c = ctx(root)
+    const path = 'a.txt'
+    await r.execute('read_file', { path }, c)
+    await writeFile(join(root, path), 'other\nworld\nworld\nkeep\n')
+    const out = await r.execute(
+      'edit_file',
+      {
+        path,
+        edits: [
+          { old_string: 'hello', new_string: 'changed' },
+          { old_string: 'world', new_string: 'changed' },
+          { old_string: 'keep', new_string: 'saved' },
+        ],
+      },
+      c,
+    )
+    expect(out.errorKind).toBe('no_match')
+    expect(out.message).toContain('第 2 项未写入：待替换的原文匹配 2 处')
+    expect(out.message).toContain('已写入第 3 项')
+    expect(await readFile(join(root, path), 'utf8')).toBe('other\nworld\nworld\nsaved\n')
+  })
+
+  test('并发修改同一文件的不同位置保留双方改动，修改同一处仅一次成功', async () => {
+    const root = await workspace()
+    const r = registry()
+    const path = 'a.txt'
+    const a = ctx(root)
+    const b = ctx(root)
+    await Promise.all([a, b].map((c) => r.execute('read_file', { path }, c)))
+    const edit = (c: ToolContext, old_string: string, new_string: string) =>
+      r.execute('edit_file', { path, edits: [{ old_string, new_string }] }, c)
+    const distinct = await Promise.all([edit(a, 'hello', 'hi'), edit(b, 'world', 'there')])
+    expect(distinct.map((o) => o.status)).toEqual(['success', 'success'])
+    expect(await readFile(join(root, path), 'utf8')).toBe('hi\nthere\n')
+    const same = await Promise.all([edit(a, 'there', 'A'), edit(b, 'there', 'B')])
+    expect(same.filter((o) => o.status === 'success')).toHaveLength(1)
+    expect(same.filter((o) => o.errorKind === 'no_match')).toHaveLength(1)
+    expect(await readFile(join(root, path), 'utf8')).toMatch(/^hi\n[AB]\n$/)
+  })
+
+  test('重叠的原文不唯一，CRLF 的两个字节仅表示一个换行', async () => {
+    const root = await workspace()
+    const path = 'a.txt'
+    await writeFile(join(root, path), 'aaa\r\nend')
+    const out = await registry().execute(
+      'edit_file',
+      {
+        path,
+        edits: [
+          { old_string: 'aa', new_string: 'X' },
+          { old_string: '\nend', new_string: '\nEND' },
+        ],
+      },
+      ctx(root),
+    )
+    expect(out.errorKind).toBe('ambiguous_match')
+    expect(out.message).toContain('匹配 2 处')
+    expect(await readFile(join(root, path), 'utf8')).toBe('aaa\r\nEND')
   })
 
   test('edit 命中多处且未开 replace_all 时失败，且不落盘', async () => {
@@ -1724,8 +1815,10 @@ describe('文件工具', () => {
     expect(out.status).toBe('failure')
     expect(out.errorKind).toBe('no_match')
     expect(out.message).toContain('编辑 units.md：已写入第 1、3 项，共 4 项')
-    expect(out.message).toContain('第 2 项未写入：old_string 未在文件中找到')
-    expect(out.message).toContain('第 4 项未写入：old_string 命中 2 处')
+    expect(out.message).toContain('第 2 项未写入：未找到待替换的原文，请重新读取相关内容后修改。')
+    expect(out.message).toContain(
+      '第 4 项未写入：待替换的原文匹配 2 处，请补充上下文以明确修改位置。',
+    )
     expect(out.fileChanges?.[0]?.path).toBe('units.md')
     expect(await readFile(join(root, 'units.md'), 'utf8')).toBe('a2\nb2\nc1\nc1\n')
     // 只重新提交未写入的项即可完成，不需要重新读取。
@@ -1763,8 +1856,8 @@ describe('文件工具', () => {
       c,
     )
     expect(out.message).toBe(
-      '第 1 项未写入：old_string 未在文件中找到。前 18 字与原文一致，第 2 行此后的原文为 "前卡槽打开。\\n5-13秒：中景。\\n"，old_string 为 "口卡槽打开。\\n5-13秒"\n' +
-        '第 2 项未写入：old_string 未在文件中找到',
+      '第 1 项未写入：未找到待替换的原文，请重新读取相关内容后修改。前 18 字与原文一致，第 2 行此后的原文为 "前卡槽打开。\\n5-13秒：中景。\\n"，old_string 为 "口卡槽打开。\\n5-13秒"。\n' +
+        '第 2 项未写入：未找到待替换的原文，请重新读取相关内容后修改。',
     )
   })
 
@@ -1787,7 +1880,7 @@ describe('文件工具', () => {
     expect(out.status).toBe('failure')
     expect(out.fileChanges).toBeUndefined()
     expect(out.message).toBe(
-      '第 1 项未写入：old_string 未在文件中找到\n第 2 项未写入：old_string 未在文件中找到',
+      '第 1 项未写入：未找到待替换的原文，请重新读取相关内容后修改。\n第 2 项未写入：未找到待替换的原文，请重新读取相关内容后修改。',
     )
     expect(await readFile(join(root, 'src', 'main.ts'), 'utf8')).toBe('export const answer = 42\n')
   })
@@ -1969,7 +2062,8 @@ describe('搜索与命令', () => {
         .map((tool) => [tool.name, tool.description]),
     )
     expect(descriptions.read_file).toContain('只填一种 range')
-    expect(descriptions.edit_file).toContain('不要重复提交旧 edits')
+    expect(descriptions.edit_file).toContain('已有准确原文即可直接修改')
+    expect(descriptions.edit_file).toContain('replace_all=true')
     // 三档共用一条断言：提示中必须出现实际被 spawn 的可执行文件名。
     const exe = basename(shell.path).toLowerCase().replace('.exe', '')
     expect(shell.hint.toLowerCase()).toContain(exe)
@@ -3163,7 +3257,7 @@ describe('read_file 读取大文本', () => {
     expect((out.data as { totalLines: number }).totalLines).toBe(13_000)
   })
 
-  test('读取过的大文本能被 edit_file 修改，外部修改后仍被拦截', async () => {
+  test('大文本末尾追加内容不影响其他位置的局部替换', async () => {
     const root = await mkdtemp(join(tmpdir(), 'qywork-big-edit-'))
     const body = Array.from({ length: 13_000 }, (_, i) => `row ${i} ${'y'.repeat(95)}`).join('\n')
     await writeFile(join(root, 'big.log'), body)
@@ -3174,11 +3268,10 @@ describe('read_file 读取大文本', () => {
     ).toBe('success')
     await writeFile(join(root, 'big.log'), `${body}\nappended`)
     const edit = { path: 'big.log', edits: [{ old_string: 'row 7 ', new_string: 'row seven ' }] }
-    expect((await r.execute('edit_file', edit, c)).status).toBe('failure')
-    expect(
-      (await r.execute('read_file', { path: 'big.log', range: { offset: 5, limit: 2 } }, c)).status,
-    ).toBe('success')
     expect((await r.execute('edit_file', edit, c)).status).toBe('success')
+    expect(await readFile(join(root, 'big.log'), 'utf8')).toBe(
+      `${body.replace('row 7 ', 'row seven ')}\nappended`,
+    )
   })
 
   /** 文本没有大小上限：按行流式读取，内存中只保留本轮要投递的行。 */

@@ -3,7 +3,7 @@
  *
  * 覆盖范围：`files.ts` 的 `read_file` 文本分支（整份优先、部分投递与续读位置、部分投递记为触及单次上限、
  * 单行超出额度时经 `sink.ts` 的 `deliverReadable` 存入正文库并按字节续读）与读取记录的登记时机（失败的读取
- * 不能作为 `edit_file` 的前置条件）。
+ * 不能作为全部替换的版本依据）。
  *
  * 窗口与密度采用 DeepSeek V4.1 Flash（`deepseek-flash`）的模型目录规格：原始失败发生在 1M 窗口。
  */
@@ -295,8 +295,8 @@ describe('失败的读取不计为已读', () => {
     ).toBe('failure')
     const edit = {
       path: 'big.ts',
-      edits: [{ old_string: `const v7 = f(7)`, new_string: `const v7 = f(70)` }],
+      edits: [{ old_string: `const v7 = f(7)`, new_string: `const v7 = f(70)`, replace_all: true }],
     }
-    expect((await r.execute('edit_file', edit, c)).status).toBe('failure')
+    expect((await r.execute('edit_file', edit, c)).errorKind).toBe('stale_write')
   })
 })

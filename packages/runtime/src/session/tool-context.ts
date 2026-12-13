@@ -89,8 +89,7 @@ export function makeToolContext(
        *
        * 服务端为每条消息新建一个 Session（`run-control.ts`），进程内没有
        * 会话级的生命周期可供依附，因此真源放在账本中，随会话一并删除。
-       * 绑定到 run 时，每轮第一次修改文件必然先因「未读取」失败一次，
-       * 而该守卫判定的是「待写入的版本是否就是读取过的版本」，与 run 边界无关。
+       * 整份覆盖与全部替换依据文件版本校验，跨轮或压缩不应导致读取记录失效。
        */
       provide(FileReadPort, {
         seen: (path) => fileReadHash(store, conversationId, path),
