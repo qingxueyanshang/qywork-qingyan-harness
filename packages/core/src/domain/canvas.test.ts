@@ -408,6 +408,36 @@ describe('画布：操作', () => {
     expect(gen(added, 'a4').prompt).toBe('@[a1] 和 @[a2] 在校门口')
   })
 
+  test('同批排序包含提示词自动连接的文案和图片，不提前解析其他卡片', () => {
+    const ops: CanvasOp[] = [
+      { op: 'add_file', path: '版式.png', name: '母版' },
+      { op: 'add_file', path: '素材.png', name: '素材' },
+      { op: 'add_file', path: '文案.md', name: '文案' },
+      { op: 'add_generate', name: '另一页', output: 'image', prompt: '@[$later]' },
+      { op: 'add_generate', name: '封面', output: 'image', prompt: '@[文案] 配 @[素材]' },
+      { op: 'connect', from: '母版', to: '封面', role: 'reference' },
+      { op: 'order_inputs', id: '封面', inputs: ['素材', '母版', '文案'] },
+      { op: 'add_file', path: '下一页.png', ref: '$later' },
+    ]
+    const doc = apply(emptyCanvas(), ops)
+    const cover = doc.nodes.find((n) => n.name === '封面')!
+    const edges = doc.edges.filter((edge) => edge.to === cover.id)
+    expect(edges.map((e) => doc.nodes.find((n) => n.id === e.from)?.name)).toEqual([
+      '素材',
+      '母版',
+      '文案',
+    ])
+    expect(edges.map((e) => e.role)).toEqual(['reference', 'reference', 'text'])
+    expect(doc.edges).toHaveLength(4)
+    expect(
+      rejects(emptyCanvas(), [
+        ...ops.slice(0, 6),
+        { op: 'order_inputs', id: '封面', inputs: ['母版', '文案'] },
+        ...ops.slice(7),
+      ]),
+    ).toContain('全部输入')
+  })
+
   test('order_inputs 遗漏、重复、多列输入或目标不是生成节点时整批拒绝，报错列出当前输入', () => {
     const doc = sample()
     const listed = 'inputs 须按新顺序列出「视频2」的全部输入，每项一次；当前输入：小满、妈妈'

@@ -427,6 +427,31 @@ describe('提交的清单与本轮结束', () => {
     expect(finished).toMatchObject({ stopReason: 'no_progress' })
   })
 
+  test('待办和图片参数混填后，下一轮模型请求分别收到可用的重试参数', async () => {
+    const todos = [
+      { content: '核对页面', status: 'in_progress' },
+      { content: '检查画布', status: 'pending' },
+    ]
+    const path = '版式与素材/01-封面.png'
+    const { tails, finished } = await runLoop([
+      [
+        call('write_todos', {
+          todos: todos.map((item) => ({ ...item, blocker: 'review', failure: 'unknown' })),
+        }),
+      ],
+      [call('read_file', { path, line: 1, offset: 1, limit: 1, start: 0, end: 0 })],
+      [call('write_todos', { todos: [checked] })],
+      null,
+    ])
+    const plan = JSON.parse(tails[1]!)
+    expect(plan).toMatchObject({ status: 'failure', executed: false })
+    expect(plan.result.write_todos_args).toEqual({ todos })
+    const image = JSON.parse(tails[2]!)
+    expect(image).toMatchObject({ status: 'failure', executed: false })
+    expect(image.result.read_file_args).toEqual({ path })
+    expect(finished.stopReason).toBe('completed')
+  })
+
   test('同一参数错误穿插其他被拒调用时按决策计次，不按调用数或整批顺序计次', async () => {
     const image = (i: number) =>
       call('read_file', {

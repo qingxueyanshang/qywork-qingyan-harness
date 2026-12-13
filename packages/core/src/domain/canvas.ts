@@ -970,7 +970,7 @@ export function applyCanvasOps(
 
   try {
     const later: Deferred = { pending: [], vacated: [], grids: [] }
-    for (const op of ops) applyOne(next, op, refs, later, mint)
+    for (const op of ops) applyOne(next, op, refs, later, mint, doc)
     resolveInputMentions(doc, next, refs)
     keepMentionsConnected(doc, next, mint)
     syncTextInputs(doc, next)
@@ -1041,6 +1041,7 @@ function applyOne(
   refs: Record<string, string>,
   later: Deferred,
   mint: () => string,
+  before: CanvasDoc,
 ): void {
   const resolve = (ref: string): string => resolveRef(doc, refs, ref)
   /** 给出位置时立即排位；否则坐标暂为 `NaN`，补充缺省的组，留待全部操作完成后按组排位。 */
@@ -1268,6 +1269,10 @@ function applyOne(
     case 'order_inputs': {
       const node = doc.nodes.find((n) => n.id === resolve(op.id)) ?? fail(`目标已不存在：${op.id}`)
       if (node.type !== 'generate') fail('只有生成节点有输入')
+      // 排序按当前提示词的实际输入校验。其他卡可能引用本批尚未创建的节点，仍在批末解析。
+      resolveInputMentions(before, doc, refs, [node])
+      keepMentionsConnected(before, doc, mint, [node])
+      syncTextInputs(before, doc, node.id)
       const edges = inputsOf(doc, node.id)
       const order = op.inputs.map(resolve)
       const listed = new Set(order)
@@ -1479,10 +1484,11 @@ function resolveInputMentions(
   before: CanvasDoc,
   doc: CanvasDoc,
   refs: Record<string, string>,
+  targets = doc.nodes,
 ): void {
   const beforeById = new Map(before.nodes.map((n) => [n.id, n]))
   const known = (id: string) => beforeById.has(id) || doc.nodes.some((x) => x.id === id)
-  for (const n of doc.nodes) {
+  for (const n of targets) {
     if (n.type !== 'generate') continue
     const old = beforeById.get(n.id)
     if (old?.type === 'generate' && old.prompt === n.prompt) continue
@@ -1498,9 +1504,14 @@ function resolveInputMentions(
  * - 本批之前已在提示词中的（连线或节点在本批被删除）：媒体替换为节点名称纯文本；文本卡删除该引用，
  *   断开即删除引用，替换为名称会使发送的提示词在原位置只剩一个名称。
  */
-function keepMentionsConnected(before: CanvasDoc, doc: CanvasDoc, mint: () => string): void {
+function keepMentionsConnected(
+  before: CanvasDoc,
+  doc: CanvasDoc,
+  mint: () => string,
+  targets = doc.nodes,
+): void {
   const beforeById = new Map(before.nodes.map((n) => [n.id, n]))
-  for (const node of doc.nodes) {
+  for (const node of targets) {
     if (node.type !== 'generate') continue
     const old = beforeById.get(node.id)
     const oldMentions = new Set(old?.type === 'generate' ? mentionsOf(old.prompt) : [])
@@ -1535,12 +1546,13 @@ function keepMentionsConnected(before: CanvasDoc, doc: CanvasDoc, mint: () => st
  * - 本批新建的 `text` 连线，提示词中尚未引用该卡：在提示词末尾补充引用（连线即插入引用）。
  * 必须在 `keepMentionsConnected` 之后执行：该函数为新写入的引用补齐连线。
  */
-function syncTextInputs(before: CanvasDoc, doc: CanvasDoc): void {
+function syncTextInputs(before: CanvasDoc, doc: CanvasDoc, targetId?: string): void {
   const existed = new Set(before.edges.map((e) => e.id))
   const kept: CanvasEdge[] = []
   for (const e of doc.edges) {
     const target = doc.nodes.find((n) => n.id === e.to)
     if (
+      (targetId !== undefined && e.to !== targetId) ||
       e.role !== 'text' ||
       target?.type !== 'generate' ||
       mentionsOf(target.prompt).includes(e.from)
