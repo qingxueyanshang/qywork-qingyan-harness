@@ -190,6 +190,33 @@ describe('整轮状态条随轮次显示，不随忙碌状态显示', () => {
     }
   })
 
+  test('同一轮中前台操作结束立即恢复后台目标，全部请求结束后仅保留待办并恢复宠物', async () => {
+    const store = await afterPreviousRun()
+    store.sendMessage('继续')
+    store.applyEvent(startedFrame('run_now'))
+    const { host, dispose } = await mount()
+    try {
+      const mood = store.petMood()
+      const foreground = { conversationId: CV, app: '浏览器.exe', foreground: true }
+      const background = { conversationId: CV, app: '编辑器.exe', foreground: false }
+      const frame = targetFrame(null)
+      frame.event.targets = [foreground, background]
+      store.applyEvent(frame)
+      expect(host.textContent).toContain('正在前台操作 浏览器.exe')
+      expect(store.petMood()).toBe('desktop')
+      store.applyEvent(targetFrame(background))
+      expect(host.textContent).toContain('正在后台操作 编辑器.exe')
+      expect(store.petMood()).toBe(mood)
+      store.applyEvent(targetFrame(null))
+      expect(store.isRunning()).toBe(true)
+      expect(host.textContent).toBe('已完成 1 / 2')
+      expect(store.petMood()).toBe(mood)
+    } finally {
+      dispose()
+      await resetStore()
+    }
+  })
+
   test('按下回车即显示，上一轮的文件读数不计入本轮，run.started 到达时内容不变', async () => {
     const store = await afterPreviousRun()
     const { host, dispose } = await mount()

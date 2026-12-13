@@ -27,7 +27,7 @@ import type {
 import { until } from '@qywork/core/until.test-helper'
 import type { QyConfig } from '@qywork/runtime'
 import { ContentStore, contentPathFor, Store, upsertWorkspace } from '@qywork/store'
-import type { DesktopActResult, DesktopSnapshot, DesktopWindowInfo } from '@qywork/tools'
+import type { DesktopSnapshot, DesktopWindowInfo } from '@qywork/tools'
 import { serve } from '../server.ts'
 import { type DesktopCoordinator, MAX_WINDOW_REFS } from './coordinator.ts'
 import { FakeDesktopHost, HOST_KEY, WINDOW } from './fixtures.ts'
@@ -416,7 +416,7 @@ test('父任务停止只释放所属执行者：其他执行者的在途调用�
   expect(host.received.filter((f) => f.op === 'cancel')).toHaveLength(1)
 })
 
-test('「正在操作」读数按执行者各记一项，释放时移除，宿主断开时清空', async () => {
+test('并行窗口请求分别显示，完成后仍保留窗口归属，宿主断开时清空在途目标', async () => {
   const handle = fresh()
   const { host, desktop } = await connected(handle)
   const seen: DesktopTargetEvent['targets'][] = []
@@ -425,21 +425,23 @@ test('「正在操作」读数按执行者各记一项，释放时移除，宿�
   const b = desktop.portFor('cv_b')
   await discover(host, () => a.windows())
 
-  await observed(host, a.observe({ windowId: 'dw_1' }))
+  expect(seen).toEqual([])
+  const reading = a.observe({ windowId: 'dw_1' })
+  const frame = await host.next()
   const targetA = { conversationId: 'cv_a', app: WINDOW.app, foreground: false }
   expect(seen).toEqual([[targetA]])
-
-  // B 操作另一个窗口：两项并存，互不覆盖。
-  await observed(host, b.observe({ windowId: 'dw_2' }))
+  const other = b.observe({ windowId: 'dw_2' })
+  await host.next()
   const targetB = { conversationId: 'cv_b', app: OTHER.app, foreground: false }
   expect(desktop.targets()).toEqual([targetA, targetB])
-
-  const released = a.release()
-  host.settle(await host.next(), 'not_dispatched')
-  await released
+  host.reply(frame, treeOf(frame))
+  await reading
+  expect(seen.at(-1)).toEqual([targetB])
+  await expect(b.observe({ windowId: 'dw_1' })).rejects.toThrow('对方本轮结束后释放')
   expect(desktop.targets()).toEqual([targetB])
   host.socket.close()
-  await until(() => desktop.targets().length === 0, '断开后清除目标')
+  await expect(other).rejects.toThrow('断开')
+  expect(desktop.targets()).toEqual([])
   expect(seen.at(-1)).toEqual([])
 })
 
@@ -1852,79 +1854,59 @@ test('拖拽的像素偏移原样下发，控件终点必须在观察中', async
   await noFramesAfter(host, desktop, before)
 })
 
-/**
- * 前台读数取宿主回执的 `foreground`，显示最近一次动作。
- *
- * 原始失败形状：一般窗口上的右键经窗口消息投递，宿主回执不带 `foreground`，界面仍显示「正在前台操作」。
- */
-test('前台读数取宿主回执，窗口消息投递的动作显示为后台', async () => {
-  const handle = fresh()
-  const { host, desktop } = await connected(handle)
+test('前台动作结束即撤下目标，同应用的读取与窗口消息不沿用前台状态', async () => {
+  const { host, desktop } = await connected(fresh())
+  const a = desktop.portFor('cv_a')
+  await firstLook(host, a)
+  expect(desktop.targets()).toEqual([])
   const seen: DesktopTargetEvent['targets'][] = []
   cleanups.push(desktop.onTargetChange((targets) => seen.push(targets)))
-  const a = desktop.portFor('cv_a')
-  const reading = () => desktop.targets()[0]?.foreground
-  let current = (await firstLook(host, a)).observationId
-  expect(seen.at(-1)).toEqual([{ conversationId: 'cv_a', app: '记事本', foreground: false }])
-
-  const act = async (
-    action: DesktopAction,
-    reply: Partial<DesktopResultFrame>,
-  ): Promise<DesktopActResult> => {
-    const pending = a.act({ windowId: 'dw_1', ref: 'e5', action })
-    host.reply(await host.next(), reply)
-    const result = await pending
-    current = result.observation?.observationId ?? current
-    return result
+  const target = { conversationId: 'cv_a', app: WINDOW.app, foreground: false }
+  const acting = a.act({ windowId: 'dw_1', ref: 'e5', action: { kind: 'hover' } })
+  const frame = await host.next()
+  host.send({
+    type: 'desktop.foreground',
+    requestId: frame.requestId,
+    connectionEpoch: frame.connectionEpoch,
+    hostId: frame.hostId,
+    hostEpoch: frame.hostEpoch,
+  })
+  await until(() => desktop.targets()[0]?.foreground === true, '宿主确认占用前台')
+  host.reply(frame, { dispatch: 'submitted', foreground: true, observation: subtree() })
+  await acting
+  expect(seen).toEqual([[target], [{ ...target, foreground: true }], []])
+  await observed(host, a.observe({ windowId: 'dw_1' }))
+  expect(seen.slice(-2)).toEqual([[target], []])
+  for (const dispatch of ['submitted', 'not_dispatched'] as const) {
+    const click = a.act({
+      windowId: 'dw_1',
+      ref: 'e5',
+      action: { kind: 'click', button: 'right', count: 1 },
+    })
+    host.reply(await host.next(), { dispatch, observation: subtree() })
+    await click
+    expect(seen.slice(-2)).toEqual([[target], []])
   }
-  const rightClick: DesktopAction = { kind: 'click', button: 'right', count: 1 }
+})
 
-  // 窗口消息投递的右键：已派发，回执不带 foreground。
-  await act(rightClick, { dispatch: 'submitted', observation: subtree() })
-  expect(reading()).toBe(false)
-
-  // 系统输入投递的悬停：读数为前台。
-  await act({ kind: 'hover' }, { dispatch: 'submitted', foreground: true, observation: subtree() })
-  expect(seen.at(-1)).toEqual([{ conversationId: 'cv_a', app: '记事本', foreground: true }])
-
-  // 宿主拒绝派发且未占用前台：桌面未被操作，读数不变。
-  await act(rightClick, {
-    dispatch: 'not_dispatched',
-    reason: 'foreground_disabled: 前台操作未启用',
-  })
-  expect(reading()).toBe(true)
-
-  // 读取同一应用不改变读数。
-  const looking = a.observe({ windowId: 'dw_1' })
-  const read = await host.next()
-  host.reply(read, treeOf(read))
-  current = (await looking).observationId
-  expect(reading()).toBe(true)
-
-  // 随后的后台动作把读数改为后台。
-  await act({ kind: 'invoke' }, { dispatch: 'submitted', observation: subtree() })
-  expect(reading()).toBe(false)
-
-  // 窗口准备已提升窗口而输入被拒绝：未派发，读数仍为前台。
-  await act(rightClick, {
-    dispatch: 'not_dispatched',
-    reason: 'occluded: 1,1',
-    foreground: true,
-    observation: subtree(),
-  })
-  expect(reading()).toBe(true)
-
-  // 更换目标应用：读取另一个应用时读数为后台。
-  const other = a.observe({ windowId: 'dw_2' })
-  const otherRead = await host.next()
-  host.reply(otherRead, treeOf(otherRead))
-  await other
-  expect(seen.at(-1)).toEqual([{ conversationId: 'cv_a', app: '计算器', foreground: false }])
-
-  // 释放时与应用名一并清除。
+test('同一执行者的请求交错结束时仅移除对应目标，撤销不登记为操作', async () => {
+  const { host, desktop } = await connected(fresh())
+  const a = desktop.portFor('cv_a')
+  await discover(host, () => a.windows())
+  const first = a.observe({ windowId: 'dw_1' })
+  const earlier = await host.next()
+  const second = a.observe({ windowId: 'dw_2' })
+  const later = await host.next()
+  expect(desktop.targets().map((t) => t.app)).toEqual([WINDOW.app, OTHER.app])
+  host.reply(later, treeOf(later))
+  await second
+  expect(desktop.targets().map((t) => t.app)).toEqual([WINDOW.app])
   const releasing = a.release()
-  host.reply(await host.next())
+  const cancel = host.next()
+  await expect(first).rejects.toThrow('电脑控制已经结束')
+  expect(desktop.targets()).toEqual([])
+  host.reply(earlier, treeOf(earlier))
+  host.settle(await cancel, 'not_dispatched')
   await releasing
   expect(desktop.targets()).toEqual([])
-  expect(seen.at(-1)).toEqual([])
 })

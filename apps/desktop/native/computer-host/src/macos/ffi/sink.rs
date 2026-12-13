@@ -138,6 +138,7 @@ impl MacSink {
                 let created = CGEvent::flags(Some(&event)).0;
                 CGEvent::set_flags(Some(&event), CGEventFlags(flags_with(created, 0)));
                 CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+                crate::input::report_foreground();
                 true
             });
             if !posted {
@@ -166,6 +167,7 @@ impl Sink for MacSink {
                 break;
             };
             CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+            crate::input::report_foreground();
             sent += 1;
         }
         sent

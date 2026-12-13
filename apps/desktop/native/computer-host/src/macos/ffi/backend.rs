@@ -161,7 +161,11 @@ impl Backend for Ax {
             return refused(reason);
         }
         if req.action.foreground_only() {
-            return match act_foreground(req, stop) {
+            let attempt = act_foreground(req, stop);
+            if matches!(attempt, Attempt::Called(_)) {
+                crate::input::report_foreground();
+            }
+            return match attempt {
                 Attempt::Refused(reason) => refused(reason),
                 // 调用尚未返回：应用可能阻塞于本次调用，重读会一直等待到上界后超时。
                 Attempt::Called(outcome) if !outcome.returned => {

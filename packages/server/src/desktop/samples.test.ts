@@ -311,6 +311,33 @@ const ENVELOPE = new Set([
   'op',
 ])
 
+test('请求超时后立即撤下目标，迟到回执不影响同一窗口的后续请求', async () => {
+  const bridge = new DesktopBridge('k', () => true)
+  const { sent, ws } = fakeSocket()
+  bridge.open(ws)
+  bridge.message(ws, JSON.stringify(samples.hostReady))
+  const activity = { conversationId: 'cv_a', app: '浏览器', foreground: false }
+  const params = {
+    executorId: 'dx_a',
+    activity,
+    target: { window: 1, pid: 1, processStartedAt: 1 },
+  }
+  const first = bridge.request('read_tree', params, 1)
+  expect(bridge.targets()).toEqual([activity])
+  const frame = JSON.parse(sent[0]!) as Json
+  expect(frame.activity).toBeUndefined()
+  await expect(first).rejects.toThrow('超时')
+  expect(bridge.targets()).toEqual([])
+  const next = bridge.request('read_tree', params)
+  const reply = (id: unknown) =>
+    bridge.message(ws, JSON.stringify({ ...samples.results.tree, requestId: id }))
+  reply(frame.requestId)
+  expect(bridge.targets()).toEqual([activity])
+  reply(JSON.parse(sent[1]!).requestId)
+  await next
+  expect(bridge.targets()).toEqual([])
+})
+
 test('bridge 按样例发出请求帧，并按样例认领结果帧', async () => {
   let foreground = false
   const bridge = new DesktopBridge('k', () => foreground)

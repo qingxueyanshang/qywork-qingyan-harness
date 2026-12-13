@@ -24,7 +24,6 @@
 
 use std::cell::RefCell;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use ::windows::core::BOOL;
@@ -195,15 +194,6 @@ fn to_absolute(point: ScreenPoint, desktop: ScreenRect) -> (i32, i32) {
     )
 }
 
-/// 经 `SendInput` 进入系统输入队列的事件累计数。动作请求前后各读一次（`injected`），差值不为零
-/// 即本次请求移动了用户的指针或占用了键盘。
-static INJECTED: AtomicU64 = AtomicU64::new(0);
-
-/// 至今经 `SendInput` 进入系统输入队列的事件数。
-pub fn injected() -> u64 {
-    INJECTED.load(Ordering::SeqCst)
-}
-
 /// 按键与指针的实际派发端。
 pub struct SystemSink;
 
@@ -219,7 +209,9 @@ impl Sink for SystemSink {
         let size = i32::try_from(std::mem::size_of::<INPUT>()).unwrap_or(0);
         // SAFETY: 切片与结构体尺寸都由本函数构造，调用期间不会被改动。
         let inserted = unsafe { SendInput(&inputs, size) };
-        INJECTED.fetch_add(u64::from(inserted), Ordering::SeqCst);
+        if inserted > 0 {
+            crate::input::report_foreground();
+        }
         inserted
     }
 }
@@ -234,7 +226,9 @@ impl CharSink for SystemCharSink {
         let size = i32::try_from(std::mem::size_of::<INPUT>()).unwrap_or(0);
         // SAFETY: 切片与结构体尺寸都由本函数构造，调用期间不会被改动。
         let inserted = unsafe { SendInput(&inputs, size) };
-        INJECTED.fetch_add(u64::from(inserted), Ordering::SeqCst);
+        if inserted > 0 {
+            crate::input::report_foreground();
+        }
         inserted / 2
     }
 }

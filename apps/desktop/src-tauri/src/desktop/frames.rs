@@ -516,14 +516,16 @@ fn reference(frame: &RequestFrame) -> Result<&str, &'static str> {
 
 /// worker 上报的一行。
 ///
-/// 三种结构按字段区分，不依赖额外的类型标记：回执必定带 `id` 与 `dispatch`，
-/// 输入状态通报只带 `input`，授权通报只带 `access`。两种通报必须排在回执之前：
-/// `untagged` 按声明顺序尝试，先尝试回执分支会把通报也解析为一条没有 id 的回执。
+/// 通报按字段区分，排在回执之前。前台通报只引用请求，不结算请求。
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 pub enum WorkerLine {
     Input(InputNotice),
     Access(AccessNotice),
+    Foreground {
+        #[serde(rename = "foregroundRequest")]
+        id: String,
+    },
     Response(WorkerResponse),
 }
 

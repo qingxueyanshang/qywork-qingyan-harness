@@ -104,6 +104,7 @@ impl PortalSink<'_> {
             {
                 break;
             }
+            crate::input::report_foreground();
             sent += 1;
         }
         sent
@@ -118,6 +119,7 @@ impl Sink for PortalSink<'_> {
                 eprintln!("portal 输入中断：{reason}");
                 break;
             }
+            crate::input::report_foreground();
             sent += 1;
         }
         sent

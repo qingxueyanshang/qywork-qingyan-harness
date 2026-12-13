@@ -18,6 +18,7 @@
 //! 6. **文字不经由 `Event`。** 各平台的文字投递方式不同，由平台后端各自实现；按 UTF-16 码元
 //!    分批（`text_batches`）是按码元投递的平台共用的步骤。
 
+use std::cell::Cell;
 use std::sync::{Mutex, OnceLock};
 
 use crate::geometry::ScreenPoint;
@@ -43,6 +44,24 @@ pub enum Event {
 /// 批中有本平台无法换算的键名时整批不发送，返回 0。
 pub trait Sink {
     fn send(&self, events: &[Event]) -> u32;
+}
+
+thread_local! {
+    // 动作在执行线程同步派发。一个请求内的多批输入与窗口切换只通报一次。
+    static FOREGROUND: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
+}
+
+/// 首次占用前台时发送通知，终态回执取同一次判定。等待线程不参与。
+pub fn track_foreground<T>(notify: impl FnOnce() + 'static, act: impl FnOnce() -> T) -> (T, bool) {
+    FOREGROUND.set(Some(Box::new(notify)));
+    let result = act();
+    (result, FOREGROUND.take().is_none())
+}
+
+pub fn report_foreground() {
+    if let Some(notify) = FOREGROUND.take() {
+        notify();
+    }
 }
 
 // ── 按下状态账本 ──
@@ -269,6 +288,22 @@ pub fn drag_path(from: ScreenPoint, to: ScreenPoint, steps: u32) -> Vec<ScreenPo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foreground_is_reported_once_during_the_action_and_never_inherited() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (_, used) = track_foreground(move || tx.send(()).unwrap(), || {
+            assert!(rx.try_recv().is_err());
+            report_foreground();
+            assert!(rx.try_recv().is_ok());
+            report_foreground();
+            assert!(rx.try_recv().is_err());
+        });
+        assert!(used);
+        let (_, used) = track_foreground(|| panic!("后台请求不应触发前台通知"), || ());
+        assert!(!used);
+        report_foreground();
+    }
 
     /// 账目是进程级的，读写账目的用例须串行执行：测试线程默认并行，两条用例同时修改同一账目
     /// 会读取到对方的按下记录。

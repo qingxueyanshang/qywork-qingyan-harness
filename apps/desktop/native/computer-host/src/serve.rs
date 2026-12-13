@@ -449,9 +449,13 @@ fn act<B: Backend>(id: String, backend: &B, state: &State, req: &ActRequest<'_>)
     // 派发之后到达的取消必须在拖拽途中生效：准入时的登记已被取出，此处查询的是此后新增的
     // 登记。拖拽是唯一一个在派发中途仍能被中止的动作。
     let stop = || state.cancelled.lock().expect("取消登记锁").contains(&id);
-    let acted = backend.act_reported(req, &stop);
+    let request = id.clone();
+    let ((attempt, observed), foreground) = input::track_foreground(
+        move || write_line(serde_json::to_string(&serde_json::json!({ "foregroundRequest": request }))),
+        || backend.act(req, &stop),
+    );
     state.cancelled.lock().expect("取消登记锁").remove(&id);
-    action_response(id, req.window, acted)
+    action_response(id, req.window, Acted { attempt, observed, foreground })
 }
 
 fn action_response(id: String, window: i64, acted: Acted) -> Response {

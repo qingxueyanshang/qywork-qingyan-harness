@@ -192,6 +192,9 @@ impl Sink for XSink<'_> {
         if !self.deliver() {
             return 0;
         }
+        if sent > 0 {
+            crate::input::report_foreground();
+        }
         sent
     }
 }
@@ -266,6 +269,9 @@ impl XSink<'_> {
             if !self.deliver() {
                 typed.interrupted = Some("x11_failed: 按键未送达 X 服务器".to_owned());
                 break;
+            }
+            if queued > 0 {
+                crate::input::report_foreground();
             }
             typed.sent += u32::try_from(queued / 2).unwrap_or(u32::MAX);
             if queued < fakes.len() {

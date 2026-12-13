@@ -423,12 +423,7 @@ export interface AppState {
   /** 本轮的每一次写入，按到达顺序排列；净效果由 `foldFileChanges` 折叠计算，与变更页口径相同。 */
   fileChanges: FileChange[]
   git: Omit<GitStateEvent, 'type'> | null
-  /**
-   * 服务端桌面占用快照，带所属会话。保留后台会话的目标，切回时立即可读。
-   *
-   * `null` 表示没有执行者占用桌面目标。服务端在执行者释放与宿主断开时都会推送 `null`，
-   * 前端不自行推断超时并清空：否则前后端各存一份判定。
-   */
+  /** 在途桌面请求的完整快照，保留后台会话的目标，切回时立即可读。 */
   desktopTargets: DesktopTargetEvent['targets']
 }
 
@@ -533,12 +528,11 @@ export function isConversationRunning(id: string | null): boolean {
 }
 
 /**
- * 当前会话的桌面目标。占用权仍由服务端裁决，切换会话只改变读数归属。
- *
- * 同一会话可能有多个执行者（父任务与子任务），取列表中最后一项：服务端按执行者创建顺序排列。
+ * 同一会话的并行请求优先显示占用前台的目标，同类取最后发出的请求。
  */
 export function activeDesktopTarget(): DesktopTargetEvent['targets'][number] | null {
-  return state.desktopTargets.findLast((t) => t.conversationId === state.activeConversation) ?? null
+  const targets = state.desktopTargets.filter((t) => t.conversationId === state.activeConversation)
+  return targets.findLast((t) => t.foreground) ?? targets.at(-1) ?? null
 }
 
 /**

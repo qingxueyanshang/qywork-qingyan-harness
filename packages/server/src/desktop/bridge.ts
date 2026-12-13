@@ -28,6 +28,7 @@ import type {
   DesktopRequestFrame,
   DesktopResultFrame,
   DesktopTarget,
+  DesktopTargetEvent,
   DesktopWaitUntil,
   NativeDesktopUpFrame,
 } from '@qywork/core'
@@ -76,6 +77,8 @@ export class DesktopBridgeError extends Error {
   }
 }
 
+type Targets = DesktopTargetEvent['targets']
+
 interface Pending {
   resolve: (result: DesktopCallResult) => void
   reject: (err: Error) => void
@@ -84,12 +87,15 @@ interface Pending {
   hostId: string
   hostEpoch: number
   executorId: string
+  activity: Targets[number] | undefined
   /** 该帧是否已写入 socket。未写出的请求在结束时记为 `not_dispatched`。 */
   sent: boolean
 }
 
 export interface DesktopRequestParams {
   executorId: string
+  /** 仅用于本地状态广播，不发送给宿主。 */
+  activity?: Targets[number]
   actionId?: string
   target?: DesktopTarget
   ref?: string
@@ -124,6 +130,7 @@ export class DesktopBridge {
   #socket: ServerWebSocket<SocketData> | null = null
   #host: NativeDesktopHost | null = null
   #pending = new Map<string, Pending>()
+  #targetChanges = new Set<(targets: Targets) => void>()
   #nextRequest = 0
   #hostChanges = new Set<(host: NativeDesktopHost | null) => void>()
 
@@ -166,6 +173,28 @@ export class DesktopBridge {
   onHostChange(listener: (host: NativeDesktopHost | null) => void): () => void {
     this.#hostChanges.add(listener)
     return () => this.#hostChanges.delete(listener)
+  }
+
+  /** 握手与实时事件均直接取在途请求，窗口归属不参与判定。 */
+  targets(): Targets {
+    return [...this.#pending.values()].flatMap((p) => (p.activity ? [p.activity] : []))
+  }
+
+  onTargetChange(listener: (targets: Targets) => void): () => void {
+    this.#targetChanges.add(listener)
+    return () => this.#targetChanges.delete(listener)
+  }
+
+  #publishTargets(): void {
+    const targets = this.targets()
+    for (const listener of [...this.#targetChanges]) listener(targets)
+  }
+
+  /** 回执、超时、发送失败、撤销与断开共用请求的结束路径。 */
+  #finish(id: string, pending: Pending): void {
+    this.#pending.delete(id)
+    clearTimeout(pending.timer)
+    if (pending.activity && pending.sent) this.#publishTargets()
   }
 
   /**
@@ -225,14 +254,9 @@ export class DesktopBridge {
     }
     return new Promise<DesktopCallResult>((resolve, reject) => {
       const timer = setTimeout(() => {
-        const pending = this.#pending.get(requestId)
-        this.#pending.delete(requestId)
-        // 超时的动作请求可能已在 OS 中执行完毕而回执尚未返回，因此按已派发记录。
+        this.#finish(requestId, entry)
         reject(
-          new DesktopBridgeError(
-            `桌面操作 ${op} 超时`,
-            pending?.sent === true ? 'unknown' : 'not_dispatched',
-          ),
+          new DesktopBridgeError(`桌面操作 ${op} 超时`, entry.sent ? 'unknown' : 'not_dispatched'),
         )
       }, deadlineMs)
       const entry: Pending = {
@@ -243,6 +267,7 @@ export class DesktopBridge {
         hostId: host.hostId,
         hostEpoch: host.hostEpoch,
         executorId: params.executorId,
+        activity: params.activity,
         sent: false,
       }
       this.#pending.set(requestId, entry)
@@ -251,15 +276,16 @@ export class DesktopBridge {
         socket.send(JSON.stringify(frame))
         entry.sent = true
       } catch (err) {
-        this.#pending.delete(requestId)
-        clearTimeout(timer)
+        this.#finish(requestId, entry)
         reject(
           new DesktopBridgeError(
             `桌面操作 ${op} 未发出：${err instanceof Error ? err.message : String(err)}`,
             'not_dispatched',
           ),
         )
+        return
       }
+      if (entry.activity && this.#pending.has(requestId)) this.#publishTargets()
     })
   }
 
@@ -292,8 +318,8 @@ export class DesktopBridge {
       this.#ready(frame)
       return
     }
-    if (frame.type === 'desktop.result') {
-      this.#result(frame)
+    if (frame.type === 'desktop.result' || frame.type === 'desktop.foreground') {
+      this.#response(frame)
       return
     }
     if (frame.type === 'desktop.event') {
@@ -326,12 +352,12 @@ export class DesktopBridge {
   }
 
   /**
-   * 认领一条结果。
+   * 按请求身份接收前台通报与终态回执。
    *
    * 四项身份全部一致才认领。只比较 `requestId` 时，重连或更换 worker 之后一条迟到的回执
    * 会结算一次编号恰好相同的新调用。
    */
-  #result(frame: DesktopResultFrame): void {
+  #response(frame: Extract<NativeDesktopUpFrame, { requestId: string }>): void {
     const pending = this.#pending.get(frame.requestId)
     if (!pending) return
     if (
@@ -342,8 +368,14 @@ export class DesktopBridge {
       log.warn('desktop', '丢弃代际不一致的迟到回执', { requestId: frame.requestId })
       return
     }
-    this.#pending.delete(frame.requestId)
-    clearTimeout(pending.timer)
+    if (frame.type === 'desktop.foreground') {
+      if (pending.activity && !pending.activity.foreground) {
+        pending.activity = { ...pending.activity, foreground: true }
+        this.#publishTargets()
+      }
+      return
+    }
+    this.#finish(frame.requestId, pending)
     pending.resolve({
       dispatch: frame.dispatch,
       ...(frame.reason !== undefined ? { reason: frame.reason } : {}),
@@ -412,8 +444,7 @@ export class DesktopBridge {
   #failPending(reason: string, match?: (pending: Pending) => boolean): void {
     for (const [id, pending] of [...this.#pending]) {
       if (match && !match(pending)) continue
-      this.#pending.delete(id)
-      clearTimeout(pending.timer)
+      this.#finish(id, pending)
       pending.reject(new DesktopBridgeError(reason, pending.sent ? 'unknown' : 'not_dispatched'))
     }
   }

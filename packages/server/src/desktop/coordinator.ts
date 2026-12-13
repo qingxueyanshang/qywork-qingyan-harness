@@ -19,8 +19,7 @@
  * 4. **释放过程中仍视为占用。** 顺序固定：禁止新派发 → 结清在途调用 → 请宿主撤销尚未派发的
  *    请求。宿主确认该执行者名下已无执行中的请求后才交还其窗口；无法确认时这些窗口保持占用并
  *    拒绝他人，直到宿主代际变化。
- * 5. **「正在操作的应用」按执行者各记一项。** 每个执行者只写入自己的一项；执行者释放时移除，
- *    宿主断开或代际变化时全部清空。
+ * 5. **操作状态只取宿主连接的在途窗口请求。** 请求结束后保留窗口归属与观察，不保留操作状态。
  * 6. **控件编号只在本模块发放与转换。** 宿主的 ref 含下标路径与身份段，只用于
  *    宿主重新定位控件；端口提供的是按控件身份分配的短编号 `e<n>`。发往宿主的每一处按
  *    本次观察的对应表转换回完整 ref，宿主回包中的 ref 在 `#absorb` 中替换为短编号。
@@ -38,7 +37,6 @@ import type {
   DesktopNode,
   DesktopObservation,
   DesktopRect,
-  DesktopTarget,
   DesktopTargetEvent,
   DesktopTreeBody,
   DesktopWindow,
@@ -257,8 +255,6 @@ interface Lease {
   images: Map<string, ImageRecord>
   /** 本执行者取得的窗口。释放并经宿主确认后交还。 */
   windows: Set<string>
-  /** 本执行者正在操作的应用，见 `#setTarget`。 */
-  target: { app: string; foreground: boolean } | null
   /**
    * 释放时宿主无法确认其名下请求是否执行完毕的原因。非 `null` 时其窗口保持占用，他人按此原因被拒绝，
    * 直到宿主代际变化：交还等于两个执行者同时操作同一个窗口。
@@ -335,7 +331,6 @@ export class DesktopCoordinator {
   #leases = new Map<number, Lease>()
   /** 窗口归属：不透明 id → 取得该窗口的执行者。权威只有这一份。 */
   #owners = new Map<string, Lease>()
-  #targetChanges = new Set<(targets: DesktopTargetEvent['targets']) => void>()
   /** 会话标题，用于拒绝原因中写明占用方。会话不存在时为 `undefined`。 */
   #titleOf: (conversationId: string) => string | undefined
   #offHostChange: () => void
@@ -354,11 +349,7 @@ export class DesktopCoordinator {
       this.#windows.clear()
       this.#byIdentity.clear()
       this.#owners.clear()
-      for (const lease of this.#leases.values()) {
-        lease.windows.clear()
-        lease.target = null
-      }
-      this.#publishTargets()
+      for (const lease of this.#leases.values()) lease.windows.clear()
     })
   }
 
@@ -373,16 +364,12 @@ export class DesktopCoordinator {
     return this.#enabled() && host !== null && host.workerReady && host.authorized
   }
 
-  /** 各执行者正在操作的应用及其所属会话。握手与实时事件都读取这一份。 */
   targets(): DesktopTargetEvent['targets'] {
-    return [...this.#leases.values()].flatMap((lease) =>
-      lease.target ? [{ conversationId: lease.conversationId, ...lease.target }] : [],
-    )
+    return this.#bridge.targets()
   }
 
   onTargetChange(listener: (targets: DesktopTargetEvent['targets']) => void): () => void {
-    this.#targetChanges.add(listener)
-    return () => this.#targetChanges.delete(listener)
+    return this.#bridge.onTargetChange(listener)
   }
 
   /**
@@ -403,7 +390,6 @@ export class DesktopCoordinator {
       observations: new Map(),
       images: new Map(),
       windows: new Set(),
-      target: null,
       unsettled: null,
     }
     this.#leases.set(lease.owner, lease)
@@ -517,8 +503,12 @@ export class DesktopCoordinator {
     return known
   }
 
-  #frameTarget(known: KnownWindow): DesktopTarget {
-    return { window: known.handle, pid: known.pid, processStartedAt: known.processStartedAt }
+  #windowParams(lease: Lease, known: KnownWindow) {
+    return {
+      executorId: lease.executorId,
+      target: { window: known.handle, pid: known.pid, processStartedAt: known.processStartedAt },
+      activity: { conversationId: lease.conversationId, app: known.app, foreground: false },
+    }
   }
 
   async #observe(
@@ -539,12 +529,8 @@ export class DesktopCoordinator {
     // 从未观察过的位置。
     const root =
       input.root === undefined ? undefined : this.#recordOf(lease, input.windowId, input.root)
-    // 目标在**发送请求之前**登记：读取控件树可能在 provider 上阻塞直到超时，回包后才登记时，
-    // 界面在这段时间内无法显示正在操作的对象。
-    this.#setTarget(lease, known.app)
     const result = await this.#bridge.request('read_tree', {
-      executorId: lease.executorId,
-      target: this.#frameTarget(known),
+      ...this.#windowParams(lease, known),
       maxNodes: input.maxNodes ?? DEFAULT_MAX_NODES,
       maxDepth: input.maxDepth ?? DEFAULT_MAX_DEPTH,
       timeBudgetMs: READ_TREE_BUDGET_MS,
@@ -670,12 +656,10 @@ export class DesktopCoordinator {
     const known = this.#targetOf(input.windowId)
     this.#claim(lease, input.windowId)
     const framed = this.#regionOf(lease, known, input)
-    this.#setTarget(lease, known.app)
     const result = await this.#bridge.request(
       'capture_image',
       {
-        executorId: lease.executorId,
-        target: this.#frameTarget(known),
+        ...this.#windowParams(lease, known),
         maxEdge: input.maxEdge,
         maxBytes: CAPTURE_MAX_BYTES,
         timeBudgetMs: CAPTURE_BUDGET_MS,
@@ -800,13 +784,11 @@ export class DesktopCoordinator {
     const action = this.#hostAction(lease, input.windowId, input.action)
     this.#nextAction += 1
     const actionId = `da_${this.#nextAction}`
-    this.#setTarget(lease, known.app)
     try {
       const scope = lease.observations.get(input.windowId)?.scope
       const result = await this.#bridge.request('act', {
-        executorId: lease.executorId,
+        ...this.#windowParams(lease, known),
         actionId,
-        target: this.#frameTarget(known),
         ...aimed,
         ...(scope !== undefined ? { root: scope.host } : {}),
         action,
@@ -814,12 +796,6 @@ export class DesktopCoordinator {
         maxDepth: DEFAULT_MAX_DEPTH,
         timeBudgetMs: READ_TREE_BUDGET_MS,
       })
-      // 前台读数取宿主回执：宿主按实际投递方式上报本次是否占用了用户的前台，不要改为按动作种类
-      // 推断，一般窗口上的指针与键盘动作经窗口消息投递，不占用前台。未派发且未占用前台时桌面未被操作，
-      // 读数不变。
-      if (result.foreground === true || result.dispatch !== 'not_dispatched') {
-        this.#setTarget(lease, known.app, result.foreground === true)
-      }
       return {
         dispatch: result.dispatch,
         actionId,
@@ -938,10 +914,8 @@ export class DesktopCoordinator {
     const known = this.#targetOf(input.windowId)
     this.#claim(lease, input.windowId)
     const ref = this.#recordOf(lease, input.windowId, input.ref)
-    this.#setTarget(lease, known.app)
     const result = await this.#bridge.request('read_text', {
-      executorId: lease.executorId,
-      target: this.#frameTarget(known),
+      ...this.#windowParams(lease, known),
       ref,
       maxChars: input.maxChars,
     })
@@ -984,14 +958,12 @@ export class DesktopCoordinator {
     this.#claim(lease, input.windowId)
     const ref =
       input.ref === undefined ? undefined : this.#recordOf(lease, input.windowId, input.ref)
-    this.#setTarget(lease, known.app)
     const scope = lease.observations.get(input.windowId)?.scope
     try {
       const result = await this.#bridge.request(
         'wait',
         {
-          executorId: lease.executorId,
-          target: this.#frameTarget(known),
+          ...this.#windowParams(lease, known),
           until: input.until,
           ...(scope !== undefined ? { root: scope.host } : {}),
           ...(ref !== undefined ? { ref } : {}),
@@ -1092,10 +1064,6 @@ export class DesktopCoordinator {
     lease.observations.clear()
     lease.images.clear()
     this.#leases.delete(lease.owner)
-    if (lease.target !== null) {
-      lease.target = null
-      this.#publishTargets()
-    }
     this.#bridge.settleExecutor(lease.executorId, '本次执行的电脑控制已经结束')
     const before = this.#bridge.host()
     if (!before) {
@@ -1133,26 +1101,6 @@ export class DesktopCoordinator {
       if (this.#owners.get(windowId) === lease) this.#owners.delete(windowId)
     }
     lease.windows.clear()
-  }
-
-  /**
-   * 写入本执行者的目标。`foreground` 是本次动作的回执；缺省表示本次只是读取，同一应用时沿用
-   * 最近一次动作的读数，更换应用时为后台。
-   *
-   * 每个执行者只写入自己的一项：调用方已取得该窗口，两个执行者不会互相覆盖。
-   */
-  #setTarget(lease: Lease, app: string, foreground?: boolean): void {
-    const current = lease.target
-    const same = current !== null && current.app === app
-    const next = foreground ?? (same && current.foreground)
-    if (same && current.foreground === next) return
-    lease.target = { app, foreground: next }
-    this.#publishTargets()
-  }
-
-  #publishTargets(): void {
-    const targets = this.targets()
-    for (const listener of [...this.#targetChanges]) listener(targets)
   }
 }
 

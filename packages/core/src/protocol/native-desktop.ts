@@ -771,5 +771,11 @@ export interface DesktopEventFrame {
   missing: DesktopGrant[]
 }
 
-/** 宿主发往服务端的帧。 */
-export type NativeDesktopUpFrame = DesktopHostReadyFrame | DesktopResultFrame | DesktopEventFrame
+/** 宿主发往服务端的帧。`desktop.foreground` 只更新在途请求，不代替终态回执。 */
+export type NativeDesktopUpFrame =
+  | DesktopHostReadyFrame
+  | DesktopResultFrame
+  | DesktopEventFrame
+  | (Pick<DesktopResultFrame, 'requestId' | 'connectionEpoch' | 'hostId' | 'hostEpoch'> & {
+      type: 'desktop.foreground'
+    })

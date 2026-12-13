@@ -18,7 +18,7 @@ import { NATIVE_DESKTOP_PATH } from '@qywork/core'
 import type { QyConfig } from '@qywork/runtime'
 import { ContentStore, contentPathFor, Store, upsertWorkspace } from '@qywork/store'
 import { serve } from '../server.ts'
-import { FakeDesktopHost, HOST_KEY, READY } from './fixtures.ts'
+import { FakeDesktopHost, HOST_KEY, READY, WINDOW } from './fixtures.ts'
 
 function config(desktopEnabled = true): QyConfig {
   return {
@@ -215,12 +215,12 @@ test('握手报告三项能力位，宿主连接之后由事件推送同一份�
     desktop: { connected: true, workerReady: true, authorized: true, missing: [] },
   })
 
-  // 当前操作的应用：执行者访问窗口时推送，释放时推送 null。
+  // 访问窗口时推送目标，撤销在途请求时推送空列表。
   const port = handle.desktop?.portFor('cv_a')
   const listing = port?.windows()
   host.reply(await host.next())
   await listing
-  // 有意不返回读取控件树的回执：目标在发送请求之前登记，界面无需等待响应即可显示操作对象。
+  // 不返回控件树回执，验证界面能在等待期间显示目标。
   const observing = port?.observe({ windowId: 'dw_1' }).catch(() => null)
   await host.next()
   const lastTargets = () =>
@@ -273,7 +273,7 @@ test('首次连接、补发与更换事件流后重连均恢复当前桌面目�
   host.reply(await host.next())
   await listing
   const observing = port?.observe({ windowId: 'dw_1' }).catch(() => null)
-  await host.next()
+  const request = await host.next()
 
   const snapshot = async (resume?: HelloFrame['resume']) => {
     const client = new WebSocket(
@@ -315,12 +315,10 @@ test('首次连接、补发与更换事件流后重连均恢复当前桌面目�
 
   const active = { conversationId: 'cv_wechat', app: '记事本', foreground: false }
   expect((await snapshot()).at(-1)?.targets).toEqual([active])
-  const releasing = port?.release()
+  host.settle(request, 'not_dispatched')
   await observing
-  host.reply(await host.next())
-  await releasing
 
-  // 补发的帧中包含旧目标；最后一帧必须是当前已释放的快照。
+  // 观察失败但本轮未结束。补发中包含旧目标，握手快照不再显示它。
   const replayed = await snapshot({ streamId: handle.bus.streamId, lastSeq: 0 })
   expect(
     replayed.some((event) => event.targets.some((t) => t.conversationId === 'cv_wechat')),
@@ -593,13 +591,7 @@ test('未配置前台开关时默认启用', async () => {
   await pending
 })
 
-/**
- * 运行态读数区分后台与前台。
- *
- * 只进不退：一次前台点击之后焦点已位于目标应用，之后的后台读取无法改变这一事实；
- * 执行者释放时与应用名一起清除。
- */
-test('前台接管之后运行态读数如实反映，释放时清除', async () => {
+test('前台占用只在对应请求期间广播，终态后迟到的通报不能恢复旧目标', async () => {
   const cfg = config()
   cfg.desktopForeground = true
   const handle = fresh(cfg)
@@ -629,9 +621,8 @@ test('前台接管之后运行态读数如实反映，释放时清除', async ()
 
   const targets = () => frames.map((f) => f.event).filter((e) => e?.type === 'desktop.target')
 
-  // 后台观察：目标已登记，但尚未前台接管。
-  const observing = port?.observe({ windowId: 'dw_1' }).catch(() => null)
-  await host.next()
+  const observing = port?.observe({ windowId: 'dw_1' })
+  const request = await host.next()
   await waitFor(() => targets().at(-1)?.targets.length === 1)
   expect(targets().at(-1)?.targets).toEqual([
     {
@@ -641,9 +632,43 @@ test('前台接管之后运行态读数如实反映，释放时清除', async ()
     },
   ])
 
-  const releasing = port?.release()
+  host.reply(request, {
+    observation: {
+      kind: 'tree',
+      window: WINDOW.handle,
+      capturedAt: 1,
+      completeness: { complete: true, visited: 0, filteredBy: [], truncatedBy: [] },
+      windowEnabled: true,
+      windowCovered: false,
+      nodeCount: 0,
+      nodes: [],
+    },
+  })
   await observing
+  await waitFor(() => targets().at(-1)?.targets.length === 0)
+
+  const acting = port?.act({ windowId: 'dw_1', action: { kind: 'type_text', text: 'a' } })
+  const frame = await host.next()
+  const notice = {
+    type: 'desktop.foreground' as const,
+    requestId: frame.requestId,
+    connectionEpoch: frame.connectionEpoch,
+    hostId: frame.hostId,
+    hostEpoch: frame.hostEpoch,
+  }
+  host.send({ ...notice, hostEpoch: frame.hostEpoch + 1 })
+  const probe = port?.windows()
   host.reply(await host.next())
-  await releasing
+  await probe
+  expect(handle.desktop?.targets()[0]?.foreground).toBe(false)
+  host.send(notice)
+  await waitFor(() => targets().at(-1)?.targets[0]?.foreground === true)
+  host.settle(frame, 'submitted')
+  await acting
+  host.send(notice)
+  const listingAfter = port?.windows()
+  host.reply(await host.next())
+  await listingAfter
+  expect(handle.desktop?.targets()).toEqual([])
   await waitFor(() => targets().at(-1)?.targets.length === 0)
 })

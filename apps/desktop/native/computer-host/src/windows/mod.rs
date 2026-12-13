@@ -95,7 +95,7 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::backend::{
-    self, wait_loop, ActRequest, Acted, Attempt, Backend, CaptureRequest, Job, Outcome, Probe,
+    self, wait_loop, ActRequest, Attempt, Backend, CaptureRequest, Job, Outcome, Probe,
     WaitRequest, Watch,
 };
 use crate::geometry::{ScreenPoint, ScreenRect};
@@ -391,7 +391,7 @@ impl Backend for Uia {
     /// 十三种动作共用这一条路径：定位、准入判定、可放弃等待的调用与动作后重读各只有
     /// 一处实现。按动作拆分为多条路径会使这四个环节各有一份副本。
     ///
-    /// **未派发时不重读**：重读结果会被调用方理解为动作已经发生。
+    /// 前台准备可能已切换窗口，即使后续输入被拒绝也要重读。
     ///
     /// 不要改为只读取目标所在的子树：调用方取得的重读结果即为其当前观察，只读取一部分时，
     /// 范围外的控件或者缺失，或者由调用方以旧节点补全，而旧节点的状态与可用动作
@@ -416,8 +416,19 @@ impl Backend for Uia {
             root: root.map(str::to_owned),
             ..Select::default()
         };
-        let reread = || self.read_tree(window, &scope, bounds, fg);
         let foreground_before = foreground::foreground_window();
+        let check_foreground = || {
+            if foreground::raised(window, foreground_before) {
+                crate::input::report_foreground();
+            }
+        };
+        let reread = || {
+            check_foreground();
+            let observed = self.read_tree(window, &scope, bounds, fg);
+            // 目标应用可能在处理窗口消息后异步成为前台窗口。
+            check_foreground();
+            observed
+        };
         // 前台准备可能已经还原窗口或改变焦点。请求的输入仍未派发，但观察必须重读。
         let refused = |reason| {
             let observed = if action.foreground_only() {
@@ -442,6 +453,7 @@ impl Backend for Uia {
         if let Err(reason) = foreground::prepare(window, action) {
             return refused(reason);
         }
+        check_foreground();
         // 不能把恢复窗口前的截图坐标用于恢复后的窗口。
         let shown = match image() {
             Ok(shown) => shown,
@@ -470,6 +482,7 @@ impl Backend for Uia {
                 if let Some(located) = located {
                     release_off_thread(located);
                 }
+                check_foreground();
                 (
                     Attempt::Called(outcome),
                     Err(TARGET_BLOCKED.to_owned()),
@@ -492,22 +505,6 @@ impl Backend for Uia {
     /// 连接超时后才返回，再下一次才恢复正常**（实测 2010 ms 失败、随后成功）。本函数的调用即承担
     /// 这一代价，由 worker 在回执发出之后执行：留给调用方承担时，其下一次观察得到的
     /// 是一次本不应出现的超时失败。
-    /// 前台的判据是两项事实：本次请求经 `SendInput` 注入了事件，或系统前台窗口转到了目标窗口。
-    /// 窗口消息与控件接口不改变这两项；目标应用自行成为前台时由第二项计入。
-    ///
-    /// 不要改为按动作种类判定：一般窗口上的指针与键盘动作经窗口消息投递，不占用前台。
-    fn act_reported(&self, req: &ActRequest<'_>, stop: &dyn Fn() -> bool) -> Acted {
-        let before = foreground::foreground_window();
-        let injected = sink::injected();
-        let (attempt, observed) = self.act(req, stop);
-        let foreground = sink::injected() != injected || foreground::raised(req.window, before);
-        Acted {
-            attempt,
-            observed,
-            foreground,
-        }
-    }
-
     fn drain_provider(&self, window: i64) {
         let _ = self.window_element(window, &self.nav_cache);
     }

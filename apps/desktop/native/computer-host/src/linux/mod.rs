@@ -246,7 +246,10 @@ impl Backend for Atspi {
         if req.action.foreground_only() {
             return match self.act_foreground(req, stop) {
                 Attempt::Refused(reason) => refused(reason),
-                called => (called, self.reread(req)),
+                called => {
+                    crate::input::report_foreground();
+                    (called, self.reread(req))
+                }
             };
         }
         let Some(reference) = req.reference else {

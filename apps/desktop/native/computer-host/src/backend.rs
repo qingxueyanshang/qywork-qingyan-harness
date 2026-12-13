@@ -51,25 +51,12 @@ pub trait Backend: Sized {
     ///
     /// 纯准入拒绝无需重读；前台准备可能已还原窗口或改变焦点，其后的拒绝同样需要重读。
     /// 观察与所请求动作的派发事实相互独立。`stop` 供派发中途可中止的动作（拖拽）逐段查询。
+    /// 占用前台时调用 `input::report_foreground`，窗口消息与控件接口不按动作名称推断。
     fn act(
         &self,
         req: &ActRequest<'_>,
         stop: &dyn Fn() -> bool,
     ) -> (Attempt, Result<Observation, String>);
-
-    /// 执行一个动作，并报告本次请求是否占用了用户的前台。服务循环只调用本方法。
-    ///
-    /// 默认实现适用于前台动作一律先提升目标窗口、再经系统输入派发的平台（macOS、Linux）：
-    /// 前台动作的调用已发出即占用前台。指针与键盘可经窗口消息投递的平台（Windows）按实际投递覆盖本方法。
-    fn act_reported(&self, req: &ActRequest<'_>, stop: &dyn Fn() -> bool) -> Acted {
-        let (attempt, observed) = self.act(req, stop);
-        let foreground = req.action.foreground_only() && matches!(attempt, Attempt::Called(_));
-        Acted {
-            attempt,
-            observed,
-            foreground,
-        }
-    }
 
     fn read_text(&self, window: i64, reference: &str, max_chars: u32)
         -> Result<Observation, String>;

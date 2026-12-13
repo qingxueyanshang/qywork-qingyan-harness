@@ -571,6 +571,12 @@ impl DesktopHost {
                 self.access_changed(notice.access);
                 return;
             }
+            Ok(WorkerLine::Foreground { id }) => {
+                if let Some(frame) = self.foreground_frame(&id) {
+                    self.send_frame(&frame);
+                }
+                return;
+            }
             Err(e) => {
                 log::warn!("无法识别的 worker 回执：{e}");
                 return;
@@ -604,6 +610,21 @@ impl DesktopHost {
         };
         let frame = relay(request_id, &binding, response, |handle, pid| self.identify(handle, pid));
         self.send_frame(&frame);
+    }
+
+    /// 按原请求的身份转发前台通报。已撤销的请求不再上报。
+    fn foreground_frame(&self, id: &str) -> Option<serde_json::Value> {
+        let state = self.state.lock().expect("桌面宿主状态锁被污染");
+        let Origin::Server { request_id, binding, .. } = &state.pending.get(id)?.origin else {
+            return None;
+        };
+        Some(serde_json::json!({
+            "type": "desktop.foreground",
+            "requestId": request_id,
+            "connectionEpoch": binding.connection_epoch,
+            "hostId": binding.host_id,
+            "hostEpoch": binding.host_epoch,
+        }))
     }
 
     /// 授权事实发生变化：记录该事实，worker 已就绪时发送一条状态事件。
@@ -1079,6 +1100,30 @@ mod tests {
             }
             assert_eq!(peer.join().unwrap(), if worker_first { vec![true] } else { vec![false, true] });
         }
+    }
+
+    #[test]
+    fn foreground_notice_uses_pending_identity_without_settling_the_request() {
+        let h = host();
+        let line = r#"{"foregroundRequest":"w7"}"#;
+        let WorkerLine::Foreground { id } = serde_json::from_str(line).unwrap() else {
+            panic!("前台通报应当独立于终态回执");
+        };
+        h.state.lock().unwrap().pending.insert(id.clone(), Pending {
+            origin: Origin::Server {
+                request_id: "dr_8".to_owned(),
+                executor_id: "dx_1".to_owned(),
+                binding: Binding { host_id: "h1".to_owned(), connection_epoch: 3, host_epoch: 2 },
+            },
+            written: true,
+        });
+        h.on_worker_response(line);
+        assert_eq!(h.foreground_frame(&id), Some(serde_json::json!({
+            "type": "desktop.foreground", "requestId": "dr_8", "hostId": "h1",
+            "connectionEpoch": 3, "hostEpoch": 2
+        })));
+        h.on_worker_response(r#"{"id":"w7","dispatch":"submitted","foreground":true}"#);
+        assert!(h.foreground_frame(&id).is_none());
     }
 
     /// 授权事实只来自 worker：握手回执中的授权事实与之后的授权通报；worker 退出后恢复为缺省值。
