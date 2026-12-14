@@ -88,6 +88,16 @@ describe('画布服务：写入', () => {
     }
   })
 
+  test('写入期间读取同一画布，按提交顺序取得完整文档', async () => {
+    const root = await workspace()
+    const { svc } = service()
+    const write = svc.docs.apply(root, PATH, [{ op: 'add_file', path: '角色/0.png', name: '画面' }])
+    const read = svc.docs.read(root, PATH)
+    const [saved, view] = await Promise.all([write, read])
+    expect(view.doc.nodes).toEqual(saved.doc.nodes)
+    expect(view.doc.nodes[0]?.name).toBe('画面')
+  })
+
   test('两次操作之间外部改写文件，第二次基于新内容', async () => {
     const root = await workspace()
     const { svc } = service()
