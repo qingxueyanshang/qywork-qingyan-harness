@@ -8,7 +8,7 @@
  * 结果只返回产物的工作区路径，不含字节：用户点击路径在右侧预览中查看，模型需要查看图片时自行调用 `read_file`。
  */
 
-import { lstat, mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, open, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, parse, resolve } from 'node:path'
 import {
   mediaDurationOfFile,
@@ -276,7 +276,7 @@ async function updateRecord(recordPath: string, patch: Partial<TaskRecord>): Pro
   const temp = `${recordPath}.${crypto.randomUUID()}.tmp`
   try {
     await writeFile(temp, `${JSON.stringify({ ...record, ...patch }, null, 2)}\n`, { flag: 'wx' })
-    await rename(temp, recordPath)
+    await renameWithRetry(temp, recordPath)
   } finally {
     await rm(temp, { force: true })
   }
