@@ -35,6 +35,7 @@ async function resetStore() {
   }
   store.setState({
     activeConversation: null,
+    connection: 'connecting',
     busyConversations: [],
     views: {},
     todos: [],
@@ -49,13 +50,46 @@ let sendBefore: ((cmd: never) => void) | null = null
 
 const CV = 'cv_chip'
 const OTHER = 'cv_wechat'
-const targetFrame = (
-  target: DesktopTargetEvent['targets'][number] | null,
-): EventEnvelope<DesktopTargetEvent> => ({
-  seq: 3,
-  at: 0,
-  event: { type: 'desktop.target', targets: target ? [target] : [] },
-})
+function toolFrame(toolName: string, head: string, stepId = toolName) {
+  return {
+    seq: 3,
+    at: 0,
+    conversationId: CV,
+    event: {
+      type: 'tool.started',
+      runId: 'run_now',
+      stepId,
+      toolName,
+      toolCallId: stepId,
+      action: { head, kind: 'call', verb: '操作', object: null, target: null },
+      args: {},
+      batchId: stepId,
+      waveIndex: 0,
+      callIndex: 0,
+    },
+  } as never
+}
+
+function completeTool(stepId: string) {
+  return {
+    seq: 4,
+    at: 0,
+    conversationId: CV,
+    event: {
+      type: 'tool.finished',
+      runId: 'run_now',
+      stepId,
+      toolCallId: stepId,
+      status: 'success',
+      durationMs: 1,
+      outcome: { status: 'success', executed: true, message: '完成' },
+    },
+  } as never
+}
+
+function targets(...targets: DesktopTargetEvent['targets']): EventEnvelope<DesktopTargetEvent> {
+  return { seq: 5, at: 0, event: { type: 'desktop.target', targets } }
+}
 
 async function mount() {
   const { render } = await import('solid-js/web')
@@ -78,6 +112,7 @@ async function afterPreviousRun() {
   store.client.send = () => true
   store.setState({
     activeConversation: CV,
+    connection: 'ready',
     views: {
       [CV]: {
         transcript: [],
@@ -105,9 +140,9 @@ async function afterPreviousRun() {
   return store
 }
 
-const startedFrame = (runId: string) =>
+const startedFrame = (runId: string, seq = 1) =>
   ({
-    seq: 1,
+    seq,
     at: 0,
     conversationId: CV,
     event: {
@@ -138,80 +173,181 @@ const finishedFrame = (runId: string) =>
   }) as never
 
 describe('整轮状态条随轮次显示，不随忙碌状态显示', () => {
-  test('后台会话操作 QQ 时，当前会话的运行条不显示它的目标', async () => {
+  test('短动作、读取、等待和思考均保持同一操作提示，前后台切换只更新悬停详情', async () => {
     const store = await afterPreviousRun()
-    store.sendMessage('接着干')
+    const { flushPace } = await import('../lib/store/events/pace.ts')
+    store.sendMessage('继续')
     store.applyEvent(startedFrame('run_now'))
-    const { host, dispose } = await mount()
-    try {
-      store.applyEvent(targetFrame({ app: 'QQ.exe', foreground: false, conversationId: OTHER }))
-      expect(host.textContent).toContain('已完成 1 / 2')
-      expect(host.textContent).not.toContain('QQ.exe')
-      store.setState('todos', [])
-      expect(host.textContent).toBe('')
-    } finally {
-      dispose()
-      await resetStore()
-    }
-  })
-
-  test('切换到操作所属会话时立即显示，切换离开后不显示其他会话的目标，后台释放后切回不残留', async () => {
-    const store = await afterPreviousRun()
-    store.applyEvent(startedFrame('run_now'))
-    store.setState('busyConversations', [CV, OTHER])
     store.setState('todos', [])
-    store.applyEvent(targetFrame({ conversationId: OTHER, app: 'QQ.exe', foreground: true }))
-    const selectRunning = (id: string) => {
-      store.setState('activeConversation', id)
-      // 切换会话会重建 view；此处补入历史加载返回的运行开始时间。
-      store.setState('views', id, 'runStartedAt', 1)
-    }
     const { host, dispose } = await mount()
     try {
+      const mood = store.petMood()
+      const current = () => host.querySelector<HTMLElement>('.run-target')
+      const bg = { conversationId: CV, app: 'msedge.exe', foreground: false }
+      store.applyEvent(targets({ ...bg, conversationId: OTHER, foreground: true }))
       expect(host.textContent).toBe('')
-      selectRunning(OTHER)
-      expect(host.textContent).toBe('正在前台操作 QQ.exe')
-      selectRunning(CV)
+      store.applyEvent(targets())
+      store.applyEvent(toolFrame('load_tool', '工具加载'))
       expect(host.textContent).toBe('')
-      store.applyEvent(targetFrame(null))
-      selectRunning(OTHER)
+      store.applyEvent(toolFrame('desktop_windows', '电脑控制'))
+      const node = current()
+      expect(node?.textContent).toBe('正在操作电脑')
+      store.applyEvent(completeTool('desktop_windows'))
+      for (const name of [
+        'desktop_observe',
+        'desktop_act',
+        'desktop_act_sequence',
+        'desktop_wait',
+      ]) {
+        store.applyEvent(toolFrame(name, '电脑控制'))
+        expect(current()).toBe(node)
+        store.applyEvent(targets(bg))
+        expect(current()?.dataset.tip).toBe('正在后台操作 msedge.exe')
+        store.applyEvent(targets({ ...bg, foreground: true }, { ...bg, app: '编辑器.exe' }))
+        expect(current()?.dataset.tip).toBe('正在前台操作 msedge.exe')
+        expect(store.petMood()).toBe('desktop')
+        store.applyEvent(targets())
+        expect(store.petMood()).toBe(mood)
+        expect(current()?.dataset.tip).toBeUndefined()
+        store.applyEvent(completeTool(name))
+        expect(current()).toBe(node)
+        expect(host.textContent).toBe('正在操作电脑')
+      }
+      store.applyEvent({
+        seq: 6,
+        at: 0,
+        conversationId: CV,
+        event: {
+          type: 'thinking.delta',
+          stepId: 'think',
+          runId: 'run_now',
+          delta: '下一步',
+          at: 0,
+        },
+      } as never)
+      flushPace()
+      store.applyEvent(toolFrame('write_todos', '待办管理'))
+      store.applyEvent(toolFrame('read_resource', '会话读取'))
+      store.applyEvent(toolFrame('load_tool', '工具加载', 'load_again'))
+      expect(current()).toBe(node)
+      store.applyEvent(toolFrame('browser_navigate', '网页控制'))
+      expect(current()).toBe(node)
+      expect(host.textContent).toBe('正在操作网页')
+      store.applyEvent(completeTool('browser_navigate'))
+      store.applyEvent(toolFrame('browser_wait', '网页控制'))
+      store.applyEvent(completeTool('browser_wait'))
+      expect(current()).toBe(node)
+      store.applyEvent({
+        seq: 7,
+        at: 0,
+        conversationId: CV,
+        event: { type: 'text.delta', stepId: 'reply', runId: 'run_now', delta: '操作完成', at: 0 },
+      } as never)
+      flushPace()
       expect(host.textContent).toBe('')
-
-      // 同一应用的执行会话改变时，归属必须同步更新。
-      store.applyEvent(targetFrame({ conversationId: CV, app: 'QQ.exe', foreground: false }))
-      expect(host.textContent).toBe('')
-      selectRunning(CV)
-      expect(host.textContent).toBe('正在后台操作 QQ.exe')
-      store.applyEvent(targetFrame(null))
-      expect(host.textContent).toBe('')
+      expect(host.querySelectorAll('.run-status')).toHaveLength(0)
     } finally {
       dispose()
       await resetStore()
     }
   })
 
-  test('同一轮中前台操作结束立即恢复后台目标，全部请求结束后仅保留待办并恢复宠物', async () => {
+  test('转为其他工作时只撤下操作提示，上一轮的操作不延续到下一轮', async () => {
     const store = await afterPreviousRun()
     store.sendMessage('继续')
     store.applyEvent(startedFrame('run_now'))
     const { host, dispose } = await mount()
     try {
-      const mood = store.petMood()
-      const foreground = { conversationId: CV, app: '浏览器.exe', foreground: true }
-      const background = { conversationId: CV, app: '编辑器.exe', foreground: false }
-      const frame = targetFrame(null)
-      frame.event.targets = [foreground, background]
-      store.applyEvent(frame)
-      expect(host.textContent).toContain('正在前台操作 浏览器.exe')
-      expect(store.petMood()).toBe('desktop')
-      store.applyEvent(targetFrame(background))
-      expect(host.textContent).toContain('正在后台操作 编辑器.exe')
-      expect(store.petMood()).toBe(mood)
-      store.applyEvent(targetFrame(null))
-      expect(store.isRunning()).toBe(true)
+      const progress = host.querySelector('.run-jump')
+      store.applyEvent(toolFrame('browser_tabs', '网页控制'))
+      expect(host.textContent).toBe('正在操作网页·已完成 1 / 2')
+      store.applyEvent(completeTool('browser_tabs'))
+      expect(host.textContent).toContain('正在操作网页')
+      store.applyEvent(toolFrame('run_command', '命令执行'))
       expect(host.textContent).toBe('已完成 1 / 2')
-      expect(store.petMood()).toBe(mood)
+      expect(host.querySelector('.run-jump')).toBe(progress)
+      store.applyEvent(toolFrame('desktop_observe', '电脑控制'))
+      expect(host.textContent).toContain('正在操作电脑')
+      store.applyEvent(finishedFrame('run_now'))
+      expect(host.textContent).toBe('')
+      store.applyEvent(startedFrame('run_next', 8))
+      expect(host.textContent).toBe('已完成 1 / 2')
     } finally {
+      dispose()
+      await resetStore()
+    }
+  })
+
+  test('切换会话只显示所属轮次的操作，断线、报错和停止时撤下', async () => {
+    const store = await afterPreviousRun()
+    const { onConnectionState } = await import('../lib/store/connection.ts')
+    const api = store.client.api
+    store.sendMessage('继续')
+    store.applyEvent(startedFrame('run_now'))
+    store.setState({ todos: [], busyConversations: [CV, OTHER] })
+    const { host, dispose } = await mount()
+    try {
+      store.applyEvent(toolFrame('desktop_observe', '电脑控制'))
+      expect(host.textContent).toBe('正在操作电脑')
+      store.setState('activeConversation', OTHER)
+      store.setState('views', OTHER, 'runStartedAt', 1)
+      expect(host.textContent).toBe('')
+      store.setState('activeConversation', CV)
+      const step = {
+        id: 'tab',
+        kind: 'tool_action',
+        status: 'success',
+        runId: 'run_now',
+        toolName: 'browser_act',
+        payload: {
+          kind: 'tool_result',
+          action: { head: '网页控制', verb: '点击', kind: 'call', object: null, target: null },
+          outcome: { status: 'success' },
+        },
+      }
+      store.client.api = async <T,>() =>
+        ({
+          messages: [{ id: 'm', role: 'user', content: '继续', createdAt: 0 }],
+          runs: [
+            {
+              id: 'run_now',
+              userMessageId: 'm',
+              status: 'running',
+              createdAt: 1,
+              finishedAt: null,
+            },
+          ],
+          steps: [step, { kind: 'thinking', id: 'think', runId: 'run_now', content: '下一步' }],
+          todos: [],
+          workflowStarts: [],
+          earlierTurns: [],
+          nextCursor: null,
+          live: { runId: 'run_now', seq: 6, request: null },
+        }) as T
+      await store.loadConversationView(CV)
+      expect(host.textContent).toBe('正在操作网页')
+      store.applyEvent(targets({ conversationId: CV, app: 'msedge.exe', foreground: true }))
+      onConnectionState('reconnecting')
+      expect(host.textContent).toBe('')
+      expect(store.petMood()).not.toBe('desktop')
+      store.setState('connection', 'ready')
+      expect(host.textContent).toBe('正在操作网页')
+      store.applyEvent({
+        seq: 9,
+        at: 0,
+        conversationId: CV,
+        event: { type: 'run.error', runId: 'run_now', code: 'internal_error', message: '失败' },
+      } as never)
+      expect(host.textContent).toBe('')
+      store.setState('views', CV, 'error', null)
+      store.applyEvent({
+        seq: 10,
+        at: 0,
+        event: { type: 'conversation.busy', conversationId: CV, busy: false },
+      } as never)
+      expect(host.textContent).toBe('')
+    } finally {
+      store.client.api = api
       dispose()
       await resetStore()
     }
@@ -368,13 +504,7 @@ describe('整轮状态条随轮次显示，不随忙碌状态显示', () => {
           runId: 'run_now',
         },
       } as never)
-      store.setState('desktopTargets', [
-        {
-          conversationId: CV,
-          app: 'Microsoft Visual Studio Code - Workspace',
-          foreground: true,
-        },
-      ])
+      store.applyEvent(toolFrame('desktop_act', '电脑控制'))
       const chip = host.querySelector<HTMLElement>('.changes-chip')!
       const chipCss = window.getComputedStyle(chip)
       expect(chipCss.whiteSpace).toBe('nowrap')

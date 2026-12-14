@@ -227,6 +227,7 @@ export {
   type ChangesView,
   type ChangeTurn,
   type ConversationView,
+  controlPhase,
   conversationRunClosed,
   dropView,
   hasRun,

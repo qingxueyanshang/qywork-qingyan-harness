@@ -690,6 +690,7 @@ function stepToItems(s: Step): TranscriptItem[] {
         id: s.id,
         kind: 'tool',
         text: '',
+        toolRunId: s.runId,
         toolName: s.toolName ?? '',
         ...(p?.action ? { action: p.action } : {}),
         ...(p?.args ? { args: p.args } : {}),

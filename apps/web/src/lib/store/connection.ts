@@ -21,7 +21,12 @@ import { reloadActiveConversation } from './views/history.ts'
  */
 export function onConnectionState(s: ConnectionState, detail?: string): void {
   const previous = state.connection
-  setState({ connection: s, connectionDetail: detail ?? '' })
+  // 断线后无法确认动作仍在执行。重连时由握手后的目标快照恢复。
+  setState({
+    connection: s,
+    connectionDetail: detail ?? '',
+    ...(s !== 'ready' && { desktopTargets: [] }),
+  })
   if ((s === 'unauthorized' || s === 'reconnecting') && window.parent !== window) {
     window.parent.postMessage({ type: 'qywork.connection', state: s }, '*')
   }

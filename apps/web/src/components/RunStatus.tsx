@@ -2,6 +2,7 @@ import { todoProgress } from '@qywork/core'
 import { Show } from 'solid-js'
 import {
   activeDesktopTarget,
+  controlPhase,
   hasRunStatus,
   openPanel,
   runFileChanges,
@@ -35,11 +36,16 @@ import { IconSpinner } from './Icons.tsx'
  *
  * 三段各自的显示条件：
  *
- * - **目标应用**：仅显示当前会话的在途窗口请求。宿主确认占用前台时显示前台操作。
+ * - **操作阶段**：当前会话正在操作电脑或网页。窗口请求只更新悬停详情。
  * - **进度**：是否还有未完成的条目，而不是清单是否非空。全部完成后不显示：它回答的是剩余进度。
  * - **文件**：本轮的读数，`run.started` 时清空。新建后又删除的文件不计入，与变更页一致。
  */
 export function RunStatus() {
+  const detail = () => {
+    const target = controlPhase() === 'desktop' ? activeDesktopTarget() : null
+    if (!target) return undefined
+    return `${target.foreground ? '正在前台操作' : '正在后台操作'} ${target.app}`
+  }
   const todos = () => state.todos
   const progress = () => todoProgress(todos())
   const inProgress = () => todos().some((t) => t.status !== 'completed')
@@ -52,22 +58,15 @@ export function RunStatus() {
     <Show when={hasRunStatus()}>
       <div class="run-status">
         <div class="changes-chip">
-          {/* 目标应用没有可跳转的页面，因此显示为文字而不是按钮。 */}
-          <Show when={activeDesktopTarget()}>
-            {(target) => {
-              const label = () =>
-                `${target().foreground ? '正在前台操作' : '正在后台操作'} ${target().app}`
-              return (
-                <span class="run-target" data-tip={label()}>
-                  {label()}
-                </span>
-              )
-            }}
-          </Show>
-          <Show when={activeDesktopTarget() && (inProgress() || files().length > 0)}>
-            <span class="sep" aria-hidden="true">
-              ·
+          <Show when={controlPhase()}>
+            <span class="run-target" data-tip={detail()}>
+              {controlPhase() === 'desktop' ? '正在操作电脑' : '正在操作网页'}
             </span>
+            <Show when={inProgress() || files().length > 0}>
+              <span class="sep" aria-hidden="true">
+                ·
+              </span>
+            </Show>
           </Show>
           <Show when={inProgress()}>
             <IconSpinner size={12} />

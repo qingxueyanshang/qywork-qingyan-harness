@@ -3,7 +3,7 @@
  * 未嵌入或其他连接状态时不发送。
  */
 
-import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { afterAll, beforeAll, expect, spyOn, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 
 let connection: typeof import('./connection.ts')
@@ -29,14 +29,23 @@ function withParent(parent: unknown, run: () => void): void {
   }
 }
 
-test('嵌在 iframe 中、握手被拒或断线重连时通知上层页面，消息只含状态名', () => {
+test('嵌在 iframe 中、握手被拒或断线重连时通知上层页面，消息只含状态名', async () => {
   const sent: unknown[] = []
-  withParent({ postMessage: (message: unknown) => sent.push(message) }, () => {
-    connection.onConnectionState('connecting')
-    connection.onConnectionState('ready')
-    connection.onConnectionState('reconnecting')
-    connection.onConnectionState('unauthorized', '令牌无效')
-  })
+  // 进入 ready 时会发送连接日志，测试不向本机服务发请求。
+  const { client } = await import('./client.ts')
+  const api = spyOn(client, 'api').mockResolvedValue(undefined)
+  try {
+    withParent({ postMessage: (message: unknown) => sent.push(message) }, () => {
+      connection.onConnectionState('connecting')
+      connection.onConnectionState('ready')
+      connection.onConnectionState('reconnecting')
+      connection.onConnectionState('unauthorized', '令牌无效')
+    })
+    // 上报期间产生的记录在当前批次返回后发送。
+    await Promise.resolve()
+  } finally {
+    api.mockRestore()
+  }
   expect(sent).toEqual([
     { type: 'qywork.connection', state: 'reconnecting' },
     { type: 'qywork.connection', state: 'unauthorized' },

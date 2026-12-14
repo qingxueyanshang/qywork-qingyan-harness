@@ -35,7 +35,7 @@ import type {
   TransferReading,
   WorkflowProjection,
 } from '@qywork/core'
-import { type FoldedFileChange, foldFileChanges } from '@qywork/core'
+import { categoryOfHead, type FoldedFileChange, foldFileChanges } from '@qywork/core'
 import { createStore, produce } from 'solid-js/store'
 import type { ConnectionState } from '../client.ts'
 
@@ -128,6 +128,7 @@ export interface TranscriptItem {
   /** 工具卡已从历史页恢复到的事件序号；其他页、其他卡片不共用。 */
   toolSnapshotSeq?: number
   /** kind='tool' 专有 */
+  toolRunId?: string
   toolName?: string
   action?: ActionDescriptor
   /**
@@ -428,7 +429,7 @@ export interface AppState {
   /** 本轮的每一次写入，按到达顺序排列；净效果由 `foldFileChanges` 折叠计算，与变更页口径相同。 */
   fileChanges: FileChange[]
   git: Omit<GitStateEvent, 'type'> | null
-  /** 在途桌面请求的完整快照，保留后台会话的目标，切回时立即可读。 */
+  /** 在途窗口请求只用于操作详情与宠物的前台占用状态。 */
   desktopTargets: DesktopTargetEvent['targets']
 }
 
@@ -533,8 +534,24 @@ export function isConversationRunning(id: string | null): boolean {
 }
 
 /**
- * 同一会话的并行请求优先显示占用前台的目标，同类取最后发出的请求。
+ * 以当前轮次最近一项实际工作判定操作阶段，不随单个请求结束而清除。
+ * 思考、加载工具、读取回执和更新进度不切换工作。正文或另一类工作结束该阶段。
  */
+export function controlPhase(): 'desktop' | 'browser' | null {
+  const v = view()
+  if (state.connection !== 'ready' || !v.runId || v.error || !isRunning()) return null
+  for (let i = v.transcript.length - 1; i >= 0; i--) {
+    const item = v.transcript[i]!
+    if (item.kind === 'thinking' || item.kind === 'compaction' || item.kind === 'receipt') continue
+    if (item.kind !== 'tool' || item.toolRunId !== v.runId) return null
+    const category = categoryOfHead(item.action?.head)
+    if (category === 'tool_load' || category === 'context' || category === 'planning') continue
+    return category === 'desktop' || category === 'browser' ? category : null
+  }
+  return null
+}
+
+/** 当前会话的在途窗口请求，优先显示宿主确认的前台目标。 */
 export function activeDesktopTarget(): DesktopTargetEvent['targets'][number] | null {
   const targets = state.desktopTargets.filter((t) => t.conversationId === state.activeConversation)
   return targets.findLast((t) => t.foreground) ?? targets.at(-1) ?? null
@@ -550,7 +567,7 @@ export function runFileChanges(): FoldedFileChange[] {
 }
 
 /**
- * 本轮是否显示整轮状态条：存在未完成的待办、本轮修改过文件，或正在操作某个桌面应用。
+ * 本轮是否显示整轮状态条：存在未完成的待办、本轮修改过文件，或处于电脑、网页操作阶段。
  *
  * 只决定 `RunStatus` 是否挂载。会话流的底部留白不读取它：留白始终容纳状态条，
  * 按它切换时，状态条在一轮中途出现或消失会使贴底的正文与读数条整体上下移动。
@@ -561,7 +578,7 @@ export function hasRunStatus(): boolean {
     view().runStartedAt !== null &&
     (state.todos.some((t) => t.status !== 'completed') ||
       runFileChanges().length > 0 ||
-      activeDesktopTarget() !== null)
+      controlPhase() !== null)
   )
 }
 

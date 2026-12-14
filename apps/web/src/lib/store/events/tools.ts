@@ -26,6 +26,7 @@ export const toolEvents = handlers({
             id: ev.stepId,
             kind: 'tool',
             text: '',
+            toolRunId: ev.runId,
             toolName: ev.toolName,
             action: ev.action,
             args: ev.args,
