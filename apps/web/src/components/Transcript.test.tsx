@@ -829,11 +829,11 @@ test('主会话与子会话状态行按真实参数进度显示，退避与重�
     expect(notes()).toEqual(['等待响应 · 31 秒', '等待响应 · 31 秒'])
     expect(host.querySelector('.fold-label')?.textContent).toContain('思考中')
     progress(ids[0]!)
-    expect(notes()[0]).toBe('正在执行…')
+    expect(notes()[0]).toBe('正在生成…')
     expect(notes()[1]).toBe('等待响应 · 31 秒')
     expect(store.viewOf(ids[0]!).transcript).toHaveLength(0)
     progress(ids[1]!)
-    expect(notes()).toEqual(['正在执行…', '正在执行…'])
+    expect(notes()).toEqual(['正在生成…', '正在生成…'])
     expect(host.querySelector('.fold-label')?.textContent).toContain('已思考')
 
     silent(ids[0]!)
@@ -888,7 +888,7 @@ test('主会话与子会话状态行按真实参数进度显示，退避与重�
     expect(notes()[0]).toMatch(/^第 1\/5 次重试 · 等待响应 · 4[45] 秒$/)
     store.setState('views', ids[0]!, 'request', 'headersAt', Date.now())
     progress(ids[0]!)
-    expect(notes()[0]).toBe('正在执行…')
+    expect(notes()[0]).toBe('正在生成…')
 
     // 重发用尽之后等待服务恢复：不显示第几次重试，按恢复阶段的最长等待倒计时。
     store.applyEvent({
@@ -986,12 +986,12 @@ test('主会话与子会话状态行按真实参数进度显示，退避与重�
     progress(ids[0]!)
     transfer('returning', waitingSince)
     expect(tip()).toBe('正在接收调用参数，工具尚未启动')
-    expect(notes()[0]).toBe('正在执行…')
-    // 只有参数也停止到达才计入静默；再次收到参数即恢复执行状态。
+    expect(notes()[0]).toBe('正在生成…')
+    // 参数停止到达才计入静默；再次收到参数即恢复生成状态。
     store.setState('views', ids[0]!, 'request', 'lastContentAt', Date.now() - 36_000)
     expect(notes()[0]).toMatch(/^等待响应 · 3[56] 秒$/)
     progress(ids[0]!)
-    expect(notes()[0]).toBe('正在执行…')
+    expect(notes()[0]).toBe('正在生成…')
     const reason = `连接被关闭：${'请求详情'.repeat(50)}`
     store.applyEvent({
       at: Date.now(),
@@ -1039,7 +1039,7 @@ test('主会话与子会话状态行按真实参数进度显示，退避与重�
     store.setState('connection', 'reconnecting')
     expect(notes()).toEqual([])
     store.setState('connection', 'ready')
-    expect(notes()).toEqual(['正在执行…', '正在执行…'])
+    expect(notes()).toEqual(['正在执行…', '正在生成…'])
     expect(tip()).toBe('工具正在运行')
   } finally {
     dispose()

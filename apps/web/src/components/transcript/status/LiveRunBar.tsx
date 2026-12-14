@@ -33,8 +33,8 @@ function compacting(conversationId: string): boolean {
  * 该字段描述阶段，不描述动作。工具分组标题按开头计数（「文件读写 3 次，命令执行 1 次」），
  * 两者粒度不同、内容不重复。
  *
- * 工具调用从收到参数开始归入「正在执行」。只有工具已启动时才按运行中的工具卡片显示，
- * 此时不按模型输出间隔计时；已完成的卡片不能覆盖下一次请求的状态。
+ * 接收调用参数时显示「正在生成」。工具启动后才显示「正在执行」，不再按模型输出间隔计时。
+ * 已完成的工具卡片不能覆盖下一次请求的状态。
  *
  * 请求从发出时计时，等待响应从云端发起上游请求时计时。没有云端读数时沿用响应头作为分界。
  * 已有输出时才按 `lastContentAt` 计算内容间隔。缺少时刻时不显示秒数。
@@ -60,7 +60,7 @@ function liveStatus(now: number, conversationId: string): string | { text: strin
 
   const req = current.request
   // 刷新期间参数事件可能先于请求快照到达。快照到达后以本次请求的内容类别和时刻为准。
-  const toolCall = { text: '正在执行…', tip: '正在接收调用参数，工具尚未启动' }
+  const toolCall = { text: '正在生成…', tip: '正在接收调用参数，工具尚未启动' }
   if (!req) return current.generatingToolCall ? toolCall : '正在请求…'
   // 等待服务恢复阶段的序号按恢复阶段计数，显示为第几次重试会与快速重发的次数混淆。
   const waiting = (message: string, progress?: string) => {
