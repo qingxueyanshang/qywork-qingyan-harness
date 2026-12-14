@@ -1,5 +1,5 @@
 import {
-  catalogPrefixOf,
+  catalogBaseOf,
   identifyMediaModel,
   type MediaKind,
   type MediaOutput,
@@ -204,8 +204,7 @@ export function ModelSettings() {
    * 在此处另存窗口与价格会形成第二份记录。
    *
    * 按名称识别为生成模型时（`identifyMediaModel`）添加为生成模型，此后以保存的接入方式为准；
-   * 该类别尚无默认模型时，它成为默认模型。其余 id 添加为对话模型；不在模型库中而以内置型号 id 为前缀时
-   * （`catalogPrefixOf`），该 id 写入模型库覆盖的对应型号，与拉取模型的预选相同。
+   * 该类别尚无默认模型时，它成为默认模型。其余 id 添加为对话模型，按拉取时的规则写入对应型号。
    */
   const addModel = (provider: string, id: string) => {
     const base = config()
@@ -244,9 +243,9 @@ export function ModelSettings() {
       return
     }
     const builtin = (modelCatalog()?.library ?? []).flatMap((v) =>
-      v.models.flatMap((m) => (m.builtin ? [m.id] : [])),
+      v.models.filter((m) => m.builtin),
     )
-    const prefix = builtin.includes(id) ? undefined : catalogPrefixOf(id, builtin)
+    const catalogId = catalogBaseOf(id, builtin)
     void replaceConfig((cur) => {
       const owner = cur.providers[provider]
       if (!owner || id in owner.models) return null
@@ -257,8 +256,8 @@ export function ModelSettings() {
           ...cur.providers,
           [provider]: { ...owner, models: { ...owner.models, [id]: {} } },
         },
-        ...(prefix
-          ? { catalog: { ...cur.catalog, [key]: { ...cur.catalog?.[key], base: prefix } } }
+        ...(catalogId
+          ? { catalog: { ...cur.catalog, [key]: { ...cur.catalog?.[key], base: catalogId } } }
           : {}),
         // 没有默认对话模型时，添加的模型成为默认模型。已有默认模型时不改变它。
         ...(cur.active ? {} : { active: { provider, model: id } }),

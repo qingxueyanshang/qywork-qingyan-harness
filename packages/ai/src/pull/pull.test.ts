@@ -314,6 +314,34 @@ test('型号列表中以模型库 id 为前缀的对话型号归入对话，对�
   expect(by.get('gemini-4-argonx')).toEqual({ id: 'gemini-4-argonx', output: 'unknown' })
 })
 
+test('DeepSeek 版本名称预选对应型号，保留请求编号并区分 Flash、Pro 与未收录型号', async () => {
+  const { target } = site({
+    '/v1/models': {
+      data: [
+        'deepseek-flash',
+        'deepseek-v4.1-flash',
+        'DeepSeek-V4.1-Flash-1017',
+        'deepseek-v4.1-flash-1214',
+        'DeepSeek-V4-Pro-0813',
+        'deepseek-v4-pro@group',
+        'deepseek-v4.1-flashx',
+        'deepseek-v4-flash-0731',
+      ].map((id) => ({ id })),
+    },
+  })
+  const { models } = await pullModels(target, signal())
+  expect(models).toEqual([
+    { id: 'deepseek-flash', output: 'chat', known: true },
+    { id: 'deepseek-v4.1-flash', output: 'chat', known: false, base: 'deepseek-flash' },
+    { id: 'DeepSeek-V4.1-Flash-1017', output: 'chat', known: false, base: 'deepseek-flash' },
+    { id: 'deepseek-v4.1-flash-1214', output: 'chat', known: false, base: 'deepseek-flash' },
+    { id: 'DeepSeek-V4-Pro-0813', output: 'chat', known: false, base: 'deepseek-v4-pro' },
+    { id: 'deepseek-v4-pro@group', output: 'chat', known: false, base: 'deepseek-v4-pro' },
+    { id: 'deepseek-v4.1-flashx', output: 'unknown' },
+    { id: 'deepseek-v4-flash-0731', output: 'unknown' },
+  ])
+})
+
 test('计费清单中以模型库 id 为前缀的对话型号带对应型号', async () => {
   const { target } = site({
     '/api/pricing': {

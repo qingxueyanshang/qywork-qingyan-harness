@@ -57,6 +57,8 @@ export type ChatReasoningProtocol = (typeof CHAT_REASONING_PROTOCOLS)[number]
 export interface ModelSpec {
   id: string
   displayName: string
+  /** 拉取与手动添加时用于预选对应型号的版本名称，不作为请求编号。 */
+  versionNames?: readonly string[]
   /** **协议**，不是厂商。见 `Vendor` 上的注释。 */
   provider: ProviderKind
   /**
@@ -1254,7 +1256,8 @@ export function isDeepSeekOfficial(baseUrl: string | undefined): boolean {
 function deepseekCatalog(): ModelSpec[] {
   const flash: ModelSpec = {
     id: 'deepseek-flash',
-    displayName: 'DeepSeek V4.1 Flash',
+    displayName: 'DeepSeek V4.1 Flash 1214',
+    versionNames: ['deepseek-v4.1-flash'],
     provider: 'openai_chat_completions',
     vendor: 'deepseek',
     contextWindow: 1_000_000,
@@ -1287,6 +1290,7 @@ function deepseekCatalog(): ModelSpec[] {
     ...flash,
     id: 'deepseek-v4-pro',
     displayName: 'DeepSeek V4 Pro',
+    versionNames: ['deepseek-v4-pro'],
     density: DEEPSEEK_DENSITY,
     vision: false,
     pricing: { ...flash.pricing, input: 9, output: 27, cacheRead: 0.3 },
@@ -2557,7 +2561,7 @@ export interface SpecOverride {
   cacheRouting?: CacheRouting
   /**
    * 对应型号：模型库中的 id。第三方接口上的自定义名称按该型号的目录条目作为 seed（`lookupModel` 的 `base`），
-   * 在拉取模型时选择；名称以模型库 id 为前缀时预选该 id（`catalogPrefixOf`），由用户确认或改选。
+   * 拉取时按目录编号或版本名称预选（`catalogBaseOf`），由用户确认或改选。
    */
   base?: string
   /** 来源标记：显示名称、对应型号、窗口与输出上限由云端同步写入。`applySpecOverride` 不读取该项。 */

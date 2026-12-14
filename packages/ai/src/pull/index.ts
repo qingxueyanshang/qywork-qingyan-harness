@@ -11,7 +11,7 @@
 
 import {
   type ChannelSpec,
-  catalogPrefixOf,
+  catalogBaseOf,
   defaultMediaKind,
   identifyMediaModel,
   type MediaKind,
@@ -48,7 +48,7 @@ export type PulledModel =
       supportedKinds?: ProviderKind[]
       /** 模型库中有同名型号，规格按模型库取得。 */
       known: boolean
-      /** 名称以模型库 id 为前缀时对应的模型库 id，见 `chatFields`。 */
+      /** 按目录编号或版本名称预选的对应型号，见 `chatFields`。 */
       base?: string
       price?: PulledPrice
     }
@@ -240,15 +240,11 @@ function listOf(body: unknown, key: string): Record<string, unknown>[] | undefin
 }
 
 /**
- * 对话型号是否已收录：名称在模型库中即已收录。不在时按前缀识别（`catalogPrefixOf`），
- * 名称以模型库 id 为前缀时给出该 id 作为对应型号（第三方接口的自定义名称，如 `gemini-4-argon-high`），添加时规格按它取得。
+ * 对话型号按请求编号判定是否已收录；其他名称只预选对应型号，添加时按它取得规格。
  */
 function chatFields(id: string, kind: ProviderKind): { known: boolean; base?: string } {
   if (lookupModel(id, kind).catalogued !== false) return { known: true }
-  const base = catalogPrefixOf(
-    id,
-    builtinCatalog().map((m) => m.id),
-  )
+  const base = catalogBaseOf(id, builtinCatalog())
   return base ? { known: false, base } : { known: false }
 }
 

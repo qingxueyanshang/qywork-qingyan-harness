@@ -241,6 +241,13 @@ MiniMax 的历史思考按协议完整回传，工具定义保留原生 required
 [Step 模型规格](https://platform.stepfun.com/docs/zh/guides/models/step-5-preview)、
 [Step 定价](https://platform.stepfun.com/docs/zh/guides/pricing/details)。
 
+## DeepSeek V4.1 Flash 1214
+
+[2026-12-14 官方更新](https://api-docs.deepseek.com/zh-cn/updates/)后，模型库显示为 `DeepSeek V4.1 Flash 1214`。
+Chat Completions、Responses 与 Messages 仍使用 `deepseek-flash`，无需修改已有配置。调用方式与价格不变。
+拉取或手动添加 `deepseek-v4.1-flash`、`DeepSeek-V4.1-Flash-1017`、`DeepSeek-V4.1-Flash-1214` 时，
+对应型号预选 `deepseek-flash`，请求仍发送各自的原始编号。`DeepSeek-V4-Pro-0813` 对应 `deepseek-v4-pro`。
+
 ## DeepSeek Pro 计价
 
 `deepseek-v4-pro` 继续独立提供服务，不再按原定下线日期自动改用 Flash 单价。

@@ -196,6 +196,7 @@ export interface MediaLibraryModel {
 export interface LibraryModel {
   id: string
   label: string
+  versionNames?: readonly string[]
   contextWindow: number
   /** `null` 表示该模型的输出上限未经测定，请求中不发送该字段。 */
   maxOutputTokens: number | null
@@ -292,6 +293,7 @@ function buildLibrary(overrides: Record<string, StoredCatalogEntry>): LibraryVen
     const row: LibraryModel = {
       id: spec.id,
       label: spec.displayName,
+      ...(builtin.has(spec.id) && spec.versionNames ? { versionNames: spec.versionNames } : {}),
       contextWindow: spec.contextWindow,
       maxOutputTokens: spec.maxOutputTokens,
       vision: spec.vision,

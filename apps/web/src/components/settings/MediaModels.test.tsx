@@ -373,7 +373,12 @@ function relayApi(
             displayName: 'DeepSeek',
             // 用户添加的条目按对应型号的厂商分组，与内置型号同组。
             models: [
-              { id: 'deepseek-flash', label: 'DeepSeek Flash', builtin: true },
+              {
+                id: 'deepseek-flash',
+                label: 'DeepSeek V4.1 Flash 1214',
+                versionNames: ['deepseek-v4.1-flash'],
+                builtin: true,
+              },
               { id: 'deepseek-v4.1-flash', label: 'deepseek-v4.1-flash', builtin: false },
             ],
           },
@@ -477,7 +482,7 @@ test('手动添加以内置型号 id 为前缀的对话模型：写入模型库�
       'click',
     )
     const input = host.querySelector<HTMLInputElement>('.model-row.add input')!
-    for (const id of ['deepseek-flash-high', 'deepseek-flash']) {
+    for (const id of ['deepseek-flash-high', 'DeepSeek-V4.1-Flash-1214', 'deepseek-flash']) {
       input.value = id
       fire(input, 'keydown', { key: 'Enter' })
       expect(await until(() => !configBusy() && !!state.stored.providers.relay?.models[id])).toBe(
@@ -486,6 +491,7 @@ test('手动添加以内置型号 id 为前缀的对话模型：写入模型库�
     }
     expect(state.stored.catalog).toEqual({
       'deepseek-flash-high|openai_chat_completions': { base: 'deepseek-flash' },
+      'DeepSeek-V4.1-Flash-1214|openai_chat_completions': { base: 'deepseek-flash' },
     })
   } finally {
     dispose()

@@ -547,15 +547,34 @@ export function defaultMediaKind(
 const PREFIX_SEPARATORS = ['-', '.', '_']
 
 /**
- * 按前缀识别名称对应的目录 id：`ids` 中是 `id` 的前缀且其后紧接分隔符的条目，多个成立时取最长的一个；
- * 都不成立时返回 undefined。生成模型（`identifyMediaModel`）与拉取时的对话型号共用此规则，
- * 例如 `gpt-image-2.5-sunburst-4k` 对应 `gpt-image-2.5-sunburst`，`gemini-4-argon-high` 对应 `gemini-4-argon`。
+ * 拉取与手动添加共用的对应型号预选。目录编号完全相同时无需预选；有后缀时取最长的完整前缀。
+ * 仅目录明示的版本名称忽略大小写，允许不带后缀或追加版本与分组标识。原始请求编号不变。
  */
-export function catalogPrefixOf(id: string, ids: Iterable<string>): string | undefined {
+export function catalogBaseOf(
+  id: string,
+  catalog: Iterable<{ id: string; versionNames?: readonly string[] }>,
+): string | undefined {
+  const lower = id.toLowerCase()
   let base: string | undefined
-  for (const c of ids) {
-    if (!id.startsWith(c) || !PREFIX_SEPARATORS.includes(id.charAt(c.length))) continue
-    if (!base || c.length > base.length) base = c
+  let length = 0
+  for (const model of catalog) {
+    const key = model.id
+    if (id === key) return undefined
+    if (
+      key.length > length &&
+      id.startsWith(key) &&
+      PREFIX_SEPARATORS.includes(id.charAt(key.length))
+    ) {
+      base = key
+      length = key.length
+    }
+    for (const name of model.versionNames ?? []) {
+      if (name.length <= length || !lower.startsWith(name.toLowerCase())) continue
+      const separator = id.charAt(name.length)
+      if (separator && separator !== '@' && !PREFIX_SEPARATORS.includes(separator)) continue
+      base = key
+      length = name.length
+    }
   }
   return base
 }
@@ -564,7 +583,7 @@ export function catalogPrefixOf(id: string, ids: Iterable<string>): string | und
  * 按名称识别生成模型。与目录 id 完全一致时使用目录协议；接口地址的默认协议是通用协议（第三方接口）且该条目登记了
  * 通用协议的兼容映射（`kinds`）时改用通用协议：第三方接口以自身的接口格式提供该名称，不提供厂商的原生路径
  * （New API 对百炼原生路径返回 404）。没有兼容映射的条目（如 Gemini 图像）与未填写接口地址时沿用目录协议。
- * 名称以目录 id 为前缀时（`catalogPrefixOf`，第三方接口的自定义名称），`base` 为该目录 id，协议按接口地址取默认值；
+ * 名称以目录 id 为前缀时（`catalogBaseOf`，第三方接口的自定义名称），`base` 为该目录 id，协议按接口地址取默认值；
  * 不成立时返回 undefined。
  *
  * 拉取模型与手动添加共用此函数：两处各写一份时，同一个名称在两处可能识别为不同类别。
@@ -582,10 +601,7 @@ export function identifyMediaModel(
     if (relay && exact.kinds?.includes(generic)) return { output, kind: generic }
     return { output, kind: defaultMediaKind(output, baseUrl, exact.kind) }
   }
-  const prefix = catalogPrefixOf(
-    id,
-    catalog.map((m) => m.id),
-  )
+  const prefix = catalogBaseOf(id, catalog)
   const base = catalog.find((m) => m.id === prefix)
   if (!base) return undefined
   const output = mediaKindOutput(base.kind)

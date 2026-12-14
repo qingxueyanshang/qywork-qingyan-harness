@@ -221,7 +221,7 @@ export {
   type CloudMediaPricing,
   type CloudMediaSpec,
   type CloudModelSpec,
-  catalogPrefixOf,
+  catalogBaseOf,
   cloudMediaSpecProblem,
   defaultMediaKind,
   type ExtensionMediaKind,

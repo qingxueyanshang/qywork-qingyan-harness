@@ -225,6 +225,7 @@ describe('DeepSeek 当前规格', () => {
       )
       expect(models.map((m) => m.id)).toEqual(['deepseek-flash', 'deepseek-v4-pro'])
       const flash = lookupModel('deepseek-flash', kind, before)
+      expect(flash.displayName).toBe('DeepSeek V4.1 Flash 1214')
       expect(flash.vision).toBe(true)
       expect(flash.thinksByDefault).toBe(true)
       expect(flash.effortLevels).toEqual(['low', 'high', 'max'])

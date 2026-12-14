@@ -1323,6 +1323,10 @@ describe('模型目录', () => {
       (v) => v.id === 'deepseek',
     )!
     expect(ds.models.map((m) => m.id)).toEqual(['deepseek-flash', 'deepseek-v4-pro'])
+    expect(ds.models[0]).toMatchObject({
+      label: 'DeepSeek V4.1 Flash 1214',
+      versionNames: ['deepseek-v4.1-flash'],
+    })
   })
 
   test('未收录的模型不声明支持 effort', async () => {
