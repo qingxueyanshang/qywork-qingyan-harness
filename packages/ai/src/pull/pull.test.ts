@@ -58,6 +58,38 @@ function site(routes: Record<string, unknown>, host?: string) {
 const signal = () => new AbortController().signal
 
 /** 计费清单中的一条：默认分组、按倍率计费。 */
+test('上游名称与请求 ID 分开保留，缺少独立名称时不重复使用 ID', async () => {
+  const pricing = site({
+    '/api/pricing': {
+      data: [
+        { model_name: 'item-a', display_name: '名称 A', supported_endpoint_types: ['openai'] },
+        { model_name: 'item-b', display_name: 'item-b' },
+      ],
+    },
+  })
+  expect((await pullModels(pricing.target, signal())).models).toMatchObject([
+    { id: 'item-a', label: '名称 A' },
+    { id: 'item-b' },
+  ])
+  const list = site({
+    '/v1/models': {
+      data: [
+        { id: 'item-a', display_name: '名称 A' },
+        { id: 'item-b', name: '名称 B', domain: 'LLM' },
+        { id: 'item-c', label: '名称 C', domain: 'ImageGeneration' },
+        { id: 'item-d', name: 'item-d' },
+      ],
+    },
+  })
+  const models = (await pullModels(list.target, signal())).models
+  expect(models.map((m) => [m.id, m.label])).toEqual([
+    ['item-a', '名称 A'],
+    ['item-b', '名称 B'],
+    ['item-c', '名称 C'],
+    ['item-d', undefined],
+  ])
+})
+
 const priced = (model_name: string, types: string[], fields: Record<string, unknown> = {}) => ({
   model_name,
   quota_type: 0,
@@ -604,7 +636,11 @@ test('Gemini 原生协议读取自有格式的型号列表，凭证放在 x-goog
       if (url.pathname !== '/v1beta/models') return new Response('not found', { status: 404 })
       return Response.json({
         models: [
-          { name: 'models/gemini-4-carbon', supportedGenerationMethods: ['generateContent'] },
+          {
+            name: 'models/gemini-4-carbon',
+            displayName: 'Gemini Carbon',
+            supportedGenerationMethods: ['generateContent'],
+          },
           { name: 'models/gemini-nano-banana-3', supportedGenerationMethods: ['generateContent'] },
           { name: 'models/new-model-x', supportedGenerationMethods: ['generateContent'] },
           { name: 'models/text-embedding-x', supportedGenerationMethods: ['embedContent'] },
@@ -627,6 +663,7 @@ test('Gemini 原生协议读取自有格式的型号列表，凭证放在 x-goog
     models: [
       {
         id: 'gemini-4-carbon',
+        label: 'Gemini Carbon',
         output: 'chat',
         supportedKinds: ['gemini_generate_content'],
         known: true,

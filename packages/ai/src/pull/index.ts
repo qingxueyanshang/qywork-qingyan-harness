@@ -35,7 +35,10 @@ export interface PullTarget {
   headers?: Record<string, string>
 }
 
-export type PulledModel =
+export type PulledModel = {
+  /** 上游提供的名称，不代替请求中的型号 ID。 */
+  label?: string
+} & (
   | {
       id: string
       output: 'chat'
@@ -65,6 +68,7 @@ export type PulledModel =
     }
   /** 未知：条目没有类别，接口类型与名称也无法确定类别（`categoryOf`），由用户选定类别后添加。 */
   | { id: string; output: 'unknown' }
+)
 
 export interface PullResult {
   /**
@@ -317,8 +321,16 @@ function channelModel(id: string, channel: PullChannel | undefined): PulledModel
   return kind && { id, kind, output: mediaKindOutput(kind), known: true }
 }
 
+function upstreamLabel(entry: Record<string, unknown>, id: string) {
+  for (const field of [entry.display_name, entry.displayName, entry.label, entry.name]) {
+    if (typeof field === 'string' && field.trim() && field.trim() !== id)
+      return { label: field.trim() }
+  }
+  return {}
+}
+
 async function fromPricing(
-  entries: NewApiPricingEntry[],
+  entries: (NewApiPricingEntry & Record<string, unknown>)[],
   pricing: unknown,
   ctx: PullContext,
   channel: PullChannel | undefined,
@@ -334,9 +346,10 @@ async function fromPricing(
   for (const entry of entries) {
     const id = entry.model_name
     if (models.has(id)) continue
+    const label = upstreamLabel(entry, id)
     const registered = channelModel(id, channel)
     if (registered) {
-      models.set(id, registered)
+      models.set(id, { ...registered, ...label })
       continue
     }
     const types = entry.supported_endpoint_types ?? []
@@ -345,9 +358,12 @@ async function fromPricing(
     const output = categoryOf(types, media, chatFields(id, kind ?? ctx.target.kind))
     if (output === null) continue
     if (output === 'unknown') {
-      models.set(id, { id, output })
+      models.set(id, { id, output, ...label })
     } else if (output === 'chat') {
-      models.set(id, ctx.chat(id, types, basis ? chatPriceOf(entry, basis) : undefined))
+      models.set(id, {
+        ...ctx.chat(id, types, basis ? chatPriceOf(entry, basis) : undefined),
+        ...label,
+      })
     } else {
       // 接口类型给出类别时按站点的通用协议；只按名称识别时使用目录的识别结果。
       const typed = types.some((t) => MEDIA_ENDPOINTS[t] === output)
@@ -356,7 +372,7 @@ async function fromPricing(
           ? media.kind
           : defaultMediaKind(output, ctx.target.baseUrl)
       const spec = output === 'audio' ? undefined : specOf?.(entry, output, basis)
-      models.set(id, ctx.media(id, output, mediaKind, spec))
+      models.set(id, { ...ctx.media(id, output, mediaKind, spec), ...label })
     }
   }
   return { source: 'pricing', models: [...models.values()] }
@@ -436,9 +452,10 @@ function fromModelList(
     const media = identifyMediaModel(id, mediaLibrary(), target.baseUrl)
     const declared = declaredOutput(entry, media?.base ? undefined : media?.kind)
     if (declared === null) continue
+    const label = upstreamLabel(entry, id)
     const registered = channelModel(id, channel)
     if (registered) {
-      listed.set(id, registered)
+      listed.set(id, { ...registered, ...label })
       continue
     }
     const types = endpointTypesOf(entry)
@@ -447,12 +464,13 @@ function fromModelList(
     const output = declared ?? categoryOf(types, media, chat)
     if (output === null) continue
     if (output === 'unknown') {
-      listed.set(id, { id, output })
+      listed.set(id, { id, output, ...label })
     } else if (output === 'chat') {
       const price = prices?.get(id)
       listed.set(id, {
         id,
         output,
+        ...label,
         ...protocols,
         ...chat,
         ...(price ? { price } : {}),
@@ -461,6 +479,7 @@ function fromModelList(
       listed.set(id, {
         id,
         output,
+        ...label,
         kind: media.kind,
         known: !media.base,
         ...(media.base ? { base: media.base } : {}),
@@ -469,6 +488,7 @@ function fromModelList(
       listed.set(id, {
         id,
         output,
+        ...label,
         kind: defaultMediaKind(output, target.baseUrl),
         known: false,
       })
@@ -504,7 +524,13 @@ async function geminiModelList(ctx: PullContext): Promise<Record<string, unknown
       : methods.length && methods.every((x) => typeof x === 'string' && /embed/i.test(x))
         ? ['embeddings']
         : []
-    return [{ id, ...(types.length ? { supported_endpoint_types: types } : {}) }]
+    return [
+      {
+        id,
+        displayName: m.displayName,
+        ...(types.length ? { supported_endpoint_types: types } : {}),
+      },
+    ]
   })
 }
 
