@@ -51,26 +51,26 @@ describe('winget 执行位置', () => {
   test('缺失 PATH 的独立进程仍能探测真实别名，安装路由使用同一位置', async () => {
     if (process.platform !== 'win32' || !process.env.LOCALAPPDATA) return
     const actualAlias = join(process.env.LOCALAPPDATA, 'Microsoft', 'WindowsApps', 'winget.exe')
-    const available =
-      Bun.spawnSync(['cmd.exe', '/d', '/c', actualAlias, '--version'], {
-        stdout: 'ignore',
-        stderr: 'ignore',
-      }).exitCode === 0
     const env = Object.fromEntries(
       Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'PATH'),
     )
     env.PATH = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32')
     const script = `
-      import { resolveWinget } from ${JSON.stringify(import.meta.resolve('../host-env/managers.ts'))};
       import { handleHostApi } from ${JSON.stringify(import.meta.resolve('./host.ts'))};
-      const resolved = resolveWinget();
+      const spawn = Bun.spawnSync;
+      const probes = [];
+      Bun.spawnSync = (args, opts) => {
+        const result = spawn(args, opts);
+        if (args[4] === '--version') probes.push([args[3], result.exitCode]);
+        return result;
+      };
       let launched = null;
       Bun.spawn = (args) => { launched = args; return { exited: new Promise(() => {}), unref() {} }; };
       const url = new URL('http://localhost/api/host/install');
       const response = await handleHostApi(url, new Request(url, {
         method: 'POST', body: JSON.stringify({ id: 'git' }),
       }), {});
-      console.log(JSON.stringify({ resolved, launched, status: response.status, body: await response.json() }));
+      console.log(JSON.stringify({ probes, launched, status: response.status, body: await response.json() }));
     `
     const result = Bun.spawnSync([process.execPath, '-e', script], {
       env,
@@ -79,7 +79,13 @@ describe('winget 执行位置', () => {
     })
     expect(result.exitCode).toBe(0)
     const out = JSON.parse(result.stdout.toString())
-    expect(out.resolved).toBe(available ? actualAlias : null)
+    // 以安装路由实际执行的探测为准，避免多次启动应用别名取得不同结果。
+    expect(out.probes).toEqual([
+      ['winget', expect.any(Number)],
+      [actualAlias, expect.any(Number)],
+    ])
+    expect(out.probes[0][1]).not.toBe(0)
+    const available = out.probes[1][1] === 0
     expect(out.status).toBe(available ? 200 : 409)
     if (available) {
       expect(out.body.started).toBe(true)
@@ -88,7 +94,7 @@ describe('winget 执行位置', () => {
     } else {
       expect(out.launched).toBeNull()
     }
-  })
+  }, 30_000)
 
   test('安装命令保留含空格的执行位置和包参数', async () => {
     if (process.platform !== 'win32') return

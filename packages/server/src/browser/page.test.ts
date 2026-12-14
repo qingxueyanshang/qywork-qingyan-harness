@@ -3408,16 +3408,15 @@ test('scroll 只指定 deltaX 时纵向为 0，两个方向都未指定时向下
 })
 
 test('动作期限自最近一次确认的单元起计算，没有确认的单元时不推移', () => {
-  const realNow = Date.now.bind(Date)
-  let offset = 0
-  const clock = spyOn(Date, 'now').mockImplementation(() => realNow() + offset)
+  let now = 1_000_000
+  const clock = spyOn(Date, 'now').mockImplementation(() => now)
   try {
     const run = new Execution()
-    const initial = run.deadline
-    offset += 20_000
+    const initial = now + ACTION_BUDGET_MS
+    now += 20_000
     expect(run.deadline).toBe(initial)
     run.unit()
-    expect(run.deadline).toBe(Date.now() + ACTION_BUDGET_MS)
+    expect(run.deadline).toBe(now + ACTION_BUDGET_MS)
   } finally {
     clock.mockRestore()
   }

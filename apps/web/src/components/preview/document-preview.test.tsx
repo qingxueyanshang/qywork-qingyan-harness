@@ -3,7 +3,12 @@ import { afterAll, afterEach, beforeAll, expect, jest, mock, spyOn, test } from 
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { createSignal, type JSX } from 'solid-js'
 
-beforeAll(() => GlobalRegistrator.register({ url: 'http://localhost/' }))
+let PdfPages: typeof import('./PdfPages.tsx').default
+beforeAll(async () => {
+  GlobalRegistrator.register({ url: 'http://localhost/' })
+  mock.module('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url', () => ({ default: '/worker.mjs' }))
+  PdfPages = (await import('./PdfPages.tsx')).default
+}, 30_000)
 let dispose: (() => void) | undefined
 afterEach(() => {
   dispose?.()
@@ -39,8 +44,6 @@ async function switchTo(view: () => JSX.Element) {
 }
 
 test('PDF 首段读取超过 200 毫秒仍保留旧正文；读取失败后显示错误', async () => {
-  mock.module('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url', () => ({ default: '/worker.mjs' }))
-  const { default: PdfPages } = await import('./PdfPages.tsx')
   const { client } = await import('../../lib/store/index.ts')
   const { SLOW_MS } = await import('../../lib/resource.ts')
   const read = Promise.withResolvers<Response>()
