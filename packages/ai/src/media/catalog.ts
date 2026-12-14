@@ -2158,7 +2158,7 @@ function meterTier(spec: MediaModelSpec, resolution: MediaParamSpec | undefined)
     values: [...new Set(Object.values(bySize))],
     of: (params: Record<string, unknown>) => {
       const v = paramValue(size, params)
-      return v === undefined ? undefined : bySize[v]
+      return v !== undefined && Object.hasOwn(bySize, v) ? bySize[v] : undefined
     },
   }
 }
@@ -2196,7 +2196,7 @@ export function meterFromParams(
   let resolution: string | undefined
   if (typeof price !== 'number') {
     resolution = p.resolution?.of(params)
-    if (resolution === undefined || price[resolution] === undefined) return null
+    if (resolution === undefined || !Object.hasOwn(price, resolution)) return null
   }
   let units: number
   if (unit === 'request') units = 1
@@ -2275,6 +2275,20 @@ export function lookupMediaModel(
   return resolveMediaModel(id, kind, saved).spec
 }
 
+/** 画布按尺寸对照表展示的分辨率也是计价档位。自动尺寸没有确定档位，不按最低档推算。 */
+function withSizeTiers(spec: MediaModelSpec): MediaModelSpec {
+  if (spec.resolutionBySize || mediaKindOutput(spec.kind) !== 'image') return spec
+  const shapes = spec.params.find((p) => p.name === 'size')?.shapes
+  if (!shapes) return spec
+  const tiers = new Map<string, string>()
+  for (const { value, tier } of shapes) {
+    if (!value || !tier) continue
+    if (tiers.has(value) && tiers.get(value) !== tier) return spec
+    tiers.set(value, tier)
+  }
+  return tiers.size ? { ...spec, resolutionBySize: Object.fromEntries(tiers) } : spec
+}
+
 /**
  * 规格与构造适配器的方式：渠道规格适用且渠道给出适配器时为渠道的适配器，登记的协议为协议的适配器，
  * 内置协议为 undefined（`buildMediaAdapter` 按协议构造）。两者由同一次解析得出：分开判断时，
@@ -2315,14 +2329,15 @@ export function resolveMediaModel(
   }
   const channel = mediaChannelOf(saved)
   const fromChannel = channel?.spec(id, kind, saved as ChannelSpec)
-  if (channel && fromChannel) return resolved(fromChannel, channel.adapter ?? protocolAdapter)
+  if (channel && fromChannel)
+    return resolved(withSizeTiers(fromChannel), channel.adapter ?? protocolAdapter)
   const exact = SEEDS.find((m) => m.id === id && m.kind === kind)
-  if (exact) return resolved(exact)
+  if (exact) return resolved(withSizeTiers(exact))
   const byId = SEEDS.find((m) => m.id === id && mediaKindOutput(m.kind) === mediaKindOutput(kind))
   const mapping = byId?.mappings?.[kind]
   if (byId && mapping) {
     const { price: _price, mappings: _mappings, ...rest } = byId
-    return resolved({ ...rest, ...mapping, kind })
+    return resolved(withSizeTiers({ ...rest, ...mapping, kind }))
   }
   return resolved({ ...protocolDefault(kind), id, displayName: id })
 }

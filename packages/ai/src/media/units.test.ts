@@ -239,6 +239,41 @@ test('通用协议沿用对应型号的参数表时按真实时长字段下发�
   }
 })
 
+test('图像尺寸表中的分辨率贯穿对应型号、上架校验、云端与本地报价；画质不改变分辨率', () => {
+  const model = {
+    id: 'image-alias',
+    kind: 'openai_images',
+    spec: { base: 'gpt-image-2.6-sunburst' },
+  } as const
+  const price = { '1K': 1, '2K': 2, '4K': 4 }
+  const spec = cloudModelSpec(model.id, model.kind, model.spec)
+  expect(mediaPriceDimensions(spec, spec.meter).resolutions).toEqual(Object.keys(price))
+  expect(unitProblem(model, 'image', 'image', price)).toBeNull()
+  expect(unitProblem(model, 'image', 'image', { '1K': 1 })).toContain('2K、4K')
+  const cloud = lookupMediaModel('opaque', 'qywork_images', {
+    cloud: { spec, unit: 'image', unitPrice: price },
+  })
+  for (const [size, tier] of [
+    ['1024x1024', '1K'],
+    ['2048x2048', '2K'],
+    ['3840x2160', '4K'],
+  ] as const) {
+    for (const quality of ['low', 'high']) {
+      const params = { size, quality, n: 2 }
+      expect(meterMedia(model, 'image', price, request(params))).toEqual({
+        units: 2,
+        resolution: tier,
+      })
+      expect(quoteMedia(cloud, params, none)?.cost).toBe(2 * price[tier])
+    }
+  }
+  for (const size of ['auto', 'invalid', 'constructor'])
+    expect(meterMedia(model, 'image', price, request({ size }))).toBeNull()
+  expect(meterMedia(model, 'image', 1, request({ size: 'auto' }))).toEqual({ units: 1 })
+  const qwen = { id: 'qwen-image-3.0', kind: 'dashscope_images' as const }
+  expect(unitProblem(qwen, 'image', 'image', { '1K': 1, '2K': 2 })).toBeNull()
+})
+
 test('按万字符：字符数取提示词，按码点计', () => {
   const tts = { id: 'speech-2.8-hd', kind: 'minimax_speech' as const }
   expect(meterMedia(tts, '10k_chars', 1_000_000, request({}, '你好😀'))?.units).toBe(3 / 10_000)
@@ -253,8 +288,8 @@ test('上架校验：计费单位与类别不符、没有时长参数却按秒�
   const omni = { id: 'gemini-omni-1.1-flash', kind: 'gemini_videos' as const }
   expect(unitProblem(omni, 'video', 'second', 1)).toBe('该型号没有时长参数，不能按秒计费')
   expect(unitProblem(omni, 'video', 'request', 1)).toBeNull()
-  const qwen = { id: 'qwen-image-3.0', kind: 'dashscope_images' as const }
-  expect(unitProblem(qwen, 'image', 'image', { '1K': 1 })).toBe(
+  const plain = { id: 'unknown', kind: 'openai_images' as const }
+  expect(unitProblem(plain, 'image', 'image', { '1K': 1 })).toBe(
     '该型号没有分辨率参数，不能按档位定价',
   )
 })
