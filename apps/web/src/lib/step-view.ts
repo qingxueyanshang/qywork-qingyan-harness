@@ -47,11 +47,14 @@ interface UsageLike {
   turns: readonly {
     input: number
     cached: number | null
+    cacheReadMissing?: true
     cacheWrite: number | null
     /** provider 表示模型实际回报；estimated 表示本地估算。 */
     source: 'provider' | 'estimated'
   }[]
 }
+
+export const CACHE_READ_MISSING_TIP = '上游未报告命中量，本次按 0% 计费'
 
 /**
  * 缓存命中率。
@@ -70,8 +73,7 @@ interface UsageLike {
  * 流中断）时才回落到整轮累计，且回落时不得显示 `—`：「有缓存但没有逐轮记录」与「没有缓存」含义不同。
  *
  * 最后一次调用的命中为 `null` 时显示 `N/A`，不显示 0，也不向前查找。`null` 表示该次调用没有用量回报
- * （上游回报了用量而缺少缓存字段时，适配器已记为 0）；强制转换为 0 是编造数据，向前查找则会把旧命中率
- * 显示为当前命中率。
+ * 或是未区分回报状态的旧记录。已回报用量但未报告命中量时显示「—」，计费仍按零命中。
  *
  * 使用本地估算时同样显示 `N/A`：此时命中量与输入量均未知。
  */
@@ -79,6 +81,7 @@ export function hitRate(usage: UsageLike): string {
   const last = usage.turns[usage.turns.length - 1]
   // 本次调用没有返回 usage：命中量与输入量均未知，显示 0 是编造数据。
   if (last && last.source !== 'provider') return 'N/A'
+  if (last?.cacheReadMissing) return '—'
   const cached = last ? last.cached : usage.cachedTokens
   if (cached === null) return 'N/A'
 

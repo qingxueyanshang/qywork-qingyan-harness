@@ -357,6 +357,7 @@ export interface LoopPersistence {
       inputTokens: number
       outputTokens: number
       cachedTokens: number | null
+      cacheReadMissing?: true
       cacheWriteTokens: number | null
       /** 缺失表示上游未回报缓存写入的分档。 */
       cacheWrite1hTokens?: number

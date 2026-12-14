@@ -615,7 +615,7 @@ export function formatCosts(cost: Record<string, number>): string {
 export interface RunUsage {
   inputTokens: number
   outputTokens: number
-  /** 缓存读取命中。null 表示 provider 未回报，与真实的 0 命中含义不同。 */
+  /** 计费用的缓存读取合计。逐次回报是否缺少命中量见 UsageTurn.cacheReadMissing。 */
   cachedTokens: number | null
   /** 缓存写入，与读取分离，便于与第三方接口的账单对账。 */
   cacheWriteTokens: number | null
@@ -655,6 +655,8 @@ export interface UsageTurn {
   input: number
   output: number
   cached: number | null
+  /** 已回报用量但没有命中字段；cached 仍是计费使用的 0。 */
+  cacheReadMissing?: true
   cacheWrite: number | null
   reasoning: number
   /** provider 表示模型实际回报；estimated 表示本地估算的后备值，二者不可混同。 */
@@ -1775,6 +1777,8 @@ export interface ProviderPrefixDiagnostic {
  * 成功与失败的主请求均可记录 `prefix`（协议前缀诊断）；失败与重试字段仅在失败路径写入。
  */
 export interface ProviderRequestDiagnostic {
+  /** 上游未报告缓存命中量，与明确报告零命中分开记录。 */
+  cacheReadMissing?: true
   provider?: {
     status: number | null
     code: string | null

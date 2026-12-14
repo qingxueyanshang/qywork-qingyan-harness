@@ -11,7 +11,7 @@ import {
   type UnitPrice,
 } from '@qywork/core'
 import { createEffect, createSignal, For, Match, onCleanup, Show, Switch } from 'solid-js'
-import { compact } from '../../lib/step-view.ts'
+import { CACHE_READ_MISSING_TIP, compact } from '../../lib/step-view.ts'
 import {
   announcements,
   announcementsUnread,
@@ -737,7 +737,12 @@ function RequestTable(props: { pages: ReturnType<typeof createRequestPages>; pen
                               {compact(r.inputTokens + r.cacheReadTokens + r.cacheWriteTokens)}
                             </td>
                             <td class="num">{compact(r.outputTokens)}</td>
-                            <td class="num">{compact(r.cacheReadTokens)}</td>
+                            <td
+                              class="num"
+                              data-tip={r.cacheReadMissing ? CACHE_READ_MISSING_TIP : undefined}
+                            >
+                              {r.cacheReadMissing ? '—' : compact(r.cacheReadTokens)}
+                            </td>
                           </>
                         }
                       >

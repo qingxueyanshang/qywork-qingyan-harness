@@ -66,7 +66,7 @@ export function createSummaryTrace(
         omittedCategories: emptyOmitted(),
         payloadHash: payload.hash,
         requestBytes: payload.bytes,
-        cacheRouteFingerprint: envelopeHashOf(req),
+        cacheRouteFingerprint: envelopeHashOf(req, actualAdapter.spec),
       })
       requestTurns.set(id, index)
       return id

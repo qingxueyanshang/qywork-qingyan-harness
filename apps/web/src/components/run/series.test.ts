@@ -21,6 +21,7 @@ import {
   columnsFor,
   compactionMarks,
   deltaOf,
+  hitRateOf,
   missTotals,
   pickedIndex,
   timingTotals,
@@ -233,6 +234,14 @@ describe('趋势图与耗时', () => {
       write: 200,
     })
     expect(cacheColumn(rows, details, { first: 2, index: 2 })).toBeNull()
+    const row = details.get(rows[1]!.id)!
+    expect(hitRateOf(row)).toBe(0)
+    const missing: MonitorRequestDetail = {
+      ...row,
+      usage: { ...row.usage, cacheReadMissing: true },
+    }
+    expect(hitRateOf(missing)).toBeNull()
+    expect(cacheColumn(rows, new Map([[row.id, missing]]), { first: 1, index: 1 })).toBeNull()
   })
 
   test('耗时：没有进度的记录按响应头分段；首段缺失时等到结束，未完成的请求不计', () => {

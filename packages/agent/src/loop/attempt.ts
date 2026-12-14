@@ -232,7 +232,7 @@ function openRequest(
     omittedCategories: host.lastOmitted(),
     payloadHash: payload.payloadHash,
     requestBytes: payload.requestBytes,
-    cacheRouteFingerprint: envelopeHashOf(turn.req),
+    cacheRouteFingerprint: envelopeHashOf(turn.req, adapter.spec),
     envelopeItems: () => envelopeItemsOf(turn.req, run.density, adapter.spec),
   })
   turn.turnUsage = null
@@ -790,7 +790,10 @@ async function* consumeStream(
     switch (ev.type) {
       case 'response_reasoning': {
         // 附加产生它的请求的前缀指纹：回放时据此判断前缀是否变化。
-        turn.responseReasoning = { ...ev.reasoning, prefix: reasoningPrefix(turn.req) }
+        turn.responseReasoning = {
+          ...ev.reasoning,
+          prefix: reasoningPrefix(turn.req, adapter.spec),
+        }
         const id = persist.openThinkingStep(
           input.runId,
           run.nextSeq(),

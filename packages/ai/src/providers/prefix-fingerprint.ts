@@ -158,11 +158,16 @@ export function fingerprintWireBody(protocol: ProviderKind, body: object): Prepa
       rawItemHashes.push(h)
     }
   } else if (protocol === 'openai_responses') {
-    systemHash = hashJson(record.instructions ?? null)
-    toolsHash = hashJson(record.tools ?? null)
     const items = Array.isArray(record.input) ? record.input : []
-    for (const item of items) {
-      const h = hashJson(item)
+    // 首条开发者消息属于系统指令。对话中的 additional_tools 也带有 developer 角色，仍按原位置比较。
+    const first = items[0]
+    const leading = first?.type === 'message' && first.role === 'developer'
+    systemHash = hashJson(
+      leading ? [record.instructions ?? null, first] : (record.instructions ?? null),
+    )
+    toolsHash = hashJson(record.tools ?? null)
+    for (let i = leading ? 1 : 0; i < items.length; i++) {
+      const h = hashJson(items[i])
       itemHashes.push(h)
       rawItemHashes.push(h)
     }

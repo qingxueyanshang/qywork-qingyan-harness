@@ -474,6 +474,7 @@ describe('协议感知估算 estimateSchemasForSpec 与 estimateRequestForSpec',
     }
     expect(estimateRequestForSpec(req, spec)).toBe(
       estimateText('冻结系统提示词', spec.density) +
+        estimateText('遵循开发者消息中的指令。', spec.density) +
         estimateSchemasForSpec(req.tools, spec) +
         estimateMessages(req.messages, spec.density),
     )

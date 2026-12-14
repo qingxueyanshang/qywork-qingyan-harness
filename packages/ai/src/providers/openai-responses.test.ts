@@ -474,7 +474,19 @@ describe('用量口径', () => {
   test('已回报用量而没有缓存明细时，返回的命中与写入为 0', () => {
     const u = fresh()
     applyUsage(u, { input_tokens: 100, output_tokens: 10 })
-    expect(settleUsage(u)).toMatchObject({ cachedTokens: 0, cacheWriteTokens: 0, inputTokens: 100 })
+    expect(settleUsage(u)).toMatchObject({
+      cachedTokens: 0,
+      cacheReadMissing: true,
+      cacheWriteTokens: 0,
+      inputTokens: 100,
+    })
+    for (const cached_tokens of [0, 60]) {
+      applyUsage(u, { input_tokens: 100, input_tokens_details: { cached_tokens } })
+      const explicit = settleUsage(u)
+      expect(explicit.cacheReadMissing).toBeUndefined()
+      expect(explicit.cachedTokens).toBe(cached_tokens)
+      expect(explicit.inputTokens).toBe(100 - cached_tokens)
+    }
   })
 
   /**

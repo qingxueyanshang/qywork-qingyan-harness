@@ -374,7 +374,7 @@ export class RunState {
    * 在此处判定，而不是在读取锚点处判定：两处分别计算会产生两份指纹。
    */
   rebaseAnchor(req: ChatRequest, breakdown: ContextBreakdown): void {
-    const envelope = envelopeHashOf(req)
+    const envelope = envelopeHashOf(req, this.adapter.spec)
     const anchor = this.anchor
     if (anchor?.envelope && anchor.envelope !== envelope) {
       if (anchor.model !== req.model) {

@@ -74,6 +74,30 @@ describe('装配点裁剪', () => {
     expect(replayReasoning([user, turn], OPAQUE, other)[1]!.responseReasoning).toBeUndefined()
   })
 
+  test('同一编号改用前置指令后不再回放原位置的推理，切回时按当前前缀重新判断', () => {
+    const req: ChatRequest = {
+      model: 'm',
+      system: [{ text: 'sys' }],
+      tools: [],
+      messages: [user],
+      maxOutputTokens: 512,
+    }
+    const gpt = lookupModel('gpt-6.3-astra', 'openai_responses')
+    const prior = lookupModel('gpt-6.1-sol', 'openai_responses')
+    const head = envelopeHashOf(req, gpt)
+    expect(envelopeHashOf(req, prior)).toBe(envelope)
+    expect(head).not.toBe(envelope)
+    const signed: WireMessage = {
+      role: 'assistant',
+      content: '完成',
+      responseReasoning: { items, tokens: 9, prefix: reasoningPrefix(req, gpt) },
+    }
+    const history = [user, signed]
+    expect(replayReasoning(history, OPAQUE, head)[1]).toEqual(signed)
+    expect(replayReasoning(history, OPAQUE, envelope)[1]!.responseReasoning).toBeUndefined()
+    expect(replayReasoning(history, OPAQUE, head)[1]!.responseReasoning?.items).toEqual(items)
+  })
+
   test('更早的消息被改写后，其后的原生条目全部剥离', () => {
     const first: WireMessage = {
       role: 'assistant',

@@ -57,7 +57,8 @@ async function runVideo(failure?: 'http' | 'reader') {
       if (failure === 'http' && n === 3) {
         return new Response('{"error":{"message":"Payment required"}}', { status: 402, headers })
       }
-      const video_id = JSON.parse(raw).input[0].content.find(
+      const user = JSON.parse(raw).input.find((item: { role?: string }) => item.role === 'user')
+      const video_id = user.content.find(
         (part: { type: string }) => part.type === 'input_video_reference',
       )?.video_id
       const call = { id: `item_${n}`, call_id: `call_${n}`, execution: 'client', video_id }

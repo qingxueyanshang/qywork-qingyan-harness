@@ -368,6 +368,25 @@ describe('conversationRequests', () => {
     }
   })
 
+  test('省略命中量时保留计费零值和金额，不记为确认未命中', () => {
+    const { store, a, r1 } = seed()
+    try {
+      settleProviderRequest(store, r1, 'received', {
+        inputTokens: 1_000,
+        outputTokens: 50,
+        cachedTokens: 0,
+        cacheReadMissing: true,
+        cacheWriteTokens: 1_000,
+      })
+      const row = conversationRequestDetails(store, a, null)!.details[0]!
+      expect(row.usage).toMatchObject({ cached: 0, cacheReadMissing: true })
+      expect(row.cost).toEqual({ amount: 0.012, currency: 'CNY' })
+      expect(conversationRequests(store, a, null)!.requests[0]!.cacheMiss).toBeNull()
+    } finally {
+      store.close()
+    }
+  })
+
   test('明细与序列逐条对应：用量、省略量、各阶段时刻、金额与工具耗时', () => {
     const { store, a, r1, r4 } = seed()
     try {

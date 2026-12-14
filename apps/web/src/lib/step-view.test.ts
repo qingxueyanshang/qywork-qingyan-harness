@@ -173,6 +173,7 @@ function usage(over: {
   turns?: {
     input: number
     cached: number | null
+    cacheReadMissing?: true
     cacheWrite: number | null
     source?: 'provider' | 'estimated'
   }[]
@@ -251,6 +252,14 @@ describe('读数格式', () => {
       ],
     })
     expect(hitRate(u)).toBe('N/A')
+  })
+
+  test('有用量但未报告命中量时显示横线，明确为零和旧记录仍为百分比', () => {
+    const prev = { input: 10, cached: 90, cacheWrite: 0 }
+    const current = { input: 100, cached: 0, cacheWrite: 0 }
+    expect(hitRate(usage({ turns: [prev, { ...current, cacheReadMissing: true }] }))).toBe('—')
+    expect(hitRate(usage({ turns: [current] }))).toBe('0.00%')
+    expect(hitRate(usage({ turns: [{ ...current, cacheReadMissing: true }, prev] }))).toBe('90.00%')
   })
 
   /** 本次调用没有 usage（使用本地估算）时不得显示 0：该数值是编造的。 */

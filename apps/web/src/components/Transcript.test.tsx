@@ -3057,6 +3057,61 @@ describe('定稿的正文不随会话流的增长重建', () => {
     dispose()
   })
 
+  test('收尾条区分省略的命中量与明确零命中，提示计费口径', async () => {
+    const { render } = await import('solid-js/web')
+    const { RunStatusBar } = await import('./transcript/status/RunStatusBar.tsx')
+    for (const missing of [true, false]) {
+      const host = document.createElement('div')
+      const dispose = render(
+        () => (
+          <RunStatusBar
+            usage={{
+              inputTokens: 500,
+              outputTokens: 40,
+              cachedTokens: 0,
+              cacheWriteTokens: 0,
+              reasoningTokens: 0,
+              cost: 1,
+              currency: 'USD',
+              turns: [
+                {
+                  input: 500,
+                  output: 40,
+                  cached: 0,
+                  cacheWrite: 0,
+                  reasoning: 0,
+                  turnIndex: 0,
+                  source: 'provider',
+                  usageStatus: 'ok',
+                  costUsd: 1,
+                  at: 0,
+                  ...(missing ? { cacheReadMissing: true } : {}),
+                },
+              ],
+            }}
+            elapsed={1}
+            running={false}
+            stopReason="completed"
+          />
+        ),
+        host as unknown as HTMLElement,
+      )
+      try {
+        const hit = Array.from(host.querySelectorAll('.run-metric')).find((node) =>
+          node.textContent?.includes('命中'),
+        )
+        expect(hit?.textContent).toBe(missing ? '命中 —' : '命中 0.00%')
+        expect(hit?.getAttribute('data-tip')).toBe(
+          missing
+            ? '上游未报告命中量，本次按 0% 计费'
+            : '最后一次模型调用的缓存命中占输入总量的比例',
+        )
+      } finally {
+        dispose()
+      }
+    }
+  })
+
   test('模型在 usage 前报错，收尾条仍显示命中 N/A', async () => {
     const store = await import('../lib/store/index.ts')
     store.setState({

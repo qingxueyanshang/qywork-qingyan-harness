@@ -296,7 +296,7 @@ export function envelopeFromRegistry(
     tools,
     adapter,
     providerName,
-    fingerprint: envelopeHashOf({ model: adapter.spec.id, system, tools }),
+    fingerprint: envelopeHashOf({ model: adapter.spec.id, system, tools }, adapter.spec),
     definitions: toolDefinitionsFor(adapter.spec, registry),
     pruneOldTurnReasoning: modelContextPolicy(adapter.spec).reasoning.prunableOnRebuild,
   }

@@ -359,7 +359,7 @@ export class AgentLoop {
     const { projected, messages } = assembleMessages(assembledRaw, project, {
       caps: mediaCapabilitiesOf(adapter, run),
       replay: reasoningReplay(adapter.spec),
-      envelope: envelopeHashOf({ model: adapter.spec.id, system, tools }),
+      envelope: envelopeHashOf({ model: adapter.spec.id, system, tools }, adapter.spec),
       definitions: toolDefinitionsFor(adapter.spec, registry),
     })
     return { system, tools, raw: assembledRaw, projected, messages }

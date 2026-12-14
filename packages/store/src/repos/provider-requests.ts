@@ -214,6 +214,7 @@ export function settleProviderRequest(
     inputTokens: number
     outputTokens: number
     cachedTokens: number | null
+    cacheReadMissing?: true
     cacheWriteTokens: number | null
     cacheWrite1hTokens?: number
   } | null,
@@ -229,7 +230,8 @@ export function settleProviderRequest(
        SET status = ?, provider_input_tokens = ?, provider_output_tokens = ?,
            provider_cached_tokens = ?, provider_cache_write_tokens = ?,
            provider_cache_write_1h_tokens = ?, summary_text_tokens = ?, error_code = ?,
-           finish_reason = ?, error_message = ?, completed_at = ?, anchored = ?
+           finish_reason = ?, error_message = ?, completed_at = ?, anchored = ?,
+           diagnostic = CASE WHEN ? THEN json_set(coalesce(diagnostic, '{}'), '$.cacheReadMissing', json('true')) ELSE diagnostic END
        WHERE id = ?`,
     )
     .run(
@@ -245,6 +247,7 @@ export function settleProviderRequest(
       errorMessage,
       Date.now(),
       anchored ? 1 : 0,
+      usage?.cacheReadMissing ? 1 : 0,
       id,
     )
 }

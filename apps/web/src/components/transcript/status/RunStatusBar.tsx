@@ -1,7 +1,12 @@
 import type { RunUsage, StopReason } from '@qywork/core'
 import { formatCosts, runCosts } from '@qywork/core'
 import { Show } from 'solid-js'
-import { compact, hitRate, stopReasonLabel } from '../../../lib/step-view.ts'
+import {
+  CACHE_READ_MISSING_TIP,
+  compact,
+  hitRate,
+  stopReasonLabel,
+} from '../../../lib/step-view.ts'
 import { failureSummary } from './run-failure.ts'
 
 /**
@@ -104,7 +109,14 @@ export function RunStatusBar(props: {
         </Show>
         {/* 模型在 usage 生成前报错时，同样必须明确显示为未知。
             口径（取最后一次调用、区分 null 与 0）只由 `hitRate` 维护。 */}
-        <span class="run-metric" data-tip="最后一次模型调用的缓存命中占输入总量的比例">
+        <span
+          class="run-metric"
+          data-tip={
+            props.usage?.turns.at(-1)?.cacheReadMissing
+              ? CACHE_READ_MISSING_TIP
+              : '最后一次模型调用的缓存命中占输入总量的比例'
+          }
+        >
           命中 {props.usage ? hitRate(props.usage) : 'N/A'}
         </span>
         {/*

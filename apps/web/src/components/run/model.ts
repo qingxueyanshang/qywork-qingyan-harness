@@ -167,7 +167,7 @@ export function cacheColumn(
   const out: CacheColumn = { read: 0, uncached: 0, write: 0 }
   for (let i = c.first; i <= c.index; i++) {
     const u = details.get(requests[i]!.id)?.usage
-    if (!u || u.cached === null) continue
+    if (!u || u.cached === null || u.cacheReadMissing) continue
     found = true
     out.read += u.cached
     out.uncached += u.input
@@ -179,7 +179,7 @@ export function cacheColumn(
 /** 一次请求的命中率（命中 ÷ 输入总量）；没有用量或未回报命中量时为 null。 */
 export function hitRateOf(d: MonitorRequestDetail | undefined): number | null {
   const u = d?.usage
-  if (!u || u.cached === null) return null
+  if (!u || u.cached === null || u.cacheReadMissing) return null
   const total = u.input + u.cached + (u.cacheWrite ?? 0)
   return total > 0 ? u.cached / total : null
 }

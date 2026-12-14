@@ -197,7 +197,10 @@ function envelopeOf(
   const obj = JSON.parse(raw) as Record<string, unknown>
   const tools = JSON.stringify(obj.tools ?? [])
   if (kind === 'openai_responses') {
-    return { system: JSON.stringify(obj.instructions ?? ''), tools, obj }
+    const first = (obj.input as { role?: string }[])[0]
+    expect(first?.role).toBe('developer')
+    expect(obj.instructions).toBe('遵循开发者消息中的指令。')
+    return { system: JSON.stringify(first), tools, obj }
   }
   if (kind === 'anthropic_messages') {
     return { system: JSON.stringify(obj.system ?? []), tools, obj }

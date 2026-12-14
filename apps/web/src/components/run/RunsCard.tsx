@@ -2,7 +2,7 @@ import type { Currency, ProviderRequest, Run, SpendOutput, UsageLedgerRow } from
 import { formatMoney, MEDIA_OUTPUT_UNIT, runCosts } from '@qywork/core'
 import { createMemo, createResource, For, Show } from 'solid-js'
 import { loaded } from '../../lib/resource.ts'
-import { requestOutcome, stopReasonLabel } from '../../lib/step-view.ts'
+import { CACHE_READ_MISSING_TIP, requestOutcome, stopReasonLabel } from '../../lib/step-view.ts'
 import { client, modelName, openSettings } from '../../lib/store/index.ts'
 import { IconChevron, IconRows } from '../Icons.tsx'
 import { clockOf, money, NA, num } from './format.ts'
@@ -201,7 +201,11 @@ function RequestLedger(props: { run: Run; revision: string }) {
                     </td>
                     <td>{num(input)}</td>
                     <td>{num(q.providerOutputTokens)}</td>
-                    <td>{num(q.providerCachedTokens)}</td>
+                    <td
+                      data-tip={q.diagnostic?.cacheReadMissing ? CACHE_READ_MISSING_TIP : undefined}
+                    >
+                      {q.diagnostic?.cacheReadMissing ? '—' : num(q.providerCachedTokens)}
+                    </td>
                     <td>{num(q.providerCacheWriteTokens)}</td>
                     <td>{requestAmount(q, cost, props.run.usage?.currency ?? 'USD')}</td>
                     <td class="run-req-out" data-tip={outcome}>

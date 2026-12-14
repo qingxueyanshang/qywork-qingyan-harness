@@ -315,6 +315,7 @@ export function conversationRequestDetails(
                 input: r.providerInputTokens,
                 output: r.providerOutputTokens,
                 cached: r.providerCachedTokens,
+                ...(r.diagnostic?.cacheReadMissing ? { cacheReadMissing: true } : {}),
                 cacheWrite: r.providerCacheWriteTokens,
                 cacheWrite1h: r.providerCacheWrite1hTokens,
               },

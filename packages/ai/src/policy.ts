@@ -55,7 +55,31 @@ export interface ModelContextPolicy {
   }
 }
 
-export type EstimationSpec = Pick<ModelSpec, 'provider' | 'chatToolSchema' | 'density'>
+export type EstimationSpec = Pick<
+  ModelSpec,
+  'provider' | 'chatToolSchema' | 'density' | 'leadingDeveloperMessage'
+>
+
+/** 部分 Responses 端点会在 instructions 缺失或为空时补入数千个未缓存的指令 token。 */
+export function developerInstructionHint(
+  system: ChatRequest['system'],
+  spec?: Pick<ModelSpec, 'leadingDeveloperMessage'>,
+): string {
+  return spec?.leadingDeveloperMessage && system.some((b) => b.text)
+    ? '遵循开发者消息中的指令。'
+    : ''
+}
+
+/** 系统正文只计一次；前置时另计顶层短指令，不计入历史消息。 */
+export function estimateSystemTokens(
+  system: ChatRequest['system'],
+  density: TokenDensity,
+  spec?: Pick<ModelSpec, 'leadingDeveloperMessage'>,
+): number {
+  const hint = developerInstructionHint(system, spec)
+  const tokens = system.reduce((n, b) => n + estimateText(b.text, density), 0)
+  return hint ? tokens + estimateText(hint, density) : tokens
+}
 
 /** 首个触发更高输入或输出单价的提示词阈值；直接读取覆盖后的 `spec.longContext`。 */
 function findPriceCliff(spec: ModelSpec): number | null {
@@ -247,7 +271,7 @@ export function estimateSchemasForSpec(tools: readonly ToolSchema[], spec: Estim
 
 /** 整个请求的协议感知估算：系统提示词 + 协议形态工具定义 + 全部消息。 */
 export function estimateRequestForSpec(req: ChatRequest, spec: EstimationSpec): number {
-  const system = req.system.reduce((n, b) => n + estimateText(b.text, spec.density), 0)
+  const system = estimateSystemTokens(req.system, spec.density, spec)
   return (
     system + estimateSchemasForSpec(req.tools, spec) + estimateMessages(req.messages, spec.density)
   )

@@ -27,13 +27,14 @@ import type {
 import {
   audioOutOfRange,
   computeCost,
+  developerInstructionHint,
   diagnosticEndpoint,
   estimateJson,
   estimateMessage,
   estimateRequestForSpec,
   estimateSchemas,
   estimateSchemasForSpec,
-  estimateText,
+  estimateSystemTokens,
   TEXT_FEATURES,
   THUMBNAIL_EDGE,
   videoOutOfRange,
@@ -77,7 +78,7 @@ export interface CompactThreshold {
 }
 
 /** 协议感知估算所需的模型规格子集：允许调用方覆写本轮动态密度（如禁用视频）。 */
-export type RequestSchemaSpec = Pick<EstimationSpec, 'provider' | 'chatToolSchema'>
+export type RequestSchemaSpec = Omit<EstimationSpec, 'density'>
 
 /** 按协议实际发送形态估算整份请求，复用动态密度。 */
 export function measureRequest(
@@ -156,6 +157,7 @@ export function mergeUsage(
     inputTokens: number
     outputTokens: number
     cachedTokens: number | null
+    cacheReadMissing?: true
     cacheWriteTokens: number | null
     /** 缺失表示上游未回报分档，计价按全部为 5 分钟档处理。 */
     cacheWrite1hTokens?: number
@@ -180,6 +182,7 @@ export function mergeUsage(
     input: turn.inputTokens,
     output: turn.outputTokens,
     cached: turn.cachedTokens,
+    ...(turn.cacheReadMissing ? { cacheReadMissing: true } : {}),
     cacheWrite: turn.cacheWriteTokens,
     reasoning: turn.reasoningTokens,
     source: turn.source,
@@ -254,8 +257,15 @@ function referenceExpansion(req: ChatRequest, video?: VideoRule | null): number 
  * 也不要复用 `prefix-audit` 的 `hashFrozen`：它只覆盖到最后一个缓存断点，
  * 不含工具表，而工具表是信封中最常变化的部分。
  */
-export function envelopeHashOf(req: Pick<ChatRequest, 'model' | 'system' | 'tools'>): string {
-  return Bun.hash(JSON.stringify([req.model, req.system, req.tools])).toString(36)
+export function envelopeHashOf(
+  req: Pick<ChatRequest, 'model' | 'system' | 'tools'>,
+  spec?: Pick<ModelSpec, 'leadingDeveloperMessage'>,
+): string {
+  // 同一型号的系统指令位置改变时，原前缀绑定的推理与估算样本不再适用。
+  const head = [req.model, req.system, req.tools]
+  const hint = developerInstructionHint(req.system, spec)
+  if (hint) head.push(hint)
+  return Bun.hash(JSON.stringify(head)).toString(36)
 }
 
 /**
@@ -279,8 +289,11 @@ function nextPrefix(prev: string, m: WireMessage): string {
 }
 
 /** 整份请求的前缀指纹：该请求产生的原生推理条目记录此值。 */
-export function reasoningPrefix(req: ChatRequest): string {
-  return req.messages.reduce(nextPrefix, envelopeHashOf(req))
+export function reasoningPrefix(
+  req: ChatRequest,
+  spec?: Pick<ModelSpec, 'leadingDeveloperMessage'>,
+): string {
+  return req.messages.reduce(nextPrefix, envelopeHashOf(req, spec))
 }
 
 /**
@@ -380,7 +393,7 @@ export function envelopeItemsOf(
     {
       group: 'systemPrompt',
       name: null,
-      tokens: req.system.reduce((n, b) => n + estimateText(b.text, density), 0),
+      tokens: estimateSystemTokens(req.system, density, spec),
     },
     ...req.tools.map((t) => ({
       group: toolGroupOf(t.name),
@@ -402,7 +415,7 @@ export function breakdownOf(
   spec?: RequestSchemaSpec,
 ): ContextBreakdown {
   const out = emptyBreakdown()
-  out.systemPrompt = req.system.reduce((n, b) => n + estimateText(b.text, density), 0)
+  out.systemPrompt = estimateSystemTokens(req.system, density, spec)
 
   const mcp = req.tools.filter((t) => toolGroupOf(t.name) === 'mcpTools')
   const builtin = req.tools.filter((t) => toolGroupOf(t.name) === 'systemTools')

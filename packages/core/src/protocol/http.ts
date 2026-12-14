@@ -362,6 +362,8 @@ export interface CloudRequest {
   inputTokens: number
   outputTokens: number
   cacheReadTokens: number
+  /** 本次请求已计费的读取量为零，但上游没有报告该字段。 */
+  cacheReadMissing?: boolean
   cacheWriteTokens: number
   /** 缓存写入中按 1 小时档计价的部分。 */
   cacheWrite1hTokens: number
@@ -542,6 +544,7 @@ export interface MonitorRequestDetail {
     input: number
     output: number
     cached: number | null
+    cacheReadMissing?: true
     cacheWrite: number | null
     /** 缓存写入中按 1 小时档写入的部分。 */
     cacheWrite1h: number | null

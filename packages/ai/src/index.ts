@@ -150,9 +150,11 @@ export {
 } from './media/units.ts'
 // 模型上下文策略与协议感知估算：按 ModelSpec 派生阶梯价阈值、缓存与推理裁剪规则
 export {
+  developerInstructionHint,
   type EstimationSpec,
   estimateRequestForSpec,
   estimateSchemasForSpec,
+  estimateSystemTokens,
   type ModelContextPolicy,
   modelContextPolicy,
 } from './policy.ts'

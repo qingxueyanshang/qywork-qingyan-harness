@@ -37,7 +37,7 @@ export type CacheMissRequest = Pick<
   | 'createdAt'
   | 'sentAt'
   | 'completedAt'
->
+> & { diagnostic?: ProviderRequest['diagnostic'] }
 
 /** 压缩记录：`createdAt` 取压缩步骤的创建时刻，其余字段取自压缩步骤的 payload。 */
 export interface CacheMissCompaction {
@@ -93,7 +93,12 @@ function attribute(
   rewrites: readonly CacheMissCompaction[],
   ttlOfLine: ReadonlyMap<string, number>,
 ): CacheMissAttribution | null {
-  if (n.providerInputTokens === null || n.providerCachedTokens === null) return null
+  if (
+    n.providerInputTokens === null ||
+    n.providerCachedTokens === null ||
+    n.diagnostic?.cacheReadMissing
+  )
+    return null
   const miss = n.providerInputTokens + (n.providerCacheWriteTokens ?? 0)
   const out: CacheMissAttribution = {
     newContent: 0,

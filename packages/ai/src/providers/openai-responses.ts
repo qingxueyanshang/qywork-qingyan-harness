@@ -58,7 +58,7 @@ import {
   ProviderError,
   streamErrorOf,
 } from '../errors.ts'
-import { estimateRequestForSpec, wireToolsForVariant } from '../policy.ts'
+import { developerInstructionHint, estimateRequestForSpec, wireToolsForVariant } from '../policy.ts'
 import { readSse, SSE_DONE, sseJson } from '../sse.ts'
 import { newTrace, readTransport, traceFetch } from '../transport.ts'
 import type {
@@ -513,11 +513,20 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
 
     const cap = outputCap(req.maxOutputTokens, this.spec.maxOutputTokens)
     const input = buildInput(req.messages, this.spec.reasoningEcho, this.spec.chatToolSchema, media)
+    // 仅调整本次请求的协议条目。会话历史与上下文估算仍将系统指令单独计入一次。
+    const hint = developerInstructionHint(req.system, this.spec)
+    if (hint) {
+      input.unshift({
+        type: 'message',
+        role: 'developer',
+        content: [{ type: 'input_text', text: instructions }],
+      })
+    }
     const tools = buildTools(req.tools, this.spec.chatToolSchema)
     if (media.hasVideo) tools.push({ type: 'video_read', execution: 'client' })
     return {
       model: req.model,
-      ...(instructions ? { instructions } : {}),
+      ...(instructions ? { instructions: hint || instructions } : {}),
       input,
       // 同时限制思考与正文。按「不思考」的口径调小该值，回答会在中途截断。
       // 未收录的模型不申报，由端点使用自身的默认值。

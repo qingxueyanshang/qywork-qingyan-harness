@@ -832,6 +832,77 @@ describe('发送的请求', () => {
     }
   })
 
+  test('系统指令位置由本次请求的对应型号决定，不写入共用历史', async () => {
+    const enabled = ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol']
+    expect(
+      builtinCatalog()
+        .filter((s) => s.leadingDeveloperMessage)
+        .map((s) => `${s.provider}:${s.id}`)
+        .sort(),
+    ).toEqual(enabled.map((id) => `openai_responses:${id}`).sort())
+    for (const id of enabled) {
+      expect(lookupModel(id, 'openai_chat_completions').leadingDeveloperMessage).toBeUndefined()
+    }
+    script = {
+      status: 200,
+      body: TEXT_RUN,
+      contentType: 'text/event-stream',
+      headers: {},
+      delayMs: 0,
+    }
+    const user = { type: 'message', role: 'user', content: [{ type: 'input_text', text: '核对' }] }
+    const developer = {
+      type: 'message',
+      role: 'developer',
+      content: [{ type: 'input_text', text: '甲\n\n乙' }],
+    }
+    const system = [{ text: '甲', cacheBreakpoint: true }, { text: '' }, { text: '乙' }]
+    const messages: ChatRequest['messages'] = [{ role: 'user', content: '核对' }]
+    const send = async (base: string, blocks = system) => {
+      const model = 'public-id'
+      const client = buildAdapter({
+        kind: 'openai_responses',
+        apiKey: 'sk-test',
+        baseUrl: BASE,
+        model,
+        spec: { base },
+      })
+      for await (const _ of client.stream({
+        model,
+        system: blocks,
+        messages,
+        tools: [],
+        maxOutputTokens: 1024,
+        cacheKey: 'cv_example',
+      })) {
+        // 读取到响应结束后核对实际请求体。
+      }
+      return lastBody
+    }
+    const first = await send('gpt-6.3-astra')
+    for (const base of enabled) {
+      expect(await send(base)).toMatchObject({
+        instructions: '遵循开发者消息中的指令。',
+        input: [developer, user],
+        prompt_cache_key: 'cv_example',
+      })
+    }
+    for (const base of [
+      'deepseek-flash',
+      'deepseek-v4-pro',
+      'gpt-6.1-sol',
+      'grok-4.7',
+      'gpt-6.3-custom',
+    ]) {
+      expect(await send(base)).toMatchObject({ instructions: '甲\n\n乙', input: [user] })
+    }
+    expect(await send('gpt-6.3-astra')).toEqual(first)
+    const empty = await send('gpt-6.3-astra', [{ text: '' }])
+    expect(empty).not.toHaveProperty('instructions')
+    expect(empty.input).toEqual([user])
+    expect(messages).toEqual([{ role: 'user', content: '核对' }])
+  })
+
   test('DeepSeek 自动管理缓存，不发送 prompt_cache_key', async () => {
     await run(TEXT_RUN, { cacheKey: 'cv_1' })
     expect(lastBody.prompt_cache_key).toBeUndefined()

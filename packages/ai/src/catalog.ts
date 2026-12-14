@@ -151,6 +151,11 @@ export interface ModelSpec {
    */
   additionalTools?: true
   /**
+   * Responses 将顶层 instructions 放在可缓存前缀之后的型号，改用 input 首条 developer 消息承载系统指令。
+   * https://developers.openai.com/api/docs/guides/prompt-caching#how-prefix-matching-works
+   */
+  leadingDeveloperMessage?: true
+  /**
    * 支持的 effort 档位。空数组=不支持 effort 参数。
    */
   effortLevels: EffortLevel[]
@@ -1535,6 +1540,7 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
       ...effort(['low', 'medium', 'high', 'xhigh', 'max']),
       id: 'gpt-6.3-astra',
       displayName: 'GPT-6.3 Astra',
+      leadingDeveloperMessage: true,
       audio: true,
       video: true,
       density: {
@@ -1561,6 +1567,7 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
       ...effort(['low', 'medium', 'high', 'xhigh', 'max']),
       id: 'gpt-6.2-astra',
       displayName: 'GPT-6.2 Astra',
+      leadingDeveloperMessage: true,
       // 已提供系统指令时，工具增量实报为 4,156，本地协议工具估算为 4,984。
       cloudSwitchInput: { protocol: 'openai_responses', toolScale: 0.834 },
       density: GPT_6_DENSITY,
@@ -1579,6 +1586,7 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
       ...effort(['low', 'medium', 'high', 'xhigh', 'max']),
       id: 'gpt-6.2-sol',
       displayName: 'GPT-6.2 Sol',
+      leadingDeveloperMessage: true,
       cloudSwitchInput: {
         protocol: 'openai_responses',
         toolScale: 0.834,
@@ -2743,8 +2751,13 @@ export function lookupModel(
   // 另一种协议下的行为。因此它是后备处理，不代表支持；需要准确规格时，在目录中
   // 为该协议单独添加条目。
   if (found) {
-    // 切换协议时不继承 Responses 的工具条目、独立音频与客户端视频引用。
-    const { additionalTools: _responsesOnly, audio: _audio, ...constraints } = found
+    // 切换协议时不继承 Responses 的指令位置、工具条目、独立音频与客户端视频引用。
+    const {
+      leadingDeveloperMessage: _developer,
+      additionalTools: _responsesOnly,
+      audio: _audio,
+      ...constraints
+    } = found
     if (found.density.video && 'referenceTokens' in found.density.video) {
       const { audio: _rule, ...density } = found.density
       return { ...constraints, provider, video: false, density: { ...density, video: null } }

@@ -292,7 +292,7 @@ export async function* recoverFromOverflow(
       transcriptIndex: transcript.length,
       model: turn.req.model,
       headTokens: envelopeHeadTokens(turn.breakdown),
-      envelope: envelopeHashOf(turn.req),
+      envelope: envelopeHashOf(turn.req, adapter.spec),
       prompt: cap.reportedInputTokens,
       measured: turn.measured,
     }
@@ -377,7 +377,7 @@ export async function* recoverFromOverflow(
       run.summaryShortfall = shortfallOf(outcome)
       // 用压缩后的计量基准重新计算输出上限，避免沿用被拒请求的占用。
       turn.req = host.buildRequest(run)
-      turn.breakdown = breakdownOf(turn.req, density)
+      turn.breakdown = breakdownOf(turn.req, density, adapter.spec)
       attempt.recordDecision('context_compaction')
       return
     }

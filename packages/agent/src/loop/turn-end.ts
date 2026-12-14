@@ -234,7 +234,7 @@ export function settleResponse(run: RunState, turn: TurnState): boolean {
       transcriptIndex: transcript.length,
       model: turn.req.model,
       headTokens: envelopeHeadTokens(turn.breakdown),
-      envelope: envelopeHashOf(turn.req),
+      envelope: envelopeHashOf(turn.req, run.adapter.spec),
       prompt,
       measured: turn.measured,
     }

@@ -1,5 +1,5 @@
 import { For, Show } from 'solid-js'
-import { compact } from '../../lib/step-view.ts'
+import { CACHE_READ_MISSING_TIP, compact } from '../../lib/step-view.ts'
 import { IconTarget } from '../Icons.tsx'
 import { LoadState } from '../settings/LoadState.tsx'
 import { AXIS, BOTTOM, createBoxSize, createColumns, TOP } from './chart.ts'
@@ -22,9 +22,14 @@ const WRITE = 'var(--data-neutral-1)'
 export function CacheCard(props: { monitor: RunMonitor }) {
   const m = props.monitor
   const box = createBoxSize()
-  const rate = () => {
+  const selected = () => {
     const r = m.selected()
-    const v = r ? hitRateOf(m.series()?.details.get(r.id)) : null
+    return r ? m.series()?.details.get(r.id) : undefined
+  }
+  const rate = () => {
+    const detail = selected()
+    if (detail?.usage?.cacheReadMissing) return '—'
+    const v = hitRateOf(detail)
     return v === null ? null : `${(v * 100).toFixed(1)}%`
   }
   const misses = () => missTotals(m.requests())
@@ -36,7 +41,10 @@ export function CacheCard(props: { monitor: RunMonitor }) {
         <IconTarget size={14} />
         <span class="run-card-title">缓存命中</span>
         <Show when={m.selected()}>
-          <span class="run-card-note">
+          <span
+            class="run-card-note"
+            data-tip={selected()?.usage?.cacheReadMissing ? CACHE_READ_MISSING_TIP : undefined}
+          >
             第 {m.index() + 1} 次请求{rate() ? ` · 命中 ${rate()}` : ''}
           </span>
         </Show>
