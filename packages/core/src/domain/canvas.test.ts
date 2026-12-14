@@ -2400,7 +2400,7 @@ describe('画布：文本卡引用', () => {
       { op: 'connect', from: '小满', to: '1-2 入梦', role: 'reference' },
     ])
     expect(promptInputProblems(two, 'a3')).toEqual([
-      '提示词引用至图片2，该卡连接了1张图片；图片编号须与连线数量一致',
+      '提示词引用了 @图片2，仅提供了 1 张参考图片；请按类别从 1 编号',
     ])
     const one = apply(two, [
       { op: 'update', id: 'a3', prompt: '@图片1 用于阿七的脸，不采用图片背景。' },

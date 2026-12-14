@@ -9,7 +9,7 @@
  * 金额取云端回报的扣费（`billed`，积分）：云端按请求参数计量，本地不另行计算。
  */
 
-import { log, type RetryWait } from '@qywork/core'
+import { log, type MediaPhase, type RetryWait } from '@qywork/core'
 import type { MediaModelSpec } from '../catalog.ts'
 import {
   confirmedRejected,
@@ -19,7 +19,7 @@ import {
   runLogFields,
   sendJson,
 } from '../http.ts'
-import { afterSubmit, postTask, waitTask } from '../task.ts'
+import { afterSubmit, postTask, taskPhase, waitTask } from '../task.ts'
 import {
   type MediaAdapter,
   type MediaCancel,
@@ -32,9 +32,9 @@ import {
 
 /** 云端任务结果不明时向用户显示的原因。 */
 const UNKNOWN_REASON: Record<string, string> = {
-  stuck: '模型服务 24 小时内未完成生成',
+  stuck: '等待期内未取得生成结果',
   query_failed: '查询或下载结果持续失败',
-  submit_lost: '提交时连接中断',
+  submit_lost: '提交未收到有效回执，无法确认是否已创建任务',
 }
 
 /** 云端答复任务不存在时的结果。 */
@@ -50,7 +50,7 @@ export function newCloudJobId(): string {
 
 /** 云端答复任务不存在（404）。 */
 function notFound(err: unknown): boolean {
-  return err instanceof MediaError && err.status === 404
+  return err instanceof MediaError && err.status === 404 && err.responseCode === 'not_found'
 }
 
 function jobPath(base: string, id: string): string {
@@ -58,9 +58,12 @@ function jobPath(base: string, id: string): string {
 }
 
 interface CloudJob {
-  /** 云端任务的状态：`queued` 为云端尚未向上游提交，`running` 为已提交。不是上游报告的状态。 */
+  /** 云端任务状态不能证明模型服务已经受理。 */
   status: string
-  /** 上游报告的状态（排队中、生成中）；上游尚未报告时为 null。 */
+  taskCreated: boolean
+  failureStage: 'upload' | 'submit' | 'generation' | 'processing' | null
+  refunded: boolean
+  /** 云端实际执行阶段。 */
   phase?: string | null
   /** 上游拒绝后云端正在等待重试；不在等待时为 null。 */
   retry?: RetryWait | null
@@ -68,6 +71,22 @@ interface CloudJob {
   unknownReason: string | null
   credits: number
   files: number
+}
+
+function progress(job: CloudJob): MediaPhase {
+  const phase = typeof job.phase === 'string' ? taskPhase(job.phase) : null
+  if (phase === 'downloading' || phase === 'saving' || phase === 'pending') return phase
+  if (job.taskCreated === true)
+    return phase === 'queued' || phase === 'running' || phase === 'requerying' ? phase : 'created'
+  if (phase === 'checking' || phase === 'uploading' || phase === 'preparing') return phase
+  return 'submitting'
+}
+
+/** 只使用云端实际结算回执，不从失败原因或预扣金额推断退款。 */
+function settlement(job: CloudJob): string {
+  if (job.refunded === true && job.credits === 0) return '，积分已退回'
+  if (job.refunded === false && job.credits === 0) return '，未扣费'
+  return ''
 }
 
 export class CloudMediaAdapter implements MediaAdapter {
@@ -96,58 +115,109 @@ export class CloudMediaAdapter implements MediaAdapter {
     const auth = this.auth()
     const taskId = opts.resumeTaskId ?? (await this.submit(base, auth, req, opts))
     const path = jobPath(base, taskId)
-    return afterSubmit(taskId, opts.signal, async () => {
-      let reportedRetry = false
-      const done = await waitTask<{ job: CloudJob }>(async () => {
-        // 重试提示只保留到下一次查询开始，等待响应期间不能确认云端仍在等待重试。
-        if (reportedRetry) {
-          reportedRetry = false
-          opts.onRetry?.(null)
+    return afterSubmit(
+      taskId,
+      opts.signal,
+      async () => {
+        let reportedRetry = false
+        let last: MediaPhase = opts.resumeTaskId ? 'querying' : 'submitting'
+        let created = false
+        const done = await waitTask<{ job: CloudJob }>(
+          async () => {
+            // 重试提示只保留到下一次查询开始，等待响应期间不能确认云端仍在等待重试。
+            if (reportedRetry) {
+              reportedRetry = false
+              opts.onRetry?.(null)
+            }
+            const job = (await getJson(path, auth, opts.signal).catch((err: unknown) => {
+              if (!created && notFound(err)) return null
+              throw err
+            })) as CloudJob | null
+            if (!job) {
+              log.warn('media', `云端答复任务不存在，判为${NOT_ESTABLISHED}`, {
+                ...runLogFields(),
+                job: taskId,
+              })
+              return {
+                state: 'failed',
+                message: NOT_ESTABLISHED,
+                verbatim: true,
+                outcome: 'rejected',
+              }
+            }
+            if (job.status === 'succeeded') {
+              if (
+                !Number.isSafeInteger(job.files) ||
+                job.files < 1 ||
+                !Number.isFinite(job.credits)
+              )
+                throw new MediaError('云端未返回有效结果信息')
+              return { state: 'done', job }
+            }
+            if (job.status === 'queued' || job.status === 'running') {
+              if (job.retry) {
+                reportedRetry = true
+                opts.onRetry?.(job.retry)
+              }
+              created = job.taskCreated === true
+              last = progress(job)
+              return { state: 'pending', status: last }
+            }
+            if (job.status === 'unknown') {
+              const reason = UNKNOWN_REASON[job.unknownReason ?? ''] ?? '未能确认生成结果'
+              return {
+                state: 'failed',
+                outcome: 'unknown',
+                verbatim: true,
+                message: `已结束：${reason}${settlement(job)}`,
+              }
+            }
+            if (job.status === 'cancelled')
+              return {
+                state: 'failed',
+                message: `已确认取消${settlement(job)}`,
+                verbatim: true,
+                cancelled: true,
+              }
+            if (job.status !== 'failed') throw new MediaError('无法确认云端任务状态')
+            const rejected = job.failureStage === 'submit' || job.failureStage === 'upload'
+            const label =
+              job.failureStage === 'upload'
+                ? '上传失败'
+                : job.failureStage === 'processing'
+                  ? '处理失败'
+                  : rejected
+                    ? '提交失败'
+                    : '生成失败'
+            const detail = job.error && job.error !== label ? `：${job.error}` : ''
+            return {
+              state: 'failed',
+              message: `${label}${settlement(job)}${detail}`,
+              verbatim: true,
+              ...(rejected ? { outcome: 'rejected' as const } : {}),
+            }
+          },
+          opts,
+          (interrupted) => {
+            if (!interrupted) return last
+            if (created) return 'requerying'
+            return last === 'checking' ? 'checking' : 'querying'
+          },
+        )
+        const files = []
+        for (let n = 0; n < done.job.files; n++) {
+          files.push(await download(`${path}/files/${n}`, opts.signal, auth))
         }
-        const job = (await getJson(path, auth, opts.signal).catch((err: unknown) => {
-          if (notFound(err)) return null
-          throw err
-        })) as CloudJob | null
-        if (!job) {
-          log.warn('media', `云端答复任务不存在，判为${NOT_ESTABLISHED}`, {
-            ...runLogFields(),
-            job: taskId,
-          })
-          return { state: 'failed', message: NOT_ESTABLISHED, verbatim: true }
+        return {
+          files,
+          usage: {
+            ...(this.spec.kind === 'qywork_images' ? { images: files.length } : {}),
+            billed: { amount: done.job.credits, currency: 'CREDIT' },
+          },
         }
-        if (job.status === 'succeeded') return { state: 'done', job }
-        if (job.status === 'queued' || job.status === 'running') {
-          if (job.retry) {
-            reportedRetry = true
-            opts.onRetry?.(job.retry)
-          }
-          // 回报上游报告的状态。云端任务自身的状态不回报：`queued` 只表示云端尚未提交，不是上游的排队。
-          return { state: 'pending', status: job.phase ?? '' }
-        }
-        if (job.status === 'unknown') {
-          const reason = UNKNOWN_REASON[job.unknownReason ?? ''] ?? '结果不明'
-          return { state: 'failed', message: `结果不明，积分已退回：${reason}` }
-        }
-        if (job.status === 'cancelled')
-          return { state: 'failed', message: '任务已撤销，积分已退回', verbatim: true }
-        // 云端的失败原因是上游一侧的报错文字，与本机直连同一来源；终态失败的预扣积分已由云端退回，
-        // 原因中未提及退回或未扣费时补明，避免调用方误判已扣费。
-        const message = job.error ?? '生成失败'
-        const settled = /退回|未扣费/.test(message) ? message : `${message}（未扣费，积分已退回）`
-        return { state: 'failed', message: settled, verbatim: true }
-      }, opts)
-      const files = []
-      for (let n = 0; n < done.job.files; n++) {
-        files.push(await download(`${path}/files/${n}`, opts.signal, auth))
-      }
-      return {
-        files,
-        usage: {
-          ...(this.spec.kind === 'qywork_images' ? { images: files.length } : {}),
-          billed: { amount: done.job.credits, currency: 'CREDIT' },
-        },
-      }
-    })
+      },
+      true,
+    )
   }
 
   /**
@@ -157,7 +227,7 @@ export class CloudMediaAdapter implements MediaAdapter {
    * 查询之前先向调用方提供任务号（`onTask`）：确认期间停止或查询失败时，任务记录中已有任务号。
    * 提交请求已发出、应答到达之前停止时同样先提供任务号再结束：云端可能已建立任务并扣费，之后按任务号取回或确认未建立。
    * 被拒绝后等待重试期间停止时不提供：上一次请求已被答复拒绝，下一次尚未发出，云端没有该任务，任务记录随之删除。
-   * 不要改为在发出之前提供任务号：调用方据此认定任务已提交（画布显示已提交、停止时向云端撤销），而此时云端还没有任务。
+   * 发出之前由 onSubmit 保存查询编号，以便进程退出后核对。onTask 只在收到答复或需要核对时通知调用方。
    * 确认的发起（带原始失败的诊断）与结论各写一行日志，带任务号：已扣费而本机判为未建立时，据此与云端的任务记录对照。
    */
   private async submit(
@@ -182,15 +252,15 @@ export class CloudMediaAdapter implements MediaAdapter {
       }),
     )
     for (const input of req.inputs) {
-      form.append(`input.${input.role}`, new Blob([input.bytes], { type: input.mime }))
+      form.append(`input.${input.role}`, new Blob([input.bytes], { type: input.mime }), 'blob')
     }
     // 提交请求已发出、尚未得到答复：每次发出时为 true，被拒绝而进入重试等待、收到任务号时为 false。
     let pending = false
     const watched: MediaRunOptions = {
       ...opts,
-      onSubmit: () => {
+      onSubmit: async () => {
+        await opts.onSubmit?.(id)
         pending = true
-        opts.onSubmit?.()
       },
       onRetry: (retry, failure) => {
         if (retry) pending = false
@@ -219,19 +289,24 @@ export class CloudMediaAdapter implements MediaAdapter {
         ...fields,
         diagnostic: err.diagnostic,
       })
-      await afterSubmit(id, opts.signal, async () => opts.onTask?.(id))
-      const established = await afterSubmit(id, opts.signal, () =>
-        getJson(jobPath(base, id), auth, opts.signal).then(
-          () => true,
-          (query: unknown) => {
-            if (notFound(query)) return false
-            if (!opts.signal.aborted) {
-              const reason = query instanceof Error ? query.message : String(query)
-              log.warn('media', `按任务号确认失败，带任务号结束等待：${reason}`, fields)
-            }
-            throw query
-          },
-        ),
+      opts.onPhase?.('checking')
+      await afterSubmit(id, opts.signal, async () => opts.onTask?.(id), true)
+      const established = await afterSubmit(
+        id,
+        opts.signal,
+        () =>
+          getJson(jobPath(base, id), auth, opts.signal).then(
+            () => true,
+            (query: unknown) => {
+              if (notFound(query)) return false
+              if (!opts.signal.aborted) {
+                const reason = query instanceof Error ? query.message : String(query)
+                log.warn('media', `按任务号确认失败，带任务号结束等待：${reason}`, fields)
+              }
+              throw query
+            },
+          ),
+        true,
       )
       if (!established) {
         log.warn('media', `云端答复任务不存在，判为未受理：${NOT_ESTABLISHED}`, fields)

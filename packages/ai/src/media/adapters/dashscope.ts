@@ -388,7 +388,12 @@ export class DashScopeVideosAdapter implements MediaAdapter {
       throw new MediaError('任务成功但没有返回视频地址')
     }
     const ended = ENDED[status]
-    if (ended) return { state: 'failed', message: failureDetail(out.code, out.message, ended) }
+    if (ended)
+      return {
+        state: 'failed',
+        message: failureDetail(out.code, out.message, ended),
+        cancelled: status === 'CANCELED',
+      }
     if (status === 'UNKNOWN') throw new MediaError('任务状态未知，可能不存在或已超过保留期')
     return pendingTask(status, ['PENDING', 'RUNNING'])
   }

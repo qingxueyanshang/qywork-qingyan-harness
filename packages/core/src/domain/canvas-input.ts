@@ -34,6 +34,7 @@ export interface CanvasInputModel
     | 'maxImages'
     | 'maxVideos'
     | 'maxAudios'
+    | 'maxReferences'
     | 'framesWithReferences'
     | 'lastFrameAlone'
     | 'combinations'
@@ -86,6 +87,12 @@ export function canvasInputSlot(
     : supports([role]) || (role === 'first_frame' && model.operations.includes('first_last_frame'))
   if (!limits[role] || !supported) return { visible: false }
   const next = [...existingRoles, role]
+  if (
+    !frame(role) &&
+    model.maxReferences !== undefined &&
+    next.filter((r) => !frame(r)).length > model.maxReferences
+  )
+    return { visible: true, disabledReason: '参考素材总数已达上限' }
   for (const r of new Set(next)) {
     if (next.filter((input) => input === r).length > limits[r]) {
       return { visible: true, disabledReason: LIMIT_REASON[r] }

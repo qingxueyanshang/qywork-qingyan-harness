@@ -100,6 +100,7 @@ describe('generate_image', () => {
     expect(out.status).toBe('success')
     expect(calls[0]).toEqual({
       onImageResult: expect.any(Function),
+      onSubmit: expect.any(Function),
       onTask: expect.any(Function),
       onStatus: expect.any(Function),
       onRetry: expect.any(Function),

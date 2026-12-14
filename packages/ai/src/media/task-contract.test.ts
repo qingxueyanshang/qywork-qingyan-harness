@@ -195,7 +195,7 @@ test('Veo 空查询响应保留任务；仅携带 name 的未完成 Operation �
       },
     })
     .catch(() => {})
-  expect(phases).toEqual(['running'])
+  expect(phases).toEqual(['created'])
   expect(calls).toEqual(['GET', 'GET'])
 })
 

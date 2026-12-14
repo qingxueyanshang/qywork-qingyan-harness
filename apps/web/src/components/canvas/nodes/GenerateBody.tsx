@@ -1,6 +1,11 @@
 /** 生成卡的内容区：生成中、待取回、失败、缺失与结果各状态，以及切换版本的角标。 */
 
-import { type CanvasGenerateNode, canvasRunLabel, retryCauseText } from '@qywork/core'
+import {
+  type CanvasGenerateNode,
+  CHECK_SUBMISSION_NOTICE,
+  canvasRunLabel,
+  retryCauseText,
+} from '@qywork/core'
 import { Match, Show, Switch } from 'solid-js'
 import { IconChevron } from '../../Icons.tsx'
 import { useCanvas } from '../board/context.ts'
@@ -44,7 +49,9 @@ export function GenerateBody(p: { node: CanvasGenerateNode; selected: boolean })
   const retryFailure = () => {
     const state = st()
     const version = current()
-    return state?.state === 'failed' && version && !version.path.endsWith('.task.json')
+    return (state?.state === 'failed' || state?.state === 'unknown') &&
+      version &&
+      !version.path.endsWith('.task.json')
       ? state
       : null
   }
@@ -85,9 +92,11 @@ export function GenerateBody(p: { node: CanvasGenerateNode; selected: boolean })
                     data-tip={
                       s().retry
                         ? retryCauseText(s().retry!.reason)
-                        : s().taskId
-                          ? `任务号：${s().taskId}`
-                          : undefined
+                        : s().phase === 'checking'
+                          ? CHECK_SUBMISSION_NOTICE
+                          : s().taskId
+                            ? `查询编号：${s().taskId}`
+                            : undefined
                     }
                   >
                     {canvasRunLabel(p.node.output, s())}
@@ -162,7 +171,7 @@ export function GenerateBody(p: { node: CanvasGenerateNode; selected: boolean })
             on:dblclick={(e) => e.stopPropagation()}
             on:click={(e) => e.stopPropagation()}
           >
-            <summary>本次生成失败</summary>
+            <summary>{failure().state === 'unknown' ? '本次结果未知' : '本次生成失败'}</summary>
             <div>{failure().message}</div>
           </details>
         )}

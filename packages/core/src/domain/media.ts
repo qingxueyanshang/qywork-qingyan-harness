@@ -61,6 +61,8 @@ export const isBuiltinMediaKind = (kind: unknown): kind is BuiltinMediaKind =>
  */
 export const CLOUD_MEDIA_KINDS = ['qywork_images', 'qywork_videos', 'qywork_speech'] as const
 export type CloudMediaKind = (typeof CLOUD_MEDIA_KINDS)[number]
+/** 云端生成请求的素材合计上限，含首尾帧；不用于自接接口。 */
+export const CLOUD_MEDIA_INPUT_BYTES = 200 * 1024 * 1024
 export const isCloudMediaKind = (kind: MediaKind): kind is CloudMediaKind =>
   (CLOUD_MEDIA_KINDS as readonly MediaKind[]).includes(kind)
 
@@ -116,7 +118,14 @@ export interface MediaInputLimits {
   maxVideos: number
   /** 参考音频的段数上限。省略表示不接受参考音频（总时长上限由各厂商另行规定，本地不校验，由接口判定）。 */
   maxAudios?: number
+  /** 仅列出已明确要求逐项引用的类别。编号写法由型号的 mention 提供。 */
+  requiredMentions?: readonly MediaOutput[]
+  maxReferences?: number
+  imageMimeTypes?: readonly string[]
+  videoMimeTypes?: readonly string[]
   audioMimeTypes?: readonly string[]
+  maxImageBytes?: number
+  maxVideoBytes?: number
   maxAudioBytes?: number
   transport: 'multipart' | 'json'
   /** JSON 素材必须使用公网地址，不能内联文件字节。 */
@@ -417,6 +426,28 @@ function cloudModelSpecProblem(value: unknown, output: MediaOutput): string | nu
   )
     return 'maxPromptLength 必须是正整数'
   if (s.mention !== undefined && !isTextRecord(s.mention)) return 'mention 必须是「类别 → 写法」'
+  const style = s.mention as MentionStyle | undefined
+  if (
+    inputs.requiredMentions !== undefined &&
+    (!Array.isArray(inputs.requiredMentions) ||
+      !inputs.requiredMentions.every(
+        (k: MediaOutput) => MEDIA_OUTPUTS.includes(k) && style?.[k]?.includes('{n}'),
+      ))
+  )
+    return '强制引用的素材类别必须有对应的编号写法'
+  if (
+    [inputs.maxReferences, inputs.maxImageBytes, inputs.maxVideoBytes, inputs.maxAudioBytes].some(
+      (n) => n !== undefined && !isCount(n),
+    )
+  )
+    return '参考素材总数和文件大小上限必须为非负整数'
+  if (
+    [inputs.imageMimeTypes, inputs.videoMimeTypes, inputs.audioMimeTypes].some(
+      (types) =>
+        types !== undefined && (!Array.isArray(types) || !types.length || !types.every(isText)),
+    )
+  )
+    return '参考素材格式必须为非空字符串数组'
   if (s.resolutionBySize !== undefined && !isTextRecord(s.resolutionBySize))
     return 'resolutionBySize 必须是「尺寸 → 档位」'
   if (!s.meter || !isTextRecord(s.meter)) return 'meter 必须是「计量项 → 参数名」'

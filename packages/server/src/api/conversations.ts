@@ -462,6 +462,9 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
         maxImages: spec.inputs.maxImages,
         maxVideos: spec.inputs.maxVideos,
         maxAudios: spec.inputs.maxAudios ?? 0,
+        ...(spec.inputs.maxReferences !== undefined
+          ? { maxReferences: spec.inputs.maxReferences }
+          : {}),
         ...(framesWithReferences !== undefined ? { framesWithReferences } : {}),
         ...(lastFrameAlone !== undefined ? { lastFrameAlone } : {}),
         ...(combinations ? { combinations } : {}),

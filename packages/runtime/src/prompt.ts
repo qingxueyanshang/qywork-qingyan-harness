@@ -456,11 +456,11 @@ function mediaBillingNote(spec: MediaModelEntry['spec']): string {
 }
 
 /** 提示词中指代参考素材的写法，以一行提供给大模型。序号按类别分别计数，顺序与 images / videos / audios 参数相同。 */
-function mentionNote(style: MentionStyle): string {
+function mentionNote(style: MentionStyle, required: readonly MediaOutput[] = []): string {
   const kinds = MEDIA_OUTPUTS.flatMap((k) =>
     style[k]
       ? [
-          `${MEDIA_LABEL[k]}写「${style[k].replaceAll('{n}', '1')}」「${style[k].replaceAll('{n}', '2')}」`,
+          `${MEDIA_LABEL[k]}${required.includes(k) ? '须逐项引用，' : ''}写「${style[k].replaceAll('{n}', '1')}」「${style[k].replaceAll('{n}', '2')}」`,
         ]
       : [],
   )
@@ -476,9 +476,26 @@ function mediaModelLine(m: MediaModelEntry): string {
     spec.inputs.maxVideos ? `参考视频最多 ${spec.inputs.maxVideos} 个` : '',
     spec.inputs.maxAudios ? `参考音频最多 ${spec.inputs.maxAudios} 段` : '',
     spec.maxPromptLength ? `提示词最多 ${spec.maxPromptLength} 个字符` : '',
-    spec.inputs.maxAudioBytes
-      ? `每段参考音频最多 ${spec.inputs.maxAudioBytes / 1024 / 1024} MB`
+    spec.inputs.maxReferences !== undefined
+      ? `参考素材合计最多 ${spec.inputs.maxReferences} 项`
       : '',
+    spec.inputs.audioRequiresVisual ? '参考音频须同时提供参考图或参考视频' : '',
+    ...(
+      [
+        ['参考图', spec.inputs.maxImages, spec.inputs.maxImageBytes, spec.inputs.imageMimeTypes],
+        ['参考视频', spec.inputs.maxVideos, spec.inputs.maxVideoBytes, spec.inputs.videoMimeTypes],
+        ['参考音频', spec.inputs.maxAudios, spec.inputs.maxAudioBytes, spec.inputs.audioMimeTypes],
+      ] as const
+    ).flatMap(([label, max, bytes, types]) =>
+      max
+        ? [
+            bytes
+              ? `每${label === '参考图' ? '张' : '段'}${label}最多 ${bytes / 1024 / 1024} MB`
+              : '',
+            types ? `${label}格式 ${types.join(' / ')}` : '',
+          ]
+        : [],
+    ),
   ]
     .filter(Boolean)
     .join('、')
@@ -538,7 +555,7 @@ export function mediaParameterTable(models: MediaModelEntry[], output: MediaOutp
     const spec = lookupMediaModel(m.model, m.kind, m.spec)
     lines.push(
       mediaModelLine(m),
-      ...(spec.mention ? [`  - ${mentionNote(spec.mention)}`] : []),
+      ...(spec.mention ? [`  - ${mentionNote(spec.mention, spec.inputs.requiredMentions)}`] : []),
       ...spec.params.map((p) => `  - ${describeParam(p)}`),
     )
   }

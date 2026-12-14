@@ -19,9 +19,11 @@ const PROGRESS = [
     phase: null,
     retry: { attempt: 1, max: 5, reason: 'HTTP 429 请求过多：busy' },
   },
-  { status: 'running', phase: 'queued', retry: null },
+  { status: 'running', taskCreated: true, phase: 'queued', retry: null },
   {
     status: 'failed',
+    taskCreated: true,
+    refunded: true,
     phase: null,
     retry: null,
     error: 'HTTP 429 请求过多：busy；已自动重试 5 次，仍失败',
@@ -112,6 +114,7 @@ const server = Bun.serve({
     if (path === '/v1/media/jobs/mj_lost')
       return Response.json({
         status: 'unknown',
+        refunded: true,
         error: null,
         unknownReason: 'submit_lost',
         credits: 0,
@@ -120,7 +123,10 @@ const server = Bun.serve({
     if (path === '/v1/media/jobs/mj_failed_refunded')
       return Response.json({
         status: 'failed',
-        error: '处理失败，积分已退回',
+        error: '处理失败',
+        taskCreated: false,
+        failureStage: 'submit',
+        refunded: true,
         unknownReason: null,
         credits: 0,
         files: 0,
@@ -128,6 +134,7 @@ const server = Bun.serve({
     if (path === '/v1/media/jobs/mj_cancelled')
       return Response.json({
         status: 'cancelled',
+        refunded: true,
         error: null,
         unknownReason: null,
         credits: 0,
@@ -146,7 +153,7 @@ const server = Bun.serve({
       return Response.json({ status: 'succeeded', error: null, credits: 9.2, files: 1 })
     if (path === '/v1/media/jobs/mj_revoked/cancel')
       return Response.json({ status: 'cancelled', error: null, credits: 0, files: 0 })
-    return new Response('not found', { status: 404 })
+    return Response.json({ error: { code: 'not_found', message: '任务不存在' } }, { status: 404 })
   },
 })
 afterAll(() => server.stop(true))
@@ -212,7 +219,10 @@ test('提交到云端任务接口，任务号由本机生成；取回全部结�
 test('云端任务结果不明时以终态失败返回原因，不带任务号（云端已退回，不再接续）', async () => {
   const err = await run('lost').catch((e: unknown) => e)
   expect(err).toBeInstanceOf(MediaError)
-  expect((err as MediaError).message).toContain('结果不明，积分已退回：提交时连接中断')
+  expect((err as MediaError).message).toBe(
+    '已结束：提交未收到有效回执，无法确认是否已创建任务，积分已退回',
+  )
+  expect((err as MediaError).diagnostic?.outcome).toBe('unknown')
   expect((err as MediaError).pendingTaskId).toBeUndefined()
 })
 
@@ -220,7 +230,7 @@ test('云端任务结果不明时以终态失败返回原因，不带任务号�
  * 原始失败形状：云端任务的 `queued` / `running`（云端是否已向上游提交）被当作上游的排队中 / 生成中回报，
  * 云端一侧的重试没有回报，失败原因多出「远端任务失败」前缀，三处都与本机直连不同。
  */
-test('云端回报的重试等待与上游状态原样交给调用方，云端任务自身的状态不当作上游状态；失败原因不加前缀', async () => {
+test('云端回报的重试等待与实际进度交给调用方，云端任务自身的状态不当作上游状态', async () => {
   jest.useFakeTimers()
   try {
     const retries: unknown[] = []
@@ -250,10 +260,10 @@ test('云端回报的重试等待与上游状态原样交给调用方，云端�
     }
     const err = await work
     expect(retries).toEqual([{ attempt: 1, max: 5, reason: 'HTTP 429 请求过多：busy' }, null])
-    expect(statuses).toEqual(['queued'])
+    expect(statuses).toEqual(['submitting', 'queued'])
     expect(err).toBeInstanceOf(MediaError)
     expect((err as MediaError).message).toBe(
-      'HTTP 429 请求过多：busy；已自动重试 5 次，仍失败（未扣费，积分已退回）',
+      '生成失败，积分已退回：HTTP 429 请求过多：busy；已自动重试 5 次，仍失败',
     )
     expect((err as MediaError).pendingTaskId).toBeUndefined()
   } finally {
@@ -295,13 +305,13 @@ test('查询原任务期间清除旧的重试提示，查询失败后仍可接�
   }
 })
 
-test('云端任务失败与撤销写明积分已退回；原因原文已提及退回时不重复拼接', async () => {
+test('云端任务失败与撤销按退款回执写明积分已退回', async () => {
   const refunded = await run('failed-refunded').catch((e: unknown) => e)
   expect(refunded).toBeInstanceOf(MediaError)
-  expect((refunded as MediaError).message).toBe('处理失败，积分已退回')
+  expect((refunded as MediaError).message).toBe('提交失败，积分已退回：处理失败')
   const cancelled = await run('cancelled').catch((e: unknown) => e)
   expect(cancelled).toBeInstanceOf(MediaError)
-  expect((cancelled as MediaError).message).toBe('任务已撤销，积分已退回')
+  expect((cancelled as MediaError).message).toBe('已确认取消，积分已退回')
 })
 
 /**
@@ -336,7 +346,7 @@ test('提交后应答丢失且查询失败：带任务号结束等待；之后�
   expect(err).toBeInstanceOf(MediaError)
   expect((err as MediaError).pendingTaskId).toBe(id)
   expect((err as MediaError).message).toBe(
-    `任务查询失败：HTTP 500 服务器内部错误：busy（远端任务 ${id} 仍可取回）`,
+    `任务查询失败：HTTP 500 服务器内部错误：busy（可按原编号 ${id} 继续查询，请勿重复提交）`,
   )
   // 取回：云端答复该任务不存在，任务没有建立，不再保留为可取回。
   answerLost.delete(id)

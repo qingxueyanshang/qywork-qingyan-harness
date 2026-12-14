@@ -215,12 +215,12 @@ export type CanvasNodeState =
   | { state: 'normal' }
   | { state: 'missing' }
   | { state: 'empty' }
-  /** `taskId`：平台已返回且已保存的任务号；`phase` 仅在平台回报后存在。没有回执不代表已排队。 */
+  /** `taskId` 供查询与取回，不表示模型服务已创建任务。进度只取自执行阶段和模型服务回执。 */
   | {
       state: 'running'
       startedAt: number
       taskId?: string
-      phase?: 'queued' | 'running'
+      phase?: MediaPhase
       action?: 'run' | 'retrieve'
       version?: string
       stage?: 'preparing' | 'submitting'
@@ -234,10 +234,29 @@ export type CanvasNodeState =
   | { state: 'failed'; message: string }
   | { state: 'unknown'; message: string }
 
-/** 远端任务阶段的名称，画布卡片的状态标签与生成工具的进度共用。 */
-export function taskPhaseLabel(phase: 'queued' | 'running'): string {
-  return phase === 'queued' ? '排队中' : '生成中'
+/** 画布与生成工具共用的执行阶段。只有取得模型服务的任务号才能进入 created。 */
+const MEDIA_PHASES = {
+  preparing: '准备中',
+  uploading: '上传中',
+  submitting: '提交中',
+  checking: '核对提交记录中',
+  querying: '查询任务状态中',
+  created: '任务已创建，等待生成',
+  pending: '等待结果',
+  saving: '保存结果中',
+  queued: '排队中',
+  running: '生成中',
+  requerying: '重新查询中',
+  downloading: '下载中',
 }
+export type MediaPhase = keyof typeof MEDIA_PHASES
+
+export function taskPhaseLabel(phase: MediaPhase): string {
+  return MEDIA_PHASES[phase]
+}
+
+export const CHECK_SUBMISSION_NOTICE =
+  '提交未收到有效回执，正在按原提交编号核对是否已创建任务，请勿重复提交。'
 
 const MB = 1024 * 1024
 
@@ -261,13 +280,8 @@ export function canvasRunLabel(
   }
   if (state.phase) return taskPhaseLabel(state.phase)
   if (state.action === 'retrieve') return '取回中'
-  return output === 'video'
-    ? state.taskId
-      ? '已提交'
-      : state.stage === 'preparing'
-        ? '准备中'
-        : '提交中'
-    : '生成中'
+  if (isChatOutput(output)) return '生成中'
+  return state.stage === 'preparing' ? '准备中' : '提交中'
 }
 
 /** 从已有恢复记录读取的任务信息；不另建任务账本。键为版本 id。 */
@@ -290,13 +304,15 @@ export interface CanvasView {
   tasks?: Record<string, CanvasTaskInfo>
   /**
    * 运行前须修正的问题，按节点 id；没有时不写该键。文本卡为摘录无法定位的原因；生成卡为其引用的失效文本卡（以 `@[名称]`
-   * 开头），以及手写素材编号与连线数量不一致（`promptInputProblems`）。运行时同样的问题会被拒绝。
+   * 开头）、素材引用、数量、文件规格或参数不合要求。运行时同样的问题会被拒绝。
    */
   references?: Record<string, string[]>
   /** 生成卡发送时按所选模型改写的手写素材编号，按节点 id，每项为「原文→发送」（`promptRelabels`）；没有改写时不写该键。 */
   relabels?: Record<string, string[]>
   /** 生成卡所选模型登记的素材写法，按节点 id；未登记时不写该键。界面据此显示文本引用发送时的文字（`relabelInputs`）。 */
   mentions?: Record<string, MentionStyle>
+  /** 发送时须保留完整编号（含 @）的类别，文本预览与生成卡使用相同写法。 */
+  requiredMentions?: Record<string, readonly MediaOutput[]>
   /**
    * 卡片显示内容所依据的每个文件的版本，按工作区路径；没有卡片时不写该键。依据的文件为卡片显示的文件
    * （文件卡的文件、生成卡的当前版本、时间线的片段）与 Art 页面引用的图片与视频，版本为修改时间（毫秒），
@@ -675,8 +691,9 @@ export function compilePrompt(
   nodeId: string,
   style: MentionStyle = {},
   texts: ReadonlyMap<string, string> = new Map(),
+  required?: readonly MediaOutput[],
 ): string {
-  return relabelInputs(expandPrompt(doc, nodeId, style, texts), style).text
+  return relabelInputs(expandPrompt(doc, nodeId, style, texts), style, required).text
 }
 
 /**
@@ -688,31 +705,31 @@ export function promptRelabels(
   nodeId: string,
   style: MentionStyle,
   texts: ReadonlyMap<string, string> = new Map(),
+  required?: readonly MediaOutput[],
 ): string[] {
-  return relabelInputs(expandPrompt(doc, nodeId, style, texts), style).changes
+  return relabelInputs(expandPrompt(doc, nodeId, style, texts), style, required).changes
 }
 
 /**
  * 把文本中手写的素材编号（`HANDWRITTEN_INPUT_RE`）按 `style` 改为该类别的写法，编号不变：带 @ 的改为写法原样，
- * 不带 @ 的改为去除开头 @ 的写法。未登记写法的类别保持原文。`changes` 为改动过的「原文→发送」，按首次出现去重。
+ * 强制引用时同样用完整写法，其余不带 @ 的编号仍不加 @。未登记写法的类别保持原文。`changes` 按首次出现去重。
  * 运行时的编译、读取画布时的改写清单与界面的文本预览共用此函数，不要另写一份规则。
  */
 export function relabelInputs(
   text: string,
   style: MentionStyle,
+  required: readonly MediaOutput[] = [],
 ): { text: string; changes: string[] } {
   const changes = new Set<string>()
   const out = text.replace(
     HANDWRITTEN_INPUT_RE,
     (whole, at: string, word: string, _space: string, n: string, offset: number) => {
-      if (!at && (word === '图' || word === 'voice')) return whole
-      if (!at && /^[A-Za-z]/.test(word) && /[A-Za-z0-9_]/.test(text[offset - 1] ?? '')) {
-        return whole
-      }
-      const template = style[KIND_OF_WORD[word]!]
+      if (!isInputNumber(text, at, word, offset, whole)) return whole
+      const kind = KIND_OF_WORD[word]!
+      const template = style[kind]
       if (!template) return whole
       const label = template.replaceAll('{n}', n)
-      const sent = at ? label : label.replace(/^@/, '')
+      const sent = at || required.includes(kind) ? label : label.replace(/^@/, '')
       if (sent !== whole) changes.add(`${whole}→${sent}`)
       return sent
     },
@@ -755,13 +772,7 @@ function expandPrompt(
   })
 }
 
-/** 提示词中手写的素材编号，如 `图片3`、`@图片3`、`@Image3`；音频编号同理。 */
-const NUMBERED_INPUT_RE = {
-  image: /(?:图片|Image|image)\s?(\d{1,2})(?!\d)/g,
-  audio: /(?:音频|Audio|audio)\s?(\d{1,2})(?!\d)/g,
-} as const
-const NUMBERED_LABEL = { image: '图片', audio: '音频' } as const
-const NUMBERED_UNIT = { image: '张', audio: '段' } as const
+const NUMBERED_UNIT = { image: '张', video: '个', audio: '段' } as const
 const LEFT_MENTION_RE = /@\[[^[\]\n]{1,200}\]/g
 /**
  * 手写的素材编号：带 @ 的 `@图片1`、`@Image 1`、`@图1`、`@voice1`，与不带 @ 的 `图片1`、`Image1`、`音频1`。
@@ -769,7 +780,7 @@ const LEFT_MENTION_RE = /@\[[^[\]\n]{1,200}\]/g
  * （`MyImage1`）同样不是编号。两项排除由 `compilePrompt` 按匹配结果判定。
  */
 const HANDWRITTEN_INPUT_RE =
-  /(@?)(图片|图|Image|image|视频|Video|video|音频|Audio|audio|voice)(\s?)(\d{1,2})(?!\d)/g
+  /(@?)(图片|图|Image|image|视频|Video|video|音频|Audio|audio|voice|ref_)([ \t]?)(\d+)(?![\dA-Za-z_])/g
 const KIND_OF_WORD: Record<string, 'image' | 'video' | 'audio'> = {
   图片: 'image',
   图: 'image',
@@ -782,43 +793,70 @@ const KIND_OF_WORD: Record<string, 'image' | 'video' | 'audio'> = {
   Audio: 'audio',
   audio: 'audio',
   voice: 'audio',
+  ref_: 'image',
 }
 
-/**
- * 运行前核对提示词与输入。只检查展开引用后的文本（`compilePrompt` 不套用写法的结果），不依赖文本引用的段落定位方式。
- * - 手写的 `图片N` / `音频N` 的最大编号须等于连接到该卡的同类参考素材数量：多出的素材同样会发送，
- *   超出连线数量的编号指向不存在的素材。以 `@[卡片]` 引用素材时由编译统一编号，不属于本项检查。
- *   手写编号的写法不在核对之列：编译时按所选模型的写法改写（`compilePrompt`）。
- * - 展开后的文本不得含有 `@[…]`：引用只展开一层，文本卡中的 `@[名称]` 会按原文发送给模型。
- */
+function isInputNumber(text: string, at: string, word: string, offset: number, whole: string) {
+  if (at) return true
+  if (word === '图' || word === 'voice' || word === 'ref_') return false
+  if (/^[A-Za-z]/.test(word) && /[A-Za-z0-9_]/.test(text[offset - 1] ?? '')) return false
+  // 「视频10秒」「视频2分钟」是时长，不是引用。
+  return !/^(?:秒|分钟|小时|帧|毫秒|分辨率)/.test(text.slice(offset + whole.length))
+}
+
+/** 按实际发送的提示词逐项检查，编号只与本类别的素材顺序有关，允许重复和倒序引用。 */
+export function mediaMentionProblems(
+  text: string,
+  counts: { images: number; videos: number; audios?: number },
+  style: MentionStyle = {},
+  required: readonly MediaOutput[] = [],
+): string[] {
+  const available = { image: counts.images, video: counts.videos, audio: counts.audios ?? 0 }
+  const problems = new Set<string>()
+  const used = new Set<string>()
+  for (const m of text.matchAll(HANDWRITTEN_INPUT_RE)) {
+    const word = m[2]!
+    if (!isInputNumber(text, m[1]!, word, m.index, m[0])) continue
+    const kind = KIND_OF_WORD[word]!
+    const n = Number(m[4])
+    const count = available[kind]
+    if (!Number.isSafeInteger(n) || n < 1 || n > count || m[4] !== String(n)) {
+      const label = OUTPUT_NAME[kind]
+      problems.add(
+        `提示词引用了 ${m[0]}，仅提供了 ${count} ${NUMBERED_UNIT[kind]}参考${label}；请按类别从 1 编号`,
+      )
+    } else if (style[kind]?.replaceAll('{n}', String(n)) === m[0]) used.add(m[0])
+  }
+  const missing: string[] = []
+  for (const kind of required) {
+    const template = style[kind]
+    if (!template) continue
+    for (let i = 1; i <= available[kind]; i++) {
+      const label = template.replaceAll('{n}', String(i))
+      if (!used.has(label)) missing.push(label)
+    }
+  }
+  if (missing.length)
+    problems.add(
+      `该型号要求逐项引用参考素材，请在提示词中用 @ 插入缺少的引用：${missing.join('、')}`,
+    )
+  return [...problems]
+}
+
+/** 展开的文本卡中仍留有未解析的引用时不能运行。 */
 export function promptInputProblems(
   doc: CanvasDoc,
   nodeId: string,
   texts: ReadonlyMap<string, string> = new Map(),
+  compiled?: string,
 ): string[] {
-  const node = doc.nodes.find((n) => n.id === nodeId)
-  if (node?.type !== 'generate') return []
-  const text = compilePrompt(doc, nodeId, {}, texts)
-  const sources = { image: new Set<string>(), audio: new Set<string>() }
-  for (const edge of mediaInputsOf(doc, nodeId)) {
-    if (edge.role === 'first_frame' || edge.role === 'last_frame') continue
-    const source = doc.nodes.find((n) => n.id === edge.from)
-    const kind = source && canvasMediaOf(source)
-    if (kind === 'image' || kind === 'audio') sources[kind].add(edge.from)
-  }
-  const problems: string[] = []
-  for (const kind of ['image', 'audio'] as const) {
-    const numbers = [...text.matchAll(NUMBERED_INPUT_RE[kind])].map((m) => Number(m[1]))
-    if (!numbers.length) continue
-    const top = Math.max(...numbers)
-    const count = sources[kind].size
-    if (top !== count) {
-      const label = NUMBERED_LABEL[kind]
-      problems.push(
-        `提示词引用至${label}${top}，该卡连接了${count}${NUMBERED_UNIT[kind]}${label}；${label}编号须与连线数量一致`,
-      )
-    }
-  }
+  const text = compiled ?? expandPrompt(doc, nodeId, {}, texts)
+  const edges = mediaInputsOf(doc, nodeId)
+  const problems = mediaMentionProblems(text, {
+    images: edges.filter((e) => e.role === 'reference').length,
+    videos: edges.filter((e) => e.role === 'video').length,
+    audios: edges.filter((e) => e.role === 'audio').length,
+  })
   const left = [...new Set([...text.matchAll(LEFT_MENTION_RE)].map((m) => m[0]))]
   if (left.length) {
     problems.push(

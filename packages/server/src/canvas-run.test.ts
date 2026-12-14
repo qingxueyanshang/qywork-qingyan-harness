@@ -17,7 +17,6 @@ import {
   type CanvasDoc,
   type CanvasGenerateNode,
   type CanvasOp,
-  CHAT_MENTION,
   canvasRunLabel,
   emptyCanvas,
   parseCanvas,
@@ -326,6 +325,7 @@ describe('画布批量运行', () => {
     expect((await state()).retry).toEqual(retry)
     expect(canvasRunLabel('video', await state())).toBe('第 2/5 次重试')
     call.call.onRetry?.(null)
+    await call.call.onSubmit?.()
     expect((await state()).retry).toBeUndefined()
     expect(canvasRunLabel('video', await state())).toBe('提交中')
     call.finish({ ok: false, message: '上游拒绝' })
@@ -600,6 +600,7 @@ describe('画布运行：图像', () => {
     expect(events.map((e) => (e.type === 'canvas.run' ? `run:${e.state}` : e.type))).toEqual([
       'run:running',
       'file.changed',
+      'run:running',
       'file.changed',
       'file.changed',
       'run:done',
@@ -665,7 +666,7 @@ describe('画布运行：图像', () => {
     expect(await readdir(join(ws.root, 'generated'))).toEqual([])
     expect((await onDisk(ws.root)).runs?.at(-1)).toMatchObject({
       action: 'retrieve',
-      result: 'failed',
+      result: 'unknown',
       message: expect.stringContaining('没有可取回的结果'),
     })
   })
@@ -680,11 +681,12 @@ describe('画布运行：图像', () => {
     expect(events.map((e) => e.type)).toEqual([
       'canvas.run',
       'file.changed',
+      'canvas.run',
       'file.changed',
       'file.changed',
       'canvas.run',
     ])
-    expect(events[4]).toMatchObject({ state: 'failed', message: '内容审核未通过' })
+    expect(events[5]).toMatchObject({ state: 'failed', message: '内容审核未通过' })
     expect((await node(ws.root, ids.$g!)).versions).toEqual([])
     expect(await readdir(join(ws.root, 'generated'))).toEqual([])
     expect((await svc.docs.read(ws.root, PATH)).states[ids.$g!]).toEqual({
@@ -786,7 +788,6 @@ describe('画布运行：Art', () => {
     const svc = new CanvasService({
       publish: () => {},
       paramSpecsOf: (o) => (o === 'art' ? [ART_SIZE_PARAM] : undefined),
-      mentionStyleOf: (o) => (o === 'art' ? CHAT_MENTION : undefined),
     })
     const fake = fakePort()
     const first = await svc.runs.run(ws, PATH, ids.$g!, { media: fake.port })
@@ -919,7 +920,6 @@ describe('画布运行：文本生成', () => {
     await writeFile(join(ws.root, 'clip.mp4'), MP4)
     const svc = new CanvasService({
       publish: () => {},
-      mentionStyleOf: (o) => (o === 'text' ? CHAT_MENTION : undefined),
     })
     const fake = fakePort()
     const run = await svc.runs.run(ws, PATH, ids.$t!, { media: fake.port })
@@ -1032,6 +1032,66 @@ describe('画布运行：文本卡引用', () => {
     expect(await svc.docs.textReferences(ws.root, '其他.md')).toEqual([])
   })
 
+  test('换型号后按最终提示词核对三类素材，切回可选引用时解除限制，运行前复查文本卡', async () => {
+    const { ws, ids } = await setup([
+      { op: 'add_file', ref: '$m', path: 'clip.mp4' },
+      { op: 'add_file', ref: '$a', path: 'a.png' },
+      { op: 'add_file', ref: '$b', path: 'b.png' },
+      { op: 'add_file', ref: '$t', path: 't.md' },
+      { op: 'add_generate', ref: '$v', output: 'video', name: '镜头', prompt: '@[$t]' },
+      { op: 'connect', from: '$m', to: '$v', role: 'video' },
+      { op: 'connect', from: '$a', to: '$v', role: 'reference' },
+      { op: 'connect', from: '$b', to: '$v', role: 'reference' },
+    ])
+    const id = ids.$v!
+    const text = join(ws.root, 't.md')
+    await writeFile(join(ws.root, 'clip.mp4'), MP4)
+    await writeFile(text, '图二，图三')
+    const svc = new CanvasService({
+      publish: () => {},
+      mediaSpecOf: (_o, pick) => ({
+        ...findMediaModel('wan3.0-video')!,
+        operations: ['video_to_video'],
+        inputs: {
+          maxImages: 2,
+          maxVideos: 1,
+          transport: 'json',
+          ...(pick?.model === 'strict' ? { requiredMentions: ['image', 'video'] as const } : {}),
+          ...(pick?.model === 'small' ? { maxVideoBytes: 1 } : {}),
+        },
+        mention: { image: '@image{n}', video: '@video{n}' },
+      }),
+    })
+    const change = async (model: string) => {
+      await svc.docs.apply(ws.root, PATH, [{ op: 'update', id, provider: 'p', model }])
+      return (await svc.docs.read(ws.root, PATH)).references?.[id]
+    }
+    const fake = fakePort()
+    const run = () => svc.runs.run(ws, PATH, id, { media: fake.port })
+    expect(await change('optional')).toBeUndefined()
+    expect((await change('strict'))?.join()).toContain('@image1、@image2、@video1')
+    expect((await failure(run())).message).toContain('@image1、@image2、@video1')
+    expect(await change('optional')).toBeUndefined()
+    expect((await change('small'))?.join()).toContain('参考视频 1 不得超过')
+    await writeFile(text, '@video2 @image2')
+    expect((await change('optional'))?.join()).toContain('@video2')
+    await writeFile(text, '@视频1 图片2 图片1')
+    expect(await change('strict')).toBeUndefined()
+    const view = await svc.docs.read(ws.root, PATH, true)
+    expect(view.relabels?.[id]).toContain('图片2→@image2')
+    expect(view.requiredMentions?.[id]).toEqual(['image', 'video'])
+    await writeFile(text, '@视频1 图片2')
+    expect((await failure(run())).message).toContain('@image1')
+    expect(fake.calls).toHaveLength(0)
+    await writeFile(text, '@视频1 图片2 图片1')
+    const active = await run()
+    const p = await fake.next()
+    expect(p.call.prompt).toBe('@video1 @image2 @image1')
+    expect(await readFile(text, 'utf8')).toBe('@视频1 图片2 图片1')
+    p.finish({ ok: false, message: '结束测试' })
+    await active.done
+  })
+
   test('提示词中的图片编号与连线数量不一致时不提交生成', async () => {
     const { ws, svc, ids } = await setup([
       { op: 'add_file', ref: '$a', path: 'a.png', name: '阿七' },
@@ -1048,7 +1108,7 @@ describe('画布运行：文本卡引用', () => {
     const fake = fakePort()
     const refused = await failure(svc.runs.run(ws, PATH, ids.$v!, { media: fake.port }))
     expect(refused.message).toBe(
-      '「1-1」提示词引用至图片2，该卡连接了1张图片；图片编号须与连线数量一致',
+      '「1-1」提示词引用了 @图片2，仅提供了 1 张参考图片；请按类别从 1 编号',
     )
     expect(fake.calls).toHaveLength(0)
   })
@@ -1080,8 +1140,10 @@ describe('画布运行：文本卡引用', () => {
     await writeFile(join(root, PATH), serializeCanvas(r.doc))
     const svc = new CanvasService({
       publish: () => {},
-      mentionStyleOf: (_o, pick) =>
-        pick?.provider === 'relay' ? { image: '@Image{n}' } : { image: '@图片{n}' },
+      mediaSpecOf: (_o, pick) => ({
+        ...findMediaModel('wan3.0-video')!,
+        mention: pick?.provider === 'relay' ? { image: '@Image{n}' } : { image: '@图片{n}' },
+      }),
     })
     const ws = { id: 'ws1', root }
     const v = r.refs.$v!
@@ -1925,7 +1987,7 @@ describe('画布运行：取消', () => {
     ).toBe('stopped')
     expect(await run.done).toEqual({
       ok: false,
-      message: '已暂停等待；任务已提交，远端可能继续生成并计费，可取回原任务',
+      message: '已暂停等待；未确认取消，远端可能继续生成并计费，请按原编号查询，勿重复提交',
       pending: true,
     })
     const version = (await node(ws.root, ids.$v!)).versions[0]!

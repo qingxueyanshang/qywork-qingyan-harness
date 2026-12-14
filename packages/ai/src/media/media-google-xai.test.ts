@@ -521,7 +521,7 @@ describe('Gemini Interactions', () => {
         },
         '远端任务失败：content_blocked：blocked',
       ],
-      [{ id: 'task-1', status: 'cancelled' }, '远端任务失败：任务已取消'],
+      [{ id: 'task-1', status: 'cancelled' }, '已确认取消'],
     ] as const) {
       reply = () => Response.json(body)
       const err = await a.run(request(), { signal: signal() }).catch((e: unknown) => e)

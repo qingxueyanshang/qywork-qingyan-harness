@@ -220,7 +220,12 @@ export class GeminiMediaAdapter implements MediaAdapter {
             throw new MediaError(`任务完成但没有返回${type === 'image' ? '图片' : '视频'}`)
           return { state: 'done', body }
         }
-        if (ENDED[status]) return { state: 'failed', message: interactionFailure(body) }
+        if (ENDED[status])
+          return {
+            state: 'failed',
+            message: interactionFailure(body),
+            cancelled: status === 'cancelled',
+          }
         return pendingTask(status, ['in_progress', 'queued'])
       }, opts)
       return this.readResult(done.body, type, base, auth, opts.signal)
@@ -376,7 +381,7 @@ export class VeoVideosAdapter implements MediaAdapter {
           if (body.done !== true) {
             // 未完成的 Operation 可省略 done=false，但必须仍有原任务 name；空对象不是有效进度。
             if (body.done === false || (body.done === undefined && body.name === id))
-              return { state: 'pending', status: 'processing' }
+              return { state: 'pending', status: 'created' }
             throw new MediaError('无法确认 Veo 任务状态')
           }
           const response = body.response as

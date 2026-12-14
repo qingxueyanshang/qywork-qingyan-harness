@@ -8,7 +8,7 @@
  * 结果只返回产物的工作区路径，不含字节：用户点击路径在右侧预览中查看，模型需要查看图片时自行调用 `read_file`。
  */
 
-import { lstat, mkdir, open, readFile, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, parse, resolve } from 'node:path'
 import {
   mediaDurationOfFile,
@@ -24,6 +24,7 @@ import {
   taskPhase,
 } from '@qywork/ai'
 import {
+  CHECK_SUBMISSION_NOTICE,
   downloadLabel,
   GENERATE_OUTPUTS,
   type GenerateOutput,
@@ -271,7 +272,14 @@ async function writeRecord(
 /** 改写任务记录中的字段，其余字段保留。 */
 async function updateRecord(recordPath: string, patch: Partial<TaskRecord>): Promise<void> {
   const record = JSON.parse(await readFile(recordPath, 'utf8')) as TaskRecord
-  await writeFile(recordPath, `${JSON.stringify({ ...record, ...patch }, null, 2)}\n`)
+  // 同目录原子替换：中断写入不得截断已有的查询编号。
+  const temp = `${recordPath}.${crypto.randomUUID()}.tmp`
+  try {
+    await writeFile(temp, `${JSON.stringify({ ...record, ...patch }, null, 2)}\n`, { flag: 'wx' })
+    await rename(temp, recordPath)
+  } finally {
+    await rm(temp, { force: true })
+  }
 }
 
 /** 任务记录能否取回结果：已有任务号、图片来源或已落盘的产物。记录不存在或无法读取时为 false。 */
@@ -465,7 +473,6 @@ export async function generateMedia(req: GenerateRequest): Promise<GenerateOutco
       params: req.params,
       ...(req.pick ?? {}),
       ...(req.onSpend ? { onSpend: req.onSpend } : {}),
-      ...(req.onRetry ? { onRetry: req.onRetry } : {}),
       // 同一会话的一次执行中可能并行调用多次生成，任务记录的路径区分其中的每一次。
       logFields: { ...req.logFields, record },
     }
@@ -475,18 +482,34 @@ export async function generateMedia(req: GenerateRequest): Promise<GenerateOutco
         await req.onTask?.({ record, provider, model })
       }
     }
+    let acknowledged = false
     call.onTask = async ({ taskId, provider, model }) => {
+      acknowledged = true
       await updateRecord(recordPath, { provider, model, taskId })
       await req.onTask?.({ record, taskId, provider, model })
     }
-    if (req.type === 'video' && req.onSubmit) call.onSubmit = req.onSubmit
+    let unsent = false
+    call.onSubmit = async (submission) => {
+      if (submission) {
+        unsent = true
+        await updateRecord(recordPath, submission)
+      }
+      req.signal.throwIfAborted()
+      unsent = false
+      req.onSubmit?.()
+    }
+    call.onRetry = (retry) => {
+      // 云端回报的重试不影响已经保存的查询编号。
+      if (retry && !acknowledged) unsent = true
+      req.onRetry?.(retry)
+    }
     if (req.onStatus) call.onStatus = req.onStatus
     if (req.onDownload) call.onDownload = req.onDownload
     let result: MediaCallResult
     try {
       result = await req.media.generate(call, req.signal)
     } catch (err) {
-      if (!(await retrievable(recordPath))) await rm(recordPath, { force: true })
+      if (unsent || !(await retrievable(recordPath))) await rm(recordPath, { force: true })
       throw err
     }
     return await settle(
@@ -566,6 +589,7 @@ export async function resumeMedia(req: {
     return {
       ok: false,
       executed: true,
+      ...(!landed?.files.length ? { errorKind: 'media_unknown' } : {}),
       message: landed?.files.length
         ? `已保存的结果文件已被移动或删除（${landed.files.map((f) => f.path).join('、')}），该次生成没有任务号，无法重新取回`
         : '该次生成在应用退出或停止等待之前没有返回结果，也没有取得任务号；远端结果未知，没有可取回的结果',
@@ -585,7 +609,7 @@ export async function resumeMedia(req: {
   }
   const { provider, model } = record
   const type = record.type ?? (record.imageResult ? 'image' : 'video')
-  await writeFile(recordPath, `${JSON.stringify({ ...record, ownerPid: process.pid }, null, 2)}\n`)
+  await updateRecord(recordPath, { ownerPid: process.pid })
   if (present && landed) {
     return deliver(
       {
@@ -691,6 +715,7 @@ async function settle(
       ok: false,
       executed: result.executed ?? true,
       message: result.message,
+      ...(result.cancelled ? { errorKind: 'media_cancelled' } : {}),
       ...(result.diagnostic ? { diagnostic: result.diagnostic } : {}),
     }
   }
@@ -817,13 +842,17 @@ function receipt(
       message: outcome.record
         ? `${outcome.message}\n任务记录位于 ${outcome.record}，用 retrieve_media 的 path 传入该路径取回，不会重新提交。`
         : outcome.message,
-      ...(outcome.errorKind ? { errorKind: outcome.errorKind } : {}),
       data: {
         ...(outcome.record ? { record: outcome.record } : {}),
         ...(outcome.diagnostic ? { diagnostic: outcome.diagnostic } : {}),
       },
       ...(outcome.diagnostic ? { errorKind: `media_${outcome.diagnostic.kind}` } : {}),
-      ...(outcome.record ? { resultState: 'unknown' as const } : {}),
+      ...(outcome.errorKind ? { errorKind: outcome.errorKind } : {}),
+      ...(outcome.record ||
+      outcome.errorKind === 'media_unknown' ||
+      outcome.diagnostic?.outcome === 'unknown'
+        ? { resultState: 'unknown' as const }
+        : {}),
     }
   }
   const files = outcome.files.map((f) => {
@@ -888,7 +917,12 @@ function progressOf(ctx: ToolContext): {
   return {
     onStatus(status) {
       const phase = taskPhase(status)
-      if (phase) line(taskPhaseLabel(phase))
+      if (phase)
+        line(
+          phase === 'checking'
+            ? `${taskPhaseLabel(phase)} · ${CHECK_SUBMISSION_NOTICE}`
+            : taskPhaseLabel(phase),
+        )
     },
     onRetry(retry) {
       if (retry) line(`${retryAttemptText(retry)} · ${retryCauseText(retry.reason)}`)
@@ -1068,7 +1102,7 @@ export const generateVideoTool: ToolSpec = backgroundable(
         ...(common.pick ? { pick: common.pick } : {}),
         ...(common.output ? { output: common.output } : {}),
         onTask: ({ taskId, record }) =>
-          ctx.emit('progress', `已提交远端任务 ${taskId}，记录位于 ${record}\n`),
+          ctx.emit('progress', `查询编号：${taskId}，记录位于 ${record}\n`),
         ...progressOf(ctx),
         logFields: callFields(ctx, 'generate_video'),
       })

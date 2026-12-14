@@ -244,11 +244,20 @@ export function makeMediaPort(
         onSpend?.(spend)
         call.onSpend?.(spend)
       }
+      const transfer = {
+        ...(call.onStatus ? { onPhase: call.onStatus } : {}),
+        ...(call.logFields ? { logFields: call.logFields } : {}),
+        // 临时文件按下载地址命名，取回同一任务时可续传。
+        download: {
+          dir: join(configDir(), DOWNLOAD_DIR),
+          ...(call.onDownload ? { onProgress: call.onDownload } : {}),
+        },
+      }
       try {
         if (call.resumeImageResult) {
           if (!adapter.resumeImage)
             return { ok: false, executed: false, message: '该协议不支持取回图片结果' }
-          const result = await adapter.resumeImage(call.resumeImageResult, { signal })
+          const result = await adapter.resumeImage(call.resumeImageResult, { signal, ...transfer })
           return { ok: true, provider: target.provider, model: target.model, ...result }
         }
         // 画布会省略默认值；水印必须显式发送目录默认值，避免远端缺省开启。
@@ -265,7 +274,11 @@ export function makeMediaPort(
           },
           {
             signal,
-            ...(call.onSubmit ? { onSubmit: call.onSubmit } : {}),
+            ...transfer,
+            onSubmit: (taskId) =>
+              call.onSubmit?.(
+                taskId ? { taskId, provider: target.provider, model: target.model } : undefined,
+              ),
             ...(type === 'image'
               ? {
                   onImageResult: async (result: MediaImageResult) => {
@@ -284,12 +297,6 @@ export function makeMediaPort(
             ...(call.onStatus ? { onStatus: call.onStatus } : {}),
             ...(call.onRetry ? { onRetry: call.onRetry } : {}),
             ...(call.resumeTaskId ? { resumeTaskId: call.resumeTaskId } : {}),
-            ...(call.logFields ? { logFields: call.logFields } : {}),
-            // 临时文件按下载地址命名，放在全局数据目录：取回同一任务时续传，不出现在工作区中。
-            download: {
-              dir: join(configDir(), DOWNLOAD_DIR),
-              ...(call.onDownload ? { onProgress: call.onDownload } : {}),
-            },
           },
         )
         reportSpend(result.usage ?? {})
@@ -311,7 +318,7 @@ export function makeMediaPort(
         if (type === 'image' && (receivedImage || call.resumeImageResult || open))
           unresolved.add(type)
         if (
-          type === 'video' &&
+          type !== 'image' &&
           (!(err instanceof MediaError) ||
             err.pendingTaskId ||
             err.diagnostic?.outcome === 'unknown')
@@ -324,7 +331,15 @@ export function makeMediaPort(
           ...(err.code ? { errorCode: err.code } : {}),
         }
         // 每次失败的生成写一行：重试与状态变化之外，终态失败只在此处进入日志。
-        log.warn('media', `生成失败：${err.message}`, {
+        const reason =
+          diagnostic?.stage === 'generate'
+            ? diagnostic.outcome === 'rejected'
+              ? `提交失败：${err.message}`
+              : diagnostic.outcome === 'unknown'
+                ? `已结束：${err.message}，请勿重复提交`
+                : err.message
+            : err.message
+        log.warn('media', diagnostic || err.pendingTaskId ? reason : `生成失败：${reason}`, {
           provider: target.provider,
           model: target.model,
           ...(err.pendingTaskId ? { task: err.pendingTaskId } : {}),
@@ -333,7 +348,8 @@ export function makeMediaPort(
         })
         return {
           ok: false,
-          message: `${mention(target)}：${err.message}`,
+          message: `${mention(target)}：${reason}`,
+          ...(err.cancelled ? { cancelled: true as const } : {}),
           ...(err.pendingTaskId ? { pendingTaskId: err.pendingTaskId } : {}),
           ...(receivedImage || call.resumeImageResult ? { recoverable: true } : {}),
           ...(diagnostic ? { diagnostic } : {}),

@@ -11,6 +11,7 @@ import { createHash } from 'node:crypto'
 import { copyFile, mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, relative } from 'node:path'
 import { isOutsideRelative, mediaDurationOfFile } from '@qywork/agent'
+import { type MediaModelSpec, validateMediaCall } from '@qywork/ai'
 import {
   type AgentEvent,
   applyCanvasOps,
@@ -25,16 +26,21 @@ import {
   type CanvasRunRecord,
   type CanvasTaskInfo,
   type CanvasView,
+  CHAT_MENTION,
   canvasFileKind,
   canvasGenerationParams,
+  compilePrompt,
   displayNameOf,
   emptyCanvas,
   type GenerateOutput,
   inputsOf,
+  isChatOutput,
   isTextCard,
+  type MediaOutput,
   type MediaParamDefinition,
   type MentionStyle,
   mediaInputsOf,
+  mimeOf,
   parseCanvas,
   promptInputProblems,
   promptRelabels,
@@ -123,11 +129,11 @@ export interface CanvasDocsDeps {
   ): string | undefined
   /** 发送一条全局事件（不带会话 id）。 */
   publish(event: AgentEvent): void
-  /** 本次生成所用模型在提示词中指代素材的方式；未提供时按节点名写入提示词。 */
-  mentionStyleOf?(
-    output: GenerateOutput,
+  /** 当前型号的完整规格，用于编译提示词和校验实际输入。 */
+  mediaSpecOf?(
+    output: MediaOutput,
     pick: { provider: string; model: string } | undefined,
-  ): MentionStyle | undefined
+  ): MediaModelSpec | undefined
   /** 只替换给出的函数，其余使用默认实现。 */
   io?: Partial<CanvasIo>
   /** 新节点、新连线的 id。只在测试中注入，使两条路径写出的文件可以逐字节比较。 */
@@ -304,12 +310,69 @@ export class CanvasDocs {
   }
 
   generationParams(doc: CanvasDoc, node: CanvasGenerateNode) {
-    return canvasGenerationParams(
+    const pick = pickOf(node)
+    const spec = isChatOutput(node.output) ? undefined : this.deps.mediaSpecOf?.(node.output, pick)
+    const edges = mediaInputsOf(doc, node.id)
+    const roles = edges.map((e) => e.role)
+    const params = canvasGenerationParams(
       node.output,
-      mediaInputsOf(doc, node.id).map((e) => e.role),
+      roles,
       node.params,
-      this.deps.paramSpecsOf?.(node.output, pickOf(node)),
+      spec?.params ?? this.deps.paramSpecsOf?.(node.output, pick),
     )
+    return {
+      ...params,
+      spec,
+      edges,
+      style: isChatOutput(node.output) ? CHAT_MENTION : (spec?.mention ?? {}),
+    }
+  }
+
+  /** 读取画布与运行共用。界面只用文件元数据，实际发送时生成端口再次按所读字节核对。 */
+  checkInputs(
+    doc: CanvasDoc,
+    node: CanvasGenerateNode,
+    settings: ReturnType<CanvasDocs['generationParams']>,
+    texts: ReadonlyMap<string, string> | null,
+    sizes: ReadonlyMap<string, number>,
+  ) {
+    const { spec, style, edges, operation, active } = settings
+    const required = spec?.inputs.requiredMentions
+    const prompt = texts ? compilePrompt(doc, node.id, style, texts, required) : ''
+    const problems = texts ? promptInputProblems(doc, node.id, texts, prompt) : []
+    if (spec && operation !== 'text' && operation !== 'art') {
+      const inputs = edges.flatMap(({ from, role }) => {
+        const source = doc.nodes.find((n) => n.id === from)
+        const path =
+          source?.type === 'file'
+            ? source.path
+            : source?.type === 'generate'
+              ? source.versions.find((v) => v.id === source.current)?.path
+              : undefined
+        const size = path && sizes.get(path)
+        return path && !path.endsWith(TASK_SUFFIX) && typeof size === 'number'
+          ? [{ role, mime: mimeOf(path), size }]
+          : []
+      })
+      const count = (role: (typeof edges)[number]['role']) =>
+        edges.filter((e) => e.role === role).length
+      problems.push(
+        ...validateMediaCall(
+          spec,
+          operation,
+          active,
+          {
+            images: count('reference'),
+            videos: count('video'),
+            audios: count('audio'),
+            firstFrames: count('first_frame'),
+            lastFrames: count('last_frame'),
+          },
+          { prompt, inputs },
+        ),
+      )
+    }
+    return { prompt, problems: [...new Set(problems)] }
   }
 
   /**
@@ -372,6 +435,7 @@ export class CanvasDocs {
     const references: Record<string, string[]> = {}
     const relabels: Record<string, string[]> = {}
     const mentions: Record<string, MentionStyle> = {}
+    const requiredMentions: Record<string, readonly MediaOutput[]> = {}
     const read = new Map<string, string | null>()
     // 各张卡的文件检查互不依赖，并行执行；文本卡引用的文件先一次读入 `read`，`textsOf` 只取缓存。
     const textPaths = new Set<string>()
@@ -384,7 +448,7 @@ export class CanvasDocs {
         read.set(p, await readFile(join(workspaceRoot, p), 'utf8').catch(() => null))
       }),
     )
-    const revisions = await this.revisionsOf(workspaceRoot, doc)
+    const { revisions, sizes } = await this.revisionsOf(workspaceRoot, doc)
     const lastRuns = new Map<string, CanvasRunRecord>()
     /** 各节点最近一次生成（不含取回）建立的版本。 */
     const newest = new Map<string, string>()
@@ -395,11 +459,8 @@ export class CanvasDocs {
     const canvasKey = keyOf(workspaceRoot, path)
     const results = await Promise.all(
       doc.nodes.map(async (node) => {
-        const texts = (
-          node.type === 'generate'
-            ? this.generationParams(doc, node).acceptsPrompt
-            : isTextCard(node)
-        )
+        const settings = node.type === 'generate' ? this.generationParams(doc, node) : null
+        const texts = (settings ? settings.acceptsPrompt : isTextCard(node))
           ? await this.textsOf(workspaceRoot, doc, node.id, read)
           : null
         const [state, nodeTasks] = await Promise.all([
@@ -418,27 +479,25 @@ export class CanvasDocs {
               )
             : [],
         ])
-        const style =
-          node.type === 'generate'
-            ? (this.deps.mentionStyleOf?.(node.output, pickOf(node)) ?? {})
-            : {}
+        const style = settings?.style ?? {}
+        const required = settings?.spec?.inputs.requiredMentions
+        const broken = texts ? textReferenceProblems(doc, node.id, texts) : []
+        if (node.type === 'generate' && settings && !broken.length) {
+          broken.push(...this.checkInputs(doc, node, settings, texts, sizes).problems)
+        }
         return {
           node,
           style,
-          relabeled:
-            node.type === 'generate' && texts ? promptRelabels(doc, node.id, style, texts) : [],
-          broken: texts
-            ? [
-                ...textReferenceProblems(doc, node.id, texts),
-                ...(node.type === 'generate' ? promptInputProblems(doc, node.id, texts) : []),
-              ]
-            : [],
+          required,
+          relabeled: settings && texts ? promptRelabels(doc, node.id, style, texts, required) : [],
+          broken,
           state,
           nodeTasks,
         }
       }),
     )
-    for (const { node, style, relabeled, broken, state, nodeTasks } of results) {
+    for (const { node, style, required, relabeled, broken, state, nodeTasks } of results) {
+      if (required?.length) requiredMentions[node.id] = required
       if (broken.length) references[node.id] = broken
       if (relabeled.length) relabels[node.id] = relabeled
       if (Object.keys(style).length) mentions[node.id] = style
@@ -453,16 +512,15 @@ export class CanvasDocs {
       ...(Object.keys(references).length ? { references } : {}),
       ...(Object.keys(relabels).length ? { relabels } : {}),
       ...(Object.keys(mentions).length ? { mentions } : {}),
+      ...(Object.keys(requiredMentions).length ? { requiredMentions } : {}),
       ...(Object.keys(revisions).length ? { revisions } : {}),
     }
     return agent ? agentView(view, this.deps.paramSpecsOf) : view
   }
 
   /** `CanvasView.revisions`：卡片显示的文件与 Art 页面引用的图片与视频，各自的修改时间；页面的版本连接页面与各文件的版本。 */
-  private async revisionsOf(
-    workspaceRoot: string,
-    doc: CanvasDoc,
-  ): Promise<Record<string, string>> {
+  private async revisionsOf(workspaceRoot: string, doc: CanvasDoc) {
+    const sizes = new Map<string, number>()
     const shown = doc.nodes.flatMap((n) =>
       n.type === 'file'
         ? [n.path]
@@ -486,13 +544,14 @@ export class CanvasDocs {
       await Promise.all(
         [...new Set([...shown, ...[...media.values()].flat()])].map(async (p) => {
           const s = await stat(join(workspaceRoot, p)).catch(() => null)
+          if (s?.isFile()) sizes.set(p, s.size)
           return [p, s?.isFile() ? String(s.mtimeMs) : ''] as const
         }),
       ),
     )
     for (const [page, refs] of media)
       revisions[page] = [revisions[page], ...refs.map((p) => revisions[p])].join('|')
-    return revisions
+    return { revisions, sizes }
   }
 
   /**

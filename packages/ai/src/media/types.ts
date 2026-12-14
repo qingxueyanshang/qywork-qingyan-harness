@@ -11,6 +11,7 @@ import type {
   MediaInputRole,
   MediaKind,
   MediaOperation,
+  MediaPhase,
   RetryWait,
   StoredMediaSpec,
 } from '@qywork/core'
@@ -122,11 +123,8 @@ export interface MediaRunOptions {
    * 调用方按失败类别改写显示的原因时读取 `failure`。
    */
   onRetry?: (retry: RetryWait | null, failure?: MediaError) => void
-  /**
-   * 生成请求即将发出：每次发出各回报一次（含被拒绝后的重试，异步任务的提交与同步出图、语音都在内），素材上传、查询与下载不回报。
-   * 由 `send` 统一回报（`reportingRetries`），适配器不另行调用。用于区分未提交时的停止与受理结果未知。
-   */
-  onSubmit?: () => void
+  /** 生成请求即将发出（含重试），先持久化可选的提交查询凭证；凭证不代表已创建任务。 */
+  onSubmit?: (submissionId?: string) => void | Promise<void>
   /** 在下载之前保存结果引用与计量；回调完成后才开始下载。 */
   onImageResult?: (result: MediaImageResult) => void | Promise<void>
   /**
@@ -134,7 +132,9 @@ export interface MediaRunOptions {
    * 任务号由本机生成的协议（云端）在提交结果未知、提交请求已发出而应答到达之前停止时同样回调：远端可能已建立该任务。
    */
   onTask?: (taskId: string) => void | Promise<void>
-  /** 状态变化时回报一次（排队、生成中），不按轮询次数回报。 */
+  /** 执行阶段。任务编号用于恢复，不代替状态。 */
+  onPhase?: (phase: MediaPhase) => void
+  /** 模型服务主动报告的状态原词。 */
   onStatus?: (status: string) => void
   /** 只查询与下载该已提交的任务，不再提交。 */
   resumeTaskId?: string
@@ -179,7 +179,10 @@ export type MediaCancel = 'cancelled' | 'started'
  */
 export class MediaError extends Error {
   readonly status: number | undefined
+  /** 接口原始错误码，用于区分业务答复与网关的同状态错误页。 */
+  readonly responseCode: string | undefined
   readonly pendingTaskId: string | undefined
+  readonly cancelled: boolean
   readonly diagnostic: MediaDiagnostic | undefined
   /**
    * 失败的原因类别，与对话请求同一套失败码（`httpFailureCode`、`upstreamFailureCode`）：重试与云端给用户的文字按它判断。
@@ -192,7 +195,9 @@ export class MediaError extends Error {
     message: string,
     opts: {
       status?: number
+      responseCode?: string
       pendingTaskId?: string
+      cancelled?: boolean
       diagnostic?: MediaDiagnostic
       code?: ErrorCode
       retryReceipt?: string
@@ -202,7 +207,9 @@ export class MediaError extends Error {
     super(message, { cause: opts.cause })
     this.name = 'MediaError'
     this.status = opts.status
+    this.responseCode = opts.responseCode
     this.pendingTaskId = opts.pendingTaskId
+    this.cancelled = opts.cancelled === true
     this.diagnostic = opts.diagnostic
     this.code = opts.code
     this.retryReceipt = opts.retryReceipt

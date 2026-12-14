@@ -100,14 +100,29 @@ export function canvasPort(
         ...changesOf(before, doc, ops, skipped),
       }
     },
-    run: async (path, nodeId, media, signal) =>
-      (await service.runs.run(ws, path, nodeId, { media, signal, join: true })).done,
+    run: (path, nodeId, media, signal, progress) =>
+      service.reporting(
+        ws,
+        path,
+        [nodeId],
+        progress,
+        async () => (await service.runs.run(ws, path, nodeId, { media, signal, join: true })).done,
+      ),
     exportTimeline: (path, nodeId, signal) =>
       service.exports.requestExport(ws, path, nodeId, signal),
-    runBatch: (path, nodeIds, media, signal) =>
-      service.runs.runBatch(ws, path, nodeIds, { media, signal }),
-    retrieve: async (path, nodeId, version, media, signal) =>
-      (await service.runs.retrieve(ws, path, nodeId, version, { media, signal })).done,
+    runBatch: (path, nodeIds, media, signal, progress) =>
+      service.reporting(ws, path, nodeIds, progress, () =>
+        service.runs.runBatch(ws, path, nodeIds, { media, signal }),
+      ),
+    retrieve: (path, nodeId, version, media, signal, progress) =>
+      service.reporting(
+        ws,
+        path,
+        [nodeId],
+        progress,
+        async () =>
+          (await service.runs.retrieve(ws, path, nodeId, version, { media, signal })).done,
+      ),
     cancel: (path, nodeId) => service.runs.cancel(ws.root, path, nodeId, service.runs.cancelTask),
     captureFrame: (path, nodeId, label, png) =>
       service.assets.captureFrame(ws.root, path, nodeId, label, png),

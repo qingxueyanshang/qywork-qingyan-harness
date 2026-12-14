@@ -368,7 +368,6 @@ export function GeneratePanel(props: {
     const version = props.node.versions.find((v) => v.id === props.node.current)
     if (!version || version.path.endsWith('.task.json')) return null
     const state = props.state
-    if (state?.state === 'unknown') return { title: '本次结果未确认', message: state.message }
     return (!state || state.state === 'normal') && version.warning
       ? { title: '生成结果与设置不符', message: version.warning }
       : null
@@ -470,6 +469,10 @@ export function GeneratePanel(props: {
   const activeParams = () => settings().active
   const resolvedParams = () => settings().resolved
   const hasInput = () => hasGenerationInput(draft(), activeParams(), resolvedParams())
+  // 草稿改动后旧提示不再适用。发送时服务端先保存草稿，再以同一套规则复核。
+  const inputIssue = () =>
+    draft() === props.node.prompt ? props.view.references?.[props.node.id]?.join('；') : undefined
+  const canSend = () => !!model() && hasInput() && !inputIssue()
   const sourceParam = () => settings().source
   const sourceUrl = () => {
     const p = sourceParam()
@@ -751,8 +754,7 @@ export function GeneratePanel(props: {
         e.key === 'Enter' &&
         (e.ctrlKey || e.metaKey) &&
         !composing(e) &&
-        hasInput() &&
-        model() &&
+        canSend() &&
         !running()
       ) {
         e.preventDefault()
@@ -1318,8 +1320,11 @@ export function GeneratePanel(props: {
         {/* 使用 `loaded()`：`previewText()` 在读取期间使外层 Suspense 显示占位，点击标签时整块画布闪烁。 */}
         <pre class="canvas-text-preview">
           {
-            relabelInputs(loaded(previewText) ?? '', props.view.mentions?.[props.node.id] ?? {})
-              .text
+            relabelInputs(
+              loaded(previewText) ?? '',
+              props.view.mentions?.[props.node.id] ?? {},
+              props.view.requiredMentions?.[props.node.id],
+            ).text
           }
         </pre>
       </Show>
@@ -1342,7 +1347,7 @@ export function GeneratePanel(props: {
         运行前须修正的问题由服务端判定（`promptInputProblems` 等，与运行时的拒绝相同），换模型后即显示，不等点击生成。
         只占一行、全文在悬停提示中：面板高度固定，多行提示会占满提示词区。
       */}
-      <Show when={props.view.references?.[props.node.id]?.join('；')}>
+      <Show when={inputIssue()}>
         {(text) => (
           <output class="canvas-check-notice" data-tip={text()}>
             {text()}
@@ -1416,7 +1421,7 @@ export function GeneratePanel(props: {
               classList={{ 'has-content': hasInput() }}
               type="button"
               aria-label="生成"
-              disabled={!hasInput() || !model()}
+              disabled={!canSend()}
               onClick={send}
             >
               <IconSend size={16} />

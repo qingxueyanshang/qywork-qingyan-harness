@@ -87,6 +87,7 @@ test('计费清单区分对话、图像与视频，对话价格按站点充值�
       id: 'claude-sonnet-5-5',
       output: 'chat',
       known: true,
+      supportedKinds: ['openai_chat_completions'],
       price: { input: 21.9, output: 21.9, cacheRead: 21.9, cacheWrite: 21.9, currency: 'CNY' },
     },
     { id: 'video-a', output: 'video', kind: 'openai_videos', known: false },
@@ -111,6 +112,9 @@ test('型号不支持接口的协议时带上它支持的协议；同时支持�
   expect(by.get('claude-sonnet-5-5')).toMatchObject({ kind: 'anthropic_messages', known: true })
   expect(by.get('gpt-5')).toMatchObject({ kind: 'openai_responses' })
   expect(by.get('both')).not.toHaveProperty('kind')
+  expect(by.get('both')).toMatchObject({
+    supportedKinds: ['openai_chat_completions', 'anthropic_messages'],
+  })
 })
 
 test('站点状态读取失败时价格不明，型号照常列出', async () => {
@@ -124,6 +128,7 @@ test('站点状态读取失败时价格不明，型号照常列出', async () =>
   expect(result.models.find((m) => m.id === 'claude-sonnet-5-5')).toEqual({
     id: 'claude-sonnet-5-5',
     output: 'chat',
+    supportedKinds: ['openai_chat_completions'],
     known: true,
   })
 })
@@ -191,7 +196,13 @@ test('登记的渠道可完成整个拉取：条目经通用的对话与生成�
   expect(result).toEqual({
     source: 'pricing',
     models: [
-      { id: 'gpt-5.6-sol', output: 'chat', kind: 'openai_chat_completions', known: true },
+      {
+        id: 'gpt-5.6-sol',
+        output: 'chat',
+        kind: 'openai_chat_completions',
+        supportedKinds: ['openai_chat_completions'],
+        known: true,
+      },
       {
         id: 'video-a',
         output: 'video',
@@ -350,10 +361,16 @@ test('型号列表的条目带接口类型时按类型归类：生成类型优�
   const result = await pullModels(target, signal())
   expect(result.source).toBe('models')
   const by = new Map(result.models.map((m) => [m.id, m]))
-  expect(by.get('kimi-k2.5')).toEqual({ id: 'kimi-k2.5', output: 'chat', known: false })
+  expect(by.get('kimi-k2.5')).toEqual({
+    id: 'kimi-k2.5',
+    output: 'chat',
+    supportedKinds: ['openai_chat_completions'],
+    known: false,
+  })
   expect(by.get('vendor-reasoner-1')).toEqual({
     id: 'vendor-reasoner-1',
     output: 'chat',
+    supportedKinds: ['openai_responses'],
     kind: 'openai_responses',
     known: false,
   })
@@ -580,9 +597,19 @@ test('Gemini 原生协议读取自有格式的型号列表，凭证放在 x-goog
   expect(result).toEqual({
     source: 'models',
     models: [
-      { id: 'gemini-4-carbon', output: 'chat', known: true },
+      {
+        id: 'gemini-4-carbon',
+        output: 'chat',
+        supportedKinds: ['gemini_generate_content'],
+        known: true,
+      },
       { id: 'gemini-nano-banana-3', output: 'image', kind: 'gemini_images', known: true },
-      { id: 'new-model-x', output: 'chat', known: false },
+      {
+        id: 'new-model-x',
+        output: 'chat',
+        supportedKinds: ['gemini_generate_content'],
+        known: false,
+      },
       { id: 'listed-only', output: 'unknown' },
     ],
   })

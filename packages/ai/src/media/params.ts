@@ -6,9 +6,12 @@
  */
 
 import {
+  CLOUD_MEDIA_INPUT_BYTES,
   hasGenerationInput,
+  isCloudMediaKind,
   type MediaOperation,
   type MediaParamSpec,
+  mediaMentionProblems,
   mediaParamProblem,
   mediaParamValues,
   resolveMediaParam,
@@ -109,25 +112,47 @@ export function validateMediaCall(
     }
     if (spec.maxPromptLength && [...content.prompt].length > spec.maxPromptLength)
       problems.push(`${spec.id} 提示词最多 ${spec.maxPromptLength} 个字符`)
-    for (const input of content.inputs.filter((i) => i.role === 'audio')) {
-      if (spec.inputs.audioMimeTypes && !spec.inputs.audioMimeTypes.includes(input.mime))
-        problems.push(`${spec.id} 不支持参考音频格式 ${input.mime}`)
-      if (spec.inputs.maxAudioBytes && input.size > spec.inputs.maxAudioBytes)
-        problems.push(
-          `${spec.id} 每段参考音频不得超过 ${spec.inputs.maxAudioBytes / 1024 / 1024} MB`,
+    if (
+      isCloudMediaKind(spec.kind) &&
+      content.inputs.reduce((sum, input) => sum + input.size, 0) > CLOUD_MEDIA_INPUT_BYTES
+    )
+      problems.push(`素材合计超过 ${CLOUD_MEDIA_INPUT_BYTES / 1024 / 1024} MB`)
+    const limits = spec.inputs
+    const files = {
+      reference: ['参考图', limits.imageMimeTypes, limits.maxImageBytes],
+      video: ['参考视频', limits.videoMimeTypes, limits.maxVideoBytes],
+      audio: ['参考音频', limits.audioMimeTypes, limits.maxAudioBytes],
+    } as const
+    const index = { reference: 0, video: 0, audio: 0 }
+    for (const { role, mime, size } of content.inputs) {
+      if (role === 'first_frame' || role === 'last_frame') continue
+      const [label, types, bytes] = files[role]
+      const name = `${label} ${++index[role]}`
+      if (
+        types &&
+        !types.includes(mime) &&
+        !(mime === 'audio/mp3' && types.includes('audio/mpeg'))
+      ) {
+        const formats = types.map((t) =>
+          t === 'audio/mpeg' ? 'MP3' : t.split('/').pop()!.toUpperCase(),
         )
-    }
-    if (spec.mention?.audio === '@voice{n}') {
-      for (const match of content.prompt.matchAll(/@voice(\d+)\b/g)) {
-        const n = Number(match[1])
-        if (n < 1 || n > (counts.audios ?? 0))
-          problems.push(`参考音频 ${match[0]} 不存在，请按已提供音频的顺序引用`)
+        problems.push(`${name} 的格式 ${mime} 不受支持，仅支持 ${formats.join('、')}`)
       }
+      if (bytes !== undefined && size > bytes)
+        problems.push(`${name} 不得超过 ${bytes / 1024 / 1024} MB`)
+    }
+    if (operation.endsWith('_to_video') || spec.mention) {
+      problems.push(
+        ...mediaMentionProblems(content.prompt, counts, spec.mention, limits.requiredMentions),
+      )
     }
   }
   const first = counts.firstFrames ?? 0
   const last = counts.lastFrames ?? 0
   const audios = counts.audios ?? 0
+  const total = counts.images + counts.videos + audios
+  if (spec.inputs.maxReferences !== undefined && total > spec.inputs.maxReferences)
+    problems.push(`参考素材合计最多 ${spec.inputs.maxReferences} 项，本次提供了 ${total} 项`)
   if (last && !first && !spec.inputs.lastFrameAlone) {
     problems.push('提供尾帧时必须同时提供首帧')
   }

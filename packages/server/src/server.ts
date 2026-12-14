@@ -21,7 +21,6 @@ import type {
 } from '@qywork/core'
 import {
   BROWSER_VIEW_PATH,
-  CHAT_MENTION,
   CHAT_OUTPUT_PARAMS,
   conversationSummary,
   isChatOutput,
@@ -244,10 +243,11 @@ export function serve(opts: ServeOptions) {
     updating: () => runs.updating,
     // 撤销请求最长等待 10 秒：超时按撤销失败处理，停止本地等待并保留任务。
     cancelTask: (task) => cancelMediaTask(opts.config, task, AbortSignal.timeout(10_000)),
-    mentionStyleOf: (output, pick) => {
-      if (isChatOutput(output)) return CHAT_MENTION
+    mediaSpecOf: (output, pick) => {
       const target = resolveMediaModel(opts.config, output, pick)
-      return target ? lookupMediaModel(target.model, target.kind, target.spec).mention : undefined
+      if (!target) return undefined
+      const spec = lookupMediaModel(target.model, target.kind, target.spec)
+      return { ...spec, id: savedDisplayName(opts.config, output, target) ?? spec.displayName }
     },
   })
   /*

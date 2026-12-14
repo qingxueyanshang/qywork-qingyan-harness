@@ -14,7 +14,21 @@ import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import type { CanvasDoc, CanvasOp, CanvasView, MediaQuote } from '@qywork/core'
 
 beforeAll(async () => {
-  GlobalRegistrator.register({ url: 'http://localhost/' })
+  GlobalRegistrator.register({
+    url: 'http://localhost/',
+    settings: {
+      fetch: {
+        interceptor: {
+          async beforeAsyncRequest({ request, window }) {
+            if (new URL(request.url).pathname === '/art/host')
+              return new window.Response('<!doctype html>', {
+                headers: { 'content-type': 'text/html' },
+              })
+          },
+        },
+      },
+    },
+  })
   // 组件可能已由导航用例导入；委托事件属于 document，不随模块缓存恢复。
   const { delegateEvents, DelegatedEvents } = await import('solid-js/web')
   delegateEvents([...DelegatedEvents])
@@ -1415,6 +1429,7 @@ describe('画布：生成卡与生成面板', () => {
       () => host.querySelector('.canvas-panel')?.innerHTML.slice(0, 300) ?? '',
     )
     expect(host.querySelector('.canvas-check-notice')?.textContent).toContain('引用至图片2')
+    expect(host.querySelector<HTMLButtonElement>('.canvas-panel .send-btn')?.disabled).toBe(true)
   })
 
   test('画布区比面板窄时面板宽度缩小到画布区宽度', async () => {
@@ -1620,17 +1635,19 @@ describe('画布：生成卡与生成面板', () => {
     const snake = live.querySelector('.canvas-snake')!
     expect(phase.textContent).toBe('提交中')
     expect(live.querySelector('.time')?.textContent).toBe('00:00')
-    expect(node(host, refs.$g!).querySelector('.canvas-live .phase')?.textContent).toBe('生成中')
+    expect(node(host, refs.$g!).querySelector('.canvas-live .phase')?.textContent).toBe('提交中')
     const store = await import('../../lib/store/index.ts')
     server.setView({
-      states: { n3: { state: 'running', startedAt: Date.now(), taskId: 'submitted-task' } },
+      states: {
+        n3: { state: 'running', startedAt: Date.now(), taskId: 'submitted-task', phase: 'created' },
+      },
     })
     store.setState('canvasVersion', 1)
     await waitFor(
-      () => phase.textContent === '已提交',
+      () => phase.textContent === '任务已创建，等待生成',
       () => phase.textContent ?? '',
     )
-    expect(phase.getAttribute('data-tip')).toBe('任务号：submitted-task')
+    expect(phase.getAttribute('data-tip')).toBe('查询编号：submitted-task')
     server.setView({
       states: {
         n3: { state: 'running', startedAt: Date.now(), taskId: 'submitted-task', phase: 'running' },
@@ -1717,6 +1734,18 @@ describe('画布：生成卡与生成面板', () => {
     const notice = node(host, id).querySelector<HTMLDetailsElement>('.canvas-retry-failure')
     expect(notice?.open).toBe(false)
     expect(notice?.textContent).toContain('生成请求被拒绝')
+    server.setView({
+      states: { [id]: { state: 'unknown', message: '已结束：未取得任务号，积分已退回' } },
+    })
+    store.setState('canvasVersion', (v) => v + 1)
+    await waitFor(
+      () =>
+        node(host, id)
+          .querySelector('.canvas-retry-failure')
+          ?.textContent?.includes('积分已退回') === true,
+      () => node(host, id).innerHTML,
+    )
+    expect(host.querySelector('.canvas-result-notice')).toBeNull()
     expect(server.runs).toHaveLength(1)
   })
 
@@ -2167,14 +2196,14 @@ describe('画布：生成卡与生成面板', () => {
       expect(notice()?.textContent).not.toContain(label)
     }
     versions().click()
-    // 正在取回的任务记录版本标为取回中，其余任务记录版本标为待取回；已完成的版本两者都不带。
+    // 正在取回的版本与卡片显示相同的实际阶段，其余任务记录版本标为待取回。
     const completed = () =>
       [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(
         (b) => !/待取回|取回中|生成中/.test(b.textContent ?? ''),
       )!
     expect(
       [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].some((b) =>
-        b.textContent?.includes('取回中'),
+        b.textContent?.includes('生成中'),
       ),
     ).toBe(true)
     await waitFor(
@@ -2191,7 +2220,7 @@ describe('画布：生成卡与生成面板', () => {
   })
 
   /** 每次生成在提交之前登记引用任务记录的占位版本：生成进行中的版本在版本菜单中标为生成中，不标为待取回。 */
-  test('版本菜单中正在生成的占位版本标为生成中，其他任务记录版本标为待取回', async () => {
+  test('版本菜单中正在提交的占位版本标为提交中，其他任务记录版本标为待取回', async () => {
     const { host, server, refs } = await mount(CARD)
     const core = await import('@qywork/core')
     const store = await import('../../lib/store/index.ts')
@@ -2230,7 +2259,7 @@ describe('画布：生成卡与生成面板', () => {
       () => document.body.textContent ?? '',
     )
     expect(labels()[0]).toContain('待取回')
-    expect(labels()[1]).toContain('生成中')
+    expect(labels()[1]).toContain('提交中')
     expect(labels()[1]).not.toContain('待取回')
   })
 

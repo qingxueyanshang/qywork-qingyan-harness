@@ -13,7 +13,7 @@ import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Ports, provide, type ToolContext, ToolRegistry } from '@qywork/agent'
-import { DEFAULT_DENSITY } from '@qywork/ai'
+import { DEFAULT_DENSITY, lookupMediaModel } from '@qywork/ai'
 import {
   type AgentEvent,
   applyCanvasOps,
@@ -157,7 +157,13 @@ describe('画布端口', () => {
     const root = await workspace()
     await writeFile(join(root, 'b.png'), new Uint8Array([0x89, 0x50, 0x4e, 0x47]))
     const port = canvasPort(
-      new CanvasService({ publish: () => {}, mentionStyleOf: () => ({ image: '图片{n}' }) }),
+      new CanvasService({
+        publish: () => {},
+        mediaSpecOf: () => ({
+          ...lookupMediaModel('gpt-image-2', 'openai_images'),
+          mention: { image: '图片{n}' },
+        }),
+      }),
       { id: 'ws', root },
     )
     const { refs } = await port.edit(PATH, [

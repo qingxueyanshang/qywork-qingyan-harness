@@ -15,6 +15,72 @@ const active = (
   images = 0,
 ) => activeMediaParams(findMediaModel(id)!.params, operation, params, images)
 
+test('逐项引用由目标型号声明，按类别检查缺漏、越界和重复引用，不把时长当成视频编号', () => {
+  const base = lookupMediaModel('demo', 'openai_videos')
+  const spec = {
+    ...base,
+    operations: ['video_to_video' as const],
+    mention: { image: '@image{n}', video: '@video{n}', audio: '@audio{n}' },
+    inputs: { ...base.inputs, maxImages: 2, maxVideos: 1, maxAudios: 1 },
+  }
+  const check = (prompt: string, required = true) =>
+    validateMediaCall(
+      {
+        ...spec,
+        inputs: {
+          ...spec.inputs,
+          ...(required ? { requiredMentions: ['image', 'video', 'audio'] as const } : {}),
+        },
+      },
+      'video_to_video',
+      {},
+      { images: 2, videos: 1, audios: 1 },
+      { prompt, inputs: [] },
+    )
+  expect(check('图二 图三').join()).toContain('@image1、@image2、@video1、@audio1')
+  expect(check('图二 图三', false)).toEqual([])
+  expect(check('视频10秒，MyImage9，@image1', false)).toEqual([])
+  expect(check('@video1 @image2 @image2 @audio1').join()).toContain('@image1')
+  expect(check('@video1 @image2 @image1 @audio1 @image2')).toEqual([])
+  for (const n of ['@image0', '@image100', '@video2', '@audio2'])
+    expect(check(n, false).join()).toContain(n)
+  expect(check('@image10 @video1 @image2 @audio1').at(-1)).toContain('@image1')
+})
+
+test('同批超出素材总数、格式与文件上限时列出全部问题，首尾帧不计入参考图', () => {
+  const original = lookupMediaModel('v', 'openai_videos')
+  const spec = {
+    ...original,
+    inputs: {
+      ...original.inputs,
+      maxReferences: 1,
+      maxImages: 3,
+      maxVideos: 3,
+      imageMimeTypes: ['image/png'],
+      maxVideoBytes: 100,
+      framesWithReferences: true,
+    },
+  }
+  const problems = validateMediaCall(
+    spec,
+    'video_to_video',
+    {},
+    { images: 1, videos: 1, firstFrames: 1 },
+    {
+      prompt: '运动',
+      inputs: [
+        { role: 'first_frame', mime: 'image/jpeg', size: 99 },
+        { role: 'reference', mime: 'image/gif', size: 98 },
+        { role: 'video', mime: 'video/mp4', size: 101 },
+      ],
+    },
+  ).join()
+  expect(problems).toContain('合计最多 1 项，本次提供了 2 项')
+  expect(problems).toContain('image/gif')
+  expect(problems).not.toContain('image/jpeg')
+  expect(problems).toContain('参考视频 1 不得超过')
+})
+
 // 第三方接口上的千问图像由百炼图像改为 OpenAI Images 后，画布卡片上保存的尺寸仍是「宽*高」。
 test('型号改用另一协议后，保存的尺寸按对照表转换为当前分隔符，不被丢弃', () => {
   const compatible = lookupMediaModel('qwen-image-3.0-pro', 'openai_images').params

@@ -1,4 +1,4 @@
-import type { CanvasGenerateNode } from '@qywork/core'
+import { type CanvasGenerateNode, canvasRunLabel } from '@qywork/core'
 import { For, Match, Show, Switch } from 'solid-js'
 import { AnchoredMenu } from '../../AnchoredMenu.tsx'
 import { IconCheck } from '../../Icons.tsx'
@@ -160,7 +160,10 @@ export function CanvasMenus() {
                                     canvas.view()?.states[(m() as { nodeId: string }).nodeId]
                                   if (s?.state !== 'running' || s.version !== v.id)
                                     return ' · 待取回'
-                                  return s.action === 'retrieve' ? ' · 取回中' : ' · 生成中'
+                                  const card = canvas.byId((m() as { nodeId: string }).nodeId)
+                                  return card?.type === 'generate'
+                                    ? ` · ${canvasRunLabel(card.output, s)}`
+                                    : ''
                                 })()
                               : ''}
                           </span>

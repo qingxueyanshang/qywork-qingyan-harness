@@ -42,6 +42,8 @@ const DOWNLOAD_ATTEMPTS = 3
 
 export interface RequestPolicy {
   stage?: MediaDiagnostic['stage']
+  /** 仅用于按原提交查询；与生成任务号分开处理。 */
+  submissionId?: string
   /** 响应结构必须满足协议；HTTP 成功但缺少受理凭据仍为结果未知。 */
   validate?: (body: Record<string, unknown>) => string | undefined
   /** 替换该阶段的静默上限（`IDLE_MS`）。 */
@@ -66,7 +68,10 @@ export interface RequestPolicy {
  * 一次适配器运行期间的提交与重试回报回调、日志标识。经异步上下文传给 `send` 与 `waitTask`，不经各适配器的请求参数：
  * 提交、同步出图、语音与素材上传共有十余个请求点，逐处传参时遗漏一处，该协议的重试与提交时刻就不回报，日志也缺少标识。
  */
-type RunContext = Pick<MediaRunOptions, 'onRetry' | 'onSubmit' | 'logFields' | 'download'>
+type RunContext = Pick<
+  MediaRunOptions,
+  'onRetry' | 'onSubmit' | 'onPhase' | 'logFields' | 'download'
+>
 const runContext = new AsyncLocalStorage<RunContext>()
 
 /**
@@ -74,7 +79,7 @@ const runContext = new AsyncLocalStorage<RunContext>()
  * 重试与查询失败的日志带上 `opts.logFields`，结果下载按 `opts.download` 续传与回报进度（`MediaRunOptions`）。
  */
 export function reportingRetries<T>(opts: RunContext, work: () => Promise<T>): Promise<T> {
-  return opts.onRetry || opts.onSubmit || opts.logFields || opts.download
+  return opts.onRetry || opts.onSubmit || opts.onPhase || opts.logFields || opts.download
     ? runContext.run(opts, work)
     : work()
 }
@@ -313,18 +318,40 @@ export async function send(
     })
     let res: Response | undefined
     // 生成请求即将发出，每次发出（含重试）各回报一次；素材上传、查询与下载不回报。
-    if (stage === 'generate') runContext.getStore()?.onSubmit?.()
+    const run = runContext.getStore()
+    if (stage === 'generate') {
+      await run?.onSubmit?.(policy.submissionId)
+      signal.throwIfAborted()
+    }
+    // 含文件的提交按流观察上传结束。发出生成请求的判定仍在 fetch 之前，不因等待响应而重发。
+    const fields = init.body instanceof FormData ? formFields(init.body) : null
+    const uploading = stage === 'generate' && fields?.some((f) => 'file' in f)
+    if (stage === 'upload' || uploading) run?.onPhase?.('uploading')
+    else if (stage === 'generate') run?.onPhase?.('submitting')
+    else if (stage === 'download') run?.onPhase?.('downloading')
     try {
       heard()
-      // 素材上传的表单按流发出，Bun 每读取一块计为一次进展：上传耗时随素材大小与网速变化，不按总时长中止。
+      // 生成表单须保持 FormData 对文本换行的 CRLF 编码。
       const upload =
-        stage === 'upload' && init.body instanceof FormData
-          ? multipartBody(formFields(init.body))
+        fields && (stage === 'upload' || uploading)
+          ? multipartBody(
+              fields.map((f) =>
+                uploading && 'value' in f
+                  ? { ...f, value: f.value.replace(/\r\n|\r|\n/g, '\r\n') }
+                  : f,
+              ),
+            )
           : null
       response = await fetch(url, {
         ...PROVIDER_HTTP.fetchOptions,
         ...init,
-        ...(upload ? { body: observeBody(upload.body, heard) } : {}),
+        ...(upload
+          ? {
+              body: observeBody(upload.body, heard, () => {
+                if (uploading && !response && !signal.aborted) run?.onPhase?.('submitting')
+              }),
+            }
+          : {}),
         headers: {
           ...PROVIDER_HEADERS,
           ...Object.fromEntries(new Headers(init.headers)),
@@ -384,6 +411,7 @@ export async function send(
       const text = await res.text().catch(() => '')
       const message = providerMessage(res, text)
       const body = parsedBody(text)
+      const responseCode = (body as { error?: { code?: unknown } } | null)?.error?.code
       retryAfter = retryAfterOf(res)
       // 正文为接口错误对象的错误状态是接口自身的答复，远端不会再返回结果，判为被拒绝。
       // 生成的 408 / 5xx 而正文不是接口错误对象时，可能来自接口前的网关，接口仍可能在生成并计费，判为结果未知。
@@ -395,6 +423,7 @@ export async function send(
         stageMessage(stage, `HTTP ${res.status} ${httpStatusName(res.status)}：${message}`, facts),
         {
           status: res.status,
+          ...(typeof responseCode === 'string' ? { responseCode } : {}),
           diagnostic: facts,
           code: failureCode(stage, res.status, body, message, policy.upstream?.vendor ?? null),
         },

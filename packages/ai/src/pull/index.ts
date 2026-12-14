@@ -44,6 +44,8 @@ export type PulledModel =
        * 写入接口下该模型的 `kind`。
        */
       kind?: ProviderKind
+      /** 清单明示的可用协议；没有声明时不据默认协议推断。 */
+      supportedKinds?: ProviderKind[]
       /** 模型库中有同名型号，规格按模型库取得。 */
       known: boolean
       /** 名称以模型库 id 为前缀时对应的模型库 id，见 `chatFields`。 */
@@ -88,7 +90,7 @@ export interface PullContext {
   signal: AbortSignal
   /** 读取 JSON。连接失败、HTTP 错误与无法解析时抛出 `PullError`，消息含路径与原因。 */
   getJson(url: string, headers: Record<string, string>): Promise<unknown>
-  /** 对话型号的条目。`types` 是条目支持的接口类型（New API 的取值），决定是否写明协议（`chatKindOf`）。 */
+  /** 对话型号的条目。`types` 是条目支持的接口类型（New API 的取值），决定可用协议与默认选择。 */
   chat(id: string, types: readonly string[], price?: PulledPrice): PulledModel
   /** 生成型号的条目：有保存规格时为已收录，否则按生成目录识别。 */
   media(id: string, output: MediaOutput, kind: MediaKind, spec?: ChannelSpec): PulledModel
@@ -179,15 +181,18 @@ const ENDPOINT_KIND: Readonly<Record<string, ProviderKind>> = {
 }
 
 /**
- * 型号应使用的协议：支持接口的协议时返回 undefined（沿用接口的协议），否则返回它支持的第一种协议。
- * 不要无条件写入：第三方接口的型号通常同时支持多种接口类型，写入后用户修改接口协议时这些型号不再随之改变。
+ * 清单声明的协议与接口的默认选择分开。仅在不支持接口默认协议时指定替代协议。
  */
-export function chatKindOf(
-  types: readonly string[],
-  providerKind: ProviderKind,
-): ProviderKind | undefined {
-  const kinds = types.flatMap((t) => (ENDPOINT_KIND[t] ? [ENDPOINT_KIND[t]] : []))
-  return kinds.length && !kinds.includes(providerKind) ? kinds[0] : undefined
+function chatProtocols(types: readonly string[], providerKind: ProviderKind) {
+  const supportedKinds = [
+    ...new Set(types.flatMap((t) => (Object.hasOwn(ENDPOINT_KIND, t) ? [ENDPOINT_KIND[t]!] : []))),
+  ]
+  return {
+    ...(supportedKinds.length ? { supportedKinds } : {}),
+    ...(supportedKinds.length && !supportedKinds.includes(providerKind)
+      ? { kind: supportedKinds[0]! }
+      : {}),
+  }
 }
 
 async function getJson(
@@ -292,12 +297,12 @@ function contextOf(target: PullTarget, signal: AbortSignal): PullContext {
     signal,
     getJson: (url, headers) => getJson(url, headers, signal),
     chat(id, types, price) {
-      const kind = chatKindOf(types, target.kind)
+      const protocols = chatProtocols(types, target.kind)
       return {
         id,
         output: 'chat',
-        ...(kind ? { kind } : {}),
-        ...chatFields(id, kind ?? target.kind),
+        ...protocols,
+        ...chatFields(id, protocols.kind ?? target.kind),
         ...(price ? { price } : {}),
       }
     },
@@ -340,7 +345,7 @@ async function fromPricing(
     }
     const types = entry.supported_endpoint_types ?? []
     const media = identifyMediaModel(id, mediaLibrary(), ctx.target.baseUrl)
-    const kind = chatKindOf(types, ctx.target.kind)
+    const { kind } = chatProtocols(types, ctx.target.kind)
     const output = categoryOf(types, media, chatFields(id, kind ?? ctx.target.kind))
     if (output === null) continue
     if (output === 'unknown') {
@@ -441,8 +446,8 @@ function fromModelList(
       continue
     }
     const types = endpointTypesOf(entry)
-    const kind = chatKindOf(types, target.kind)
-    const chat = chatFields(id, kind ?? target.kind)
+    const protocols = chatProtocols(types, target.kind)
+    const chat = chatFields(id, protocols.kind ?? target.kind)
     const output = declared ?? categoryOf(types, media, chat)
     if (output === null) continue
     if (output === 'unknown') {
@@ -452,7 +457,7 @@ function fromModelList(
       listed.set(id, {
         id,
         output,
-        ...(kind ? { kind } : {}),
+        ...protocols,
         ...chat,
         ...(price ? { price } : {}),
       })

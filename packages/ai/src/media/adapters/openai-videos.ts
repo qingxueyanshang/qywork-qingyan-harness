@@ -95,7 +95,11 @@ async function checkVideo(
   const ended = ENDED[status]
   if (ended) {
     const error = body.error as { code?: unknown; message?: unknown } | undefined
-    return { state: 'failed', message: failureDetail(error?.code, error?.message, ended) }
+    return {
+      state: 'failed',
+      message: failureDetail(error?.code, error?.message, ended),
+      cancelled: status === 'cancelled',
+    }
   }
   return pendingTask(status, ['queued', 'in_progress'])
 }

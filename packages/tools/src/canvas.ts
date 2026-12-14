@@ -10,7 +10,7 @@
  */
 
 import { readFile } from 'node:fs/promises'
-import { chargeImage, type ToolOutcome, type ToolSpec } from '@qywork/agent'
+import { chargeImage, type ToolContext, type ToolOutcome, type ToolSpec } from '@qywork/agent'
 import {
   ART_SIZE_PARAM,
   CARD_GAP,
@@ -22,6 +22,7 @@ import {
   type CanvasRunRecord,
   type CanvasRunResult,
   type CanvasView,
+  CHECK_SUBMISSION_NOTICE,
   canvasFileKind,
   canvasMediaOf,
   canvasRunLabel,
@@ -29,6 +30,7 @@ import {
   displayNameOf,
   frameLabel,
   imageSizeOf,
+  isChatOutput,
   layoutOf,
   modelMention,
   parseCanvasOps,
@@ -112,7 +114,7 @@ const RUN_RESULT: Record<CanvasRunRecord['result'], string> = {
   done: '已取得结果',
   failed: '失败',
   pending: '待取回',
-  cancelled: '已撤销或已取消',
+  cancelled: '已确认取消',
   unknown: '结果未知',
 }
 
@@ -151,18 +153,21 @@ function nodeLines(view: CanvasView, n: CanvasNode, media: MediaPort | null): st
     const task = view.tasks?.[v.id]
     if (!task) continue
     lines.push(
-      `  已提交任务（版本 ${v.id}）：${task.taskId ?? '无任务号'}；恢复记录 ${task.record}；取回后结果位置 ${task.output}。取回此版本只查询、下载；再次生成会另行发送付费请求。`,
+      `  查询编号（版本 ${v.id}）：${task.taskId ?? '无编号'}；恢复记录 ${task.record}；取回后结果位置 ${task.output}。取回此版本只查询、下载；再次生成会另行发送付费请求。`,
     )
   }
   const state = view.states[n.id]
-  if (state?.state === 'running' && n.output === 'video') {
-    lines.push(
-      state.taskId
-        ? `  远端任务号：${state.taskId}`
-        : state.stage === 'preparing'
-          ? '  正在准备素材，尚未提交生成；此时可以取消，不产生生成费用。'
-          : '  尚未取得远端任务号，不能确认平台已受理；开始时间与用时仅为本地等待记录。',
+  if (state?.state === 'running' && !isChatOutput(n.output)) {
+    if (state.taskId && !(state.version && view.tasks?.[state.version]?.taskId))
+      lines.push(`  查询编号：${state.taskId}`)
+    if (state.phase === 'checking') lines.push(`  ${CHECK_SUBMISSION_NOTICE}`)
+    else if (state.stage === 'preparing' && !state.taskId)
+      lines.push('  正在准备素材，尚未提交生成；此时可以取消，不产生生成费用。')
+    else if (
+      !state.download &&
+      (!state.phase || ['preparing', 'uploading', 'submitting', 'querying'].includes(state.phase))
     )
+      lines.push('  尚未取得远端任务号，不能确认平台已受理；开始时间与用时仅为本地等待记录。')
   }
   lines.push(...runLines(view, n.id))
   lines.push(`  输入：${inputsText(view, n.id)}`)
@@ -281,7 +286,7 @@ const CANVAS_NOTE =
   '每段一张摘录卡，name 写该段的用途（如「1-1 视频提示词」），group 与引用它的生成卡相同：画布把摘录卡排在该生成卡左侧的同一行。' +
   '文本的连线即引用：写入引用自动连线，删除引用自动断开；用 connect 连接文本卡而提示词中尚未引用它时，在提示词末尾插入该卡的引用，发送时展开为该段全文。' +
   '文件不存在或摘录无法定位（after、start、end 被改动或不再唯一）时引用它的卡不能运行，读取画布时标为引用失效；' +
-  '提示词（含展开的文本卡）中手写的素材编号与连线数量不一致时同样不能运行，读取画布与修改回执中标为运行前须修正；' +
+  '提示词（含展开的文本卡）中素材编号越界或缺少型号要求的引用时不能运行，读取画布与修改回执中标为运行前须修正；' +
   '手写的素材编号（如 @图片1、@Image1、图片1）发送时按所选模型声明的写法改写、编号不变，更换模型时不需要改写提示词或文本卡；' +
   '读取画布与修改回执中逐卡列出「发送时改写」，更换模型或运行前把其中的改写告知用户；未声明写法的模型按原文发送；' +
   '修改文档后按回执中的原因用 update 给出新的 excerpt。' +
@@ -339,7 +344,7 @@ export const readCanvasTool: ToolSpec = {
     CANVAS_NOTE +
     '提供 path 时返回概况：每张卡一行（名称、组、模型、版本、状态即正常、文件缺失、未生成、生成中、待取回或失败、参数、输入与提示词字数）、全部连线与按列的布局' +
     '（各列的横坐标范围、各栏的横坐标、与左侧一列的间距、重叠的卡）；' +
-    '同时提供 node 时返回这些卡的全文（提示词、参数、输入、已提交的任务）。省略 path 时列出工作区里的画布。' +
+    '同时提供 node 时返回这些卡的全文（提示词、参数、输入、查询编号与生成记录）。省略 path 时列出工作区里的画布。' +
     'render 列出设计稿卡（art 生成卡或 .html 文件卡）时，在内置浏览器的隐藏页中按页面声明的尺寸渲染，' +
     '附上截图并列出页面脚本报错；界面不受影响。',
   parameters: {
@@ -745,7 +750,9 @@ function generationReceipt(
       message: result.pending
         ? `${result.message}\n已保留恢复记录，使用 retrieve_canvas 取回原结果，不会重新提交生成。`
         : result.message,
-      ...(result.pending ? { resultState: 'unknown' as const } : {}),
+      ...(result.pending || result.diagnostic?.outcome === 'unknown'
+        ? { resultState: 'unknown' as const }
+        : {}),
       ...(result.diagnostic
         ? { data: { diagnostic: result.diagnostic }, errorKind: `media_${result.diagnostic.kind}` }
         : {}),
@@ -822,8 +829,28 @@ function batchReceipt(results: CanvasBatchRunResult): ToolOutcome {
         .join('\n') +
       '\n成功节点已保存结果，不要整批重新运行；只处理失败或未运行的节点。' +
       viewStep(paths),
+    ...(results.some(
+      ({ result }) => !result.ok && (result.pending || result.diagnostic?.outcome === 'unknown'),
+    )
+      ? { resultState: 'unknown' as const }
+      : {}),
     data: { results },
     fileChanges: paths.map((path) => ({ path, changeType: 'created' as const })),
+  }
+}
+
+/** 与卡片共用进度和查询依据；并行运行时按节点区分。 */
+function canvasProgress(
+  ctx: ToolContext,
+  batch = false,
+): NonNullable<Parameters<CanvasPort['run']>[4]> {
+  const last = new Map<string, string>()
+  return (node, state) => {
+    const label = canvasRunLabel('video', state)
+    const message = state.phase === 'checking' ? `${label} · ${CHECK_SUBMISSION_NOTICE}` : label
+    if (ctx.signal.aborted || last.get(node) === message) return
+    last.set(node, message)
+    ctx.emit('progress', `${batch ? `${node}：` : ''}${message}\n`)
   }
 }
 
@@ -892,8 +919,12 @@ export const runCanvasTool: ToolSpec = backgroundable(
         if (typeof ids === 'string') return failure(ids, 'invalid_tool_arguments')
         const nodes = [...new Set(ids)]
         return nodes.length > 1
-          ? batchReceipt(await canvas.runBatch(path, nodes, media, ctx.signal))
-          : generationReceipt(await canvas.run(path, nodes[0]!, media, ctx.signal))
+          ? batchReceipt(
+              await canvas.runBatch(path, nodes, media, ctx.signal, canvasProgress(ctx, true)),
+            )
+          : generationReceipt(
+              await canvas.run(path, nodes[0]!, media, ctx.signal, canvasProgress(ctx)),
+            )
       } catch (err) {
         return { status: 'failure', executed: true, message: (err as Error).message }
       }
@@ -940,7 +971,14 @@ export const retrieveCanvasTool: ToolSpec = backgroundable(
         const ids = await idsOf(canvas, path, [ref])
         if (typeof ids === 'string') return failure(ids, 'invalid_tool_arguments')
         return generationReceipt(
-          await canvas.retrieve(path, ids[0]!, text(args.version), media, ctx.signal),
+          await canvas.retrieve(
+            path,
+            ids[0]!,
+            text(args.version),
+            media,
+            ctx.signal,
+            canvasProgress(ctx),
+          ),
         )
       } catch (err) {
         return { status: 'failure', executed: true, message: (err as Error).message }

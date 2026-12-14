@@ -64,7 +64,12 @@ export interface MediaCall {
    * 此后即使停止、超时或进程退出，仍可取回结果。
    */
   onTask?: (task: { taskId: string; provider: string; model: string }) => void | Promise<void>
-  onSubmit?: () => void
+  /** 请求发出前保存可选的查询编号；不据此判定远端已经受理。 */
+  onSubmit?: (submission?: {
+    taskId: string
+    provider: string
+    model: string
+  }) => void | Promise<void>
   /** 远端任务状态变化时回报一条状态文字。 */
   onStatus?: (status: string) => void
   /** 请求被拒绝后进入重试等待时回报第几次、上限与原因，等待结束时回报 `null`。 */
@@ -90,6 +95,7 @@ export type MediaCallResult =
       ok: false
       message: string
       pendingTaskId?: string
+      cancelled?: true
       recoverable?: boolean
       diagnostic?: MediaDiagnostic
       executed?: boolean

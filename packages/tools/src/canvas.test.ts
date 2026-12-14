@@ -464,8 +464,14 @@ describe('canvas 工具', () => {
     expect(pending.message).not.toContain('排队中')
     v.states.id2 = { state: 'running', startedAt: 1, taskId: 'remote-task' }
     const submitted = await readCanvasTool.fn(card, ctx(port))
-    expect(submitted.message).toContain('已提交')
-    expect(submitted.message).toContain('远端任务号：remote-task')
+    expect(submitted.message).not.toContain('已提交')
+    expect(submitted.message).toContain('查询编号：remote-task')
+    v.states.id2.phase = 'checking'
+    const checking = await readCanvasTool.fn(card, ctx(port))
+    expect(checking.message).toContain('核对提交记录中')
+    expect(checking.message).toContain('请勿重复提交')
+    v.states.id2.phase = 'created'
+    expect((await readCanvasTool.fn(card, ctx(port))).message).toContain('任务已创建，等待生成')
     v.states.id2.phase = 'queued'
     const queued = await readCanvasTool.fn(card, ctx(port))
     expect(queued.message).toContain('排队中')

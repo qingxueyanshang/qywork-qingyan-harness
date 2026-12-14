@@ -113,6 +113,7 @@ export function sanitizeTarget(target: string): string {
  */
 const FAILURE_WORDS: Record<string, string> = {
   interrupted: '已中断',
+  media_cancelled: '已确认取消',
   aborted: '已中断',
   timeout: '超时',
   media_timeout: '超时',

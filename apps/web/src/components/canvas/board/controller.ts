@@ -556,7 +556,7 @@ export function createCanvasController(props: { path: string; active: boolean })
       message,
       details: [
         '取回原任务，不重新生成；远端费用以平台结算为准',
-        ...(taskId ? [`任务号：${taskId}`] : []),
+        ...(taskId ? [`查询编号：${taskId}`] : []),
         ...(output ? [`结果位置：${output}`] : []),
         ...(message ? [message] : []),
       ].join('\n'),

@@ -1061,8 +1061,10 @@ describe('撤销任务', () => {
 
 describe('排队中与生成中', () => {
   test('各厂商的进行中状态词归并为两个阶段，无法识别的返回 null', () => {
-    for (const s of ['PENDING', 'queued', 'pending', 'submitted'])
-      expect(taskPhase(s)).toBe('queued')
+    expect(taskPhase('submitted')).toBe('created')
+    expect(taskPhase('pending')).toBe('pending')
+    expect(taskPhase('saving')).toBe('saving')
+    for (const s of ['PENDING', 'queued']) expect(taskPhase(s)).toBe('queued')
     for (const s of ['RUNNING', 'running', 'in_progress', 'processing'])
       expect(taskPhase(s)).toBe('running')
     expect(taskPhase('SUCCEEDED')).toBeNull()

@@ -2,11 +2,14 @@ import { definePort } from '@qywork/agent'
 import type {
   CanvasBatchRunResult,
   CanvasCancelOutcome,
+  CanvasNodeState,
   CanvasOp,
   CanvasRunResult,
   CanvasView,
 } from '@qywork/core'
 import type { MediaPort } from '../generate/port.ts'
+
+type Progress = (nodeId: string, state: Extract<CanvasNodeState, { state: 'running' }>) => void
 
 /** `CanvasPort.edit` 的结果。 */
 export interface CanvasEditResult {
@@ -57,7 +60,13 @@ export interface CanvasPort {
    * 运行一张生成卡并等待结束。花费记入 `media`：Agent 传入本轮的生成端口，花费计入本轮。
    * 生成归画布所有：`signal` 中止时只结束等待，生成照常进行并写回画布。
    */
-  run(path: string, nodeId: string, media: MediaPort, signal: AbortSignal): Promise<CanvasRunResult>
+  run(
+    path: string,
+    nodeId: string,
+    media: MediaPort,
+    signal: AbortSignal,
+    progress?: Progress,
+  ): Promise<CanvasRunResult>
   /**
    * 只运行指定节点，依赖已满足的节点同时提交，批内依赖按顺序执行。`signal` 中止后已开始的节点照常生成，
    * 尚未派发的节点不再提交。
@@ -67,6 +76,7 @@ export interface CanvasPort {
     nodeIds: string[],
     media: MediaPort,
     signal: AbortSignal,
+    progress?: Progress,
   ): Promise<CanvasBatchRunResult>
   /** 取回仍在远端的某一版视频。省略 `version` 时取当前版本或最新的待取回版本。`signal` 同 `run`。 */
   retrieve(
@@ -75,6 +85,7 @@ export interface CanvasPort {
     version: string | undefined,
     media: MediaPort,
     signal: AbortSignal,
+    progress?: Progress,
   ): Promise<CanvasRunResult>
   /**
    * 取消一张卡正在进行的生成，与界面卡片上的取消相同：有任务号的生成（视频，以及经由云端的出图与音频）按接口能力撤销，

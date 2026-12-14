@@ -47,14 +47,16 @@ export interface RunEntry {
   startedAt: number
   action: 'run' | 'retrieve'
   version?: string
-  /** false 仅在已接通发送边界的视频准备阶段使用；未接通的类型不能据此声称未付费。 */
+  /** 仅在确认尚未发出生成请求或已被拒绝时为 false。 */
   requestSent?: boolean
   stopMessage?: string
+  /** 未取得恢复依据且没有可用的请求诊断。 */
+  unconfirmed?: true
   done?: Promise<CanvasRunResult>
   /** 停止本地等待；只有 cancelled 表示远端确已撤销。 */
   stop: AbortController
   task?: CanvasTask
-  /** 平台报告的排队中 / 生成中；报告之前不存在。 */
+  /** 传输阶段与实际回报的任务进度。 */
   phase?: TaskPhase
   /** 请求被拒绝后正在等待自动重试；不在等待时不存在。 */
   retry?: RetryWait
@@ -78,6 +80,22 @@ export interface CardAt {
   path: string
   nodeId: string
   versionId: string
+}
+
+export function runningState(run: RunEntry): Extract<CanvasNodeState, { state: 'running' }> {
+  return {
+    state: 'running',
+    startedAt: run.startedAt,
+    action: run.action,
+    ...(run.version ? { version: run.version } : {}),
+    ...(run.requestSent !== undefined && !run.task
+      ? { stage: run.requestSent ? ('submitting' as const) : ('preparing' as const) }
+      : {}),
+    ...(run.task ? { taskId: run.task.taskId } : {}),
+    ...(run.phase ? { phase: run.phase } : {}),
+    ...(run.retry ? { retry: run.retry } : {}),
+    ...(run.download ? { download: run.download } : {}),
+  }
 }
 
 export class CanvasStates {
@@ -121,21 +139,7 @@ export class CanvasStates {
     }
     const key = `${canvasKey}#${node.id}`
     const run = this.entryOf(workspaceRoot, canvasKey, node)
-    if (run) {
-      return {
-        state: 'running',
-        startedAt: run.startedAt,
-        action: run.action,
-        ...(run.version ? { version: run.version } : {}),
-        ...(run.requestSent !== undefined && !run.task
-          ? { stage: run.requestSent ? ('submitting' as const) : ('preparing' as const) }
-          : {}),
-        ...(run.task ? { taskId: run.task.taskId } : {}),
-        ...(run.phase ? { phase: run.phase } : {}),
-        ...(run.retry ? { retry: run.retry } : {}),
-        ...(run.download ? { download: run.download } : {}),
-      }
-    }
+    if (run) return runningState(run)
     const tasks = node.versions.filter((v) => v.path.endsWith(TASK_SUFFIX))
     const pending = tasks.find((v) => v.id === node.current)
     if (pending) return { state: 'pending', version: pending.id }

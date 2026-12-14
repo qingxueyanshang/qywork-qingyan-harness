@@ -38,6 +38,9 @@ export function buildMediaAdapter(profile: MediaProfile): MediaAdapter {
   const adapter = construct(profile)
   const run = adapter.run.bind(adapter)
   adapter.run = (req, opts) => reportingRetries(opts, () => run(req, opts))
+  const resumeImage = adapter.resumeImage?.bind(adapter)
+  if (resumeImage)
+    adapter.resumeImage = (result, opts) => reportingRetries(opts, () => resumeImage(result, opts))
   return adapter
 }
 

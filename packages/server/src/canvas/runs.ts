@@ -22,7 +22,6 @@ import {
   type CanvasRunRecord,
   type CanvasRunResult,
   type CanvasVersion,
-  compilePrompt,
   displayNameOf,
   type GenerateOutput,
   hasGenerationInput,
@@ -32,7 +31,6 @@ import {
   log,
   type MediaOutput,
   newCanvasId,
-  promptInputProblems,
   type RetryWait,
   recordRun,
   resolveArtRef,
@@ -165,8 +163,7 @@ function withModel(doc: CanvasDoc, card: CardAt, provider: string, model: string
 }
 
 /** 生成所需的依赖，由 `CanvasService` 的依赖中取用。 */
-export interface CanvasRunsDeps
-  extends Pick<CanvasDocsDeps, 'paramSpecsOf' | 'publish' | 'mentionStyleOf'> {
+export interface CanvasRunsDeps extends Pick<CanvasDocsDeps, 'publish'> {
   /** 与对话共用更新占位；文件校验结束后、开始生成前再检查一次。 */
   updating?(): boolean
   /** 按配置撤销远端任务，见 `CanvasRuns.cancelTask`。只在服务端装配时提供。 */
@@ -492,24 +489,15 @@ export class CanvasRuns {
     if (page && (await this.isFile(ws.root, page))) inputs.push({ role: 'reference', path: page })
     // 文本卡不作为素材发送：提示词中的引用在编译时展开为文件当前的内容，引用不成立时不提交。
     const pick = pickOf(node)
-    const {
-      acceptsPrompt,
-      active: params,
-      resolved,
-      source,
-    } = this.docs.generationParams(doc, node)
-    let prompt = ''
-    if (acceptsPrompt) {
-      const texts = await this.docs.textsOf(ws.root, doc, nodeId)
+    const settings = this.docs.generationParams(doc, node)
+    const { acceptsPrompt, active: params, resolved, source } = settings
+    const sizes = new Map<string, number>()
+    const texts = acceptsPrompt ? await this.docs.textsOf(ws.root, doc, nodeId) : null
+    if (texts) {
       const broken = textReferenceProblems(doc, nodeId, texts)
       if (broken.length) {
         throw new CanvasFailure(`「${node.name}」的提示词引用不成立：${broken.join('；')}`, 422)
       }
-      const mismatched = promptInputProblems(doc, nodeId, texts)
-      if (mismatched.length) {
-        throw new CanvasFailure(`「${node.name}」${mismatched.join('；')}`, 422)
-      }
-      prompt = compilePrompt(doc, nodeId, this.deps.mentionStyleOf?.(node.output, pick), texts)
     }
     // 生成卡作为输入（媒体或文本）时须已有结果；文本文件卡的文件与摘录已由 `textReferenceProblems` 核对。
     for (const edge of inputsOf(doc, nodeId)) {
@@ -526,9 +514,11 @@ export class CanvasRuns {
       if (!file || file.endsWith(TASK_SUFFIX)) {
         throw new CanvasFailure(`「${displayNameOf(source)}」尚无结果`, 422)
       }
-      if (!(await this.isFile(ws.root, file))) {
+      const info = await stat(join(ws.root, file)).catch(() => null)
+      if (!info?.isFile()) {
         throw new CanvasFailure(`「${displayNameOf(source)}」的文件不存在：${file}`, 422)
       }
+      sizes.set(file, info.size)
       if (edge.role !== 'text') inputs.push({ role: edge.role, path: file })
     }
     if (!hasGenerationInput(acceptsPrompt ? node.prompt : '', params, resolved)) {
@@ -539,6 +529,8 @@ export class CanvasRuns {
         422,
       )
     }
+    const { prompt, problems } = this.docs.checkInputs(doc, node, settings, texts, sizes)
+    if (problems.length) throw new CanvasFailure(`「${node.name}」${problems.join('；')}`, 422)
     const made = (provider: string, model: string): CanvasMade => ({
       prompt,
       provider,
@@ -624,6 +616,7 @@ export class CanvasRuns {
         },
       })
       if (!outcome.ok) {
+        if (outcome.errorKind === 'media_cancelled') entry.cancelled = true
         return {
           ok: false,
           message: outcome.message,
@@ -775,6 +768,8 @@ export class CanvasRuns {
         },
       })
       if (!outcome.ok) {
+        if (outcome.errorKind === 'media_cancelled') entry.cancelled = true
+        if (outcome.errorKind === 'media_unknown') entry.unconfirmed = true
         return {
           ok: false,
           message: outcome.message,
@@ -908,7 +903,7 @@ export class CanvasRuns {
     })
   }
 
-  /** 平台报告的状态变化：记录排队中 / 生成中，发送一条 `canvas.run` 使界面重新读取。无法识别的状态值不修改。 */
+  /** 执行阶段变化时通知界面；任务记录本身不代表模型服务已受理。 */
   private advance(
     entry: RunEntry,
     ws: CanvasWorkspace,
@@ -918,7 +913,13 @@ export class CanvasRuns {
   ): void {
     const phase = taskPhase(status)
     if (!phase || phase === entry.phase) return
+    if (phase === 'submitting' && !entry.task && !entry.phase && entry.requestSent) return
     entry.phase = phase
+    if (phase === 'uploading' && !entry.task) entry.requestSent ??= false
+    if (phase !== 'downloading') {
+      delete entry.download
+      delete entry.downloadSent
+    }
     this.deps.publish({
       type: 'canvas.run',
       workspaceId: ws.id,
@@ -942,7 +943,7 @@ export class CanvasRuns {
     if (retry) entry.retry = retry
     else delete entry.retry
     // 等待重试期间接口没有受理请求，此时停止不产生费用；请求重新发出后恢复为已发出。
-    if (entry.requestSent !== undefined && !entry.task) entry.requestSent = retry === null
+    if (retry && entry.requestSent !== undefined && !entry.task) entry.requestSent = false
     this.deps.publish({
       type: 'canvas.run',
       workspaceId: ws.id,
@@ -1073,7 +1074,7 @@ export class CanvasRuns {
     // 远端已撤销：删除任务记录，占位版本随后删除，卡片恢复到本次生成之前的状态，不记录失败。
     if (!result.ok && entry?.cancelled && entry.task) {
       await rm(join(ws.root, entry.task.record), { force: true })
-      result = { ok: false, message: '已取消生成', pending: false }
+      if (entry.stop.signal.aborted) result = { ok: false, message: '已取消生成', pending: false }
     }
     // 无回执时停止等待：远端仍可能完成。任务记录只在能取回时保留（`generateMedia`），已成功的结果照常保留。
     const stopped = !result.ok && !entry?.cancelled && entry?.stop.signal.aborted === true
@@ -1085,7 +1086,7 @@ export class CanvasRuns {
         message: unsent
           ? '已取消，未提交生成，不产生生成费用'
           : pending
-            ? `已暂停等待；任务已提交，远端可能继续生成并计费，可取回原任务${entry.stopMessage ? `；${entry.stopMessage}` : ''}`
+            ? `已暂停等待；未确认取消，远端可能继续生成并计费，请按原编号查询，勿重复提交${entry.stopMessage ? `；${entry.stopMessage}` : ''}`
             : '已停止等待；远端结果未知',
         pending,
       }
@@ -1111,14 +1112,16 @@ export class CanvasRuns {
             ? 'done'
             : result.pending
               ? 'pending'
-              : stopped || result.diagnostic?.outcome === 'unknown'
+              : stopped || entry?.unconfirmed || result.diagnostic?.outcome === 'unknown'
                 ? 'unknown'
                 : 'failed',
       ...(provider !== undefined ? { provider } : {}),
       ...(model !== undefined ? { model } : {}),
       ...(task ? { task: task.taskId } : {}),
       ...(entry?.version ? { version: entry.version } : {}),
-      ...(!result.ok && !entry?.cancelled ? { message: result.message } : {}),
+      ...(!result.ok && (!entry?.cancelled || !entry.stop.signal.aborted)
+        ? { message: result.message }
+        : {}),
       ...(!result.ok && result.diagnostic ? { diagnostic: result.diagnostic } : {}),
     }
     // 生成记录与结束事件写到收尾时确定的位置：画布在生成期间改名或移动后，写到它此刻所在的画布。

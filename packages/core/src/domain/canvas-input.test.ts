@@ -33,6 +33,12 @@ test('同为视频输出，仅列出当前型号操作与数量上限支持的�
   ])
 })
 
+test('参考素材合计上限不计首尾帧', () => {
+  const model = { ...video, maxReferences: 2, framesWithReferences: true }
+  expect(canvasInputSlot(model, 'reference', ['video', 'audio']).disabledReason).toContain('总数')
+  expect(canvasInputSlot(model, 'reference', ['video', 'first_frame'])).toEqual({ visible: true })
+})
+
 test('参考图编辑与音频生成同样按型号的输入上限判断', () => {
   expect(visible({ output: 'image', operations: ['edit'], maxImages: 1, maxVideos: 0 })).toEqual([
     'reference',

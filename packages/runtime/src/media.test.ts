@@ -247,7 +247,9 @@ describe('生成端口', () => {
     reply = () =>
       Response.json({ code: 'InvalidParameter', message: 'size 不合法' }, { status: 400 })
     const out = await makeMediaPort(config()).generate(call(), signal())
-    expect(!out.ok && out.message).toBe('qwen / qwen-image-3.0：HTTP 400 请求无效：size 不合法')
+    expect(!out.ok && out.message).toBe(
+      'qwen / qwen-image-3.0：提交失败：HTTP 400 请求无效：size 不合法',
+    )
   })
 
   /**
@@ -264,7 +266,7 @@ describe('生成端口', () => {
     }
     const port = makeMediaPort(named)
     const out = await port.generate(call(), signal())
-    expect(!out.ok && out.message).toBe('云端图像：HTTP 400 请求无效：size 不合法')
+    expect(!out.ok && out.message).toBe('云端图像：提交失败：HTTP 400 请求无效：size 不合法')
     const missing = await port.generate(call({ provider: 'qwen', model: '没有' }), signal())
     expect(!missing.ok && missing.message).toContain('可选：云端图像、qwen / wan2.7-image')
     expect(!missing.ok && missing.message).not.toContain('qwen-image-3.0')
@@ -345,7 +347,7 @@ describe('生成端口', () => {
     [
       '查询被拒绝，任务仍可取回',
       () => Response.json({ error: { message: 'denied' } }, { status: 401 }),
-      '任务查询失败：HTTP 401 未授权：denied（远端任务 mj_00000000000000e1 仍可取回）',
+      '任务查询失败：HTTP 401 未授权：denied（可按原编号 mj_00000000000000e1 继续查询，请勿重复提交）',
       { stage: 'query', kind: 'http', outcome: 'available', status: 401, errorCode: 'auth_failed' },
       false,
     ],
@@ -355,11 +357,13 @@ describe('生成端口', () => {
         Response.json({
           status: 'failed',
           error: '上游额度不足，请联系管理员',
+          taskCreated: true,
+          refunded: true,
           unknownReason: null,
           credits: 0,
           files: 0,
         }),
-      '上游额度不足，请联系管理员（未扣费，积分已退回）',
+      '生成失败，积分已退回：上游额度不足，请联系管理员',
       {
         stage: 'query',
         kind: 'http',
@@ -572,7 +576,7 @@ describe('经由云端的提交在应答到达之前停止', () => {
         await release.promise
         return Response.json({}, { status: 201 })
       }
-      return new Response('not found', { status: 404 })
+      return Response.json({ error: { code: 'not_found', message: '任务不存在' } }, { status: 404 })
     }
     const { root, stop, done } = await start()
     try {
@@ -1025,6 +1029,59 @@ describe('生成模型清单与参数表', () => {
     expect(text).toContain('图像写「图1」「图2」')
     const kling = text.slice(text.indexOf('kling/kling-v3-video-generation'))
     expect(kling.split('\n- ')[0]).not.toContain('指代参考素材')
+  })
+
+  test('工具说明与生成端口使用同一份引用要求，缺少引用不上传文件', async () => {
+    const cfg = config()
+    const v = cfg.providers.qwen!
+    v.media = {
+      demo: {
+        kind: 'qywork_videos',
+        spec: {
+          cloud: {
+            unit: 'request',
+            unitPrice: 1,
+            spec: {
+              operations: ['video_to_video'],
+              inputs: {
+                maxImages: 2,
+                maxVideos: 1,
+                transport: 'json',
+                requiredMentions: ['image', 'video'],
+              },
+              mention: { image: '@image{n}', video: '@video{n}' },
+              params: [],
+              meter: {},
+            },
+          },
+        },
+      },
+    }
+    const port = makeMediaPort(cfg)
+    const table = mediaParameterTable(listMediaModels(cfg), 'video')
+    expect(table).toContain('图像须逐项引用，写「@image1」「@image2」')
+    expect(table).toContain('视频须逐项引用')
+    const result = await port.generate(
+      {
+        type: 'video',
+        provider: 'qwen',
+        model: 'demo',
+        prompt: '图二 图三',
+        params: {},
+        inputs: [
+          { role: 'video', path: 'move.mp4', bytes: new Uint8Array(20), mime: 'video/mp4' },
+          { role: 'reference', path: 'a.jpg', bytes: JPEG, mime: 'image/jpeg' },
+          { role: 'reference', path: 'b.jpg', bytes: JPEG, mime: 'image/jpeg' },
+        ],
+      },
+      signal(),
+    )
+    expect(result).toMatchObject({
+      ok: false,
+      executed: false,
+      message: expect.stringContaining('@image1、@image2、@video1'),
+    })
+    expect(hits).toHaveLength(0)
   })
 
   test('云端生成型号在参数表中列出计费方式与单价，按次与按秒区分清楚', () => {

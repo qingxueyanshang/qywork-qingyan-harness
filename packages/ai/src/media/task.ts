@@ -6,7 +6,7 @@
  * 可在服务商规定的结果保留期内用同一任务号接续取回。只有远端明确报告失败才是终态。
  */
 
-import { log, type MediaDiagnostic } from '@qywork/core'
+import { log, type MediaDiagnostic, type MediaPhase } from '@qywork/core'
 import { quotaExhausted } from '../errors.ts'
 import {
   type RequestPolicy,
@@ -76,26 +76,41 @@ export type TaskState<T = TaskOutput> =
   /** `extra`：结果地址之外随任务返回的产物地址（方舟的尾帧图），与视频一同下载、一同落盘。 */
   | ({ state: 'done' } & T)
   /** `verbatim`：`message` 已是完整的报错文字，不加「远端任务失败」前缀（云端任务的失败原因即上游一侧的报错）。 */
-  | { state: 'failed'; message: string; verbatim?: true }
+  | {
+      state: 'failed'
+      message: string
+      verbatim?: true
+      outcome?: 'unknown' | 'rejected'
+      cancelled?: boolean
+    }
 
-/** 远端任务所处阶段：排队中或生成中。百炼与方舟可撤销排队中的任务，无法撤销生成中的任务。 */
-export type TaskPhase = 'queued' | 'running'
+/** 传输阶段与已核实的任务进度。 */
+export type TaskPhase = MediaPhase
 
 const PHASES: Record<string, TaskPhase> = {
-  // 百炼 PENDING / RUNNING，方舟与 OpenAI queued，可灵 submitted / processing，第三方接口 pending；
-  // xAI 的 pending 由适配器按其含义转换为 processing，不能共用百炼的排队语义。
-  // Gemini 交互 queued / in_progress。Veo 未完成时只有 processing，无法区分排队，按生成中处理。
-  pending: 'queued',
+  preparing: 'preparing',
+  uploading: 'uploading',
+  submitting: 'submitting',
+  checking: 'checking',
+  querying: 'querying',
+  requerying: 'requerying',
+  downloading: 'downloading',
+  created: 'created',
+  submitted: 'created',
+  pending: 'pending',
+  saving: 'saving',
   queued: 'queued',
-  submitted: 'queued',
   running: 'running',
   in_progress: 'running',
   processing: 'running',
 }
 
-/** 将各厂商查询结果中的进行中状态词归并为两个阶段；无法识别的返回 null。 */
+/** 将协议状态与本地执行阶段归并为显示阶段，无法识别时不推断进度。 */
 export function taskPhase(status: string): TaskPhase | null {
-  return PHASES[status.toLowerCase()] ?? null
+  // 百炼 PENDING 明确表示排队；其他协议的 pending 不说明所处阶段。
+  if (status === 'PENDING') return 'queued'
+  const key = status.toLowerCase()
+  return Object.hasOwn(PHASES, key) ? PHASES[key]! : null
 }
 
 /** 只接受该协议声明的进行中状态；响应异常交给 afterSubmit 保留任务，不能编造排队或终态失败。 */
@@ -151,7 +166,12 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 export async function waitTask<T = TaskOutput>(
   check: () => Promise<TaskState<T>>,
   opts: MediaRunOptions,
+  // 云端编号只供查询，须由云端另行确认是否已取得模型服务任务号。
+  queryPhase: (interrupted: boolean) => MediaPhase = (interrupted) =>
+    interrupted || opts.resumeTaskId ? 'requerying' : 'created',
 ): Promise<TaskDone<T>> {
+  opts.signal.throwIfAborted()
+  opts.onPhase?.(queryPhase(false))
   let interval = FIRST_INTERVAL_MS
   let last = ''
   let failingSince: number | undefined
@@ -159,7 +179,10 @@ export async function waitTask<T = TaskOutput>(
     opts.signal.throwIfAborted()
     const seen: { last?: MediaDiagnostic } = {}
     const s = await recordingAnswers(seen, check).catch((err: unknown) => {
-      if (opts.signal.aborted || !transientFailure(err)) throw err
+      if (opts.signal.aborted) throw err
+      if (failingSince === undefined) opts.onPhase?.(queryPhase(true))
+      last = ''
+      if (!transientFailure(err)) throw err
       const reason = err instanceof Error ? err.message : String(err)
       failingSince ??= Date.now()
       if (Date.now() - failingSince >= MAX_FAILING_MS)
@@ -179,12 +202,23 @@ export async function waitTask<T = TaskOutput>(
     // 上游报告的失败原因提及额度或余额用尽时记为额度用尽：云端据此替换运营方一侧的原文（`MediaError.code`）。
     // 诊断取自报告失败的那次查询的答复，结果为 `failed`（远端受理后报告失败）。
     if (s?.state === 'failed')
-      throw new RemoteTaskFailed(s.verbatim ? s.message : `远端任务失败：${s.message}`, {
-        ...(quotaExhausted(s.message) ? { code: 'insufficient_quota' as const } : {}),
-        ...(seen.last
-          ? { diagnostic: { ...seen.last, stage: 'query', kind: 'http', outcome: 'failed' } }
-          : {}),
-      })
+      throw new RemoteTaskFailed(
+        s.verbatim ? s.message : s.cancelled ? '已确认取消' : `远端任务失败：${s.message}`,
+        {
+          ...(s.cancelled ? { cancelled: true } : {}),
+          ...(quotaExhausted(s.message) ? { code: 'insufficient_quota' as const } : {}),
+          ...(seen.last
+            ? {
+                diagnostic: {
+                  ...seen.last,
+                  stage: 'query',
+                  kind: 'http',
+                  outcome: s.outcome ?? 'failed',
+                },
+              }
+            : {}),
+        },
+      )
     if (s && s.status !== last) {
       last = s.status
       log.info('media', `上游任务状态：${s.status}`, runLogFields())
@@ -205,6 +239,7 @@ export async function afterSubmit<T>(
   taskId: string,
   signal: AbortSignal,
   step: () => Promise<T>,
+  queryOnly = false,
 ): Promise<T> {
   try {
     return await step()
@@ -213,7 +248,10 @@ export async function afterSubmit<T>(
     if (err instanceof MediaError && err.pendingTaskId) throw err
     const reason = err instanceof Error ? err.message : String(err)
     const facts = err instanceof MediaError ? err : undefined
-    throw new MediaError(`${reason}（远端任务 ${taskId} 仍可取回）`, {
+    const notice = queryOnly
+      ? `可按原编号 ${taskId} 继续查询，请勿重复提交`
+      : `远端任务 ${taskId} 仍可取回`
+    throw new MediaError(`${reason}（${notice}）`, {
       pendingTaskId: taskId,
       ...(facts?.diagnostic
         ? { diagnostic: { ...facts.diagnostic, outcome: 'available' as const } }
