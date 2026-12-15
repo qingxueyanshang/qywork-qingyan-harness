@@ -4,6 +4,8 @@
  */
 
 import type {
+  Announcement,
+  AnnouncementRead,
   CloudAccountOverview,
   CloudRechargeOrder,
   CloudRechargeStatus,
@@ -16,8 +18,33 @@ import { client } from './client.ts'
 import { reloadModelCatalog } from './settings.ts'
 
 /** `null` 表示尚未读取，或读取失败：两者都不显示账号入口。 */
-const [cloudState, setCloudState] = createSignal<CloudState | null>(null)
+const [cloudState, replaceCloudState] = createSignal<CloudState | null>(null)
 export { cloudState }
+
+/** 公告与弹窗各自只前进，不因并发读取的账号状态较晚返回而后退。 */
+function advanceRead(current: AnnouncementRead | null | undefined, next: AnnouncementRead | null) {
+  if (!current) return next
+  if (!next) return current
+  return {
+    publishedAt: next.publishedAt > current.publishedAt ? next.publishedAt : current.publishedAt,
+    popupAt: (next.popupAt ?? '') > (current.popupAt ?? '') ? next.popupAt : current.popupAt,
+  }
+}
+
+function setCloudState(next: CloudState): void {
+  const current = cloudState()
+  if (
+    current?.state === 'signed_in' &&
+    next.state === 'signed_in' &&
+    current.email === next.email &&
+    next.announcementRead !== undefined
+  ) {
+    const announcementRead = advanceRead(current.announcementRead, next.announcementRead)
+    replaceCloudState({ ...next, announcementRead })
+  } else {
+    replaceCloudState(next)
+  }
+}
 
 /**
  * 上一次读取的账号概览（账号窗口的全部内容）；本页尚未读取过为 null。账号窗口再次打开时先显示它、同时重新读取：
@@ -36,19 +63,21 @@ export async function refreshCloudState(): Promise<void> {
 }
 
 /**
- * 把公告的已读位置写到云端账号。先改本地状态使圆点立即消失，再以服务端返回为准；
- * 写入失败时保留本地的值，下一次读取账号状态时恢复为云端的值。
+ * 展示时立即确认，避免写入期间的列表刷新重复弹出。写入失败时保留本次登录的已读位置。
  */
-export async function markAnnouncementSeen(id: string): Promise<void> {
+export async function markAnnouncementSeen(a: Announcement, popupAt: string | null): Promise<void> {
   const current = cloudState()
   if (current?.state !== 'signed_in') return
-  setCloudState({ ...current, announcementSeen: id })
-  setCloudState(
-    await client.api<CloudState>('/api/cloud/announcements/seen', {
-      method: 'POST',
-      body: JSON.stringify({ id }),
-    }),
-  )
+  const read = current.announcementRead
+  const next = advanceRead(read, { publishedAt: a.publishedAt, popupAt })
+  if (!next || (next.publishedAt === read?.publishedAt && next.popupAt === read.popupAt)) return
+  replaceCloudState({ ...current, announcementRead: next })
+  const state = await client.api<CloudState>('/api/cloud/announcements/seen', {
+    method: 'POST',
+    body: JSON.stringify({ id: a.id, ...next }),
+  })
+  const active = cloudState()
+  if (active?.state === 'signed_in' && active.email === current.email) setCloudState(state)
 }
 
 /**

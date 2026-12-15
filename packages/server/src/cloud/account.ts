@@ -27,6 +27,7 @@ import {
 } from '@qywork/ai'
 import {
   type Announcement,
+  type AnnouncementRead,
   CLOUD_MEDIA_KIND,
   CLOUD_PROTOCOLS_HEADER,
   CLOUD_PROVIDER,
@@ -278,15 +279,12 @@ interface MeReply {
   credits: number
   avatar?: string | null
   recharge?: boolean
-  announcementSeen?: string | null
+  announcementRead?: AnnouncementRead | null
   support?: boolean
   supportUnread?: number
 }
 
-type Me = Required<Omit<MeReply, 'avatar' | 'announcementSeen'>> & {
-  avatar: string | null
-  announcementSeen: string | null
-}
+type Me = Required<MeReply>
 
 function meOf(me: MeReply): Me {
   return {
@@ -295,7 +293,7 @@ function meOf(me: MeReply): Me {
     credits: me.credits,
     avatar: me.avatar ?? null,
     recharge: me.recharge === true,
-    announcementSeen: me.announcementSeen ?? null,
+    announcementRead: me.announcementRead ?? null,
     support: me.support === true,
     supportUnread: me.supportUnread ?? 0,
   }
@@ -401,7 +399,7 @@ export class CloudAccount {
    * 上一次从云端取得的公告已读位置及取得它所用的设备密钥，云端暂时无法访问时沿用。按密钥对应：退出、设备被移除或
    * 换账号登录后密钥不同，不沿用上一个账号的值。
    */
-  private seen: { key: string; id: string | null } | null = null
+  private seen: { key: string; read: AnnouncementRead | null } | null = null
   /** 上一次把云端型号清单写入配置的时刻；本进程尚未写入过为 0。 */
   private syncedAt = 0
   /**
@@ -482,7 +480,7 @@ export class CloudAccount {
       provider: CLOUD_PROVIDER,
       origin: this.origin,
       recharge: false,
-      ...(this.seen?.key === provider.apiKey ? { announcementSeen: this.seen.id } : {}),
+      ...(this.seen?.key === provider.apiKey ? { announcementRead: this.seen.read } : {}),
       support: false,
       supportUnread: 0,
     }
@@ -492,7 +490,7 @@ export class CloudAccount {
   private remember(me: Me, key: string): void {
     this.email = me.email
     this.name = me.name
-    this.seen = { key, id: me.announcementSeen }
+    this.seen = { key, read: me.announcementRead }
   }
 
   private signedIn(me: Me): Extract<CloudState, { state: 'signed_in' }> {
@@ -505,7 +503,7 @@ export class CloudAccount {
       provider: CLOUD_PROVIDER,
       origin: this.origin,
       recharge: me.recharge,
-      announcementSeen: me.announcementSeen,
+      announcementRead: me.announcementRead,
       support: me.support,
       supportUnread: me.supportUnread,
     }
@@ -581,14 +579,14 @@ export class CloudAccount {
    * 把已读位置写到云端账号（`PUT /v1/me/announcement-seen`），返回写入后的账号状态。写入成功即更新沿用的值：
    * 随后读取账号状态失败时，返回的仍是刚写入的位置。
    */
-  async markAnnouncementSeen(id: string): Promise<CloudState> {
+  async markAnnouncementSeen(id: string, read: AnnouncementRead): Promise<CloudState> {
     const key = cloudProviderOf(this.live, this.origin)?.apiKey
     await this.call('/v1/me/announcement-seen', {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id }),
+      body: JSON.stringify({ id, popupAt: read.popupAt }),
     })
-    if (key) this.seen = { key, id }
+    if (key) this.seen = { key, read }
     return this.state()
   }
 

@@ -16,7 +16,7 @@ export function publishedDate(iso: string): string {
 }
 
 /**
- * 公告窗口（`lib/store/announcements.ts`），内容与官网顶栏的公告相同：铃铛打开时列出全部公告，自动弹出时只列出未读的要求弹窗的公告。
+ * 公告窗口（`lib/store/announcements.ts`），内容与官网顶栏的公告相同：铃铛打开时列出全部公告，自动弹出时只列出本次开启后尚未展示的弹窗公告。
  * 尺寸固定（CLAUDE.md B9），列表在框内滚动。
  * 正文经 `renderMarkdown` 净化后写入；其中的链接由根节点的 `openLink` 在右侧面板打开。
  */

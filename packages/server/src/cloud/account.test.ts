@@ -9,6 +9,7 @@ import { readFile, stat, utimes } from 'node:fs/promises'
 import { cloudModelSpec, lookupMediaModel, lookupModel, quoteMedia } from '@qywork/ai'
 import {
   type Announcement,
+  type AnnouncementRead,
   CLOUD_PROTOCOLS_HEADER,
   CLOUD_PROVIDER,
   type CloudModelSpec,
@@ -36,7 +37,7 @@ const ANNOUNCEMENTS: Announcement[] = [
     title: '服务维护',
     body: '今晚 23:00 维护。',
     publishedAt: '2026-11-05T08:00:00.000Z',
-    popup: false,
+    popupAt: null,
   },
   {
     id: '1',
@@ -45,7 +46,7 @@ const ANNOUNCEMENTS: Announcement[] = [
     title: 'qywork 0.3.11 更新',
     body: '- 安装包改从官网下载',
     publishedAt: '2026-11-04T11:22:21.544Z',
-    popup: false,
+    popupAt: null,
   },
 ]
 
@@ -88,6 +89,11 @@ const CHANNEL_SPEC: CloudModelSpec = {
   meter: { seconds: 'duration', resolution: 'resolution' },
 }
 
+const readAt = (id: string): AnnouncementRead => ({
+  publishedAt: `2026-11-0${id}T08:00:00.000Z`,
+  popupAt: `2026-11-0${id}T09:00:00.000Z`,
+})
+
 const cloud = {
   /** `down`：只有 `/v1/me` 以 503 失败，其余接口照常。 */
   me: 'ok' as 'ok' | 'revoked' | 'invalid' | 'down',
@@ -117,7 +123,7 @@ const cloud = {
   credits: 12.5,
   /** 云端收到的兑换码。 */
   redeemed: [] as string[],
-  announcementSeen: null as string | null,
+  announcementRead: null as AnnouncementRead | null,
   /** 客服回复中未读的条数。 */
   supportUnread: 0,
   /** 云端收到的客服消息表单。 */
@@ -213,7 +219,7 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
         credits: cloud.credits,
         avatar: cloud.avatar,
         recharge: true,
-        announcementSeen: cloud.announcementSeen,
+        announcementRead: cloud.announcementRead,
         support: true,
         supportUnread: cloud.supportUnread,
       })
@@ -298,7 +304,8 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
       return Response.json({ status: 'paid' })
     }
     if (path === '/v1/me/announcement-seen' && req.method === 'PUT' && authed) {
-      cloud.announcementSeen = ((await req.json()) as { id: string }).id
+      const { id, popupAt } = (await req.json()) as { id: string; popupAt: string | null }
+      cloud.announcementRead = { ...readAt(id), popupAt }
       return new Response(null, { status: 204 })
     }
     if (path === '/v1/me/name' && req.method === 'PUT' && authed) {
@@ -501,7 +508,7 @@ beforeEach(async () => {
     name: '',
     credits: 12.5,
     redeemed: [],
-    announcementSeen: null,
+    announcementRead: null,
     supportUnread: 0,
     supportForms: [],
     notesQueries: 0,
@@ -530,7 +537,7 @@ test('登录后写入云端接口：设备密钥只在该接口中，型号带�
     provider: CLOUD_PROVIDER,
     origin,
     recharge: true,
-    announcementSeen: null,
+    announcementRead: null,
     support: true,
     supportUnread: 0,
   })
@@ -1246,12 +1253,12 @@ test('后台填写的显示名称：写入云端接口下的型号条目，模�
 })
 
 test('公告已读位置：以设备密钥写入云端账号，状态中带该位置', async () => {
-  expect(await account.login('me@example.com', PASSWORD)).toMatchObject({ announcementSeen: null })
-  expect(await account.markAnnouncementSeen('7')).toMatchObject({
+  expect(await account.login('me@example.com', PASSWORD)).toMatchObject({ announcementRead: null })
+  expect(await account.markAnnouncementSeen('7', readAt('7'))).toMatchObject({
     state: 'signed_in',
-    announcementSeen: '7',
+    announcementRead: readAt('7'),
   })
-  expect(cloud.announcementSeen).toBe('7')
+  expect(cloud.announcementRead).toEqual(readAt('7'))
 })
 
 /**
@@ -1259,27 +1266,29 @@ test('公告已读位置：以设备密钥写入云端账号，状态中带该�
  * 窗口每次获得焦点时读取失败一次，圆点即重新出现。
  */
 test('公告已读位置：云端读取失败时沿用上一次取得的值；写入后读取失败仍为写入的值；从未取得或密钥已换时缺省', async () => {
-  cloud.announcementSeen = '7'
-  expect(await account.login('me@example.com', PASSWORD)).toMatchObject({ announcementSeen: '7' })
-  cloud.me = 'down'
-  expect(await account.state()).toMatchObject({ credits: null, announcementSeen: '7' })
-  cloud.me = 'ok'
-  cloud.announcementSeen = '8'
-  expect(await account.state()).toMatchObject({ credits: 12.5, announcementSeen: '8' })
-  cloud.me = 'down'
-  expect(await account.state()).toMatchObject({ credits: null, announcementSeen: '8' })
-
-  expect(await account.markAnnouncementSeen('9')).toMatchObject({
-    credits: null,
-    announcementSeen: '9',
+  cloud.announcementRead = readAt('7')
+  expect(await account.login('me@example.com', PASSWORD)).toMatchObject({
+    announcementRead: readAt('7'),
   })
-  expect(cloud.announcementSeen).toBe('9')
+  cloud.me = 'down'
+  expect(await account.state()).toMatchObject({ credits: null, announcementRead: readAt('7') })
+  cloud.me = 'ok'
+  cloud.announcementRead = readAt('8')
+  expect(await account.state()).toMatchObject({ credits: 12.5, announcementRead: readAt('8') })
+  cloud.me = 'down'
+  expect(await account.state()).toMatchObject({ credits: null, announcementRead: readAt('8') })
+
+  expect(await account.markAnnouncementSeen('9', readAt('9'))).toMatchObject({
+    credits: null,
+    announcementRead: readAt('9'),
+  })
+  expect(cloud.announcementRead).toEqual(readAt('9'))
 
   // 本次运行中从未取得：缺省，不是 null。
   const fresh = new CloudAccount(live, origin)
   const unknown = await fresh.state()
   expect(unknown).toMatchObject({ state: 'signed_in', credits: null })
-  expect(unknown).not.toHaveProperty('announcementSeen')
+  expect(unknown).not.toHaveProperty('announcementRead')
 
   // 退出后以另一个账号登录（云端发给新的设备密钥），读取失败时不沿用上一个账号的值。
   await account.logout()
@@ -1287,7 +1296,7 @@ test('公告已读位置：云端读取失败时沿用上一次取得的值；�
   cloud.key = 'qyd_other_key'
   const other = await account.login('other@example.com', PASSWORD)
   expect(other).toMatchObject({ state: 'signed_in', credits: null })
-  expect(other).not.toHaveProperty('announcementSeen')
+  expect(other).not.toHaveProperty('announcementRead')
 })
 
 test('更换头像：以设备密钥写入云端，状态中带头像；格式不正确时给出云端的原因', async () => {

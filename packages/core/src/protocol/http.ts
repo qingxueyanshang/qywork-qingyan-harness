@@ -242,10 +242,10 @@ export type CloudState =
       /** 云端已开通微信支付充值；false 时账号窗口不显示「充值」。云端暂时无法访问时为 false。 */
       recharge: boolean
       /**
-       * 本账号已读的最新一条公告的 id，保存在云端账号上，官网与各台电脑读写同一个值；没有记录时为 null。
+       * 账号的公告已读位置，官网与各台电脑共用；没有记录时为 null。
        * 云端暂时无法访问时为本设备上一次取得的值；本次运行中从未取得时缺省，界面不据此判定未读。
        */
-      announcementSeen?: string | null
+      announcementRead?: AnnouncementRead | null
       /** 云端已开通客服消息；false 时账号窗口不显示「联系客服」。云端暂时无法访问时为 false。 */
       support: boolean
       /** 客服回复中未读的条数。云端暂时无法访问时为 0。 */
@@ -313,8 +313,14 @@ export interface Announcement {
   title: string
   body: string
   publishedAt: string
-  /** 是最新一条且未读时自动打开公告窗口，用于紧急通知。 */
-  popup: boolean
+  /** 本次弹窗开启时间；未开启时为 null。 */
+  popupAt: string | null
+}
+
+/** 公告按发布时间标记已读，弹窗按开启时间确认展示。两者均为云端 UTC 时间。 */
+export interface AnnouncementRead {
+  publishedAt: string
+  popupAt: string | null
 }
 
 /**

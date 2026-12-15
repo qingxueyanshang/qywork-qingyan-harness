@@ -26,7 +26,7 @@ const notice = (id: string, publishedAt: string, popup = false): Announcement =>
   title: `通知 ${id}`,
   body: '今晚 23:00 维护。',
   publishedAt,
-  popup,
+  popupAt: popup ? publishedAt : null,
 })
 const RELEASE: Announcement = {
   id: '1',
@@ -35,8 +35,13 @@ const RELEASE: Announcement = {
   title: 'qywork 0.3.11 更新',
   body: '### 云端账号\n\n- 应用内登录',
   publishedAt: '2026-11-04T11:22:21.544Z',
-  popup: false,
+  popupAt: null,
 }
+
+const position = (id: string) => ({
+  publishedAt: id === '1' ? RELEASE.publishedAt : `2026-11-0${Number(id) + 3}T08:00:00.000Z`,
+  popupAt: null,
+})
 
 beforeAll(async () => {
   GlobalRegistrator.register({ url: 'http://localhost/' })
@@ -59,10 +64,8 @@ beforeAll(async () => {
       return (release ? { ...release, version } : null) as T
     }
     if (path === '/api/cloud/announcements/seen') {
-      account = {
-        ...account,
-        announcementSeen: (JSON.parse(String(init?.body)) as { id: string }).id,
-      }
+      const { publishedAt, popupAt } = JSON.parse(String(init?.body))
+      account = { ...account, announcementRead: { publishedAt, popupAt } }
       return structuredClone(account) as T
     }
     if (path !== '/api/cloud/announcements') throw new Error(`unexpected ${path}`)
@@ -81,10 +84,13 @@ beforeEach(async () => {
     provider: 'qywork',
     origin: 'https://qywork.io',
     recharge: false,
-    announcementSeen: null,
+    announcementRead: null,
     support: false,
     supportUnread: 0,
   }
+  stateReply = { state: 'signed_out' }
+  calls = []
+  await cloudStore.refreshCloudState()
   stateReply = null
   feed.closeAnnouncements()
   calls = []
@@ -109,7 +115,7 @@ test('最新一条未读时显示圆点；打开后记为已读并写入云端�
   expect(feed.announcementsUnread()).toBe(false)
   await Bun.sleep(0)
   expect(calls).toContain('/api/cloud/announcements/seen')
-  expect(account.announcementSeen).toBe('2')
+  expect(account.announcementRead).toEqual(position('2'))
   expect(localStorage.getItem('qywork.announcements.seen')).toBeNull()
   feed.closeAnnouncements()
   expect(feed.announcementsOpen()).toBe(false)
@@ -124,7 +130,7 @@ test('最新一条未读时显示圆点；打开后记为已读并写入云端�
   await feed.loadAnnouncements()
   expect(feed.announcementsUnread()).toBe(true)
   // 另一端（官网或另一台设备上打开的界面）标记已读之后，本端重新读取账号状态即为已读。
-  account = { ...account, announcementSeen: '3' }
+  account = { ...account, announcementRead: position('3') }
   await cloudStore.refreshCloudState()
   expect(feed.announcementsUnread()).toBe(false)
 })
@@ -136,12 +142,12 @@ test('最新一条未读时显示圆点；打开后记为已读并写入云端�
 test('账号状态 成功 → 失败 → 成功：已读位置未取得时不视为未读，沿用的值照常判定；退出后不视为未读', async () => {
   reply = [notice('2', '2026-11-05T08:00:00.000Z'), RELEASE]
   await feed.loadAnnouncements()
-  account = { ...account, announcementSeen: '2' }
+  account = { ...account, announcementRead: position('2') }
   await cloudStore.refreshCloudState()
   expect(feed.announcementsUnread()).toBe(false)
 
   // 服务端从未取得已读位置：缺省。
-  const { announcementSeen: _seen, ...unknown } = account
+  const { announcementRead: _seen, ...unknown } = account
   stateReply = unknown
   await cloudStore.refreshCloudState()
   expect(feed.announcementsUnread()).toBe(false)
@@ -160,7 +166,7 @@ test('账号状态 成功 → 失败 → 成功：已读位置未取得时不视
   await cloudStore.refreshCloudState()
   expect(feed.announcementsUnread()).toBe(true)
   stateReply = null
-  account = { ...account, announcementSeen: '3' }
+  account = { ...account, announcementRead: position('3') }
   await cloudStore.refreshCloudState()
   expect(feed.announcementsUnread()).toBe(false)
 
@@ -172,14 +178,14 @@ test('账号状态 成功 → 失败 → 成功：已读位置未取得时不视
 test('已读位置未取得时打开公告窗口同样写入已读位置', async () => {
   reply = [notice('2', '2026-11-05T08:00:00.000Z'), RELEASE]
   await feed.loadAnnouncements()
-  const { announcementSeen: _seen, ...unknown } = account
+  const { announcementRead: _seen, ...unknown } = account
   account = unknown
   await cloudStore.refreshCloudState()
   expect(feed.announcementsUnread()).toBe(false)
   // 写入请求在 `openAnnouncements` 返回前即已发出（替身同步记录已读位置）。
   feed.openAnnouncements()
   expect(calls).toContain('/api/cloud/announcements/seen')
-  expect(account.announcementSeen).toBe('2')
+  expect(account.announcementRead).toEqual(position('2'))
   await cloudStore.refreshCloudState()
   expect(feed.announcementsUnread()).toBe(false)
 })
@@ -195,14 +201,14 @@ test('本版说明关闭后，该版本公告未读时记为已读，其后未�
   notesStore.closeReleaseNotes()
   expect(feed.announcementsUnread()).toBe(false)
   await Bun.sleep(0)
-  expect(account.announcementSeen).toBe('1')
+  expect(account.announcementRead).toEqual(position('1'))
   await cloudStore.refreshCloudState()
   expect(feed.announcementsUnread()).toBe(false)
 
   // 本版公告之后另有通知：另一端已读该通知时，关闭本版说明不使已读位置回退。
   reply = [notice('2', '2026-11-05T08:00:00.000Z'), RELEASE]
   await feed.loadAnnouncements()
-  account = { ...account, announcementSeen: '2' }
+  account = { ...account, announcementRead: position('2') }
   await cloudStore.refreshCloudState()
   localStorage.clear()
   await notesStore.showReleaseNotesOnce('0.3.11')
@@ -210,16 +216,16 @@ test('本版说明关闭后，该版本公告未读时记为已读，其后未�
   notesStore.closeReleaseNotes()
   await Bun.sleep(0)
   expect(calls).not.toContain('/api/cloud/announcements/seen')
-  expect(account.announcementSeen).toBe('2')
+  expect(account.announcementRead).toEqual(position('2'))
 
   // 本版公告与其后的通知都未读：只记到本版公告，通知仍为未读。
-  account = { ...account, announcementSeen: null }
+  account = { ...account, email: 'other@example.com', announcementRead: null }
   await cloudStore.refreshCloudState()
   localStorage.clear()
   await notesStore.showReleaseNotesOnce('0.3.11')
   notesStore.closeReleaseNotes()
   await Bun.sleep(0)
-  expect(account.announcementSeen).toBe('1')
+  expect(account.announcementRead).toEqual(position('1'))
   expect(feed.announcementsUnread()).toBe(true)
 })
 
@@ -247,7 +253,7 @@ test('有未读的要求弹窗的公告时自动打开只列出这些公告的�
   expect(feed.announcementsOpen()).toBe(true)
   expect(shown()).toEqual(['3'])
   expect(calls).toContain('/api/cloud/announcements/seen')
-  expect(account.announcementSeen).toBe('3')
+  expect(account.announcementRead).toEqual({ ...position('3'), popupAt: position('3').publishedAt })
   expect(feed.announcementsUnread()).toBe(true)
   feed.closeAnnouncements()
   await feed.loadAnnouncements()
@@ -258,7 +264,7 @@ test('有未读的要求弹窗的公告时自动打开只列出这些公告的�
   // 铃铛打开时列出全部公告。
   feed.openAnnouncements()
   expect(shown()).toEqual(['4', '3', '2'])
-  expect(account.announcementSeen).toBe('4')
+  expect(account.announcementRead).toEqual({ ...position('4'), popupAt: position('3').publishedAt })
   feed.closeAnnouncements()
 
   // 未登录时不弹出；登录后取得账号状态即弹出。
@@ -275,9 +281,92 @@ test('有未读的要求弹窗的公告时自动打开只列出这些公告的�
   await cloudStore.refreshCloudState()
   expect(feed.announcementsOpen()).toBe(true)
   expect(shown()).toEqual(['5'])
-  expect(account.announcementSeen).toBe('5')
+  expect(account.announcementRead).toEqual({ ...position('5'), popupAt: position('5').publishedAt })
   feed.closeAnnouncements()
   dispose()
+})
+
+test('删除后只更新列表不重弹；同一公告重新开启只弹一次，旧账号响应与刷新不重弹', async () => {
+  const { createRoot } = await import('solid-js')
+  const a = notice('2', position('2').publishedAt, true)
+  const b = notice('3', position('3').publishedAt, true)
+  reply = [a]
+  await feed.loadAnnouncements()
+  const dispose = createRoot((d) => {
+    feed.popupUnreadAnnouncements()
+    return d
+  })
+  try {
+    expect(feed.announcementsShown()).toEqual([a])
+    feed.closeAnnouncements()
+    reply = [b, a]
+    await feed.loadAnnouncements()
+    expect(feed.announcementsShown()).toEqual([b])
+    feed.closeAnnouncements()
+    reply = [a]
+    await feed.loadAnnouncements()
+    expect(feed.announcementsOpen()).toBe(false)
+    expect(feed.announcementsUnread()).toBe(false)
+    await cloudStore.refreshCloudState()
+    expect(feed.announcementsOpen()).toBe(false)
+    reply = [{ ...a, popupAt: null }]
+    await feed.loadAnnouncements()
+    expect(feed.announcementsOpen()).toBe(false)
+    stateReply = account
+    const enabled = { ...a, popupAt: position('4').publishedAt }
+    reply = [enabled]
+    await feed.loadAnnouncements()
+    expect(feed.announcementsShown()).toEqual([enabled])
+    feed.closeAnnouncements()
+    await cloudStore.refreshCloudState()
+    await feed.loadAnnouncements()
+    expect(feed.announcementsOpen()).toBe(false)
+    expect(account.announcementRead).toEqual({
+      publishedAt: b.publishedAt,
+      popupAt: enabled.popupAt,
+    })
+    expect(calls.filter((p) => p.endsWith('/seen'))).toHaveLength(3)
+  } finally {
+    dispose()
+  }
+})
+
+test('同批多条按各自开启时间判定；错过关闭推送仍能再次弹出；更新的普通公告仍未读', async () => {
+  const { createRoot } = await import('solid-js')
+  const a = { ...notice('2', position('2').publishedAt), popupAt: position('5').publishedAt }
+  const b = notice('3', position('3').publishedAt, true)
+  const plain = notice('4', position('4').publishedAt)
+  reply = [plain, b, a]
+  await feed.loadAnnouncements()
+  const dispose = createRoot((d) => {
+    feed.popupUnreadAnnouncements()
+    return d
+  })
+  try {
+    expect(feed.announcementsShown()).toEqual([b, a])
+    expect(account.announcementRead).toEqual({ publishedAt: b.publishedAt, popupAt: a.popupAt })
+    expect(feed.announcementsUnread()).toBe(true)
+    feed.closeAnnouncements()
+    const enabled = { ...a, popupAt: '2026-11-09T08:00:00.000Z' }
+    reply = [plain, b, enabled]
+    await feed.loadAnnouncements()
+    expect(feed.announcementsShown()).toEqual([enabled])
+    reply = [plain, b]
+    await feed.loadAnnouncements()
+    expect(feed.announcementsOpen()).toBe(false)
+    expect(feed.announcementsUnread()).toBe(true)
+    feed.openAnnouncements()
+    expect(feed.announcementsUnread()).toBe(false)
+    expect(account.announcementRead).toEqual({
+      publishedAt: plain.publishedAt,
+      popupAt: enabled.popupAt,
+    })
+    feed.closeAnnouncements()
+    await cloudStore.refreshCloudState()
+    expect(feed.announcementsOpen()).toBe(false)
+  } finally {
+    dispose()
+  }
 })
 
 test('读取失败时保留上一次的列表；没有公告时不视为未读', async () => {

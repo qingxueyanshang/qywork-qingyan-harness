@@ -348,7 +348,7 @@ beforeEach(async () => {
     provider: 'qywork',
     origin: 'https://qywork.io',
     recharge: false,
-    announcementSeen: null,
+    announcementRead: null,
     support: false,
     supportUnread: 0,
   }

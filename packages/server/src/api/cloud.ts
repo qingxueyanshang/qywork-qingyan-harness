@@ -70,10 +70,12 @@ const ROUTES: Record<string, Route> = {
   },
   'POST /api/cloud/announcements/seen': {
     run: async (account, req) => {
-      const { id } = await bodyOf(req)
-      return typeof id === 'string'
-        ? json(await account.markAnnouncementSeen(id))
-        : invalid('缺少公告 id')
+      const { id, publishedAt, popupAt } = await bodyOf(req)
+      return typeof id === 'string' &&
+        typeof publishedAt === 'string' &&
+        (popupAt === null || typeof popupAt === 'string')
+        ? json(await account.markAnnouncementSeen(id, { publishedAt, popupAt }))
+        : invalid('公告已读位置无效')
     },
   },
   'PUT /api/cloud/avatar': {

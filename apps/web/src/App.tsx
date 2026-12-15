@@ -253,7 +253,7 @@ export function App() {
     return true
   }, false)
 
-  // 紧急公告：有未读的要求弹窗的公告时自动打开公告窗口。
+  // 紧急公告：每次开启弹窗后自动展示一次。
   popupUnreadAnnouncements()
 
   onMount(() => {
