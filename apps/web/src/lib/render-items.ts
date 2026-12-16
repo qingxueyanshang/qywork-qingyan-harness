@@ -38,6 +38,11 @@ export function isDelegateCardItem(item: Pick<TranscriptItem, 'toolName' | 'args
   return false
 }
 
+/** 对已有工作流的审查调用：参数带 workflowId、不含节点图。 */
+export function isWorkflowReviewCall(item: Pick<TranscriptItem, 'toolName' | 'args'>): boolean {
+  return item.toolName === 'workflow' && typeof item.args?.workflowId === 'string'
+}
+
 /** 只有生产者明确要求内联展示、且结果中确有合法图片时，图片工具才独立成条。 */
 function carriesPresentedImages(item: TranscriptItem): boolean {
   return (
@@ -166,7 +171,10 @@ export function collapseWorkflowItems(transcript: TranscriptItem[]): TranscriptI
       }
     }
     for (const row of rows) {
-      if (row !== anchor) hidden.add(row.index)
+      if (row === anchor) continue
+      // 审查调用保留在发生的位置：否则审批前后的两条思考在界面上相邻，审批步骤不显示。
+      if (isWorkflowReviewCall(row.item)) continue
+      hidden.add(row.index)
     }
     replacements.set(anchor.index, {
       ...anchor.item,

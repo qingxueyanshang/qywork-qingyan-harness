@@ -2188,6 +2188,69 @@ describe('编排画布', () => {
     }
   })
 
+  test('workflow 审查调用显示为折叠行，标题取检查点名称而非派发卡片', async () => {
+    const { render } = await import('solid-js/web')
+    const { TranscriptRows } = await import('./transcript/TranscriptRows.tsx')
+    const host = document.createElement('div')
+    const dispose = render(
+      () => (
+        <TranscriptRows
+          items={
+            [
+              {
+                id: 'st_root',
+                kind: 'tool',
+                text: '',
+                toolName: 'workflow',
+                args: {
+                  goal: '目标',
+                  nodes: [
+                    { id: 'a', name: '开发', task: '写代码' },
+                    { id: 'gate', kind: 'checkpoint', label: '阶段审查', needs: ['a'] },
+                  ],
+                },
+                status: 'success',
+              },
+              {
+                id: 'st_review',
+                kind: 'tool',
+                text: '',
+                toolName: 'workflow',
+                args: {
+                  workflowId: 'st_root',
+                  checkpointId: 'gate',
+                  decision: 'approve',
+                  note: '通过',
+                },
+                status: 'success',
+                outcome: {
+                  status: 'success',
+                  executed: true,
+                  message: 'Workflow 已完成。',
+                  data: {
+                    workflowId: 'st_root',
+                    dispatched: [],
+                    review: { checkpointId: 'gate', decision: 'approve', note: '通过' },
+                  },
+                },
+              },
+            ] as never
+          }
+        />
+      ),
+      host as unknown as HTMLElement,
+    )
+
+    try {
+      expect(host.querySelectorAll('.wf-card')).toHaveLength(1)
+      const review = host.querySelectorAll('.fold')[0]
+      expect(review?.textContent).toContain('任务派发')
+      expect(review?.textContent).toContain('批准 阶段审查')
+    } finally {
+      dispose()
+    }
+  })
+
   test('向执行中的子会话追加补充指令时显示真实名称并可打开该子会话', async () => {
     const { delegateEvents, render } = await import('solid-js/web')
     const { TranscriptRows } = await import('./transcript/TranscriptRows.tsx')

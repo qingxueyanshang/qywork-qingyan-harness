@@ -2987,7 +2987,7 @@ describe('重新获取会话：账本中的内容必须出现在界面上', () =
     expect(transcript()[0]?.id).toBe('st_wf')
     const { buildRenderItems } = await import('./render-items.ts')
     const cards = buildRenderItems(transcript()).filter((row) => row.kind === 'tool')
-    expect(cards).toHaveLength(1)
+    expect(cards.map((row) => row.id)).toEqual(['st_wf', 'st_1'])
     const card = cards[0]
     if (card?.kind !== 'tool') throw new Error('没有卡')
     expect(card.item.id).toBe('st_wf')

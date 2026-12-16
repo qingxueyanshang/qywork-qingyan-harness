@@ -343,7 +343,7 @@ describe('workflow 始终是一张卡片', () => {
     expect(buildRenderItems([one, two]).map((row) => row.id)).toEqual(['st_one', 'st_two'])
   })
 
-  test('未派发节点的收尾批准原地更新卡片状态，不将卡片移到等待与思考之后', () => {
+  test('未派发节点的收尾批准原地更新卡片状态，并留在原位置显示', () => {
     const out = buildRenderItems([
       {
         ...workflow(
@@ -366,11 +366,14 @@ describe('workflow 始终是一张卡片', () => {
         },
       ),
     ])
-    expect(out.map((row) => row.kind)).toEqual(['tool', 'group', 'thinking'])
+    expect(out.map((row) => row.kind)).toEqual(['tool', 'group', 'thinking', 'tool'])
     const card = out[0]
     if (card?.kind !== 'tool') throw new Error('未找到 workflow 卡片')
     expect(card.id).toBe('st_root')
     expect(card.item.workflow?.phase).toBe('completed')
+    // 收尾批准留在原位置显示为折叠行，不作为第二张派发卡片。
+    expect(out[3]?.id).toBe('st_close')
+    expect(out[3]?.kind === 'tool' ? out[3].item.workflow : undefined).toBeUndefined()
   })
 
   test('派发下一批节点的中间批准将卡片移到新执行位置', () => {

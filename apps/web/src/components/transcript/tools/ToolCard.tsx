@@ -1,9 +1,10 @@
 import type { Component } from 'solid-js'
-import { isDelegateCardItem } from '../../../lib/render-items.ts'
+import { isDelegateCardItem, isWorkflowReviewCall } from '../../../lib/render-items.ts'
 import type { TranscriptItem } from '../../../lib/store/index.ts'
 import { DelegateCard } from './DelegateCard.tsx'
 import { GenericToolCard } from './GenericToolCard.tsx'
 import { OpenInPanelCard } from './OpenInPanelCard.tsx'
+import { WorkflowReviewCard } from './WorkflowReviewCard.tsx'
 
 /**
  * 有专用卡片的工具，按工具名查表；表中没有的工具使用 `GenericToolCard`。
@@ -24,6 +25,7 @@ const TOOL_CARDS: ReadonlyMap<string, Component<{ item: TranscriptItem }>> = new
 ])
 
 export function ToolCard(props: { item: TranscriptItem }) {
+  if (isWorkflowReviewCall(props.item)) return <WorkflowReviewCard item={props.item} />
   const Card =
     props.item.toolName === 'subagent' && !isDelegateCardItem(props.item)
       ? GenericToolCard
