@@ -139,6 +139,28 @@ describe('正文中的链接', () => {
     }
   })
 
+  test('SVG、HTML 与其他文件链接继续按工作区文件入口打开，不改变右侧面板路由', async () => {
+    const store = await freshWorkspace()
+    const { renderMarkdown } = await import('./lib/markdown.ts')
+    try {
+      for (const [label, path] of [
+        ['打开', '设计.svg'],
+        ['网页', '作品.html'],
+        ['原图', '生成图.png'],
+        ['文档', '说明.docx'],
+      ] as const) {
+        const event = await clickLink(renderMarkdown(`[${label}](${path})`, 'reply'))
+        expect(event.defaultPrevented).toBe(true)
+        expect(store.openFile()).toBe(path)
+        expect(store.sidePanel()).toBe('files')
+        store.setOpenFile(null)
+      }
+    } finally {
+      store.closePanel()
+      store.setWorkspace(null)
+    }
+  })
+
   test('没有原生浏览器的客户端明确提示本地预览不可用，并阻止默认跳转', async () => {
     const store = await freshWorkspace()
     const { renderMarkdown } = await import('./lib/markdown.ts')
@@ -214,7 +236,14 @@ describe('连接恢复', () => {
     const { client, state, setState } = await import('./lib/store/index.ts')
     const { connection, connectionDetail } = state
     const connect = client.connect
+    const api = client.api
     const idle = window.requestIdleCallback
+    // 首次连接后的侧栏和登录页会读取项目与模型清单，测试不连接本机服务。
+    client.api = (async (path: string) => {
+      if (path === '/api/workspaces') return { workspaces: [] }
+      if (path === '/api/models') return { providers: [], media: [], library: [] }
+      throw new Error(path)
+    }) as typeof client.api
     client.connect = () => {}
     window.requestIdleCallback = () => 0
     setState({ connection: 'reconnecting', connectionDetail: '3 秒后重试' })
@@ -229,6 +258,7 @@ describe('连接恢复', () => {
     } finally {
       dispose()
       client.connect = connect
+      client.api = api
       window.requestIdleCallback = idle
       setState({ connection, connectionDetail })
     }

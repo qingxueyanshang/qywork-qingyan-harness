@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, untrack, useContext } from 'sol
 import { createStreamRenderer, renderMarkdown } from '../../lib/markdown.ts'
 import type { TranscriptItem } from '../../lib/store/index.ts'
 import { reparseSkip } from '../../lib/stream-pace.ts'
+import { presentCode } from './code/blocks.ts'
 import { RowStream } from './row-stream.ts'
 
 /**
@@ -60,6 +61,7 @@ export function Prose(props: { item: TranscriptItem }) {
 
   let host: HTMLDivElement | undefined
   const stream = createStreamRenderer()
+  const expanded = new Set<number>()
   /** 已定稿区占用的容器开头子节点数。活动区始终是其后的节点。 */
   let settledNodes = 0
 
@@ -94,8 +96,13 @@ export function Prose(props: { item: TranscriptItem }) {
         settledNodes = host.childNodes.length
       }
       if (chunk.live) host.insertAdjacentHTML('beforeend', chunk.live)
+      if (chunk.settled.includes('code-block') || chunk.live.includes('code-block')) {
+        presentCode(host, true, expanded)
+      }
     } else {
-      host.innerHTML = renderMarkdown(text)
+      const html = renderMarkdown(text, 'reply')
+      host.innerHTML = html
+      if (html.includes('code-block')) presentCode(host, false, expanded)
       settledNodes = host.childNodes.length
     }
     lastCost = performance.now() - t0

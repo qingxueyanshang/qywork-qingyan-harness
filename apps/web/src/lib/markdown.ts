@@ -25,7 +25,7 @@
  * 本模块只在浏览器中运行，判据以浏览器为准。
  */
 
-import { Lexer, marked, Parser, Renderer, Tokenizer, type Tokens } from 'marked'
+import { Lexer, type MarkedOptions, marked, Parser, Renderer, Tokenizer, type Tokens } from 'marked'
 import { createSignal } from 'solid-js'
 import {
   escapeAttrValue,
@@ -196,22 +196,58 @@ export function markdownImagePaths(
 }
 
 /**
+ * 会话中没有代码围栏的独立文档仍是一个代码块。Markdown 的 HTML 块会在空行处结束，
+ * 后续缩进被解析为新的代码块。按根元素取原文，未闭合时保留至本次输出末尾。
+ * 不在行内、已有围栏或工作区 Markdown 中重新解释标记。
+ */
+const replyBlocks: NonNullable<MarkedOptions['extensions']> = {
+  renderers: {},
+  childTokens: {},
+  block: [
+    (src) => {
+      const start =
+        /^ {0,3}(?:<\?xml\s[^?]*\?>\s*)?(?:<!doctype\s+html\b[^>]*>\s*)?<(svg|html)(?=[\s/>])/i.exec(
+          src,
+        )
+      if (!start) return
+      const lang = start[1]!.toLowerCase()
+      let depth = 0
+      let raw = src
+      for (const tag of src.matchAll(
+        /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<(\/?)(svg|html)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/gi,
+      )) {
+        if (tag[2]?.toLowerCase() !== lang) continue
+        if (tag[1]) depth--
+        else if (!tag[0].endsWith('/>')) depth++
+        if (!depth) {
+          raw = src.slice(0, tag.index + tag[0].length)
+          break
+        }
+      }
+      return { type: 'code', raw, text: raw, lang }
+    },
+  ],
+}
+
+/**
  * 创建渲染器。
  *
  * 每次渲染都新建：`Parser` 会把当次的 options 设置到 `marked.Renderer` 上，
  * 跨调用复用会使两次渲染共享可变状态。
  */
-function makeRenderer(ready: boolean, file?: MarkdownFile): Renderer {
+function makeRenderer(ready?: boolean, context?: MarkdownFile | 'reply'): Renderer {
+  const file = context === 'reply' ? undefined : context
   const renderer = new Renderer()
   const dir = file?.dir ?? ''
 
   renderer.code = ({ text, lang }) => {
     const language = (lang ?? '').trim().toLowerCase()
-    // 未指定语言或纯文本不需要高亮库。
-    if (language && !PLAIN_LANGS.has(language)) ensureHljs()
+    // 会话内 SVG 在切换至源码时才需要高亮，流式期间不反复解析整幅图。
+    const highlight = !PLAIN_LANGS.has(language) && !(context === 'reply' && language === 'svg')
+    if (highlight) ensureHljs()
 
     let highlighted = escapeHtml(text)
-    if (ready && hljs && language && !PLAIN_LANGS.has(language) && hljs.getLanguage(language)) {
+    if (highlight && (ready ?? hljsReady()) && hljs && hljs.getLanguage(language)) {
       highlighted = hljs.highlight(text, { language, ignoreIllegals: true }).value
     }
 
@@ -280,13 +316,22 @@ function finish(raw: string): string {
   })
 }
 
-/** 整段渲染。定稿时使用，纠正增量渲染的已知偏差；渲染工作区中的 Markdown 文件时传入 `file`。 */
-export function renderMarkdown(source: string, file?: MarkdownFile): string {
+/**
+ * 整段渲染。会话定稿时传入 `reply`，纠正增量渲染的已知偏差；工作区文档传入文件上下文。
+ */
+export function renderMarkdown(source: string, context?: MarkdownFile | 'reply'): string {
   if (!source) return ''
-  // 读取一次信号，使库加载完成后本次渲染自动失效并重新执行。
-  const ready = hljsReady()
-  const renderer = makeRenderer(ready, file)
-  return finish(marked.parse(source, { renderer, async: false }) as string)
+  const renderer = makeRenderer(undefined, context)
+  const extensions = context === 'reply' ? replyBlocks : null
+  return finish(marked.parse(source, { renderer, async: false, extensions }))
+}
+
+/** 仅在用户查看 SVG 源码时加载高亮库。 */
+export function highlightSvg(source: string): string {
+  ensureHljs()
+  return hljsReady() && hljs
+    ? finish(hljs.highlight(source, { language: 'xml', ignoreIllegals: true }).value)
+    : escapeHtml(source)
 }
 
 function escapeHtml(s: string): string {
@@ -357,8 +402,8 @@ export function createStreamRenderer(): StreamRenderer {
         reset = true
       }
 
-      const renderer = makeRenderer(ready)
-      const lexer = new Lexer(marked.defaults)
+      const renderer = makeRenderer(ready, 'reply')
+      const lexer = new Lexer({ ...marked.defaults, extensions: replyBlocks })
       Object.assign(lexer.tokens.links, structuredClone(links))
       const tokens = lexer.lex(text.slice(prefixLen))
 

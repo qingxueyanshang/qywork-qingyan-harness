@@ -32,6 +32,10 @@ function ctx(root: string): ToolContext {
 }
 
 describe('open_in_panel', () => {
+  test('工具说明中的工作区网页与其他文件共用文件预览入口', () => {
+    expect(openInPanelTool.description).toContain('网页、图片、视频、文档等进入文件预览')
+    expect(openInPanelTool.description).not.toContain('.html 在内置浏览器中打开')
+  })
   test('工作区中的文件返回相对路径交给界面打开；缺少 path、文件不存在、指向工作区根时不打开', async () => {
     const root = await mkdtemp(join(tmpdir(), 'qywork-panel-'))
     await mkdir(join(root, '作品', '签收'), { recursive: true })

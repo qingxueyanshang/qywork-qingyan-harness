@@ -97,9 +97,13 @@ write_file 新建用 mode=create，不覆盖；重名时使用并告知回执中
  * 没有对应通道时输出该行等于指向一个不存在的工具。
  * 过滤结果在一个会话内固定，因此冻结前缀仍然逐字节稳定。
  *
- * files 与 code 不在此处：身份段已经提及，planning 由「工作方式」中的待办段落负责。
+ * 文件交付规则仅提供给可写文件的会话。planning 由「工作方式」中的待办段落负责。
  */
 const CAPABILITY_LINES: { tool: string; with?: string; line: string }[] = [
+  {
+    tool: 'write_file',
+    line: '- 作品交付：用户要求制作完整作品时，将交付物写入工作区，在回复中用实际路径提供 Markdown 文件链接。「只返回一个完整的 SVG」等格式和数量要求按文件交付。用户只要求展示源码、提供代码示例或明确要求不写文件时，直接在对话中回答，源码用标明语言的围栏代码块完整展示。',
+  },
   {
     tool: 'run_command',
     line: '- 命令：run_command 执行 shell 命令。临时文件与缓存放在运行上下文列出的会话临时目录（TMP、TEMP、TMPDIR）；该目录不计入变更，待办全部完成后删除。交付物与需保留的文件放在工作区其他位置。启动 Chrome 须指定 --user-data-dir=.tmp/chrome。',

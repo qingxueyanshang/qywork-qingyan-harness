@@ -640,6 +640,17 @@ test('工作方式写明思考先定大体方向、只推演到下一步所需�
   )
 })
 
+test('完整作品按文件交付，单个 SVG 与仅展示源码的要求分开处理', () => {
+  const prompt = buildSystemPrompt(new Set(['write_file', 'open_in_panel', 'generate_image']))
+  expect(prompt.match(/制作完整作品时/g)).toHaveLength(1)
+  expect(prompt).toContain('将交付物写入工作区，在回复中用实际路径提供 Markdown 文件链接')
+  expect(prompt).toContain('「只返回一个完整的 SVG」等格式和数量要求按文件交付')
+  expect(prompt).toContain('只要求展示源码、提供代码示例或明确要求不写文件时，直接在对话中回答')
+  expect(prompt).toContain('源码用标明语言的围栏代码块完整展示')
+  expect(prompt).toContain('用 open_in_panel 在界面右侧面板打开')
+  expect(buildSystemPrompt(new Set(['read_file', 'grep']))).not.toContain('将交付物写入工作区')
+})
+
 describe('能力段', () => {
   test('有 run_command 时写明 Chrome 须指定 --user-data-dir，位于 .tmp/ 下', () => {
     const prompt = buildSystemPrompt(new Set(['run_command']))
