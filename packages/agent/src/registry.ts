@@ -524,10 +524,12 @@ export class ToolRegistry {
       if (!group.some((key) => args[key] !== undefined)) missing.push(group.join(' 或 '))
     }
     if (missing.length) {
+      const unexpected = unexpectedArguments(spec, args)
+      const hint = unexpected.length ? `收到未知参数：${unexpected.join('、')}。` : ''
       return {
         status: 'failure',
         executed: false,
-        message: `工具 ${name} 缺少必填参数：${missing.join('、')}。请按工具定义传入 JSON 参数。`,
+        message: `工具 ${name} 缺少必填参数：${missing.join('、')}。${hint}请按工具定义传入 JSON 参数。`,
         errorKind: 'invalid_tool_arguments',
         ...(spec.deferred ? { data: definitionData(spec) } : {}),
       }
@@ -685,6 +687,14 @@ export function deferredDefinition(
   spec: Pick<ToolSpec, 'name' | 'description' | 'parameters'>,
 ): string {
   return `\n## ${spec.name}\n${spec.description}\n参数定义（JSON Schema）：${JSON.stringify(spec.parameters)}`
+}
+
+/** 仅当 schema 明确禁止额外属性时，返回已传但不在 properties 中的参数名。 */
+function unexpectedArguments(spec: ToolSpec, args: Record<string, unknown>): string[] {
+  if (spec.deferred || spec.parameters.additionalProperties !== false) return []
+  const properties = spec.parameters.properties
+  if (!properties || typeof properties !== 'object' || Array.isArray(properties)) return []
+  return Object.keys(args).filter((key) => !(key in properties))
 }
 
 function validate(spec: ToolSpec): void {

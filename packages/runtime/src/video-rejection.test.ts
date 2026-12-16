@@ -14,6 +14,7 @@ import { expect, test } from 'bun:test'
 import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Ports, provide } from '@qywork/agent'
 import type { AgentEvent, ConversationId } from '@qywork/core'
 import {
   ContentStore,
@@ -22,6 +23,7 @@ import {
   listRuns,
   Store,
 } from '@qywork/store'
+import { OfficePort } from '@qywork/tools'
 import type { QyConfig } from './config.ts'
 import { Session } from './session.ts'
 
@@ -101,8 +103,15 @@ function text(content: string): Response {
   ])
 }
 
-/** 经真实 `Session` 执行；模型为接受原生视频的 qwen3.8-flash，接口不能上传，视频以 base64 内联。 */
-async function harness(respond: (body: string) => Response, seconds: number) {
+/** 经真实 `Session` 执行；默认模型为接受原生视频的 qwen3.8-flash，视频以 base64 内联。 */
+async function harness(
+  respond: (body: string) => Response,
+  seconds: number,
+  protocol: { kind: 'openai_chat_completions' | 'openai_responses'; model: string } = {
+    kind: 'openai_chat_completions',
+    model: 'qwen3.8-flash',
+  },
+) {
   const bodies: string[] = []
   const provider = Bun.serve({
     port: 0,
@@ -114,13 +123,13 @@ async function harness(respond: (body: string) => Response, seconds: number) {
   })
   const store = new Store({ path: ':memory:' })
   const config: QyConfig = {
-    active: { provider: 'relay', model: 'qwen3.8-flash' },
+    active: { provider: 'relay', model: protocol.model },
     providers: {
       relay: {
-        kind: 'openai_chat_completions',
+        kind: protocol.kind,
         apiKey: 'test-key',
         baseUrl: `http://127.0.0.1:${provider.port}/v1`,
-        models: { 'qwen3.8-flash': {} },
+        models: { [protocol.model]: {} },
       },
     },
   }
@@ -138,6 +147,13 @@ async function harness(respond: (body: string) => Response, seconds: number) {
       workspaceRoot,
       signal: new AbortController().signal,
       allowedTools: ['read_file'],
+      ...(protocol.kind === 'openai_responses'
+        ? {
+            ports: new Ports([
+              provide(OfficePort, { videoDecoder: true, enabled: () => true } as never),
+            ]),
+          }
+        : {}),
     })
     sessions.push(session)
     const events: AgentEvent[] = []
@@ -173,6 +189,108 @@ function finished(events: AgentEvent[]) {
 }
 
 const hasVideo = (body: string) => body.includes('"video_url"')
+
+const responsesUsage = {
+  input_tokens: 100,
+  input_tokens_details: { cached_tokens: 0 },
+  output_tokens: 10,
+}
+
+function responsesSse(events: Record<string, unknown>[]): Response {
+  return new Response(
+    events.map((e) => `event: ${String(e.type)}\ndata: ${JSON.stringify(e)}\n\n`).join(''),
+    { headers: { 'content-type': 'text/event-stream' } },
+  )
+}
+
+function responsesToolCall(id: string, name: string, args: Record<string, unknown>): Response {
+  const argumentsText = JSON.stringify(args)
+  return responsesSse([
+    { type: 'response.created', response: { id: `r_${id}`, status: 'in_progress' } },
+    {
+      type: 'response.output_item.added',
+      output_index: 0,
+      item: {
+        type: 'function_call',
+        id: `fc_${id}`,
+        status: 'in_progress',
+        arguments: '',
+        call_id: id,
+        name,
+      },
+    },
+    {
+      type: 'response.function_call_arguments.delta',
+      delta: argumentsText,
+      item_id: `fc_${id}`,
+      output_index: 0,
+    },
+    {
+      type: 'response.function_call_arguments.done',
+      arguments: argumentsText,
+      item_id: `fc_${id}`,
+      output_index: 0,
+    },
+    {
+      type: 'response.output_item.done',
+      output_index: 0,
+      item: {
+        type: 'function_call',
+        id: `fc_${id}`,
+        status: 'completed',
+        arguments: argumentsText,
+        call_id: id,
+        name,
+      },
+    },
+    {
+      type: 'response.completed',
+      response: { id: `r_${id}`, status: 'completed', usage: responsesUsage },
+    },
+  ])
+}
+
+function responsesText(text: string): Response {
+  return responsesSse([
+    { type: 'response.created', response: { id: 'r_text', status: 'in_progress' } },
+    {
+      type: 'response.output_item.added',
+      output_index: 0,
+      item: {
+        type: 'message',
+        id: 'm_text',
+        status: 'in_progress',
+        content: [],
+        role: 'assistant',
+      },
+    },
+    { type: 'response.output_text.delta', delta: text, item_id: 'm_text', output_index: 0 },
+    {
+      type: 'response.output_item.done',
+      output_index: 0,
+      item: {
+        type: 'message',
+        id: 'm_text',
+        status: 'completed',
+        role: 'assistant',
+        content: [{ type: 'output_text', text }],
+      },
+    },
+    {
+      type: 'response.completed',
+      response: { id: 'r_text', status: 'completed', usage: responsesUsage },
+    },
+  ])
+}
+
+function responsesInvalidRequest(message: string): Response {
+  return responsesSse([
+    { type: 'error', error: { type: 'invalid_request', code: 'invalid_request', message } },
+  ])
+}
+
+const hasResponsesVideo = (body: string) => body.includes('"type":"input_video_reference"')
+const hasVideoReadTool = (body: string) => body.includes('"type":"video_read"')
 
 test('接口拒绝视频后本轮改为抽帧说明重发，同一会话之后不再直接发送视频', async () => {
   const script: (() => Response)[] = [
@@ -228,6 +346,123 @@ test('时长短于模型规格的视频附件发送前即改为说明，不发�
     expect(h.bodies[0]).toContain('read_file')
     const rows = listProviderRequests(h.store, h.runs()[0]!.id)
     expect(rows.map((r) => r.status)).toEqual(['received'])
+  } finally {
+    await h.close()
+  }
+}, 20_000)
+
+test('流内 invalid_request 指向 video_read 时先复核再移除视频（Responses 协议）', async () => {
+  let first = true
+  const h = await harness(
+    (body) => {
+      if (hasResponsesVideo(body))
+        return responsesInvalidRequest('Unsupported tool type: video_read')
+      if (first) {
+        first = false
+        return responsesToolCall('call_1', 'read_file', { path: 'clip.mp4' })
+      }
+      return responsesText('完成')
+    },
+    10,
+    { kind: 'openai_responses', model: 'gpt-6.3-astra' },
+  )
+  try {
+    const events = await h.ask('看视频')
+    expect(events.filter((e) => e.type === 'run.error')).toEqual([])
+    expect(finished(events)?.status).toBe('done')
+    expect(h.bodies.map(hasResponsesVideo)).toEqual([false, true, true, false])
+    expect(h.bodies.map(hasVideoReadTool)).toEqual([false, true, true, false])
+    expect(h.bodies[3]).toContain('接口拒绝视频输入，此视频未发送')
+    expect(h.bodies[3]).toContain('read_file')
+
+    const run = h.runs()[0]!
+    const rows = listProviderRequests(h.store, run.id).filter((r) => r.purpose === 'turn')
+    expect(rows.map((r) => r.status)).toEqual(['received', 'rejected', 'rejected', 'received'])
+    expect(rows[1]!.diagnostic?.retry?.decision).toBe('media_recheck')
+    expect(rows[2]!.diagnostic?.retry?.decision).toBe('videos_removed')
+    expect(conversationRejectsVideos(h.store, run.conversationId, 'relay', 'gpt-6.3-astra')).toBe(
+      true,
+    )
+  } finally {
+    await h.close()
+  }
+}, 20_000)
+
+test('流内 invalid_request 的说明不含媒体词时不按媒体拒绝处理', async () => {
+  let first = true
+  const h = await harness(
+    (body) => {
+      if (hasResponsesVideo(body)) return responsesInvalidRequest('请求参数无效')
+      if (first) {
+        first = false
+        return responsesToolCall('call_1', 'read_file', { path: 'clip.mp4' })
+      }
+      return responsesText('完成')
+    },
+    10,
+    { kind: 'openai_responses', model: 'gpt-6.3-astra' },
+  )
+  try {
+    const events = await h.ask('看视频')
+    expect(finished(events)?.status).toBe('failed')
+    expect(h.bodies.map(hasResponsesVideo)).toEqual([false, true])
+    expect(
+      conversationRejectsVideos(h.store, h.runs()[0]!.conversationId, 'relay', 'gpt-6.3-astra'),
+    ).toBe(false)
+  } finally {
+    await h.close()
+  }
+}, 20_000)
+
+test('流内 invalid_request 只提图片时不把视频记为被拒', async () => {
+  let first = true
+  const h = await harness(
+    (body) => {
+      if (hasResponsesVideo(body)) return responsesInvalidRequest('Unsupported image input')
+      if (first) {
+        first = false
+        return responsesToolCall('call_1', 'read_file', { path: 'clip.mp4' })
+      }
+      return responsesText('完成')
+    },
+    10,
+    { kind: 'openai_responses', model: 'gpt-6.3-astra' },
+  )
+  try {
+    const events = await h.ask('看视频')
+    expect(finished(events)?.status).toBe('failed')
+    expect(h.bodies.map(hasResponsesVideo)).toEqual([false, true])
+    expect(
+      conversationRejectsVideos(h.store, h.runs()[0]!.conversationId, 'relay', 'gpt-6.3-astra'),
+    ).toBe(false)
+  } finally {
+    await h.close()
+  }
+}, 20_000)
+
+test('HTTP 413 的无效请求不把视频记为被拒', async () => {
+  let first = true
+  const h = await harness(
+    (body) => {
+      if (hasResponsesVideo(body)) {
+        return Response.json({ error: { message: 'request too large' } }, { status: 413 })
+      }
+      if (first) {
+        first = false
+        return responsesToolCall('call_1', 'read_file', { path: 'clip.mp4' })
+      }
+      return responsesText('完成')
+    },
+    10,
+    { kind: 'openai_responses', model: 'gpt-6.3-astra' },
+  )
+  try {
+    const events = await h.ask('看视频')
+    expect(finished(events)?.status).toBe('failed')
+    expect(h.bodies.map(hasResponsesVideo)).toEqual([false, true])
+    expect(
+      conversationRejectsVideos(h.store, h.runs()[0]!.conversationId, 'relay', 'gpt-6.3-astra'),
+    ).toBe(false)
   } finally {
     await h.close()
   }

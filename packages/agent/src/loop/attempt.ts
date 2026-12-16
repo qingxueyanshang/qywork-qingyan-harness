@@ -447,7 +447,8 @@ export async function* sendTurn(
       }
 
       /*
-       * 含媒体的请求被 400 / 422 拒绝：先原样重发一次，连续两次被拒才按接口拒绝该媒体处理。
+       * 含媒体的请求被 400 / 422 拒绝，或 200 之后以流内错误事件返回 invalid_request 且说明点明本次发送的媒体：
+       * 先原样重发一次，连续两次被拒才按接口拒绝该媒体处理。
        * 不要省去原样重发：对端的偶发故障同样以 400 答复（实例：模型服务刷新凭据失败），移除媒体后的重发随即成功，
        * 「接口拒绝该媒体」被写入会话，此后该会话不再向该模型发送该类媒体。
        */
@@ -647,13 +648,26 @@ export async function* sendTurn(
   }
 }
 
-/** 只对实际发出的媒体执行原样复核。明确的音频错误不得使其他媒体被逐项移除。 */
+/**
+ * 只对实际发出的媒体执行原样复核。明确的音频错误不得使其他媒体被逐项移除。
+ *
+ * 流内错误事件没有 HTTP 状态码：只有 detail 点名、且本次确实发送了的媒体类型才算拒绝，
+ * 其它 invalid_request 保持不可重发，避免无关拒绝移除媒体并写入会话事实。
+ */
 function mediaRejectionOf(
   sent: ReadonlySet<string>,
   pe: ProviderError,
 ): 'audio' | 'videos' | 'images' | null {
-  if (pe.code !== 'invalid_request' || (pe.status !== 400 && pe.status !== 422)) return null
+  if (pe.code !== 'invalid_request') return null
   const detail = [pe.detail?.providerParam, pe.detail?.providerCode, pe.message].join(' ')
+  if (pe.status === undefined) {
+    if (!pe.rejected) return null
+    if (sent.has('audio') && /audio|音频/i.test(detail)) return 'audio'
+    if (sent.has('video') && /video|视频/i.test(detail)) return 'videos'
+    if (sent.has('image') && /image|图片|图像/i.test(detail)) return 'images'
+    return null
+  }
+  if (pe.status !== 400 && pe.status !== 422) return null
   if (/audio|音频/i.test(detail)) return sent.has('audio') ? 'audio' : null
   if (sent.has('audio')) {
     if (sent.has('video') && /video|视频/i.test(detail)) return 'videos'

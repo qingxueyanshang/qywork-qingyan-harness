@@ -76,6 +76,52 @@ describe('执行入口 fail-closed', () => {
     })
   })
 
+  test('缺少必填参数时列出 schema 未声明的已传参数', async () => {
+    const r = new ToolRegistry()
+    r.register({
+      ...spec('run_command'),
+      parameters: {
+        type: 'object',
+        properties: { command: { type: 'string' } },
+        required: ['command'],
+        additionalProperties: false,
+      },
+      fn: async () => {
+        throw new Error('缺少必填参数时不应执行工具')
+      },
+    })
+    const out = await r.execute('run_command', { Command: 'echo ok' }, {} as ToolContext)
+    expect(out).toEqual({
+      status: 'failure',
+      executed: false,
+      message:
+        '工具 run_command 缺少必填参数：command。收到未知参数：Command。请按工具定义传入 JSON 参数。',
+      errorKind: 'invalid_tool_arguments',
+    })
+  })
+
+  test('schema 未禁止额外属性时不提示未知参数', async () => {
+    const r = new ToolRegistry()
+    r.register({
+      ...spec('read_file'),
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string' } },
+        required: ['path'],
+      },
+      fn: async () => {
+        throw new Error('缺少必填参数时不应执行工具')
+      },
+    })
+    const out = await r.execute('read_file', { Path: 'a.ts' }, {} as ToolContext)
+    expect(out).toEqual({
+      status: 'failure',
+      executed: false,
+      message: '工具 read_file 缺少必填参数：path。请按工具定义传入 JSON 参数。',
+      errorKind: 'invalid_tool_arguments',
+    })
+  })
+
   test('只校验注册 schema 的必填键，可选字段和合法无参工具照常执行', async () => {
     const r = new ToolRegistry()
     r.register({
