@@ -2,7 +2,7 @@
  * 可灵开放平台在路径中指定模型的接口：`kling_videos` 视频，`kling_images` 图像。
  *
  * 视频路径按操作选择：文生视频 `/text-to-video/{model}`，首帧与首尾帧 `/image-to-video/{model}`，参考图 `/omni-video/{model}`。
- * 文生视频只发送 `prompt`；其余操作将文字与图片一起放入 `contents[]`。
+ * 文生视频只发送 `prompt`；其余操作将文字与图片一起放入 `contents[]`，参考图依次编号 `image_1` 起。
  * 图像只有 `/image-generation/{model}`：文字与参考图都放入 `contents[]`，参考图的 `id` 依次为 `ref_1`、`ref_2`…，
  * 提示词以 `@ref_1` 指代（目录的 `mention` 与此一致）。参数原样放入 `settings`。
  * 查询 `GET /tasks?task_ids={id}`，状态 `submitted / processing / succeeded / failed`，产物位于 `outputs[]`，按 `type` 区分视频与图片。
@@ -63,6 +63,32 @@ function connection(profile: MediaProfile): Connection {
 const base64 = (input: MediaInput) => Buffer.from(input.bytes).toString('base64')
 const settingsOf = (params: Record<string, unknown>) =>
   Object.keys(params).length ? { settings: params } : {}
+
+/**
+ * 请求中的型号名：目录 id 与官方型号名不同时使用目录声明的 `apiModel`（如与图像重名的视频型号）。
+ */
+const modelName = (spec: MediaModelSpec, profile: MediaProfile) => spec.apiModel ?? profile.model
+
+/**
+ * Omni 端点的素材顺序：首帧、参考图、尾帧。接口要求首帧为第一张图、尾帧为最后一张图；参考图依次编号 `image_1` 起。
+ * 中间帧与其他素材类型未声明为本协议的输入，遇到时报错。
+ */
+function contentItems(inputs: MediaInput[]): Record<string, unknown>[] {
+  const rank = (role: MediaInput['role']) =>
+    role === 'first_frame' ? 0 : role === 'last_frame' ? 2 : 1
+  let n = 0
+  return [...inputs]
+    .sort((a, b) => rank(a.role) - rank(b.role))
+    .map((input) => {
+      const type = CONTENT_TYPE[input.role]
+      if (!type) throw new MediaError('可灵官方接口的视频素材只接受地址，不接受本机文件')
+      return {
+        type,
+        url: base64(input),
+        ...(input.role === 'reference' ? { id: `image_${++n}` } : {}),
+      }
+    })
+}
 
 /** 提交到 `{path}/{model}`，返回任务号。正文的业务码不为 0 时按接口拒绝处理。 */
 async function submitTask(
@@ -162,19 +188,11 @@ export class KlingVideosAdapter implements MediaAdapter {
         req.operation === 'text_to_video' && !omni
           ? { prompt: req.prompt, ...settingsOf(req.params) }
           : {
-              contents: [
-                { type: 'prompt', text: req.prompt },
-                ...req.inputs.map((input) => {
-                  const type = CONTENT_TYPE[input.role]
-                  if (!type)
-                    throw new MediaError('可灵官方接口的视频素材只接受地址，不接受本机文件')
-                  return { type, url: base64(input) }
-                }),
-              ],
+              contents: [{ type: 'prompt', text: req.prompt }, ...contentItems(req.inputs)],
               ...settingsOf(req.params),
             }
       const path = omni ? 'omni-video' : pathOf(req.operation)
-      taskId = await submitTask(conn, path, this.profile.model, payload, opts)
+      taskId = await submitTask(conn, path, modelName(this.spec, this.profile), payload, opts)
     }
     const id = taskId
     return afterSubmit(id, opts.signal, async () => {
@@ -184,7 +202,10 @@ export class KlingVideosAdapter implements MediaAdapter {
       return {
         files: [await download(video.url, opts.signal)],
         usage: defined<MediaUsage>({
-          seconds: count(video.duration),
+          // 4.0 与 4.0 Flash 在 usage.output_duration 给出计费时长；产物对象的 duration 缺失时取该值。
+          seconds:
+            count(video.duration) ??
+            count((task.usage as Record<string, unknown> | undefined)?.output_duration),
           billed: billedOf(task.billing),
         }),
       }
@@ -208,7 +229,7 @@ export class KlingImagesAdapter implements MediaAdapter {
       (await submitTask(
         conn,
         'image-generation',
-        this.profile.model,
+        modelName(this.spec, this.profile),
         {
           contents: [
             { type: 'prompt', text: req.prompt },

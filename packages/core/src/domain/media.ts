@@ -32,6 +32,7 @@ export const BUILTIN_MEDIA_KINDS = [
   'veo_videos',
   'xai_videos',
   'minimax_videos',
+  'pixverse_videos',
   'openai_speech',
   'ark_audio',
   'dashscope_speech',
@@ -308,6 +309,7 @@ const BUILTIN_KIND_OUTPUT: Readonly<Record<BuiltinMediaKind, MediaOutput>> = {
   veo_videos: 'video',
   xai_videos: 'video',
   minimax_videos: 'video',
+  pixverse_videos: 'video',
   openai_speech: 'audio',
   ark_audio: 'audio',
   dashscope_speech: 'audio',
@@ -532,6 +534,7 @@ export function defaultMediaKind(
       if (vendor === 'xai') return 'xai_videos'
       if (vendor === 'alibaba') return 'dashscope_videos'
       if (vendor === 'minimax') return 'minimax_videos'
+      if (vendor === 'pixverse') return 'pixverse_videos'
       if (vendor === 'volcengine') return 'ark_videos'
       return vendor === 'kling' ? 'kling_videos' : 'openai_videos'
     case 'audio':

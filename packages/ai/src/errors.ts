@@ -376,6 +376,16 @@ const UPSTREAM_CODES: Readonly<{ any: Codes } & Partial<Record<ChannelVendor, Co
     '1100': 'auth_failed', // 账户异常
     '1304': 'auth_failed', // 触发平台的IP白名单策略
   },
+  // PixVerse 开放平台业务码（顶层 `ErrCode`，HTTP 200 的正文中报告）。
+  pixverse: {
+    '10001': 'auth_failed', // Invalid authentication token
+    '10002': 'auth_failed', // Authentication token expired
+    '10003': 'auth_failed', // Sign-in is required
+    '10004': 'auth_failed', // API key is missing
+    '10005': 'auth_failed', // API key is unregistered
+    '500020': 'auth_failed', // User does not have permission for this operation
+    '500044': 'rate_limited', // Reached the limit for concurrent generations
+  },
   // MiniMax 开放平台错误码（`base_resp.status_code`，语音与图像在 HTTP 200 的正文中报告）。
   minimax: {
     '1002': 'rate_limited', // 请求频率超限
@@ -422,16 +432,17 @@ function recordOf(value: unknown): Record<string, unknown> | null {
 }
 
 /**
- * 正文或错误对象中写有错误码的字段，按具体程度排列：`base_resp.status_code`（MiniMax）、`error.details.error_code`（Anthropic）、
- * `error.code` 与顶层 `code`、`error.status`（Google）、`error.type` 与顶层 `type`。流内错误事件即 `error` 对象本身，同样按顶层读取。
- * 顶层的数值 `status` 是 HTTP 状态码，不读取。
+ * 正文或错误对象中写有错误码的字段，按具体程度排列：`base_resp.status_code`（MiniMax）、`Error.Type` 与顶层 `ErrCode`（PixVerse）、
+ * `error.details.error_code`（Anthropic）、`error.code` 与顶层 `code`、`error.status`（Google）、`error.type` 与顶层 `type`。
+ * 流内错误事件即 `error` 对象本身，同样按顶层读取。顶层数值的 `status` 是 HTTP 状态码，不读取。
  */
 function codesOf(value: unknown): string[] {
   const o = recordOf(value)
   if (!o) return []
-  const error = recordOf(o.error)
+  const error = recordOf(o.error) ?? recordOf(o.Error)
   return [
     recordOf(o.base_resp)?.status_code,
+    o.ErrCode,
     recordOf(error?.details)?.error_code,
     recordOf(o.details)?.error_code,
     error?.code,
@@ -439,6 +450,7 @@ function codesOf(value: unknown): string[] {
     error?.status,
     typeof o.status === 'string' ? o.status : undefined,
     error?.type,
+    error?.Type,
     o.type,
   ].flatMap((v) => ((typeof v === 'string' && v) || typeof v === 'number' ? [String(v)] : []))
 }

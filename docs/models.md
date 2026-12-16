@@ -209,6 +209,34 @@ Kling Image 4.0 使用可灵官方接口 `POST /image-generation/kling-4.0`，�
 [可灵 Image 4.0 图片生成](https://kling.ai/document-api/api/image/4-0/image-generation)、
 [可灵 Image 4.0 使用指南](https://kling.ai/document-api/api/usage-guide/kling-image-4-0)、[可灵图片价格](https://kling.ai/document-api/pricing/base/image)。
 
+## 2026-12-16 接入的生成型号
+
+| 类别 | 模型 ID | 接入方式 | 价格 |
+|---|---|---|---|
+| 视频 | `kling-4.0-video`、`kling-4.0-flash`、`kling-4.5-preview` | 可灵，Base URL `https://api-beijing.klingai.com`（`kling_videos`） | 取任务结果中的扣费金额 |
+| 视频 | `pixverse-v7` | PixVerse，Base URL `https://app-api.pixverse.ai`（`pixverse_videos`） | 每秒积分：480p 8、720p 16、1080p 32、2k 60（225 积分 = 1 美元） |
+
+可灵 4.0、4.0 Flash、4.5 Preview 的参数位于 `settings`。4.0 支持文生、首帧、首尾帧与全能参考（参考图最多 10 张，参考素材合计不超过 15 项），
+分辨率 720p / 1080p / 4k，宽高比 6 档（全能参考另有 adaptive），动态范围支持 HDR（仅 1080p 与 4k），时长 3–30 秒；
+4.0 的官方型号名 `kling-4.0` 与图像条目相同，视频条目的目录 id 为 `kling-4.0-video`，请求仍发送 `kling-4.0`。
+4.0 Flash 仅 720p、3–20 秒，支持文生、首帧与参考图，不支持首尾帧。4.5 Preview 支持 3–45 秒、480p（样片）与 1080p，
+支持文生、首帧与首尾帧；`prompt_mode` 的 precision 需企业白名单权限。中间帧、主体、音色、参考视频（只接受公网地址）与 4.5 的样片生正片未接入。
+
+PixVerse V7 支持文生、首帧与参考生视频：时长 3–60 秒，分辨率 480p / 720p / 1080p / 2k，参考图最多 30 张、参考视频与参考音频各最多 5 段，
+参考素材的 `ref_name` 依次为 `image_1`、`video_1`、`audio_1`（提示词以 `@ref_name` 指代）。本机素材先经上传接口换得素材编号；
+计费按输出分辨率与计费秒数（有参考视频时加输入视频时长）计算，金额按接口回报的积分折算为美元。首尾帧、多段转场、视频延长与仅音频参考未接入。
+
+依据：[可灵 4.0 文生视频](https://klingai.com/document-api/api/video/4-0/text-to-video/create-text-to-video)、
+[4.0 图生视频](https://klingai.com/document-api/api/video/4-0/image-to-video/create-image-to-video)、
+[4.0 全能参考](https://klingai.com/document-api/api/video/4-0/video-omni/create-omni-video)、
+[4.0 Flash](https://klingai.com/document-api/api/video/4-0-flash/text-to-video/create-text-to-video)、
+[4.5 Preview](https://klingai.com/document-api/api/video/4-5-preview/text-to-video/create-text-to-video)、
+[可灵视频价格](https://klingai.com/document-api/pricing/base/video)；
+[PixVerse 文生视频](https://docs.platform.pixverse.ai/text-to-video-13016634e0)、
+[参考生视频](https://docs.platform.pixverse.ai/reference-to-video-fusion-43051214e0)、
+[任务查询](https://docs.platform.pixverse.ai/query-task-status-43051212e0)、
+[价格](https://docs.platform.pixverse.ai/pixverse-api-pricing-2394995m0)。
+
 ## MiniMax M4、M3.1 Flash 与 Step 5 Preview
 
 收录 `MiniMax-M4`、`MiniMax-M3.1-Flash` 与 `step-5-preview`，不追加 MiniMax M2.x、Step 3.x 历史型号。
@@ -635,7 +663,7 @@ Base URL 填 `https://api.xiaomimimo.com/v1`。朗读文本作为 assistant 消�
 有参考视频时发送前不报价。未接入远端撤销。历史 Hailuo 型号、视频再生成与 H3-Context-IR 未接入。
 
 MiniMax 官方的 `/v1/models` 只列出对话型号。拉取模型时，若接口地址属于某厂商的自有生成协议
-（MiniMax、MiMo、百炼、方舟、可灵、Gemini、xAI），目录中该协议的生成型号随型号列表一并列出；第三方接口不补入。
+（MiniMax、MiMo、百炼、方舟、可灵、PixVerse、Gemini、xAI），目录中该协议的生成型号随型号列表一并列出；第三方接口不补入。
 型号条目带类别时（方舟的 `domain` 与 `output_modalities`）按类别归入对话、图像或视频；向量、3D 型号与 `status` 为
 `Shutdown` 的已下线型号不列出。条目没有类别时，生成目录中的名称归入对应类别，模型库中的名称归入对话，
 其余归为「未知」：在拉取窗口中为该行选定类别后，移到该类别的页签再添加。
@@ -700,7 +728,7 @@ MiniMax 官方的 `/v1/models` 只列出对话型号。拉取模型时，若接�
 | 生成请求已发出但尚未收到任务号（全部视频协议） | 立即中止本地等待并解锁卡片；显示远端结果未知，不声称撤销成功。中止期间收到的任务号仍保留供取回 |
 | 方舟 `ark_videos` | 已接入排队任务撤销，执行中不能撤销；先查询，避免删除已结束的任务记录 |
 | 百炼 `dashscope_videos` | 已接入排队任务撤销；百炼上的万相、可灵共用此行为 |
-| OpenAI 视频兼容、可灵原生、Gemini、Veo、xAI、MiniMax | 当前适配器未接入远端取消；停止键暂停本地等待并保留任务供取回，说明可能继续计费 |
+| OpenAI 视频兼容、可灵原生、Gemini、Veo、xAI、MiniMax、PixVerse | 当前适配器未接入远端取消；停止键暂停本地等待并保留任务供取回，说明可能继续计费 |
 | 方舟、百炼已执行或撤销请求异常 | 同样允许暂停本地等待，保留任务及撤销失败原因，不将停止键永久禁用 |
 | xAI | `pending` 表示仍在生成，按生成中展示；不能沿用百炼 `PENDING` 的排队含义 |
 | Veo 原生 | 长任务只有是否完成，未完成按处理中展示，不宣称已取得排队位置 |

@@ -24,6 +24,7 @@ import {
 import { OpenAIImagesAdapter } from './adapters/openai-images.ts'
 import { OpenAISpeechAdapter } from './adapters/openai-speech.ts'
 import { OpenAIVideosAdapter } from './adapters/openai-videos.ts'
+import { PixVerseVideosAdapter } from './adapters/pixverse.ts'
 import { CloudMediaAdapter } from './adapters/qywork.ts'
 import { XaiImagesAdapter, XaiVideosAdapter } from './adapters/xai.ts'
 import { resolveMediaModel } from './catalog.ts'
@@ -84,6 +85,8 @@ function construct(profile: MediaProfile): MediaAdapter {
       return new MiniMaxImagesAdapter(profile, spec)
     case 'minimax_videos':
       return new MiniMaxVideosAdapter(profile, spec)
+    case 'pixverse_videos':
+      return new PixVerseVideosAdapter(profile, spec)
     case 'mimo_speech':
       return new MiMoSpeechAdapter(profile, spec)
     case 'gemini_speech':

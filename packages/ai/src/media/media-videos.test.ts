@@ -805,6 +805,196 @@ describe('kling_videos', () => {
   })
 })
 
+describe('kling_videos 4.x', () => {
+  const adapter = (model: string) =>
+    buildMediaAdapter({ kind: 'kling_videos', model, apiKey: 'kling-key', baseUrl: origin() })
+  const succeeded = (id: string) => () =>
+    Response.json({
+      code: 0,
+      data: [
+        { id, status: 'succeeded', outputs: [{ type: 'video', url: `${origin()}/files/out.mp4` }] },
+      ],
+    })
+
+  test('4.0 文生视频发送 settings；画幅与动态范围按操作与分辨率限制', async () => {
+    const spec = lookupMediaModel('kling-4.0-video', 'kling_videos')
+    const none = { images: 0, videos: 0 }
+    expect(
+      validateMediaCall(spec, 'text_to_video', { aspect_ratio: 'adaptive' }, none),
+    ).toHaveLength(1)
+    expect(
+      validateMediaCall(spec, 'text_to_video', { resolution: '720p', dynamic_range: 'hdr' }, none),
+    ).toHaveLength(1)
+    expect(
+      validateMediaCall(
+        spec,
+        'image_to_video',
+        { aspect_ratio: '16:9' },
+        { ...none, firstFrames: 1 },
+      ),
+    ).toHaveLength(1)
+    expect(
+      validateMediaCall(
+        spec,
+        'reference_to_video',
+        { aspect_ratio: 'adaptive', resolution: '4k', dynamic_range: 'hdr', duration: 30 },
+        { images: 1, videos: 0 },
+      ),
+    ).toEqual([])
+    expect(validateMediaCall(spec, 'text_to_video', { duration: 31 }, none)).toHaveLength(1)
+
+    submit = () => Response.json({ code: 0, data: { id: 'k4-1' } })
+    polls = [succeeded('k4-1')]
+    await adapter('kling-4.0-video').run(
+      {
+        operation: 'text_to_video',
+        prompt: '海浪',
+        inputs: [],
+        params: { resolution: '1080p', dynamic_range: 'hdr', aspect_ratio: '9:16', duration: 15 },
+      },
+      opts(),
+    )
+    const post = seen.find((s) => s.method === 'POST')!
+    expect(post.path).toBe('/text-to-video/kling-4.0')
+    expect(post.json).toEqual({
+      prompt: '海浪',
+      settings: { resolution: '1080p', dynamic_range: 'hdr', aspect_ratio: '9:16', duration: 15 },
+    })
+  })
+
+  test('4.0 参考生视频走 omni 端点：首帧在前、尾帧在后，参考图依次编号 image_1 起', async () => {
+    submit = () => Response.json({ code: 0, data: { id: 'k4-2' } })
+    polls = [succeeded('k4-2')]
+    await adapter('kling-4.0-video').run(
+      {
+        operation: 'reference_to_video',
+        prompt: '参考 @image_1 与 @image_2',
+        inputs: [
+          { role: 'last_frame', bytes: JPEG, mime: 'image/jpeg', path: '/w/last.jpg' },
+          { role: 'reference', bytes: PNG, mime: 'image/png', path: '/w/a.png' },
+          { role: 'reference', bytes: JPEG, mime: 'image/jpeg', path: '/w/b.jpg' },
+          { role: 'first_frame', bytes: PNG, mime: 'image/png', path: '/w/first.png' },
+        ],
+        params: { aspect_ratio: 'adaptive', resolution: '1080p', duration: 10 },
+      },
+      opts(),
+    )
+    const post = seen.find((s) => s.method === 'POST')!
+    expect(post.path).toBe('/omni-video/kling-4.0')
+    expect(post.json?.contents).toEqual([
+      { type: 'prompt', text: '参考 @image_1 与 @image_2' },
+      { type: 'first_frame', url: Buffer.from(PNG).toString('base64') },
+      { type: 'refer_image', url: Buffer.from(PNG).toString('base64'), id: 'image_1' },
+      { type: 'refer_image', url: Buffer.from(JPEG).toString('base64'), id: 'image_2' },
+      { type: 'last_frame', url: Buffer.from(JPEG).toString('base64') },
+    ])
+  })
+
+  test('4.0 Flash 只有 720p 与 20 秒以内，不支持首尾帧', async () => {
+    const spec = lookupMediaModel('kling-4.0-flash', 'kling_videos')
+    const none = { images: 0, videos: 0 }
+    expect(validateMediaCall(spec, 'text_to_video', { resolution: '1080p' }, none)).toHaveLength(1)
+    expect(validateMediaCall(spec, 'text_to_video', { duration: 21 }, none)).toHaveLength(1)
+    expect(
+      validateMediaCall(spec, 'text_to_video', { resolution: '720p', duration: 20 }, none),
+    ).toEqual([])
+    expect(
+      validateMediaCall(spec, 'first_last_frame', {}, { ...none, firstFrames: 1, lastFrames: 1 }),
+    ).toHaveLength(1)
+
+    submit = () => Response.json({ code: 0, data: { id: 'k4f-1' } })
+    polls = [succeeded('k4f-1')]
+    await adapter('kling-4.0-flash').run(
+      {
+        operation: 'image_to_video',
+        prompt: '镜头推进',
+        inputs: [{ role: 'first_frame', bytes: PNG, mime: 'image/png', path: '/w/a.png' }],
+        params: { resolution: '720p', duration: 20 },
+      },
+      opts(),
+    )
+    const post = seen.find((s) => s.method === 'POST')!
+    expect(post.path).toBe('/image-to-video/kling-4.0-flash')
+    expect(post.json).toEqual({
+      contents: [
+        { type: 'prompt', text: '镜头推进' },
+        { type: 'first_frame', url: Buffer.from(PNG).toString('base64') },
+      ],
+      settings: { resolution: '720p', duration: 20 },
+    })
+  })
+
+  test('4.5 Preview 支持 45 秒与 480p 样片；图生视频不发送画幅', async () => {
+    const spec = lookupMediaModel('kling-4.5-preview', 'kling_videos')
+    const none = { images: 0, videos: 0 }
+    expect(
+      validateMediaCall(
+        spec,
+        'text_to_video',
+        { duration: 45, resolution: '480p', aspect_ratio: 'adaptive' },
+        none,
+      ),
+    ).toEqual([])
+    expect(validateMediaCall(spec, 'text_to_video', { duration: 46 }, none)).toHaveLength(1)
+    expect(
+      validateMediaCall(
+        spec,
+        'image_to_video',
+        { aspect_ratio: '16:9' },
+        { ...none, firstFrames: 1 },
+      ),
+    ).toHaveLength(1)
+
+    submit = () => Response.json({ code: 0, data: { id: 'k45-1' } })
+    polls = [succeeded('k45-1')]
+    await adapter('kling-4.5-preview').run(
+      {
+        operation: 'first_last_frame',
+        prompt: '花开',
+        inputs: [
+          { role: 'first_frame', bytes: PNG, mime: 'image/png', path: '/w/a.png' },
+          { role: 'last_frame', bytes: PNG, mime: 'image/png', path: '/w/b.png' },
+        ],
+        params: { resolution: '480p', duration: 45, prompt_mode: 'director' },
+      },
+      opts(),
+    )
+    const post = seen.find((s) => s.method === 'POST')!
+    expect(post.path).toBe('/image-to-video/kling-4.5-preview')
+    expect(post.json).toEqual({
+      contents: [
+        { type: 'prompt', text: '花开' },
+        { type: 'first_frame', url: Buffer.from(PNG).toString('base64') },
+        { type: 'last_frame', url: Buffer.from(PNG).toString('base64') },
+      ],
+      settings: { resolution: '480p', duration: 45, prompt_mode: 'director' },
+    })
+  })
+
+  test('产物缺少时长时计量取 usage.output_duration 与 billing 的扣费金额', async () => {
+    polls = [
+      () =>
+        Response.json({
+          code: 0,
+          data: [
+            {
+              id: 'k4-u',
+              status: 'succeeded',
+              outputs: [{ type: 'video', url: `${origin()}/files/out.mp4` }],
+              usage: { input_duration: '0.00', output_duration: '12.00' },
+              billing: [{ charge_type: 'cash', amount: '1.8', currency: 'CNY' }],
+            },
+          ],
+        }),
+    ]
+    const out = await adapter('kling-4.0-video').run(
+      { operation: 'text_to_video', prompt: '海浪', inputs: [], params: {} },
+      opts({ resumeTaskId: 'k4-u' }),
+    )
+    expect(out.usage).toEqual({ seconds: 12, billed: { amount: 1.8, currency: 'CNY' } })
+  })
+})
+
 describe('kling_images', () => {
   const adapter = () =>
     buildMediaAdapter({
@@ -888,6 +1078,7 @@ describe('kling_images', () => {
   test('添加图像模型时可灵官方地址使用可灵图像协议', () => {
     expect(defaultMediaKind('image', 'https://api-beijing.klingai.com')).toBe('kling_images')
     expect(lookupMediaModel('kling-4.0', 'kling_images').catalogued).toBe(true)
+    expect(lookupMediaModel('kling-4.0-video', 'kling_videos').apiModel).toBe('kling-4.0')
   })
 })
 
@@ -905,6 +1096,7 @@ describe('目录与默认协议', () => {
   test('添加视频模型时按接口地址确定协议', () => {
     expect(defaultMediaKind('video', 'https://api-beijing.klingai.com')).toBe('kling_videos')
     expect(defaultMediaKind('video', 'https://api-singapore.klingai.com/')).toBe('kling_videos')
+    expect(defaultMediaKind('video', 'https://app-api.pixverse.ai')).toBe('pixverse_videos')
     expect(defaultMediaKind('video', 'https://ark.cn-beijing.volces.com/api/v3')).toBe('ark_videos')
     expect(
       defaultMediaKind('video', 'https://ws.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'),

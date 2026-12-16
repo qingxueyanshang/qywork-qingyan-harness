@@ -46,6 +46,7 @@ import { MIMO_AUDIO_MODELS, MIMO_SPEECH_DEFAULT } from './catalog-mimo-audio.ts'
 import { MINIMAX_AUDIO_MODELS, MINIMAX_VOICE } from './catalog-minimax-audio.ts'
 import { MINIMAX_IMAGE_DEFAULT, MINIMAX_IMAGE_MODELS } from './catalog-minimax-image.ts'
 import { MINIMAX_VIDEO_DEFAULT, MINIMAX_VIDEO_MODELS } from './catalog-minimax-video.ts'
+import { PIXVERSE_VIDEO_DEFAULT, PIXVERSE_VIDEO_MODELS } from './catalog-pixverse-video.ts'
 import { QWEN_AUDIO_MODELS } from './catalog-qwen-audio.ts'
 import { type MediaAdapterFactory, mediaChannelOf, mediaProtocolOf } from './extension.ts'
 import { seedream55Price } from './seedream-price.ts'
@@ -127,6 +128,11 @@ export interface MediaModelSpec {
   mappings?: Partial<Record<MediaKind, MediaMapping>>
   /** 通用视频端点中厂商扩展字段的请求结构。 */
   videoFormat?: 'dashscope' | 'ark' | 'veo' | 'kling-omni'
+  /**
+   * 请求中的型号名。目录 id 与接口的型号名不同时使用该值（如型号名与其他类别的目录 id 重名，目录 id 加后缀区分）；
+   * 省略时使用配置中的型号名。
+   */
+  apiModel?: string
   /**
    * 各尺寸所属的分辨率档位：键为 `size` 的取值。参数表中没有分辨率参数、档位由尺寸决定的型号声明，
    * 计量按此取得档位（`meterParamsOf`）。
@@ -1276,6 +1282,111 @@ function klingParams(opts: {
 }
 
 /**
+ * 可灵开放平台官方接口的 4.0 与 4.0 Flash（2026-12-16 核对 kling.ai/document-api 的 4.0、4.0 Flash 创建任务页）。
+ * 参数均在 `settings`。文生视频的画幅不含 adaptive，全能参考默认为 adaptive；图生视频沿用输入图片的比例，不发送画幅。
+ * 官方接口的参考视频只接受公网地址，本机文件不能作为视频素材，目录不声明视频输入。
+ */
+function kling4Params(opts: {
+  ratios: readonly string[]
+  resolutions: readonly string[]
+  defaultResolution: string
+  maxSeconds: number
+  dynamicRange: boolean
+}): MediaParamSpec[] {
+  return [
+    {
+      name: 'aspect_ratio',
+      label: '宽高比',
+      type: 'enum',
+      values: [...opts.ratios, 'adaptive'],
+      valueLabels: { adaptive: '自适应' },
+      default: 'adaptive',
+      operations: ['text_to_video', 'reference_to_video'],
+      description: '画幅；adaptive 按提示词或参考素材决定',
+      rules: [{ when: { operations: ['text_to_video'] }, values: opts.ratios, default: '16:9' }],
+    },
+    {
+      name: 'resolution',
+      label: '分辨率',
+      type: 'enum',
+      values: opts.resolutions,
+      default: opts.defaultResolution,
+      description: '分辨率',
+    },
+    ...(opts.dynamicRange
+      ? [
+          {
+            name: 'dynamic_range',
+            label: '动态范围',
+            type: 'enum',
+            values: ['sdr', 'hdr'],
+            valueLabels: { sdr: 'SDR', hdr: 'HDR' },
+            default: 'sdr',
+            description: '动态范围；hdr 仅在 1080p 与 4k 时可用',
+            rules: [{ when: { params: { resolution: ['720p'] } }, values: ['sdr'] }],
+          } satisfies MediaParamSpec,
+        ]
+      : []),
+    {
+      name: 'duration',
+      label: '时长',
+      type: 'integer',
+      min: 3,
+      max: opts.maxSeconds,
+      default: 10,
+      description: `时长（秒），3 到 ${opts.maxSeconds}`,
+    },
+  ]
+}
+
+const KLING4_RATIOS = ['21:9', '16:9', '9:16', '1:1', '4:3', '3:4'] as const
+
+/**
+ * 可灵开放平台官方接口的 4.5 Preview（2026-12-16 核对 kling.ai/document-api 的 4.5 Preview 文生、图生任务页）。
+ * 480p 为样片，样片生正片（`/draft-to-video/kling-4.5-preview`）未接入。图生视频沿用首帧比例，不发送画幅。
+ * `prompt_mode` 的 precision 需企业白名单权限。
+ */
+const kling45Params: readonly MediaParamSpec[] = [
+  {
+    name: 'aspect_ratio',
+    label: '宽高比',
+    type: 'enum',
+    values: ['21:9', '16:9', '4:3', '1:1', '3:4', '9:16', 'adaptive'],
+    valueLabels: { adaptive: '自适应' },
+    default: 'adaptive',
+    operations: ['text_to_video'],
+    description: '画幅；adaptive 按提示词决定',
+  },
+  {
+    name: 'resolution',
+    label: '分辨率',
+    type: 'enum',
+    values: ['480p', '1080p'],
+    default: '1080p',
+    description: '分辨率；480p 输出样片',
+  },
+  {
+    name: 'duration',
+    label: '时长',
+    type: 'integer',
+    min: 3,
+    max: 45,
+    default: 30,
+    description: '时长（秒），3 到 45',
+  },
+  {
+    name: 'prompt_mode',
+    label: '提示词模式',
+    type: 'enum',
+    values: ['director', 'precision'],
+    valueLabels: { director: '导演', precision: '精准' },
+    default: 'director',
+    advanced: true,
+    description: '提示词模式；precision 需开通企业白名单',
+  },
+]
+
+/**
  * 可灵开放平台官方接口的 Image 4.0（2026-11-20 核对 kling.ai/document-api 的 Image 4.0「图片生成」页）。
  * 参数均在 `settings` 中。只接入单张模式：组图模式的张数由 `series_amount` 决定，与按 `n` 计量的张数不一致。
  */
@@ -1500,6 +1611,7 @@ const SEEDS: readonly MediaModelSpec[] = [
   ...MINIMAX_AUDIO_MODELS,
   ...MINIMAX_IMAGE_MODELS,
   ...MINIMAX_VIDEO_MODELS,
+  ...PIXVERSE_VIDEO_MODELS,
   ...MIMO_AUDIO_MODELS,
   spec(
     'gpt-image-2',
@@ -1875,6 +1987,62 @@ const SEEDS: readonly MediaModelSpec[] = [
     NO_INPUTS,
     klingParams({ resolutions: ['720p', '1080p'], audio: null, multiShot: false }),
   ),
+  // 4.0 的图生视频支持首帧、中间帧与尾帧；中间帧没有对应的输入用途，未接入。
+  // 官方型号名 kling-4.0 与图像条目相同，视频条目的目录 id 加 -video 后缀区分，请求仍发送官方型号名。
+  {
+    ...spec(
+      'kling-4.0-video',
+      '可灵 4.0',
+      '快手',
+      'kling_videos',
+      ['text_to_video', 'image_to_video', 'first_last_frame', 'reference_to_video'],
+      {
+        maxImages: 10,
+        maxVideos: 0,
+        transport: 'json',
+        framesWithReferences: true,
+        maxReferences: 15,
+      },
+      kling4Params({
+        ratios: KLING4_RATIOS,
+        resolutions: ['720p', '1080p', '4k'],
+        defaultResolution: '1080p',
+        maxSeconds: 30,
+        dynamicRange: true,
+      }),
+    ),
+    apiModel: 'kling-4.0',
+  },
+  spec(
+    'kling-4.0-flash',
+    '可灵 4.0 Flash',
+    '快手',
+    'kling_videos',
+    ['text_to_video', 'image_to_video', 'reference_to_video'],
+    {
+      maxImages: 10,
+      maxVideos: 0,
+      transport: 'json',
+      framesWithReferences: true,
+      maxReferences: 15,
+    },
+    kling4Params({
+      ratios: KLING4_RATIOS,
+      resolutions: ['720p'],
+      defaultResolution: '720p',
+      maxSeconds: 20,
+      dynamicRange: false,
+    }),
+  ),
+  spec(
+    'kling-4.5-preview',
+    '可灵 4.5 Preview',
+    '快手',
+    'kling_videos',
+    ['text_to_video', 'image_to_video', 'first_last_frame'],
+    NO_INPUTS,
+    kling45Params,
+  ),
   spec(
     'gpt-4o-mini-tts',
     'GPT-4o mini TTS',
@@ -2064,6 +2232,7 @@ const PROTOCOL_DEFAULTS: Record<BuiltinMediaKind, Omit<MediaModelSpec, 'id' | 'd
   },
   minimax_images: MINIMAX_IMAGE_DEFAULT,
   minimax_videos: MINIMAX_VIDEO_DEFAULT,
+  pixverse_videos: PIXVERSE_VIDEO_DEFAULT,
   ark_audio: ARK_AUDIO_DEFAULT,
   mimo_speech: MIMO_SPEECH_DEFAULT,
   dashscope_videos: {
@@ -2097,6 +2266,7 @@ const METER_PARAMS: Readonly<Record<BuiltinMediaKind, MediaMeterParams>> = {
   veo_videos: { seconds: 'durationSeconds', resolution: 'resolution' },
   xai_videos: { seconds: 'duration', resolution: 'resolution' },
   minimax_videos: { seconds: 'duration', resolution: 'resolution' },
+  pixverse_videos: { seconds: 'duration', resolution: 'quality' },
   openai_speech: {},
   dashscope_speech: {},
   minimax_speech: {},
@@ -2324,7 +2494,7 @@ export function resolveMediaModel(
     )
   }
   if (saved && 'base' in saved) {
-    const { price: _price, ...rest } = lookupMediaModel(saved.base, kind)
+    const { price: _price, apiModel: _apiModel, ...rest } = lookupMediaModel(saved.base, kind)
     return resolved({ ...rest, id, displayName: id })
   }
   const channel = mediaChannelOf(saved)
@@ -2336,7 +2506,7 @@ export function resolveMediaModel(
   const byId = SEEDS.find((m) => m.id === id && mediaKindOutput(m.kind) === mediaKindOutput(kind))
   const mapping = byId?.mappings?.[kind]
   if (byId && mapping) {
-    const { price: _price, mappings: _mappings, ...rest } = byId
+    const { price: _price, mappings: _mappings, apiModel: _apiModel, ...rest } = byId
     return resolved(withSizeTiers({ ...rest, ...mapping, kind }))
   }
   return resolved({ ...protocolDefault(kind), id, displayName: id })

@@ -11,6 +11,7 @@ test('各渠道商的官方地址判定为对应渠道商', () => {
     ['https://ark.ap-southeast.bytepluses.com/api/v3', 'volcengine'],
     ['https://api-singapore.klingai.com', 'kling'],
     ['https://api-bj.minimaxi.com/v1', 'minimax'],
+    ['https://app-api.pixverse.ai', 'pixverse'],
     ['https://api.xiaomimimo.com/v1', 'xiaomi'],
     ['https://generativelanguage.googleapis.com/v1beta/openai', 'google'],
     ['https://API.X.AI/v1', 'xai'],

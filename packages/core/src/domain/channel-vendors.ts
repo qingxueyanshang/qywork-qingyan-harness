@@ -13,6 +13,7 @@ export const CHANNEL_VENDORS = [
   'volcengine',
   'kling',
   'minimax',
+  'pixverse',
   'xiaomi',
   'google',
   'xai',
@@ -36,6 +37,8 @@ const HOSTS: Readonly<Record<ChannelVendor, readonly (string | RegExp)[]>> = {
   kling: [/^api-(beijing|singapore)\.klingai\.com$/],
   // MiniMax：国内 `api.minimax.cn`（华北 `api-bj.minimaxi.com`），海外 `api.minimax.io`（美西 `api-uw.minimax.io`）。
   minimax: ['api.minimax.cn', 'api-bj.minimaxi.com', 'api.minimax.io', 'api-uw.minimax.io'],
+  // PixVerse 开放平台。视频协议默认值。
+  pixverse: ['app-api.pixverse.ai'],
   // 小米 MiMo 开放平台。语音协议默认值。
   xiaomi: ['api.xiaomimimo.com'],
   // Gemini API。图像、视频协议默认值；对话兼容地址转为原生地址。
