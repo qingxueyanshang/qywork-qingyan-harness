@@ -1007,9 +1007,6 @@
  * 该半像素每帧向不同方向取整，方块相对文字上下抖动。
  */
 .run-galaxy {
-  /* 多行读数时仍与首行耗时对齐。 */
-  align-self: start;
-  margin-top: 4px;
   display: flex;
   gap: 4px;
   height: 8px;
@@ -1150,16 +1147,14 @@
   }
 }
 
-/* 读数保持原顺序，空间不足时先把完整状态移到下一行，再在状态内部换行。 */
+/* 读数在单行内按原顺序排列，不换行；空间不足时末尾的状态文字以省略号截断。 */
 .run-readout {
   display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 2px 9px;
+  gap: 9px;
   min-width: 0;
   max-width: 100%;
-  white-space: normal;
-  overflow-wrap: anywhere;
+  overflow: hidden;
 }
 .run-metric {
   flex: 0 0 auto;
@@ -1175,11 +1170,15 @@
   color: var(--text-secondary);
   font-weight: 600;
 }
-/* 运行中该项显示当前动作，执行完毕后同一位置改由 `.run-reason` 显示停止原因。 */
+/* 运行中该项显示当前动作，执行完毕后同一位置改由 `.run-reason` 显示停止原因。
+   空间不足时由它收缩并省略：其余读数是数值，截断后失去意义。 */
 .run-live {
+  flex: 0 1 auto;
   min-width: 0;
   max-width: 100%;
-  text-wrap: pretty;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--text-tertiary);
 }
 /* 非正常停止的原因使用警告色。它比其他读数重要，但排在末位（见 RunStatusBar）：
@@ -1189,7 +1188,9 @@
   flex: 0 1 auto;
   min-width: 0;
   max-width: 100%;
-  text-wrap: pretty;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--warning);
 }
 

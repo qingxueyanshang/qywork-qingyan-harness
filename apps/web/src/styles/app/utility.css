@@ -149,9 +149,10 @@
     max-width: 88%;
   }
 
-  /* 手机上授权面板从底部弹出，便于单手操作。 */
+  /* 手机上授权面板从底部弹出，便于单手操作。水平居中：定宽的弹窗（确认框、新建 work）
+     不随 stretch 拉伸，stretch 对定宽项按左对齐处理，弹窗贴在左边沿。 */
   .sheet-backdrop {
-    place-items: end stretch;
+    place-items: end center;
     padding: 0;
   }
   .sheet {

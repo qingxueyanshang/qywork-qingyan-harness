@@ -14,6 +14,44 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <title>QyWork</title>
+    <style>
+      /* 界面代码加载前的首屏加载画面：与应用内的 `.boot-screen`（shell.css）同一外观，
+         颜色取 tokens.css 的亮色与暗色缺省值。界面代码加载完成后由 `index.tsx` 移除。 */
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+      }
+      .boot-screen {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: #ffffff;
+        color: #6b6b73;
+        font-size: 12px;
+      }
+      .boot-screen svg {
+        animation: boot-spin 900ms linear infinite;
+      }
+      @keyframes boot-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      @media (prefers-color-scheme: dark) {
+        .boot-screen {
+          background: #0c0c0d;
+          color: #a0a0a8;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .boot-screen svg {
+          animation: none;
+        }
+      }
+    </style>
     <script>
       // 界面代码未能取得时显示加载失败，并在 3 秒后重新加载。不处理时页面保持空白或停在失效的界面上，
       // 外层页面也无法得知加载失败。两个来源：
@@ -36,6 +74,7 @@
         } catch {}
         if (reloading) return
         reloading = true
+        document.getElementById('boot-screen')?.remove()
         const root = document.getElementById('root')
         if (root) root.textContent = '加载失败，3 秒后重试'
         setTimeout(() => location.reload(), 3000)
@@ -53,6 +92,29 @@
   </head>
   <body>
     <div id="root"></div>
+    <output id="boot-screen" class="boot-screen" aria-label="正在连接服务器">
+      <svg
+        width="18"
+        height="18"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.5"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        vector-effect="non-scaling-stroke"
+        aria-hidden="true"
+      >
+        <path d="M12 4.2v3.2" opacity="1" />
+        <path d="M12 16.6v3.2" opacity="0.35" />
+        <path d="M4.2 12h3.2" opacity="0.55" />
+        <path d="M16.6 12h3.2" opacity="0.85" />
+        <path d="m6.5 6.5 2.3 2.3" opacity="0.75" />
+        <path d="m15.2 15.2 2.3 2.3" opacity="0.45" />
+        <path d="m17.5 6.5-2.3 2.3" opacity="0.95" />
+        <path d="m8.8 15.2-2.3 2.3" opacity="0.3" />
+      </svg>
+    </output>
     <script type="module" src="/src/index.tsx"></script>
   </body>
 </html>

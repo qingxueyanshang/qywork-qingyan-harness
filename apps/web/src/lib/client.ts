@@ -312,7 +312,9 @@ export class QyClient {
       return
     }
 
-    this.opts.onState(this.attempt === 0 ? 'connecting' : 'reconnecting')
+    // 重连尝试开始时保留等待期间的重试时间：清空后界面会在「正在连接服务器 · N 秒后重试」
+    // 与「正在连接服务器…」之间来回切换，同一次重连显示两条提示。
+    if (this.attempt === 0) this.opts.onState('connecting')
 
     const wsBase = this.endpoint.base.replace(/^http/, 'ws')
     // 令牌只放在 hello 帧中：服务端在握手中校验，被拒时回复 `hello.err`，客户端据此停止重连。

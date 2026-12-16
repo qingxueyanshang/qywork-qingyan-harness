@@ -208,7 +208,7 @@ describe('代码块的复制按钮', () => {
 })
 
 describe('连接恢复', () => {
-  test('重连等待期间显示重试时间，开始连接后仅显示重连状态', async () => {
+  test('首次连接前显示整页加载画面；重连等待期间显示重试时间，不切换为另一条连接提示', async () => {
     const { render } = await import('solid-js/web')
     const { App } = await import('./App.tsx')
     const { client, state, setState } = await import('./lib/store/index.ts')
@@ -221,10 +221,11 @@ describe('连接恢复', () => {
     const host = document.createElement('div')
     const dispose = render(App, host)
     try {
-      const bar = () => host.querySelector('.conn-bar')?.textContent
-      expect(bar()).toBe('重新连接服务器 · 3 秒后重试')
+      const boot = () => host.querySelector('.boot-screen')?.textContent
+      expect(boot()).toContain('正在连接服务器 · 3 秒后重试')
+      expect(host.querySelector('.conn-bar')).toBeNull()
       setState('connectionDetail', '')
-      expect(bar()).toBe('正在重新连接服务器…')
+      expect(boot()).toContain('正在连接服务器…')
     } finally {
       dispose()
       client.connect = connect

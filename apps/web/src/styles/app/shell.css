@@ -92,6 +92,22 @@
   border-color: var(--danger);
 }
 
+/* 首次连接成功前的整页加载画面。与 index.html 的首屏加载画面同一外观，
+   界面代码加载完成时由它接管，连接成功后不再显示；之后的中断由 `.conn-bar` 显示。 */
+.boot-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s-3);
+  background: var(--bg-app);
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+}
+
 /* ── 侧栏 ── */
 /* 跨两行：侧栏头部位于标题栏所在行，与顶栏连成一条横栏。
    不设右边框：该分隔线由内容区的左边框提供，两条同时存在时会在圆角处露出一段直角。

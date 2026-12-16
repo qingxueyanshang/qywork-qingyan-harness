@@ -19,6 +19,7 @@
  * DOM 在本文件中注册、用后注销，使用动态 import 的原因同 `settings/LoadState.test.tsx`。
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { until } from '@qywork/core/until.test-helper'
 
@@ -4289,6 +4290,30 @@ test('收尾读数条的金额包含本轮的生成费用', async () => {
 })
 
 /** 原始失败形状：上千个成员的工具组展开后再收起，数千个元素仍留在 DOM 中参与布局。 */
+/** 原始失败形状：窄屏上「等待响应 · 268 秒」等状态在读数条内换行，读数条变成两行。 */
+test('读数条不换行：状态文字在空间不足时以省略号截断', () => {
+  const style = document.createElement('style')
+  style.textContent = readFileSync(new URL('../styles/app/transcript.css', import.meta.url), 'utf8')
+  document.head.append(style)
+  const strip = document.createElement('div')
+  strip.className = 'run-strip'
+  strip.innerHTML =
+    '<span class="run-readout"><span class="run-metric">12.3s</span><span class="run-live">等待响应 · 268 秒</span><span class="run-reason">HTTP 502 网关错误</span></span>'
+  document.body.append(strip)
+  try {
+    const css = (sel: string) => window.getComputedStyle(strip.querySelector(sel)!)
+    expect(css('.run-readout').overflow).toBe('hidden')
+    for (const sel of ['.run-live', '.run-reason']) {
+      expect(css(sel).whiteSpace).toBe('nowrap')
+      expect(css(sel).overflow).toBe('hidden')
+      expect(css(sel).textOverflow).toBe('ellipsis')
+    }
+  } finally {
+    strip.remove()
+    style.remove()
+  }
+})
+
 test('折叠条目收起后卸载正文，再次展开重新挂载', async () => {
   const store = await import('../lib/store/index.ts')
   const { render } = await import('solid-js/web')

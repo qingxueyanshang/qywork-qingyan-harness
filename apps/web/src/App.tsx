@@ -38,7 +38,7 @@ const CanvasPicker = lazy(() =>
 const ReleaseNotesDialog = lazy(() => import('./components/ReleaseNotesDialog.tsx'))
 const AnnouncementsDialog = lazy(() => import('./components/AnnouncementsDialog.tsx'))
 
-import { IconCheck, IconDownload, IconMenu, IconPanel } from './components/Icons.tsx'
+import { IconCheck, IconDownload, IconMenu, IconPanel, IconSpinner } from './components/Icons.tsx'
 import { LoginGate } from './components/LoginGate.tsx'
 import { WindowControls } from './components/WindowControls.tsx'
 import {
@@ -172,6 +172,14 @@ export function App() {
     if (current.history.loading !== null || current.history.error !== null) return previous
     return true
   }, true)
+  /*
+   * 首次连接成功前显示整页加载画面，成功后不再显示；之后的中断只显示顶部的连接状态条。
+   */
+  const [booted, setBooted] = createSignal(state.connection === 'ready')
+  createEffect(() => {
+    if (state.connection === 'ready') setBooted(true)
+  })
+
   // 抽屉只在窄屏出现；宽屏下侧栏常驻，该状态不参与布局。
   const [drawer, setDrawer] = createSignal(false)
   // 窄屏上返回手势依次关闭设置、账号、全屏面板与抽屉（`back-stack.ts`），按打开顺序后开先关。
@@ -329,10 +337,21 @@ export function App() {
       }}
     >
       <PersonalBackdrop />
-      <Show when={state.connection !== 'ready'}>
+      <Show when={state.connection !== 'ready' && booted()}>
         <div class="conn-bar" classList={{ bad: state.connection === 'unauthorized' }}>
           {connLabel()}
         </div>
+      </Show>
+      {/* 首次连接前的整页加载画面：空白骨架与小块连接提示不应出现，与 index.html 的首屏加载画面衔接。 */}
+      <Show
+        when={
+          !booted() && (state.connection === 'connecting' || state.connection === 'reconnecting')
+        }
+      >
+        <output class="boot-screen">
+          <IconSpinner size={18} />
+          <span>{connLabel()}</span>
+        </output>
       </Show>
 
       <aside class="sidebar-slot">
@@ -484,12 +503,10 @@ function activeTitle(): string {
 
 function connLabel(): string {
   switch (state.connection) {
+    // 首次连接与断线后的重连显示同一种状态文字，等待重试时带上剩余时间。
     case 'connecting':
-      return '正在连接'
     case 'reconnecting':
-      return state.connectionDetail
-        ? `重新连接服务器 · ${state.connectionDetail}`
-        : '正在重新连接服务器…'
+      return `正在连接服务器${state.connectionDetail ? ` · ${state.connectionDetail}` : '…'}`
     case 'unauthorized':
       return state.connectionDetail || '未配对'
     case 'closed':

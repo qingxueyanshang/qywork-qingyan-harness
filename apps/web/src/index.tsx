@@ -19,3 +19,5 @@ const root = document.getElementById('root')
 if (!root) throw new Error('#root 缺失')
 
 render(() => <App />, root)
+// 首屏加载画面（index.html）由 App 的加载状态接管，两者外观一致。
+document.getElementById('boot-screen')?.remove()
