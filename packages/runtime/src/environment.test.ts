@@ -104,6 +104,10 @@ describe('运行环境', () => {
     expect(lines[1]).toEndWith('全局环境不可写入。')
     expect(text).toContain('- 已安装的包（主动安装的 1 个，不含依赖）：numpy\n')
     expect(text).toContain('- 工作区环境中的包：pyjokes\n')
+    expect(text).toMatch(/物理内存 \d+\.\d GiB，可用逻辑处理器 \d+ 个/)
+    expect(text).toContain('按当前可用内存和单进程峰值确定并发数')
+    expect(text).toContain('qy_render.render(frame, output')
+    expect(text).toContain('inputs=源码和素材文件路径列表')
     expect(text).toContain(
       '- 工作区其他目录中的包（不在导入路径上，需加入 PYTHONPATH）：.tmp/asr：faster_whisper\n',
     )
@@ -143,7 +147,9 @@ describe('运行环境', () => {
 
   test('没有 Python 时写明未找到；工作区环境创建失败时写明原因；完全访问模式下没有工作区环境时写明创建方法', async () => {
     const f = await fixture()
-    expect(await describeEnvironment(f.ws, null, null, 'auto')).toContain('- Python：未找到。')
+    const missing = await describeEnvironment(f.ws, null, null, 'auto')
+    expect(missing).toContain('- Python：未找到。')
+    expect(missing).not.toContain('qy_render.render')
     const failed = await describeEnvironment(f.ws, f.python, 'Error: [WinError 5] 拒绝访问', 'auto')
     expect(failed).toContain(
       `- Python：${f.python}。工作区环境 .tmp/python 创建失败（Error: [WinError 5] 拒绝访问），` +

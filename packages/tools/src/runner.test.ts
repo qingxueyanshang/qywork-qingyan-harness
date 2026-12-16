@@ -4,10 +4,7 @@
  * 覆盖 `runner.ts` 的两侧：启动 runner 的一侧（`startCommandRunner`）与
  * runner 自身的主循环（`runCommandRunner`）。
  *
- * **此处不验证「端口不被继承」**：验证需要启动真实监听、让父进程退出、再检查端口，
- * 是一次跨进程的手工实测，结论与实测记录写在 `runner.ts` 的模块注释中。
- * 此处锁定的是「执行结果与直接 spawn 一致」：输出、退出码、可被终止；以及父进程的停止路径不执行时
- * runner 终止哪些命令。
+ * 验证输出、退出码、停止、异常恢复以及命令进程的归属。
  */
 
 import { describe, expect, test } from 'bun:test'
@@ -256,8 +253,44 @@ describe('命令由 runner 代为执行', () => {
     )
   })
 
-  /** runner 退出后须明确报告，不伪装为仍可执行；重启一次意味着重建「哪些命令仍在运行」的记录。 */
-  test('runner 退出之后再发送命令会抛出错误', async () => {
+  test('执行器异常退出后首次并发命令只重建一次，不重放旧调用或接收旧句柄输入', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'qy-recover-'))
+    const trace = join(root, 'started.txt')
+    const runner = startCommandRunner([
+      ...RUNNER_ARGV.slice(0, 2),
+      `import { appendFileSync } from 'node:fs'; appendFileSync(${JSON.stringify(trace)}, process.pid+'\\n');${RUNNER_ARGV[2]}`,
+    ])
+    const launch = (source: string) =>
+      runner.spawn({ argv: [process.execPath, '-e', source], detached: false, input: true })
+    try {
+      const record = join(root, 'attempts.txt')
+      const held = await launch(
+        `import { appendFileSync } from 'node:fs';appendFileSync(${JSON.stringify(record)},'once');console.log('started');setTimeout(()=>{},800)`,
+      )
+      await held.stdout.getReader().read()
+      const owner = Number(await Bun.file(trace).text())
+      expect(owner).toBeGreaterThan(0)
+      process.kill(owner, 'SIGKILL')
+      await expect(held.exited).rejects.toThrow('命令执行器已退出')
+      const jobs = await Promise.all([
+        launch('console.log(await Bun.stdin.text())'),
+        launch('console.log(42)'),
+      ])
+      held.input?.write(new TextEncoder().encode('stale'))
+      held.kill()
+      jobs[0]!.input?.write(new TextEncoder().encode('current'))
+      jobs[0]!.input?.end()
+      expect((await readAll(jobs[0]!.stdout)).trim()).toBe('current')
+      expect((await readAll(jobs[1]!.stdout)).trim()).toBe('42')
+      expect(await Promise.all(jobs.map((job) => job.exited))).toEqual([0, 0])
+      expect((await Bun.file(trace).text()).trim().split(/\r?\n/)).toHaveLength(2)
+      expect(await Bun.file(record).text()).toBe('once')
+    } finally {
+      runner.stop()
+    }
+  }, 15_000)
+
+  test('显式停止执行器后不得重建', async () => {
     const runner = startCommandRunner(RUNNER_ARGV)
     // runner 退出时尚未退出的调用以错误结束，以此确认 runner 已退出。
     const held = await runner.spawn({
@@ -266,10 +299,10 @@ describe('命令由 runner 代为执行', () => {
     })
     try {
       runner.stop()
-      await expect(held.exited).rejects.toThrow(/runner/)
+      await expect(held.exited).rejects.toThrow(/命令执行器已退出/)
       await expect(
         runner.spawn({ argv: [process.execPath, '-e', ''], detached: false }),
-      ).rejects.toThrow(/runner/)
+      ).rejects.toThrow(/命令执行器已停止/)
     } finally {
       try {
         process.kill(held.pid)

@@ -30,6 +30,18 @@ afterEach(() => {
   else process.env.QYWORK_HOME = home
 })
 
+test('仅在明确的内存分配错误后提示减少并发与单批用量', () => {
+  for (const stderr of [
+    'OpenBLAS error: Memory allocation still failed after 10 retries, giving up.\n',
+    'Traceback (most recent call last):\r\nMemoryError\r\n',
+    'numpy._core._exceptions._ArrayMemoryError: Unable to allocate 1.0 GiB',
+  ]) {
+    expect(failureNote(1, stderr, ctx())).toMatch(/内存分配失败.*GiB.*单进程分批/)
+  }
+  expect(failureNote(-1073740791, '', ctx())).toBe('')
+  expect(failureNote(1, 'RuntimeError: see MemoryError handling', ctx())).toBe('')
+})
+
 test('文件缺失时给出启动目录，不根据命令输出推断最终路径', () => {
   for (const stderr of [
     'cat: missing: No such file or directory',

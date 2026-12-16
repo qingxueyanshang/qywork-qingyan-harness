@@ -282,7 +282,7 @@ test('移除图片后重发仍被拒时本轮结束并显示接口原文', async
  * 原始失败形状（2026-11-26 用户会话诊断）：模型服务刷新凭据失败，以 400 拒绝一次带图片的请求，移除图片后的重发成功，
  * 「接口拒绝图片」写入会话，此后该会话不再向该模型发送图片。原样重发一次即成功时图片照常发送，不写入记录。
  */
-test('带图片的请求偶发一次 400 时原样重发成功，不移除图片、不写入记录', async () => {
+test('服务刷新凭据失败按暂时故障原样重发，不移除图片、不写入媒体拒绝记录', async () => {
   let failures = 1
   const script: (() => Response)[] = [() => toolCall('call_1'), () => text('看到了。')]
   const h = await harness((body) => {
@@ -302,11 +302,64 @@ test('带图片的请求偶发一次 400 时原样重发成功，不移除图片
     expect(h.bodies.map(hasImage)).toEqual([false, true, true])
     const rows = listProviderRequests(h.store, h.runs()[0]!.id).filter((r) => r.purpose === 'turn')
     expect(rows.map((r) => r.status)).toEqual(['received', 'rejected', 'received'])
-    expect(rows[1]!.diagnostic?.retry?.decision).toBe('media_recheck')
+    expect(rows[1]!.diagnostic?.retry?.decision).toBe('resend')
     expect(events.some((e) => e.type === 'tool.images_undelivered')).toBe(false)
     expect(
       conversationRejectsImages(h.store, h.runs()[0]!.conversationId, 'relay', 'claude-opus-5-5'),
     ).toBe(false)
+  } finally {
+    await h.close()
+  }
+}, 20_000)
+
+test.each([
+  [400, 'unknown provider for model sample-model'],
+  [422, 'max_tokens must be a positive integer'],
+  [400, 'video input is not supported'],
+] as const)(
+  '带图请求的非图片拒绝只发送一次：%i %s',
+  async (status, message) => {
+    let first = true
+    const h = await harness(() => {
+      if (first) {
+        first = false
+        return toolCall('call_1')
+      }
+      return Response.json({ error: { type: 'invalid_request_error', message } }, { status })
+    })
+    try {
+      const events = await h.ask('看图')
+      expect(finished(events)?.status).toBe('failed')
+      expect(h.bodies.map(hasImage)).toEqual([false, true])
+      const run = h.runs()[0]!
+      expect(run.errorMessage).toContain(message)
+      expect(listProviderRequests(h.store, run.id).at(-1)?.diagnostic?.retry?.decision).toBe(
+        'not_retryable',
+      )
+      expect(events.some((e) => e.type === 'tool.images_undelivered')).toBe(false)
+      expect(conversationRejectsImages(h.store, run.conversationId, 'relay', OPENAI.model)).toBe(
+        false,
+      )
+    } finally {
+      await h.close()
+    }
+  },
+  20_000,
+)
+
+test('明确拒绝图片后复核返回其他错误，不移图重发', async () => {
+  const script = [
+    () => toolCall('call_1'),
+    () => Response.json({ error: { message: 'invalid image_url' } }, { status: 422 }),
+    () =>
+      Response.json({ error: { message: 'unknown provider for model sample' } }, { status: 400 }),
+  ]
+  const h = await harness(() => script.shift()?.() ?? text('结束'))
+  try {
+    const events = await h.ask('看图')
+    expect(finished(events)?.status).toBe('failed')
+    expect(h.bodies.map(hasImage)).toEqual([false, true, true])
+    expect(events.some((e) => e.type === 'tool.images_undelivered')).toBe(false)
   } finally {
     await h.close()
   }

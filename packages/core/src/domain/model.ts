@@ -504,6 +504,13 @@ export interface RunInterruption {
   exitCode?: number | null
   signal?: number | null
   exitKind?: 'terminated' | 'output_channel_closed' | null
+  /** 桌面外壳观察到退出时的系统内存，不是进程峰值。 */
+  memoryAtExit?: {
+    availableBytes: number
+    physicalBytes: number
+    committedBytes: number
+    commitLimitBytes: number
+  }
   /** qy serve 退出前最后一段 stderr，已在持久化边界脱敏并限制长度。 */
   stderrTail?: string | null
   /** true = 有工具已进入执行器但没有终态，禁止自动重放。 */

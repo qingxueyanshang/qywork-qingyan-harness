@@ -178,7 +178,7 @@ test('经标准输入交付的凭据与上次退出信息被采用，且不出�
     hostKey: `host-${crypto.randomUUID()}`,
     updateKey: `update-${crypto.randomUUID()}`,
   }
-  // 账本中一轮无归属的 running：启动回收把它写为中断，并记入上次退出的信息。
+  // 遗留轮次的进程编号与外壳通知一致，恢复时记录该进程的退出信息。
   const ledger = new Store({ path: join(home, 'qywork.sqlite3') })
   const ws = upsertWorkspace(ledger, workspace, 'ws')
   const conv = createConversation(ledger, { workspaceId: ws.id, provider: 'p', model: 'm' })
@@ -193,10 +193,25 @@ test('经标准输入交付的凭据与上次退出信息被采用，且不出�
     contextSnapshot: [],
   })
   markRunRunning(ledger, stale.id)
-  ledger.db.query('UPDATE runs SET owner_pid = NULL WHERE id = ?').run(stale.id)
+  const pid = 2_147_483_645
+  ledger.db.query('UPDATE runs SET owner_pid = ? WHERE id = ?').run(pid, stale.id)
   ledger.close()
   const stderrTail = `panic-${crypto.randomUUID()}`
-  const previousExit = { kind: 'terminated', observedAtMs: 1234, code: 3, signal: null, stderrTail }
+  const memoryAtExit = {
+    availableBytes: 0,
+    physicalBytes: 8192,
+    committedBytes: 9200,
+    commitLimitBytes: 9400,
+  }
+  const previousExit = {
+    kind: 'terminated',
+    pid,
+    observedAtMs: 1234,
+    code: -1073740791,
+    signal: null,
+    stderrTail,
+    memoryAtExit,
+  }
   const proc = Bun.spawn(
     [
       process.execPath,
@@ -265,12 +280,18 @@ test('经标准输入交付的凭据与上次退出信息被采用，且不出�
     killTree(proc)
     await proc.exited
     stopped = true
+    const log = await stderr
+    expect(log).toContain(base)
+    expect(log).not.toContain('/#t=')
+    for (const value of Object.values(credentials)) expect(log).not.toContain(value)
     const after = new Store({ path: join(home, 'qywork.sqlite3') })
     try {
       expect(getRun(after, stale.id)?.interruption).toMatchObject({
         source: 'desktop_sidecar',
         exitKind: 'terminated',
-        exitCode: 3,
+        ownerPid: pid,
+        exitCode: -1073740791,
+        memoryAtExit,
         stderrTail,
       })
     } finally {

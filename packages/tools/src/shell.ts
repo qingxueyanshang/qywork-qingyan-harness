@@ -725,6 +725,19 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
       const policy = commandPolicy(ctx)
 
       const env = await commandEnv(ctx)
+      // 仅向命令提供随应用分发的渲染模块，保留用户已有的搜索顺序。
+      const pythonPath =
+        Object.keys(env).find((key) => key.toUpperCase() === 'PYTHONPATH') ?? 'PYTHONPATH'
+      env[pythonPath] = [env[pythonPath], join(import.meta.dir, 'python')]
+        .filter(Boolean)
+        .join(delimiter)
+      // Windows 上每个 Python 子进程均会初始化独立的 OpenBLAS 线程池。保留显式线程设置。
+      if (
+        process.platform === 'win32' &&
+        !Object.keys(env).some((key) => key.toUpperCase() === 'OPENBLAS_NUM_THREADS')
+      ) {
+        env.OPENBLAS_NUM_THREADS = '1'
+      }
       // 已收到停止时不写入文件、不启动命令，也不打开观察窗口。
       ctx.signal.throwIfAborted()
       const written = await writeFiles(ctx, files)
@@ -853,39 +866,23 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
         onText: (channel, text) => emit(channel, redactors[channel].push(text)),
         // 不调用 flush 会静默丢弃输出末尾，这比泄露更难发现，因为无人逐字节核对。
         onEnd: (channel) => emit(channel, redactors[channel].flush()),
+      }).catch((error: unknown) => {
+        // 执行器可能在探测或移交后台期间退出。保留已有输出，不能推断命令的退出码。
+        if (probeUrl) halt.abort()
+        const reason = error instanceof Error ? error.message : String(error)
+        return { interrupted: `命令执行中断，结果未知：${reason}`, ...keptOutput() }
       })
-
-      if (probeUrl !== null) {
-        const probe = await probeThenKill(probeUrl, proc, timeout, ctx.signal)
-        const got = await collecting
-        ctx.signal.removeEventListener('abort', haltWithRun)
-        await pipe?.read()
-        const watched = await closeWindow()
-        const delivered = deliverStreams(ctx, got.stdout, got.stderr)
-        return {
-          status: probe.ok ? 'success' : 'failure',
-          message:
-            wrote +
-            (probe.ok ? '' : afterWriteFailure('服务探测')) +
-            probe.message +
-            (got.backgroundHeld ? BACKGROUND_HELD : '') +
-            (watched.incomplete ? WATCH_INCOMPLETE : ''),
-          data: { ...probe.data, ...delivered.data },
-          ...withWritten(watched.changes),
-          ...(delivered.resources.length ? { resources: delivered.resources } : {}),
-          ...(probe.ok ? {} : { errorKind: 'probe_failed' as const }),
-        }
-      }
+      const probe = probeUrl ? await probeThenKill(probeUrl, proc, timeout, halt.signal) : null
 
       /*
        * 等待在五种情况下结束：命令退出；`background` 为真（不等待）；等待到达 `waitSeconds`；等待期间本会话收到用户的
        * 「调整方向」消息；无输出检查触发。后四种命令继续运行，句柄交给任务表，本次结果写明任务编号与已产生的输出。
        */
       const ended =
-        owner === null || background
+        owner === null || background || probe
           ? null
           : await foregroundWait(owner.port, collecting, waitSeconds * 1000, stalledInForeground)
-      if (owner !== null && ended !== 'exited') {
+      if (owner !== null && !probe && ended !== 'exited') {
         ctx.signal.removeEventListener('abort', haltWithRun)
         detached = true
         // 观察窗口转为后台观察：至今的改动随本次结果返回，之后的改动在命令结束时追加到本次调用的 step。
@@ -904,6 +901,12 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
             trackReported(reported, late.changes)
             const statuses = (await pipe?.read()) ?? null
             if (halt.signal.aborted) return { receipt: null, fileChanges: late.changes }
+            if ('interrupted' in got) {
+              return {
+                receipt: receiptBody(ctx, got.interrupted, got, null),
+                fileChanges: late.changes,
+              }
+            }
             // `got` 只含转入后台之前的输出，判定与回执使用保留的那份：`pipelineExit` 与 `failureNote` 读取 stderr。
             const out = keptOutput()
             const kept = { ...got, stdout: out.stdout, stderr: out.stderr }
@@ -945,16 +948,38 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
       const statuses = (await pipe?.read()) ?? null
       const watched = await closeWindow()
       const delivered = deliverStreams(ctx, got.stdout, got.stderr)
-      const watchNote = watched.incomplete ? WATCH_INCOMPLETE : ''
-      const summary = settledSummary(got, statuses, failureContext(ctx, sandbox.active, cwd))
-      return {
-        // 非零退出码是事实而不是异常：模型需要取得失败输出才能修复。
-        status: summary.ok ? 'success' : 'failure',
-        message:
-          wrote + (summary.ok ? '' : afterWriteFailure('命令执行')) + summary.message + watchNote,
-        data: { exitCode: summary.exitCode, ...delivered.data },
+      const evidence = {
         ...withWritten(watched.changes),
         ...(delivered.resources.length ? { resources: delivered.resources } : {}),
+      }
+      const watchNote = watched.incomplete ? WATCH_INCOMPLETE : ''
+      if ('interrupted' in got) {
+        return {
+          ...evidence,
+          status: 'failure',
+          executed: true,
+          resultState: 'unknown',
+          errorKind: 'interrupted',
+          message: wrote + got.interrupted + watchNote,
+          data: delivered.data,
+        }
+      }
+      const summary =
+        probe ?? settledSummary(got, statuses, failureContext(ctx, sandbox.active, cwd))
+      return {
+        ...evidence,
+        status: summary.ok ? 'success' : 'failure',
+        message:
+          wrote +
+          (summary.ok ? '' : afterWriteFailure(probe ? '服务探测' : '命令执行')) +
+          summary.message +
+          (probe && got.backgroundHeld ? BACKGROUND_HELD : '') +
+          watchNote,
+        data: {
+          ...('data' in summary ? summary.data : { exitCode: summary.exitCode }),
+          ...delivered.data,
+        },
+        ...(probe && !probe.ok ? { errorKind: 'probe_failed' } : {}),
       }
     },
   }
@@ -1041,8 +1066,8 @@ function settledSummary(
 function receiptBody(
   ctx: ToolContext,
   summary: string,
-  got: CollectedProcess,
-  exitCode: number,
+  got: Pick<CollectedProcess, 'stdout' | 'stderr'>,
+  exitCode: number | null,
 ): string {
   const encoder = new TextEncoder()
   const lines = [exitCode === 0 ? `${summary}（退出码 0）` : summary]

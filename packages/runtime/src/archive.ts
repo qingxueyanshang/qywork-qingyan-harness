@@ -39,6 +39,7 @@ import {
   SCHEMA_VERSION,
   type Store,
 } from '@qywork/store'
+import { redactSecrets } from '@qywork/tools'
 import pkg from '../package.json' with { type: 'json' }
 import type { QyConfig } from './config.ts'
 import { compactPercentFor, resolveModel } from './config.ts'
@@ -124,6 +125,13 @@ export function collect(store: Store, conversationId: ConversationId): ArchiveBu
     },
     runs: bestEffort('runs', [], () => listRuns(store, conversationId)).map((r) => ({
       ...r,
+      // 历史退出记录可能含本机配对链接。两种 JSON 导出和子会话均在采集时脱敏，不改写账本。
+      interruption: r.interruption?.stderrTail
+        ? {
+            ...r.interruption,
+            stderrTail: redactSecrets(r.interruption.stderrTail, { values: [] }),
+          }
+        : r.interruption,
       contextSnapshot: contextByRun.get(r.id) ?? [],
       steps: bestEffort(`runs.${r.id}.steps`, [], () => listSteps(store, r.id)),
       providerRequests: bestEffort(`runs.${r.id}.providerRequests`, [], () =>

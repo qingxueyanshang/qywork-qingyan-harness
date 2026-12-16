@@ -37,13 +37,47 @@ const STOP_LINE: &[u8] = b"stop\n";
 /// 每个运行中的命令另需约 0.25 s 终止其进程树。开发脚本的 `STOP_GRACE_MS`（`scripts/stop-sidecar.ts`）取同一值。
 const STOP_GRACE: Duration = Duration::from_secs(5);
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 struct PreviousExit {
+    pid: u32,
     kind: &'static str,
     code: Option<i32>,
     signal: Option<i32>,
     observed_at_ms: u64,
     stderr_tail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    memory_at_exit: Option<ExitMemory>,
+}
+
+/// 外壳收到退出通知时的系统读数，不代表退出前的峰值或某个进程的占用。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExitMemory {
+    available_bytes: u64,
+    physical_bytes: u64,
+    committed_bytes: u64,
+    commit_limit_bytes: u64,
+}
+
+#[cfg(windows)]
+fn exit_memory() -> Option<ExitMemory> {
+    use windows::Win32::System::ProcessStatus::{GetPerformanceInfo, PERFORMANCE_INFORMATION};
+    let mut info = PERFORMANCE_INFORMATION::default();
+    let size = std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32;
+    unsafe { GetPerformanceInfo(&mut info, size) }.ok()?;
+    let bytes = |pages: usize| pages as u64 * info.PageSize as u64;
+    Some(ExitMemory {
+        available_bytes: bytes(info.PhysicalAvailable),
+        physical_bytes: bytes(info.PhysicalTotal),
+        committed_bytes: bytes(info.CommitTotal),
+        commit_limit_bytes: bytes(info.CommitLimit),
+    })
+}
+
+#[cfg(not(windows))]
+fn exit_memory() -> Option<ExitMemory> {
+    None
 }
 
 fn now_ms() -> u64 {
@@ -148,16 +182,7 @@ fn credentials_line(
     }
     // 字段与取值类型同 `server/process-exit.ts` 的 `processExitObservationOf`：缺少值的退出码与信号写 null。
     if let Some(exit) = previous_exit {
-        fields.insert(
-            "previousExit".to_owned(),
-            serde_json::json!({
-                "kind": exit.kind,
-                "observedAtMs": exit.observed_at_ms,
-                "code": exit.code,
-                "signal": exit.signal,
-                "stderrTail": exit.stderr_tail,
-            }),
-        );
+        fields.insert("previousExit".to_owned(), serde_json::json!(exit));
     }
     format!("{}\n", serde_json::Value::Object(fields))
 }
@@ -379,7 +404,7 @@ fn supervise(
         let mut attempt = 0_u32;
         let mut started = std::time::Instant::now();
         loop {
-            let previous_exit = loop {
+            let (kind, code, signal) = loop {
                 match rx.recv().await {
                     Some(CommandEvent::Stderr(line)) => {
                         let text = String::from_utf8_lossy(&line);
@@ -394,46 +419,41 @@ fn supervise(
                         );
                     }
                     Some(CommandEvent::Terminated(payload)) => {
-                        break PreviousExit {
-                            kind: "terminated",
-                            code: payload.code,
-                            signal: payload.signal,
-                            observed_at_ms: now_ms(),
-                            stderr_tail: stderr_tail.clone(),
-                        };
+                        break ("terminated", payload.code, payload.signal);
                     }
                     Some(_) => {}
-                    None => {
-                        break PreviousExit {
-                            kind: "output_channel_closed",
-                            code: None,
-                            signal: None,
-                            observed_at_ms: now_ms(),
-                            stderr_tail: stderr_tail.clone(),
-                        };
-                    }
+                    None => break ("output_channel_closed", None, None),
                 }
             };
 
             let handle = app.state::<SidecarHandle>();
-            {
+            let child = {
                 let mut state = handle.0.lock();
                 if state.stopping {
                     return;
                 }
-                // Terminated 后句柄仅代表已结束进程的所有权；通道异常关闭时同样先
-                // kill，避免失去联系的进程与新进程争用同一端口。
-                if let Some(child) = state.child.take() {
-                    let _ = child.process.kill();
-                }
-            }
-            // 原样附带尾部输出：这是外壳侧唯一保留的 sidecar 退出原因记录。第二行起缩进四格，
-            // 与 sidecar 自身的日志行格式一致。
+                let Some(child) = state.child.take() else {
+                    return;
+                };
+                child
+            };
+            let previous_exit = PreviousExit {
+                pid: child.process.pid(),
+                kind,
+                code,
+                signal,
+                observed_at_ms: now_ms(),
+                stderr_tail: stderr_tail.clone(),
+                memory_at_exit: exit_memory(),
+            };
+            // 通道异常关闭时先停止旧进程，避免与新进程争用同一端口。
+            let _ = child.process.kill();
+            let status = code.map(|c| format!("{c} (0x{:08X})", c as u32));
             log::error!(
-                "qy serve 异常终止（kind={} code={:?} signal={:?}），准备恢复\n    {}",
-                previous_exit.kind,
-                previous_exit.code,
-                previous_exit.signal,
+                "qy serve 异常终止（pid={} kind={kind} code={} signal={signal:?} memory={:?}），准备恢复\n    {}",
+                previous_exit.pid,
+                status.as_deref().unwrap_or("未知"),
+                previous_exit.memory_at_exit,
                 previous_exit.stderr_tail.trim_end().replace('\n', "\n    ")
             );
 
@@ -969,11 +989,36 @@ mod tests {
         );
     }
 
-    /// 恢复重启时上次退出的信息随同一行交付，字段与 `packages/cli/src/serve-startup.test.ts` 交给真实
-    /// `qy serve` 的样例逐项一致：`{ kind, observedAtMs, code, signal, stderrTail }`，缺少的信号为 null。
+    #[cfg(windows)]
+    #[test]
+    fn windows_exit_reports_physical_and_commit_bytes() {
+        let memory = super::exit_memory().expect("无法读取系统内存");
+        assert!(memory.physical_bytes > 0 && memory.available_bytes <= memory.physical_bytes);
+        assert!(memory.commit_limit_bytes > 0 && memory.committed_bytes > 0);
+        let exit = PreviousExit {
+            pid: 17,
+            kind: "terminated",
+            code: Some(0xC0000409u32 as i32),
+            signal: None,
+            observed_at_ms: 123,
+            stderr_tail: String::new(),
+            memory_at_exit: Some(memory.clone()),
+        };
+        let line = credentials_line(None, None, "", Some(&exit));
+        let parsed: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(parsed["previousExit"]["code"], -1073740791);
+        assert_eq!(
+            parsed["previousExit"]["memoryAtExit"]["commitLimitBytes"],
+            memory.commit_limit_bytes
+        );
+    }
+
+    /// 恢复重启时随同一行交付上次退出的信息，不能取得的内存读数不写入。
     #[test]
     fn the_previous_exit_travels_in_the_same_line() {
         let exit = PreviousExit {
+            pid: 123,
+            memory_at_exit: None,
             kind: "terminated",
             code: Some(3),
             signal: None,
@@ -990,6 +1035,7 @@ mod tests {
                 "updateKey": "update",
                 "previousExit": {
                     "kind": "terminated",
+                    "pid": 123,
                     "observedAtMs": 1234,
                     "code": 3,
                     "signal": null,
@@ -999,6 +1045,8 @@ mod tests {
         );
 
         let closed = PreviousExit {
+            pid: 123,
+            memory_at_exit: None,
             kind: "output_channel_closed",
             code: None,
             signal: None,
@@ -1012,6 +1060,7 @@ mod tests {
             serde_json::json!({
                 "previousExit": {
                     "kind": "output_channel_closed",
+                    "pid": 123,
                     "observedAtMs": 5,
                     "code": null,
                     "signal": null,
@@ -1026,6 +1075,8 @@ mod tests {
     fn a_stderr_tail_with_newlines_and_quotes_stays_on_one_line() {
         let tail = "error: \"bad\" path C:\\x\n第二行 ✓\r\n\u{1b}[31m红色\u{1b}[0m\t\u{2028}末尾\n";
         let exit = PreviousExit {
+            pid: 123,
+            memory_at_exit: None,
             kind: "terminated",
             code: None,
             signal: Some(9),

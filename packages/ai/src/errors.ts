@@ -839,7 +839,11 @@ export function httpFailureCode(status: number, error: unknown, message: string)
  */
 function looksRetryableRejection(status: number, message: string): boolean {
   const normalized = message.trim()
-  if (status === 400 && /^request contains an invalid argument\.?$/i.test(normalized)) return true
+  if (
+    status === 400 &&
+    /^(?:request contains an invalid argument|OAuth refresh failed)\.?$/i.test(normalized)
+  )
+    return true
   /*
    * 聚合多个上游渠道的第三方接口会把所选渠道返回的 403 包装为 400 / 422。它与配置端点
    * 直接返回 403 不同：前者在下一次请求时可能切换到可用渠道，后者才是当前 Key

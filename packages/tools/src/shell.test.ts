@@ -2,7 +2,7 @@
  * 覆盖 `shell.ts`（`run_command`、`background_command`），以及 `run_command` 的 `files` 经由的 `files.ts` 的 `writeWholeFile`。
  */
 import { describe, expect, test } from 'bun:test'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
@@ -20,6 +20,7 @@ import { fontRoots } from './fonts/roots.ts'
 import { registerBuiltinTools } from './index.ts'
 import { BASH_PATH_ENV, commandShell } from './process/command-shell.ts'
 import { setCommandRunner } from './process/spawn.ts'
+import { startCommandRunner } from './runner.ts'
 import { CommandPort, PythonPort } from './shell/port.ts'
 import { backgroundCommandTool, commandEnv, makeShellTool, RecentOutput } from './shell.ts'
 
@@ -283,6 +284,29 @@ describe('run_command 的子进程环境', () => {
       }
     },
   )
+
+  test('实际命令按既有模块顺序加载逐帧渲染模块，不修改宿主环境', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'qy-render-env-'))
+    const original = process.env.PYTHONPATH
+    const path = join(root, 'modules')
+    await mkdir(path)
+    const shell = commandShell()
+    if (!shell) throw new Error('本机没有可用的 shell')
+    try {
+      process.env.PYTHONPATH = path
+      const result = await makeShellTool(shell).fn(
+        { command: `bun -e 'console.log(process.env.PYTHONPATH)'` },
+        tempContext(root),
+      )
+      const [existing, modules] = String(result.data?.stdout).trim().split(delimiter)
+      expect(existing).toBe(path)
+      expect(await Bun.file(join(modules!, 'qy_render.py')).exists()).toBe(true)
+      expect(process.env.PYTHONPATH).toBe(path)
+    } finally {
+      if (original === undefined) delete process.env.PYTHONPATH
+      else process.env.PYTHONPATH = original
+    }
+  })
 
   /** 工作区 Python 环境由 runtime 创建；此处直接用 venv 创建同样的目录，验证命令中的 python 取自它。 */
   const python = Bun.which(process.platform === 'win32' ? 'python.exe' : 'python3')
@@ -763,6 +787,61 @@ describe('后台命令的工具形态', () => {
     expect(read.message).not.toContain('npm run dev')
   })
 
+  test.skipIf(process.platform !== 'win32')(
+    'Windows 命令执行器中断仅结束对应调用，保留输出与文件变更',
+    async () => {
+      const bash = commandShell()
+      if (!bash?.scriptArgv) throw new Error('需要 Git Bash')
+      const root = await mkdtemp(join(tmpdir(), 'qy-runner-exit-'))
+      const pidPath = join(root, 'runner.pid')
+      const module = Bun.fileURLToPath(new URL('./runner.ts', import.meta.url))
+      const runner = startCommandRunner([
+        process.execPath,
+        '-e',
+        `import { runCommandRunner } from ${JSON.stringify(module)}; import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(pidPath)},String(process.pid)); runCommandRunner()`,
+      ])
+      setCommandRunner(runner)
+      try {
+        const { port } = fakePort({})
+        const tool = makeShellTool(bash, { background: true })
+        const ctx = {
+          ...ctxWith(port),
+          workspaceRoot: root,
+          emit: (channel: string, text: string) => {
+            if (channel === 'stdout' && text.includes('ready')) {
+              const pid = Number(readFileSync(pidPath, 'utf8'))
+              if (pid > 0) process.kill(pid, 'SIGKILL')
+            }
+          },
+        }
+        const out = await tool.fn(
+          { command: 'echo ready >> proof.txt && echo ready && sleep 1', wait_seconds: 300 },
+          ctx,
+        )
+        expect(out).toMatchObject({
+          status: 'failure',
+          executed: true,
+          resultState: 'unknown',
+          errorKind: 'interrupted',
+        })
+        expect(out.message).toContain('命令执行器已退出')
+        expect(out.data?.stdout).toContain('ready')
+        expect(out.data?.exitCode).toBeUndefined()
+        expect(await readFile(join(root, 'proof.txt'), 'utf8')).toContain('ready')
+        const next = await tool.fn({ command: 'echo again >> proof.txt' }, ctx)
+        expect(next.status).toBe('success')
+        expect((await readFile(join(root, 'proof.txt'), 'utf8')).trim().split(/\r?\n/)).toEqual([
+          'ready',
+          'again',
+        ])
+      } finally {
+        setCommandRunner(null)
+        runner.stop()
+      }
+    },
+    15_000,
+  )
+
   test('后台命令自然结束时回执保留退出码和输出，不回显脚本', async () => {
     const actual = commandShell()
     if (!actual?.scriptArgv && process.platform === 'win32') throw new Error('需要 Git Bash')
@@ -1136,6 +1215,32 @@ describe('run_command 的 files', () => {
     expect(pathsOf(out.fileChanges)).toEqual([['created.py', 'created']])
     expect(await readFile(join(root, 'created.py'), 'utf8')).toBe('sample')
   })
+
+  test.if(process.platform === 'win32')(
+    'Windows 命令默认限制每个进程的 OpenBLAS 线程，尊重显式设置',
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), 'qy-blas-'))
+      const original = process.env.OPENBLAS_NUM_THREADS
+      const read = async (command: string) => {
+        const out = await registry().execute('run_command', { command }, ctx(root))
+        expect(out.status).toBe('success')
+        return String(out.data?.stdout).trim()
+      }
+      try {
+        delete process.env.OPENBLAS_NUM_THREADS
+        expect(await read('echo "$OPENBLAS_NUM_THREADS"')).toBe('1')
+        expect(process.env.OPENBLAS_NUM_THREADS).toBeUndefined()
+        process.env.OPENBLAS_NUM_THREADS = '3'
+        expect(await read('echo "$OPENBLAS_NUM_THREADS"')).toBe('3')
+        expect(await read('export OPENBLAS_NUM_THREADS=2 && echo "$OPENBLAS_NUM_THREADS"')).toBe(
+          '2',
+        )
+      } finally {
+        if (original === undefined) delete process.env.OPENBLAS_NUM_THREADS
+        else process.env.OPENBLAS_NUM_THREADS = original
+      }
+    },
+  )
 
   test('命令进程启动失败时保留已写入文件的变更明细', async () => {
     const root = await mkdtemp(join(tmpdir(), 'qywork-shell-files-'))

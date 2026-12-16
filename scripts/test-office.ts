@@ -1,6 +1,5 @@
 /**
- * Python 单元测试：用 `python -m unittest discover` 依次运行 `packages/runtime/office/tests`（Office worker 的纯逻辑）
- * 与 `scripts/ooxml-fidelity/tests`（保真对比工具的打分与 EMF 回放），任一组失败即失败。
+ * 使用 unittest 依次执行 Office worker、保真对比工具和逐帧渲染模块的测试，任一组失败即失败。
  *
  * 解释器取 `QYWORK_TEST_PYTHON`（CI 的虚拟环境），否则与 `office` 工具同一条查找规则（`findPython`）。
  * 未找到解释器时失败，不跳过：门禁中「未运行」不能显示为「通过」。临时文件位于 `.tmp/test-office`。
@@ -22,7 +21,11 @@ if (!python) {
   process.exit(1)
 }
 
-const SUITES = [OFFICE, join(ROOT, 'scripts', 'ooxml-fidelity')]
+const SUITES = [
+  OFFICE,
+  join(ROOT, 'scripts', 'ooxml-fidelity'),
+  join(ROOT, 'packages', 'tools', 'src', 'python'),
+]
 
 for (const dir of SUITES) {
   const proc = Bun.spawn([python, '-m', 'unittest', 'discover', '-s', join(dir, 'tests'), '-v'], {

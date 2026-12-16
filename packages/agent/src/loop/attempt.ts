@@ -289,8 +289,8 @@ export async function* sendTurn(
   /** 本轮各次可重发失败的分类短语，按发生顺序；携带上下文继续发送的一轮一并沿用。用尽时写入报错。 */
   const causes = run.carriedCauses
   run.carriedCauses = []
-  /** 上一次失败是含媒体的请求被 400 / 422 拒绝，且已原样重发（`media_recheck`）。 */
-  let rechecked = false
+  /** 原样复核时只接受连续两次针对同一类媒体的拒绝。 */
+  let rechecked: ReturnType<typeof mediaRejectionOf> = null
   for (;;) {
     turn.attemptThinking = []
 
@@ -446,28 +446,24 @@ export async function* sendTurn(
         continue
       }
 
-      /*
-       * 含媒体的请求被 400 / 422 拒绝，或 200 之后以流内错误事件返回 invalid_request 且说明点明本次发送的媒体：
-       * 先原样重发一次，连续两次被拒才按接口拒绝该媒体处理。
-       * 不要省去原样重发：对端的偶发故障同样以 400 答复（实例：模型服务刷新凭据失败），移除媒体后的重发随即成功，
-       * 「接口拒绝该媒体」被写入会话，此后该会话不再向该模型发送该类媒体。
-       */
+      // 先保留媒体复核一次。拒绝原因改变时不据此修改会话的媒体能力。
       const media =
         pe && !turn.assistantText && !turn.calls.length ? mediaRejectionOf(sent, pe) : null
       if (media && !rechecked) {
-        rechecked = true
+        rechecked = media
         recordDecision('media_recheck')
         continue
       }
-      rechecked = false
+      const confirmed = media === rechecked
+      rechecked = null
 
-      if (media === 'audio' || media === 'videos') {
+      if (confirmed && (media === 'audio' || media === 'videos')) {
         removePathMedia(host, run, turn, media)
         recordDecision(media === 'audio' ? 'audio_removed' : 'videos_removed')
         continue
       }
 
-      if (media === 'images') {
+      if (confirmed && media === 'images') {
         removeImages(host, run, turn)
         recordDecision('images_removed')
         continue
@@ -648,34 +644,20 @@ export async function* sendTurn(
   }
 }
 
-/**
- * 只对实际发出的媒体执行原样复核。明确的音频错误不得使其他媒体被逐项移除。
- *
- * 流内错误事件没有 HTTP 状态码：只有 detail 点名、且本次确实发送了的媒体类型才算拒绝，
- * 其它 invalid_request 保持不可重发，避免无关拒绝移除媒体并写入会话事实。
- */
+/** HTTP 拒绝与流内错误使用同一判据：错误指向本次实际发送的媒体，或明确只接受文本。 */
 function mediaRejectionOf(
   sent: ReadonlySet<string>,
   pe: ProviderError,
 ): 'audio' | 'videos' | 'images' | null {
-  if (pe.code !== 'invalid_request') return null
+  if (pe.code !== 'invalid_request' || !pe.rejected) return null
+  if (pe.status !== undefined && pe.status !== 400 && pe.status !== 422) return null
   const detail = [pe.detail?.providerParam, pe.detail?.providerCode, pe.message].join(' ')
-  if (pe.status === undefined) {
-    if (!pe.rejected) return null
-    if (sent.has('audio') && /audio|音频/i.test(detail)) return 'audio'
-    if (sent.has('video') && /video|视频/i.test(detail)) return 'videos'
-    if (sent.has('image') && /image|图片|图像/i.test(detail)) return 'images'
-    return null
-  }
-  if (pe.status !== 400 && pe.status !== 422) return null
-  if (/audio|音频/i.test(detail)) return sent.has('audio') ? 'audio' : null
-  if (sent.has('audio')) {
-    if (sent.has('video') && /video|视频/i.test(detail)) return 'videos'
-    if (sent.has('image') && /image|图片|图像/i.test(detail)) return 'images'
-    return 'audio'
-  }
-  if (sent.has('video')) return 'videos'
-  return sent.has('image') ? 'images' : null
+  const textOnly =
+    /\btext(?: input(?: and output)?)?[- ]only\b|(?:仅|只)(?:支持|接受)(?:纯)?文本/i.test(detail)
+  if (sent.has('audio') && (textOnly || /audio|音频/i.test(detail))) return 'audio'
+  if (sent.has('video') && (textOnly || /video|视频/i.test(detail))) return 'videos'
+  if (sent.has('image') && (textOnly || /image|图片|图像/i.test(detail))) return 'images'
+  return null
 }
 
 /** 音视频均保留原路径。移除后重发成功才写入对应的执行事实。 */

@@ -304,8 +304,9 @@ export function finishRun(
   })
 }
 
-export interface ProcessExitObservation {
+export interface ProcessExitObservation extends Pick<RunInterruption, 'memoryAtExit'> {
   source: 'desktop_sidecar'
+  ownerPid: number
   observedAt: number
   exitKind: 'terminated' | 'output_channel_closed'
   exitCode: number | null
@@ -341,7 +342,7 @@ export interface ProcessExitObservation {
  */
 export function recoverStaleRuns(
   store: Store,
-  previousExit?: ProcessExitObservation,
+  observedExit?: ProcessExitObservation,
 ): {
   recovered: number
   ambiguous: number
@@ -397,20 +398,12 @@ export function recoverStaleRuns(
        * 同步写为 uncertain；保持 in_flight 会使账本始终显示后台仍在执行。
        * usage 保持原样（通常为 NULL），不得补 0 或用上一条回报填充。
        */
+      // 共享账本内可能同时存在其他进程的遗留轮次，不能借用本进程的退出信息。
+      const previousExit = observedExit?.ownerPid === r.ownerPid ? observedExit : undefined
       const interruption: RunInterruption = {
-        source: previousExit?.source ?? 'orphan_recovery',
-        observedAt: previousExit?.observedAt ?? now,
+        ...(previousExit ?? { source: 'orphan_recovery', observedAt: now, ownerPid: r.ownerPid }),
         recordedAt: now,
-        ownerPid: r.ownerPid,
         lastHeartbeatAt: r.heartbeatAt,
-        ...(previousExit
-          ? {
-              exitKind: previousExit.exitKind,
-              exitCode: previousExit.exitCode,
-              signal: previousExit.signal,
-              stderrTail: previousExit.stderrTail,
-            }
-          : {}),
         ambiguousToolExecution: isAmbiguous,
       }
       const requestDiagnostic: ProviderRequestDiagnostic = {
@@ -436,6 +429,11 @@ export function recoverStaleRuns(
            WHERE run_id = ? AND status IN ('pending','in_flight')`,
         )
         .run(now, requestDiagnosticJson, requestDiagnosticJson, r.id)
+      const code = previousExit?.exitCode
+      const codeText =
+        code == null
+          ? ''
+          : `（exit code ${code}${code < 0 ? ` / 0x${(code >>> 0).toString(16).toUpperCase()}` : ''}）`
       finishStmt.run(
         // 无歧义的情形写 `process_exit`，不写 `user_interrupt`：写成 user_interrupt 后
         // 事后无法区分进程崩溃与用户停止，
@@ -445,12 +443,8 @@ export function recoverStaleRuns(
         // 无歧义的情形不能写「本轮未开始执行」：判据只说明没有工具停留在执行中，
         // 已执行数十步、恰好在等待模型回复时中断的 run 同样满足该判据。
         isAmbiguous
-          ? previousExit?.exitCode !== null && previousExit?.exitCode !== undefined
-            ? `服务进程在工具执行期间退出（exit code ${previousExit.exitCode}），结果不可信`
-            : '服务进程在工具执行期间退出，结果不可信'
-          : previousExit?.exitCode !== null && previousExit?.exitCode !== undefined
-            ? `服务进程退出（exit code ${previousExit.exitCode}），本轮中断`
-            : '服务进程退出，本轮中断',
+          ? `服务进程在工具执行期间退出${codeText}，结果不可信`
+          : `服务进程退出${codeText}，本轮中断`,
         writeJson(interruption),
         now,
         r.id,

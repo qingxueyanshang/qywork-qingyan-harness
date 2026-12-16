@@ -9,7 +9,7 @@
 
 import { existsSync } from 'node:fs'
 import { readdir, readFile, unlink, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
+import { availableParallelism, homedir, totalmem } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { whichCurrent } from '@qywork/agent'
 import type { PermissionMode } from '@qywork/core'
@@ -322,6 +322,12 @@ export async function describeEnvironment(
     }
   }
 
+  lines.push(
+    `- 本机资源：物理内存 ${(totalmem() / 2 ** 30).toFixed(1)} GiB，可用逻辑处理器 ${availableParallelism()} 个。` +
+      '多进程渲染先以单进程试算，按当前可用内存和单进程峰值确定并发数，为系统和编码器预留内存。' +
+      '各进程限制数值计算库和编码器的线程数，内存不足时改为串行分段处理。',
+  )
+
   // 工作区中以 --target 装入的包目录：不在导入路径上，加入 PYTHONPATH 后可导入。
   const children = (await entries(tmp)).filter((n) => !n.startsWith('.') && n !== 'python')
   const targets: string[] = []
@@ -358,6 +364,13 @@ export async function describeEnvironment(
         ? `- ffmpeg：不在 PATH 中；imageio-ffmpeg 提供 ${shown(bundled)}，直接以该路径调用。`
         : '- ffmpeg：未找到。',
   )
+  if (python && (onPath || bundled)) {
+    lines.push(
+      '- Python 逐帧渲染可用内置 qy_render（需 psutil），自动分段续渲并按实测峰值调度。在脚本主入口调用 ' +
+        'qy_render.render(frame, output, size=(宽,高), fps=帧率, frames=帧数, inputs=源码和素材文件路径列表, key=影响画面的参数)。' +
+        '顶层函数 frame(i) 按帧号返回 RGBA 字节或 uint8 数组；输出无声 MP4，最后单独合成音频。',
+    )
+  }
   if (office) lines.push(officeLine(office, mode))
 
   const hfHome = process.env.HF_HOME ?? join(homedir(), '.cache', 'huggingface')

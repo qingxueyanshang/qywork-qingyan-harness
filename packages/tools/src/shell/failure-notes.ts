@@ -11,7 +11,7 @@
  */
 
 import { accessSync, constants, existsSync, readFileSync, realpathSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { freemem, homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { globalPythonDir, globalScopeRoot } from '@qywork/agent'
 import { defaultMaskPaths } from '../process/sandbox.ts'
@@ -44,6 +44,13 @@ const TEMP_DIRS = ['/tmp', '/private/tmp', '/private/var/folders', '/var/folders
 
 /** 失败说明，以「。」开头；没有可确定的原因时为空串。 */
 export function failureNote(exitCode: number, stderr: string, ctx: FailureContext): string {
+  if (
+    /^(?:OpenBLAS error: Memory allocation (?:still )?failed\b|(?:numpy\.\S+\._Array|builtins\.)?MemoryError(?:\s*$|:))/m.test(
+      stderr,
+    )
+  ) {
+    return `。内存分配失败，命令结束时可用物理内存约 ${(freemem() / 2 ** 30).toFixed(1)} GiB。改为单进程分批处理，减少每批数据量，避免同时保留全部帧。`
+  }
   const text = arch(stderr, ctx) ?? missingModule(stderr, ctx) ?? notFound(exitCode, stderr, ctx)
   if (text) return `。${text}`
   const denied = sandboxDenied(stderr, ctx)

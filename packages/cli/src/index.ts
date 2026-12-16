@@ -417,12 +417,7 @@ async function runServe(args: string[]): Promise<number> {
   startupStage('创建命令进程')
 
   /*
-   * **必须在 `serve()` 之前执行**。
-   *
-   * Windows 上句柄会被继承：端口绑定之后再 spawn 的进程都会继承该监听
-   * socket，而命令派生的后台服务存活时间长于 sidecar，因此 sidecar 退出之后
-   * 端口仍被占用（实测记录与分析见 `tools/runner.ts` 的模块注释）。
-   * runner 在绑定端口之前创建，它及其后代进程都不持有该句柄。
+   * 首次启动早于 `serve()`，避免继承监听句柄。执行器异常退出时由下一条新命令触发恢复。
    *
    * `process.execPath` 是 Bun 运行时，入口脚本必须一并传入：源码运行时是 `index.ts`，
    * 安装后是脚本目录中的 `index.js`。
@@ -495,7 +490,9 @@ async function runServe(args: string[]): Promise<number> {
   process.stderr.write(`\n${BOLD}qy serve${RESET} 已启动\n`)
   for (const p of problems) process.stderr.write(`\n${YELLOW}⚠${RESET} ${p}\n`)
   process.stderr.write(`  工作区  ${handle.workspaceRoot}\n`)
-  process.stderr.write(`  本机    ${local}/#t=${handle.token}\n`)
+  // 桌面外壳保存 stderr 用于崩溃诊断。仅手动启动的交互终端显示配对链接。
+  const showLink = !flags.printToken && !flags.credentialsStdin && isatty(2)
+  process.stderr.write(`  本机    ${showLink ? `${local}/#t=${handle.token}` : local}\n`)
   process.stderr.write(`${DIM}按 Ctrl-C 停止服务${RESET}\n`)
 
   await new Promise<void>((done) => {

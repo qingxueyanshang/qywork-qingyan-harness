@@ -270,6 +270,35 @@ describe('json：供脚本读取', () => {
 })
 
 describe('诊断导出', () => {
+  test('历史退出信息中的本机配对链接在两种 JSON 导出中脱敏，保留故障证据', () => {
+    const { store, conversationId } = fixture()
+    const value = '1b'.repeat(32)
+    const stderrTail = `本机    http://127.0.0.1:7717/#t=${value}\n错误：命令执行器已退出`
+    const interruption = { source: 'desktop_sidecar', exitCode: 1, stderrTail }
+    store.db
+      .query('UPDATE runs SET interruption_detail = ? WHERE conversation_id = ?')
+      .run(JSON.stringify(interruption), conversationId)
+    try {
+      for (const text of [
+        exportConversationDiagnostics(store, conversationId, { providers: {} }),
+        exportConversation(store, blobs, conversationId, 'json'),
+      ]) {
+        expect(text).not.toContain(value)
+        expect(JSON.parse(text).runs[0].interruption).toMatchObject({
+          exitCode: 1,
+          stderrTail: '本机    http://127.0.0.1:7717/[REDACTED]\n错误：命令执行器已退出',
+        })
+      }
+      expect(
+        store.db
+          .query('SELECT interruption_detail FROM runs WHERE conversation_id = ?')
+          .get(conversationId),
+      ).toEqual({ interruption_detail: JSON.stringify(interruption) })
+    } finally {
+      store.close()
+    }
+  })
+
   test('局部账表读取失败时仍导出其余证据，并明确指出缺失段', () => {
     const { store, conversationId } = fixture()
     try {

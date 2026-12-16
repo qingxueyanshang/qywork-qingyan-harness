@@ -73,8 +73,7 @@ export interface GuardedSpawn {
    * 两条输出流、退出码与 pid，满足 `collectProcess` 和 `killTree` 的需要。
    *
    * 该字段有两个实现：本进程直接 spawn 的 `Bun.Subprocess`，以及由 runner
-   * 代为执行的进程（`runner.ts`）。后者用于确定父进程：命令必须运行在一个
-   * 先于监听端口启动的进程之下，否则其派生的后台服务会继承并占用监听端口。
+   * 代为执行的进程（`runner.ts`）。有执行器时始终由其创建子进程，恢复期间也不改为直接启动。
    */
   proc: ProcessLike
   sandbox: SandboxStatus
@@ -154,18 +153,26 @@ export async function spawnGuarded(input: GuardedSpawnInput): Promise<GuardedSpa
       ? { ...status, active: false, reason: '本次调用显式不使用沙箱（插件 exec 使用独立隔离）' }
       : status
 
-  /**
-   * 脚本文件的生命周期与进程一致：进程退出后删除。
-   *
-   * 不在返回前删除：此时命令尚未开始读取。删除失败也不抛出异常：临时目录中残留一个数百字节
-   * 的文件，好于因清理失败把一次成功的命令报告为失败。
-   */
-  const sweep = (proc: { exited: Promise<unknown> }): void => {
-    if (!scriptPath) return
-    void proc.exited.then(() => rm(scriptPath, { force: true }).catch(() => {}))
+  // 启动失败与执行器中断均须删除临时脚本。清理不改变调用方收到的原始退出结果。
+  const removeScript = async () => {
+    if (scriptPath) await rm(scriptPath, { force: true }).catch(() => {})
   }
+  try {
+    const started = await launch(argv, input, effective, isWindows)
+    if (scriptPath) void started.proc.exited.then(removeScript, removeScript)
+    return started
+  } catch (error) {
+    await removeScript()
+    throw error
+  }
+}
 
-  // 有 runner 时由它担任父进程（理由见 `runner.ts` 的模块注释）。
+async function launch(
+  argv: string[],
+  input: GuardedSpawnInput,
+  effective: SandboxStatus,
+  isWindows: boolean,
+): Promise<GuardedSpawn> {
   if (runner) {
     const proc = await runner.spawn({
       argv,
@@ -174,7 +181,6 @@ export async function spawnGuarded(input: GuardedSpawnInput): Promise<GuardedSpa
       detached: !isWindows,
       input: input.input === true,
     })
-    sweep(proc)
     return { proc, sandbox: effective, input: proc.input }
   }
 
@@ -202,7 +208,6 @@ export async function spawnGuarded(input: GuardedSpawnInput): Promise<GuardedSpa
   } as Bun.SpawnOptions.OptionsObject<'pipe' | 'ignore', 'pipe', 'pipe'>
 
   const proc = Bun.spawn(argv, opts)
-  sweep(proc)
   return {
     proc,
     sandbox: effective,

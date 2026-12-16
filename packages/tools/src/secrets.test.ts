@@ -397,6 +397,17 @@ describe('按形状脱敏', () => {
     expect(out).toBe(`前${REDACTED}后`)
   })
 
+  test('本机服务令牌在输出分片之间仍脱敏，普通时间锚点不受影响', () => {
+    const value = 'a1'.repeat(32)
+    const log = `本机 http://127.0.0.1:7717/#t=${value}\nQYWORK_TOKEN=${value}\n`
+    const stream = createStreamRedactor(bare)
+    let out = ''
+    for (let i = 0; i < log.length; i += 9) out += stream.push(log.slice(i, i + 9))
+    out += stream.flush()
+    expect(out).toBe(`本机 http://127.0.0.1:7717/${REDACTED}\n${REDACTED}\n`)
+    expect(redactSecrets('clip.mp4#t=16', bare)).toBe('clip.mp4#t=16')
+  })
+
   test('各服务商 token 的形状', () => {
     for (const t of [
       'sk-abcdefghijklmnopqrstuvwxyz0123',

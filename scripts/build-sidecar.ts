@@ -155,7 +155,9 @@ async function main(): Promise<number> {
 
   // 脚本目录先清空：资源文件名带内容哈希，不清空时历次构建的文件都会进入安装包。
   await rm(scriptDir, { recursive: true, force: true })
-  await mkdir(scriptDir, { recursive: true })
+  const python = join(scriptDir, 'python')
+  await mkdir(python, { recursive: true })
+  await copyFile(join(ROOT, 'packages/tools/src/python/qy_render.py'), join(python, 'qy_render.py'))
   await rm(runtime, { force: true })
 
   process.stdout.write(`构建 sidecar → ${scriptDir}\n`)

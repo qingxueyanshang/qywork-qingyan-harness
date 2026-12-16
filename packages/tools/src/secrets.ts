@@ -232,6 +232,7 @@ export function redactByShape(text: string): string {
  * 变量里」这类说明文字也会被屏蔽，文字因此残缺。
  */
 export const CREDENTIAL_SHAPES: readonly { name: string; pattern: RegExp }[] = [
+  { name: '本机服务令牌', pattern: /(?:#t=|QYWORK_TOKEN=)[0-9a-f]{64}\b/gi },
   {
     name: 'PEM 私钥',
     // 整块替换，不只替换起始行：私钥正文没有固定特征，保留正文等于没有屏蔽。

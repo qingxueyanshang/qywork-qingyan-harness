@@ -1,24 +1,14 @@
 /**
- * 命令运行在一个先于监听端口创建的子进程中。
- *
- * **必须如此的原因。** Windows 上句柄会被继承：`qy serve` 绑定端口之后再 spawn 的任何进程，都会
- * 获得该监听 socket 的一份句柄。命令自行派生的后台服务（如 `run.ps1 start`）存活时间比 sidecar 长，
- * 因此 **sidecar 退出之后端口仍被持有**：连接表中记录的仍是已退出的 PID，现象是「端口无人占用
- * 却无法启动」。
- *
- * 实测过六种写法（detached、windowsHide、`node:child_process`、`node:http` 监听、`reusePort`），
- * 只要先监听后派生，端口一律被占用；**先 spawn 子进程再开始监听是唯一可行的做法**。
- *
- * 本模块即实现这一做法：**在 `serve()` 之前**启动 runner，之后所有 `run_command` 都由它 spawn。
- * runner 创建时监听 socket 尚不存在，因此它及其后代进程都不持有该句柄，无论存活多久都不会占用端口。
+ * 命令通过独立的执行器启动，避免创建进程阻塞服务。初次启动先于端口监听，
+ * Windows 上命令及其常驻后代不得持有服务的监听句柄。
  *
  * **边界**：
  * - **没有 runner 时直接 spawn**（`qy exec` 一次性执行、测试进程均属此类）。
  *   这些进程中没有监听 socket，没有可继承的句柄，无需经由 runner。
  * - runner 只转发字节，不解析命令、不判定权限：裁决在 `policy.ts`，沙箱在
  *   `spawnGuarded`，这里只负责决定由谁作为父进程。
- * - runner 退出后直接抛出错误，不自动重启：重启意味着「哪些命令仍在运行」的记录需要随之重建，
- *   而那是第二套生命周期。无法执行命令时直接报错，不静默改用其他方式。
+ * - 执行器异常退出时结束其持有的调用。下次启动命令时才重建执行器，不重发旧命令。
+ *   显式停止后不再重建。
  */
 
 import { killTree } from './process/tree.ts'
@@ -139,7 +129,7 @@ const B64 = {
 }
 
 /**
- * 启动一个 runner 子进程。**必须在绑定端口之前调用**，否则它同样会获得该句柄。
+ * 启动命令执行器。初次启动在绑定监听端口之前。
  *
  * `argv` 由调用方提供：从源码直接运行时为 `[bun, <入口>.ts, 'runner']`，打包后为
  * `[qy, 'runner']`。本模块不推测自身的安装方式。
@@ -147,68 +137,78 @@ const B64 = {
 export function startCommandRunner(argv: string[]): CommandRunner {
   const pending = new Map<number, Pending>()
   let next = 1
-  let dead: Error | null = null
+  let stopped = false
 
   /** 退出码与两条流都结束后才删除该记录，否则后到达的消息无法找到对应的调用。 */
   const reap = (id: number, p: Pending): void => {
     if (p.exited && !p.streams.out && !p.streams.err) pending.delete(id)
   }
 
-  const child = Bun.spawn(argv, {
-    stdin: 'ignore',
-    stdout: 'inherit',
-    stderr: 'inherit',
-    /*
-     * Windows 上非 detached 的子进程加入父进程的作业对象，父进程结束即被一并终止：sidecar 崩溃时 runner
-     * 随之结束，`leave` 不执行，运行中命令的 shell 被终止而它启动的程序继续运行。detached 的 runner
-     * 没有控制台，它启动的进程须带 `windowsHide`，见 `runCommandRunner`。
-     */
-    detached: process.platform === 'win32',
-    ipc(raw) {
-      const msg = raw as Reply
-      const p = pending.get(msg.id)
-      if (!p) return
-      if (msg.t === 'pid') p.pid(msg.pid)
-      else if (msg.t === 'out' || msg.t === 'err') p.streams[msg.t]?.enqueue(B64.decode(msg.d))
-      else if (msg.t === 'eof') {
-        closeQuietly(p.streams[msg.ch])
-        p.streams[msg.ch] = null
-        reap(msg.id, p)
-      } else if (msg.t === 'fail') {
-        pending.delete(msg.id)
-        p.reject(new Error(msg.message))
-      } else {
-        /*
-         * **进程退出时不关闭流。**
-         *
-         * 关闭后读端立即收到 EOF，「进程已退出但后代仍持有写端」这一状态
-         * 在直接 spawn 的路径上可见、在 runner 路径上永远不可见：
-         * `collectProcess` 的 `backgroundHeld` 因此始终为 false，
-         * 而它是「后台仍有进程在运行」这一提示的唯一来源。
-         * 何时结束读取由读端决定（`collectProcess` 排空时限到达即 cancel），这里只如实转发。
-         */
-        p.exited = true
-        p.settle(msg.code)
-        reap(msg.id, p)
-      }
-    },
-    onExit() {
-      dead = new Error('命令 runner 已退出')
-      for (const [, p] of pending) {
-        closeQuietly(p.streams.out)
-        closeQuietly(p.streams.err)
-        p.reject(dead)
-      }
-      pending.clear()
-    },
-  })
+  function launch() {
+    return Bun.spawn(argv, {
+      stdin: 'ignore',
+      stdout: 'inherit',
+      stderr: 'inherit',
+      /*
+       * Windows 上非 detached 的子进程加入父进程的作业对象，父进程结束即被一并终止：sidecar 崩溃时 runner
+       * 随之结束，`leave` 不执行，运行中命令的 shell 被终止而它启动的程序继续运行。detached 的 runner
+       * 没有控制台，它启动的进程须带 `windowsHide`，见 `runCommandRunner`。
+       */
+      detached: process.platform === 'win32',
+      ipc(raw) {
+        const msg = raw as Reply
+        const p = pending.get(msg.id)
+        if (!p) return
+        if (msg.t === 'pid') p.pid(msg.pid)
+        else if (msg.t === 'out' || msg.t === 'err') p.streams[msg.t]?.enqueue(B64.decode(msg.d))
+        else if (msg.t === 'eof') {
+          closeQuietly(p.streams[msg.ch])
+          p.streams[msg.ch] = null
+          reap(msg.id, p)
+        } else if (msg.t === 'fail') {
+          pending.delete(msg.id)
+          p.reject(new Error(msg.message))
+        } else {
+          /*
+           * **进程退出时不关闭流。**
+           *
+           * 关闭后读端立即收到 EOF，「进程已退出但后代仍持有写端」这一状态
+           * 在直接 spawn 的路径上可见、在 runner 路径上永远不可见：
+           * `collectProcess` 的 `backgroundHeld` 因此始终为 false，
+           * 而它是「后台仍有进程在运行」这一提示的唯一来源。
+           * 何时结束读取由读端决定（`collectProcess` 排空时限到达即 cancel），这里只如实转发。
+           */
+          p.exited = true
+          p.settle(msg.code)
+          reap(msg.id, p)
+        }
+      },
+      onExit(proc, code, signal) {
+        if (active !== proc) return
+        active = null
+        const reason = signal ? `信号 ${signal}` : `退出码 ${code ?? '未知'}`
+        const error = new Error(`命令执行器已退出（${reason}）`)
+        for (const [, p] of pending) {
+          closeQuietly(p.streams.out)
+          closeQuietly(p.streams.err)
+          p.reject(error)
+        }
+        pending.clear()
+      },
+    })
+  }
 
-  const send = (req: Request) => child.send(req)
-
+  let active: ReturnType<typeof launch> | null = launch()
   return {
     async spawn(input) {
-      if (dead) throw dead
+      if (stopped) throw new Error('命令执行器已停止')
+      // 首次 await 前同步完成替换；并发请求共用一个执行器。旧句柄不能向新进程发送控制消息。
+      active ??= launch()
+      const child = active
       const id = next++
+      const send = (req: Request) => {
+        if (active === child && pending.has(id)) child.send(req)
+      }
       const streams: Pending['streams'] = { out: null, err: null }
       // 读端放弃读取时通知 runner 停止转发该流。只发送一次：置为 null 之后
       // 该流不会再次 cancel。
@@ -246,15 +246,20 @@ export function startCommandRunner(argv: string[]): CommandRunner {
           exited.resolve(code)
         },
       })
-      send({
-        t: 'spawn',
-        id,
-        argv: input.argv,
-        ...(input.cwd ? { cwd: input.cwd } : {}),
-        ...(input.env ? { env: input.env } : {}),
-        detached: input.detached,
-        input: input.input === true,
-      })
+      try {
+        send({
+          t: 'spawn',
+          id,
+          argv: input.argv,
+          ...(input.cwd ? { cwd: input.cwd } : {}),
+          ...(input.env ? { env: input.env } : {}),
+          detached: input.detached,
+          input: input.input === true,
+        })
+      } catch (error) {
+        pending.delete(id)
+        throw error
+      }
 
       const pid = await pidReady.promise
       return {
@@ -276,7 +281,8 @@ export function startCommandRunner(argv: string[]): CommandRunner {
       }
     },
     stop() {
-      child.kill()
+      stopped = true
+      active?.kill()
     },
   }
 }

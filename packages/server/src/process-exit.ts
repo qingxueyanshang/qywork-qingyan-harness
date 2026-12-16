@@ -14,22 +14,48 @@ function finiteNumber(value: unknown): number | null {
 }
 
 /**
- * 解析 `previousExit`：`{ kind, observedAtMs, code, signal, stderrTail }`。
- * 缺少可信的种类或时间时返回 undefined：不能把普通启动记为崩溃恢复。
+ * 退出事实按进程归属。缺少进程编号、种类或时间时不能据此判断崩溃来源。
  */
 export function processExitObservationOf(value: unknown): ProcessExitObservation | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
   const fields = value as Record<string, unknown>
   const observedAt = finiteNumber(fields.observedAtMs)
-  if (!KINDS.has(fields.kind) || observedAt === null) return undefined
-  return {
+  const ownerPid = finiteNumber(fields.pid)
+  if (
+    !KINDS.has(fields.kind) ||
+    observedAt === null ||
+    ownerPid === null ||
+    !Number.isSafeInteger(ownerPid) ||
+    ownerPid <= 0
+  )
+    return undefined
+  const memory = fields.memoryAtExit as Record<string, unknown> | undefined
+  const availableBytes = finiteNumber(memory?.availableBytes)
+  const physicalBytes = finiteNumber(memory?.physicalBytes)
+  const committedBytes = finiteNumber(memory?.committedBytes)
+  const commitLimitBytes = finiteNumber(memory?.commitLimitBytes)
+  const result: ProcessExitObservation = {
     source: 'desktop_sidecar',
+    ownerPid,
     observedAt,
     exitKind: fields.kind as ProcessExitObservation['exitKind'],
     exitCode: finiteNumber(fields.code),
     signal: finiteNumber(fields.signal),
     stderrTail: typeof fields.stderrTail === 'string' ? fields.stderrTail.trim() || null : null,
   }
+  if (
+    availableBytes !== null &&
+    availableBytes >= 0 &&
+    physicalBytes !== null &&
+    physicalBytes > 0 &&
+    committedBytes !== null &&
+    committedBytes >= 0 &&
+    commitLimitBytes !== null &&
+    commitLimitBytes > 0
+  ) {
+    result.memoryAtExit = { availableBytes, physicalBytes, committedBytes, commitLimitBytes }
+  }
+  return result
 }
 
 /** 原生层无法读取 provider 配置；到 server 持久化边界才有完整的凭证集，可据此安全脱敏。 */

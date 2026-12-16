@@ -123,6 +123,7 @@ describe('崩溃恢复', () => {
 
     recoverStaleRuns(store, {
       source: 'desktop_sidecar',
+      ownerPid: process.pid,
       observedAt: 1_725_000_000_000,
       exitKind: 'terminated',
       exitCode: -1_073_741_819,
@@ -140,6 +141,38 @@ describe('崩溃恢复', () => {
       stderrTail: 'panic at packages/server/src/server.ts:173',
       ambiguousToolExecution: false,
     })
+    store.close()
+  })
+
+  test('Windows 快速失败保留原始退出码和系统内存，仅归属相同进程的轮次', () => {
+    const { store, ws, conv } = fresh()
+    const run = newRun(store, ws, conv)
+    const other = newRun(store, ws, conv)
+    store.db.query('UPDATE runs SET owner_pid = NULL WHERE id = ?').run(other.id)
+    const memoryAtExit = {
+      availableBytes: 256,
+      physicalBytes: 8192,
+      committedBytes: 10240,
+      commitLimitBytes: 16384,
+    }
+    recoverStaleRuns(store, {
+      source: 'desktop_sidecar',
+      ownerPid: process.pid,
+      observedAt: Date.now(),
+      exitKind: 'terminated',
+      exitCode: -1073740791,
+      signal: null,
+      stderrTail: null,
+      memoryAtExit,
+    })
+    const recovered = getRun(store, run.id)!
+    expect(recovered.interruption).toMatchObject({ exitCode: -1073740791, memoryAtExit })
+    expect(recovered.errorMessage).toContain('0xC0000409')
+    expect(recovered.errorMessage).not.toContain('内存不足')
+    const unrelated = getRun(store, other.id)!
+    expect(unrelated.interruption?.source).toBe('orphan_recovery')
+    expect(unrelated.interruption?.memoryAtExit).toBeUndefined()
+    expect(unrelated.errorMessage).not.toContain('exit code')
     store.close()
   })
 
