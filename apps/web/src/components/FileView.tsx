@@ -22,7 +22,7 @@ import {
   topLine,
 } from '../lib/editor.ts'
 import type { OfficeFormat } from '../lib/file-search.ts'
-import { renderMarkdown } from '../lib/markdown.ts'
+import { markdownImagePaths, renderMarkdown } from '../lib/markdown.ts'
 import { loaded, suspendUntil } from '../lib/resource.ts'
 import {
   absPath,
@@ -66,6 +66,11 @@ interface PreviewResult {
   entries?: string[]
   /** 图片的原图像素宽高，文件头不可读时缺省。 */
   pixels?: { w: number; h: number }
+  /**
+   * Markdown 文件另附：内嵌工作区图片的修改时间（工作区相对路径 → mtime），无法取得的路径不列出。
+   * 用作图片地址的版本，见 `markdownImageVersions`。
+   */
+  images?: Readonly<Record<string, number>>
   truncated: boolean
   note?: string
 }
@@ -87,7 +92,12 @@ export default function FileView(props: { path: string; refresh?: number }) {
   // 因此发起新一轮不会把「摘要从非空变为空」误判为一次磁盘改动。
   const [result] = createResource(
     () => `${props.path}:${props.refresh ?? 0}`,
-    () => client.api<PreviewResult>(`/api/files/preview?path=${encodeURIComponent(props.path)}`),
+    async () => {
+      const r = await client.api<PreviewResult>(
+        `/api/files/preview?path=${encodeURIComponent(props.path)}`,
+      )
+      return r.language === 'markdown' ? { ...r, images: await markdownImageVersions(r) } : r
+    },
   )
   suspendUntil(() => !result.loading, null)
 
@@ -224,7 +234,7 @@ export default function FileView(props: { path: string; refresh?: number }) {
                     content={r().content ?? ''}
                     path={r().path}
                     root={r().root}
-                    version={`${r().mtime}.${props.refresh ?? 0}`}
+                    images={r().images}
                     onRendered={rendered}
                   />
                 </Match>
@@ -326,26 +336,65 @@ function SvgSource(props: { path: string; mtime: number; zoom: number }) {
 }
 
 /**
+ * Markdown 内嵌工作区图片的修改时间（工作区相对路径 → mtime），与预览结果一并取得，用作图片地址的版本。
+ *
+ * 版本取图片自己的修改时间，与图片预览相同：只有该图片改写后地址才变。不要把文件页的失效序号写进地址：
+ * 窗口获得焦点或工作区任何文件改动都会换地址、重写渲染结果，内嵌图片随之重新加载。
+ * 无法取得的路径不列出（已删除、读取失败）：地址用空版本，服务端对空版本不长期缓存。
+ */
+async function markdownImageVersions(r: PreviewResult): Promise<Record<string, number>> {
+  const root = r.root ?? workspace()?.root ?? ''
+  const slash = r.path.lastIndexOf('/')
+  const dir = slash < 0 ? '' : r.path.slice(0, slash)
+  const paths = markdownImagePaths(r.content ?? '', { dir, root })
+  const mtimes = await Promise.all(
+    paths.map(async (path) => {
+      try {
+        const url = r.root ? `${r.root.replace(/[/\\]+$/, '')}/${path}` : path
+        const info = await client.api<{ mtime: number }>(
+          `/api/files/preview?path=${encodeURIComponent(url)}`,
+        )
+        return Number.isFinite(info.mtime) ? ([path, info.mtime] as const) : null
+      } catch {
+        // 单张图片无法读取（已删除、无权限等）不影响正文：不给出地址版本即可。
+        return null
+      }
+    }),
+  )
+  const versions: Record<string, number> = {}
+  for (const entry of mtimes) if (entry) versions[entry[0]] = entry[1]
+  return versions
+}
+
+/**
  * Markdown 的渲染结果。链接点击由根节点的 `openLink` 处理；相对地址按文件所在目录解析，
- * 工作区内的图片以直链内嵌。直链的版本 `version` 包含文件页的失效序号：只取 Markdown 自身的修改时间时，
- * 图片被改写而 Markdown 未改写，仍显示原图。`onRendered` 在每次写入渲染结果后调用。
+ * 工作区内的图片以直链内嵌，地址版本取各图片自己的修改时间 `images`（见 `markdownImageVersions`）。
+ * `onRendered` 在每次写入渲染结果后调用。
  */
 function MarkdownView(props: {
   content: string
   path: string
-  version: string
   root: string | undefined
+  images: Readonly<Record<string, number>> | undefined
   onRendered: () => void
 }) {
+  // 每次重新获取预览的结果对象都是新的：先取成字符串，值未变时下述 memo 不通知，html 不重算。
+  const content = createMemo(() => props.content)
+  const path = createMemo(() => props.path)
+  const root = createMemo(() => props.root)
+  const images = createMemo(() => JSON.stringify(props.images ?? {}))
   const html = createMemo(() => {
-    const slash = props.path.lastIndexOf('/')
-    return renderMarkdown(props.content, {
-      dir: slash < 0 ? '' : props.path.slice(0, slash),
-      root: props.root ?? workspace()?.root ?? '',
-      url: (path) =>
+    const versions: Readonly<Record<string, number>> = JSON.parse(images())
+    const at = path()
+    const slash = at.lastIndexOf('/')
+    const absolute = root()
+    return renderMarkdown(content(), {
+      dir: slash < 0 ? '' : at.slice(0, slash),
+      root: absolute ?? workspace()?.root ?? '',
+      url: (asset) =>
         client.fileUrl(
-          props.root ? `${props.root.replace(/[/\\]+$/, '')}/${path}` : path,
-          props.version,
+          absolute ? `${absolute.replace(/[/\\]+$/, '')}/${asset}` : asset,
+          versions[asset] ?? '',
         ),
     })
   })

@@ -158,6 +158,44 @@ export interface MarkdownFile {
 }
 
 /**
+ * 相对地址前补文件所在目录；绝对路径、网址与锚点原样返回。
+ * 目录按段转义后再拼接：`localPath` 会对整个地址解码一次，目录名中的 `%` 不转义时会被误解码。
+ */
+function resolveHref(href: string, dir: string): string {
+  const path = localPath(href)
+  if (!dir || !path || absoluteFilePath(path)) return href
+  if (absoluteFilePath(dir)) return `${fileUrl(`${dir}/`).href}${href}`
+  return `${dir.split('/').map(encodeURIComponent).join('/')}/${href}`
+}
+
+/** 会内嵌显示的工作区图片：工作区相对路径；网址、页内锚点、工作区外与无法解析的地址为 `null`。 */
+function embeddedImage(href: string, file: Pick<MarkdownFile, 'dir' | 'root'>): string | null {
+  if (!localPath(href)) return null
+  return workspaceFile(resolveHref(href, file.dir), file.root)
+}
+
+/**
+ * Markdown 会内嵌显示的工作区图片路径（工作区相对、已规范化；判定与 `renderMarkdown` 的图片渲染相同）。
+ * 供调用方在渲染前取得这些图片的版本（修改时间）。只收集路径，不生成 HTML。
+ */
+export function markdownImagePaths(
+  source: string,
+  file: Pick<MarkdownFile, 'dir' | 'root'>,
+): string[] {
+  // Markdown 的图片 token 都以 `![` 开头：不含时不解析，避免普通文档每次刷新多做一次整篇解析。
+  if (!source.includes('![')) return []
+  const paths = new Set<string>()
+  const renderer = new Renderer()
+  renderer.image = (token) => {
+    const inside = embeddedImage(token.href, file)
+    if (inside) paths.add(inside)
+    return ''
+  }
+  marked.parse(source, { renderer, async: false })
+  return [...paths]
+}
+
+/**
  * 创建渲染器。
  *
  * 每次渲染都新建：`Parser` 会把当次的 options 设置到 `marked.Renderer` 上，
@@ -165,17 +203,7 @@ export interface MarkdownFile {
  */
 function makeRenderer(ready: boolean, file?: MarkdownFile): Renderer {
   const renderer = new Renderer()
-
-  /**
-   * 相对地址前补文件所在目录；绝对路径、网址与锚点原样返回。
-   * 目录按段转义后再拼接：`localPath` 会对整个地址解码一次，目录名中的 `%` 不转义时会被误解码。
-   */
-  const resolve = (href: string): string => {
-    const path = localPath(href)
-    if (!file?.dir || !path || absoluteFilePath(path)) return href
-    if (absoluteFilePath(file.dir)) return `${fileUrl(`${file.dir}/`).href}${href}`
-    return `${file.dir.split('/').map(encodeURIComponent).join('/')}/${href}`
-  }
+  const dir = file?.dir ?? ''
 
   renderer.code = ({ text, lang }) => {
     const language = (lang ?? '').trim().toLowerCase()
@@ -205,7 +233,7 @@ function makeRenderer(ready: boolean, file?: MarkdownFile): Renderer {
   // 外部链接一律在新窗口打开并断开 opener：模型提供的链接不可信。
   renderer.link = ({ href, title, text }) => {
     const t = title ? ` title="${escapeHtml(title)}"` : ''
-    return `<a href="${escapeHtml(resolve(href ?? ''))}"${t} target="_blank" rel="noreferrer noopener">${text}</a>`
+    return `<a href="${escapeHtml(resolveHref(href ?? '', dir))}"${t} target="_blank" rel="noreferrer noopener">${text}</a>`
   }
 
   // 本机图片只在提供文件上下文且位于工作区内时内嵌，地址取 `file.url` 的直链。其余显示为路径链接，点击后在右侧预览。
@@ -214,11 +242,10 @@ function makeRenderer(ready: boolean, file?: MarkdownFile): Renderer {
   renderer.image = (token) => {
     const path = localPath(token.href)
     if (!path) return image(token)
-    const href = resolve(token.href)
-    const inside = file && workspaceFile(href, file.root)
+    const inside = file ? embeddedImage(token.href, file) : null
     if (file && inside)
       return `<img src="${escapeHtml(file.url(inside))}" alt="${escapeHtml(token.text)}">`
-    return `<a href="${escapeHtml(href)}" target="_blank" rel="noreferrer noopener">${escapeHtml(path)}</a>`
+    return `<a href="${escapeHtml(resolveHref(token.href, dir))}" target="_blank" rel="noreferrer noopener">${escapeHtml(path)}</a>`
   }
 
   return renderer

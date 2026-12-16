@@ -19,6 +19,12 @@ const MEDIA_ERRORS: Readonly<Record<number, string>> = {
 /** 当前帧可用后显示播放器。加载不能依赖挂载：未显示的分栏要等待同一个播放器就绪。 */
 export function MediaView(props: { kind: 'video' | 'audio'; src: string }) {
   const pending = useContext(RegionPending)
+  /**
+   * 以地址字符串为判据：文件失效序号变化时文件页重新获取预览，结果对象的身份随之更新，
+   * 而同一文件的地址不变。`current` 直接读取 `props.src` 时，每次重新获取都会重建播放器，
+   * 正在播放的媒体回到加载状态。
+   */
+  const source = createMemo(() => props.src)
   const current = createMemo(() => {
     const [state, setState] = createSignal<'loading' | 'ready' | 'failed'>('loading')
     // JSX 模板的克隆在插入前属于非活动文档；在页面文档中创建元素才可在挂起期间加载。
@@ -33,7 +39,7 @@ export function MediaView(props: { kind: 'video' | 'audio'; src: string }) {
     media.preload = 'auto'
     media.onloadeddata = () => setState('ready')
     media.onerror = () => setState('failed')
-    media.src = props.src
+    media.src = source()
     onCleanup(() => {
       media.onloadeddata = null
       media.onerror = null

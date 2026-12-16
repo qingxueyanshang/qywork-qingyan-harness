@@ -26,10 +26,15 @@ let dispose: (() => void) | undefined
 let restoreApi: (() => void) | undefined
 function observeVideoCreation() {
   const create = jest.spyOn(document, 'createElement')
+  const videos = () =>
+    create.mock.results
+      .map((r) => r.value)
+      .filter((el): el is HTMLVideoElement => el instanceof HTMLVideoElement)
   return {
     get video() {
-      return create.mock.results.map((r) => r.value).find((el) => el instanceof HTMLVideoElement)
+      return videos()[0]
     },
+    videos,
     [Symbol.dispose]: () => create.mockRestore(),
   }
 }
@@ -1949,6 +1954,87 @@ describe('文件预览的切换与 PDF', () => {
     expect(src('video.preview-media')).toContain('token=')
     expect(rawCalls).toEqual([])
   })
+
+  /**
+   * 原始失败形状：预览视频期间窗口获得焦点或工作区其他文件发生改动时，文件失效序号递增，
+   * 文件页重新获取预览；结果对象是新的，但文件未变、地址相同。此时播放器被重建，视频回到加载状态。
+   */
+  test('文件未变时重新获取预览不重建视频播放器，修改时间变化后重建', async () => {
+    const store = await import('../lib/store/index.ts')
+    const originalApi = store.client.api
+    let mtime = 1
+    let previews = 0
+    ;(store.client as unknown as { api: (path: string) => Promise<unknown> }).api = async (
+      path: string,
+    ) => {
+      previews += 1
+      const file = decodeURIComponent(path.split('path=')[1] ?? '')
+      return {
+        path: file,
+        kind: 'video',
+        mime: 'video/mp4',
+        size: 20 * 1024 * 1024,
+        mtime,
+        truncated: false,
+      }
+    }
+    restoreApi = () => {
+      ;(store.client as unknown as { api: typeof originalApi }).api = originalApi
+    }
+
+    const { createSignal } = await import('solid-js')
+    const { render } = await import('solid-js/web')
+    const { default: FileView } = await import('./FileView.tsx')
+    const [refresh, setRefresh] = createSignal(0)
+    const host = document.createElement('div')
+    document.body.append(host)
+    dispose = render(
+      () => <FileView path="generated/clip.mp4" refresh={refresh()} />,
+      host as unknown as HTMLElement,
+    )
+    using created = observeVideoCreation()
+    const flush = async () => {
+      for (let i = 0; i < 20; i++) await Promise.resolve()
+    }
+    await waitFor(
+      () => created.video?.src.includes(encodeURIComponent('generated/clip.mp4')) ?? false,
+      () => `html=${host.innerHTML.slice(0, 300)}`,
+    )
+    created.video!.dispatchEvent(new Event('loadeddata'))
+    await flush()
+    const player = created.video!
+    expect(host.querySelector('video.preview-media')).toBe(player)
+
+    // 文件未变：重新获取预览后仍是同一个播放器，不出现加载状态。
+    setRefresh(1)
+    await waitFor(
+      () => previews === 2,
+      () => `previews=${previews}`,
+    )
+    await flush()
+    expect(host.querySelector('video.preview-media')).toBe(player)
+    expect(host.querySelector('.preview-loading')).toBeNull()
+    expect(created.videos()).toHaveLength(1)
+
+    // 文件已改写：地址中的修改时间变化，重建播放器读取新文件。
+    mtime = 2
+    setRefresh(2)
+    await waitFor(
+      () => previews === 3,
+      () => `previews=${previews}`,
+    )
+    await waitFor(
+      () => created.videos().length === 2,
+      () => `videos=${created.videos().length}`,
+    )
+    const next = created.videos()[1]!
+    expect(next.src).toContain('&v=2')
+    expect(host.querySelector('video')).toBeNull()
+    expect(host.querySelector('.preview-loading')).not.toBeNull()
+    next.dispatchEvent(new Event('loadeddata'))
+    await flush()
+    expect(host.querySelector('video.preview-media')).toBe(next)
+  })
 })
 
 describe('文件预览的 Markdown 与归档', () => {
@@ -2017,6 +2103,178 @@ describe('文件预览的 Markdown 与归档', () => {
       () => host.querySelector('.markdown-file h1') !== null,
       () => `html=${host.innerHTML.slice(0, 300)}`,
     )
+  })
+
+  /**
+   * 原始失败形状：文件失效序号只表示「上一份预览可能已过期」，不是文件版本。把它拼进图片地址时，
+   * 窗口获得焦点或无关文件改动也会换图片地址，整段 Markdown 重写、内嵌图片重新加载。
+   */
+  test('Markdown 内嵌图片以自身修改时间作地址版本：文件未变时刷新不重建，图片改写后更新', async () => {
+    const store = await import('../lib/store/index.ts')
+    const originalApi = store.client.api
+    let previews = 0
+    let imageMtime = 21
+    const imageRequests: string[] = []
+    ;(store.client as unknown as { api: (path: string) => Promise<unknown> }).api = async (
+      path: string,
+    ) => {
+      const file = decodeURIComponent(path.split('path=')[1] ?? '')
+      if (file === 'docs/img/a.png') {
+        imageRequests.push(file)
+        return {
+          path: file,
+          kind: 'image',
+          mime: 'image/png',
+          size: 10,
+          mtime: imageMtime,
+          truncated: false,
+        }
+      }
+      previews += 1
+      return {
+        path: 'docs/说明.md',
+        kind: 'text',
+        mime: 'text/markdown',
+        size: 20,
+        mtime: 7,
+        content: '# 标题\n\n![图](img/a.png)\n',
+        language: 'markdown',
+        truncated: false,
+      }
+    }
+    restoreApi = () => {
+      ;(store.client as unknown as { api: typeof originalApi }).api = originalApi
+    }
+
+    const { createSignal } = await import('solid-js')
+    const { render } = await import('solid-js/web')
+    const { default: FileView } = await import('./FileView.tsx')
+    const [refresh, setRefresh] = createSignal(0)
+    const host = document.createElement('div')
+    document.body.append(host)
+    dispose = render(
+      () => <FileView path="docs/说明.md" refresh={refresh()} />,
+      host as unknown as HTMLElement,
+    )
+    const flush = async () => {
+      for (let i = 0; i < 20; i++) await Promise.resolve()
+    }
+    const img = () => host.querySelector('.markdown-file img')
+    await waitFor(
+      () => (img()?.getAttribute('src') ?? '').includes('&v=21'),
+      () => `html=${host.innerHTML.slice(0, 300)}`,
+    )
+    expect(imageRequests).toEqual(['docs/img/a.png'])
+    const first = img()!
+    expect(first.getAttribute('src')).toContain(`path=${encodeURIComponent('docs/img/a.png')}`)
+
+    // 文件没有变化（如窗口重新获得焦点）：重新获取预览与图片修改时间，但地址与 DOM 保持不变。
+    setRefresh(1)
+    await waitFor(
+      () => previews === 2 && imageRequests.length === 2,
+      () => `previews=${previews} images=${imageRequests.length}`,
+    )
+    await flush()
+    expect(host.querySelector('.markdown-file img')).toBe(first)
+    expect(first.getAttribute('src')).toContain('&v=21')
+
+    // 图片被改写：地址版本换成新的修改时间，渲染结果随之重建。
+    imageMtime = 22
+    setRefresh(2)
+    await waitFor(
+      () => (host.querySelector('.markdown-file img')?.getAttribute('src') ?? '').includes('&v=22'),
+      () => `html=${host.innerHTML.slice(0, 300)}`,
+    )
+    expect(host.querySelector('.markdown-file img')).not.toBe(first)
+  })
+
+  test('内嵌图片的修改时间读取失败时仍显示正文，图片地址用空版本', async () => {
+    const store = await import('../lib/store/index.ts')
+    const originalApi = store.client.api
+    ;(store.client as unknown as { api: (path: string) => Promise<unknown> }).api = async (
+      path: string,
+    ) => {
+      const file = decodeURIComponent(path.split('path=')[1] ?? '')
+      if (file === 'docs/img/a.png') throw new Error('图片不存在')
+      return {
+        path: 'docs/说明.md',
+        kind: 'text',
+        mime: 'text/markdown',
+        size: 20,
+        mtime: 7,
+        content: '# 标题\n\n![图](img/a.png)\n',
+        language: 'markdown',
+        truncated: false,
+      }
+    }
+    restoreApi = () => {
+      ;(store.client as unknown as { api: typeof originalApi }).api = originalApi
+    }
+
+    const { render } = await import('solid-js/web')
+    const { default: FileView } = await import('./FileView.tsx')
+    const host = document.createElement('div')
+    document.body.append(host)
+    dispose = render(() => <FileView path="docs/说明.md" />, host as unknown as HTMLElement)
+    await waitFor(
+      () => host.querySelector('.markdown-file h1') !== null,
+      () => `html=${host.innerHTML.slice(0, 300)}`,
+    )
+    const src = host.querySelector('.markdown-file img')?.getAttribute('src') ?? ''
+    expect(src).toContain(`path=${encodeURIComponent('docs/img/a.png')}`)
+    expect(src).toContain('&v=&')
+  })
+
+  test('带工作区根的绝对路径 Markdown 预览按同一路径取得图片修改时间', async () => {
+    const store = await import('../lib/store/index.ts')
+    const originalApi = store.client.api
+    const imageRequests: string[] = []
+    ;(store.client as unknown as { api: (path: string) => Promise<unknown> }).api = async (
+      path: string,
+    ) => {
+      const file = decodeURIComponent(path.split('path=')[1] ?? '')
+      if (file === 'D:/其他项目/img/a.png') {
+        imageRequests.push(file)
+        return {
+          path: file,
+          kind: 'image',
+          mime: 'image/png',
+          size: 10,
+          mtime: 31,
+          truncated: false,
+        }
+      }
+      return {
+        path: 'D:/其他项目/docs/说明.md',
+        root: 'D:/其他项目',
+        kind: 'text',
+        mime: 'text/markdown',
+        size: 20,
+        mtime: 7,
+        content: '# 标题\n\n![图](../img/a.png)\n',
+        language: 'markdown',
+        truncated: false,
+      }
+    }
+    restoreApi = () => {
+      ;(store.client as unknown as { api: typeof originalApi }).api = originalApi
+    }
+
+    const { render } = await import('solid-js/web')
+    const { default: FileView } = await import('./FileView.tsx')
+    const host = document.createElement('div')
+    document.body.append(host)
+    dispose = render(
+      () => <FileView path="D:/其他项目/docs/说明.md" />,
+      host as unknown as HTMLElement,
+    )
+    const src = () => host.querySelector('.markdown-file img')?.getAttribute('src') ?? ''
+    await waitFor(
+      () => src().includes('&v=31'),
+      () => `html=${host.innerHTML.slice(0, 300)}`,
+    )
+    expect(imageRequests).toEqual(['D:/其他项目/img/a.png'])
+    expect(src()).toContain(`path=${encodeURIComponent('D:/其他项目/img/a.png')}`)
   })
 
   test('非 Markdown 的文本不显示预览与源码切换，只有缩放', async () => {

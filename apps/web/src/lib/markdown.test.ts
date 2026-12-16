@@ -12,7 +12,12 @@
 
 import { describe, expect, test } from 'bun:test'
 import hljs from 'highlight.js/lib/common'
-import { createStreamRenderer, highlightReady, renderMarkdown } from './markdown.ts'
+import {
+  createStreamRenderer,
+  highlightReady,
+  markdownImagePaths,
+  renderMarkdown,
+} from './markdown.ts'
 
 /** 去除高亮生成的 `<span>`。转义测试针对实体本身，不针对正文被拆分成几段。 */
 const unspan = (html: string) => html.replace(/<\/?span[^>]*>/g, '')
@@ -202,6 +207,17 @@ describe('外部链接', () => {
     })
     expect(html).toContain(`href="file:///D:/${encodeURIComponent('其他项目')}/docs/a.pptx"`)
     expect(html).toContain('<img src="/raw?p=img/a.png"')
+  })
+
+  test('收集内嵌图片路径：只列出会内嵌的工作区图片，重复引用只列一次', () => {
+    const file = { dir: '资料 100%', root: 'C:/ws' }
+    const paths = markdownImagePaths(
+      '![相对](img/a.png) ![重复](img/a.png) ![内部](C:/ws/b.png) ![外部](D:/other/c.png) ' +
+        '![网络](https://example.com/a.png)\n\n[链接](../a.md)',
+      file,
+    )
+    expect(paths).toEqual(['资料 100%/img/a.png', 'b.png'])
+    expect(markdownImagePaths('# 没有图片', file)).toEqual([])
   })
 
   test('模型提供的链接不可信，一律在新窗口打开并断开 opener', () => {
