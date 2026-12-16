@@ -18,7 +18,7 @@ export function publishedDate(iso: string): string {
 /**
  * 公告窗口（`lib/store/announcements.ts`），内容与官网顶栏的公告相同：铃铛打开时列出全部公告，自动弹出时只列出本次开启后尚未展示的弹窗公告。
  * 尺寸固定（CLAUDE.md B9），列表在框内滚动。
- * 正文经 `renderMarkdown` 净化后写入；其中的链接由根节点的 `openLink` 在右侧面板打开。
+ * 正文按 Markdown 子集渲染，单个换行显示为换行；其中的链接由根节点的 `openLink` 在右侧面板打开。
  */
 export default function AnnouncementsDialog() {
   holdOverlay(() => true)
@@ -60,7 +60,7 @@ export default function AnnouncementsDialog() {
                 {KIND_NAME[a.kind]} · {publishedDate(a.publishedAt)}
               </div>
               <h3 class="announcements-title">{a.title}</h3>
-              <div class="markdown" innerHTML={renderMarkdown(a.body)} />
+              <div class="markdown" innerHTML={renderMarkdown(a.body, undefined, true)} />
             </article>
           )}
         </For>

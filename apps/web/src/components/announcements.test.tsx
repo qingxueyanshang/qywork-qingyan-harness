@@ -405,3 +405,28 @@ test('公告窗口：新者在前列出类型、日期、标题与按 Markdown �
   dispose()
   host.remove()
 })
+
+/**
+ * 原始失败形状：后台在正文中录入的单个换行按 Markdown 的软换行渲染为空格，发布后各行连成一段。
+ */
+test('公告正文中的单个换行显示为换行，Markdown 子集照常渲染', async () => {
+  reply = [
+    {
+      ...notice('2', '2026-11-05T08:00:00.000Z'),
+      body: '第一行\n第二行\n\n### 小标题\n\n- 条目',
+    },
+  ]
+  await feed.loadAnnouncements()
+  feed.openAnnouncements()
+  const { render } = await import('solid-js/web')
+  const { default: AnnouncementsDialog } = await import('./AnnouncementsDialog.tsx')
+  const host = document.createElement('div')
+  document.body.append(host)
+  const dispose = render(() => <AnnouncementsDialog />, host)
+  const body = host.querySelector('.announcements-item .markdown')
+  expect(body?.innerHTML).toContain('第一行<br>第二行')
+  expect(body?.querySelector('h3')?.textContent).toBe('小标题')
+  expect(body?.querySelector('li')?.textContent).toBe('条目')
+  dispose()
+  host.remove()
+})

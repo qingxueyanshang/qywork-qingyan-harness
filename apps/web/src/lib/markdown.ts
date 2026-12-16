@@ -318,12 +318,17 @@ function finish(raw: string): string {
 
 /**
  * 整段渲染。会话定稿时传入 `reply`，纠正增量渲染的已知偏差；工作区文档传入文件上下文。
+ * `breaks` 为 true 时单个换行渲染为 `<br>`（公告正文由后台按行录入）；默认按 Markdown 的软换行显示为空格。
  */
-export function renderMarkdown(source: string, context?: MarkdownFile | 'reply'): string {
+export function renderMarkdown(
+  source: string,
+  context?: MarkdownFile | 'reply',
+  breaks = false,
+): string {
   if (!source) return ''
   const renderer = makeRenderer(undefined, context)
   const extensions = context === 'reply' ? replyBlocks : null
-  return finish(marked.parse(source, { renderer, async: false, extensions }))
+  return finish(marked.parse(source, { renderer, async: false, breaks, extensions }))
 }
 
 /** 仅在用户查看 SVG 源码时加载高亮库。 */

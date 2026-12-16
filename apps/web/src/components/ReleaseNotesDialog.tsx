@@ -42,7 +42,7 @@ export default function ReleaseNotesDialog(props: { notes: ReleaseNotes }) {
     >
       <h2 class="confirm-title">{props.notes.title}</h2>
       <div class="release-notes-body">
-        <div class="markdown" innerHTML={renderMarkdown(props.notes.body)} />
+        <div class="markdown" innerHTML={renderMarkdown(props.notes.body, undefined, true)} />
       </div>
       <div class="confirm-actions">
         <button class="btn-primary" type="button" onClick={closeReleaseNotes}>
