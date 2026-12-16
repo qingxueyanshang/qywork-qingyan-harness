@@ -692,6 +692,7 @@ function stepToItems(s: Step): TranscriptItem[] {
         text: '',
         toolRunId: s.runId,
         toolName: s.toolName ?? '',
+        ...(s.providerBatchId ? { batchId: s.providerBatchId } : {}),
         ...(p?.action ? { action: p.action } : {}),
         ...(p?.args ? { args: p.args } : {}),
         ...(p?.nodes ? { nodes: p.nodes } : {}),

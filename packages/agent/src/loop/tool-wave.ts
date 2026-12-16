@@ -131,6 +131,11 @@ export async function* executeCalls(
     originalIndexes.push(i)
   })
   const waves = planWaves(known, registry)
+  // 工具按波次通知，前置调用开始时界面尚未收到同批的控制动作。
+  const firstControl = known.findIndex((call) => {
+    const category = registry.get(call.name)!.category
+    return category === 'desktop' || category === 'browser'
+  })
 
   for (let waveIndex = 0; waveIndex < waves.length; waveIndex++) {
     const wave = waves[waveIndex]!
@@ -139,6 +144,7 @@ export async function* executeCalls(
         // 非空断言成立：上方已拦截所有不在注册表中的调用，
         // 执行到此处的每一条调用都有 spec。
         const action = resolveAction(registry.get(call.name)!, call.arguments, ctx)
+        if (callIndex < firstControl) action.precedesControl = true
         const stepId = persist.openToolStep(
           input.runId,
           run.nextSeq(),

@@ -1099,6 +1099,35 @@ describe('注册表是工具的唯一权威', () => {
     fn: async () => ({ status: 'success', message: 'ok' }),
   })
 
+  test('只有同批首次电脑或网页操作之前的工具标注后续控制动作', async () => {
+    const registry = new ToolRegistry()
+    registry.register(realSpec('read_thing'))
+    registry.register({ ...realSpec('inspect'), category: 'desktop' })
+    registry.register({ ...realSpec('navigate'), category: 'browser' })
+    const loop = new AgentLoop({
+      adapter: fakeAdapter([
+        [call('read_thing'), call('inspect'), call('read_thing'), call('navigate')],
+        [call('read_thing'), call('navigate')],
+        [call('read_thing')],
+        null,
+      ]),
+      registry,
+      systemPrompt: 'sys',
+      persist: noopPersistence(),
+      makeToolContext: (runId) => baseCtx(runId),
+    })
+    const leading = []
+    for await (const ev of loop.run({
+      compactPercent: 80,
+      runId: 'rn_control' as never,
+      history: [],
+      signal: new AbortController().signal,
+    })) {
+      if (ev.type === 'tool.started') leading.push(ev.action.precedesControl === true)
+    }
+    expect(leading).toEqual([true, false, false, false, true, false, false])
+  })
+
   test('未注册调用不产生工具卡，也不产生 step', async () => {
     const registry = new ToolRegistry()
     registry.register(realSpec('read_thing'))

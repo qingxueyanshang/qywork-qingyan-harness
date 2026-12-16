@@ -50,7 +50,12 @@ let sendBefore: ((cmd: never) => void) | null = null
 
 const CV = 'cv_chip'
 const OTHER = 'cv_wechat'
-function toolFrame(toolName: string, head: string, stepId = toolName) {
+function toolFrame(
+  toolName: string,
+  head: string,
+  stepId = toolName,
+  { batchId = stepId, waveIndex = 0, precedesControl = false } = {},
+) {
   return {
     seq: 3,
     at: 0,
@@ -61,11 +66,18 @@ function toolFrame(toolName: string, head: string, stepId = toolName) {
       stepId,
       toolName,
       toolCallId: stepId,
-      action: { head, kind: 'call', verb: '操作', object: null, target: null },
+      action: {
+        head,
+        kind: 'call',
+        verb: '操作',
+        object: null,
+        target: null,
+        ...(precedesControl ? { precedesControl } : {}),
+      },
       args: {},
-      batchId: stepId,
-      waveIndex: 0,
-      callIndex: 0,
+      batchId,
+      waveIndex,
+      callIndex: waveIndex,
     },
   } as never
 }
@@ -252,6 +264,52 @@ describe('整轮状态条随轮次显示，不随忙碌状态显示', () => {
     }
   })
 
+  test('混合批次中的其他工具不打断连续控制，独立读取批次结束操作阶段', async () => {
+    const store = await afterPreviousRun()
+    store.sendMessage('继续')
+    store.applyEvent(startedFrame('run_now'))
+    store.setState('todos', [])
+    const { host, dispose } = await mount()
+    try {
+      store.applyEvent(
+        toolFrame('read_file', '文件读写', 'before', { batchId: 'list', precedesControl: true }),
+      )
+      store.applyEvent(completeTool('before'))
+      expect(host.textContent).toBe('')
+      store.applyEvent(
+        toolFrame('desktop_windows', '电脑控制', 'windows', { batchId: 'list', waveIndex: 1 }),
+      )
+      const node = host.querySelector('.run-target')
+      expect(node?.textContent).toBe('正在操作电脑')
+      store.applyEvent(completeTool('windows'))
+      store.applyEvent(toolFrame('grep', '文件读写', 'search', { batchId: 'list', waveIndex: 2 }))
+      expect(host.querySelector('.run-target') === node).toBe(true)
+      store.applyEvent(completeTool('search'))
+      store.applyEvent(
+        toolFrame('run_command', '命令执行', 'check', {
+          batchId: 'inspect',
+          precedesControl: true,
+        }),
+      )
+      expect(host.querySelector('.run-target') === node).toBe(true)
+      store.applyEvent(completeTool('check'))
+      store.applyEvent(
+        toolFrame('desktop_observe', '电脑控制', 'observe', { batchId: 'inspect', waveIndex: 1 }),
+      )
+      store.applyEvent(completeTool('observe'))
+      store.applyEvent(
+        toolFrame('read_file', '文件读写', 'source', { batchId: 'inspect', waveIndex: 2 }),
+      )
+      store.applyEvent(completeTool('source'))
+      expect(host.querySelector('.run-target') === node).toBe(true)
+      store.applyEvent(toolFrame('read_file', '文件读写', 'separate'))
+      expect(host.textContent).toBe('')
+    } finally {
+      dispose()
+      await resetStore()
+    }
+  })
+
   test('转为其他工作时只撤下操作提示，上一轮的操作不延续到下一轮', async () => {
     const store = await afterPreviousRun()
     store.sendMessage('继续')
@@ -299,6 +357,7 @@ describe('整轮状态条随轮次显示，不随忙碌状态显示', () => {
         status: 'success',
         runId: 'run_now',
         toolName: 'browser_act',
+        providerBatchId: 'browse',
         payload: {
           kind: 'tool_result',
           action: { head: '网页控制', verb: '点击', kind: 'call', object: null, target: null },
@@ -317,7 +376,16 @@ describe('整轮状态条随轮次显示，不随忙碌状态显示', () => {
               finishedAt: null,
             },
           ],
-          steps: [step, { kind: 'thinking', id: 'think', runId: 'run_now', content: '下一步' }],
+          steps: [
+            step,
+            {
+              ...step,
+              id: 'source',
+              toolName: 'read_file',
+              payload: { ...step.payload, action: { ...step.payload.action, head: '文件读写' } },
+            },
+            { kind: 'thinking', id: 'think', runId: 'run_now', content: '下一步' },
+          ],
           todos: [],
           workflowStarts: [],
           earlierTurns: [],

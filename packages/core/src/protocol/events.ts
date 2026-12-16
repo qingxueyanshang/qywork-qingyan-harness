@@ -483,6 +483,8 @@ export interface ActionDescriptor {
   kind: ActionKind
   /** 工具类目的开头（`TOOL_CATEGORY_HEADS`）。随调用写入：插件卸载、MCP 服务删除后历史记录仍能显示。 */
   head: string
+  /** 本次调用位于同批首次电脑或网页控制之前。仅用于延续操作阶段，不代表控制已开始。 */
+  precedesControl?: true
   /** 动词，取自 `VERB_KINDS`。 */
   verb: string
   /** 显示的对象：动词直接作用的对象。没有时为 null；执行后确定的名称见结果的 `subject`。 */

@@ -534,19 +534,24 @@ export function isConversationRunning(id: string | null): boolean {
 }
 
 /**
- * 以当前轮次最近一项实际工作判定操作阶段，不随单个请求结束而清除。
- * 思考、加载工具、读取回执和更新进度不切换工作。正文或另一类工作结束该阶段。
+ * 以最近一批实际工作中的最后一次电脑或网页操作判定阶段。同批调用可以分波执行。
+ * 思考、加载工具、读取回执和更新进度不切换工作。正文或另一批非控制工作结束该阶段。
  */
 export function controlPhase(): 'desktop' | 'browser' | null {
   const v = view()
   if (state.connection !== 'ready' || !v.runId || v.error || !isRunning()) return null
+  let batchId: string | undefined
   for (let i = v.transcript.length - 1; i >= 0; i--) {
     const item = v.transcript[i]!
     if (item.kind === 'thinking' || item.kind === 'compaction' || item.kind === 'receipt') continue
     if (item.kind !== 'tool' || item.toolRunId !== v.runId) return null
+    if (item.action?.precedesControl) continue
+    if (batchId !== undefined && item.batchId !== batchId) return null
     const category = categoryOfHead(item.action?.head)
     if (category === 'tool_load' || category === 'context' || category === 'planning') continue
-    return category === 'desktop' || category === 'browser' ? category : null
+    if (category === 'desktop' || category === 'browser') return category
+    if (!item.batchId) return null
+    batchId = item.batchId
   }
   return null
 }
