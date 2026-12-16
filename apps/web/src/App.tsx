@@ -503,10 +503,11 @@ function activeTitle(): string {
 
 function connLabel(): string {
   switch (state.connection) {
-    // 首次连接与断线后的重连显示同一种状态文字，等待重试时带上剩余时间。
+    // 首次连接显示正在连接，断线后显示重新连接中；等待重试时带上剩余时间。
     case 'connecting':
+      return '正在连接服务器…'
     case 'reconnecting':
-      return `正在连接服务器${state.connectionDetail ? ` · ${state.connectionDetail}` : '…'}`
+      return state.connectionDetail ? `重新连接中 · ${state.connectionDetail}` : '重新连接中…'
     case 'unauthorized':
       return state.connectionDetail || '未配对'
     case 'closed':

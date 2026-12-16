@@ -312,8 +312,8 @@ export class QyClient {
       return
     }
 
-    // 重连尝试开始时保留等待期间的重试时间：清空后界面会在「正在连接服务器 · N 秒后重试」
-    // 与「正在连接服务器…」之间来回切换，同一次重连显示两条提示。
+    // 重连尝试开始时保留等待期间的重试时间：清空后界面会在「重新连接中 · N 秒后重试」
+    // 与「重新连接中…」之间来回切换，同一次重连显示两条提示。
     if (this.attempt === 0) this.opts.onState('connecting')
 
     const wsBase = this.endpoint.base.replace(/^http/, 'ws')
@@ -458,7 +458,7 @@ export class QyClient {
       command: cmd.type,
       reason: 'not_ready',
       // 仍在自动重连时不提示重新打开应用：重连成功后直接重试即可。
-      message: this.closed ? '连接已断开，请重新打开应用' : '正在重新连接服务器…',
+      message: this.closed ? '连接已断开，请重新打开应用' : '重新连接中…',
       // 幂等键与服务端的拒绝回执保持一致。
       ...('clientRequestId' in cmd ? { clientRequestId: cmd.clientRequestId } : {}),
     })

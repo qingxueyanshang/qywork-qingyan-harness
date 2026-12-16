@@ -222,10 +222,10 @@ describe('连接恢复', () => {
     const dispose = render(App, host)
     try {
       const boot = () => host.querySelector('.boot-screen')?.textContent
-      expect(boot()).toContain('正在连接服务器 · 3 秒后重试')
+      expect(boot()).toContain('重新连接中 · 3 秒后重试')
       expect(host.querySelector('.conn-bar')).toBeNull()
       setState('connectionDetail', '')
-      expect(boot()).toContain('正在连接服务器…')
+      expect(boot()).toContain('重新连接中…')
     } finally {
       dispose()
       client.connect = connect
