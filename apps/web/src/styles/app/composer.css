@@ -59,7 +59,6 @@
  */
 .run-status {
   --status-gap: var(--s-2);
-  --control-space: calc(7em + 2 * var(--status-gap));
   font-size: var(--fs-sm);
   position: absolute;
   /* `bottom: 100%` 将整条的下沿贴到 `.composer-wrap` 的上沿，间距由
@@ -72,17 +71,10 @@
   margin-bottom: var(--composer-stack-gap);
   padding: 0 var(--s-5);
   display: flex;
+  /* chip 是唯一参与排列的内容。不要在两侧补不对称的占位来稳定按钮位置：
+     那样操作提示出现时 chip 偏离输入框中线，宽度不足时向另一侧偏移。 */
   justify-content: center;
   pointer-events: none;
-}
-/* 操作提示与分隔点共七个字宽。两侧对称留白，宽度不足时只收缩右侧，按钮位置不随提示开合变化。 */
-.run-status:has(.run-jump)::after {
-  content: "";
-  flex: 0 1 var(--control-space);
-}
-.changes-chip:has(.run-jump):not(:has(.run-target)) {
-  margin-left: var(--control-space);
-  max-width: calc(100% - var(--control-space));
 }
 .run-target + .sep {
   width: 1em;
