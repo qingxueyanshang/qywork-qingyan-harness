@@ -1,7 +1,8 @@
 /**
  * 覆盖 `lib/store/theme.ts`（外观权威：主题、个性化变量与强调色派生）、`lib/store/appearance/personalization.ts`
- * （个性化的读取、编辑与变更）、`lib/color.ts`、`PersonalBackdrop.tsx`，以及 `styles/tokens.css`、
- * `styles/app/shell.css`、`styles/app/panel.css` 中骨架底色的绘制位置与 `styles/app/appearance.css` 中图片遮罩的底色。
+ * （个性化的读取、编辑与变更）、`lib/color.ts`、`PersonalBackdrop.tsx`、`styles/base.css` 的滚动条底色，
+ * 以及 `styles/tokens.css`、`styles/app/shell.css`、`styles/app/panel.css` 中骨架底色的绘制位置
+ * 与 `styles/app/appearance.css` 中图片遮罩的底色。
  *
  * 测试 DOM 在本文件内注册，结束后注销，理由同 `settings/LoadState.test.tsx`。
  * 令牌以一段样式表注入：骨架半透明底色由当前明暗的 `--bg-*` 计算，缺少令牌时无法验证取值。
@@ -64,6 +65,18 @@ describe('color', () => {
     expect(dark.r).toBe(255)
     expect(over((12 + 12 + 13) / 3, dark)).toBeCloseTo((32 + 32 + 36) / 3, 6)
   })
+})
+
+test('横向和纵向滚动条同时出现时，交角与轨道均透出容器底色', () => {
+  const sheet = new CSSStyleSheet()
+  sheet.replaceSync(readFileSync(new URL('../../styles/base.css', import.meta.url), 'utf8'))
+  for (const part of ['track', 'corner']) {
+    const rule = [...sheet.cssRules].find(
+      (r): r is CSSStyleRule =>
+        r instanceof CSSStyleRule && r.selectorText.includes(`::-webkit-scrollbar-${part}`),
+    )
+    expect(rule?.style.backgroundColor).toBe('transparent')
+  }
 })
 
 describe('外观权威', () => {
