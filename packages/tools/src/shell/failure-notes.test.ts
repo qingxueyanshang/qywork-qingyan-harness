@@ -13,6 +13,7 @@ import { type FailureContext, failureNote } from './failure-notes.ts'
 const WIN = process.platform === 'win32'
 const ctx = (over: Partial<FailureContext> = {}): FailureContext => ({
   sandboxActive: true,
+  cwd: '/work/subdir',
   python: '/Users/u/.qywork/python/bin/python3',
   restricted: true,
   writable: ['/Users/u/.qywork/workspaces/默认工作区'],
@@ -27,6 +28,18 @@ beforeEach(() => {
 afterEach(() => {
   if (home === undefined) delete process.env.QYWORK_HOME
   else process.env.QYWORK_HOME = home
+})
+
+test('文件缺失时给出启动目录，不根据命令输出推断最终路径', () => {
+  for (const stderr of [
+    'cat: missing: No such file or directory',
+    'rg: lib/a.ts: 系统找不到指定的文件。 (os error 2)',
+    "FileNotFoundError: [Errno 2] No such file or directory: 'a.txt'",
+    "python: can't open file 'src/run.py': [Errno 2] No such file or directory",
+  ]) {
+    expect(failureNote(1, stderr, ctx())).toBe('。命令启动目录：/work/subdir。')
+  }
+  expect(failureNote(1, 'warning: No such file or directory', ctx())).toBe('')
 })
 
 describe('未找到命令', () => {

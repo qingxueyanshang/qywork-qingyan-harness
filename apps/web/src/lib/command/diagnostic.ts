@@ -49,11 +49,73 @@ function reason(line: string, location: string): string | undefined {
     return line
 }
 
-function diagnostics(stream: string) {
-  const found: { text: string; raw: string }[] = []
+interface Diagnostic {
+  text: string
+  raw: string
+}
+
+/** 测试报告可能重复列出失败用例，以报告的失败数为准。 */
+function testFailures(lines: string[]): Diagnostic | undefined {
+  const reports: Diagnostic[] = []
+  let expected = ''
+  let received = ''
   let location = ''
-  for (const raw of collapseCarriageReturns(stream).split('\n')) {
-    const line = raw.replace(ANSI, '').trim()
+  for (const line of lines) {
+    const total = /^([1-9]\d*) fail$/.exec(line)
+    if (total && reports.length) {
+      const cases = reports.slice(0, Number(total[1]))
+      return {
+        text: `${total[1]} 项测试未通过：${cases[0]!.text}`,
+        raw: cases.map((c) => c.raw).join('\n'),
+      }
+    }
+    if (line.startsWith('Expected: ')) expected = line.slice(10)
+    if (line.startsWith('Received: ')) received = line.slice(10)
+    if (!location && line.startsWith('at ')) {
+      location = /(?:^|[/\\( ])([^/\\(]+\.test\.\w+:\d+:\d+)\)?$/.exec(line)?.[1] ?? ''
+    }
+    if (line.startsWith('(fail) ')) {
+      const name = line.slice(7).replace(/ \[[\d.]+ms\]$/, '')
+      const values = expected && received && !/[{[]$/.test(expected) && !/[{[]$/.test(received)
+      const diff = values ? `，预期 ${expected}，实际 ${received}` : ''
+      const where = location ? `${location} · ` : ''
+      reports.push({ text: where + name.split(' > ').at(-1) + diff, raw: where + name + diff })
+    }
+    if (line.startsWith('(fail) ') || line.startsWith('(pass) ')) {
+      expected = received = location = ''
+    }
+  }
+}
+
+function diagnostics(stream: string) {
+  const lines = collapseCarriageReturns(stream)
+    .split('\n')
+    .map((line) => line.replace(ANSI, '').trim())
+  const tests = lines.some((line) => line.startsWith('error: expect(')) && testFailures(lines)
+  if (tests) return [tests]
+  const found = new Map<string, Diagnostic>()
+  let location = ''
+  let format = ''
+  for (const [index, line] of lines.entries()) {
+    const header = /^(.+) format ━+$/.exec(line)
+    if (header) format = header[1]!
+    if (format && line.startsWith('× Formatter would have printed')) {
+      let file = format
+      for (let i = index + 1; i < lines.length; i++) {
+        const row = lines[i]!
+        if (!row) continue
+        if (!row.includes('│')) break
+        const change = /^(\d+)\s+│ -/.exec(row)
+        if (change) {
+          file += `:${change[1]}`
+          break
+        }
+      }
+      const text = `文件格式不符合要求：${file}`
+      found.set(text, { text, raw: `${file} · ${line}` })
+      format = ''
+      continue
+    }
     const frame = /^File "(.+)", line (\d+)/.exec(line)
     if (frame) {
       location = `${frame[1]} 第 ${frame[2]} 行`
@@ -61,10 +123,10 @@ function diagnostics(stream: string) {
     }
     const text = reason(line, location)
     if (!text) continue
-    found.push({ text, raw: text.startsWith(line) ? text : line })
+    found.set(text, { text, raw: text.startsWith(line) ? text : line })
     location = ''
   }
-  return found
+  return [...found.values()]
 }
 
 export function commandError(item: TranscriptItem) {
@@ -83,8 +145,16 @@ export function commandError(item: TranscriptItem) {
   const simple = `命令退出码 ${code}`
   const stderr = typeof data?.stderr === 'string' ? data.stderr : ''
   const stdout = typeof data?.stdout === 'string' ? data.stdout : ''
+  // 脚本退出行只复述结果，有实际诊断时不参与错误计数。
+  const causes = (entries: Diagnostic[]) =>
+    entries.filter((e) => !/^error: script ".+" exited with code \d+$/.test(e.text))
   const fromStderr = diagnostics(stderr)
-  const errors = fromStderr.length ? fromStderr : diagnostics(stdout)
+  let errors = causes(fromStderr)
+  if (!errors.length) {
+    const fromStdout = diagnostics(stdout)
+    errors = causes(fromStdout)
+    if (!errors.length) errors = fromStderr.length ? fromStderr : fromStdout
+  }
   const first = errors[0]
   if (!first) {
     const text = message.replace(/（管道各段退出码依次为 [\d、]+）/, '').trim() || simple

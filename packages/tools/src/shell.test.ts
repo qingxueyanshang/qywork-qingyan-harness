@@ -139,6 +139,45 @@ describe('run_command 参数校验', () => {
 })
 
 describe('run_command 的子进程环境', () => {
+  const tempContext = (root: string) =>
+    ({
+      workspaceRoot: root,
+      signal: new AbortController().signal,
+      conversationId: 'cv_shell',
+      emit: () => {},
+      sink: null,
+      port: () => null,
+      density: DEFAULT_DENSITY,
+      contextWindow: 200_000,
+      state: openBatchBudget(new Map(), Number.POSITIVE_INFINITY, 0),
+    }) as unknown as ToolContext
+
+  test.skipIf(process.platform !== 'win32' || !commandShell()?.prelude)(
+    'Git Bash 初始化共享临时目录时不使用会话路径',
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), 'qywork-shell-mount-'))
+      const bash = commandShell()!
+      // 记录 MSYS 初始化前的 TMP，随后由实际的 Bash 读取设置并启动子进程。
+      const tool = makeShellTool({
+        ...bash,
+        scriptArgv: (path) => [
+          process.execPath,
+          '-e',
+          `console.log(process.env.TMP); process.exit(Bun.spawnSync(${JSON.stringify(bash.scriptArgv!(path))}, { stdout: 'inherit', stderr: 'inherit' }).exitCode)`,
+        ],
+      })
+      const out = await tool.fn(
+        { command: `bun -e 'console.log(process.env.TMP)'` },
+        tempContext(root),
+      )
+      expect(out.status).toBe('success')
+      expect(String(out.data?.stdout).trim().split(/\r?\n/)).toEqual([
+        tmpdir(),
+        join(root, '.tmp', 'cv_shell'),
+      ])
+    },
+  )
+
   /** 三个变量分别由 bash、cmd 与 POSIX 工具链读取，使用哪一个由子进程决定，因此三个都必须指向同一目录。 */
   test('临时目录指向本会话的临时目录，且目录已预先创建', async () => {
     const found = commandShell()
@@ -151,17 +190,7 @@ describe('run_command 的子进程环境', () => {
       'console.log(JSON.stringify([process.env.TMP, process.env.TEMP, process.env.TMPDIR]))\n',
     )
 
-    const outcome = await makeShellTool(found).fn({ command: `bun "${script}"` }, {
-      workspaceRoot: root,
-      signal: new AbortController().signal,
-      conversationId: 'cv_shell',
-      emit: () => {},
-      sink: null,
-      port: () => null,
-      density: DEFAULT_DENSITY,
-      contextWindow: 200_000,
-      state: openBatchBudget(new Map(), Number.POSITIVE_INFINITY, 0),
-    } as unknown as ToolContext)
+    const outcome = await makeShellTool(found).fn({ command: `bun "${script}"` }, tempContext(root))
 
     expect(outcome.status).toBe('success')
     const dir = join(root, '.tmp', 'cv_shell')

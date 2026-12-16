@@ -19,6 +19,8 @@ import { defaultMaskPaths } from '../process/sandbox.ts'
 export interface FailureContext {
   /** 本次命令是否运行在内核沙箱中。 */
   sandboxActive: boolean
+  /** 进程启动目录，命令内部可能切换目录。 */
+  cwd: string
   /** 命令中的 `python` 实际运行的解释器（工作区环境或本机解释器）；未找到时为 null。 */
   python: string | null
   /** 自动审批模式：写入限于可写根与临时目录。 */
@@ -43,7 +45,17 @@ const TEMP_DIRS = ['/tmp', '/private/tmp', '/private/var/folders', '/var/folders
 /** 失败说明，以「。」开头；没有可确定的原因时为空串。 */
 export function failureNote(exitCode: number, stderr: string, ctx: FailureContext): string {
   const text = arch(stderr, ctx) ?? missingModule(stderr, ctx) ?? notFound(exitCode, stderr, ctx)
-  return text ? `。${text}` : sandboxDenied(stderr, ctx)
+  if (text) return `。${text}`
+  const denied = sandboxDenied(stderr, ctx)
+  if (denied) return denied
+  if (
+    /^(?:FileNotFoundError:|(?:rg|grep|cat|ls|sed|cp|mv|bash|sh): .+?(?:No such file or directory|系统找不到指定的(?:文件|路径))|.+?: can't open file .+?\[Errno 2\])/m.test(
+      stderr,
+    )
+  ) {
+    return `。命令启动目录：${ctx.cwd}。`
+  }
+  return ''
 }
 
 function notFound(exitCode: number, stderr: string, ctx: FailureContext): string | null {

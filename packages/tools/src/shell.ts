@@ -35,6 +35,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { isIP } from 'node:net'
+import { tmpdir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join } from 'node:path'
 import {
   currentEnv,
@@ -295,7 +296,7 @@ async function withGlobalPython(
 /**
  * 命令失败说明（`failureNote`）所需的本次调用的事实：命令中的 `python` 实际运行的解释器取自与 `commandEnv` 相同的判定。
  */
-function failureContext(ctx: ToolContext, sandboxActive: boolean): FailureContext {
+function failureContext(ctx: ToolContext, sandboxActive: boolean, cwd: string): FailureContext {
   const venv = join(
     workspacePythonBin(ctx.workspaceRoot),
     process.platform === 'win32' ? 'python.exe' : 'python',
@@ -303,6 +304,7 @@ function failureContext(ctx: ToolContext, sandboxActive: boolean): FailureContex
   const port = ctx.port(PythonPort)
   return {
     sandboxActive,
+    cwd,
     python: !ctx.unrestrictedPaths && existsSync(venv) ? venv : (port?.interpreter() ?? null),
     restricted: !ctx.unrestrictedPaths,
     writable: [ctx.workspaceRoot, ...(ctx.additionalDirectories ?? [])],
@@ -367,10 +369,17 @@ async function pipeStatusFiles(
   const base = join(dir, `qy-bash-${randomUUID()}`)
   const preludePath = `${base}.sh`
   const statusPath = `${base}.status`
-  await writeFile(preludePath, shell.prelude(statusPath, env.BASH_ENV), 'utf8')
   const bashEnv = process.platform === 'win32' ? preludePath.replaceAll('\\', '/') : preludePath
+  const startup: Record<string, string> = { ...env, BASH_ENV: bashEnv }
+  let prelude = shell.prelude(statusPath, env.BASH_ENV)
+  // Git Bash 以首个进程的 TMP 挂载共享 /tmp。挂载不随会话清理，执行命令前恢复会话目录。
+  if (process.platform === 'win32') {
+    startup.TMP = tmpdir()
+    prelude = `export TMP="$TMPDIR"\n${prelude}`
+  }
+  await writeFile(preludePath, prelude, 'utf8')
   return {
-    env: { ...env, BASH_ENV: bashEnv },
+    env: startup,
     async read() {
       const text = (await readFile(statusPath, 'utf8').catch(() => '')).trim()
       await Promise.all([rm(preludePath, { force: true }), rm(statusPath, { force: true })])
@@ -553,15 +562,17 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
       // 这一句放在此处而不是三档 hint 中：它与 shell 种类无关，
       // 三档各写一遍必然出现偏差。bash 直接执行 `.ps1`、PowerShell 直接执行 `.sh`、
       // 两者直接执行 `.py`，都会失败并报告命令未找到。
+      '构建、测试、检查或启动项目时，优先采用项目约定的命令。执行方式不明确时查阅项目说明或配置，参数不确定时查阅命令帮助。' +
       '独立任务分次调用，启动程序与无关检索不要串联。有依赖的步骤仅在前一步成功后执行。' +
       '路径不确定时先用 glob 或项目配置定位，构建产物以实际输出目录为准。rg 用 -g 指定文件名模式，不把通配符当作路径。' +
       '跨解释器的多行代码或含变量、反引号的脚本用 files 写入，再通过对应解释器执行。' +
       'files.path 相对工作区根目录，独立于 cwd；command 从 cwd 执行，执行文件时须使两者指向同一文件。' +
       (process.platform === 'win32'
-        ? 'Start-Process 或 Python 子进程直接启动程序时，先确认可执行文件路径，不将 .cmd 名称改为 .exe。'
+        ? 'Start-Process 或 Python 子进程直接启动程序时，先确认可执行文件路径，不将 .cmd 名称改为 .exe。' +
+          '参数含 |、% 等特殊字符时，优先直接调用对应的程序或解释器，避免经批处理脚本转发。'
         : '') +
       'rg 与 grep 退出码 1 表示无匹配，不要重复提交相同检索。' +
-      '退出码来自进程；修改文件后核对目标内容，不仅检查文件存在。SQL 提示表或字段不存在时，先查实际表结构，核对查询涉及的全部字段再执行。' +
+      '退出码来自进程；修改文件后核对目标内容，不仅检查文件存在。SQL 涉及的表或字段不明确时，先查实际表结构再编写查询。' +
       '在工作区执行构建、测试等命令，流式返回 stdout/stderr 和退出码。脚本或配置需写入后立即执行时使用 files；仅在全部写入成功后执行。' +
       (opts.background
         ? '默认在前台等待；超过 wait_seconds、用户发来消息或连续 timeout_ms 无输出且进程树空闲时转入后台，返回任务编号与已有输出。' +
@@ -896,7 +907,7 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
             // `got` 只含转入后台之前的输出，判定与回执使用保留的那份：`pipelineExit` 与 `failureNote` 读取 stderr。
             const out = keptOutput()
             const kept = { ...got, stdout: out.stdout, stderr: out.stderr }
-            const summary = settledSummary(kept, statuses, failureContext(ctx, sandbox.active))
+            const summary = settledSummary(kept, statuses, failureContext(ctx, sandbox.active, cwd))
             const notes = droppedNote(out.dropped) + (late.incomplete ? WATCH_INCOMPLETE : '')
             return {
               receipt: receiptBody(
@@ -935,7 +946,7 @@ export function makeShellTool(shell: CommandShell, opts: { background?: boolean 
       const watched = await closeWindow()
       const delivered = deliverStreams(ctx, got.stdout, got.stderr)
       const watchNote = watched.incomplete ? WATCH_INCOMPLETE : ''
-      const summary = settledSummary(got, statuses, failureContext(ctx, sandbox.active))
+      const summary = settledSummary(got, statuses, failureContext(ctx, sandbox.active, cwd))
       return {
         // 非零退出码是事实而不是异常：模型需要取得失败输出才能修复。
         status: summary.ok ? 'success' : 'failure',
