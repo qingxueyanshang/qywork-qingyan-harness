@@ -161,10 +161,10 @@
   }
   /* 确认框与新建 work 同样贴底显示，按钮行避让手势条。 */
   .confirm-dialog {
-    padding-bottom: calc(var(--s-4) + var(--safe-bottom));
+    padding-bottom: calc(var(--s-3) + var(--safe-bottom));
   }
   .new-project {
-    padding-bottom: calc(var(--s-4) + var(--safe-bottom));
+    padding-bottom: calc(var(--s-3) + var(--safe-bottom));
   }
   .sheet-actions {
     flex-wrap: wrap;

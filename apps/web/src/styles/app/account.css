@@ -942,8 +942,9 @@
   .account-head {
     flex-wrap: nowrap;
     gap: 6px;
+    height: var(--header-h);
     min-height: var(--header-h);
-    padding: 4px var(--s-3);
+    padding: 0 var(--s-3);
     background: var(--bg-sunken);
     border-bottom: 1px solid var(--border-subtle);
   }
@@ -1019,7 +1020,12 @@
   .recharge-dialog {
     width: calc(100vw - 24px);
     height: min(388px, calc(100svh - 32px));
-    padding: var(--s-4);
+    padding: 0 var(--s-3) var(--s-3);
+  }
+  .recharge-head {
+    align-items: center;
+    height: var(--header-h);
+    min-height: var(--header-h);
   }
   .recharge-preset {
     height: 60px;
@@ -1029,7 +1035,12 @@
   }
   .redeem-dialog {
     width: calc(100vw - 24px);
-    padding: var(--s-4);
+    padding: 0 var(--s-3) var(--s-3);
+  }
+  .redeem-head {
+    align-items: center;
+    height: var(--header-h);
+    min-height: var(--header-h);
   }
   .support-dialog {
     width: 100vw;

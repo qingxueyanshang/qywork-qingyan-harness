@@ -2014,7 +2014,7 @@ textarea.code-area::placeholder {
   .page-head-row {
     width: 100%;
     min-width: 0;
-    gap: var(--s-2);
+    gap: var(--s-1);
   }
   .page-title {
     flex: none;
@@ -2230,21 +2230,36 @@ textarea.code-area::placeholder {
   }
   .personal-dialog {
     width: calc(100vw - 24px);
-    padding: var(--s-3);
+    padding: 0 var(--s-3) var(--s-3);
   }
   .personal-editor {
     scrollbar-gutter: auto;
   }
+  .personal-reset-dialog {
+    padding: 0 var(--s-3) var(--s-3);
+  }
   .skill-import-dialog {
     width: calc(100vw - 24px);
-    padding: var(--s-4);
+    padding: 0 var(--s-3) var(--s-3);
   }
   .skill-import-locations {
     flex-wrap: wrap;
   }
   .pull-dialog {
     width: calc(100vw - 24px);
-    padding: var(--s-3);
+    padding: 0 var(--s-3) var(--s-3);
+  }
+  /* 弹窗标题行高度与页面表头相同，标题文字垂直居中并保持单行省略。 */
+  .personal-dialog > .confirm-title,
+  .personal-reset-dialog > .confirm-title,
+  .skill-import-dialog > .confirm-title,
+  .pull-dialog > .confirm-title {
+    height: var(--header-h);
+    margin: 0;
+    line-height: var(--header-h);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .pull-list {
     column-gap: var(--s-2);

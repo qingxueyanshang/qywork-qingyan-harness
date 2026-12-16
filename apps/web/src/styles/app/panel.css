@@ -1169,9 +1169,25 @@ button.overview-row:hover {
 /* 窄屏打开文件时文件树隐藏，标题栏的 × 是返回文件树的唯一入口，按常规按钮尺寸显示。 */
 @media (max-width: 820px) {
   .file-preview-close.icon-btn {
-    top: 2px;
+    top: 4px;
+    right: var(--s-3);
     width: 28px;
     height: 28px;
+  }
+  /* 文件路径条、变更页表头与浏览器地址栏统一到页面表头的高度（`--header-h`）。 */
+  .preview-head {
+    height: var(--header-h);
+    padding: 0 var(--s-3);
+  }
+  .file-preview-pane .preview-head {
+    padding-right: 44px;
+  }
+  .change-head {
+    height: var(--header-h);
+  }
+  .web-bar {
+    height: var(--header-h);
+    padding: 0 var(--s-3);
   }
 }
 /*

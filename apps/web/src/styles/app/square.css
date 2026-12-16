@@ -1627,6 +1627,7 @@
     height: var(--header-h);
     min-height: var(--header-h);
     flex-wrap: nowrap;
+    gap: var(--s-1);
     padding: 0 var(--s-3);
     background: var(--bg-sunken);
     border-bottom: 1px solid var(--border-subtle);
