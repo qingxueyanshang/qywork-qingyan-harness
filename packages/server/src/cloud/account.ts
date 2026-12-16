@@ -584,7 +584,7 @@ export class CloudAccount {
     await this.call('/v1/me/announcement-seen', {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id, popupAt: read.popupAt }),
+      body: JSON.stringify({ id, publishedAt: read.publishedAt, popupAt: read.popupAt }),
     })
     if (key) this.seen = { key, read }
     return this.state()
