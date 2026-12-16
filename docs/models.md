@@ -224,7 +224,7 @@ Kling Image 4.0 使用可灵官方接口 `POST /image-generation/kling-4.0`，�
 
 PixVerse V7 支持文生、首帧与参考生视频：时长 3–60 秒，分辨率 480p / 720p / 1080p / 2k，参考图最多 30 张、参考视频与参考音频各最多 5 段，
 参考素材的 `ref_name` 依次为 `image_1`、`video_1`、`audio_1`（提示词以 `@ref_name` 指代）。本机素材先经上传接口换得素材编号；
-计费按输出分辨率与计费秒数（有参考视频时加输入视频时长）计算，金额按接口回报的积分折算为美元。首尾帧、多段转场、视频延长与仅音频参考未接入。
+计费按输出分辨率与计费秒数（有参考视频时加输入视频时长）计算，金额按接口回报的积分折算为美元。参考音频需同时提供参考图或参考视频；V7 不支持首尾帧、多段转场与视频延长。
 
 依据：[可灵 4.0 文生视频](https://klingai.com/document-api/api/video/4-0/text-to-video/create-text-to-video)、
 [4.0 图生视频](https://klingai.com/document-api/api/video/4-0/image-to-video/create-image-to-video)、

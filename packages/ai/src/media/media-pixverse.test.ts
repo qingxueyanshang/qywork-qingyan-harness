@@ -156,6 +156,14 @@ describe('PixVerse V7 目录与参数', () => {
         '\n',
       ),
     ).toContain('最多接受 5 段参考音频')
+    expect(
+      validateMediaCall(spec, 'reference_to_video', {}, { images: 0, videos: 0, audios: 1 }).join(
+        '\n',
+      ),
+    ).toContain('参考音频必须与参考图或参考视频同时提供')
+    expect(
+      validateMediaCall(spec, 'reference_to_video', {}, { images: 1, videos: 0, audios: 1 }),
+    ).toEqual([])
   })
 
   test('按输出分辨率与秒数计价，有参考视频时发送前不估算', () => {

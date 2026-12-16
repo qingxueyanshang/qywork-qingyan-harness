@@ -4,7 +4,7 @@
  * 提交 `POST /openapi/v2/video/{text,img,fusion}/generate`，查询 `GET /openapi/v2/video/result/{video_id}`。
  * 本机素材先上传：图像 `POST /openapi/v2/image/upload`，视频与音频 `POST /openapi/v2/media/upload`，取返回的素材编号。
  * 参考素材的 `ref_name` 依次为 `image_1`、`video_1`、`audio_1`，提示词以 `@ref_name` 指代（目录的 `mention` 与此一致）。
- * 图生视频沿用输入图片的比例，不发送画幅；首尾帧、多段转场与视频延长不在 V7 的支持范围。
+ * 图生视频沿用输入图片的比例，不发送画幅。V7 不支持首尾帧、多段转场与视频延长；参考音频需同时提供参考图或参考视频。
  */
 import type { MediaParamSpec, MentionStyle } from '@qywork/core'
 import type { MediaModelSpec, MediaPrice } from './catalog.ts'
@@ -118,6 +118,7 @@ export const PIXVERSE_VIDEO_DEFAULT: Omit<MediaModelSpec, 'id' | 'displayName'> 
     maxImages: 30,
     maxVideos: 5,
     maxAudios: 5,
+    audioRequiresVisual: true,
     transport: 'json',
     imageMimeTypes: ['image/jpeg', 'image/png', 'image/webp'],
     maxImageBytes: 20 * 1024 * 1024,
