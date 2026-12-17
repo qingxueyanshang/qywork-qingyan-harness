@@ -75,9 +75,93 @@ test('分组倍率不一致、分组开启高峰加价、不按 token 计费时�
   expect(plazaPrices({ data: [] }, 'openai_responses')).toBeNull()
 })
 
+test('同名分组仅按当前接口明确提供的基础价匹配，不按顺序、倍率高低或参考价选择', () => {
+  const a = group(0.14, [model('pro', 9, 27, 0.3, 0)])
+  const b = group(0.3, [model('pro', 4.5, 13.5, 0.15, 0)])
+  const pricing = { unit: 'USD/1M tokens', input: 4.5, output: 13.5, cache_read: 0.15 }
+  const price = (groups: unknown[], quote: unknown) =>
+    plazaPrices({ data: { groups } }, 'openai_chat_completions', [
+      { id: 'pro', pricing: quote, reference_pricing: pricing },
+    ])?.get('pro')
+  const expected = {
+    input: 1.35,
+    output: 4.05,
+    cacheRead: 0.045,
+    cacheWrite: 0,
+    currency: 'USD',
+  } as const
+  expect(price([a, b], pricing)).toEqual(expected)
+  expect(price([b, a], pricing)).toEqual(expected)
+  expect(price([b, a, b], pricing)).toEqual(expected)
+  for (const quote of [
+    null,
+    { ...pricing, unit: 'CNY/1M tokens' },
+    { ...pricing, output: 13 },
+    { ...pricing, cache_read: 0.3 },
+  ]) {
+    expect(price([a, b], quote)).toBeUndefined()
+  }
+  expect(price([a, b, { ...b, rate_multiplier: 0.5 }], pricing)).toBeUndefined()
+  expect(price([a, { ...b, peak_rate_enabled: true }], pricing)).toBeUndefined()
+  expect(price([a, b, group(0.3, [model('pro', 4.5, 13.5, 0.15, 1)])], pricing)).toBeUndefined()
+})
+
+test('同名分组的长上下文分档数量一致但价格不同，不能确认报价', () => {
+  const entry = (input: number) => ({
+    ...astra,
+    pricing: { ...astra.pricing, intervals: [tier(272_000, input, 75, 2, 25)] },
+  })
+  const groups = [group(0.33, [entry(20)]), group(0.33, [entry(22)])]
+  expect(plazaPrices({ data: { groups } }, 'openai_responses')?.has(astra.name)).toBe(false)
+})
+
 const servers: ReturnType<typeof Bun.serve>[] = []
 afterAll(async () => {
   for (const s of servers) await s.stop(true)
+})
+
+test('计费清单不可用时用型号列表的报价识别同名分组，保留小数和零缓存写入价', async () => {
+  const id = 'deepseek-v4-pro'
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(req) {
+      const path = new URL(req.url).pathname
+      if (path === '/v1/models')
+        return Response.json({
+          data: [
+            { id, pricing: { input: 4.5, output: 13.5, cache_read: 0.15, unit: 'USD/1M tokens' } },
+          ],
+        })
+      if (path === '/api/v1/model-plaza')
+        return Response.json({
+          data: {
+            groups: [
+              group(0.14, [model(id, 9, 27, 0.3, 0)]),
+              group(0.3, [model(id, 4.5, 13.5, 0.15, 0)]),
+            ],
+          },
+        })
+      return new Response(null, { status: 401 })
+    },
+  })
+  servers.push(server)
+  const result = await pullModels(
+    {
+      kind: 'openai_chat_completions',
+      baseUrl: `http://127.0.0.1:${server.port}/v1`,
+      apiKey: 'fixture',
+    },
+    new AbortController().signal,
+  )
+  expect(result.models).toEqual([
+    {
+      id,
+      output: 'chat',
+      known: true,
+      price: { input: 1.35, output: 4.05, cacheRead: 0.045, cacheWrite: 0, currency: 'USD' },
+    },
+  ])
 })
 
 test('没有计费清单时型号列表中的对话型号带广场价格；广场中没有的型号不带', async () => {

@@ -6,8 +6,8 @@
  *
  * - 基础价与分档都与模型库的官方价一致时返回倍率：长上下文档由模型库按倍率计算，与站点的分档计价相同。
  * - 否则返回单价，站点的分档随单价一并返回（`longContext`）。
- * - 型号所在的各分组倍率不一致、分组开启高峰加价、计费方式不是按 token 时价格不明。
- *   任何一项无法确定时价格不明，不按部分结果折算：账本中虚构的金额与真实金额无法区分。
+ * - 同名型号的分组报价不一致时，以当前接口型号列表明示的基础价匹配分组。
+ *   匹配后价格仍不唯一、分组开启高峰加价或不按 token 计费时，价格不明。
  */
 
 import type { Currency, ProviderKind } from '@qywork/core'
@@ -119,8 +119,44 @@ function matchesCatalog(id: string, kind: ProviderKind, listing: Listing): boole
   return true
 }
 
+function sameListing(a: Listing, b: Listing): boolean {
+  return (
+    same(a.rate, b.rate) &&
+    sameRates(a.base, b.base) &&
+    a.tiers.length === b.tiers.length &&
+    a.tiers.every((t, i) => t.from === b.tiers[i]!.from && sameRates(t.rates, b.tiers[i]!.rates))
+  )
+}
+
+/** 型号列表按百万 token 报基础价，仅用于区分同名分组；结算仍按广场的分组倍率和分档。 */
+function resolveListing(all: (Listing | null)[], pricing: unknown): Listing | null {
+  const first = all[0]
+  if (!first || !all.every((l) => l !== null)) return null
+  if (all.every((l) => sameListing(l, first))) return first
+  const p = obj(pricing)
+  if (p?.unit !== 'USD/1M tokens') return null
+  const input = num(p.input)
+  const output = num(p.output)
+  if (input === null || output === null || input <= 0 || output <= 0) return null
+  const matches = (value: unknown, rate: number) =>
+    value == null || (typeof value === 'number' && Number.isFinite(value) && same(value, rate))
+  let match: Listing | null = null
+  for (const listing of all) {
+    const { base } = listing
+    if (!same(base.input, input) || !same(base.output, output)) continue
+    if (!matches(p.cache_read, base.cacheRead) || !matches(p.cache_write, base.cacheWrite)) continue
+    if (match && !sameListing(match, listing)) return null
+    match = listing
+  }
+  return match
+}
+
 /** 广场中各型号的价格；广场格式无法识别时返回 null。`kind` 是接口的协议，按它查询模型库。 */
-export function plazaPrices(body: unknown, kind: ProviderKind): Map<string, PulledPrice> | null {
+export function plazaPrices(
+  body: unknown,
+  kind: ProviderKind,
+  models: readonly Json[] = [],
+): Map<string, PulledPrice> | null {
   const groups = obj(obj(body)?.data)?.groups
   if (!Array.isArray(groups)) return null
   const listings = new Map<string, (Listing | null)[]>()
@@ -133,19 +169,14 @@ export function plazaPrices(body: unknown, kind: ProviderKind): Map<string, Pull
       listings.set(model.name, [...(listings.get(model.name) ?? []), listingOf(group, model)])
     }
   }
+  const quotes = new Map<string, unknown>()
+  for (const m of models) {
+    if (typeof m.id === 'string' && !quotes.has(m.id)) quotes.set(m.id, m.pricing)
+  }
   const prices = new Map<string, PulledPrice>()
   for (const [id, all] of listings) {
-    const first = all[0]
+    const first = resolveListing(all, quotes.get(id))
     if (!first) continue
-    // 分组倍率或价格不一致时，无法确定该接口的密钥属于哪个分组。
-    const consistent = all.every(
-      (l) =>
-        l !== null &&
-        same(l.rate, first.rate) &&
-        sameRates(l.base, first.base) &&
-        l.tiers.length === first.tiers.length,
-    )
-    if (!consistent) continue
     if (matchesCatalog(id, kind, first)) {
       prices.set(id, { scale: first.rate, currency: 'USD' })
       continue

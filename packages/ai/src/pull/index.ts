@@ -548,5 +548,10 @@ export async function pullModels(target: PullTarget, signal: AbortSignal): Promi
     target.kind === 'gemini_generate_content' ? geminiModelList(ctx) : openAiModelList(ctx),
     optional(ctx.getJson(`${ctx.origin}/api/v1/model-plaza`, {})),
   ])
-  return fromModelList(models, target, plaza ? plazaPrices(plaza, target.kind) : null, channel)
+  return fromModelList(
+    models,
+    target,
+    plaza ? plazaPrices(plaza, target.kind, models) : null,
+    channel,
+  )
 }
