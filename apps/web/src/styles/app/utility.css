@@ -149,23 +149,14 @@
     max-width: 88%;
   }
 
-  /* 手机上授权面板从底部弹出，便于单手操作。水平居中：定宽的弹窗（确认框、新建 work）
-     不随 stretch 拉伸，stretch 对定宽项按左对齐处理，弹窗贴在左边沿。 */
+  /* 允许设置等全屏页面铺满视口，普通弹窗沿用遮罩层的双向居中。 */
   .sheet-backdrop {
-    place-items: end center;
     padding: 0;
   }
   .sheet {
     width: 100%;
     border-radius: var(--r-lg) var(--r-lg) 0 0;
     padding-bottom: var(--safe-bottom);
-  }
-  /* 确认框与新建 work 同样贴底显示，按钮行避让手势条。 */
-  .confirm-dialog {
-    padding-bottom: calc(var(--s-3) + var(--safe-bottom));
-  }
-  .new-project {
-    padding-bottom: calc(var(--s-3) + var(--safe-bottom));
   }
   .sheet-actions {
     flex-wrap: wrap;
