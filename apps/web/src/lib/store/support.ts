@@ -7,10 +7,11 @@
  */
 
 import type { SupportAttachment, SupportMessage } from '@qywork/core'
-import { createSignal } from 'solid-js'
+import { batch, createSignal } from 'solid-js'
 import { ApiError } from '../client.ts'
 import { client } from './client.ts'
 import { cloudState, markSupportRead, refreshCloudState } from './cloud.ts'
+import { isDesktopShell, tauriInvoke } from './shell.ts'
 
 /** 每条消息的附件个数与合计大小上限，与云端相同；超出时云端拒绝并返回原因。 */
 export const SUPPORT_FILES_MAX = 20
@@ -19,6 +20,8 @@ export const SUPPORT_BYTES_MAX = 200 * 1024 * 1024
 /** `null` 表示尚未读取。 */
 const [messages, setMessages] = createSignal<SupportMessage[] | null>(null)
 const [open, setOpen] = createSignal(false)
+const [sending, setSending] = createSignal<{ body: string; files: readonly File[] }>()
+export const supportSending = sending
 
 export const supportMessages = messages
 export const supportOpen = open
@@ -39,14 +42,40 @@ export function closeSupport(): void {
 
 /** 读取对话；弹窗打开且有未读的回复时记为已读。失败时抛出，列表保留上一次的结果。 */
 export async function loadSupport(): Promise<void> {
+  const before = messages()
   const list = await client.api<SupportMessage[]>('/api/cloud/support')
+  // 推送可能先于发送回执到达，发送期间的快照在回执后重新读取。
+  if (sending()) {
+    refreshAfterSend = true
+    return
+  }
+  if (messages() !== before) return
   setMessages(list)
   const last = list.at(-1)
   if (open() && last && supportUnread()) await markSupportRead(last.id).catch(() => {})
 }
 
-/** 发送一条消息，成功后追加到对话末尾。失败时抛出 `ApiError`，由调用方显示原因。 */
+let refreshAfterSend = false
+
+/** 发送中的消息在窗口重新打开时仍可见。回执与临时气泡在同一帧交替。 */
 export async function sendSupport(body: string, files: readonly File[]): Promise<void> {
+  setSending({ body, files })
+  try {
+    const sent = await postSupport(body, files)
+    batch(() => {
+      setMessages((list) => (list?.some((m) => m.id === sent.id) ? list : [...(list ?? []), sent]))
+      setSending(undefined)
+    })
+  } finally {
+    setSending(undefined)
+    if (refreshAfterSend) {
+      refreshAfterSend = false
+      if (open()) void loadSupport().catch(() => {})
+    }
+  }
+}
+
+async function postSupport(body: string, files: readonly File[]): Promise<SupportMessage> {
   const form = new FormData()
   form.set('body', body)
   for (const f of files) form.append('files', f)
@@ -54,19 +83,43 @@ export async function sendSupport(body: string, files: readonly File[]): Promise
   // 不经 `client.api`：它为带请求体的请求设置 JSON 类型，multipart 的分隔符随之丢失。
   const res = await client.raw(path, { method: 'POST', body: form })
   if (!res.ok) throw new ApiError(res.status, path, await res.text().catch(() => ''))
-  const sent = (await res.json()) as SupportMessage
-  setMessages((list) => (list?.some((m) => m.id === sent.id) ? list : [...(list ?? []), sent]))
+  return res.json() as Promise<SupportMessage>
 }
 
-/**
- * 下载附件：经本机服务取得内容，以浏览器下载保存为原文件名。不要改为在右侧面板打开 `supportFileUrl`：
- * 地址的查询串带本机服务的令牌，内置浏览器可由模型操作并读取地址，令牌随之泄露给模型。
- */
-export async function downloadSupportFile(a: SupportAttachment): Promise<void> {
+/** 桌面端先选择位置，再由外壳从本机服务接收附件。取消时不请求文件。 */
+export async function downloadSupportFile(a: SupportAttachment): Promise<string | null> {
+  if (isDesktopShell()) {
+    const saved = await tauriInvoke<string | null>('save_support_file', {
+      id: a.id,
+      fileName: a.name,
+      size: a.size,
+    })
+    return saved ? `已保存至 ${saved}` : null
+  }
+
+  // 浏览器的保存窗口必须在点击事件内打开，不能等到网络请求返回后再调用。
+  const browser = window as Window & {
+    showSaveFilePicker?: (options: { suggestedName: string }) => Promise<FileSystemFileHandle>
+  }
+  let handle: FileSystemFileHandle | undefined
+  if (browser.showSaveFilePicker) {
+    try {
+      handle = await browser.showSaveFilePicker({ suggestedName: a.name })
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return null
+      throw error
+    }
+  }
   const path = `/api/cloud/support/files/${encodeURIComponent(a.id)}`
   const res = await client.raw(path)
   if (!res.ok) throw new ApiError(res.status, path, await res.text().catch(() => ''))
-  const url = URL.createObjectURL(await res.blob())
+  const blob = await res.blob()
+  if (blob.size !== a.size) throw new Error('附件大小与消息记录不符')
+  if (handle) {
+    await blob.stream().pipeTo(await handle.createWritable())
+    return `已保存 ${handle.name}`
+  }
+  const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
   link.download = a.name
@@ -74,9 +127,10 @@ export async function downloadSupportFile(a: SupportAttachment): Promise<void> {
   link.click()
   link.remove()
   setTimeout(() => URL.revokeObjectURL(url), 0)
+  return '已开始下载'
 }
 
-/** 图片附件的地址，只用作本界面中 `<img>` 的 `src`（理由见 `downloadSupportFile`）。 */
+/** 地址含本机服务令牌，只用于本界面的图片预览，不用作下载链接。 */
 export function supportFileUrl(id: string): string {
   return client.assetUrl(`/api/cloud/support/files/${encodeURIComponent(id)}`)
 }

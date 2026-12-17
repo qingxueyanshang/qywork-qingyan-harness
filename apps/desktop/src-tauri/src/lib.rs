@@ -32,6 +32,7 @@ mod sidecar;
 mod single_instance;
 mod skill_source;
 mod startup;
+mod support;
 #[cfg(target_os = "macos")]
 mod tcc;
 mod terminal;
@@ -402,6 +403,7 @@ fn finish_startup(
     // 业务页面首帧即需要令牌，因此在创建主窗口时注入，不能先加载再异步补充。
     // tauri.conf.json 的 app.windows 保持为空，窗口只由外壳创建一次。
     let script = sidecar::init_script(&info, &sidecar::app_origin(app));
+    app.manage(info.clone());
     build_main_window(app, &script)?;
     // 渲染窗口创建失败不阻止启动：查看页面随后答复渲染窗口未响应，其余功能不受影响。
     if let Err(e) = render::build(app, &script) {
@@ -750,6 +752,7 @@ pub fn run() {
             pick_files,
             skill_source::list_skill_sources,
             save_session_export,
+            support::save_support_file,
             reveal_workspace,
             reveal_file,
             desktop_open_settings,

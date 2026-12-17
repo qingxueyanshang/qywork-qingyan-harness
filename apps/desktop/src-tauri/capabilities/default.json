@@ -11,6 +11,7 @@
     "allow-pick-files",
     "allow-list-skill-sources",
     "allow-save-session-export",
+    "allow-save-support-file",
     "allow-reveal-workspace",
     "allow-reveal-file",
     "allow-desktop-open-settings",

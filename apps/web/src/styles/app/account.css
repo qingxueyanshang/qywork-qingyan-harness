@@ -658,12 +658,28 @@
   color: var(--text-tertiary);
   font-size: var(--fs-xs);
 }
+.support-menu {
+  min-width: 112px;
+}
+.support-sending {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+}
+.support-msg[aria-busy="true"] :is(.support-image, .support-file) {
+  cursor: default;
+}
+.support-msg[aria-busy="true"] .support-file-name {
+  text-decoration: none;
+}
 .support-compose {
   flex: none;
   padding: 0 var(--s-4) var(--s-4);
 }
-/* 错误在工具栏中占据「+」与发送按钮之间的位置，一行，出现与消失时按钮不移动。 */
-.support-error {
+/* 保存状态和错误共用工具栏中的一行，不移动两侧按钮。 */
+.support-status {
   flex: 1;
   min-width: 0;
   padding: 0 var(--s-2);
@@ -671,6 +687,9 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: var(--fs-sm);
+  color: var(--text-secondary);
+}
+.support-error {
   color: var(--danger);
 }
 

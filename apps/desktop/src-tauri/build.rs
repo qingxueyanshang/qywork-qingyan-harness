@@ -14,6 +14,7 @@ const APP_COMMANDS: &[&str] = &[
     "pick_files",
     "list_skill_sources",
     "save_session_export",
+    "save_support_file",
     "reveal_workspace",
     "reveal_file",
     "desktop_open_settings",

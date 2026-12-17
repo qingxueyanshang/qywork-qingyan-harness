@@ -989,7 +989,7 @@ test('联系客服窗口：打开时读取对话并把客服的新回复记为�
       id: '7',
       fromAdmin: true,
       body: '请提供截图',
-      attachments: [{ id: '3', name: '步骤.png', mime: 'image/png', size: 2048 }],
+      attachments: [{ id: '3', name: '步骤.png', mime: 'image/png', size: 3 }],
       createdAt: '2026-11-24T01:00:00.000Z',
     },
   ]
@@ -1040,7 +1040,7 @@ test('联系客服窗口：打开时读取对话并把客服的新回复记为�
   await until(() => supportSent.length === 1)
   expect(supportSent[0]?.get('body')).toBe('登录后一直转圈')
   expect((supportSent[0]?.getAll('files') as File[]).map((f) => f.name)).toEqual(['qywork.log'])
-  await until(() => view.host.querySelectorAll('.support-msg.mine').length === 1)
+  await until(() => view.host.querySelectorAll('.support-msg.mine:not([aria-busy])').length === 1)
   expect(view.host.querySelector('.support-msg.mine .account-avatar')?.textContent).toBe('M')
   expect(input.value).toBe('')
   expect(view.host.querySelector('.support-compose .attach-row')).toBeNull()
@@ -1055,6 +1055,126 @@ test('联系客服窗口：打开时读取对话并把客服的新回复记为�
   await until(() => view.host.querySelector('.support-dialog') === null)
   expect(supportStore.supportOpen()).toBe(false)
   view.close()
+})
+
+test('客服发送附件：等待回执时显示文件与动效，失败保留草稿，重试成功只留一条消息', async () => {
+  const { default: SupportDialog } = await import('./SupportDialog.tsx')
+  const view = await mount(() => <SupportDialog self={{ label: 'M', avatar: null }} />)
+  const raw = store.client.raw
+  let finish!: (res: Response) => void
+  const uploads: FormData[] = []
+  store.client.raw = async (_, init) => {
+    uploads.push(init?.body as FormData)
+    return new Promise<Response>((resolve) => {
+      finish = resolve
+    })
+  }
+  try {
+    await until(() => supportStore.supportMessages()?.length === 0)
+    const input = view.host.querySelector('textarea')!
+    const picker = view.host.querySelector<HTMLInputElement>('input[type="file"]')!
+    const file = new File([new Uint8Array(2 * 1024 * 1024)], '资料.zip')
+    Object.defineProperty(picker, 'files', { value: [file] })
+    picker.dispatchEvent(new Event('change', { bubbles: true }))
+    const send = view.host.querySelector<HTMLButtonElement>('.send-btn')!
+    send.click()
+    const pending = view.host.querySelector('.support-msg[aria-busy="true"]')!
+    expect(pending.textContent).toContain('资料.zip')
+    expect(pending.textContent).toContain('2.0 MB')
+    expect(pending.querySelector('.support-sending .icon-spin')).not.toBeNull()
+    expect(pending.textContent).toContain('发送中')
+    expect(send.disabled).toBe(true)
+    expect(view.host.querySelector('.attach-row')).toBeNull()
+    input.value = '补充说明'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    finish(Response.json({ message: '发送失败' }, { status: 400 }))
+    await until(() => view.text().includes('发送失败'))
+    expect(view.host.querySelector('.support-sending')).toBeNull()
+    expect(view.host.querySelector('.attach-row')?.textContent).toContain(file.name)
+    expect(input.value).toBe('补充说明')
+    send.click()
+    expect((uploads[1]?.get('files') as File).name).toBe(file.name)
+    expect(uploads[1]?.get('body')).toBe('补充说明')
+    const reply = {
+      id: '73',
+      fromAdmin: false,
+      body: '补充说明',
+      createdAt: new Date().toISOString(),
+      attachments: [
+        { id: '3', name: file.name, mime: 'application/octet-stream', size: file.size },
+      ],
+    }
+    supportThread = [reply]
+    await supportStore.loadSupport()
+    expect(view.host.querySelectorAll('.support-msg.mine')).toHaveLength(1)
+    expect(view.text()).toContain('发送中')
+    finish(Response.json(reply))
+    await until(() => !view.text().includes('发送中'))
+    expect(view.host.querySelectorAll('.support-msg.mine')).toHaveLength(1)
+    expect(view.host.querySelector('button.support-file')?.textContent).toContain(file.name)
+    expect(input.value).toBe('')
+  } finally {
+    store.client.raw = raw
+    view.close()
+  }
+})
+
+test('桌面客服附件：保存窗口收到原名，取消时不下载，写入失败后可以重新保存', async () => {
+  const { default: SupportDialog } = await import('./SupportDialog.tsx')
+  const file = { id: '41', name: '部署.conf', mime: 'application/octet-stream', size: 523 }
+  supportThread = [
+    {
+      id: '7',
+      fromAdmin: true,
+      body: '',
+      attachments: [file],
+      createdAt: new Date().toISOString(),
+    },
+  ]
+  const view = await mount(() => <SupportDialog self={{ label: 'M', avatar: null }} />)
+  const g = globalThis as Record<string, unknown>
+  const saves: unknown[] = []
+  g.__TAURI_INTERNALS__ = {
+    metadata: { currentWebview: { label: 'main' } },
+    invoke: async (cmd: string, args: unknown) => {
+      saves.push([cmd, args])
+      if (saves.length === 1) return null
+      if (saves.length === 2) throw new Error('写入失败：空间不足')
+      return '/tmp/部署.conf'
+    },
+  }
+  try {
+    await until(() => view.text().includes(file.name))
+    const attachment = view.host.querySelector<HTMLButtonElement>('.support-file')!
+    attachment.click()
+    attachment.click()
+    await until(() => !view.text().includes('正在保存'))
+    expect(saves).toEqual([['save_support_file', { id: '41', fileName: '部署.conf', size: 523 }]])
+    expect(view.host.querySelector('.support-status')?.textContent).toBe('')
+    attachment.click()
+    await until(() => view.text().includes('写入失败：空间不足'))
+    const rightClick = () => {
+      const e = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 })
+      attachment.querySelector('.support-file-name')!.dispatchEvent(e)
+      expect(e.defaultPrevented).toBe(true)
+    }
+    rightClick()
+    const dialog = view.host.querySelector('dialog')!
+    expect(dialog.querySelector('[role="menuitem"]')?.textContent?.trim()).toBe('另存为')
+    dialog.dispatchEvent(new Event('cancel', { cancelable: true }))
+    expect(dialog.querySelector('[role="menu"]')).toBeNull()
+    expect(dialog.open).toBe(true)
+    rightClick()
+    view.button('另存为')!.click()
+    await until(() => view.text().includes('已保存至 /tmp/部署.conf'))
+    expect(saves[2]).toEqual(saves[0])
+    expect(dialog.querySelector('[role="menu"]')).toBeNull()
+    expect(view.text()).not.toContain('写入失败')
+    expect(calls).not.toContain('GET /api/cloud/support/files/41')
+  } finally {
+    delete g.__TAURI_INTERNALS__
+    view.close()
+  }
 })
 
 test('客服对话有新消息（support.changed）：重新读取未读数，窗口打开时重新读取对话', async () => {

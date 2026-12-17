@@ -1,5 +1,5 @@
 import type { SupportAttachment, SupportMessage } from '@qywork/core'
-import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from 'solid-js'
+import { batch, createEffect, createSignal, For, on, onCleanup, onMount, Show } from 'solid-js'
 import { closeOnBack } from '../../lib/back-stack.ts'
 import { touchPrimary } from '../../lib/long-press.ts'
 import { explainApiError } from '../../lib/store/index.ts'
@@ -12,8 +12,18 @@ import {
   sendSupport,
   supportFileUrl,
   supportMessages,
+  supportSending,
 } from '../../lib/store/support.ts'
-import { IconChevron, IconFile, IconHeadset, IconPlus, IconSend, IconX } from '../Icons.tsx'
+import { placeMenu } from '../AnchoredMenu.tsx'
+import {
+  IconChevron,
+  IconFile,
+  IconHeadset,
+  IconPlus,
+  IconSend,
+  IconSpinner,
+  IconX,
+} from '../Icons.tsx'
 import { LoadState } from '../settings/LoadState.tsx'
 import { AccountAvatar } from './Avatar.tsx'
 
@@ -49,6 +59,7 @@ function SupportBubble(props: {
   message: SupportMessage
   self: SupportSelf
   onDownload: (a: SupportAttachment) => void
+  onMenu: (a: SupportAttachment, e: MouseEvent) => void
 }) {
   return (
     <div class="support-msg" classList={{ mine: !props.message.fromAdmin }}>
@@ -66,24 +77,70 @@ function SupportBubble(props: {
             <p class="support-text">{props.message.body}</p>
           </Show>
           <For each={props.message.attachments}>
-            {(a) =>
-              IMAGE_TYPES.has(a.mime) ? (
-                <button type="button" class="support-image" onClick={() => props.onDownload(a)}>
+            {(a) => (
+              <button
+                type="button"
+                class={IMAGE_TYPES.has(a.mime) ? 'support-image' : 'support-file'}
+                onClick={() => props.onDownload(a)}
+                onContextMenu={(e) => props.onMenu(a, e)}
+              >
+                {IMAGE_TYPES.has(a.mime) ? (
                   <img src={supportFileUrl(a.id)} alt={a.name} />
-                </button>
-              ) : (
-                <button type="button" class="support-file" onClick={() => props.onDownload(a)}>
-                  <span class="support-file-name">{a.name}</span>
-                  <span class="support-file-size">{sizeText(a.size)}</span>
-                </button>
-              )
-            }
+                ) : (
+                  <>
+                    <span class="support-file-name">{a.name}</span>
+                    <span class="support-file-size">{sizeText(a.size)}</span>
+                  </>
+                )}
+              </button>
+            )}
           </For>
         </div>
         <time class="support-time" dateTime={props.message.createdAt}>
           {timeText(props.message.createdAt)}
         </time>
       </div>
+    </div>
+  )
+}
+
+/** 在模态窗口内部定位。浏览器的「另存为」保存的是整页，不是按钮所代表的附件。 */
+function AttachmentMenu(props: { x: number; y: number; close: () => void; save: () => void }) {
+  let menu!: HTMLDivElement
+  let item!: HTMLButtonElement
+  onMount(() => {
+    const { x, y, close } = props
+    const at = placeMenu(
+      { left: x, right: x, top: y, bottom: y },
+      menu.getBoundingClientRect(),
+      { width: window.innerWidth, height: window.innerHeight },
+      'below-start',
+    )
+    menu.style.left = `${at.left}px`
+    menu.style.top = `${at.top}px`
+    item.focus({ preventScroll: true })
+    const outside = (e: Event) => {
+      if (!menu.contains(e.target as Node)) close()
+    }
+    window.addEventListener('pointerdown', outside, true)
+    window.addEventListener('blur', close)
+    window.addEventListener('scroll', close, true)
+    onCleanup(() => {
+      window.removeEventListener('pointerdown', outside, true)
+      window.removeEventListener('blur', close)
+      window.removeEventListener('scroll', close, true)
+    })
+  })
+  return (
+    <div
+      ref={menu}
+      class="anchored-menu support-menu"
+      role="menu"
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      <button type="button" ref={item} role="menuitem" onClick={props.save} onBlur={props.close}>
+        另存为
+      </button>
     </div>
   )
 }
@@ -100,9 +157,32 @@ export default function SupportDialog(props: { self: SupportSelf }) {
   let input!: HTMLTextAreaElement
   const [text, setText] = createSignal('')
   const [files, setFiles] = createSignal<File[]>([])
-  const [busy, setBusy] = createSignal(false)
   const [error, setError] = createSignal<string | null>(null)
   const [failure, setFailure] = createSignal<unknown>(null)
+  const [saveStatus, setSaveStatus] = createSignal<string | null>(null)
+  const [menu, setMenu] = createSignal<{ file: SupportAttachment; x: number; y: number }>()
+  const closeMenu = () => setMenu(undefined)
+  const showMenu = (file: SupportAttachment, e: MouseEvent) => {
+    e.preventDefault()
+    e.stopPropagation()
+    setMenu({ file, x: e.clientX, y: e.clientY })
+  }
+  let saving = false
+  const save = async (file: SupportAttachment) => {
+    closeMenu()
+    if (saving) return
+    saving = true
+    setError(null)
+    setSaveStatus(`正在保存 ${file.name}`)
+    try {
+      setSaveStatus(await downloadSupportFile(file))
+    } catch (e) {
+      setSaveStatus(null)
+      setError(explainApiError(e, '无法下载附件'))
+    } finally {
+      saving = false
+    }
+  }
   /** 待发送图片的预览地址，窗口关闭时撤销。 */
   const previews = new Map<File, string>()
   const preview = (f: File): string => {
@@ -113,6 +193,15 @@ export default function SupportDialog(props: { self: SupportSelf }) {
     }
     return url
   }
+
+  createEffect(() => {
+    const active = new Set([...files(), ...(supportSending()?.files ?? [])])
+    for (const [file, url] of previews) {
+      if (active.has(file)) continue
+      URL.revokeObjectURL(url)
+      previews.delete(file)
+    }
+  })
 
   const load = async () => {
     try {
@@ -143,12 +232,9 @@ export default function SupportDialog(props: { self: SupportSelf }) {
 
   // 对话有新消息时滚动到末尾。
   createEffect(
-    on(
-      () => supportMessages()?.length,
-      () => {
-        list.scrollTop = list.scrollHeight
-      },
-    ),
+    on([() => supportMessages()?.length, supportSending], () => {
+      list.scrollTop = list.scrollHeight
+    }),
   )
 
   const autosize = () => {
@@ -171,23 +257,28 @@ export default function SupportDialog(props: { self: SupportSelf }) {
     setFiles(next)
   }
 
-  const ready = () => !busy() && (text().trim() !== '' || files().length > 0)
+  const ready = () => !supportSending() && (text().trim() !== '' || files().length > 0)
 
   const submit = async () => {
     if (!ready()) return
-    setBusy(true)
-    setError(null)
+    const draft = { body: text(), files: files() }
     try {
-      await sendSupport(text().trim(), files())
-      setText('')
-      setFiles([])
-      autosize()
+      await batch(() => {
+        setError(null)
+        if (!saving) setSaveStatus(null)
+        setText('')
+        setFiles([])
+        return sendSupport(draft.body.trim(), draft.files)
+      })
     } catch (e) {
-      setError(explainApiError(e, '发送失败'))
-    } finally {
-      setBusy(false)
+      batch(() => {
+        setText((next) => [draft.body, next].filter(Boolean).join('\n'))
+        setFiles((next) => [...draft.files, ...next])
+        setError(explainApiError(e, '发送失败'))
+      })
     }
   }
+  createEffect(on(text, autosize))
 
   closeOnBack(
     () => true,
@@ -201,7 +292,8 @@ export default function SupportDialog(props: { self: SupportSelf }) {
       aria-label="联系客服"
       onCancel={(e) => {
         e.preventDefault()
-        closeSupport()
+        if (menu()) closeMenu()
+        else closeSupport()
       }}
       onKeyDown={(e) => {
         // Escape 只关闭本窗口，不关闭下层的账号窗口。
@@ -239,18 +331,49 @@ export default function SupportDialog(props: { self: SupportSelf }) {
         </Show>
         <For each={supportMessages() ?? []}>
           {(m) => (
-            <SupportBubble
-              message={m}
-              self={props.self}
-              onDownload={(a) =>
-                void downloadSupportFile(a).catch((e) =>
-                  setError(explainApiError(e, '无法下载附件')),
-                )
-              }
-            />
+            <SupportBubble message={m} self={props.self} onDownload={save} onMenu={showMenu} />
           )}
         </For>
+        <Show when={supportSending()}>
+          {(draft) => (
+            <div class="support-msg mine" aria-busy="true">
+              <AccountAvatar label={props.self.label} avatar={props.self.avatar} />
+              <div class="support-body">
+                <div class="support-bubble">
+                  <Show when={draft().body}>{(body) => <p class="support-text">{body()}</p>}</Show>
+                  <For each={draft().files}>
+                    {(file) =>
+                      IMAGE_TYPES.has(file.type) ? (
+                        <span class="support-image">
+                          <img
+                            src={preview(file)}
+                            alt={file.name}
+                            onLoad={() => {
+                              if (atEnd) list.scrollTop = list.scrollHeight
+                            }}
+                          />
+                        </span>
+                      ) : (
+                        <span class="support-file">
+                          <span class="support-file-name">{file.name}</span>
+                          <span class="support-file-size">{sizeText(file.size)}</span>
+                        </span>
+                      )
+                    }
+                  </For>
+                </div>
+                <output class="support-sending">
+                  <IconSpinner size={14} />
+                  发送中
+                </output>
+              </div>
+            </div>
+          )}
+        </Show>
       </div>
+      <Show when={menu()} keyed>
+        {(m) => <AttachmentMenu x={m.x} y={m.y} close={closeMenu} save={() => void save(m.file)} />}
+      </Show>
       <form
         class="composer support-compose"
         onSubmit={(e) => {
@@ -312,7 +435,6 @@ export default function SupportDialog(props: { self: SupportSelf }) {
             value={text()}
             onInput={(e) => {
               setText(e.currentTarget.value)
-              autosize()
             }}
             onPaste={(e) => {
               const pasted = Array.from(e.clipboardData?.files ?? [])
@@ -358,7 +480,13 @@ export default function SupportDialog(props: { self: SupportSelf }) {
                 e.currentTarget.value = ''
               }}
             />
-            <output class="support-error">{error() ?? ''}</output>
+            <output
+              class="support-status"
+              classList={{ 'support-error': !!error() }}
+              data-tip={error() ?? saveStatus() ?? undefined}
+            >
+              {error() ?? saveStatus() ?? ''}
+            </output>
             <button class="send-btn" type="submit" disabled={!ready()} aria-label="发送">
               <IconSend size={16} />
             </button>
