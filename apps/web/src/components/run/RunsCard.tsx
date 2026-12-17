@@ -21,6 +21,7 @@ export interface RunListRow {
  */
 export function RunsCard(props: {
   rows: RunListRow[]
+  charges: Record<string, number> | undefined
   revision: string
   picked: string | null
   onPick: (id: string) => void
@@ -48,6 +49,7 @@ export function RunsCard(props: {
                 {(r) => (
                   <RunRow
                     run={r()}
+                    charges={props.charges}
                     revision={props.revision}
                     name={row().name}
                     open={props.picked === r().id}
@@ -71,6 +73,7 @@ export function RunsCard(props: {
  * 展开区只放需要展开才查看的内容：逐请求明细。
  */
 function RunRow(props: {
+  charges: Record<string, number> | undefined
   run: Run
   revision: string
   name: string
@@ -106,7 +109,7 @@ function RunRow(props: {
         <span class="run-money">{runCost(r())}</span>
       </button>
       <Show when={props.open}>
-        <RequestLedger run={props.run} revision={props.revision} />
+        <RequestLedger run={props.run} revision={props.revision} charges={props.charges} />
       </Show>
     </li>
   )
@@ -144,14 +147,16 @@ function ExtraRow(props: { entry: UsageLedgerRow }) {
  * 就写入一行，连接层失败后的重发是独立一行（`retry_index`）。`usage.turns` 只在取得 usage 回报
  * 时才写入，已发出但无回执的请求不在其中。
  *
- * **金额仍从 `usage.turns` 取得。** 计价发生在取得 usage 之后，`provider_requests` 中没有金额。两者
- * 按 `turnIndex` 对齐：成功的请求能对齐，重发失败的请求无法对齐，与该请求是否计费无法确定的事实
- * 一致。
+ * 云端金额按请求号取结算值，重发各自计费。其余按 `turnIndex` 与取得用量的请求对齐。
  *
  * **列序与第三方接口后台一致。** 请求编号之后是账单字段：
  * 输入 → 输出 → 命中 → 写入 → 金额 → 结果，便于逐行对照。
  */
-function RequestLedger(props: { run: Run; revision: string }) {
+function RequestLedger(props: {
+  run: Run
+  revision: string
+  charges: Record<string, number> | undefined
+}) {
   // 执行完毕的轮次不会再有新请求，判据中不包含账本修订号，否则每写入一步都会
   // 重新获取一张不再变化的表。
   const [data] = createResource(
@@ -207,7 +212,14 @@ function RequestLedger(props: { run: Run; revision: string }) {
                       {q.diagnostic?.cacheReadMissing ? '—' : num(q.providerCachedTokens)}
                     </td>
                     <td>{num(q.providerCacheWriteTokens)}</td>
-                    <td>{requestAmount(q, cost, props.run.usage?.currency ?? 'USD')}</td>
+                    <td>
+                      {requestAmount(
+                        q,
+                        cost,
+                        props.run.usage?.currency ?? 'USD',
+                        props.charges?.[q.id],
+                      )}
+                    </td>
                     <td class="run-req-out" data-tip={outcome}>
                       {outcome}
                     </td>
@@ -249,7 +261,13 @@ function RequestLedger(props: { run: Run; revision: string }) {
  * 没有用量回报的行显示 N/A：金额按请求编号取自用量记录，被拒绝后重发的两行编号相同，不判定时重发取得的金额会同时显示在被拒绝的那一行。
  * 接口回报的 token 全为 0 时金额为 0：任何单价乘以 0 都是 0。其余金额为 0 的情形是没有单价，金额不明，显示 N/A。
  */
-function requestAmount(q: ProviderRequest, cost: number, currency: Currency): string {
+function requestAmount(
+  q: ProviderRequest,
+  cost: number,
+  currency: Currency,
+  credits?: number,
+): string {
+  if (credits !== undefined) return formatMoney(credits, 'CREDIT')
   if (q.providerInputTokens === null) return NA
   if (cost > 0) return formatMoney(cost, currency)
   const tokens = [q.providerOutputTokens, q.providerCachedTokens, q.providerCacheWriteTokens]

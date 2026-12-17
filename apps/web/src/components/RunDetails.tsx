@@ -7,6 +7,7 @@ import type {
   UsageTotals,
 } from '@qywork/core'
 import { createMemo, createResource, Show } from 'solid-js'
+import { readConversationUsage, settledUsage } from '../lib/conversation-usage.ts'
 import { createRefreshKey, loaded, suspendUntil } from '../lib/resource.ts'
 import { sessionSignal } from '../lib/session.ts'
 import { client, ledgerRevision, state } from '../lib/store/index.ts'
@@ -44,18 +45,26 @@ export default function RunDetails() {
       ? { runs: [] as Run[], childRuns: [] as ConversationRunsResponse['childRuns'] }
       : await client.api<ConversationRunsResponse>(`/api/conversations/${k.scope}/runs`),
   )
-  const [ledger, { refetch: refetchLedger }] = createResource(key, async (k) =>
-    k.scope === null
-      ? { totals: emptyTotals(), entries: [] as UsageLedgerRow[] }
-      : await client.api<ConversationUsageResponse>(`/api/conversations/${k.scope}/usage`),
+  const [ledger, { refetch: refetchLedger }] = createResource(
+    key,
+    async (k): Promise<ConversationUsageResponse> =>
+      k.scope === null
+        ? { totals: emptyTotals(), entries: [] as UsageLedgerRow[] }
+        : await readConversationUsage(k.scope),
   )
   suspendUntil(() => !runData.loading && !ledger.loading)
   const monitor = createRunMonitor(key)
 
   // 使用 `loaded()` 而不是 `data()`：后者出错时 `throw`，而本应用没有 `ErrorBoundary`。
-  const runs = createMemo(() => [...(loaded(runData)?.runs ?? [])].reverse())
+  const settled = (run: Run): Run => {
+    const usage = settledUsage(run.id, run.usage, loaded(ledger)?.cloud?.runs)
+    return usage && usage !== run.usage ? { ...run, usage } : run
+  }
+  const runs = createMemo(() => (loaded(runData)?.runs ?? []).map(settled).reverse())
   /** 子会话的轮次：派发的子任务，费用计入当前会话。 */
-  const childRuns = createMemo(() => loaded(runData)?.childRuns ?? [])
+  const childRuns = createMemo(() =>
+    (loaded(runData)?.childRuns ?? []).map((c) => ({ ...c, run: settled(c.run) })),
+  )
   /**
    * 账本中不属于任何轮次的条目（手动压缩的摘要等）。轮次内的压缩请求是该轮的普通请求，
    * 显示在该轮的逐请求表中；带 runId 的账本行归属该轮，不单独成行。
@@ -103,6 +112,7 @@ export default function RunDetails() {
                 <ToolsCard tools={monitor.series()?.tools ?? []} />
                 <RunsCard
                   rows={rows()}
+                  charges={loaded(ledger)?.cloud?.requests}
                   revision={key().revision}
                   picked={picked()}
                   onPick={(id) => setPicked((cur) => (cur === id ? null : id))}

@@ -1,7 +1,16 @@
 import type { JSX } from 'solid-js'
-import { createComputed, createMemo, createSignal, on, onCleanup, Show } from 'solid-js'
+import {
+  createComputed,
+  createMemo,
+  createResource,
+  createSignal,
+  on,
+  onCleanup,
+  Show,
+} from 'solid-js'
+import { readConversationUsage, SettledRuns } from '../lib/conversation-usage.ts'
 import { delegationStatus } from '../lib/render-items.ts'
-import { createHeld } from '../lib/resource.ts'
+import { createHeld, loaded } from '../lib/resource.ts'
 import {
   conversationRunClosed,
   isConversationRunning,
@@ -33,6 +42,25 @@ export function ConversationStream(props: {
 }) {
   const follow = createConversationScroll(() => props.conversationId)
   const main = () => props.variant === 'main'
+  const [charges] = createResource(
+    () => {
+      const id = props.conversationId
+      if (!id) return false
+      const usage = viewOf(id).usage
+      const last = props.items.findLast((item) => item.run)?.run
+      if (
+        usage?.currency !== 'CREDIT' &&
+        !props.items.some(
+          (item) =>
+            item.run &&
+            (item.run.usage?.currency === 'CREDIT' || item.run.stopReason === 'user_interrupt'),
+        )
+      )
+        return false
+      return `${id}:${last?.runId ?? ''}:${usage?.turns.length ?? 0}`
+    },
+    async (key) => (await readConversationUsage(key.split(':')[0]!)).cloud?.runs,
+  )
   /*
    * 换为另一条会话的正文后，第一帧完整渲染全部条目（`.settling` 取消 `content-visibility`），绘制之后恢复。
    * 不要去掉：新条目尚无记住的高度，按 80px 占位参与布局，底部跟随在同一帧内把视口移到底部，
@@ -85,21 +113,23 @@ export function ConversationStream(props: {
               />
             )}
           </Show>
-          <TranscriptRows
-            items={props.items}
-            live={props.live}
-            generatingToolCall={() =>
-              props.conversationId ? viewOf(props.conversationId).generatingToolCall : false
-            }
-          />
-          {props.trailing}
-          {/* 本轮用量显示在收尾条中，后台任务只显示节点进度。 */}
-          <Show when={background()}>
-            {(status) => <output class="delegation-status">{status()}</output>}
-          </Show>
-          <Show when={props.live() && !props.closed() && props.conversationId}>
-            <LiveRunBar conversationId={props.conversationId!} />
-          </Show>
+          <SettledRuns.Provider value={() => loaded(charges)}>
+            <TranscriptRows
+              items={props.items}
+              live={props.live}
+              generatingToolCall={() =>
+                props.conversationId ? viewOf(props.conversationId).generatingToolCall : false
+              }
+            />
+            {props.trailing}
+            {/* 本轮用量显示在收尾条中，后台任务只显示节点进度。 */}
+            <Show when={background()}>
+              {(status) => <output class="delegation-status">{status()}</output>}
+            </Show>
+            <Show when={props.live() && !props.closed() && props.conversationId}>
+              <LiveRunBar conversationId={props.conversationId!} />
+            </Show>
+          </SettledRuns.Provider>
         </div>
       </div>
       {/* 索引按 `.main` 定位，与滚动容器并列，不随正文滚动。 */}

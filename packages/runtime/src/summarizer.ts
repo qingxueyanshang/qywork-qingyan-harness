@@ -112,7 +112,8 @@ export function makeSummarizer(opts: SummarizerOptions): Summarizer {
           opts.signal ?? new AbortController().signal,
         )
         release = granted
-        for await (const ev of adapter.stream(req)) {
+        const request = trace.cloud ? { ...req, cloudAttempt: () => requestId } : req
+        for await (const ev of adapter.stream(request)) {
           // 适配器在请求体装配完成后、调用传输层前报告 request_prepared。
           if (ev.type === 'request_prepared') {
             trace.sent(requestId)

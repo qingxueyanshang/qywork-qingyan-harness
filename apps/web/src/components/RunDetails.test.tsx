@@ -341,6 +341,89 @@ describe('运行页', () => {
     expect(host.querySelector('.run-req tbody tr')?.getAttribute('data-tip')).toBe('qwen-image-3.0')
   })
 
+  test('收尾后的对账不复用仍在途的运行中读数', async () => {
+    const store = await import('../lib/store/index.ts')
+    const { readConversationUsage } = await import('../lib/conversation-usage.ts')
+    const original = store.client.api
+    const id = 'cv_busy'
+    store.setState({ activeConversation: id, connection: 'ready' })
+    store.openView(id)
+    const previous = Promise.withResolvers<unknown>()
+    let calls = 0
+    ;(store.client as unknown as { api: () => Promise<unknown> }).api = async () =>
+      ++calls === 1 ? previous.promise : { totals: { cost: { CREDIT: 0.25 } } }
+    restoreApi = () => {
+      store.client.api = original
+    }
+    store.setState('views', id, 'runId', 'rn_busy')
+    const active = readConversationUsage(id)
+    expect(readConversationUsage(id)).toBe(active)
+    store.setState('views', id, 'runId', null)
+    const finished = readConversationUsage(id)
+    previous.resolve({ totals: { cost: {} } })
+    expect((await finished).totals.cost).toEqual({ CREDIT: 0.25 })
+    expect((await active).totals.cost).toEqual({})
+  })
+
+  test('云端实扣覆盖轮次金额，断流、拒绝和成功的三次尝试各自显示结算值', async () => {
+    const store = await import('../lib/store/index.ts')
+    const original = store.client.api
+    const testRun = run('rn_bill', 0.2, 'USD')
+    const attempts = ['uncertain', 'rejected', 'received'].map((status, i) => ({
+      id: `pr_${i}`,
+      turnIndex: 0,
+      retryIndex: i,
+      status,
+      finishReason: '',
+      errorCode: null,
+      errorMessage: null,
+      diagnostic: null,
+      providerInputTokens: i === 2 ? 100 : null,
+      providerOutputTokens: null,
+      providerCachedTokens: null,
+      providerCacheWriteTokens: null,
+    }))
+    ;(store.client as unknown as { api: (path: string) => Promise<unknown> }).api = async (
+      path,
+    ) => {
+      if (path.endsWith('/runs')) return { runs: [testRun], childRuns: [] }
+      if (path.endsWith('/usage'))
+        return {
+          totals: { cost: { CREDIT: 0.33 } },
+          entries: [],
+          cloud: { runs: { rn_bill: 0.33 }, requests: { pr_0: 0.13, pr_1: 0, pr_2: 0.2 } },
+        }
+      if (path.endsWith('/requests')) return { requests: attempts }
+      if (path.startsWith('/api/usage')) return { totals: { cost: {} } }
+      return {}
+    }
+    restoreApi = () => {
+      store.client.api = original
+    }
+    store.setState({ activeConversation: 'cv_parent', connection: 'ready' })
+    const { render } = await import('solid-js/web')
+    const { default: RunDetails } = await import('./RunDetails.tsx')
+    const host = document.createElement('div')
+    document.body.append(host)
+    dispose = render(() => <RunDetails />, host as unknown as HTMLElement)
+    await waitFor(
+      () => !!host.querySelector('.run-row'),
+      () => host.textContent ?? '',
+    )
+    expect(host.querySelector('.run-sum-cost')?.textContent).toBe('0.33 积分')
+    expect(host.querySelector('.run-money')?.textContent).toBe('0.33 积分')
+    host.querySelector('.run-row')!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await waitFor(
+      () => host.querySelectorAll('.run-req tbody tr').length === 3,
+      () => host.textContent ?? '',
+    )
+    expect(
+      [...host.querySelectorAll('.run-req tbody tr')].map(
+        (r) => r.querySelectorAll('td')[5]?.textContent,
+      ),
+    ).toEqual(['0.13 积分', '0 积分', '0.20 积分'])
+  })
+
   /** 逐请求表区分联网搜索与网页读取，悬停提示分别列出来源。 */
   test('联网搜索和网页读取各占一行，费用合计只计入一次', async () => {
     const store = await import('../lib/store/index.ts')

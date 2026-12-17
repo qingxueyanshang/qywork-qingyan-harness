@@ -4,6 +4,7 @@ import {
   type TransferReading,
 } from '@qywork/core'
 import { createEffect, createSignal, on, onCleanup, Show } from 'solid-js'
+import { useSettledUsage } from '../../../lib/conversation-usage.ts'
 import { isConversationRunning, state, viewOf } from '../../../lib/store/index.ts'
 import { RunStatusBar } from './RunStatusBar.tsx'
 
@@ -127,6 +128,10 @@ function liveStatus(now: number, conversationId: string): string | { text: strin
  */
 export function LiveRunBar(props: { conversationId: string }) {
   const [now, setNow] = createSignal(Date.now())
+  const usage = useSettledUsage(
+    () => viewOf(props.conversationId).runId,
+    () => viewOf(props.conversationId).usage,
+  )
   // 开始时刻到达时同步时钟，避免上一帧的 now 早于新的开始时刻。
   createEffect(
     on(
@@ -154,7 +159,7 @@ export function LiveRunBar(props: { conversationId: string }) {
   return (
     <Show when={!(compacting(props.conversationId) && elapsed() === null)}>
       <RunStatusBar
-        usage={viewOf(props.conversationId).usage}
+        usage={usage()}
         stopReason={null}
         elapsed={elapsed()}
         running={true}

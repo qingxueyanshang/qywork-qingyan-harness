@@ -543,6 +543,8 @@ export type CompactionOutcome =
  * `provider_requests`，返回的 usage 计入所属轮次；手动压缩使用同一套记账钩子。
  */
 export interface SummaryTrace {
+  /** 云端摘要与主请求使用同一请求号关联规则。 */
+  cloud?: boolean
   /**
    * 发送前登记，返回请求 id。`retryIndex` 大于 0 表示同一份摘要请求因暂时故障重发：沿用上一次登记的编号，
    * 只递增重发序号，与主请求的重发记账相同。

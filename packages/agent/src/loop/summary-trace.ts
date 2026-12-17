@@ -6,6 +6,7 @@ import {
   type ProviderUsage,
 } from '@qywork/ai'
 import {
+  CLOUD_PROVIDER,
   emptyBreakdown,
   emptyOmitted,
   type ProviderRequestContentKind,
@@ -46,6 +47,7 @@ export function createSummaryTrace(
      */
     opened: 0,
     merged: false,
+    cloud: providerName === CLOUD_PROVIDER,
     open: (req: ChatRequest, actualAdapter = adapter, retryIndex = 0): string => {
       requestAdapter = actualAdapter
       // 重发沿用上一次登记的编号：同一份摘要请求的各次尝试是同一个 turnIndex 下的不同 retryIndex。

@@ -25,7 +25,6 @@ import type {
   ConversationRequestDetailsResponse,
   ConversationRequestsResponse,
   ConversationRunsResponse,
-  ConversationUsageResponse,
   Currency,
   EffortLevel,
   MediaKind,
@@ -75,10 +74,9 @@ import {
   listRuns,
   requestWithPrevious,
   setConversationTitle,
-  usageEntries,
-  usageTotals,
   workspaceOf,
 } from '@qywork/store'
+import { conversationUsage } from '../cloud/charges.ts'
 import { deferLargeData } from '../conversations/deferred.ts'
 import { attachmentsDirOf } from './attachments.ts'
 import { type ApiHandler, type ApiRequestDeps, json } from './types.ts'
@@ -789,11 +787,7 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
     // 本会话的完整花费。真源是账本而不是 `runs` 上的 usage：压缩摘要调用同样由本会话
     // 引发并计费，但不属于任何一轮，将各 run 相加必然少计。
     // 不设时间窗：查询的是本会话的总花费，从会话创建时起算。
-    const usage: ConversationUsageResponse = {
-      totals: usageTotals(d.store, { conversationId: id }),
-      entries: usageEntries(d.store, { conversationId: id }),
-    }
-    return json(usage)
+    return json(await conversationUsage(d.store, id, d.cloud))
   }
 
   // 上下文面板。按会话实时计算，不依赖已推送的事件：事件只在 run 运行时推送，

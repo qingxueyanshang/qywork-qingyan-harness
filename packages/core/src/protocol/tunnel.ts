@@ -95,7 +95,7 @@ export type TunnelControl =
   | { type: TunnelPush }
   | ({ type: 'request.progress'; requestId: string } & RequestTransfer)
 
-/** 电脑端的单次请求号，只用于把本设备收到的进度对应到请求账，不替代云端请求号。 */
+/** 电脑端的单次请求号，供进度推送与断流后的费用核对使用，不替代云端请求号。 */
 export const REQUEST_PROGRESS_HEADER = 'x-qywork-attempt'
 
 /** 云端实际观察到的阶段。百分比以云端实际读取的字节数为准，未声明大小时不提供。 */

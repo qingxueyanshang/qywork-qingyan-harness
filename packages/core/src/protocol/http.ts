@@ -461,6 +461,8 @@ export interface ConversationRunsResponse {
 export interface ConversationUsageResponse {
   totals: UsageTotals
   entries: UsageLedgerRow[]
+  /** 云端模型已结算的积分。按本地请求号区分同一步的多次发送，不含生成与搜索。 */
+  cloud?: { runs: Record<string, number>; requests: Record<string, number> }
 }
 
 /**
