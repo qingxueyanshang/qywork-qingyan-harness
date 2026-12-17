@@ -53,6 +53,8 @@
       }
     </style>
     <script>
+      // 模块初始化可能晚于 iframe 的 load。嵌入时先告知外层保留连接画面，握手成功由连接层通知。
+      if (parent !== window) parent.postMessage({ type: 'qywork.connection', state: 'connecting' }, '*')
       // 界面代码未能取得时显示加载失败，并在 3 秒后重新加载。不处理时页面保持空白或停在失效的界面上，
       // 外层页面也无法得知加载失败。两个来源：
       // - 入口模块或其静态依赖：入口脚本元素触发 error（不冒泡，在捕获阶段监听）。
@@ -77,6 +79,7 @@
         document.getElementById('boot-screen')?.remove()
         const root = document.getElementById('root')
         if (root) root.textContent = '加载失败，3 秒后重试'
+        if (parent !== window) parent.postMessage({ type: 'qywork.connection', state: 'load-error' }, '*')
         setTimeout(() => location.reload(), 3000)
       }
       addEventListener(

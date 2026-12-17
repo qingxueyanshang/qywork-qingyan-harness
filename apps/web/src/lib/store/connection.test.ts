@@ -1,6 +1,5 @@
 /**
- * 覆盖 `store/connection.ts` 的 `onConnectionState`：本页嵌在 console 的 iframe 中、握手被拒或断线重连时通知 console；
- * 未嵌入或其他连接状态时不发送。
+ * 嵌入云端网页时通知外层页面连接进度，不发送令牌和错误详情。
  */
 
 import { afterAll, beforeAll, expect, spyOn, test } from 'bun:test'
@@ -29,7 +28,7 @@ function withParent(parent: unknown, run: () => void): void {
   }
 }
 
-test('嵌在 iframe 中、握手被拒或断线重连时通知上层页面，消息只含状态名', async () => {
+test('嵌入时向外层页面报告握手成功、重连和握手被拒，消息只含状态名', async () => {
   const sent: unknown[] = []
   // 进入 ready 时会发送连接日志，测试不向本机服务发请求。
   const { client } = await import('./client.ts')
@@ -47,6 +46,7 @@ test('嵌在 iframe 中、握手被拒或断线重连时通知上层页面，消
     api.mockRestore()
   }
   expect(sent).toEqual([
+    { type: 'qywork.connection', state: 'ready' },
     { type: 'qywork.connection', state: 'reconnecting' },
     { type: 'qywork.connection', state: 'unauthorized' },
   ])

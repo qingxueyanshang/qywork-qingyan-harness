@@ -15,9 +15,8 @@ import { refundBusy, setState, state, syncBusy } from './state.ts'
 import { reloadActiveConversation } from './views/history.ts'
 
 /**
- * 连接状态写入 `state`。经 console 打开时本页在 iframe 中，握手被拒（电脑端重启后令牌改变）与断线重连时
- * 以 `qywork.connection` 通知 console：前者由 console 重新取得令牌并刷新本页，后者由 console 查询电脑是否
- * 仍在线、已移除时改为显示对应状态。消息只含状态名、不含令牌，因此不限定接收方的来源。
+ * 连接状态写入 `state`。嵌入云端网页时，入口页先报告正在连接，握手成功后通知外层展示工作区。
+ * 握手被拒与断线重连时由外层重新取得令牌或查询电脑是否在线。消息只含状态名，不含令牌。
  */
 export function onConnectionState(s: ConnectionState, detail?: string): void {
   const previous = state.connection
@@ -27,7 +26,7 @@ export function onConnectionState(s: ConnectionState, detail?: string): void {
     connectionDetail: detail ?? '',
     ...(s !== 'ready' && { desktopTargets: [] }),
   })
-  if ((s === 'unauthorized' || s === 'reconnecting') && window.parent !== window) {
+  if (window.parent !== window && (s === 'ready' || s === 'unauthorized' || s === 'reconnecting')) {
     window.parent.postMessage({ type: 'qywork.connection', state: s }, '*')
   }
   recordConnection(previous, s, detail)
