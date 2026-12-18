@@ -1,3 +1,21 @@
+QyWork — distribution notice
+Copyright 2026 The QyWork Authors
+
+This distribution is provided under the QyWork Community License 1.0
+(see LICENSE), unless a separate written license applies. Commercial
+redistribution and competing paid hosting require separate authorization
+for material covered by the community license. See COMMERCIAL.md.
+
+Source tree: licenses/Apache-2.0.txt and licenses/MPL-2.0.txt.
+Installed distribution: both texts are in the same directory as this notice.
+Third-party materials remain under their own licenses; see THIRD_PARTY_NOTICES.md.
+
+Historical attribution — Apache-2.0 portions only
+------------------------------------------------
+The original notice below applies to the material previously released
+under Apache-2.0, including the official v0.4.20 release. It does not
+license subsequent community-licensed additions under Apache-2.0.
+
 QyWork
 Copyright 2026 The QyWork Authors
 

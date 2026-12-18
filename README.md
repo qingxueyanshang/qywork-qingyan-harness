@@ -1,13 +1,13 @@
 # QyWork
 
-**多模型接入、多 Agent 协作的轻量化开源 Agent Harness。**
+**支持多模型接入与多 Agent 协作的轻量化 Agent Harness，源码公开。**
 
 Agent = Model + Harness。模型负责推理，QyWork 提供工具执行、上下文管理、记忆、技能与任务编排，
 并将它们集成到本地工作台。可以直接用于编程，也可以制作 PPT、在画布中生成图像与视频，
 或组合领域知识、工具和角色，定制自己的 Agent。
 
 [官网](https://qywork.io) · [下载 Windows / macOS / Linux 版](https://github.com/qingxueyanshang/qywork-qingyan-harness/releases/latest) ·
-[快速开始](#快速开始) · [从源码启动](#从源码启动) · [文档](docs/INDEX.md)
+[快速开始](#快速开始) · [从源码启动](#从源码启动) · [文档](docs/INDEX.md) · [许可与商业授权](#文档与许可)
 
 ![QyWork 工作台：会话与画布，画布中批量生成的角色、场景图片与分镜视频](docs/images/qywork-workbench.jpg)
 
@@ -206,5 +206,10 @@ cd qywork-qingyan-harness
 [文档索引](docs/INDEX.md) · [架构决策](ARCHITECTURE.md) · [模型接入](docs/models.md) ·
 [MCP](docs/mcp.md) · [插件](docs/plugins.md) · [子 Agent 与 Graph](docs/team.md)
 
-采用 [Apache License 2.0](LICENSE)，第三方依赖许可证见
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+本分支采用 [QyWork 社区许可协议 1.0](LICENSE)，源码公开，不属于标准开源许可。
+
+- **免软件许可费**：个人使用、企业内部部署和修改、商业创作与接单、独立插件开发和销售。云端服务及模型调用另行计费。
+- **须事先取得[书面商业授权](COMMERCIAL.md)**：贴牌销售、商业再分发、将受限代码捆绑到付费产品中，或以本软件提供竞争性收费托管服务。
+- **历史版本**：已按 [Apache-2.0](licenses/Apache-2.0.txt) 发布的代码继续适用原许可，包括 [v0.4.20](https://github.com/qingxueyanshang/qywork-qingyan-harness/blob/v0.4.20/LICENSE)。下载的安装包以该版本随附的许可为准。
+
+[版权与历史声明](NOTICE) · [第三方依赖许可](THIRD_PARTY_NOTICES.md) · [贡献指南](CONTRIBUTING.md) · [贡献者许可协议](CLA.md)

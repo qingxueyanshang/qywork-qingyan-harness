@@ -276,7 +276,23 @@ describe('桌面发布清单', () => {
     expect(args?.split(/\s+/)).toContain('--verbose')
   })
 
-  test('安装包携带项目与第三方许可证', () => {
+  test('各包的许可声明指向同一份社区许可', () => {
+    const license = join(ROOT, 'LICENSE')
+    const manifests = new Bun.Glob('{apps,packages}/*/package.json')
+    for (const file of ['package.json', ...manifests.scanSync(ROOT)]) {
+      const pkg = JSON.parse(readFileSync(join(ROOT, file), 'utf8'))
+      expect(pkg.license).toBe(
+        file === 'package.json' ? 'SEE LICENSE IN LICENSE' : 'SEE LICENSE IN ../../LICENSE',
+      )
+    }
+    for (const dir of ['apps/desktop/src-tauri', 'apps/desktop/native/computer-host']) {
+      const toml = readFileSync(join(ROOT, dir, 'Cargo.toml'), 'utf8')
+      const path = /^license-file = "(.+)"$/m.exec(toml)?.[1]
+      expect(join(ROOT, dir, path ?? '')).toBe(license)
+    }
+  })
+
+  test('安装包携带社区许可、商业授权说明、历史及第三方许可证', () => {
     const config = JSON.parse(
       readFileSync(join(ROOT, 'apps', 'desktop', 'src-tauri', 'tauri.conf.json'), 'utf8'),
     ) as {
@@ -287,10 +303,14 @@ describe('桌面发布清单', () => {
       }
     }
 
-    expect(config.bundle.license).toBe('Apache-2.0')
+    expect(config.bundle.license).toBe('LicenseRef-QyWork-Community-1.0')
+    expect(readFileSync(join(ROOT, 'LICENSE'), 'utf8')).toContain(config.bundle.license!)
     expect(config.bundle.licenseFile).toBe('../../../LICENSE')
     expect(config.bundle.resources).toEqual({
       '../../../LICENSE': 'licenses/LICENSE',
+      '../../../COMMERCIAL.md': 'licenses/COMMERCIAL.md',
+      '../../../licenses/Apache-2.0.txt': 'licenses/Apache-2.0.txt',
+      '../../../licenses/MPL-2.0.txt': 'licenses/MPL-2.0.txt',
       '../../../NOTICE': 'licenses/NOTICE',
       '../../../THIRD_PARTY_NOTICES.md': 'licenses/THIRD_PARTY_NOTICES.md',
       // Office 执行程序：worker 与安装脚本、必需与可选的依赖清单、三份操作指南；单元测试目录不进入安装包。
@@ -302,6 +322,15 @@ describe('桌面发布清单', () => {
       // sidecar 的入口脚本与它按文件导入的资源；运行时本体是 `externalBin` 的 `qy`。
       'bin/sidecar/': 'sidecar/',
     })
+    for (const [source, dest] of Object.entries(config.bundle.resources!)) {
+      if (!dest.startsWith('licenses/')) continue
+      const text = readFileSync(join(ROOT, 'apps/desktop/src-tauri', source), 'utf8')
+      expect(text.trim()).not.toBeEmpty()
+    }
+    const apache = readFileSync(join(ROOT, 'licenses/Apache-2.0.txt'))
+    expect(Bun.SHA256.hash(apache, 'hex')).toBe(
+      'cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30',
+    )
   })
 
   /**

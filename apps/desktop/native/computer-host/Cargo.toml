@@ -6,6 +6,7 @@ version = "0.4.20"
 edition = "2021"
 rust-version = "1.80"
 publish = false
+license-file = "../../../../LICENSE"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
