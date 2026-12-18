@@ -810,6 +810,31 @@ describe('计价', () => {
     })
   })
 
+  test('Seedance 2.6 的价目表和实报用量均仅按 720p、1080p、4k 计价', () => {
+    const spec = findMediaModel('doubao-seedance-2-6-261215')!
+    expect(mediaPriceSchedule(spec.price)).toEqual({
+      unit: '1m_tokens',
+      items: [
+        { label: '720p', rate: 70 },
+        { label: '720p（含视频）', rate: 42 },
+        { label: '1080p', rate: 77 },
+        { label: '1080p（含视频）', rate: 46 },
+        { label: '4k', rate: 31 },
+        { label: '4k（含视频）', rate: 19 },
+      ],
+    })
+    const actual = (resolution: string, videoInput: boolean, outputTokens = 1_000_000) =>
+      mediaCost(spec, { resolution, videoInput, outputTokens })
+    expect(actual('720p', false, 108_000)).toEqual({ cost: 7.56, currency: 'CNY' })
+    expect(actual('720p', true).cost).toBe(42)
+    expect(actual('1080p', false).cost).toBe(77)
+    expect(actual('1080p', true).cost).toBe(46)
+    expect(actual('4k', false).cost).toBe(31)
+    expect(actual('4k', true).cost).toBe(19)
+    expect(actual('480p', false).cost).toBe(0)
+    expect(actual('480p', true).cost).toBe(0)
+  })
+
   test('万相视频按秒与分辨率计价', () => {
     expect(
       cost('wan3.0-video-prime', 'dashscope_videos', { seconds: 5, resolution: '720p' }),

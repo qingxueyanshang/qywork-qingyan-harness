@@ -237,6 +237,21 @@ PixVerse V7 支持文生、首帧与参考生视频：时长 3–60 秒，分辨
 [任务查询](https://docs.platform.pixverse.ai/query-task-status-43051212e0)、
 [价格](https://docs.platform.pixverse.ai/pixverse-api-pricing-2394995m0)。
 
+## Seedance 2.6（2026-12-18）
+
+`doubao-seedance-2-6-261215` 使用火山方舟视频接口，支持文生视频、首帧、首尾帧和全模态参考。时长 4–30 秒或自动，默认 720p，不支持 480p。
+最多 30 张参考图、10 个参考视频和 10 段参考音频，可只带音频。首帧、首尾帧、编辑和延长时宽高比须为 `adaptive`，编辑时长须为 `-1`。
+
+| 分辨率 | 不含参考视频（元 / 百万 token） | 含参考视频（元 / 百万 token） |
+|---|---:|---:|
+| 720p | 70 | 42 |
+| 1080p | 77 | 46 |
+| 4K | 31 | 19 |
+
+费用按接口回报的 `usage.completion_tokens` 计算。兼容接口须支持 `metadata.content` 扩展。方舟文档列出的参考视频来源为公网地址或素材 ID，本机视频沿用现有的内联传输，未在官方端点实测。
+
+依据：[方舟视频任务接口](https://ark.volcengine.com/region:cn-beijing/docs/create-video-generation-task-api)、[Seedance 2.6 与 2.5 系列教程](https://ark.volcengine.com/region:cn-beijing/docs/seedance-2-5-and-2-6)、[模型价格](https://ark.volcengine.com/region:cn-beijing/docs/model-pricing)。
+
 ## MiniMax M4、M3.1 Flash 与 Step 5 Preview
 
 收录 `MiniMax-M4`、`MiniMax-M3.1-Flash` 与 `step-5-preview`，不追加 MiniMax M2.x、Step 3.x 历史型号。

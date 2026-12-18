@@ -20,6 +20,7 @@ import { validateMediaCall } from './params.ts'
 import { taskPhase } from './task.ts'
 import { MediaError } from './types.ts'
 
+const SEEDANCE_MODELS = ['doubao-seedance-2-5-260628', 'doubao-seedance-2-6-261215']
 const MP4 = new Uint8Array([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70])
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1])
 const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 2])
@@ -530,7 +531,49 @@ describe('参考音频', () => {
 })
 
 describe('ark_videos', () => {
-  test('输入放入 content 并带 role，参数位于顶层，状态词按方舟的定义读取', async () => {
+  test('Seedance 2.6 原生和兼容协议共用分辨率、任务限制与参考素材规格', () => {
+    const id = 'doubao-seedance-2-6-261215'
+    const native = lookupMediaModel(id, 'ark_videos')
+    const mapped = lookupMediaModel(id, 'openai_videos')
+    expect(native).toMatchObject({
+      displayName: 'Seedance 2.6',
+      catalogued: true,
+      inputs: { maxImages: 30, maxVideos: 10, maxAudios: 10 },
+      mention: { image: '@图片{n}', video: '@视频{n}', audio: '@音频{n}' },
+    })
+    expect(mapped.videoFormat).toBe('ark')
+    expect(mapped.price).toBeUndefined()
+    const none = { images: 0, videos: 0 }
+    const refs = { images: 30, videos: 10, audios: 10 }
+    const edit = { omni_reference_task_type: 'edit', ratio: 'adaptive', duration: -1 }
+    for (const spec of [native, mapped]) {
+      expect(spec.params.find((p) => p.name === 'resolution')).toMatchObject({
+        values: ['720p', '1080p', '4k'],
+        default: '720p',
+      })
+      const text = (resolution: string, duration: number) =>
+        validateMediaCall(spec, 'text_to_video', { resolution, duration }, none)
+      expect(text('720p', 4)).toEqual([])
+      expect(text('4k', 30)).toEqual([])
+      expect(text('480p', 5).join()).toContain('resolution')
+      expect(text('1080p', 31).join()).toContain('duration')
+      expect(validateMediaCall(spec, 'reference_to_video', {}, { ...none, audios: 1 })).toEqual([])
+      expect(validateMediaCall(spec, 'video_to_video', edit, refs)).toEqual([])
+      expect(
+        validateMediaCall(spec, 'video_to_video', { ...edit, duration: 5 }, refs).join(),
+      ).toContain('duration')
+      expect(
+        validateMediaCall(
+          spec,
+          'first_last_frame',
+          { ratio: '16:9' },
+          { ...none, firstFrames: 1, lastFrames: 1 },
+        ).join(),
+      ).toContain('ratio')
+    }
+  })
+
+  test.each(SEEDANCE_MODELS)('%s 素材带 role，参数位于顶层，按任务回报读取用量', async (model) => {
     submit = () => Response.json({ id: 'cgt-1' })
     polls = [
       () =>
@@ -545,7 +588,7 @@ describe('ark_videos', () => {
     ]
     const adapter = buildMediaAdapter({
       kind: 'ark_videos',
-      model: 'doubao-seedance-2-5-260628',
+      model,
       apiKey: 'sk-ark',
       baseUrl: `${origin()}/api/v3`,
     })
@@ -561,7 +604,7 @@ describe('ark_videos', () => {
     const post = seen.find((s) => s.method === 'POST')!
     expect(post.path).toBe('/api/v3/contents/generations/tasks')
     expect(post.json).toMatchObject({
-      model: 'doubao-seedance-2-5-260628',
+      model,
       content: [
         { type: 'text', text: '把背景换成夜晚' },
         {
@@ -1106,12 +1149,12 @@ describe('目录与默认协议', () => {
 })
 
 describe('openai_videos', () => {
-  test('Seedance 参数和素材放入 metadata，下载内容时携带 key', async () => {
+  test.each(SEEDANCE_MODELS)('%s 参数和素材放入 metadata，下载内容时携带 key', async (model) => {
     submit = () => Response.json({ id: 'video_1', status: 'queued' })
     polls = [() => Response.json({ id: 'video_1', status: 'completed' })]
     const adapter = buildMediaAdapter({
       kind: 'openai_videos',
-      model: 'doubao-seedance-2-5-260628',
+      model,
       apiKey: 'sk-relay',
       baseUrl: origin(),
     })
@@ -1127,7 +1170,7 @@ describe('openai_videos', () => {
     const post = seen.find((s) => s.method === 'POST')!
     expect(post.path).toBe('/v1/videos')
     expect(post.json).toEqual({
-      model: 'doubao-seedance-2-5-260628',
+      model,
       prompt: '海浪',
       metadata: {
         duration: 5,

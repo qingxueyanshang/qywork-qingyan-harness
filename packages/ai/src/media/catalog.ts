@@ -235,11 +235,6 @@ function tier(rates: Record<string, number>, key: string | undefined): number | 
   return key === undefined ? undefined : rates[key]
 }
 
-/** Seedance 的 480p 与 720p 同价。 */
-function seedanceTier(resolution: string | undefined): string | undefined {
-  return resolution === '480p' || resolution === '720p' ? '720p' : resolution
-}
-
 /**
  * 按张计价。`output` 给出每张输出图的单价（可按计量分档），`input` 是每张参考图的单价，
  * `firstInputFree` 表示首张参考图免费（火山 Seedream 5.0 Pro）。
@@ -409,24 +404,26 @@ const wanVideoPrice = (rates: Record<string, number>): MediaPrice => ({
     return { seconds, resolution: p.resolution.toLowerCase() }
   },
 })
-// 火山方舟「模型价格」：Seedance 每百万 token，按输出分辨率与输入是否含视频分档；480p 与 720p 同价。
-// 2.5 的 4K 与 2.5 Flash 于 2026-11-20 核对。
-const seedancePrice = (rates: Record<string, [number, number]>): MediaPrice => ({
-  ...perMillionOutputTokens('CNY', (u) => {
-    const pair = rates[seedanceTier(u.resolution) ?? '']
-    return pair ? pair[u.videoInput ? 1 : 0] : undefined
-  }),
-  schedule: {
-    unit: '1m_tokens',
-    items: Object.entries(rates).flatMap(([tierName, [plain, withVideo]]) => {
-      const label = tierName === '720p' ? '480p/720p' : tierName
-      return [
+/** Seedance 每百万 token 单价：同价分辨率以斜线分组，每组依次为不含、含参考视频的价格。 */
+function seedancePrice(rates: Record<string, [number, number]>): MediaPrice {
+  const tiers = Object.entries(rates)
+  const byResolution = new Map(
+    tiers.flatMap(([group, pair]) => group.split('/').map((r) => [r, pair] as const)),
+  )
+  return {
+    ...perMillionOutputTokens(
+      'CNY',
+      (u) => byResolution.get(u.resolution ?? '')?.[u.videoInput ? 1 : 0],
+    ),
+    schedule: {
+      unit: '1m_tokens',
+      items: tiers.flatMap(([label, [plain, withVideo]]) => [
         { label, rate: plain },
         { label: `${label}（含视频）`, rate: withVideo },
-      ]
-    }),
-  },
-})
+      ]),
+    },
+  }
+}
 // 百炼「模型调用价格」：千问语音合成 3 按输入字符 ¥0.8 每万字符（一个汉字计 2 个字符，接口回报值已按此计算），输出不计费。
 const qwenSpeechPrice: MediaPrice = {
   currency: 'CNY',
@@ -1001,11 +998,8 @@ const wanVideoParams: readonly MediaParamSpec[] = [
   },
 ]
 
-/**
- * 火山方舟 Seedance 2.5 系列（2026-09-25 核对方舟「创建视频生成任务 API」与模型列表；2026-11-20 核对「Seedance 2.5」教程）。
- * 2.5 与 2.5 Flash 的参数与任务限制相同，只有可用清晰度不同，由调用方传入：2.5 为 480p 至 4k，Flash 为 480p 与 720p。
- */
-function seedance25Params(resolutions: readonly string[]): readonly MediaParamSpec[] {
+/** Seedance 2.6 与 2.5 系列共用任务类型与参数限制，分辨率按型号指定。 */
+function seedanceOmniParams(resolutions: readonly string[]): readonly MediaParamSpec[] {
   return [
     {
       name: 'ratio',
@@ -1065,7 +1059,7 @@ function seedance25Params(resolutions: readonly string[]): readonly MediaParamSp
       label: '返回尾帧',
       type: 'boolean',
       default: false,
-      description: '同时返回尾帧图（jpeg，与视频同尺寸、无水印），可用作下一段视频的首帧',
+      description: '同时返回尾帧图（jpeg，尺寸和水印设置与视频一致），可用作下一段视频的首帧',
     },
     {
       name: 'output_format',
@@ -1592,8 +1586,8 @@ function compatibleImageParams(params: readonly MediaParamSpec[]): MediaParamSpe
 // ── 提示词中指代素材的写法（2026-09-29 核对官方文档原文）──
 // 方舟 Seedance 2.0 系列：「提示词中必须使用"素材类型+序号"格式引用素材，序号为请求体中该素材在同类素材中的排序」。
 const SEEDANCE_20_MENTION: MentionStyle = { image: '图片{n}', video: '视频{n}', audio: '音频{n}' }
-// 方舟 Seedance 2.5：「使用 @图片1、@视频1、@音频1 指代参考素材」。
-const SEEDANCE_25_MENTION: MentionStyle = {
+// Seedance 2.6 与 2.5 系列按素材类别分别编号。
+const SEEDANCE_AT_MENTION: MentionStyle = {
   image: '@图片{n}',
   video: '@视频{n}',
   audio: '@音频{n}',
@@ -1821,15 +1815,37 @@ const SEEDS: readonly MediaModelSpec[] = [
     WAN_VIDEO_MAPPING,
   ),
   spec(
+    'doubao-seedance-2-6-261215',
+    'Seedance 2.6',
+    '火山引擎',
+    'ark_videos',
+    VIDEO_OPERATIONS,
+    {
+      maxImages: 30,
+      maxVideos: 10,
+      maxAudios: 10,
+      transport: 'json',
+      maxImageBytes: 30 * 1024 * 1024,
+      videoMimeTypes: ['video/mp4', 'video/quicktime'],
+      maxVideoBytes: 200 * 1024 * 1024,
+      audioMimeTypes: ['audio/wav', 'audio/mpeg'],
+      maxAudioBytes: 15 * 1024 * 1024,
+    },
+    seedanceOmniParams(['720p', '1080p', '4k']),
+    seedancePrice({ '720p': [70, 42], '1080p': [77, 46], '4k': [31, 19] }),
+    SEEDANCE_AT_MENTION,
+    ARK_VIDEO_MAPPING,
+  ),
+  spec(
     'doubao-seedance-2-5-260628',
     'Seedance 2.5',
     '火山引擎',
     'ark_videos',
     VIDEO_OPERATIONS,
     { maxImages: 30, maxVideos: 10, maxAudios: 10, transport: 'json' },
-    seedance25Params(['480p', '720p', '1080p', '4k']),
-    seedancePrice({ '720p': [70, 42], '1080p': [77, 46], '4k': [31, 19] }),
-    SEEDANCE_25_MENTION,
+    seedanceOmniParams(['480p', '720p', '1080p', '4k']),
+    seedancePrice({ '480p/720p': [70, 42], '1080p': [77, 46], '4k': [31, 19] }),
+    SEEDANCE_AT_MENTION,
     ARK_VIDEO_MAPPING,
   ),
   spec(
@@ -1839,9 +1855,9 @@ const SEEDS: readonly MediaModelSpec[] = [
     'ark_videos',
     VIDEO_OPERATIONS,
     { maxImages: 10, maxVideos: 5, maxAudios: 5, transport: 'json' },
-    seedance25Params(['480p', '720p']),
-    seedancePrice({ '720p': [46, 28] }),
-    SEEDANCE_25_MENTION,
+    seedanceOmniParams(['480p', '720p']),
+    seedancePrice({ '480p/720p': [46, 28] }),
+    SEEDANCE_AT_MENTION,
     ARK_VIDEO_MAPPING,
   ),
   spec(
@@ -1852,7 +1868,7 @@ const SEEDS: readonly MediaModelSpec[] = [
     VIDEO_OPERATIONS,
     { maxImages: 9, maxVideos: 3, maxAudios: 3, transport: 'json', audioRequiresVisual: true },
     seedance20Params(['480p', '720p', '1080p', '4k']),
-    seedancePrice({ '720p': [46, 28], '1080p': [51, 31], '4k': [26, 16] }),
+    seedancePrice({ '480p/720p': [46, 28], '1080p': [51, 31], '4k': [26, 16] }),
     SEEDANCE_20_MENTION,
     ARK_VIDEO_MAPPING,
   ),
@@ -1864,7 +1880,7 @@ const SEEDS: readonly MediaModelSpec[] = [
     VIDEO_OPERATIONS,
     { maxImages: 9, maxVideos: 3, maxAudios: 3, transport: 'json', audioRequiresVisual: true },
     seedance20Params(['480p', '720p']),
-    seedancePrice({ '720p': [37, 22] }),
+    seedancePrice({ '480p/720p': [37, 22] }),
     SEEDANCE_20_MENTION,
     ARK_VIDEO_MAPPING,
   ),
@@ -1876,7 +1892,7 @@ const SEEDS: readonly MediaModelSpec[] = [
     VIDEO_OPERATIONS,
     { maxImages: 9, maxVideos: 3, maxAudios: 3, transport: 'json', audioRequiresVisual: true },
     seedance20Params(['480p', '720p']),
-    seedancePrice({ '720p': [23, 14] }),
+    seedancePrice({ '480p/720p': [23, 14] }),
     SEEDANCE_20_MENTION,
     ARK_VIDEO_MAPPING,
   ),
@@ -2184,7 +2200,7 @@ const PROTOCOL_DEFAULTS: Record<BuiltinMediaKind, Omit<MediaModelSpec, 'id' | 'd
     kind: 'ark_videos',
     operations: VIDEO_OPERATIONS,
     inputs: { maxImages: 9, maxVideos: 3, transport: 'json' },
-    params: seedance25Params(['480p', '720p', '1080p']).filter((p) =>
+    params: seedanceOmniParams(['480p', '720p', '1080p']).filter((p) =>
       ['resolution', 'ratio', 'duration', 'watermark'].includes(p.name),
     ),
     catalogued: false,
