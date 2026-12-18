@@ -118,8 +118,8 @@ export function ModelPicker() {
   // 已下架的型号标出「（已下架）」：本会话的下一轮会被拒绝，须在选择器中换用其他模型。
   const label = () => {
     const row = activeModelRow()
-    if (row?.delisted) return `${row.label}（已下架）`
-    return row?.label || activeModel()?.model || '选择模型'
+    const name = row?.shortName || row?.label || activeModel()?.model || '选择模型'
+    return row?.delisted ? `${name}（已下架）` : name
   }
 
   // 账号模型排在个人接口之前。先排除已下架的型号，避免显示空组。

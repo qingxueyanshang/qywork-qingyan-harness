@@ -425,7 +425,7 @@
 .model-chip-value {
   display: contents;
 }
-/* 分组名与档位都用于区分选项。空间不足时在原按钮内换行。 */
+/* 空间不足时，型号与档位在原按钮内换行。 */
 .model-picker.grouped {
   min-width: 0;
 }

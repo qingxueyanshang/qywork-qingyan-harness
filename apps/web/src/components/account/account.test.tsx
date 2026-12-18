@@ -1416,7 +1416,7 @@ test('充值窗口打开时按 Escape 只关闭充值窗口：焦点不在窗口
   view.close()
 })
 
-test('模型菜单只列非空组和短名，选中同名另一组后按编号显示完整名称和该项原有档位', async () => {
+test('模型选择器只在列表标题显示分组，切换同名型号后按编号选中并显示对应档位', async () => {
   const provider = 'qywork'
   const a = { ...fast, id: 'qy-a', label: fast.displayName, price: { scale: 0.85 }, effort: 'high' }
   const b = {
@@ -1453,9 +1453,10 @@ test('模型菜单只列非空组和短名，选中同名另一组后按编号�
   const view = await mount(() => <ModelPicker />)
   try {
     const chip = view.host.querySelector<HTMLButtonElement>('.mode-chip')!
-    expect(chip.textContent).toBe(`${fast.displayName}high`)
+    expect(chip.textContent).toBe(`${fast.shortName}high`)
     chip.click()
     const entry = view.host.querySelector<HTMLButtonElement>('.model-entry')!
+    expect(entry.textContent).toBe(`模型${fast.shortName}`)
     entry.click()
     const list = view.host.querySelector('.model-sub')!
     const labels = (selector: string) =>
@@ -1475,14 +1476,18 @@ test('模型菜单只列非空组和短名，选中同名另一组后按编号�
       { type: 'conversation.setModel', conversationId: 'cv', provider, model: b.id },
     ])
     store.setState('conversations', 0, 'model', b.id)
-    expect(entry.textContent).toBe(`模型${saver.displayName}`)
+    expect(entry.textContent).toBe(`模型${saver.shortName}`)
     entry.click()
     expect(view.host.querySelectorAll('.model-item.active')).toHaveLength(1)
     expect(view.host.querySelector('.model-item.active .model-price')?.textContent).toContain(
       '0.0175',
     )
     chip.click()
-    expect(chip.textContent).toBe(`${saver.displayName}low`)
+    expect(chip.textContent).toBe(`${saver.shortName}low`)
+    store.setState('conversations', 0, 'model', 'qy-d')
+    expect(chip.textContent).toBe(`${saver.shortName}（已下架）low`)
+    store.setState('conversations', 0, { provider: '个人接口', model: b.id })
+    expect(chip.textContent).toBe('个人模型')
     expect(calls).not.toContain('PUT /api/config')
   } finally {
     view.close()
