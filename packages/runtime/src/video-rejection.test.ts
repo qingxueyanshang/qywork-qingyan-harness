@@ -440,7 +440,7 @@ test('流内 invalid_request 只提图片时不把视频记为被拒', async () 
   }
 }, 20_000)
 
-test('HTTP 413 的无效请求不把视频记为被拒', async () => {
+test('HTTP 413 后视频改为路径说明，不把视频记为被拒', async () => {
   let first = true
   const h = await harness(
     (body) => {
@@ -458,8 +458,11 @@ test('HTTP 413 的无效请求不把视频记为被拒', async () => {
   )
   try {
     const events = await h.ask('看视频')
-    expect(finished(events)?.status).toBe('failed')
-    expect(h.bodies.map(hasResponsesVideo)).toEqual([false, true])
+    expect(finished(events)?.status).toBe('done')
+    expect(h.bodies.map(hasResponsesVideo)).toEqual([false, true, false, false])
+    expect(h.bodies[2]).toContain('交接摘要')
+    expect(h.bodies[3]).toContain('请求体过大')
+    expect(h.bodies[3]).toContain('clip.mp4')
     expect(
       conversationRejectsVideos(h.store, h.runs()[0]!.conversationId, 'relay', 'gpt-6.3-astra'),
     ).toBe(false)

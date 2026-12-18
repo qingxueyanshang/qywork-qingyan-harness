@@ -93,7 +93,8 @@ export class ResponsesMedia {
 
   private account(url: string): string {
     this.inlineBytes += Buffer.byteLength(url)
-    if (this.inlineBytes >= INLINE_LIMIT) throw mediaError('内联图像和音频合计必须小于 512 MiB')
+    if (this.inlineBytes >= INLINE_LIMIT)
+      throw ProviderError.oversized('openai_responses', '内联图像和音频合计必须小于 512 MiB')
     return url
   }
 
@@ -183,7 +184,8 @@ export class ResponsesMedia {
     const charge = (item: Item) => {
       if (!Number.isFinite(remainingBytes)) return
       remainingBytes -= 1 + Buffer.byteLength(JSON.stringify(item))
-      if (remainingBytes < 0) throw mediaError('视频续接超过网关请求体上限，请分次分析')
+      if (remainingBytes < 0)
+        throw ProviderError.oversized('openai_responses', '视频续接超过网关请求体上限，请分次分析')
     }
     for (const item of output) {
       const entry = item.type === 'video_read_call' ? { ...item, execution: 'client' } : item

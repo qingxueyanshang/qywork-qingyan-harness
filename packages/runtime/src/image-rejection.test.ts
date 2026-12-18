@@ -14,7 +14,7 @@ import { expect, test } from 'bun:test'
 import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { AgentEvent, ConversationId } from '@qywork/core'
+import type { AgentEvent, Attachment, ConversationId } from '@qywork/core'
 import {
   ContentStore,
   conversationRejectsImages,
@@ -49,7 +49,7 @@ function sse(events: unknown[]): Response {
 
 const USAGE = { choices: [], usage: { prompt_tokens: 100, completion_tokens: 10 } }
 
-function toolCall(id: string): Response {
+function toolCall(id: string, path = 'shot.png'): Response {
   return sse([
     {
       choices: [
@@ -60,7 +60,7 @@ function toolCall(id: string): Response {
                 index: 0,
                 id,
                 type: 'function',
-                function: { name: 'read_file', arguments: JSON.stringify({ path: 'shot.png' }) },
+                function: { name: 'read_file', arguments: JSON.stringify({ path }) },
               },
             ],
           },
@@ -139,9 +139,10 @@ async function harness(respond: (body: string) => Response, relay: Relay = OPENA
     join(process.env.QYWORK_TEST_TEMP ?? tmpdir(), 'image-rejection-'),
   )
   await writeFile(join(workspaceRoot, 'shot.png'), PNG_1X1)
+  await writeFile(join(workspaceRoot, 'book.txt'), '章节文字'.repeat(500))
   let conversationId: ConversationId | undefined
   const sessions: Session[] = []
-  const ask = async (prompt: string) => {
+  const ask = async (prompt: string, attachments?: Attachment[]) => {
     const session = new Session({
       content: blobs,
       store,
@@ -152,7 +153,11 @@ async function harness(respond: (body: string) => Response, relay: Relay = OPENA
     })
     sessions.push(session)
     const events: AgentEvent[] = []
-    for await (const ev of session.ask(prompt, conversationId)) {
+    for await (const ev of session.ask(
+      prompt,
+      conversationId,
+      attachments ? { attachments } : undefined,
+    )) {
       events.push(ev)
       if (ev.type === 'run.started') conversationId = ev.conversationId as ConversationId
     }
@@ -365,7 +370,83 @@ test('明确拒绝图片后复核返回其他错误，不移图重发', async ()
   }
 }, 20_000)
 
-/** 413 的原因是请求体大小，不是接口不接受图片：不移除图片、不写入记录，本轮按现有方式结束。 */
+test('附件超限后仅传路径和大小，模型可再次读取同一文件且不重复投递旧附件', async () => {
+  let n = 0
+  const h = await harness(() => {
+    if (n++ === 0)
+      return Response.json({ error: { message: 'request too large' } }, { status: 413 })
+    if (n === 2) return toolCall('reopen')
+    return text('完成')
+  })
+  try {
+    const events = await h.ask('请按原要求检查', [
+      {
+        name: 'shot.png',
+        path: 'shot.png',
+        type: 'image',
+        size: PNG_1X1.length,
+        mime: 'image/png',
+      },
+    ])
+    expect(finished(events)?.status).toBe('done')
+    expect(h.bodies.map(hasImage)).toEqual([true, false, true])
+    expect(h.bodies[1]).toContain('请按原要求检查')
+    expect(h.bodies[1]).toContain('shot.png')
+    expect(h.bodies[1]).toContain(`${PNG_1X1.length} 字节`)
+    expect(h.bodies[1]).toContain('请求体过大')
+    expect(h.bodies[2]?.split(PNG_1X1.toString('base64'))).toHaveLength(2)
+    expect(events.filter((e) => e.type === 'compaction' && e.phase !== 'started')).toHaveLength(1)
+  } finally {
+    await h.close()
+  }
+}, 20_000)
+
+test('读取文本超限后返回读取范围指引，保留用户指令和工具调用', async () => {
+  const h = await harness((body) => {
+    if (body.includes('交接摘要') || body.includes('章节文字'))
+      return new Response('too large', { status: 413 })
+    if (!body.includes('book.txt')) return toolCall('read_book', 'book.txt')
+    return text('完成')
+  })
+  try {
+    const events = await h.ask('请检查章节')
+    expect(finished(events)?.status).toBe('done')
+    expect(h.bodies.some((body) => body.includes('章节文字'))).toBe(true)
+    const last = h.bodies.at(-1)!
+    expect(last).toContain('请检查章节')
+    expect(last).toContain('read_book')
+    expect(last).toContain('缩小读取范围')
+    expect(last).not.toContain('章节文字')
+  } finally {
+    await h.close()
+  }
+}, 20_000)
+
+test('流内请求体超限后按原调用编号报告读取未送达，后续读取仍可发送图片', async () => {
+  const script = [
+    () => toolCall('one'),
+    () => sse([{ error: { code: 'request_too_large', message: 'image payload too large' } }]),
+    () => Response.json({ error: { message: 'summary too large' } }, { status: 413 }),
+    () => toolCall('two'),
+    () => text('完成'),
+  ]
+  const h = await harness(() => script.shift()?.() ?? text('结束'))
+  try {
+    const events = await h.ask('检查')
+    expect(finished(events)?.status).toBe('done')
+    expect(h.bodies.map(hasImage)).toEqual([false, true, false, false, true])
+    expect(h.bodies[2]).toContain('交接摘要')
+    expect(h.bodies[3]).toContain('one')
+    expect(h.bodies[3]).toContain('delivery_error')
+    expect(h.bodies[3]).toContain('请求体过大')
+    expect(h.bodies[3]).not.toContain('此前已随请求发送')
+    expect(h.bodies[4]).toContain('two')
+  } finally {
+    await h.close()
+  }
+}, 20_000)
+
+/** 精简后的请求仍被拒时停止，不原样重发，也不禁用图片。 */
 test('带图片的请求被 413 拒绝时不按接口拒绝图片处理', async () => {
   let first = true
   const h = await harness(() => {
@@ -378,11 +459,13 @@ test('带图片的请求被 413 拒绝时不按接口拒绝图片处理', async 
   try {
     const events = await h.ask('看图')
     expect(finished(events)?.status).toBe('failed')
-    expect(h.bodies.map(hasImage)).toEqual([false, true])
+    expect(h.bodies.map(hasImage)).toEqual([false, true, false, false])
+    expect(h.bodies[2]).toContain('交接摘要')
+    expect(h.bodies[3]).toContain('请求体过大')
     const decisions = listProviderRequests(h.store, h.runs()[0]!.id)
-      .filter((r) => r.status === 'rejected')
+      .filter((r) => r.status === 'rejected' && r.purpose === 'turn')
       .map((r) => r.diagnostic?.retry?.decision)
-    expect(decisions).toEqual(['not_retryable'])
+    expect(decisions).toEqual(['resend', 'not_retryable'])
     expect(
       conversationRejectsImages(h.store, h.runs()[0]!.conversationId, 'relay', 'claude-opus-5-5'),
     ).toBe(false)

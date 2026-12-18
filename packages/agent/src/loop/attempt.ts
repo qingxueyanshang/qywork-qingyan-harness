@@ -4,6 +4,7 @@
 
 import type { ProviderEvent, WireMessage } from '@qywork/ai'
 import {
+  CLOUD_MAX_REQUEST_BYTES,
   compareWirePrefix,
   failureDiagnostics,
   ProviderError,
@@ -24,13 +25,15 @@ import {
 import { MEDIA_REJECTION_NOTICE } from '@qywork/store'
 import { COMPACTION_HARD_CAP_TOKENS } from '../delivery.ts'
 import { concurrencyRejected, type SendOutcome, sendLane, sendLimiter } from '../send-limit.ts'
-import { recoverFromOverflow } from './compact.ts'
+import { compactBeforeSend, recoverFromOverflow } from './compact.ts'
 import { contextEvent } from './context.ts'
+import { deferInputs } from './oversized.ts'
 import {
   breakdownOf,
   envelopeHashOf,
   envelopeItemsOf,
   evictedMedia,
+  inlineBytesExceed,
   measureRequest,
   mediaBytes,
   mediaCapabilitiesOf,
@@ -250,6 +253,27 @@ function markSent(run: RunState, turn: TurnState, resends: number): AgentEvent {
   }
 }
 
+/** 仅按确定内联的媒体计算下界，避免先展开超限的正文库引用。完整字节数在协议序列化后校验。 */
+export function exceedsCloudLimit(host: LoopHost, run: RunState, turn: TurnState): boolean {
+  return (
+    host.deps.providerName === CLOUD_PROVIDER &&
+    inlineBytesExceed(
+      turn.req.messages,
+      mediaCapabilitiesOf(run.adapter, run),
+      CLOUD_MAX_REQUEST_BYTES,
+    )
+  )
+}
+
+/** 新的读取结果仍可投递；被替换的内容不再用于输入量锚点。 */
+function deferOversized(host: LoopHost, run: RunState, turn: TurnState): boolean {
+  if (!deferInputs(turn.req.messages, run.deferredInputs)) return false
+  run.anchor = null
+  turn.req = host.buildRequest(run)
+  turn.breakdown = breakdownOf(turn.req, run.density, run.adapter.spec)
+  return true
+}
+
 /**
  * ── 发送与消费：一次尝试，中断后携带当前上下文重新发送，次数上限见 `resendLimitOf` ──
  *
@@ -272,13 +296,20 @@ export async function* sendTurn(
   host: LoopHost,
   run: RunState,
   turn: TurnState,
+  bodyOverflow: boolean,
 ): AsyncGenerator<AgentEvent, 'received' | 'continued', unknown> {
   const { adapter, input, persist, transcript } = run
   /** 本轮已开的请求记录行数。`uq_provider_run_turn` 的第三列取该值。 */
   const ledger = { sendIndex: 0 }
   // 账本指纹在媒体读取前计算。仅同一请求轮次内、实际发送内容相同的连续尝试共用首个请求号。
   let group: { turn: number; hash: bigint; id: string } | undefined
-  const cloudAttempt = (hash: bigint) => {
+  const cloudAttempt = (hash: bigint, bytes: number) => {
+    if (bytes > CLOUD_MAX_REQUEST_BYTES) {
+      throw ProviderError.oversized(
+        adapter.kind,
+        `请求体超过 ${CLOUD_MAX_REQUEST_BYTES / 1024 / 1024} MB，未发送`,
+      )
+    }
     if (group?.turn !== run.requestTurn || group.hash !== hash) {
       group = { turn: run.requestTurn, hash, id: turn.requestId }
     }
@@ -305,7 +336,8 @@ export async function* sendTurn(
     // 账本行在**发出之前**写入。此时发送内容已经确定（分组与指纹均可计算），
     // provider 是否接收仍未知；两件事分开记录，「已发出但未返回」
     // 与「未发出」在账本上才可区分。
-    const payload = payloadSnapshotOf(turn.req, run.density.video)
+    if (bodyOverflow && exceedsCloudLimit(host, run, turn) && deferOversized(host, run, turn))
+      continue
     // 读取 `run.density` 而不是循环外的副本：接口拒绝视频后本轮密度随之改变（`removeVideos`）。
     const measured = measureRequest(turn.req, adapter.spec, run.density)
     turn.measured = measured
@@ -313,6 +345,7 @@ export async function* sendTurn(
     // 摘要未完成时报错写明端口给出的原因；其余情形超出的是必须保留的内容。
     const occupancy = run.meter(measured).tokens
     if (run.firstAfterCompaction() && occupancy > COMPACTION_HARD_CAP_TOKENS) {
+      if (bodyOverflow && deferOversized(host, run, turn)) continue
       const over = `压后首个请求预计 ${occupancy.toLocaleString('en-US')} token，超过 150,000 token，未发送`
       const shortfall = run.summaryShortfall
       throw new Error(
@@ -321,6 +354,7 @@ export async function* sendTurn(
           : `上下文压缩的摘要未完成${shortfall ? `（${shortfall}）` : ''}，${over}。`,
       )
     }
+    const payload = payloadSnapshotOf(turn.req, run.density.video)
     openRequest(
       host,
       run,
@@ -357,6 +391,15 @@ export async function* sendTurn(
       release?.(concurrencyRejected(err) ? 'concurrency_rejected' : 'failed')
       const requestId = turn.requestId
       const pe = err instanceof ProviderError ? err : null
+      // SDK 序列化媒体请求时可能先达到本地字符串容量，尚未调用 fetch。
+      const cause = pe?.cause ?? err
+      const serializationOverflow =
+        sent.size > 0 &&
+        !probe.providerEvents &&
+        !pe?.transport?.headersAt &&
+        cause instanceof RangeError &&
+        cause.stack?.includes('stringify') &&
+        /Out of memory|Invalid string length/i.test(cause.message)
       const code = pe?.code ?? 'internal_error'
       const interrupted = input.signal.aborted
       const silentMs = Math.max(0, Date.now() - probe.lastEventAt)
@@ -414,34 +457,46 @@ export async function* sendTurn(
         throw err
       }
 
-      // 请求体超限不代表模型拒绝音频。仅本轮停止内联音频，不改写图片、视频或会话能力。
-      if (pe?.status === 413 && sent.has('audio') && !turn.assistantText && !turn.calls.length) {
-        run.density = { ...run.density, audio: null }
-        turn.req = host.buildRequest(run)
-        turn.breakdown = breakdownOf(turn.req, run.density, run.adapter.spec)
-        recordDecision('audio_removed')
-        continue
-      }
-
       if (
-        pe?.status === 413 &&
+        (pe?.requestTooLarge || serializationOverflow) &&
         !turn.assistantText &&
-        !turn.calls.length &&
-        run.recoveryBytes === undefined &&
-        turn.req.messages.some(hasImage)
+        !turn.calls.length
       ) {
-        const caps = mediaCapabilitiesOf(run.adapter, run)
-        const bytes = turn.req.messages.reduce((n, m) => n + mediaBytes(m, caps), 0)
-        const budget = Math.floor(bytes / 2)
+        bodyOverflow = true
+        const previousTurn = run.requestTurn
+        const result = yield* compactBeforeSend(host, run, turn, 'rejected')
+        if (result === 'interrupted') {
+          recordDecision('interrupted')
+          throw err
+        }
+        if (previousTurn !== run.requestTurn) ledger.sendIndex = 0
         if (
-          budget > 0 &&
-          [...evictedMedia(turn.req.messages, caps, budget)].some(([i]) =>
-            hasImage(turn.req.messages[i]!),
-          )
+          result === 'compacted' &&
+          payloadSnapshotOf(turn.req, run.density.video).bytes < payload.bytes
         ) {
-          run.recoveryBytes = budget
-          turn.req = host.buildRequest(run)
-          turn.breakdown = breakdownOf(turn.req, run.density, run.adapter.spec)
+          recordDecision('context_compaction')
+          continue
+        }
+        // 仅在已有回答的历史图片可缩减时重建一次，保留最新一批原图。
+        if (run.recoveryBytes === undefined && turn.req.messages.some(hasImage)) {
+          const caps = mediaCapabilitiesOf(run.adapter, run)
+          const bytes = turn.req.messages.reduce((n, m) => n + mediaBytes(m, caps), 0)
+          const budget = Math.floor(bytes / 2)
+          if (
+            budget > 0 &&
+            [...evictedMedia(turn.req.messages, caps, budget)].some(([i]) =>
+              hasImage(turn.req.messages[i]!),
+            )
+          ) {
+            run.recoveryBytes = budget
+            run.anchor = null
+            turn.req = host.buildRequest(run)
+            turn.breakdown = breakdownOf(turn.req, run.density, adapter.spec)
+            recordDecision('resend')
+            continue
+          }
+        }
+        if (deferOversized(host, run, turn)) {
           recordDecision('resend')
           continue
         }
@@ -655,7 +710,7 @@ function mediaRejectionOf(
   sent: ReadonlySet<string>,
   pe: ProviderError,
 ): 'audio' | 'videos' | 'images' | null {
-  if (pe.code !== 'invalid_request' || !pe.rejected) return null
+  if (pe.code !== 'invalid_request' || !pe.rejected || pe.requestTooLarge) return null
   if (pe.status !== undefined && pe.status !== 400 && pe.status !== 422) return null
   const detail = [pe.detail?.providerParam, pe.detail?.providerCode, pe.message].join(' ')
   const textOnly =

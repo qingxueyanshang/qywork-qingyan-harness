@@ -116,8 +116,8 @@ export interface ProviderProfile {
 // ─────────────────────────────── 请求 ───────────────────────────────
 
 export interface ChatRequest {
-  /** 仅内置网关使用。按实际发送的请求体指纹取得本次请求号和原样重发的首个请求号。 */
-  cloudAttempt?: (bodyHash: bigint) => { requestId: string; groupId: string }
+  /** 仅内置网关使用。按实际请求体字节数检查上限，按指纹取得本次与原样重发的首个请求号。 */
+  cloudAttempt?: (bodyHash: bigint, bytes: number) => { requestId: string; groupId: string }
   model: string
   /** 冻结前缀：跨 run 逐字节稳定。日期、技能、记忆一律不放入此处。 */
   system: SystemBlock[]
@@ -303,7 +303,14 @@ export type ContentBlock =
    * `thumbnail` 只在请求装配中出现：换出把较早的图片标记为缩略图（`agent` 的 `omitImages`），
    * `materialize` 据此生成缩略图字节并去除该字段，适配器不会收到它。
    */
-  | { type: 'image'; mimeType: string; source: ImageSource; thumbnail?: true }
+  | {
+      type: 'image'
+      mimeType: string
+      source: ImageSource
+      thumbnail?: true
+      /** 仅用于请求超限时说明附件原始大小，不作为传输大小。 */
+      attachmentBytes?: number
+    }
   /** `meta` 只用于估算，适配器不发送；文件已不存在时为 null。 */
   | { type: 'video'; mimeType: string; source: VideoSource; meta: VideoMeta | null }
   | { type: 'audio'; mimeType: string; source: MediaSource; meta?: AudioMeta | null }

@@ -1,4 +1,4 @@
-/** 轮内压缩按配置阈值判定；工具投递额度不触发历史压缩。 */
+/** 按配置阈值和请求体上限触发轮内压缩；工具投递额度不触发历史压缩。 */
 
 import type { ProviderError } from '@qywork/ai'
 import { estimateMessages } from '@qywork/ai'
@@ -49,16 +49,17 @@ export async function* compactBeforeSend(
   host: LoopHost,
   run: RunState,
   turn: TurnState,
-): AsyncGenerator<AgentEvent, 'sent' | 'interrupted', unknown> {
-  if (run.transcript.length <= run.compactedAt) return 'sent'
-  // 摘要请求占用本轮的编号，主请求顺延。
-  const done = yield* compactOverSoftLimit(host, run, turn, {
+  bodyOverflow?: 'local' | 'rejected',
+): AsyncGenerator<AgentEvent, 'compacted' | 'unchanged' | 'interrupted', unknown> {
+  if (run.transcript.length <= run.compactedAt) return 'unchanged'
+  // 已结算的拒绝请求占用当前编号；摘要与后续主请求从下一编号开始。
+  return yield* compactOverSoftLimit(host, run, turn, {
     occupancy: run.occupancyOf(turn.req),
     estimated: measureRequest(turn.req, run.adapter.spec, run.density),
-    summaryTurn: run.requestTurn,
+    summaryTurn: run.requestTurn + (bodyOverflow === 'rejected' ? 1 : 0),
     latestUnitSeen: false,
+    bodyOverflow,
   })
-  return done === 'interrupted' ? 'interrupted' : 'sent'
 }
 
 /**
@@ -104,7 +105,7 @@ export async function* compactBeforeTools(
 }
 
 /**
- * 发送前与执行工具前按同一阈值检查。未到阈值不进入端口，也不写压缩记录。
+ * 发送前与执行工具前按同一阈值检查。请求体超限时使用同一压缩端口，不受 token 触发比例限制。
  *
  * 压后首个请求超过 `COMPACTION_HARD_CAP_TOKENS` 时同样压缩：上一次压缩的摘要未完成时只收纳了工具正文，
  * 占用可能低于软阈值却超过硬顶。只按软阈值判定时不再压缩，`sendTurn` 每次都不发送，会话无法自行恢复。
@@ -119,13 +120,14 @@ async function* compactOverSoftLimit(
     estimated: number
     summaryTurn: number
     latestUnitSeen: boolean
+    bodyOverflow?: 'local' | 'rejected' | undefined
   },
 ): AsyncGenerator<AgentEvent, 'compacted' | 'unchanged' | 'interrupted', unknown> {
   const { adapter, input, persist, density } = run
   const { occupancy } = at
   const limit = softLimit(run.threshold)
   const overCap = run.firstAfterCompaction() && occupancy > COMPACTION_HARD_CAP_TOKENS
-  if (occupancy < limit && !overCap) return 'unchanged'
+  if (occupancy < limit && !overCap && !at.bodyOverflow) return 'unchanged'
 
   run.compactedAt = run.transcript.length
   log.info('agent', '触发压缩', {
@@ -143,7 +145,7 @@ async function* compactOverSoftLimit(
       host.compaction.run({
         signal: input.signal,
         trace,
-        trigger: occupancy < limit ? 'recovery' : 'automatic',
+        trigger: at.bodyOverflow || occupancy < limit ? 'recovery' : 'automatic',
         model: adapter.spec.id,
         latestUnitSeen: at.latestUnitSeen,
         occupancy,
@@ -161,8 +163,9 @@ async function* compactOverSoftLimit(
     ),
   )
   if (trace.opened) {
-    run.requestTurn += trace.opened
-    run.turnIndex += trace.opened
+    const consumed = trace.opened + (at.bodyOverflow === 'rejected' ? 1 : 0)
+    run.requestTurn += consumed
+    run.turnIndex += consumed
     if (trace.merged) {
       yield { type: 'usage', runId: input.runId, usage: structuredClone(run.usage) }
     }
@@ -178,7 +181,7 @@ async function* compactOverSoftLimit(
   if (outcome.status === 'compacted') {
     markCompacted(run.ctx.state)
     persist.recordCompaction(input.runId, stepSeq, {
-      trigger: 'automatic',
+      trigger: at.bodyOverflow ? 'overflow' : 'automatic',
       occupancy,
       estimatedOccupancy: at.estimated,
       contextWindow: adapter.spec.contextWindow,
@@ -219,7 +222,7 @@ async function* compactOverSoftLimit(
     // 将其记为压缩失败会报告一个并不存在的故障。
     const phase = outcome.status === 'skipped' ? 'skipped' : 'failed'
     persist.recordCompaction(input.runId, stepSeq, {
-      trigger: 'automatic',
+      trigger: at.bodyOverflow ? 'overflow' : 'automatic',
       occupancy,
       estimatedOccupancy: at.estimated,
       contextWindow: adapter.spec.contextWindow,

@@ -42,6 +42,25 @@ export class ProviderError extends Error {
   readonly provider: ProviderKind
   readonly status: number | undefined
   readonly detail: Record<string, unknown> | undefined
+
+  /** 请求体超限与上下文窗口超限、技能拒绝分别处理。流内错误没有 HTTP 状态码。 */
+  get requestTooLarge(): boolean {
+    return (
+      this.code === 'invalid_request' &&
+      (this.status === 413 ||
+        this.detail?.providerCode === 'request_too_large' ||
+        this.detail?.providerType === 'request_too_large')
+    )
+  }
+
+  static oversized(provider: ProviderKind, message: string): ProviderError {
+    return new ProviderError({
+      provider,
+      message,
+      code: 'invalid_request',
+      detail: { providerCode: 'request_too_large' },
+    })
+  }
   /**
    * 只有**被容量分类器证实**的上下文超限才带这个字段。
    *
@@ -637,6 +656,7 @@ export function classifyStreamError(
     })
   }
 
+  if (code === 'request_too_large' || type === 'request_too_large') return build('invalid_request')
   const tabled = upstreamFailureCode(vendor, [event], message)
   if (tabled) return build(tabled)
   if (quotaExhausted(message)) return build('insufficient_quota')
@@ -790,7 +810,7 @@ export function httpFailureCode(status: number, error: unknown, message: string)
     case 413:
       // 到达此处说明容量分类器已排除上下文超限，
       // 原因是网关的请求体大小限制（如 nginx 的 client_max_body_size）。
-      // 归为上下文超限会触发压缩重发，而实际应缩小附件。
+      // 由发送循环压缩历史或改为按需读取，不原样重发。
       return 'invalid_request'
     case 429:
       // 429 分两种：限速（等待后可恢复）与额度耗尽（无论等待多久都不会恢复）。

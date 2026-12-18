@@ -164,7 +164,12 @@ export async function withAttachments(
       continue
     }
     if (fit.note) notes[line] = `（附件 ${a.name}：${toPosixPath(abs)}${fit.note}）`
-    blocks.push({ type: 'image', mimeType: fit.mime, source: { kind: 'base64', data: fit.data } })
+    blocks.push({
+      type: 'image',
+      mimeType: fit.mime,
+      source: { kind: 'base64', data: fit.data },
+      attachmentBytes: info.size,
+    })
   }
 
   // 文本块放在最后：附件是该消息的上下文，先读取附件、再读取要求更符合阅读顺序。

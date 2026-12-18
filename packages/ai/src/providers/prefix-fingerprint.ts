@@ -54,7 +54,13 @@ function hashString(text: string): string {
 }
 
 function hashJson(value: unknown): string {
-  return hashString(JSON.stringify(value) ?? 'null')
+  // 协议中的内联媒体可能占数百 MB。先对字节串取指纹，避免为比较单条消息分配完整的混合编码副本。
+  const json = JSON.stringify(value, (key, field) =>
+    typeof field === 'string' && (key === 'data' || field.startsWith('data:'))
+      ? `${field.length}:${hashString(field)}`
+      : field,
+  )
+  return hashString(json ?? 'null')
 }
 
 function hashSegment(hashes: readonly string[]): string {

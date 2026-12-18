@@ -136,15 +136,21 @@ test('客户端引用的视频不受内联上限影响，音频换出保留同�
     { ...image, source: { kind: 'base64', data: 'AQID' } },
   ])
   const limited = mediaCapabilitiesOf(adapter, {
-    density: { ...density, audio: null },
+    density,
     imagesRejected: false,
     videosRejected: false,
+    deferredInputs: new Set([audio.source]),
   })
-  const tooLarge = await materialize(req([user]), limited, null)
+  const tooLarge = assembleMessages([user], (m) => m, {
+    caps: limited,
+    definitions: null,
+    replay: reasoningReplay(spec),
+    envelope: '',
+  })
   expect(tooLarge.messages[0]!.content).toEqual([
     { type: 'text', text: expect.stringContaining('请求体过大') },
     video,
-    { ...image, source: { kind: 'base64', data: 'AQID' } },
+    image,
   ])
   const { messages } = assembleMessages([user, { role: 'assistant', content: '完成' }], (m) => m, {
     caps,

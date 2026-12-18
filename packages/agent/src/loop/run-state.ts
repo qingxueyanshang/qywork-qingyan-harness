@@ -8,6 +8,7 @@
 import type {
   ChatRequest,
   LlmAdapter,
+  MediaSource,
   PreviousWirePrefix,
   ProviderEvent,
   ProviderUsage,
@@ -167,6 +168,8 @@ export class RunState {
   imagesRejected: boolean
   /** 仅在本轮请求体超限且确有可缩减的历史媒体时设置，不作为模型能力保存。 */
   recoveryBytes?: number
+  /** 仅本轮超限的媒体引用和读取记录。再次读取产生新的引用，不改变接口能力。 */
+  readonly deferredInputs = new Set<MediaSource | string>()
   /**
    * 已提供给模型、尚未写入的「接口拒绝图片」执行事实（`attempt.ts` 的 `removeImages`）。
    * 移除图片后的重发被接口接受时写入并清空；重发仍被拒时不写入。

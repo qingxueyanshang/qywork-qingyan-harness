@@ -515,6 +515,7 @@ describe('附件请求形状', () => {
         type: 'image',
         mimeType: 'image/png',
         source: { kind: 'base64', data: PNG_1X1.toString('base64') },
+        attachmentBytes: PNG_1X1.length,
       },
       { type: 'text', text: expect.stringContaining('分析这张图') },
     ])

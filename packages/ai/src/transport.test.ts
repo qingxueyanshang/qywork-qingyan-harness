@@ -125,6 +125,23 @@ test('云端请求号和重发组号只写入本次请求头，不更改模型�
   expect(headers.has(REQUEST_GROUP_HEADER)).toBe(false)
 })
 
+test('内置请求按最终协议的 UTF-8 字节数检查大小，超限时不调用网络发送', async () => {
+  const body = JSON.stringify({ text: '文件名：测试', stream: true })
+  const trace = newTrace()
+  const request = traceFetch(
+    trace,
+    async () => {
+      throw new Error('不应发送')
+    },
+    (_hash, bytes) => {
+      expect(bytes).toBe(enc.encode(body).length)
+      throw new Error('超限')
+    },
+  )
+  await expect(request(base, { method: 'POST', body })).rejects.toThrow('超限')
+  expect(trace.headersAt).toBeNull()
+})
+
 test('记录响应头、正文字节与保活行，正文原样透传', async () => {
   const trace = newTrace()
   const res = await traceFetch(trace)(`${base}/sse`)

@@ -19,7 +19,14 @@ import type {
   WireMessage,
   WireToolCall,
 } from '@qywork/ai'
-import { DEFAULT_DENSITY, estimateRequest, lookupModel, ProviderError } from '@qywork/ai'
+import {
+  CLOUD_MAX_REQUEST_BYTES,
+  DEFAULT_DENSITY,
+  estimateRequest,
+  lookupModel,
+  ProviderError,
+} from '@qywork/ai'
+import { CLOUD_PROVIDER } from '@qywork/core'
 import { condenseMessage, IMAGES_OMITTED } from '../compaction.ts'
 import { AgentLoop } from '../index.ts'
 import type { SinkPort, ToolContextBase } from '../registry.ts'
@@ -242,7 +249,11 @@ test('实际 413 才缩减已发送的历史画面；保留最新画面，连续
       [USER, ...bigWave('pr_one', 'one', 1.2), ...bigWave('pr_two', 'two', 1.2)],
       'rn_recovery',
     )
-    expect(attempts).toBe(2)
+    expect(attempts).toBe(alwaysReject ? 3 : 2)
+    if (alwaysReject) {
+      expect(imagesIn(adapter.seen[2])).toEqual([])
+      expect(JSON.stringify(adapter.seen[2]?.messages)).toContain('请求体过大')
+    }
     expect(imagesIn(adapter.seen[0]).map(tagOf)).toEqual(['one', 'two'])
     expect(imagesIn(adapter.seen[1]).map(tagOf)).toEqual(['two'])
     expect(JSON.stringify(adapter.seen[1]?.messages[2]?.content)).toContain('images_reduced')
@@ -363,6 +374,47 @@ test('正文库中的工具图片：发送前只读取请求中保留的图片',
     typeof m.content === 'string' ? [] : m.content,
   )
   expect(sent.some((b) => b.type !== 'text' && b.source.kind === 'resource')).toBe(false)
+})
+
+test('内置请求按编码后大小预检；压缩未完成时，超限引用不展开且工具状态与地址保留', async () => {
+  expect(CLOUD_MAX_REQUEST_BYTES).toBe(256 * 1024 * 1024)
+  const id = 'rn_over'
+  const sink = blobSink(new Map())
+  const adapter = capturingAdapter()
+  const loop = new AgentLoop({
+    providerName: CLOUD_PROVIDER,
+    adapter,
+    registry: new ToolRegistry(),
+    systemPrompt: 'sys',
+    persist: persistence(),
+    makeToolContext: () => baseCtx(id, sink),
+    compaction: {
+      project: (messages) => messages,
+      run: async (input) => {
+        expect(input.trigger).toBe('recovery')
+        return { status: 'failed', reasonCode: 'summary_failed', message: '摘要失败' }
+      },
+    },
+  })
+  const result = { ...storedShot('file', 'pr', 'rs_large', 193 * 1024 * 1024), _record: 'r:s' }
+  const events = []
+  for await (const event of loop.run({
+    runId: id as never,
+    history: [USER, callsMessage('pr', ['file']), result],
+    compactPercent: 80,
+    signal: new AbortController().signal,
+  }))
+    events.push(event)
+  expect(events.at(-1)).toMatchObject({ type: 'run.finished', status: 'done' })
+  expect(events.filter((e) => e.type === 'compaction' && e.phase === 'failed')).toHaveLength(1)
+  expect(sink.reads).toEqual([])
+  expect(adapter.seen).toHaveLength(1)
+  const tool = adapter.seen[0]!.messages.at(-1)!
+  expect(tool.toolCallId).toBe('file')
+  expect(JSON.stringify(tool.content)).toContain('请求体过大')
+  expect(JSON.stringify(tool.content)).toContain('success')
+  expect(JSON.stringify(tool.content)).toContain('r:s')
+  expect(JSON.stringify(result.content)).toContain('rs_large')
 })
 
 test('正文缺失的引用替换为文字说明，不发送空图片', async () => {

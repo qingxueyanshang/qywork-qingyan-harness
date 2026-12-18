@@ -14,6 +14,7 @@ import type {
   EstimationSpec,
   ImageSource,
   LlmAdapter,
+  MediaSource,
   ModelSpec,
   ReasoningReplay,
   TextFeatureCounts,
@@ -46,6 +47,7 @@ import { IMAGES_OMITTED } from '../compaction.ts'
 import { type MediaPathPort, mediaFileVersion } from '../ports/media-path.ts'
 import type { SinkPort, ToolRegistry } from '../registry.ts'
 import { videoMetaOf } from '../video-meta.ts'
+import { projectDeferred } from './oversized.ts'
 import { THUMBNAIL_BYTES, thumbnailOf } from './thumbnail.ts'
 import { projectVisibleReads } from './visible-reads.ts'
 
@@ -192,6 +194,20 @@ export function mergeUsage(
   })
 }
 
+/** 指纹只需区分媒体内容。不要在装配时把全部 base64 与正文拼成一个字符串，超限检查之前即可能耗尽序列化缓冲区。 */
+function fingerprintContent(
+  content: WireMessage['content'],
+  size?: { extra: number },
+): WireMessage['content'] {
+  if (!Array.isArray(content)) return content
+  return content.map((b) => {
+    if (b.type === 'text' || b.source.kind !== 'base64') return b
+    const data = Bun.hash(b.source.data).toString(36)
+    if (size) size.extra += b.source.data.length - data.length
+    return { ...b, source: { ...b.source, data } }
+  })
+}
+
 /**
  * 请求体指纹，用于在账本上识别同一份内容的重复发送。
  *
@@ -202,11 +218,14 @@ export function payloadSnapshotOf(
   req: ChatRequest,
   video?: VideoRule | null,
 ): { hash: string; bytes: number } {
-  // 该序列化结果用于计算指纹；在同一字符串上读取字节数，避免为测量再次遍历长历史。
-  const serialized = JSON.stringify([req.system, req.messages, req.tools])
+  const size = { extra: 0 }
+  const messages = req.messages.map((m) =>
+    Array.isArray(m.content) ? { ...m, content: fingerprintContent(m.content, size) } : m,
+  )
+  const serialized = JSON.stringify([req.system, messages, req.tools])
   return {
     hash: Bun.hash(serialized).toString(36),
-    bytes: Buffer.byteLength(serialized) + referenceExpansion(req, video),
+    bytes: Buffer.byteLength(serialized) + size.extra + referenceExpansion(req, video),
   }
 }
 
@@ -278,7 +297,7 @@ export function envelopeHashOf(
 function nextPrefix(prev: string, m: WireMessage): string {
   const wire = [
     m.role,
-    m.content,
+    fingerprintContent(m.content),
     m.toolCalls?.map((c) => [c.id, c.name, c.arguments]) ?? null,
     m.toolCallId ?? null,
     m.tools ?? null,
@@ -742,6 +761,31 @@ function blockBytes(b: ContentBlock, caps: InputMediaCapabilities): number {
   }
 }
 
+/** 未物化时仅计确定内联的媒体。缩略图须等协议序列化后才能计入。 */
+export function inlineBytesExceed(
+  messages: WireMessage[],
+  caps: InputMediaCapabilities,
+  limit: number,
+): boolean {
+  let bytes = 0
+  for (const m of messages) {
+    if (!Array.isArray(m.content)) continue
+    for (const b of m.content) {
+      if (b.type === 'text') {
+        if (m.role === 'user') bytes += Buffer.byteLength(b.text)
+        if (bytes > limit) return true
+        continue
+      }
+      if (b.type === 'image' && b.thumbnail) continue
+      const size = blockBytes(b, caps)
+      if (!size) continue
+      bytes += b.source.kind === 'base64' ? b.source.data.length : 4 * Math.ceil(size / 3)
+      if (bytes > limit) return true
+    }
+  }
+  return false
+}
+
 /** 一条消息中媒体块实际写入请求体的字节数，逐块按 `blockBytes` 计。 */
 export function mediaBytes(m: WireMessage, caps: InputMediaCapabilities): number {
   if (typeof m.content === 'string' || !m.content) return 0
@@ -1033,7 +1077,8 @@ export function assembleMessages(
    * 不要改为「每一步只保留最后一批」：每换出一次图片，请求前缀就会变化，`replayReasoning` 随之剥离其后全部
    * 原生推理，模型失去查看图片时得出的判断，只能反复取回，实测因连续无进展而停止。
    */
-  const visible = project(raw)
+  const deferred = rules.caps.deferredInputs
+  const visible = project(deferred?.size ? raw.map((m) => projectDeferred(m, deferred)) : raw)
   const mediaCaps =
     rules.caps.recoveryBytes === undefined ? { ...rules.caps, image: false } : rules.caps
   const evicted = evictedMedia(visible, mediaCaps, rules.caps.recoveryBytes)
@@ -1122,6 +1167,7 @@ export function envelopeResult(
  * 以地址发送。由 `AgentLoop` 按当前适配器计算一次，换出预算与发送前物化使用同一份结果。
  */
 export interface InputMediaCapabilities {
+  deferredInputs?: ReadonlySet<MediaSource | string>
   /** 仅本轮实际收到请求体超限后用于缩小历史媒体；普通请求不按累计字节数缩小图片。 */
   recoveryBytes?: number
   image: boolean | null
@@ -1133,7 +1179,6 @@ export interface InputMediaCapabilities {
   videoRejected?: true
   audio?: AudioRule | null
   audioRejected?: true
-  audioTooLarge?: true
   mediaPaths?: boolean
   /** 本地路径媒体超过该字节数时由适配器上传，请求中只带地址；缺失表示一律内联。 */
   mediaUploadAbove?: number
@@ -1154,11 +1199,13 @@ export function mediaCapabilitiesOf(
     videosRejected: boolean
     audioRejected?: boolean
     recoveryBytes?: number | undefined
+    deferredInputs?: ReadonlySet<MediaSource | string>
   },
 ): InputMediaCapabilities {
   const upload = adapter.transmits.mediaUploadAbove
   return {
     image: run.imagesRejected ? false : adapter.spec.vision,
+    ...(run.deferredInputs?.size ? { deferredInputs: run.deferredInputs } : {}),
     ...(run.recoveryBytes !== undefined ? { recoveryBytes: run.recoveryBytes } : {}),
     ...(run.imagesRejected ? { imageRejected: true as const } : {}),
     video: run.density.video,
@@ -1167,9 +1214,6 @@ export function mediaCapabilitiesOf(
         ? (run.density.audio ?? null)
         : null,
     ...(run.audioRejected ? { audioRejected: true as const } : {}),
-    ...(adapter.spec.audio && adapter.transmits.audio && !run.audioRejected && !run.density.audio
-      ? { audioTooLarge: true as const }
-      : {}),
     ...(run.videosRejected ? { videoRejected: true as const } : {}),
     mediaPaths: adapter.transmits.mediaPaths === true,
     ...(upload !== undefined ? { mediaUploadAbove: upload } : {}),
@@ -1215,14 +1259,12 @@ function projectAudio(messages: WireMessage[], caps: InputMediaCapabilities): Wi
       if (b.type !== 'audio') return b
       const path = b.source.kind === 'path' ? b.source.path : ''
       const meta = caps.audio ? audioMetadata(b) : null
-      const cause = caps.audioTooLarge
-        ? '请求体过大，请压缩或分段后再读取'
-        : audioCause(
-            meta,
-            path && mimeOf(path) === 'audio/pcm' ? 'audio/pcm' : b.mimeType,
-            caps.audio,
-            caps.audioRejected,
-          )
+      const cause = audioCause(
+        meta,
+        path && mimeOf(path) === 'audio/pcm' ? 'audio/pcm' : b.mimeType,
+        caps.audio,
+        caps.audioRejected,
+      )
       if (!cause && meta && meta.bytes <= room) {
         room -= meta.bytes
         return { ...b, meta }

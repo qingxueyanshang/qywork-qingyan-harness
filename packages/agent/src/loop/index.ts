@@ -23,7 +23,7 @@ import { stepStamp } from '../compaction.ts'
 import { foldsBeforeNextDecision } from '../delivery.ts'
 import { MediaPathPort } from '../ports/media-path.ts'
 import { describeDrift, PrefixAudit } from '../prefix-audit.ts'
-import { sendTurn } from './attempt.ts'
+import { exceedsCloudLimit, sendTurn } from './attempt.ts'
 import { compactBeforeSend, recoverFromDroppedInput } from './compact.ts'
 import { contextEvent } from './context.ts'
 import {
@@ -145,14 +145,15 @@ export class AgentLoop {
         const turn = new TurnState(run, req, breakdownOf(req, run.density, this.deps.adapter.spec))
         run.rebaseAnchor(turn.req, turn.breakdown)
 
-        if ((yield* compactBeforeSend(host, run, turn)) === 'interrupted') break
+        const overflow = exceedsCloudLimit(host, run, turn) ? 'local' : undefined
+        if ((yield* compactBeforeSend(host, run, turn, overflow)) === 'interrupted') break
 
         // 前缀漂移只记录日志，不拦截请求：拦截会把计费问题变为功能故障。
         // 但必须记录：缓存失效本身不产生任何报错，不记录则无法发现。
         const drift = this.audit.observe(input.cacheKey ?? input.runId, turn.req.system)
         if (drift) log.warn('agent', describeDrift(drift))
 
-        if ((yield* sendTurn(host, run, turn)) === 'continued') continue
+        if ((yield* sendTurn(host, run, turn, !!overflow)) === 'continued') continue
         if (!settleResponse(run, turn)) break
         yield contextEvent(
           host,

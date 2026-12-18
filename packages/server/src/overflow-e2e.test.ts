@@ -66,7 +66,7 @@ function capacityRejection(): Response {
   )
 }
 
-function textTurn(id: string, text: string): Response {
+function textTurn(id: string, text: string, inputTokens = 20): Response {
   return new Response(
     sse([
       { type: 'response.created', response: { id } },
@@ -76,7 +76,11 @@ function textTurn(id: string, text: string): Response {
         response: {
           id,
           status: 'completed',
-          usage: { input_tokens: 20, output_tokens: 8, input_tokens_details: { cached_tokens: 0 } },
+          usage: {
+            input_tokens: inputTokens,
+            output_tokens: 8,
+            input_tokens_details: { cached_tokens: 0 },
+          },
         },
       },
     ]),
@@ -87,6 +91,7 @@ function textTurn(id: string, text: string): Response {
 let rejected = 0
 let summaryCalls = 0
 let rejectLimit = 1
+let rejectBody = false
 /**
  * 摘要请求按**请求体中是否含摘要提示词**识别，不按调用序号：压缩步骤的次序
  * 取决于 loop 内部顺序，按序号编写时顺序一旦改变，测试会在无提示的情况下检查另一个请求。
@@ -101,9 +106,14 @@ const provider = Bun.serve({
     }
     if (rejected < rejectLimit) {
       rejected++
+      if (rejectBody)
+        return Response.json(
+          { error: { code: 'request_too_large', message: 'request too large' } },
+          { status: 413 },
+        )
       return capacityRejection()
     }
-    return textTurn('resp_ok', '压缩之后重发成功。')
+    return textTurn('resp_ok', '压缩之后重发成功。', rejectBody ? 95_000 : 20)
   },
 })
 
@@ -129,7 +139,9 @@ async function runOverflowCase(opts: {
   rejectTimes: number
   systemPrompt?: string
   runId: string
+  bodyOverflow?: boolean
 }) {
+  rejectBody = !!opts.bodyOverflow
   rejected = 0
   summaryCalls = 0
   rejectLimit = opts.rejectTimes
@@ -177,6 +189,7 @@ async function runOverflowCase(opts: {
     },
   }
 
+  const attempts: [number, number, string, number][] = []
   const loop = new AgentLoop({
     adapter,
     registry: new ToolRegistry(),
@@ -198,7 +211,10 @@ async function runOverflowCase(opts: {
       settleTool: (_stepId, _status, outcome) => outcome,
       saveUsage: () => {},
       recordCompaction: () => {},
-      openRequest: () => 'pr_1',
+      openRequest: (r) => {
+        attempts.push([r.turnIndex, r.retryIndex, r.purpose, r.requestBytes])
+        return `pr_${attempts.length}`
+      },
       markRequestSent: () => {},
       settleRequest: () => {},
     },
@@ -241,8 +257,26 @@ async function runOverflowCase(opts: {
   })) {
     events.push(ev)
   }
-  return { events, compactionRuns, rejected, summaryCalls }
+  return { events, compactionRuns, rejected, summaryCalls, attempts }
 }
+
+test('HTTP 413 在触发线下也使用原有历史摘要，主请求与摘要编号不冲突', async () => {
+  const result = await runOverflowCase({
+    messageCount: 40,
+    rejectTimes: 1,
+    runId: 'rn_bytes',
+    bodyOverflow: true,
+  })
+  expect(result.compactionRuns).toBe(1)
+  expect(result.summaryCalls).toBe(1)
+  expect(result.events.at(-1)).toMatchObject({ type: 'run.finished', status: 'done' })
+  expect(result.attempts.map(([turn, retry, purpose]) => [turn, retry, purpose])).toEqual([
+    [0, 0, 'turn'],
+    [1, 0, 'summary'],
+    [2, 0, 'turn'],
+  ])
+  expect(result.attempts[2]![3]).toBeLessThan(result.attempts[0]![3])
+}, 30_000)
 
 /**
  * 存在可折叠历史时：容量拒绝 → 识别凭证 → 压缩一次并缩小请求 → 重发一次成功。

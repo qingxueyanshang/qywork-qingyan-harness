@@ -28,7 +28,7 @@ import type { ChatRequest } from './types.ts'
 export const CLOUD_REQUEST_ID_HEADER = 'x-qywork-request-id'
 
 /** 云端模型网关接收的完整请求体（UTF-8 字节），与网关入口共用。 */
-export const CLOUD_MAX_REQUEST_BYTES = 64 * 1024 * 1024
+export const CLOUD_MAX_REQUEST_BYTES = 256 * 1024 * 1024
 
 export interface TransportTrace {
   sentAt: number
@@ -210,7 +210,10 @@ export function traceFetch(
     const closing = new AbortController()
     const caller = init?.signal
     if (cloudAttempt && typeof init?.body === 'string') {
-      const { requestId, groupId } = cloudAttempt(Bun.hash.wyhash(init.body))
+      const { requestId, groupId } = cloudAttempt(
+        Bun.hash.wyhash(init.body),
+        Buffer.byteLength(init.body),
+      )
       const headers = new Headers(
         init?.headers ?? (input instanceof Request ? input.headers : undefined),
       )

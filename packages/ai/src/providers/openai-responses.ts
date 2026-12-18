@@ -157,7 +157,7 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
     const payload = JSON.stringify({ ...body, stream: true })
     const requestBytes = hasVideo ? Buffer.byteLength(payload) : 0
     if (requestBytes > this.maxRequestBytes)
-      throw mediaError('视频请求超过网关请求体上限，请分次分析')
+      throw ProviderError.oversized(this.kind, '视频请求超过网关请求体上限，请分次分析')
     yield {
       type: 'request_prepared',
       measuredInputTokens: estimateRequestForSpec(req, this.spec),
