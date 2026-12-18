@@ -28,6 +28,17 @@
   scrollbar-gutter: stable both-edges;
 }
 
+/* 历史请求完成前，旧正文仅作过渡，进度条不改变滚动容器的高度。 */
+.transcript.history-pending {
+  opacity: 0.6;
+}
+.main > .history-progress {
+  position: absolute;
+  inset: 0 0 auto;
+  background-repeat: no-repeat;
+  pointer-events: none;
+}
+
 /* 条目间距只由本条的 gap 决定。
  *
  * 不要给 `.fold` 等子项加上下 margin：margin 与 gap 叠加后，折叠与折叠、折叠与正文、

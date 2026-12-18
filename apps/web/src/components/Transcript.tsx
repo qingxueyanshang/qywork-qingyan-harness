@@ -18,9 +18,11 @@ import {
   type TranscriptItem,
   transcript,
   viewOf,
+  workspace,
 } from '../lib/store/index.ts'
 import { ConversationIndex } from './ConversationIndex.tsx'
 import { NoticeCard } from './NoticeCard.tsx'
+import { Skeleton } from './settings/LoadState.tsx'
 import { ConversationHistoryBoundary } from './transcript/ConversationHistoryBoundary.tsx'
 import { createConversationScroll } from './transcript/conversation-scroll.ts'
 import { LiveRunBar } from './transcript/status/LiveRunBar.tsx'
@@ -37,11 +39,15 @@ export function ConversationStream(props: {
   live: () => boolean
   closed: () => boolean
   variant: 'main' | 'panel'
+  loadingProject?: boolean
   leading?: JSX.Element
   trailing?: JSX.Element
 }) {
   const follow = createConversationScroll(() => props.conversationId)
   const main = () => props.variant === 'main'
+  const switching = () => main() && props.conversationId !== state.activeConversation
+  // 慢请求才显示进度条，本机一两帧内完成的切换不闪动。
+  const slow = createHeld(switching, () => !switching())
   const [charges] = createResource(
     () => {
       const id = props.conversationId
@@ -91,7 +97,8 @@ export function ConversationStream(props: {
     <>
       <div
         class="conversation-scroll"
-        classList={{ transcript: main(), 'child-cv': !main() }}
+        classList={{ transcript: main(), 'child-cv': !main(), 'history-pending': slow() }}
+        inert={switching()}
         ref={follow.scrollerRef}
         onScroll={follow.onScroll}
       >
@@ -105,7 +112,10 @@ export function ConversationStream(props: {
           ref={follow.innerRef}
         >
           {props.leading}
-          <Show when={props.conversationId}>
+          <Show when={props.loadingProject}>
+            <Skeleton lines={9} />
+          </Show>
+          <Show when={!props.loadingProject && props.conversationId}>
             {(id) => (
               <ConversationHistoryBoundary
                 conversationId={id()}
@@ -132,8 +142,15 @@ export function ConversationStream(props: {
           </SettledRuns.Provider>
         </div>
       </div>
+      <Show when={slow()}>
+        <div
+          class="preview-loading history-progress"
+          role="progressbar"
+          aria-label="正在加载会话"
+        />
+      </Show>
       {/* 索引按 `.main` 定位，与滚动容器并列，不随正文滚动。 */}
-      <Show when={main()}>
+      <Show when={main() && !switching()}>
         <ConversationIndex
           earlier={props.conversationId ? viewOf(props.conversationId).history.earlierTurns : []}
           items={props.items}
@@ -153,25 +170,28 @@ export function ConversationStream(props: {
  * 内容增长时读数条保持可见，依靠共享的底部跟随实现，而不是 CSS 固定定位。
  */
 export function Transcript() {
-  /*
-   * 切换会话时保留上一条会话的正文，新会话的首页历史读取完成后在同一次更新中替换，超过 `SLOW_MS` 时显示
-   * 新会话的加载提示；正在显示的正文为空时没有内容可保留，立即切换。离开的会话视图随即被 `syncViews` 移除，
-   * 保留的是切换前取得的正文数组本身。会话流中的其余内容（运行状态、错误）都按显示中的会话取值，
-   * 不按 `state.activeConversation`。
-   */
-  const shown = createHeld(
-    () => ({ id: state.activeConversation, items: transcript() }),
-    (current) => {
-      if (current.items.length === 0) return true
+  const pending = () => {
+    const v = viewOf(state.activeConversation)
+    const loading = v.history.loading
+    return (
+      !v.transcript.length &&
+      !v.error &&
+      !v.history.error &&
+      (loading === 'unloaded' || loading === 'initial')
+    )
+  }
+  // 首次切到另一个项目时可能尚未选出会话。从读取列表到历史返回共用一份占位，不展示其他项目的正文。
+  const project = createMemo((previous: string | undefined) => {
+    const current = workspace()?.id
+    return current && previous && pending() ? previous : current
+  })
+  const loadingProject = () => project() !== workspace()?.id
+  // `syncViews` 会移除离开的视图。同一项目内只保留上次的正文，直到新会话有内容或读取结束。
+  const shown = createMemo(
+    (previous: { id: string | null; items: TranscriptItem[] } | undefined) => {
       const id = state.activeConversation
-      if (!id) return false
-      const v = viewOf(id)
-      const loading = v.history.loading
-      return (
-        v.error !== null ||
-        v.history.error !== null ||
-        (loading !== 'initial' && loading !== 'unloaded')
-      )
+      if (id && previous?.items.length && !loadingProject() && pending()) return previous
+      return { id, items: transcript() }
     },
   )
   const id = () => shown().id
@@ -182,6 +202,7 @@ export function Transcript() {
       live={() => isConversationRunning(id())}
       closed={() => conversationRunClosed(id())}
       variant="main"
+      loadingProject={loadingProject()}
       trailing={
         <>
           {/*

@@ -172,12 +172,23 @@ export function App() {
     if (current.history.loading !== null || current.history.error !== null) return previous
     return true
   }, true)
-  /*
-   * 首次连接成功前显示整页加载画面，成功后不再显示；之后的中断只显示顶部的连接状态条。
-   */
-  const [booted, setBooted] = createSignal(state.connection === 'ready')
+  // 嵌入时，握手后还要读取项目、会话列表和首批历史。按正文的加载状态交接，
+  // 不等待上下文等辅助请求。空会话与失败提示同样是可以展示的结果。
+  const [booted, setBooted] = createSignal(false)
   createEffect(() => {
-    if (state.connection === 'ready') setBooted(true)
+    if (booted() || state.connection !== 'ready') return
+    if (window.parent !== window) {
+      const current = view()
+      const loading = current.history.loading
+      if (
+        (loading === 'unloaded' || loading === 'initial') &&
+        !current.error &&
+        state.notice?.reason !== 'restore_failed'
+      )
+        return
+      window.parent.postMessage({ type: 'qywork.connection', state: 'ready' }, '*')
+    }
+    setBooted(true)
   })
 
   // 抽屉只在窄屏出现；宽屏下侧栏常驻，该状态不参与布局。
@@ -342,11 +353,8 @@ export function App() {
           {connLabel()}
         </div>
       </Show>
-      {/* 首次连接前的整页加载画面：空白骨架与小块连接提示不应出现，与 index.html 的首屏加载画面衔接。 */}
       <Show
-        when={
-          !booted() && (state.connection === 'connecting' || state.connection === 'reconnecting')
-        }
+        when={!booted() && state.connection !== 'unauthorized' && state.connection !== 'closed'}
       >
         <output class="boot-screen">
           <IconSpinner size={18} />
@@ -504,6 +512,7 @@ function activeTitle(): string {
 function connLabel(): string {
   switch (state.connection) {
     // 首次连接显示正在连接，断线后显示重新连接中；等待重试时带上剩余时间。
+    case 'ready':
     case 'connecting':
       return '正在连接服务器…'
     case 'reconnecting':

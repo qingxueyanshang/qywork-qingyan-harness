@@ -15,7 +15,7 @@ import { refundBusy, setState, state, syncBusy } from './state.ts'
 import { reloadActiveConversation } from './views/history.ts'
 
 /**
- * 连接状态写入 `state`。嵌入云端网页时，入口页先报告正在连接，握手成功后通知外层展示工作区。
+ * 连接状态写入 `state`。嵌入云端网页时，入口页报告正在连接，`App` 在会话可展示时报告就绪。
  * 握手被拒与断线重连时由外层重新取得令牌或查询电脑是否在线。消息只含状态名，不含令牌。
  */
 export function onConnectionState(s: ConnectionState, detail?: string): void {
@@ -26,7 +26,7 @@ export function onConnectionState(s: ConnectionState, detail?: string): void {
     connectionDetail: detail ?? '',
     ...(s !== 'ready' && { desktopTargets: [] }),
   })
-  if (window.parent !== window && (s === 'ready' || s === 'unauthorized' || s === 'reconnecting')) {
+  if (window.parent !== window && (s === 'unauthorized' || s === 'reconnecting')) {
     window.parent.postMessage({ type: 'qywork.connection', state: s }, '*')
   }
   recordConnection(previous, s, detail)
