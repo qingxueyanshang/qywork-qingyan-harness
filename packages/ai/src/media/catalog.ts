@@ -1837,6 +1837,19 @@ const SEEDS: readonly MediaModelSpec[] = [
     ARK_VIDEO_MAPPING,
   ),
   spec(
+    'doubao-seedance-2-6-flash-261215',
+    'Seedance 2.6 Flash',
+    '火山引擎',
+    'ark_videos',
+    VIDEO_OPERATIONS,
+    // 方舟尚未列出 2.6 Flash 的素材数量上限，暂沿用 2.5 Flash 的本地预设。
+    { maxImages: 10, maxVideos: 5, maxAudios: 5, transport: 'json' },
+    seedanceOmniParams(['720p', '1080p']),
+    seedancePrice({ '720p': [28, 17], '1080p': [25, 15] }),
+    SEEDANCE_AT_MENTION,
+    ARK_VIDEO_MAPPING,
+  ),
+  spec(
     'doubao-seedance-2-5-260628',
     'Seedance 2.5',
     '火山引擎',

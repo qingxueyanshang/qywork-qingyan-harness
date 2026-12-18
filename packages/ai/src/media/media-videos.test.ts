@@ -20,7 +20,12 @@ import { validateMediaCall } from './params.ts'
 import { taskPhase } from './task.ts'
 import { MediaError } from './types.ts'
 
-const SEEDANCE_MODELS = ['doubao-seedance-2-5-260628', 'doubao-seedance-2-6-261215']
+const SEEDANCE_26_FLASH = 'doubao-seedance-2-6-flash-261215'
+const SEEDANCE_MODELS = [
+  'doubao-seedance-2-5-260628',
+  'doubao-seedance-2-6-261215',
+  SEEDANCE_26_FLASH,
+]
 const MP4 = new Uint8Array([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70])
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1])
 const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 2])
@@ -570,6 +575,28 @@ describe('ark_videos', () => {
           { ...none, firstFrames: 1, lastFrames: 1 },
         ).join(),
       ).toContain('ratio')
+    }
+  })
+
+  test('Seedance 2.6 Flash 原生与兼容接口仅支持 720p、1080p，时长 4–30 秒', () => {
+    for (const kind of ['ark_videos', 'openai_videos'] as const) {
+      const spec = lookupMediaModel(SEEDANCE_26_FLASH, kind)
+      expect(spec).toMatchObject({ catalogued: true, displayName: 'Seedance 2.6 Flash' })
+      expect(spec.params.find((p) => p.name === 'resolution')).toMatchObject({
+        values: ['720p', '1080p'],
+        default: '720p',
+      })
+      const text = (resolution: string, duration: number) =>
+        validateMediaCall(spec, 'text_to_video', { resolution, duration }, { images: 0, videos: 0 })
+      expect(text('720p', 4)).toEqual([])
+      expect(text('1080p', 30)).toEqual([])
+      expect(text('480p', 5).join()).toContain('resolution')
+      expect(text('4k', 5).join()).toContain('resolution')
+      expect(text('720p', 3).join()).toContain('duration')
+      expect(text('1080p', 31).join()).toContain('duration')
+      expect(
+        validateMediaCall(spec, 'video_to_video', {}, { images: 1, videos: 1, audios: 1 }),
+      ).toEqual([])
     }
   })
 

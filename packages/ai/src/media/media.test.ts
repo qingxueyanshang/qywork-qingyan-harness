@@ -835,6 +835,27 @@ describe('计价', () => {
     expect(actual('480p', true).cost).toBe(0)
   })
 
+  test('Seedance 2.6 Flash 按分辨率和参考视频单独计价，不使用标准版价格', () => {
+    const spec = findMediaModel('doubao-seedance-2-6-flash-261215')!
+    expect(mediaPriceSchedule(spec.price)).toEqual({
+      unit: '1m_tokens',
+      items: [
+        { label: '720p', rate: 28 },
+        { label: '720p（含视频）', rate: 17 },
+        { label: '1080p', rate: 25 },
+        { label: '1080p（含视频）', rate: 15 },
+      ],
+    })
+    const actual = (resolution: string, videoInput: boolean) =>
+      mediaCost(spec, { resolution, videoInput, outputTokens: 1_000_000 }).cost
+    expect(actual('720p', false)).toBe(28)
+    expect(actual('720p', true)).toBe(17)
+    expect(actual('1080p', false)).toBe(25)
+    expect(actual('1080p', true)).toBe(15)
+    expect(actual('480p', false)).toBe(0)
+    expect(actual('4k', true)).toBe(0)
+  })
+
   test('万相视频按秒与分辨率计价', () => {
     expect(
       cost('wan3.0-video-prime', 'dashscope_videos', { seconds: 5, resolution: '720p' }),

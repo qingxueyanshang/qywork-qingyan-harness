@@ -237,16 +237,21 @@ PixVerse V7 支持文生、首帧与参考生视频：时长 3–60 秒，分辨
 [任务查询](https://docs.platform.pixverse.ai/query-task-status-43051212e0)、
 [价格](https://docs.platform.pixverse.ai/pixverse-api-pricing-2394995m0)。
 
-## Seedance 2.6（2026-12-18）
+## Seedance 2.6 与 2.6 Flash（2026-12-18）
 
 `doubao-seedance-2-6-261215` 使用火山方舟视频接口，支持文生视频、首帧、首尾帧和全模态参考。时长 4–30 秒或自动，默认 720p，不支持 480p。
 最多 30 张参考图、10 个参考视频和 10 段参考音频，可只带音频。首帧、首尾帧、编辑和延长时宽高比须为 `adaptive`，编辑时长须为 `-1`。
 
-| 分辨率 | 不含参考视频（元 / 百万 token） | 含参考视频（元 / 百万 token） |
-|---|---:|---:|
-| 720p | 70 | 42 |
-| 1080p | 77 | 46 |
-| 4K | 31 | 19 |
+[Seedance 2.6 Flash](https://ark.volcengine.com/region:cn-beijing/model/detail?Id=doubao-seedance-2-6-flash)（`doubao-seedance-2-6-flash-261215`）支持 720p 和 1080p，4–30 秒，24 帧/秒。支持图像、视频和音频参考，首尾帧生成、视频编辑及延长。
+方舟已公布型号和价格，视频任务文档仍标注 Flash 的 API 调用即将开放。模型库沿用系列参数，参考素材数量暂按 2.5 Flash 的本地预设（10 张图片、5 个视频、5 段音频），并非已确认的官方上限。
+
+| 型号 | 分辨率 | 不含参考视频（元 / 百万 token） | 含参考视频（元 / 百万 token） |
+|---|---|---:|---:|
+| 2.6 | 720p | 70 | 42 |
+| 2.6 | 1080p | 77 | 46 |
+| 2.6 | 4K | 31 | 19 |
+| 2.6 Flash | 720p | 28 | 17 |
+| 2.6 Flash | 1080p | 25 | 15 |
 
 费用按接口回报的 `usage.completion_tokens` 计算。兼容接口须支持 `metadata.content` 扩展。方舟文档列出的参考视频来源为公网地址或素材 ID，本机视频沿用现有的内联传输，未在官方端点实测。
 
