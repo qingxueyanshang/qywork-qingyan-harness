@@ -73,6 +73,8 @@ jobs:
           $payload = Join-Path (Get-Location) ('.tmp/signatures-' + [Guid]::NewGuid())
           & 7z x $installers[0].FullName "-o$payload" -y
           if ($LASTEXITCODE -ne 0) { throw 'Could not extract the Windows installer.' }
+          & python scripts/check-bundle-licenses.py $payload
+          if ($LASTEXITCODE -ne 0) { throw 'Invalid license files in Windows installer.' }
           & ./scripts/check-windows-signatures.ps1 -InstallerPath $installers[0].FullName -PayloadDirectory $payload -ReportPath WINDOWS-SIGNATURES.json -RequireSigned:($env:REQUIRE_SIGNATURE -eq 'true')
           exit $LASTEXITCODE
 

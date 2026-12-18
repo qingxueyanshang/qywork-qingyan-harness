@@ -244,6 +244,10 @@ jobs:
             echo "Expected one dmg in $bundle, found ${#installers[@]}." >&2
             exit 1
           fi
+          mount="$PWD/.tmp/verify-dmg"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "${installers[0]}"
+          trap 'hdiutil detach "$mount"' EXIT
+          python3 scripts/check-bundle-licenses.py "$mount/QyWork.app/Contents/Resources"
           ( cd "$bundle" && shasum -a 256 "$(basename "${installers[0]}")" ) \
             > "SHA256SUMS-macos-universal${{ steps.apple.outputs.suffix }}.txt"
 
@@ -298,6 +302,7 @@ jobs:
         run: |
           tar -xzf .tmp/verify/QyWork.app.tar.gz -C .tmp/verify
           app=.tmp/verify/QyWork.app
+          python3 scripts/check-bundle-licenses.py "$app/Contents/Resources"
           [ "$(uname -m)" = "${{ matrix.arch }}" ] || { echo "Runner is $(uname -m)." >&2; exit 1; }
           arch="$("$app/Contents/MacOS/qy" -e 'console.log(process.arch)')"
           echo "qy runs as $arch"

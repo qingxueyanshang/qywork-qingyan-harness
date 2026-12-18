@@ -84,6 +84,10 @@ jobs:
           }
           sum_one "$bundle/deb" "*.deb"
           sum_one "$bundle/appimage" "*.AppImage"
+          dpkg-deb -x "$bundle"/deb/*.deb .tmp/verify-deb
+          image=("$PWD/$bundle"/appimage/*.AppImage)
+          ( cd .tmp && "${image[0]}" --appimage-extract > /dev/null )
+          python3 scripts/check-bundle-licenses.py .tmp/verify-deb .tmp/squashfs-root
 
       - name: Upload checksum to draft release
         shell: bash
