@@ -14,6 +14,7 @@ import { IconShield } from './Icons.tsx'
  */
 export function ModeChip() {
   const full = () => activeMode() === 'full'
+  const label = () => (full() ? '完全访问' : '自动审批')
 
   return (
     <button
@@ -21,6 +22,7 @@ export function ModeChip() {
       classList={{ full: full() }}
       type="button"
       disabled={!state.activeConversation}
+      aria-label={label()}
       aria-pressed={full()}
       data-tip={
         full() ? '不做权限检查，也不限制路径；仍剥离凭证' : '只放行确定安全的命令，其余直接拒绝'
@@ -28,7 +30,7 @@ export function ModeChip() {
       onClick={() => setMode(full() ? 'auto' : 'full')}
     >
       <IconShield size={13} />
-      {full() ? '完全访问' : '自动审批'}
+      <span>{label()}</span>
     </button>
   )
 }

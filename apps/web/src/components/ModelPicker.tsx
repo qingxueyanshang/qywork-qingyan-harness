@@ -16,7 +16,7 @@ import {
   setState,
   state,
 } from '../lib/store/index.ts'
-import { chatGroups, formatRatio, formatUnitPrice } from './account/format.ts'
+import { chatGroups } from './account/format.ts'
 import { IconChevron } from './Icons.tsx'
 
 /**
@@ -180,10 +180,8 @@ export function ModelPicker() {
         data-tip="模型与推理等级"
         onClick={toggle}
       >
-        <span class="model-chip-value">
-          <span class="truncate">{label()}</span>
-          <Show when={selected()}>{(lv) => <span class="model-chip-effort">{lv()}</span>}</Show>
-        </span>
+        <span class="truncate">{label()}</span>
+        <Show when={selected()}>{(lv) => <span class="model-chip-effort">{lv()}</span>}</Show>
         <IconChevron size={11} dir={open() ? 'up' : 'down'} />
       </button>
 
@@ -243,15 +241,6 @@ export function ModelPicker() {
                           }}
                         >
                           <span class="model-name truncate">{m.shortName ?? m.label}</span>
-                          <Show when={m.price} keyed>
-                            {(price) => (
-                              <span class="model-price">
-                                {'scale' in price
-                                  ? `官方价 ${formatRatio(price.scale)}`
-                                  : `输入 ${formatUnitPrice(price.input)} · 输出 ${formatUnitPrice(price.output)} 积分 / 百万 token`}
-                              </span>
-                            )}
-                          </Show>
                           <Show when={!m.known && !m.group}>
                             <span class="model-tag">自定义</span>
                           </Show>

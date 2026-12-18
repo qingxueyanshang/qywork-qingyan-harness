@@ -422,30 +422,11 @@
 .model-picker .mode-chip {
   max-width: 240px;
 }
-.model-chip-value {
-  display: contents;
-}
-/* 空间不足时，型号与档位在原按钮内换行。 */
 .model-picker.grouped {
   min-width: 0;
 }
 .model-picker.grouped .mode-chip {
   max-width: min(100%, 300px);
-}
-.model-picker.grouped .model-chip-value {
-  display: block;
-  min-width: 0;
-  word-break: keep-all;
-  overflow-wrap: anywhere;
-  white-space: normal;
-  text-wrap: balance;
-  line-height: 1.15;
-}
-.model-chip-value .truncate {
-  white-space: inherit;
-}
-.model-picker.grouped .model-chip-effort {
-  margin-left: 5px;
 }
 /* chip 上的模型与档位两部分。档位使用三级文字色：它是模型的参数，
    阅读顺序是先模型后档位。 */
@@ -522,7 +503,7 @@
   width: max-content;
   min-width: 88px;
   max-width: 240px;
-  max-height: 320px;
+  max-height: min(320px, var(--model-room, 320px));
   overflow-y: auto;
   padding: var(--s-1);
   display: flex;
@@ -541,14 +522,6 @@
   left: auto;
   right: 0;
   bottom: calc(100% + 4px);
-}
-/* 价格随模型列出，档位和个人接口仍按原有内容宽度展开。 */
-.model-sub:has(.model-price) {
-  max-width: 400px;
-  max-height: min(320px, var(--model-room, 320px));
-}
-.model-picker.grouped .model-menu {
-  width: min(300px, calc(100vw - 48px));
 }
 .model-group-name {
   overflow-wrap: anywhere;
@@ -584,22 +557,6 @@
  * 而 `.truncate` 在全仓约有二十处使用。 */
 .model-name {
   flex: 1;
-}
-.model-item:has(.model-price) {
-  flex: none;
-  flex-wrap: wrap;
-  row-gap: 2px;
-}
-.model-item:has(.model-price) .model-name {
-  flex-basis: auto;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-.model-price {
-  margin-left: auto;
-  color: var(--text-tertiary);
-  font-size: var(--fs-xs);
-  font-variant-numeric: tabular-nums;
 }
 .model-tag {
   flex-shrink: 0;
@@ -992,6 +949,19 @@
   .composer-bar {
     gap: 0;
   }
+  .mode-chip.access.full {
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+  }
+  .mode-chip.access.full > svg {
+    top: 0;
+  }
+  .mode-chip.access.full > span {
+    display: none;
+  }
   /* 模型选择器占用其余控件留下的宽度：固定上限在 360px 及更窄的屏幕上会使发送按钮超出输入框。
      档位随模型名一起收缩，否则最窄时模型名的宽度为 0。 */
   .model-picker {
@@ -1033,11 +1003,6 @@
     min-width: 0;
     max-width: none;
     width: 100%;
-  }
-  .model-sub:has(.model-price) {
-    left: auto;
-    right: 0;
-    width: min(400px, calc(100vw - 48px));
   }
 }
 

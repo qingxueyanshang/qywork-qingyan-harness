@@ -1416,7 +1416,7 @@ test('充值窗口打开时按 Escape 只关闭充值窗口：焦点不在窗口
   view.close()
 })
 
-test('模型选择器只在列表标题显示分组，切换同名型号后按编号选中并显示对应档位', async () => {
+test('模型选择器只在标题显示分组，型号不附价格，切换同名型号后按编号选中并显示对应档位', async () => {
   const provider = 'qywork'
   const a = { ...fast, id: 'qy-a', label: fast.displayName, price: { scale: 0.85 }, effort: 'high' }
   const b = {
@@ -1464,14 +1464,10 @@ test('模型选择器只在列表标题显示分组，切换同名型号后按�
     expect(list.textContent).not.toContain('账号订阅')
     expect(labels('.model-group-name')).toEqual(['性能分组', '特惠分组', '个人接口'])
     expect(labels('.model-name')).toEqual(['对话 · X', '模型 Y', '对话 · X', '个人模型'])
-    expect(labels('.model-price')).toEqual([
-      '官方价 0.85×',
-      '官方价 0.85×',
-      '输入 0.0175 · 输出 12 积分 / 百万 token',
-    ])
-    expect(labels('.model-tag')).toEqual(['自定义'])
-    expect(labels('[aria-selected=true] .model-price')).toEqual(['官方价 0.85×'])
-    list.querySelectorAll<HTMLButtonElement>('.model-item')[2]!.click()
+    expect(labels('.model-item')).toEqual(['对话 · X', '模型 Y', '对话 · X', '个人模型自定义'])
+    const items = list.querySelectorAll<HTMLButtonElement>('.model-item')
+    expect(list.querySelector('[aria-selected=true]')).toBe(items[0]!)
+    items[2]!.click()
     expect(commands).toEqual([
       { type: 'conversation.setModel', conversationId: 'cv', provider, model: b.id },
     ])
@@ -1479,8 +1475,8 @@ test('模型选择器只在列表标题显示分组，切换同名型号后按�
     expect(entry.textContent).toBe(`模型${saver.shortName}`)
     entry.click()
     expect(view.host.querySelectorAll('.model-item.active')).toHaveLength(1)
-    expect(view.host.querySelector('.model-item.active .model-price')?.textContent).toContain(
-      '0.0175',
+    expect(view.host.querySelector('.model-item.active[aria-selected=true]')).toBe(
+      view.host.querySelectorAll('.model-item')[2]!,
     )
     chip.click()
     expect(chip.textContent).toBe(`${saver.shortName}low`)

@@ -1,7 +1,9 @@
 /**
  * 推理等级选择器的产品边界：不支持时没有入口；支持时只能选择真实的强度档位。
+ * 覆盖 ModelPicker、ModeChip 与输入区工具栏的窄屏样式。
  */
 import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 
 beforeAll(() => GlobalRegistrator.register({ url: 'http://localhost/' }))
@@ -127,6 +129,64 @@ test('不支持时隐藏；支持时只显示并保存真实强度档位', async
     dispose()
     store.client.api = originalApi
     host.remove()
+  }
+})
+
+test('窄屏下分组型号与档位保持单行，完全访问只显示图标且仍可切换', async () => {
+  const { render } = await import('solid-js/web')
+  const store = await import('../lib/store/index.ts')
+  const { ModeChip } = await import('./ModeChip.tsx')
+  const { ModelPicker } = await import('./ModelPicker.tsx')
+  const { happyDOM } = window as unknown as import('happy-dom').Window
+  const width = window.innerWidth
+  const { api, send } = store.client
+  const style = document.createElement('style')
+  style.textContent = readFileSync(new URL('../styles/app/composer.css', import.meta.url), 'utf8')
+  const host = document.createElement('div')
+  const model = { id: 'a', label: '模型 A', group: { id: 'g', name: '分组' }, effort: 'high' }
+  const commands: unknown[] = []
+  store.client.send = (command) => {
+    commands.push(command)
+    return true
+  }
+  store.client.api = async <T,>() => ({ providers: [{ name: 'p', models: [model] }] }) as T
+  store.setState({
+    activeConversation: 'cv',
+    conversations: [{ id: 'cv', provider: 'p', model: model.id, mode: 'full' } as never],
+  })
+  await store.reloadModelCatalog()
+  document.body.append(host)
+  const dispose = render(
+    () => (
+      <div class="composer-bar">
+        <ModeChip />
+        <ModelPicker />
+      </div>
+    ),
+    host,
+  )
+  try {
+    happyDOM.setViewport({ width: 390 })
+    document.head.append(style)
+    const access = host.querySelector<HTMLButtonElement>('.access')!
+    const text = access.querySelector('span')!
+    expect(access.getAttribute('aria-label')).toBe('完全访问')
+    expect(access.querySelector('svg')).not.toBeNull()
+    expect(getComputedStyle(text).display).toBe('none')
+    expect(getComputedStyle(host.querySelector('.truncate')!).whiteSpace).toBe('nowrap')
+    expect(getComputedStyle(host.querySelector('.model-chip-effort')!).whiteSpace).toBe('nowrap')
+    click(access)
+    expect(commands).toEqual([{ type: 'conversation.setMode', conversationId: 'cv', mode: 'auto' }])
+    store.setState('conversations', 0, 'mode', 'auto')
+    expect(text.textContent).toBe('自动审批')
+    expect(getComputedStyle(text).display).not.toBe('none')
+  } finally {
+    dispose()
+    host.remove()
+    style.remove()
+    happyDOM.setViewport({ width })
+    store.client.api = api
+    store.client.send = send
   }
 })
 
