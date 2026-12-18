@@ -413,6 +413,7 @@ test('开始事件改写发送消息的 id 后仍是同一行，刻度 id 随之
         type: 'run.started',
         conversationId: id,
         runId: 'rn_sent_row',
+        clientRequestId: row?.dataset.turn?.slice(LOCAL_ID_PREFIX.length),
         model: 'm',
         userMessageId: 'msg_sent_row',
         userMessage: { content: '第一行\n第二行' },

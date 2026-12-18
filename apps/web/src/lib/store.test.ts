@@ -1812,6 +1812,7 @@ describe('事件按会话归属过滤', () => {
     conversationId: string,
     userMessageId: string | null,
     userMessage: { content: string } | null,
+    clientRequestId?: string,
   ) =>
     ({
       seq: 9,
@@ -1821,6 +1822,7 @@ describe('事件按会话归属过滤', () => {
         type: 'run.started',
         runId: 'run_f',
         conversationId,
+        clientRequestId,
         model: 'm',
         userMessageId,
         startedAt: 0,
@@ -1839,7 +1841,7 @@ describe('事件按会话归属过滤', () => {
   test('按回车发送的消息不因此重复，且 id 替换为账本中的实际值', () => {
     reset('cv_now')
     setState('views', 'cv_now', 'transcript', [{ id: 'local_1', kind: 'user', text: '我打的那句' }])
-    applyEvent(runStarted('cv_now', 'ms_2', { content: '我打的那句' }))
+    applyEvent(runStarted('cv_now', 'ms_2', { content: '我打的那句' }, '1'))
     expect(transcript()).toHaveLength(1)
     // id 对齐后，实时投影的条目与刷新后从账本投影的条目使用同一个键。
     expect(transcript()[0]?.id).toBe('ms_2')
@@ -1883,14 +1885,19 @@ describe('事件按会话归属过滤', () => {
       ['user', '跑完再说这句', 'local_req_q'],
     ])
     expect(view().runStartedAt).not.toBeNull()
-    applyEvent(runStarted('cv_now', 'ms_q', { content: '跑完再说这句' }))
+    applyEvent(runStarted('cv_now', 'ms_q', { content: '跑完再说这句' }, user.id))
     expect(transcript().map((i) => [i.kind, i.id])).toEqual([['user', 'ms_q']])
 
     // 回执发起的一轮同样交接，形态为回执条目。
     queueChanged([], receipt)
     expect(state.followUps).toEqual([])
     applyEvent(
-      runStarted('cv_now', 'ms_r', { content: receipt.content, origin: 'workflow' } as never),
+      runStarted(
+        'cv_now',
+        'ms_r',
+        { content: receipt.content, origin: 'workflow' } as never,
+        receipt.id,
+      ),
     )
     expect(transcript().map((i) => [i.kind, i.id, i.origin])).toEqual([
       ['user', 'ms_q', undefined],
@@ -4913,7 +4920,7 @@ describe('带 origin 的用户消息折叠为回执条目', () => {
  * 按忙状态判定时，只有子 agent 在运行时用户发送的消息在界面上进入队列卡片，
  * 服务端却立即开始了一轮。
  */
-describe('仅子 agent 运行中时发送消息不排队', () => {
+describe('轮次交接时发送消息的队列状态', () => {
   const CV = 'cv_send'
   const runItem = {
     id: 'run_rn_1',
@@ -4949,6 +4956,45 @@ describe('仅子 agent 运行中时发送消息不排队', () => {
     }
     expect(state.followUps).toEqual([])
     expect(transcript().at(-1)).toMatchObject({ kind: 'user', text: '再看一眼那个文件' })
+  })
+
+  test('末段正文时按发送，服务端已直接开始下一轮，只移除对应的乐观卡片', () => {
+    const restore = seed([{ id: 'st_text', kind: 'text', text: '即将完成' }])
+    try {
+      sendMessage('继续', undefined, true)
+      sendMessage('继续', undefined, true)
+    } finally {
+      restore()
+    }
+    const [first, second] = state.followUps
+    expect(state.followUps).toHaveLength(2)
+    applyEvent({
+      seq: 1,
+      at: 1,
+      conversationId: CV,
+      event: { type: 'run.finished', runId: 'rn_1', status: 'done', stopReason: 'completed' },
+    } as never)
+    applyEvent({
+      seq: 2,
+      at: 2,
+      conversationId: CV,
+      event: {
+        type: 'run.started',
+        conversationId: CV,
+        runId: 'rn_2',
+        startedAt: 2,
+        model: 'm',
+        clientRequestId: first!.id,
+        userMessageId: 'ms_2',
+        userMessage: { content: '继续' },
+      },
+    } as never)
+    expect(state.followUps.map((f) => f.id)).toEqual([second!.id])
+    expect(
+      transcript()
+        .filter((t) => t.kind === 'user')
+        .map((t) => t.id),
+    ).toEqual(['ms_2'])
   })
 
   test('run 仍在运行时正常排队', () => {

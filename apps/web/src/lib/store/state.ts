@@ -52,7 +52,7 @@ export const LOCAL_ID_PREFIX = 'local_'
  * 乐观显示一轮的开头，在 `produce` 中调用：消息进入会话流，本轮从此刻开始计时，文件读数清空。
  *
  * 按下发送（`sendMessage`）与服务端取出排队消息发起一轮（`queue.changed` 的 `started`）使用同一处。
- * 条目 id 为前缀加 `message.id`（即 `clientRequestId`）：`run.started` 按前缀与正文把它对齐为账本中的 id；
+ * 条目 id 为前缀加 `message.id`（即 `clientRequestId`）：`run.started` 按同一请求标识把它对齐为账本中的 id；
  * 同一 id 出现在队列快照中时，该条目由快照移除。
  *
  * 计时取本机时钟，`run.started` 到达后保留该值。不要等到 `run.started` 才写入：服务端发出它之前还有准备步骤，
