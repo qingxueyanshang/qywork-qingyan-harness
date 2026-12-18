@@ -160,6 +160,22 @@ jobs:
             echo "$name: $(lipo -archs "$bin/$name-universal-apple-darwin")"
           done
 
+      # DMG 的纯文本许可按 MacRoman 解码。对话框用 RTF，应用资源中仍保留 UTF-8 原文。
+      - name: Prepare DMG license
+        shell: bash
+        run: |
+          textutil -convert rtf -format txt -inputencoding UTF-8 -output .tmp/LICENSE.rtf LICENSE
+          textutil -convert txt -encoding UTF-8 -output .tmp/LICENSE.txt .tmp/LICENSE.rtf
+          python3 - <<'PY'
+          from pathlib import Path
+          original = Path('LICENSE').read_text('utf-8')
+          restored = Path('.tmp/LICENSE.txt').read_text('utf-8-sig')
+          if original.rstrip('\n') != restored.rstrip('\n'):
+              raise SystemExit('DMG license text differs from LICENSE')
+          PY
+          jq '.bundle.licenseFile = "../../../.tmp/LICENSE.rtf"' .tmp/updater-config.json > .tmp/dmg-config.json
+          mv .tmp/dmg-config.json .tmp/updater-config.json
+
       - name: Build installer and create draft release
         id: tauri
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
@@ -245,7 +261,8 @@ jobs:
             exit 1
           fi
           mount="$PWD/.tmp/verify-dmg"
-          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "${installers[0]}"
+          # 仅自动验包时向本次构建的磁盘映像提供确认，安装时仍由用户阅读并确认。
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "${installers[0]}" <<< 'Y'
           trap 'hdiutil detach "$mount"' EXIT
           python3 scripts/check-bundle-licenses.py "$mount/QyWork.app/Contents/Resources"
           ( cd "$bundle" && shasum -a 256 "$(basename "${installers[0]}")" ) \
