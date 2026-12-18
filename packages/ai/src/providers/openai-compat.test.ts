@@ -990,6 +990,10 @@ describe('OpenAI 参数格式只发送 reasoning_effort', () => {
   })
 
   test('Gemini 同样使用该参数格式', async () => {
+    for (const level of ['minimal', 'low', 'medium', 'high', 'xhigh']) {
+      expect((await send('gemini-helium', level)).reasoning_effort).toBe(level)
+    }
+    expect(await send('gemini-helium')).not.toHaveProperty('reasoning_effort')
     expect((await send('gemini-3.8-flash', 'high')).reasoning_effort).toBe('high')
     expect((await send('gemini-3.1-pro-preview', 'low')).reasoning_effort).toBe('low')
   })

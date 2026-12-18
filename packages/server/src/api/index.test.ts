@@ -1352,6 +1352,7 @@ describe('模型目录', () => {
       'claude-fable-5-1',
       'gpt-5.6-sol',
       'gemini-4-argon',
+      'gemini-helium',
       'gemini-3.8-flash',
       'gemini-3.1-pro-preview',
       'grok-4.6',

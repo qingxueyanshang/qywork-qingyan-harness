@@ -129,6 +129,29 @@ describe('Gemini 原生协议', () => {
     expect(geminiBaseUrl(undefined)).toBe('https://generativelanguage.googleapis.com/v1beta')
   })
 
+  test('Gemini Helium 原样发送五档思考强度，未选档位时沿用官方默认值', async () => {
+    await serve(
+      () => sse([chunk([{ text: '完成' }], 'STOP')]),
+      async (baseUrl, seen) => {
+        const id = 'gemini-helium'
+        const adapter = buildAdapter({ kind: KIND, model: id, apiKey: 'test', baseUrl })
+        for (const effort of ['minimal', 'low', 'medium', 'high', 'xhigh', undefined] as const) {
+          const req = request([{ role: 'user', content: '你好' }], {
+            model: id,
+            ...(effort ? { effort } : {}),
+          })
+          await Array.fromAsync(adapter.stream(req))
+          const sent = seen.at(-1)!
+          expect(sent.url).toBe(`/v1beta/models/${id}:streamGenerateContent?alt=sse`)
+          expect(sent.body.generationConfig).toEqual({
+            maxOutputTokens: 65_536,
+            thinkingConfig: { includeThoughts: true, ...(effort ? { thinkingLevel: effort } : {}) },
+          })
+        }
+      },
+    )
+  })
+
   test('多轮工具调用按原片段回传签名，结果按名称与顺序放在同一轮', async () => {
     await serve(
       (_, index) => {

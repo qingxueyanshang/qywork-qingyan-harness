@@ -294,7 +294,7 @@ const GPT_6_DENSITY: TokenDensity = {
 }
 
 /**
- * gemini-4-argon、gemini-4-carbon、gemini-4-neon 与 gemini-4-hydrogen：同系共用此档。2026-11-28 经同一接口实测 35 项，Argon / Carbon / Neon 逐项读数相差不超过 0.4%。
+ * Gemini 4 系列（含 Helium）共用此档。2026-11-28 经同一接口实测 35 项，Argon / Carbon / Neon 逐项读数相差不超过 0.4%。
  */
 const GEMINI_4_ARGON_DENSITY: TokenDensity = {
   cjk: 0.715,
@@ -1832,6 +1832,7 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
      *
      * | 模型 | 输入 | 输出 | 缓存 | 备注 |
      * |---|---|---|---|---|
+     * | gemini-helium | 1.50 | 7.50 | 0.075 | 2026-12-18 核对；1M 窗口内不分档 |
      * | gemini-4-neon | 3.00 | 15.00 | 0.15 | 2026-11-26 核对；1M 窗口内不分档 |
      * | gemini-4-carbon | 2.00 | 10.00 | 0.10 | 促销至 2026-11-30，之后 4.00 / 20.00 / 0.20 |
      * | gemini-4-argon | 2.00 | 10.00 | 0.10 | 同上 |
@@ -1846,15 +1847,28 @@ function openAiCompatCatalog(now: number): ModelSpec[] {
      * Pro 的 id 是 `gemini-3.1-pro-preview`。
      *
      * 3.6 Flash 另有 `minimal`；3.8 Flash 与 3.1 Pro 从 `low` 起。
-     * 3.x 给出 1,048,576 输入与 65,536 输出上限。Carbon 与 Argon 的输入、思考和输出共用 1M 窗口；
+     * 3.x 给出 1,048,576 输入与 65,536 输出上限。Gemini 4 系列的输入、思考和输出共用 1M 窗口；
      * 当前 Chat 接入单次输出上限为 65,536，1M 长输出需另行接入后台续接。
      * Carbon 的型号页：思考档位 low / medium / high，只提供隐式缓存。
-     * Hydrogen（2026-11-12 核对型号页与兼容接口页）与 Neon（2026-11-26 核对型号页、迁移说明与价格页）：
-     * 思考档位 low 至 xhigh，默认 high，`xhigh` 只有这两个型号接受；只提供隐式缓存，最小前缀 4,096。
-     * Gemini 4 四款共用 `GEMINI_4_ARGON_DENSITY`；各型号同时登记兼容与原生两条协议条目。
+     * Hydrogen、Neon 与 Helium 均支持 low 至 xhigh，默认 high；只有 Helium 另支持 minimal。
+     * 三款只提供隐式缓存，最小前缀 4,096。各型号同时登记兼容与原生两条协议条目。
      */
     ...(
       [
+        {
+          ...base,
+          ...effort(['minimal', 'low', 'medium', 'high', 'xhigh']),
+          id: 'gemini-helium',
+          displayName: 'Gemini Helium',
+          density: GEMINI_4_ARGON_DENSITY,
+          vendor: 'google',
+          vision: true,
+          contextWindow: 1_048_576,
+          maxOutputTokens: 65_536,
+          chatReasoningProtocol: 'google_signatures' as const,
+          minCacheablePrefix: 4096,
+          pricing: usd(1.5, 7.5, 0.075),
+        },
         {
           ...base,
           ...effort(['low', 'medium', 'high', 'xhigh']),

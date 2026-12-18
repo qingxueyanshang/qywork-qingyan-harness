@@ -1075,6 +1075,27 @@ describe('目录中的价格与档位', () => {
     }
   })
 
+  test('Gemini Helium 两种协议均支持五档思考，统一窗口内按标准价计费', () => {
+    for (const kind of ['openai_chat_completions', 'gemini_generate_content'] as const) {
+      const helium = lookupModel('gemini-helium', kind)
+      expect(helium).toMatchObject({
+        displayName: 'Gemini Helium',
+        vendor: 'google',
+        contextWindow: 1_048_576,
+        maxOutputTokens: 65_536,
+        vision: true,
+        video: false,
+        thinksByDefault: true,
+        effortLevels: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+        minCacheablePrefix: 4096,
+      })
+      const price = { input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite5m: 0, cacheWrite1h: 0 }
+      expect(helium.pricing).toMatchObject(price)
+      expect(priceAt(helium, { promptTokens: 1_000_000 })).toMatchObject(price)
+      expect(reasoningReplay(helium).signatures).toBe('google_chat_signature')
+    }
+  })
+
   test('Gemini 4 Neon 在 1M 窗口内不分档计价，思考档位含 xhigh', () => {
     const neon = spec('gemini-4-neon')
     expect(neon.vendor).toBe('google')
@@ -1492,6 +1513,7 @@ describe('全目录密度、工具 schema 与缓存路由契约', () => {
     expect(gemini4Density).not.toBe(DEFAULT_DENSITY)
     for (const kind of ['openai_chat_completions', 'gemini_generate_content'] as const) {
       expect(lookupModel('gemini-4-hydrogen', kind).density).toEqual(gemini4Density)
+      expect(lookupModel('gemini-helium', kind).density).toEqual(gemini4Density)
     }
 
     const gpt6Density = lookupModel('gpt-6.1-sol', 'openai_responses').density
@@ -1516,8 +1538,9 @@ describe('全目录密度、工具 schema 与缓存路由契约', () => {
     }
   })
 
-  test('Gemini 4 与 3.x 同时显式登记兼容与原生两条协议条目', () => {
+  test('Gemini 同时显式登记兼容与原生两条协议条目', () => {
     for (const id of [
+      'gemini-helium',
       'gemini-4-neon',
       'gemini-4-carbon',
       'gemini-4-argon',
