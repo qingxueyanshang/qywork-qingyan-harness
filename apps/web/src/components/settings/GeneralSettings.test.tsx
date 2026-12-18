@@ -125,6 +125,23 @@ async function mount() {
   }
 }
 
+test('位置中的当前工作区随项目更新，未选择时不保留旧路径，配置文件位置不变', async () => {
+  const before = store.workspace()
+  store.setWorkspace({ id: 'ws_default', root: 'C:/workspaces/默认工作区', name: '默认工作区' })
+  const ui = await mount()
+  const paths = () => [...ui.host.querySelectorAll('.field-path')].map((node) => node.textContent)
+  try {
+    expect(paths()).toEqual(['config.json', 'C:/workspaces/默认工作区'])
+    store.setWorkspace({ id: 'ws_next', root: 'D:/设计项目', name: '设计项目' })
+    expect(paths()).toEqual(['config.json', 'D:/设计项目'])
+    store.setWorkspace(null)
+    expect(paths()).toEqual(['config.json', '未选择'])
+  } finally {
+    ui.close()
+    store.setWorkspace(before)
+  }
+})
+
 test('默认权限即时保存，重新读取后保持选项，不发送当前会话权限指令', async () => {
   const ui = await mount()
   const unchanged = structuredClone(stored)

@@ -45,8 +45,7 @@ export { json } from './types.ts'
 /**
  * 本次请求所指的项目。
  *
- * `?ws=<workspaceId>` 显式指定；未指定时回退到最近打开的项目
- * （`listWorkspaces` 已按 `last_opened_at DESC` 排序）。回退供 CLI 与
+ * `?ws=<workspaceId>` 显式指定；未指定时回退到最近打开的项目。回退供 CLI 与
  * 手动输入的 URL 使用；界面始终显式指定，因为界面同时打开多个项目。
  *
  * 指定的 id 不存在时返回 `null`，由派发器返回 404：静默回退到其他项目，
@@ -55,7 +54,7 @@ export { json } from './types.ts'
 function resolveWorkspace(store: Store, url: URL): { id: string; root: string } | null {
   const id = url.searchParams.get('ws')
   if (id) {
-    const w = getWorkspace(store, id as never)
+    const w = getWorkspace(store, id as never, 'listed')
     return w ? { id: w.id, root: w.rootPath } : null
   }
   const recent = mostRecentWorkspace(store)
@@ -92,17 +91,15 @@ const HANDLERS: ApiHandler[] = [
 
 /** 返回 `null` 表示没有任何域处理该路径，交给调用方进行静态托管或返回 404。 */
 export async function handleApi(url: URL, req: Request, d: ApiDeps): Promise<Response | null> {
+  // 项目清单与添加入口不依赖当前项目。刷新时本页保存的项目可能已在另一端移除。
+  if (url.pathname === '/api/workspaces') {
+    return handleWorkspaceApi(url, req, { ...d, workspaceRoot: '', workspaceId: '' })
+  }
   const ws = resolveWorkspace(d.store, url)
   if (!ws) {
-    // 显式指定了不存在的项目：返回 404。静默替换为其他项目等于在用户选定 A 的位置上读写 B。
     if (url.searchParams.get('ws')) return json({ error: '项目不存在' }, 404)
-    /*
-     * 尚无任何项目。只放行列出项目与添加项目的路径：第一个项目经由该路径添加，
-     * 全部拦截则永远无法添加。其余请求一律返回 404，而不是把空字符串当作根目录继续执行：
-     * 空根目录经 path.join 解析后即为进程的当前目录。
-     */
-    if (url.pathname !== '/api/workspaces') return json({ error: '尚无项目' }, 404)
-    return handleWorkspaceApi(url, req, { ...d, workspaceRoot: '', workspaceId: '' })
+    if (url.pathname === '/api/workspace') return json(null)
+    return json({ error: '尚无项目' }, 404)
   }
   const rd: ApiRequestDeps = { ...d, workspaceRoot: ws.root, workspaceId: ws.id }
   for (const handle of HANDLERS) {

@@ -1,22 +1,24 @@
 /** 项目：本机打开过的项目、添加项目，以及某个项目上安装的扩展。 */
 
-import { mkdir, stat } from 'node:fs/promises'
+import { mkdir, opendir, stat } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import type { ToolSpec } from '@qywork/agent'
-import { conversationSummary, MEDIA_OUTPUTS, TOOL_CATEGORIES } from '@qywork/core'
+import { conversationSummary, MEDIA_OUTPUTS, TOOL_CATEGORIES, type WorkspaceId } from '@qywork/core'
 import { configDir } from '@qywork/runtime'
 import {
   archiveWorkspaceConversations,
   countConversations,
   createConversation,
+  getWorkspace,
   getWorkspaceByPath,
   listConversations,
   listWorkspaces,
   removeWorkspace,
   setWorkspacePinned,
   upsertWorkspace,
+  workspaceOf,
 } from '@qywork/store'
-import { type ApiHandler, json } from './types.ts'
+import { type ApiHandler, type ApiRequestDeps, json } from './types.ts'
 
 /**
  * 未提供源文件夹时，默认工作区创建在此目录下。
@@ -96,6 +98,73 @@ function toolRow(s: Omit<ToolSpec, 'fn'>, source: string) {
   }
 }
 
+/** 打开目录但不遍历。目录项存在不代表进程有权读取目录。 */
+async function directoryError(path: string): Promise<string | null> {
+  try {
+    const dir = await opendir(path)
+    await dir.close()
+    return null
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') return `目录不存在：${path}`
+    if (code === 'ENOTDIR') return `不是目录：${path}`
+    if (code === 'EACCES' || code === 'EPERM') return `没有权限访问目录：${path}`
+    return `无法打开目录：${path}`
+  }
+}
+
+/** 由调用方在项目写事务内生成快照，保证切换后至少有一条用户会话。 */
+function activate(d: ApiRequestDeps, path: string, name: string) {
+  const workspace = upsertWorkspace(d.store, path, name)
+  const conversations = listConversations(d.store, workspace.id)
+  if (!conversations.length) {
+    conversations.push(
+      createConversation(d.store, {
+        workspaceId: workspace.id,
+        provider: d.config.active?.provider ?? '',
+        model: d.config.active?.model ?? '',
+        mode: d.config.mode ?? 'auto',
+      }),
+    )
+  }
+  return { workspace, conversations: conversations.map(conversationSummary), seq: d.bus.currentSeq }
+}
+
+/** 文件系统检查不占用写锁。提交时重新核对项目和运行状态，不能恢复并发移除的项目。 */
+async function removeProject(d: ApiRequestDeps, id: WorkspaceId) {
+  const projects = listWorkspaces(d.store, 'recent')
+  if (!projects.some((w) => w.id === id)) return json({ error: '项目不存在' }, 404)
+  const candidates = projects.filter((w) => w.id !== id)
+  const available = new Set<WorkspaceId>()
+  await Promise.all(
+    candidates.map(async (w) => {
+      if (!(await directoryError(w.rootPath))) available.add(w.id)
+    }),
+  )
+  const response = d.store.tx(() => {
+    const listed = listWorkspaces(d.store, 'recent')
+    const removing = listed.find((w) => w.id === id)
+    if (!removing) return json({ error: '项目不存在' }, 404)
+    const next = listed.find((w) => available.has(w.id))
+    if (!next) return json({ error: '请先添加其他可用项目再移除' }, 409)
+    const busy = [...d.runs.busyConversations(), ...d.commands.busyConversations()]
+    if (
+      d.canvas.runs.busyIn(id) ||
+      d.canvas.exports.busyIn(removing.rootPath) ||
+      busy.some((cv) => workspaceOf(d.store, cv)?.id === id)
+    ) {
+      return json({ error: '项目有运行中的任务，请先停止或等待完成' }, 409)
+    }
+    removeWorkspace(d.store, id)
+    return json({
+      ok: true,
+      next: id === d.workspaceId ? activate(d, next.rootPath, next.name) : null,
+    })
+  })
+  if (response.ok) d.watchGit()
+  return response
+}
+
 export const handleWorkspaceApi: ApiHandler = async (url, req, d) => {
   const p = url.pathname
 
@@ -107,7 +176,7 @@ export const handleWorkspaceApi: ApiHandler = async (url, req, d) => {
      * `last_opened_at`，不存在时插入一行。为切换另设一个端点等于两条路径写同一个
      * 字段，而该字段正是分支监听与缺省 `?ws=` 的判据。
      *
-     * 两种入参：
+     * 选择已登记项目时只接受仍在列表内的 id。用户主动添加项目时有两种入参：
      *
      * - **提供 `path`**：只接受本机已存在的目录（CLAUDE.md E）。此处不做
      *   `git clone <URL>`：那等于从网络获取一段代码并在下次加载时运行。
@@ -123,48 +192,25 @@ export const handleWorkspaceApi: ApiHandler = async (url, req, d) => {
      * upsert 之后再发一次列表请求，并为新项目另开一次写事务。
      */
     if (req.method === 'POST') {
-      const body = (await req.json().catch(() => ({}))) as { path?: string; name?: string }
+      const body = (await req.json().catch(() => ({}))) as {
+        id?: WorkspaceId
+        path?: string
+        name?: string
+      }
       const rawPath = body.path?.trim()
       const rawName = body.name?.trim()
-
-      const activate = (path: string, name: string) =>
-        d.store.tx(() => {
-          const workspace = upsertWorkspace(d.store, path, name)
-          const existing = listConversations(d.store, workspace.id)
-          const conversations =
-            existing.length > 0
-              ? existing
-              : [
-                  createConversation(d.store, {
-                    workspaceId: workspace.id,
-                    // 未配置默认模型时留空：会话可以创建，发送在启动 run 前被 no_model 拦截，
-                    // 界面引导用户在选择器中选择模型。
-                    provider: d.config.active?.provider ?? '',
-                    model: d.config.active?.model ?? '',
-                    mode: d.config.mode ?? 'auto',
-                  }),
-                ]
-          return {
-            workspace,
-            conversations: conversations.map(conversationSummary),
-            seq: d.bus.currentSeq,
-          }
+      const id = body.id
+      if (id || rawPath) {
+        const path = id ? getWorkspace(d.store, id, 'listed')?.rootPath : resolve(rawPath!)
+        if (!path) return json({ error: '项目已移除' }, 404)
+        const error = await directoryError(path)
+        if (error) return json({ error }, 422)
+        const result = d.store.tx(() => {
+          const known = id ? getWorkspace(d.store, id, 'listed') : getWorkspaceByPath(d.store, path)
+          if (id && !known) return null
+          return activate(d, path, rawName || known?.name || basename(path) || path)
         })
-
-      if (rawPath) {
-        const path = resolve(rawPath)
-        const st = await stat(path).catch(() => null)
-        if (!st?.isDirectory()) return json({ error: `不是本机已存在的目录：${path}` }, 422)
-        /*
-         * 名称的优先级：显式提供的 > 账本中已有的 > 目录名。
-         *
-         * 中间一档不能省略：切换到另一个项目同样经由此 upsert 且不带 name，
-         * 省略后每切换一次，用户自定义的项目名都会被重置为目录名。
-         */
-        const known = getWorkspaceByPath(d.store, path)
-        const name = rawName || known?.name || basename(path) || path
-        const result = activate(path, name)
-        // 该项目刚成为最近打开的项目，分支监听随之切换到该项目。
+        if (!result) return json({ error: '项目已移除' }, 404)
         d.watchGit()
         return json(result)
       }
@@ -178,7 +224,7 @@ export const handleWorkspaceApi: ApiHandler = async (url, req, d) => {
       const path = await freshDir(root, folder)
       // 先创建目录再写账本：顺序相反时，创建失败会留下一条指向不存在目录的记录。
       await mkdir(path, { recursive: true })
-      const result = activate(path, rawName)
+      const result = d.store.tx(() => activate(d, path, rawName))
       d.watchGit()
       return json(result)
     }
@@ -186,10 +232,13 @@ export const handleWorkspaceApi: ApiHandler = async (url, req, d) => {
      * 每个项目附带会话数：项目卡片上需要显示。
      */
     return json({
-      workspaces: listWorkspaces(d.store).map((w) => ({
-        ...w,
-        conversations: countConversations(d.store, w.id),
-      })),
+      workspaces: await Promise.all(
+        listWorkspaces(d.store).map(async (w) => ({
+          ...w,
+          conversations: countConversations(d.store, w.id),
+          unavailable: Boolean(await directoryError(w.rootPath)),
+        })),
+      ),
     })
   }
 
@@ -201,27 +250,7 @@ export const handleWorkspaceApi: ApiHandler = async (url, req, d) => {
    */
   const one = /^\/api\/workspaces\/([^/]+)$/.exec(p)
   if (one && req.method === 'DELETE') {
-    const id = decodeURIComponent(one[1] as string)
-    /*
-     * 当前项目同样可以移除，只要还有其他项目可切换。
-     *
-     * 不要一律返回 409：当前项目无法移除时，必须先切换到其他项目再回来移除，
-     * 不应要求用户执行这一操作顺序。
-     *
-     * 只有它是最后一个项目时才拒绝：移除后界面没有任何项目可服务，
-     * 该状态没有终态。这一条仍是硬性规则。
-     */
-    if (id === d.workspaceId && listWorkspaces(d.store).length <= 1) {
-      return json({ error: '这是最后一个项目，请先添加其他项目再移除' }, 409)
-    }
-    if (!removeWorkspace(d.store, id as never)) return json({ error: '项目不存在' }, 404)
-    /*
-     * 返回接下来应切换到的项目。客户端持有的 `?ws=` 指向刚被移除的项目，
-     * 不提供去向时随后的每个请求都返回 404；由服务端直接给出，
-     * 比在客户端各处补充移除后的跳转分支更简洁。
-     */
-    const next = listWorkspaces(d.store)[0]
-    return json({ ok: true, ...(next ? { next: { id: next.id, rootPath: next.rootPath } } : {}) })
+    return removeProject(d, decodeURIComponent(one[1] as string) as WorkspaceId)
   }
 
   /*
@@ -257,11 +286,14 @@ export const handleWorkspaceApi: ApiHandler = async (url, req, d) => {
   // 本次请求所指的项目（`?ws=` 的解析结果，见 api/index.ts）。
   // 名称取目录名；无法取得时（根目录）回退到完整路径，不返回空串。
   if (p === '/api/workspace') {
-    return json({
-      id: d.workspaceId,
-      root: d.workspaceRoot,
-      name: basename(d.workspaceRoot) || d.workspaceRoot,
-    })
+    const explicit = url.searchParams.has('ws')
+    for (const w of listWorkspaces(d.store, 'recent')) {
+      if (explicit && w.id !== d.workspaceId) continue
+      if (await directoryError(w.rootPath)) continue
+      if (!getWorkspace(d.store, w.id, 'listed')) continue
+      return json({ id: w.id, root: w.rootPath, name: basename(w.rootPath) || w.rootPath })
+    }
+    return explicit ? json({ error: '项目目录不可用' }, 404) : json(null)
   }
 
   /*

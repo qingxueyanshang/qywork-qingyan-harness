@@ -115,7 +115,7 @@ async function asShell(invokes: Invoke[]) {
   return store
 }
 
-/** 切换项目的接口按请求的路径返回对应项目；其余读取一律失败，用例不依赖它们的内容。 */
+/** 切换项目的接口按请求的编号返回对应项目；其余读取一律失败，用例不依赖它们的内容。 */
 function stubApi(
   store: typeof import('../../lib/store/index.ts'),
   projects: { id: string; rootPath: string; name: string }[],
@@ -126,8 +126,8 @@ function stubApi(
   ).api = async (path, init) => {
     if (path === '/api/workspaces' && init?.method === 'POST') {
       posted.push(String(init.body))
-      const target = JSON.parse(String(init.body)).path
-      const workspace = projects.find((p) => p.rootPath === target)
+      const target = JSON.parse(String(init.body)).id
+      const workspace = projects.find((p) => p.id === target)
       return { workspace, conversations: [{ id: `cv_${workspace?.id}`, title: '', updatedAt: 0 }] }
     }
     throw new Error('测试中不读取')
@@ -181,7 +181,7 @@ test('当前页是嵌入面板的内置浏览器页时切换项目：切换完�
 
     await store.activateWorkspace(TO)
 
-    expect(posted).toEqual([JSON.stringify({ path: TO.rootPath })])
+    expect(posted).toEqual([JSON.stringify({ id: TO.id })])
     expect(store.workspace()?.id).toBe(TO.id)
     expect(host.querySelector('.web-view')).toBeNull()
     expect(invokes.slice(before).filter((i) => i.cmd === 'browser_layout')).toEqual([parked])

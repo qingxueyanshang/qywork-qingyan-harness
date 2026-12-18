@@ -687,44 +687,6 @@ pub fn init_script(info: &SidecarInfo, app_origin: &str) -> String {
     )
 }
 
-/// 记录上次打开的工作区。
-///
-/// 没有该记录时，切换工作区只在本次运行中有效。
-///
-/// 保存为一行纯文本而不是 JSON：只有一个值，增加结构只会使手动修改更困难。
-fn last_workspace_file() -> Option<PathBuf> {
-    Some(crate::logfile::data_dir()?.join("last-workspace"))
-}
-
-pub fn read_last_workspace() -> Option<PathBuf> {
-    let p = std::fs::read_to_string(last_workspace_file()?).ok()?;
-    // 去除 BOM。该文件允许手动修改，而 Windows 记事本保存 UTF-8 时
-    // 默认带 BOM：不剥离时路径中多出一个不可见字符，`is_dir()` 返回 false，
-    // 修改后的记录静默失效。
-    // 复现方式：PowerShell 的 Set-Content -Encoding utf8。
-    let path = PathBuf::from(p.trim_start_matches('\u{feff}').trim());
-    // 记录的目录可能已被删除或重命名。存在性检查放在此处而不是调用方，
-    // 因为记录失效时的正确处理是**回退到下一级优先级**，而不是报错。
-    if path.is_dir() {
-        Some(path)
-    } else {
-        None
-    }
-}
-
-pub fn write_last_workspace(path: &str) {
-    let Some(file) = last_workspace_file() else {
-        return;
-    };
-    if let Some(parent) = file.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    // 写入失败只记录日志：无法记录上次的工作区只影响体验，不应使切换本身失败。
-    if let Err(e) = std::fs::write(&file, path) {
-        log::error!("记录工作区失败：{e}");
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{

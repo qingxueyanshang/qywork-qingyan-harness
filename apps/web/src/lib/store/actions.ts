@@ -17,11 +17,13 @@ import { discardPace } from './events/pace.ts'
 import {
   addWorkspace,
   loadServerConfig,
+  loadWorkspace,
   type ModelOption,
   modelCatalog,
-  rememberWorkspace,
+  removeKnownWorkspace,
   saveServerConfig,
   type WorkspaceInput,
+  type WorkspaceSnapshot,
 } from './settings.ts'
 import { isDesktopShell, tauriInvoke } from './shell.ts'
 import { beginRoundDraft, hasRun, isRunning, prepayBusy, setState, state } from './state.ts'
@@ -74,7 +76,9 @@ function rememberedOr(list: ConversationSummary[], wsId?: string): ConversationS
 }
 
 /** 切换的目标：列表中已知的项目，或新建、按路径打开的项目（`WorkspaceInput`）。 */
-export type WorkspaceTarget = WorkspaceInput | { id: string; rootPath: string; name: string }
+export type WorkspaceTarget =
+  | WorkspaceInput
+  | { id: string; rootPath: string; name: string; unavailable?: boolean }
 
 /** 每次切换项目递增；响应到达时序号已变说明期间又切换了项目，该响应作废。 */
 let activation = 0
@@ -88,12 +92,12 @@ let selection = 0
  * 此前用户在新项目中打开的文件不应被关闭。
  */
 function switchTo(
-  info: WorkspaceInfo,
+  info: WorkspaceInfo | null,
   conversations: ConversationSummary[],
   conversationId: string | null,
 ): Promise<void> {
   return batch(() => {
-    if (workspace()?.id !== info.id) {
+    if (workspace()?.id !== info?.id) {
       setOpenFile(null)
       setState('git', null)
     }
@@ -146,7 +150,9 @@ export async function activateWorkspace(target: WorkspaceTarget): Promise<void> 
   const previous = workspace()
   const previousConversations = state.conversations
   const previousActive = state.activeConversation
-  if ('id' in target) {
+  // 目录已标记为不可用时先向服务端确认是否恢复，不预先显示该项目及其历史。
+  const preview = 'id' in target && !target.unavailable
+  if (preview) {
     const saved = readSession<string>(conversationKey(target.id)) ?? null
     void switchTo({ id: target.id, root: target.rootPath, name: target.name }, [], saved)
   }
@@ -154,27 +160,57 @@ export async function activateWorkspace(target: WorkspaceTarget): Promise<void> 
   let result: Awaited<ReturnType<typeof addWorkspace>>
   try {
     result = await readListSnapshot(
-      () => addWorkspace('id' in target ? { path: target.rootPath } : target),
+      () => addWorkspace('id' in target ? { id: target.id } : target),
       (r) => r.workspace.id,
     )
   } catch (e) {
-    if (seq === activation && 'id' in target && previous) {
+    if (seq === activation && preview) {
       void switchTo(previous, previousConversations, previousActive)
     }
     throw e
   }
   if (seq !== activation) return
-  const { workspace: ws, conversations } = result
+  await openSnapshot(result)
+  const ms = Date.now() - started
+  if (ms >= 1000) report('info', '切换项目', { ms, conversations: result.conversations.length })
+}
+
+/** 移除和普通切换共用同一份服务端快照，不再按路径重新添加目标项目。 */
+function openSnapshot({ workspace: ws, conversations }: WorkspaceSnapshot) {
   const info = { id: ws.id, root: ws.rootPath, name: ws.name }
   // 记录键按响应中的项目读取：新建项目在此之前没有 id。
   const pick = rememberedOr(conversations, ws.id)
   if (!pick) throw new Error('项目没有可用会话')
-  await switchTo(info, conversations, pick.id)
-  const ms = Date.now() - started
-  if (ms >= 1000) report('info', '切换项目', { ms, conversations: conversations.length })
-  // 桌面端记录最后打开的目录，下次启动时据此回到该项目。
-  // 落盘失败不阻断切换：只影响下次启动的默认项目。
-  if (isDesktopShell()) await rememberWorkspace(ws.rootPath).catch(() => {})
+  return switchTo(info, conversations, pick.id)
+}
+
+export async function removeProject(id: string): Promise<boolean> {
+  const next = await readListSnapshot(
+    () => removeKnownWorkspace(id),
+    (r) => r.workspace.id,
+  )
+  if (!next || workspace()?.id !== id) return false
+  activation++
+  await openSnapshot(next)
+  return true
+}
+
+/** 恢复本页的项目。记录失效时清除原会话，再查询服务端最近可用的项目。 */
+export async function restoreWorkspaceSession(): Promise<void> {
+  const seq = ++activation
+  let ws: WorkspaceInfo | null
+  try {
+    ws = await loadWorkspace()
+  } catch (e) {
+    if (seq !== activation) return
+    if (!(e instanceof ApiError && e.status === 404 && workspace())) throw e
+    await switchTo(null, [], null)
+    ws = await loadWorkspace()
+  }
+  if (seq !== activation) return
+  if (!ws || workspace()?.id !== ws.id) await switchTo(ws, [], null)
+  else setWorkspace(ws)
+  if (ws && seq === activation) await loadConversations()
 }
 
 /**

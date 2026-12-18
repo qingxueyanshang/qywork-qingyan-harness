@@ -8,7 +8,7 @@
  * 不直接连接本服务。任何监听地址上令牌鉴权都是强制的（见 pairing.ts）。
  */
 
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, opendirSync } from 'node:fs'
 import { join } from 'node:path'
 import { lookupMediaModel } from '@qywork/ai'
 import type {
@@ -51,7 +51,6 @@ import {
   listWorkspaces,
   loadToolImages,
   markProviderRequestWaiting,
-  mostRecentWorkspace,
   nextScheduledAt,
   recoverStaleRuns,
   upsertWorkspace,
@@ -182,7 +181,7 @@ const MAX_HTTP_REQUEST_BODY_BYTES = 4 * 1024 * 1024 * 1024
  * 三种来源，优先级从高到低：
  *
  * 1. 显式传入根目录：直接使用（`qy serve --cwd <目录>` 是 CLI 的常规用法）。
- * 2. 账本中已有项目：使用最近打开的项目（`mostRecentWorkspace`）。
+ * 2. 账本中已有项目：使用最近打开且目录可用的项目。目录全部失效时等待用户选择。
  *    首次之后的每次启动都经由此条，因此用户在界面中切换过的项目不会被启动目录替换。
  *    它与侧栏顺序无关：侧栏按「置顶 > 添加先后」稳定排列，不随切换重排。
  * 3. 没有任何项目：在 `~/.qywork/workspaces/默认工作区/` 创建一个。
@@ -193,7 +192,7 @@ const MAX_HTTP_REQUEST_BODY_BYTES = 4 * 1024 * 1024 * 1024
  * 使用 `mkdirSync` 创建目录：账本行与目录必须同时存在，异步创建会产生一段
  * 「行已存在、目录尚未创建」的时间窗，期间任何工具调用都因根目录不存在而失败。
  */
-function bootstrapWorkspace(store: Store, explicitRoot?: string): string {
+function bootstrapWorkspace(store: Store, explicitRoot?: string): string | null {
   if (explicitRoot) {
     const name = explicitRoot.split(/[\\/]/).filter(Boolean).pop() ?? 'workspace'
     const known = getWorkspaceByPath(store, explicitRoot)
@@ -201,10 +200,19 @@ function bootstrapWorkspace(store: Store, explicitRoot?: string): string {
     return explicitRoot
   }
 
-  const recent = mostRecentWorkspace(store)
-  if (recent) return recent.rootPath
+  const projects = listWorkspaces(store, 'recent')
+  for (const project of projects) {
+    try {
+      opendirSync(project.rootPath).closeSync()
+    } catch {
+      continue
+    }
+    if (project !== projects[0]) upsertWorkspace(store, project.rootPath, project.name)
+    return project.rootPath
+  }
 
   const rootPath = join(configDir(), 'workspaces', DEFAULT_WORKSPACE_NAME)
+  if (projects.length || getWorkspaceByPath(store, rootPath)) return null
   mkdirSync(rootPath, { recursive: true })
   log.info('server', '首次运行，已创建默认工作区', { rootPath })
   upsertWorkspace(store, rootPath, DEFAULT_WORKSPACE_NAME)
@@ -325,16 +333,6 @@ export function serve(opts: ServeOptions) {
   // 工作台页面地址中的随机段，见 `plugin-ui.ts`。每次启动重新生成，界面每次按 `/api/plugins` 取得。
   const pluginUiKey = crypto.randomUUID()
 
-  /*
-   * 启动时的项目。三种来源，优先级从高到低：
-   *
-   * 1. 显式传入 `workspaceRoot`：直接使用（`qy serve --cwd <目录>`）。
-   * 2. 账本中已有项目：使用最近打开的项目（`mostRecentWorkspace`）。
-   * 3. 没有任何项目（首次运行）：创建默认工作区。
-   *
-   * 第 3 条不能省略：无条件登记 `opts.workspaceRoot` 时，首次运行使用的是启动目录，
-   * 而桌面端的启动目录是本仓库，用户得到的默认项目将是 QyWork 的源码树。
-   */
   const workspaceRoot = bootstrapWorkspace(opts.store, opts.workspaceRoot)
 
   // 正文库与主账本放在同一目录。在此处打开而不是每个 run 单独打开：SQLite 连接有开销，
@@ -361,27 +359,30 @@ export function serve(opts: ServeOptions) {
    * 各项目的会话、设置页与修改 MCP 配置后的刷新发起的加载同样随之中止。
    */
   const extensionsLoading = new AbortController()
-  const extensionsReady = acquireExtensions(
-    workspaceRoot,
-    (line) => log.info('extensions', line),
-    true,
-    [],
-    extensionsLoading.signal,
-  )
-    .then((ext) => {
-      for (const f of ext.mcp.failures) {
-        log.warn('extensions', `MCP ${f.server}：${f.reason}`)
-      }
-      for (const f of ext.plugins.failures) {
-        log.warn('extensions', `插件加载失败 ${f.dir}：${f.reason}`)
-      }
-      if (ext.team.error) log.warn('extensions', `team 配置：${ext.team.error}`)
-      return ext
-    })
-    .catch((err) => {
-      log.error('extensions', `扩展加载失败：${String(err)}`)
-      return null
-    })
+  const extensionsReady =
+    workspaceRoot === null
+      ? null
+      : acquireExtensions(
+          workspaceRoot,
+          (line) => log.info('extensions', line),
+          true,
+          [],
+          extensionsLoading.signal,
+        )
+          .then((ext) => {
+            for (const f of ext.mcp.failures) {
+              log.warn('extensions', `MCP ${f.server}：${f.reason}`)
+            }
+            for (const f of ext.plugins.failures) {
+              log.warn('extensions', `插件加载失败 ${f.dir}：${f.reason}`)
+            }
+            if (ext.team.error) log.warn('extensions', `team 配置：${ext.team.error}`)
+            return ext
+          })
+          .catch((err) => {
+            log.error('extensions', `扩展加载失败：${String(err)}`)
+            return null
+          })
 
   // 回收上次进程留下的 running run，必须在开始服务之前执行：
   // 不回收时 hasRun 始终为真，用户在该会话中无法发送任何消息，会话被永久锁定。

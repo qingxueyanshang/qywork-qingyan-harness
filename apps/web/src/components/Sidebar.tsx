@@ -54,7 +54,7 @@ import { SquareEntry } from './square/SquareEntry.tsx'
  * 按此判据不设「分支 / 站点 / 已安装 / 通知」入口：分支属于右侧面板的变更视图（它回答本次
  * 修改了什么，不是导航目标），已安装归入插件页，站点与通知没有数据源。
  */
-export function Sidebar(props: { onClose?: () => void }) {
+export function Sidebar(props: { needsProject?: boolean; onClose?: () => void }) {
   /**
    * **切换项目与新建项目都不需要桌面外壳**：服务端同时服务多个项目，
    * 切换只是更换 `?ws=`；新建时只填写名称则由服务端创建目录。
@@ -98,7 +98,10 @@ export function Sidebar(props: { onClose?: () => void }) {
 
   createEffect((wasReady: boolean) => {
     const ready = state.connection === 'ready'
-    if (ready && !wasReady) void refetchWorkspaces()
+    if (ready && !wasReady) {
+      setError(null)
+      void refetchWorkspaces()
+    }
     return ready
   }, state.connection === 'ready')
 
@@ -115,6 +118,7 @@ export function Sidebar(props: { onClose?: () => void }) {
       active: state.activeConversation,
     }),
     (current) =>
+      !workspace() ||
       current.root === workspace()?.root ||
       current.conversations.length === 0 ||
       state.conversations.length > 0,
@@ -126,10 +130,11 @@ export function Sidebar(props: { onClose?: () => void }) {
     try {
       await activateWorkspace(target)
       setCollapsedPath(null)
-      // 切换经由 upsert 完成，可能新增项目或恢复已移除的项目，因此重新获取项目列表。
-      void refetchWorkspaces()
     } catch (e) {
       setError(explainApiError(e, '请求失败'))
+    } finally {
+      // 目录可能在两次选择之间移走或恢复。
+      void refetchWorkspaces()
     }
   }
 
@@ -140,6 +145,9 @@ export function Sidebar(props: { onClose?: () => void }) {
    * 也无法先新建空目录。弹窗将两者分开：名称属于项目，路径是项目所在的位置。
    */
   const [creating, setCreating] = createSignal(false)
+  createEffect(() => {
+    if (props.needsProject) setCreating(true)
+  })
 
   return (
     <nav class="sidebar">
@@ -178,7 +186,13 @@ export function Sidebar(props: { onClose?: () => void }) {
         </button>
 
         {/* 失败要有终态：选择目录被拒绝、切换失败都在此处显示，不静默丢弃。 */}
-        <Show when={error()}>{(e) => <div class="side-error">{e()}</div>}</Show>
+        <Show when={error()}>
+          {(e) => (
+            <div class="side-error truncate" data-tip={e()}>
+              {e()}
+            </div>
+          )}
+        </Show>
         {/* 项目清单获取失败时必须显示。**获取失败的空列表与没有任何项目时外观相同**，
             而两者的后续操作完全不同：不显示错误时，用户会认为项目已全部丢失。 */}
         <Show when={known.error}>
@@ -222,14 +236,20 @@ export function Sidebar(props: { onClose?: () => void }) {
                     )
                     props.onClose?.()
                   }}
-                  onChanged={() => {
+                  onChanged={(change) => {
+                    setError(null)
+                    if (change === 'switch') setCollapsedPath(null)
                     void refetchWorkspaces()
-                    // 归档改变当前项目的会话列表，不重新获取时侧栏仍显示已归档的会话。
-                    void loadConversations().catch((e: unknown) =>
-                      setError(`无法读取会话列表：${explainApiError(e, '请求失败')}`),
-                    )
+                    if (change === 'archive' && isCurrent()) {
+                      void loadConversations().catch((e: unknown) =>
+                        setError(`无法读取会话列表：${explainApiError(e, '请求失败')}`),
+                      )
+                    }
                   }}
-                  onError={setError}
+                  onError={(message) => {
+                    setError(message)
+                    void refetchWorkspaces()
+                  }}
                 />
 
                 {/* 收起只改变左栏的显示，不取消当前会话，也不停止正在运行的任务。 */}
@@ -271,6 +291,7 @@ export function Sidebar(props: { onClose?: () => void }) {
             <button
               class="nav-item"
               classList={{ active: canvasPickerOpen() }}
+              disabled={props.needsProject}
               type="button"
               onClick={() => setCanvasPickerOpen(true)}
             >
@@ -289,6 +310,9 @@ export function Sidebar(props: { onClose?: () => void }) {
         canPickFolder={desktop}
         onCreate={async (input) => {
           await activateWorkspace(input)
+          props.onClose?.()
+          setError(null)
+          setCollapsedPath(null)
           void refetchWorkspaces()
         }}
         onClose={() => setCreating(false)}

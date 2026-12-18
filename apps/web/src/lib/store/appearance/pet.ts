@@ -25,7 +25,7 @@ import { createEffect, createRoot, createSignal, on, onCleanup } from 'solid-js'
 import { ApiError } from '../../client.ts'
 import { activateWorkspace, selectConversation } from '../actions.ts'
 import { client } from '../client.ts'
-import { state, transcript } from '../state.ts'
+import { setState, state, transcript } from '../state.ts'
 import { workspace } from '../ui.ts'
 
 /** 最近一次宠物库变更（`pets.changed`），`observePet` 监听它重新读取。 */
@@ -63,7 +63,7 @@ export interface PetEntry {
 interface ConversationMeta {
   title: string
   parent: boolean
-  workspace: { id: string; rootPath: string } | null
+  workspace: { id: string; rootPath: string; name: string } | null
 }
 
 const PREFS_KEY = 'qywork.pet'
@@ -160,7 +160,7 @@ function metaOf(id: string): ConversationMeta | null {
     return {
       title: local.title,
       parent: false,
-      workspace: ws ? { id: ws.id, rootPath: ws.root } : null,
+      workspace: ws ? { id: ws.id, rootPath: ws.root, name: ws.name } : null,
     }
   }
   return metas().get(id) ?? null
@@ -172,7 +172,7 @@ async function loadMeta(id: string): Promise<ConversationMeta | null> {
   try {
     const r = await client.api<{
       conversation: ConversationSummary
-      workspace: { id: string; rootPath: string } | null
+      workspace: ConversationMeta['workspace']
     }>(`/api/conversations/${encodeURIComponent(id)}`)
     const meta = {
       title: r.conversation.title,
@@ -268,8 +268,16 @@ export async function openPetEntry(id: string): Promise<void> {
   dropResult(id)
   const meta = await loadMeta(id)
   const target = meta?.workspace
-  if (target && target.id !== workspace()?.id) await activateWorkspace({ path: target.rootPath })
-  await selectConversation(id)
+  if (!target) return
+  try {
+    if (target.id !== workspace()?.id) await activateWorkspace(target)
+    if (target.id === workspace()?.id) await selectConversation(id)
+  } catch (e) {
+    setState('notice', {
+      reason: 'restore_failed',
+      message: e instanceof Error ? e.message : String(e),
+    })
+  }
 }
 
 /** 停止列表中运行中的会话，与输入框旁的停止按钮发送同一条指令。 */

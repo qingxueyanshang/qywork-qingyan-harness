@@ -73,6 +73,7 @@ import { type ApiDeps, handleApi } from './index.ts'
  * 当前运行中的轮次，测试按需设置一个真实 run 的 id。
  */
 interface RunsStub {
+  busyConversations(): string[]
   isBusy(): boolean
   runId: RunId | null
   currentRunId(): RunId | null
@@ -80,6 +81,7 @@ interface RunsStub {
 
 function deps(root = '/ws/demo'): ApiDeps & { wsId: string } {
   const runsStub: RunsStub = {
+    busyConversations: () => [],
     isBusy: () => false,
     runId: null,
     currentRunId: () => runsStub.runId,
@@ -108,7 +110,8 @@ function deps(root = '/ws/demo'): ApiDeps & { wsId: string } {
     // 删除会话时关闭该会话名下的内置浏览器页面。没有宿主时为空操作。
     closeBrowserPages: async () => {},
     // 删除会话时停止其后台任务；后台任务的端到端行为由 `command-tasks/table.test.ts` 覆盖。
-    commands: { stopOf: () => {} } as never,
+    commands: { stopOf: () => {}, busyConversations: () => [] } as never,
+    canvas: { runs: { busyIn: () => false }, exports: { busyIn: () => false } } as never,
     browserPages: null,
     restartBrowser: null,
     // 远程访问只替换开关与快照：隧道由 `cloud/remote.test.ts` 覆盖。
@@ -145,13 +148,13 @@ describe('派发', () => {
   })
 
   test('工作区接口返回本次请求所指的项目，名称取目录名', async () => {
-    const d = deps()
+    const d = deps(import.meta.dir)
     const res = await call('/api/workspace', undefined, d)
     expect(await res?.json()).toEqual({
       id: (d as unknown as { wsId: string }).wsId,
       // 账本中的根目录是规范化后的形式（`upsertWorkspace`），派发器原样使用。
-      root: resolve('/ws/demo'),
-      name: 'demo',
+      root: import.meta.dir,
+      name: 'api',
     })
   })
 
@@ -210,9 +213,9 @@ describe('方法参与匹配，不只匹配路径', () => {
 describe('移除项目', () => {
   /** 两个项目：后 upsert 的项目为当前项目（不带 `?ws=` 时取最近打开的项目）。 */
   const twoWorkspaces = () => {
-    const d = deps('/ws/old')
-    const oldId = (d as unknown as { wsId: string }).wsId
-    const current = upsertWorkspace(d.store, '/ws/current', 'current')
+    const d = deps(import.meta.dir)
+    const oldId = d.wsId
+    const current = upsertWorkspace(d.store, tmpdir(), 'current')
     return { d, oldId, currentId: current.id }
   }
 
@@ -234,7 +237,7 @@ describe('移除项目', () => {
     createConversation(d.store, { workspaceId: oldId as never, provider: 'p', model: 'm' })
     expect((await call(`/api/workspaces/${oldId}`, { method: 'DELETE' }, d))?.status).toBe(200)
 
-    const again = upsertWorkspace(d.store, '/ws/old', 'old')
+    const again = upsertWorkspace(d.store, import.meta.dir, 'old')
     expect(String(again.id)).toBe(oldId) // root_path 有 UNIQUE 约束，命中同一行
     expect(listWorkspaces(d.store).map((w) => String(w.id))).toContain(oldId)
     expect(listConversations(d.store, oldId as never)).toHaveLength(1)
@@ -267,7 +270,7 @@ describe('移除项目', () => {
     const { d, oldId, currentId } = twoWorkspaces()
     const before = listWorkspaces(d.store).map((w) => String(w.id))
     // 切换项目使用同一个 upsert，它会更新 last_opened_at
-    upsertWorkspace(d.store, '/ws/current', 'current')
+    upsertWorkspace(d.store, tmpdir(), 'current')
     expect(listWorkspaces(d.store).map((w) => String(w.id))).toEqual(before)
     expect(before).toEqual([oldId, currentId])
   })
@@ -398,7 +401,7 @@ describe('移除项目', () => {
       const d = deps('/ws/demo')
       const id = (d as unknown as { wsId: string }).wsId
       createConversation(d.store, { workspaceId: id as never, provider: 'p', model: 'm' })
-      upsertWorkspace(d.store, '/ws/other', 'other') // 保留另一个项目，否则移除会被 409 拒绝
+      upsertWorkspace(d.store, home, 'other') // 保留另一个可用项目。
       expect((await call(`/api/workspaces/${id}`, { method: 'DELETE' }, d))?.status).toBe(200)
       expect(listWorkspaces(d.store).map((w) => String(w.id))).not.toContain(id)
 
@@ -430,14 +433,100 @@ describe('移除项目', () => {
 
   test('当前项目可以移除，响应返回下一个项目', async () => {
     const { d, oldId, currentId } = twoWorkspaces()
-    const res = await call(`/api/workspaces/${currentId}`, { method: 'DELETE' }, d)
+    const res = await call(`/api/workspaces/${currentId}?ws=${currentId}`, { method: 'DELETE' }, d)
     expect(res?.status).toBe(200)
-    // 不返回 next 时，客户端持有的 ?ws= 指向已移除的项目，后续请求均返回 404
-    expect(await res?.json()).toEqual({
+    expect(await res?.json()).toMatchObject({
       ok: true,
-      next: { id: oldId, rootPath: resolve('/ws/old') },
+      next: {
+        workspace: { id: oldId, rootPath: import.meta.dir },
+        seq: 77,
+        conversations: [{ workspaceId: oldId }],
+      },
     })
+    expect((await call(`/api/workspace?ws=${currentId}`, undefined, d))?.status).toBe(404)
+    expect(
+      (await call(`/api/workspaces/${oldId}?ws=${currentId}`, { method: 'DELETE' }, d))?.status,
+    ).toBe(404)
     expect(listWorkspaces(d.store).map((w) => String(w.id))).not.toContain(currentId)
+  })
+
+  test('移除当前项目跳过已失效的置顶项目，选择最近可用的项目并保留其会话和名称', async () => {
+    const { d, oldId, currentId } = twoWorkspaces()
+    const next = upsertWorkspace(d.store, resolve(import.meta.dir, '..'), '设计项目')
+    const cv = createConversation(d.store, { workspaceId: next.id, provider: 'p', model: 'm' })
+    const gone = upsertWorkspace(d.store, join(tmpdir(), '目录已移走'), '失效项目')
+    await patchPin(oldId, true, d)
+    await patchPin(gone.id, true, d)
+    const res = await call(`/api/workspaces/${currentId}?ws=${currentId}`, { method: 'DELETE' }, d)
+    expect(await res?.json()).toMatchObject({
+      next: { workspace: { id: next.id, name: next.name }, conversations: [{ id: cv.id }] },
+    })
+    expect(await (await call('/api/workspace', undefined, d))?.json()).toMatchObject({
+      id: next.id,
+    })
+    expect(listWorkspaces(d.store).map((w) => w.id)).toContain(gone.id)
+    const stale = await call(
+      '/api/workspaces',
+      { method: 'POST', body: JSON.stringify({ id: currentId }) },
+      d,
+    )
+    expect(stale?.status).toBe(404)
+    expect(listWorkspaces(d.store).map((w) => w.id)).not.toContain(currentId)
+  })
+
+  test('目标项目新建会话失败时回滚移除及切换，原项目仍为当前项目', async () => {
+    const { d, currentId } = twoWorkspaces()
+    const before = listWorkspaces(d.store, 'recent')
+    d.store.db.exec(`CREATE TRIGGER reject_switch BEFORE INSERT ON conversations
+      BEGIN SELECT RAISE(ABORT, 'reject switch'); END;`)
+    await expect(
+      call(`/api/workspaces/${currentId}?ws=${currentId}`, { method: 'DELETE' }, d),
+    ).rejects.toThrow('reject switch')
+    expect(listWorkspaces(d.store, 'recent')).toEqual(before)
+  })
+
+  test('其余目录均不可用时不移除唯一可用项目，即使请求来自其他项目', async () => {
+    const d = deps(tmpdir())
+    const missing = upsertWorkspace(d.store, join(tmpdir(), '不存在的目录'), '失效项目')
+    for (const ws of [d.wsId, missing.id]) {
+      const res = await call(`/api/workspaces/${d.wsId}?ws=${ws}`, { method: 'DELETE' }, d)
+      expect(res?.status).toBe(409)
+      expect(listWorkspaces(d.store)).toHaveLength(2)
+    }
+    const res = await call(`/api/workspaces/${missing.id}?ws=${d.wsId}`, { method: 'DELETE' }, d)
+    expect(await res?.json()).toEqual({ ok: true, next: null })
+    expect(listConversations(d.store, d.wsId as never)).toHaveLength(0)
+  })
+
+  test('两个客户端同时移除不同项目时至少保留一个，不重新添加已移除项目', async () => {
+    const { d, oldId, currentId } = twoWorkspaces()
+    const replies = await Promise.all(
+      [oldId, currentId].map((id) =>
+        call(`/api/workspaces/${id}?ws=${id}`, { method: 'DELETE' }, d),
+      ),
+    )
+    expect(replies.map((r) => r?.status).sort()).toEqual([200, 409])
+    expect(listWorkspaces(d.store)).toHaveLength(1)
+  })
+
+  test('运行中的会话、后台命令、画布生成及导出均阻止移除所属项目', async () => {
+    const { d, oldId, currentId } = twoWorkspaces()
+    const cv = createConversation(d.store, { workspaceId: currentId, provider: 'p', model: 'm' })
+    const remove = () => call(`/api/workspaces/${currentId}?ws=${oldId}`, { method: 'DELETE' }, d)
+    d.runs.busyConversations = () => [cv.id]
+    expect((await remove())?.status).toBe(409)
+    d.runs.busyConversations = () => []
+    d.commands.busyConversations = () => [cv.id]
+    expect((await remove())?.status).toBe(409)
+    d.commands.busyConversations = () => []
+    d.canvas.runs.busyIn = (id) => id === currentId
+    expect((await remove())?.status).toBe(409)
+    expect(listWorkspaces(d.store)).toHaveLength(2)
+    d.canvas.runs.busyIn = () => false
+    d.canvas.exports.busyIn = (root) => root === resolve(tmpdir())
+    expect((await remove())?.status).toBe(409)
+    d.canvas.exports.busyIn = () => false
+    expect((await remove())?.status).toBe(200)
   })
 
   test('最后一个项目无法移除：返回 409 且账本不变，否则没有可服务的项目', async () => {
@@ -1433,8 +1522,8 @@ describe('模型目录', () => {
 describe('按 ?ws= 解析项目', () => {
   function twoProjects() {
     const store = new Store({ path: ':memory:' })
-    const a = upsertWorkspace(store, '/ws/a', 'a')
-    const b = upsertWorkspace(store, '/ws/b', 'b')
+    const a = upsertWorkspace(store, import.meta.dir, 'a')
+    const b = upsertWorkspace(store, tmpdir(), 'b')
     return { d: { store } as unknown as ApiDeps, a, b }
   }
 
@@ -1442,7 +1531,7 @@ describe('按 ?ws= 解析项目', () => {
     const { d, a, b } = twoProjects()
     // b 后 upsert，缺省时会选中它，因此本用例能证明参数生效。
     const res = await call(`/api/workspace?ws=${a.id}`, undefined, d)
-    expect(await res?.json()).toEqual({ id: a.id, root: resolve('/ws/a'), name: 'a' })
+    expect(await res?.json()).toEqual({ id: a.id, root: import.meta.dir, name: 'api' })
     const fallback = await call('/api/workspace', undefined, d)
     expect(((await fallback?.json()) as { id: string }).id).toBe(b.id)
   })

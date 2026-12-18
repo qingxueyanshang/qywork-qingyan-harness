@@ -73,7 +73,7 @@ describe('只有外壳界面窗口按桌面端运行', () => {
     try {
       const { isDesktopShell, registerDropSink, tauriInvoke } = await import('./shell.ts')
       expect(isDesktopShell()).toBe(false)
-      await expect(tauriInvoke('remember_workspace')).rejects.toThrow('该功能仅在桌面端可用')
+      await expect(tauriInvoke('pick_workspace')).rejects.toThrow('该功能仅在桌面端可用')
       const dispose = registerDropSink({
         hit: () => false,
         over: () => {},

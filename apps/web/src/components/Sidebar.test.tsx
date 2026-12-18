@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
+import { until } from '@qywork/core/until.test-helper'
 
 beforeAll(async () => {
   GlobalRegistrator.register({ url: 'http://localhost/' })
@@ -80,6 +81,104 @@ test('重新获取项目清单后项目行不重建，名称变化与移除照�
     host.remove()
     ;(store.client as unknown as { api: typeof originalApi }).api = originalApi
     store.setWorkspace(previousWorkspace)
+    store.setState(previous)
+  }
+})
+
+test('侧栏移除当前项目：取消、拒绝、重复确认与成功切换均保持工作区和会话一致', async () => {
+  const store = await import('../lib/store/index.ts')
+  const { render } = await import('solid-js/web')
+  const { Sidebar } = await import('./Sidebar.tsx')
+  const api = store.client.api
+  const before = store.workspace()
+  const previous = {
+    conversations: store.state.conversations,
+    activeConversation: store.state.activeConversation,
+  }
+  const first = { id: 'ws_default', name: '默认工作区', rootPath: 'C:/默认工作区' }
+  const gone = { id: 'ws_gone', name: '竞赛', rootPath: 'C:/竞赛', unavailable: true }
+  const next = { id: 'ws_next', name: '设计项目', rootPath: 'D:/设计项目' }
+  const conversation = {
+    id: 'cv_next',
+    workspaceId: next.id,
+    title: '设计项目的会话',
+    updatedAt: 1,
+  }
+  let projects = [gone, first, next]
+  let attempts = 0
+  const commit = Promise.withResolvers<void>()
+  const requests: string[] = []
+  store.client.api = (async (path: string, init?: RequestInit) => {
+    requests.push(`${init?.method ?? 'GET'} ${path}`)
+    if (path === '/api/workspaces' && !init?.method) return { workspaces: projects }
+    if (path === `/api/workspaces/${first.id}` && init?.method === 'DELETE') {
+      attempts++
+      if (attempts === 1) throw new Error('项目有运行中的任务')
+      await commit.promise
+      projects = [gone, next]
+      return { ok: true, next: { workspace: next, conversations: [conversation], seq: 1 } }
+    }
+    if (path.includes('/history?'))
+      return {
+        messages: [],
+        runs: [],
+        steps: [],
+        todos: [],
+        nextCursor: null,
+        live: { runId: null, seq: 0, request: null },
+      }
+    if (path.endsWith('/commands')) return { commands: [] }
+    if (path.endsWith('/queue')) return { queue: [] }
+    if (path.endsWith('/goal')) return { goal: null }
+    if (path.endsWith('/context')) return { context: null }
+    throw new Error(`意外请求：${path}`)
+  }) as typeof store.client.api
+  store.setWorkspace({ id: first.id, name: first.name, root: first.rootPath })
+  store.setState({
+    activeConversation: 'cv_default',
+    conversations: [
+      { id: 'cv_default', workspaceId: first.id, title: '原会话', updatedAt: 1 },
+    ] as never,
+  })
+  const host = document.createElement('div')
+  document.body.append(host)
+  const dispose = render(() => <Sidebar />, host)
+  const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!
+  const arm = () => {
+    button('[aria-label="默认工作区 的更多操作"]').click()
+    button('.project-menu .danger').click()
+  }
+  try {
+    await until(() => host.querySelectorAll('.project-head').length === 3, '取得项目列表')
+    expect(host.querySelector('.project-unavailable')?.textContent).toBe('目录不可用')
+    arm()
+    button('.confirm-actions .btn-ghost').click()
+    expect(attempts).toBe(0)
+    arm()
+    button('.confirm-actions .btn-primary').click()
+    await until(() => !!host.querySelector('.side-error'), '显示拒绝原因')
+    expect(store.workspace()?.id).toBe(first.id)
+    expect(store.state.activeConversation).toBe('cv_default')
+    arm()
+    const confirm = button('.confirm-actions .btn-primary')
+    confirm.click()
+    expect(confirm.disabled).toBe(true)
+    confirm.click()
+    expect(attempts).toBe(2)
+    commit.resolve()
+    await until(() => host.querySelectorAll('.project-head').length === 2, '更新项目列表')
+    expect(store.workspace()?.root).toBe(next.rootPath)
+    expect(store.state.activeConversation).toBe(conversation.id)
+    expect(host.querySelector('.conv-row')?.textContent).toContain(conversation.title)
+    expect(host.querySelector('.side-error')).toBeNull()
+    expect(requests).not.toContain('POST /api/workspaces')
+    expect(requests).not.toContain('GET /api/conversations')
+  } finally {
+    commit.resolve()
+    dispose()
+    host.remove()
+    store.client.api = api
+    store.setWorkspace(before)
     store.setState(previous)
   }
 })

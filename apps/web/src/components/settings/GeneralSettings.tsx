@@ -418,13 +418,7 @@ export function GeneralSettings() {
           <h3 class="settings-block-head">位置</h3>
           <div class="setting-rows">
             <PathRow label="配置文件" value={configPath()} />
-            <Show when={workspace()}>
-              {(w) => (
-                /* 会话按工作区分表存储：两个客户端显示的会话列表不同时，
-                   本行是用户唯一可用于自行诊断的信息。 */
-                <PathRow label="当前工作区" value={w().root} />
-              )}
-            </Show>
+            <PathRow label="当前工作区" value={workspace()?.root ?? '未选择'} />
           </div>
         </section>
       </Show>

@@ -17,7 +17,6 @@ import { SquareNotices } from './components/square/SquareNotices.tsx'
 import { Tooltip } from './components/Tooltip.tsx'
 import { Transcript } from './components/Transcript.tsx'
 import { closeOnBack } from './lib/back-stack.ts'
-import { ApiError } from './lib/client.ts'
 import { absoluteFilePath, fileLinkPath, localHtmlUrl } from './lib/links.ts'
 import { appUpdate, observeAppUpdate } from './lib/store/app-update.ts'
 
@@ -57,8 +56,6 @@ import {
   composerSeed,
   exportActiveConversation,
   isDesktopShell,
-  loadConversations,
-  loadWorkspace,
   narrowScreen,
   observeModelCatalog,
   observePersonalization,
@@ -71,12 +68,11 @@ import {
   PANEL_MIN,
   panelMaximized,
   panelWidth,
+  restoreWorkspaceSession,
   setAccountOpen,
   setCanvasPickerOpen,
-  setOpenFile,
   setState,
   settingsPage,
-  setWorkspace,
   sidebarCollapsed,
   sidePanel,
   state,
@@ -128,23 +124,6 @@ export function openLink(e: MouseEvent): void {
 const COPY_DONE_MS = 1200
 
 /**
- * 连接恢复后的完整恢复入口。顺序属于协议约定：先恢复项目，再按该项目获取会话。
- *
- * 当前项目（刷新后取自记录）已被移除时，服务端对其 `ws=` 返回 404，此时改为服务端默认的项目；
- * 打开的文件是该项目中的相对路径，一并清空。
- */
-export async function restoreWorkspaceSession(): Promise<void> {
-  const ws = await loadWorkspace().catch((e: unknown) => {
-    if (!(e instanceof ApiError && e.status === 404 && workspace())) throw e
-    setWorkspace(null)
-    setOpenFile(null)
-    return loadWorkspace()
-  })
-  setWorkspace(ws)
-  await loadConversations()
-}
-
-/**
  * 代码块右上角的复制按钮。
  *
  * 注册在根节点上，理由同 openLink：按钮由 markdown 渲染产出，正文与配置提醒两处的 HTML
@@ -175,6 +154,8 @@ export function App() {
   // 嵌入时，握手后还要读取项目、会话列表和首批历史。按正文的加载状态交接，
   // 不等待上下文等辅助请求。空会话与失败提示同样是可以展示的结果。
   const [booted, setBooted] = createSignal(false)
+  const [restored, setRestored] = createSignal(false)
+  const needsProject = () => restored() && !workspace()
   createEffect(() => {
     if (booted() || state.connection !== 'ready') return
     if (window.parent !== window) {
@@ -183,6 +164,7 @@ export function App() {
       if (
         (loading === 'unloaded' || loading === 'initial') &&
         !current.error &&
+        !needsProject() &&
         state.notice?.reason !== 'restore_failed'
       )
         return
@@ -251,11 +233,20 @@ export function App() {
   createEffect((wasReady: boolean) => {
     const ready = state.connection === 'ready'
     if (ready && !wasReady) {
-      void restoreWorkspaceSession().catch((error) => {
-        const message = `恢复项目与会话失败：${error instanceof Error ? error.message : String(error)}`
-        setState('notice', { reason: 'restore_failed', message })
-        report('warn', message)
-      })
+      setRestored(false)
+      void restoreWorkspaceSession()
+        .then(() => {
+          setRestored(true)
+          if (!workspace()) {
+            if (sidebarCollapsed()) toggleSidebar()
+            if (narrowScreen()) setDrawer(true)
+          }
+        })
+        .catch((error) => {
+          const message = `恢复项目与会话失败：${error instanceof Error ? error.message : String(error)}`
+          setState('notice', { reason: 'restore_failed', message })
+          report('warn', message)
+        })
       // 侧栏的账号入口与首次启动的登录页依据账号状态显示，同样在每次连接可用时读取。
       void refreshCloudState().catch(() => {})
       void loadAnnouncements()
@@ -363,7 +354,7 @@ export function App() {
       </Show>
 
       <aside class="sidebar-slot">
-        <Sidebar onClose={() => setDrawer(false)} />
+        <Sidebar needsProject={needsProject()} onClose={() => setDrawer(false)} />
       </aside>
 
       {/* 窄屏下点击遮罩关闭抽屉。宽屏时遮罩由 CSS 隐藏，不遮挡内容。
@@ -405,7 +396,7 @@ export function App() {
             <IconPanel size={15} />
           </button>
         </Show>
-        <h1 class="title truncate">{activeTitle()}</h1>
+        <h1 class="title truncate">{needsProject() ? '未选择工作区' : activeTitle()}</h1>
         <span class="spacer" />
         <div class="topbar-tools">
           <button
@@ -428,6 +419,7 @@ export function App() {
             type="button"
             aria-label={sidePanel() ? '收起侧面板' : '展开侧面板'}
             aria-expanded={sidePanel() !== null}
+            disabled={needsProject()}
             data-tip={sidePanel() ? '收起侧面板' : '展开侧面板'}
             onClick={togglePanel}
           >
@@ -444,7 +436,9 @@ export function App() {
         <Show when={!panelMaximized()}>
           <Transcript />
         </Show>
-        <Composer empty={emptyLayout()} />
+        <Show when={!needsProject()}>
+          <Composer empty={emptyLayout()} />
+        </Show>
       </main>
 
       {/*

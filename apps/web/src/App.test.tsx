@@ -265,7 +265,7 @@ describe('连接恢复', () => {
     }
   })
 
-  test.each(['正文', '空会话', '历史失败', '项目失败'])(
+  test.each(['正文', '空会话', '历史失败', '项目失败', '目录全部不可用'])(
     '嵌入时首次展示等待会话首页，不等待辅助请求：%s',
     async (result) => {
       const { render } = await import('solid-js/web')
@@ -318,6 +318,7 @@ describe('连接恢复', () => {
         expect(host.querySelector('.boot-screen')?.textContent).toContain('正在连接服务器')
         expect(sent).toEqual([])
         if (result === '项目失败') project.reject(new Error('项目不可用'))
+        else if (result === '目录全部不可用') project.resolve(null)
         else {
           project.resolve({ id: 'ws_first', name: '测试', root: '/test' })
           await until(() => store.view().history.loading === 'initial', '开始读取会话历史')
@@ -345,6 +346,12 @@ describe('连接恢复', () => {
           expect(host.querySelector('.conn-bar')).not.toBeNull()
           expect(host.textContent).toContain('第一条正文')
         }
+        if (result === '目录全部不可用') {
+          expect(host.querySelector('.new-project')).not.toBeNull()
+          expect(host.querySelector('.composer-input')).toBeNull()
+          expect(host.querySelector('.title')?.textContent).toBe('未选择工作区')
+          expect(store.workspace()).toBeNull()
+        }
         if (result === '空会话') expect(host.querySelector('.main.empty')).not.toBeNull()
         if (result === '项目失败') expect(host.textContent).toContain('项目不可用')
         if (result === '历史失败') expect(host.textContent).toContain('历史不可用')
@@ -361,9 +368,58 @@ describe('连接恢复', () => {
     },
   )
 
+  test('重新连接时旧项目已移除：先清除旧会话，再从最近可用的项目恢复', async () => {
+    const store = await import('./lib/store/index.ts')
+    const { ApiError } = await import('./lib/client.ts')
+    const original = store.client.api
+    const before = store.workspace()
+    const active = store.state.activeConversation
+    const list = store.state.conversations
+    const requests: (string | undefined)[] = []
+    store.setWorkspace({ id: 'ws_removed', name: '已移除', root: '/removed' })
+    store.setState({
+      activeConversation: 'cv_removed',
+      conversations: [{ id: 'cv_removed' }] as never,
+    })
+    store.client.api = (async (path: string) => {
+      if (path === '/api/workspace') {
+        requests.push(store.workspace()?.id)
+        if (requests.length === 1) throw new ApiError(404, path, '项目不存在')
+        expect(store.state.activeConversation).toBeNull()
+        return { id: 'ws_survivor', root: '/survivor', name: '保留' }
+      }
+      if (path === '/api/conversations')
+        return { conversations: [{ id: 'cv_survivor', workspaceId: 'ws_survivor' }], seq: 0 }
+      if (path.includes('/history?'))
+        return {
+          messages: [],
+          runs: [],
+          steps: [],
+          todos: [],
+          nextCursor: null,
+          live: { runId: null, seq: 0, request: null },
+        }
+      if (path.endsWith('/commands')) return { commands: [] }
+      if (path.endsWith('/queue')) return { queue: [] }
+      if (path.endsWith('/goal')) return { goal: null }
+      if (path.endsWith('/context')) return { context: null }
+      throw new Error(path)
+    }) as typeof store.client.api
+    try {
+      await store.restoreWorkspaceSession()
+      expect(requests).toEqual(['ws_removed', undefined])
+      expect(store.workspace()?.root).toBe('/survivor')
+      expect(store.state.activeConversation).toBe('cv_survivor')
+    } finally {
+      store.client.api = original
+      store.setWorkspace(before)
+      store.setState({ activeConversation: active, conversations: list })
+    }
+  })
+
   test('先恢复项目，再按该项目重建活动会话', async () => {
     const store = await import('./lib/store/index.ts')
-    const { restoreWorkspaceSession } = await import('./App.tsx')
+    const { restoreWorkspaceSession } = store
     const originalApi = store.client.api
     const calls: string[] = []
     const workspaceAtConversationLoads: (string | null)[] = []

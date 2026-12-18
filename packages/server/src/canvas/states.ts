@@ -44,6 +44,7 @@ export interface CanvasTask {
 
 /** 一张卡的一次生成（运行或取回）。 */
 export interface RunEntry {
+  workspaceId: string
   startedAt: number
   action: 'run' | 'retrieve'
   version?: string

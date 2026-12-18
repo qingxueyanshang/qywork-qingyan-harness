@@ -538,6 +538,11 @@
 .project-name {
   min-width: 0;
 }
+.project-unavailable {
+  flex: none;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+}
 /* 尚未连接时该行是纯文本，没有 `.project-open` 提供内距，因此单独设置。 */
 .project-head.empty {
   padding: 4px var(--s-2);

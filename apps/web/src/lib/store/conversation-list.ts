@@ -31,12 +31,16 @@ export function applyListChange(
 }
 
 export async function readListSnapshot<
-  T extends { conversations: ConversationSummary[]; seq: number },
->(read: () => Promise<T>, workspaceId: (snapshot: T) => string | undefined): Promise<T> {
+  T extends { conversations: ConversationSummary[]; seq: number } | null,
+>(
+  read: () => Promise<T>,
+  workspaceId: (snapshot: NonNullable<T>) => string | undefined,
+): Promise<T> {
   const changes: Change[] = []
   pending.add(changes)
   try {
     const snapshot = await read()
+    if (!snapshot) return snapshot
     const ws = workspaceId(snapshot)
     for (const { seq, event } of changes) {
       if (seq > snapshot.seq) applyListChange(snapshot.conversations, ws, event)

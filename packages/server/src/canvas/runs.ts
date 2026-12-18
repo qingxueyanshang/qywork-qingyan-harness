@@ -218,6 +218,10 @@ export class CanvasRuns {
     return Math.max(this.states.running.size, Number(this.recovering))
   }
 
+  busyIn(workspaceId: string): boolean {
+    return [...this.states.running.values()].some((entry) => entry.workspaceId === workspaceId)
+  }
+
   /** 启动时取回各工作区已有的生成结果，沿用原恢复记录，不重新生成。 */
   recover(
     workspaces: CanvasWorkspace[],
@@ -867,6 +871,7 @@ export class CanvasRuns {
       throw new CanvasFailure('应用正在更新或关闭，请稍后重试', 409)
     if (this.states.running.has(key)) throw new CanvasFailure('该卡片正在生成', 409)
     const entry: RunEntry = {
+      workspaceId: ws.id,
       startedAt: Date.now(),
       action,
       stop: new AbortController(),

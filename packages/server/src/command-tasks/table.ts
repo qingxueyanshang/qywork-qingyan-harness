@@ -151,6 +151,11 @@ export class CommandTaskTable {
     ]
   }
 
+  /** 主轮次结束后仍可能有命令在工作区中运行。 */
+  busyConversations(): ConversationId[] {
+    return [...this.byConversation.keys()]
+  }
+
   /** 该会话正在后台运行的命令，按登记顺序。 */
   listOf(conversationId: ConversationId): BackgroundCommand[] {
     return [...(this.byConversation.get(conversationId) ?? new Map<string, Task>())].map(

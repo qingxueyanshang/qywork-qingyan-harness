@@ -70,6 +70,11 @@ export class CanvasExports {
     this.exportClaimMs = deps.exportClaimMs ?? EXPORT_CLAIM_MS
   }
 
+  /** 手动导出由界面分段上传，不一定有相应的会话轮次。 */
+  busyIn(root: string): boolean {
+    return [...this.exports.values()].some((session) => session.root === root)
+  }
+
   /**
    * 大模型导出时间线：向界面发出 `canvas.export`，界面打开该画布并执行与「导出」按钮相同的导出，
    * 本方法等待该时间线的导出会话完成，返回新增的视频卡与成片的工作区路径。编码只有界面一处（`renderTimeline`），

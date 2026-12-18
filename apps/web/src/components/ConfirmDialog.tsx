@@ -21,6 +21,7 @@ export function ConfirmDialog(props: {
   confirmLabel: string
   /** 仅在操作不可逆时设为 true，按钮显示为危险色。 */
   danger?: boolean
+  pending?: boolean
   onConfirm: () => void
   onCancel: () => void
 }) {
@@ -55,13 +56,19 @@ export function ConfirmDialog(props: {
             <p class="confirm-message">{props.message}</p>
           </Show>
           <div class="confirm-actions">
-            <button class="btn-ghost" type="button" onClick={props.onCancel}>
+            <button
+              class="btn-ghost"
+              type="button"
+              disabled={props.pending}
+              onClick={props.onCancel}
+            >
               取消
             </button>
             <button
               class="btn-primary"
               classList={{ danger: props.danger }}
               type="button"
+              disabled={props.pending}
               onClick={props.onConfirm}
             >
               {props.confirmLabel}

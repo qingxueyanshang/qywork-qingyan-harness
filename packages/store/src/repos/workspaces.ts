@@ -43,40 +43,24 @@ export function upsertWorkspace(store: Store, rootPath: string, name: string): W
   return rowToWorkspace(row)
 }
 
-/**
- * 侧栏中的顺序：置顶的项目在前，其余按添加顺序排列。不含已移除的项目。
- *
- * 不按最近打开时间排序：按该时间排序时，每次切换都会把项目移到最前，
- * 与显式的置顶按钮作用重叠，且列表位置随切换变化，同一点击位置会对应不同项目。
- *
- * `pinned_at IS NULL` 作为第一排序键：SQLite 中 false(0) 排在 true(1) 之前，
- * 因此有置顶时间的项目排在最前，其间按置顶时间倒序（后置顶的在前）。
- *
- * 最近打开的项目由 `mostRecentWorkspace` 单独查询：它决定启动时打开哪个项目，
- * 与显示顺序是两个问题，合用一条查询会使列表顺序随切换变化。
- */
-export function listWorkspaces(store: Store): Workspace[] {
+const RECENT = 'last_opened_at DESC, id DESC'
+
+/** 侧栏按置顶与添加顺序排列，自动选择项目按最近打开时间排列。两者都排除已移除的项目。 */
+export function listWorkspaces(store: Store, order: 'sidebar' | 'recent' = 'sidebar'): Workspace[] {
+  const sort =
+    order === 'recent' ? RECENT : 'pinned_at IS NULL, pinned_at DESC, created_at ASC, id ASC'
   return store.db
-    .query<WorkspaceRow, []>(
-      `SELECT * FROM workspaces WHERE removed_at IS NULL
-       ORDER BY pinned_at IS NULL, pinned_at DESC, created_at ASC, id ASC`,
-    )
+    .query<WorkspaceRow, []>(`SELECT * FROM workspaces WHERE removed_at IS NULL ORDER BY ${sort}`)
     .all()
     .map(rowToWorkspace)
 }
 
-/**
- * 最近打开的项目。用于确定启动时打开哪个项目，不用于显示顺序。
- *
- * 与 `listWorkspaces` 分开：显示顺序必须稳定，不随切换重排；
- * 上次使用的项目必须按 `last_opened_at` 确定。一条查询同时承担两个职责时，
- * 为记住启动项目，列表顺序也会随切换变化。
- */
+/** 未指定项目的请求只需查询最近打开的一项。 */
 export function mostRecentWorkspace(store: Store): Workspace | null {
   const row = store.db
     .query<WorkspaceRow, []>(
       `SELECT * FROM workspaces WHERE removed_at IS NULL
-       ORDER BY last_opened_at DESC, id DESC LIMIT 1`,
+       ORDER BY ${RECENT} LIMIT 1`,
     )
     .get()
   return row ? rowToWorkspace(row) : null
@@ -109,9 +93,16 @@ export function getWorkspaceByPath(store: Store, rootPath: string): Workspace | 
   return row ? rowToWorkspace(row) : null
 }
 
-export function getWorkspace(store: Store, id: WorkspaceId): Workspace | null {
+/** 历史记录可读取已移除的项目；界面选择与恢复只接受仍在列表中的项目。 */
+export function getWorkspace(
+  store: Store,
+  id: WorkspaceId,
+  scope: 'all' | 'listed' = 'all',
+): Workspace | null {
   const row = store.db
-    .query<WorkspaceRow, [string]>('SELECT * FROM workspaces WHERE id = ?')
+    .query<WorkspaceRow, [string]>(
+      `SELECT * FROM workspaces WHERE id = ?${scope === 'listed' ? ' AND removed_at IS NULL' : ''}`,
+    )
     .get(id)
   return row ? rowToWorkspace(row) : null
 }
@@ -124,7 +115,7 @@ export function getWorkspace(store: Store, id: WorkspaceId): Workspace | null {
  * 删除该行后，其会话将无法打开。
  *
  * 因此移除只影响列表中是否显示（`listWorkspaces` 过滤该行），不影响读取
- * （`workspaceOf` / `getWorkspace` 不过滤）。重新添加同一路径即完整恢复：
+ * （`workspaceOf` / `getWorkspace` 默认不过滤）。重新添加同一路径即完整恢复：
  * `root_path` 有 UNIQUE 约束，`upsertWorkspace` 命中同一行并清除该标记。
  *
  * `usage_ledger` 不受影响：该表有意不设外键，本月花费不应因项目

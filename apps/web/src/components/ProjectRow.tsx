@@ -1,11 +1,10 @@
 import { createSignal, onCleanup, Show } from 'solid-js'
 import {
-  activateWorkspace,
   archiveWorkspaceChats,
   isDesktopShell,
   type KnownWorkspace,
   pinKnownWorkspace,
-  removeKnownWorkspace,
+  removeProject,
   revealWorkspace,
 } from '../lib/store/index.ts'
 import { AnchoredMenu } from './AnchoredMenu.tsx'
@@ -28,7 +27,7 @@ import {
  *
  * **每一项都必须产生可观察的变化。** 「在资源管理器中打开」只有桌面外壳具备该能力，浏览器和手机端
  * **不渲染该项**，而不是渲染后点击报错（B5）。「移除」对当前项目同样显示：服务端会指定接下来切换到哪个
- * 项目，只有它是最后一个项目时才返回 409，此时拒绝理由由服务端给出，比隐藏按钮更清楚。
+ * 项目；没有可用目标或项目有运行中的任务时，由服务端给出拒绝理由。
  *
  * **两个破坏性操作都需要确认。** 移除和归档都不删除数据，但都会使条目从界面上消失，而恢复方式并不
  * 直观：移除后需重新添加同一路径，归档后在界面上无法恢复（这是用户明确要求的语义）。因此确认文字中完整写明边界（B7）。
@@ -42,14 +41,16 @@ export function ProjectRow(props: {
   onOpen?: () => void
   onNewChat?: () => void
   /** 列表或会话有变动时重新获取：顺序、计数、会话列表都可能已经变化。 */
-  onChanged?: () => void
+  onChanged?: (change: 'archive' | 'switch' | 'list') => void
   onError?: (message: string) => void
 }) {
   const [menuOpen, setMenuOpen] = createSignal(false)
   /** 等待确认的操作。null 表示没有。同一时刻最多一个。 */
   const [armed, setArmed] = createSignal<'remove' | 'archive' | null>(null)
 
+  const [pending, setPending] = createSignal(false)
   const close = () => {
+    if (pending()) return
     setMenuOpen(false)
     setArmed(null)
   }
@@ -99,28 +100,21 @@ export function ProjectRow(props: {
     window.removeEventListener('resize', onReflow)
   })
 
-  /**
-   * 确认之后实际执行的操作。
-   *
-   * 移除的正是当前项目时，服务端会在 `next` 中指定切换目标，**此处立即切换**。
-   * 不切换时客户端持有的 `?ws=` 指向一个已不在列表中的项目，随后每个请求都返回 404。
-   */
-  const confirmed = async () => {
-    if (armed() === 'archive') return archiveWorkspaceChats(props.workspace.id)
-    const res = await removeKnownWorkspace(props.workspace.id)
-    if (props.current && res.next) await activateWorkspace({ path: res.next.rootPath })
-    return res
-  }
-
-  /** 所有菜单操作都经由此处：统一收起菜单、统一显示失败，不静默丢弃。 */
+  /** 确认后保持遮罩，防止重复提交或在移除完成前再次切换项目。 */
   const run = async (fn: () => Promise<unknown>) => {
+    if (pending()) return
+    const action = armed()
+    setPending(true)
     try {
-      await fn()
-      close()
-      props.onChanged?.()
+      const result = await fn()
+      props.onChanged?.(
+        action === 'archive' ? 'archive' : action === 'remove' && result ? 'switch' : 'list',
+      )
     } catch (e) {
-      close()
       props.onError?.(e instanceof Error ? e.message : String(e))
+    } finally {
+      setPending(false)
+      close()
     }
   }
 
@@ -144,7 +138,12 @@ export function ProjectRow(props: {
               标签会挤占本已不足的名称宽度。 */}
           <IconPin size={15} class="pinned-mark" />
         </Show>
-        <span class="project-name truncate">{props.workspace.name}</span>
+        <span class="project-name truncate" data-tip={props.workspace.rootPath}>
+          {props.workspace.name}
+        </span>
+        <Show when={props.workspace.unavailable}>
+          <span class="project-unavailable">目录不可用</span>
+        </Show>
       </button>
 
       {/* 始终显示，不在悬停时才显示：手机端没有 hover，悬停才显示的按钮在手机端无法使用。 */}
@@ -208,8 +207,6 @@ export function ProjectRow(props: {
               归档聊天
             </button>
 
-            {/* 当前项目也能移除，服务端会指定接下来切换到哪个项目。只有最后一个项目才返回 409，
-                  该情况下此处仍显示按钮：拒绝理由由服务端给出，比隐藏按钮更清楚。 */}
             <button class="danger" type="button" role="menuitem" onClick={() => setArmed('remove')}>
               <IconX size={14} />
               移除
@@ -229,8 +226,15 @@ export function ProjectRow(props: {
         }
         confirmLabel={armed() === 'remove' ? '移除项目' : '归档'}
         danger={armed() === 'remove'}
-        onConfirm={() => void run(confirmed)}
-        onCancel={() => setArmed(null)}
+        pending={pending()}
+        onConfirm={() =>
+          void run(() =>
+            armed() === 'archive'
+              ? archiveWorkspaceChats(props.workspace.id)
+              : removeProject(props.workspace.id),
+          )
+        }
+        onCancel={close}
       />
     </div>
   )

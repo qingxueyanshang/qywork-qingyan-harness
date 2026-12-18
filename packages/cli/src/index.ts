@@ -489,7 +489,7 @@ async function runServe(args: string[]): Promise<number> {
   })
   process.stderr.write(`\n${BOLD}qy serve${RESET} 已启动\n`)
   for (const p of problems) process.stderr.write(`\n${YELLOW}⚠${RESET} ${p}\n`)
-  process.stderr.write(`  工作区  ${handle.workspaceRoot}\n`)
+  process.stderr.write(`  工作区  ${handle.workspaceRoot ?? '未选择'}\n`)
   // 桌面外壳保存 stderr 用于崩溃诊断。仅手动启动的交互终端显示配对链接。
   const showLink = !flags.printToken && !flags.credentialsStdin && isatty(2)
   process.stderr.write(`  本机    ${showLink ? `${local}/#t=${handle.token}` : local}\n`)

@@ -302,7 +302,7 @@ describe('激活项目复用服务端返回的会话列表', () => {
     expect(state.conversations.map((c) => String(c.id))).toEqual(['cv_created'])
     expect(calls).not.toContain('GET /api/conversations')
     expect(calls).not.toContain('POST /api/conversations')
-    expect(invokes).toEqual(['remember_workspace'])
+    expect(invokes).toEqual([])
     expect(selections).toEqual([
       { workspace: 'ws_before', conversation: 'cv_before', conversations: ['cv_before'] },
       { workspace: 'ws_created', conversation: 'cv_created', conversations: ['cv_created'] },
@@ -377,7 +377,7 @@ describe('切换到已知项目：立即切换，历史与 upsert 并行', () =>
       expect(state.activeConversation).toBe('cv_saved')
       expect(api.calls).toContain('GET /api/conversations/cv_saved/history?limit=10')
       expect(api.upserts).toHaveLength(1)
-      expect(JSON.parse(api.upserts[0]!.body)).toEqual({ path: KNOWN.rootPath })
+      expect(JSON.parse(api.upserts[0]!.body)).toEqual({ id: KNOWN.id })
 
       api.upserts[0]!.resolve(
         reply(KNOWN.id, [conv('cv_first', KNOWN.id), conv('cv_saved', KNOWN.id)]),

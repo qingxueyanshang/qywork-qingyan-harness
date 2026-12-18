@@ -622,20 +622,6 @@ fn desktop_open_settings(app: AppHandle, grant: String) -> Result<(), String> {
     }
 }
 
-/// 记录最后打开的项目。
-///
-/// 该 IPC 只做路径校验与落盘。不要在此加入递归文件监听：Web 端没有
-/// 对应事件的消费方，启动监听只会在大目录上递归扫描全部文件。
-#[tauri::command]
-fn remember_workspace(path: String) -> Result<(), String> {
-    let dir = PathBuf::from(&path);
-    if !dir.is_dir() {
-        return Err(format!("不是目录：{path}"));
-    }
-    sidecar::write_last_workspace(&path);
-    Ok(())
-}
-
 /// 宿主连接的凭据，同一份用于浏览器与电脑控制两条路径。
 ///
 /// 发布版由本进程生成，并经标准输入交给本进程启动的 sidecar；开发版的 sidecar 由
@@ -756,7 +742,6 @@ pub fn run() {
             reveal_workspace,
             reveal_file,
             desktop_open_settings,
-            remember_workspace,
             window_minimize,
             window_toggle_maximize,
             window_close,
@@ -899,7 +884,7 @@ pub fn run() {
 
 /// 决定打开哪个工作区。
 ///
-/// 优先级：命令行参数 > 环境变量 `QYWORK_WORKSPACE` > 上次在应用中选择的工作区。
+/// 只转交显式指定的目录：命令行参数优先于环境变量 `QYWORK_WORKSPACE`。
 /// 均未指定时返回 `None`，由服务端决定。
 ///
 /// **不要回退到 cwd 或家目录**：这会把「未指定」静默变为「使用启动目录」，而桌面端的
@@ -920,8 +905,7 @@ fn resolve_workspace() -> Option<PathBuf> {
             return Some(p);
         }
     }
-    // 上次在应用中选择的工作区。排在环境变量之后：环境变量是显式指定，优先级更高。
-    sidecar::read_last_workspace()
+    None
 }
 
 #[cfg(all(test, windows))]

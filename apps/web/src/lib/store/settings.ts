@@ -536,8 +536,8 @@ export function pullModels(provider: string): Promise<PullResult> {
 }
 
 /** 当前项目。 */
-export function loadWorkspace(): Promise<WorkspaceInfo> {
-  return client.api<WorkspaceInfo>('/api/workspace')
+export function loadWorkspace(): Promise<WorkspaceInfo | null> {
+  return client.api<WorkspaceInfo | null>('/api/workspace')
 }
 
 /**
@@ -550,6 +550,7 @@ export interface KnownWorkspace {
   rootPath: string
   name: string
   lastOpenedAt: number
+  unavailable?: boolean
   /** 该工作区下的会话数。统计口径与会话列表一致：不含机器会话与已归档会话。 */
   conversations: number
   /** 置顶时间。缺少该键表示未置顶。置顶项排在列表最前。 */
@@ -566,16 +567,14 @@ export function loadKnownWorkspaces(): Promise<{ workspaces: KnownWorkspace[] }>
  * 均保持不变，重新添加同一路径即全部恢复。目录本身也不改动：账本记录的是
  * 打开过哪些项目，不管理项目中的文件。
  *
- * 当前项目也可以移除，前提是还有其他项目可切换；服务端在 `next` 中返回下一个切换目标。
- * 只有最后一个项目无法移除（返回 409）：移除后服务端没有任何可服务的项目，该状态无效。
+ * 移除当前项目时返回同一事务中取得的目标项目和会话列表；非当前项目无需切换。
  */
-export function removeKnownWorkspace(
-  id: string,
-): Promise<{ ok: boolean; next?: { id: string; rootPath: string } }> {
-  return client.api<{ ok: boolean; next?: { id: string; rootPath: string } }>(
+export async function removeKnownWorkspace(id: string): Promise<WorkspaceSnapshot | null> {
+  const result = await client.api<{ next: WorkspaceSnapshot | null }>(
     `/api/workspaces/${encodeURIComponent(id)}`,
     { method: 'DELETE' },
   )
+  return result.next
 }
 
 /**
@@ -628,14 +627,14 @@ export interface WorkspaceInput {
   name?: string
 }
 
-export function addWorkspace(
-  input: WorkspaceInput,
-): Promise<{ workspace: KnownWorkspace; conversations: ConversationSummary[]; seq: number }> {
-  return client.api<{
-    workspace: KnownWorkspace
-    conversations: ConversationSummary[]
-    seq: number
-  }>('/api/workspaces', {
+export interface WorkspaceSnapshot {
+  workspace: Pick<KnownWorkspace, 'id' | 'name' | 'rootPath'>
+  conversations: ConversationSummary[]
+  seq: number
+}
+
+export function addWorkspace(input: WorkspaceInput | { id: string }): Promise<WorkspaceSnapshot> {
+  return client.api<WorkspaceSnapshot>('/api/workspaces', {
     method: 'POST',
     body: JSON.stringify(input),
   })
@@ -678,11 +677,6 @@ export function pickWorkspace(): Promise<string | null> {
 /** 打开系统文件选择器，可多选。取消时返回空数组：取消不是错误。 */
 export function pickFiles(): Promise<string[]> {
   return tauriInvoke<string[]>('pick_files')
-}
-
-/** 记住桌面端最后打开的项目，供下次启动选根目录。 */
-export function rememberWorkspace(path: string): Promise<void> {
-  return tauriInvoke<void>('remember_workspace', { path })
 }
 
 // ───────────────────────── 定时任务 ─────────────────────────
