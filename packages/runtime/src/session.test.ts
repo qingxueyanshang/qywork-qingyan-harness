@@ -855,8 +855,9 @@ describe('顶层会话的可分配模型快照', () => {
    * 原始失败形状：云端型号的 id 是编号（qy-…），快照中的已配置模型与子 agent 只写 id，
    * 用户问「子 agent 用的是 Opus 吗」时模型无从判断，用户点名 Opus 时也无法确定填写哪一行。
    */
-  test('云端型号按显示名称写出：已配置模型、当前会话与子 agent 所用模型均可按名称判断', async () => {
+  test('按需加载同名分组的完整名称与编号，角色、当前会话和子 agent 按各自编号显示', async () => {
     const opus = 'qy-e0786e2614754b92'
+    const saver = 'qy-82fcc137b0a23458'
     const sonnet = 'qy-5d42031f9a0c7e11'
     // 云端换用新编号后，旧编号标为已下架并保留同一名称。
     const retired = 'qy-b041c7d2e5f60918'
@@ -868,9 +869,10 @@ describe('顶层会话的可分配模型快照', () => {
           apiKey: 'qyd_device_key',
           baseUrl: 'https://api.example.com',
           models: {
-            [opus]: { displayName: 'Claude Opus 5.5' },
+            [opus]: { displayName: 'Claude Opus 5.5 · 性能分组' },
+            [saver]: { displayName: 'Claude Opus 5.5 · 特惠分组' },
             [sonnet]: { displayName: 'Claude Sonnet 5.5' },
-            [retired]: { displayName: 'Claude Opus 5.5', delisted: true },
+            [retired]: { displayName: 'Claude Opus 5.5 · 性能分组', delisted: true },
           },
         },
       },
@@ -879,7 +881,7 @@ describe('顶层会话的可分配模型快照', () => {
       ...delegate,
       targets: async () => ({
         roles: [
-          { id: 'writer', name: '撰稿', description: '写稿', provider: 'qywork', model: sonnet },
+          { id: 'writer', name: '撰稿', description: '写稿', provider: 'qywork', model: saver },
         ],
         clis: [],
       }),
@@ -909,17 +911,26 @@ describe('顶层会话的可分配模型快照', () => {
     expect(snapshot).not.toContain(opus)
     const detail = await (await loaderFor(s, conv.id))()
     expect(detail).toContain(
-      `名称「Claude Opus 5.5」；provider 参数 \`qywork\`；model 参数 \`${opus}\`（当前会话）`,
+      `名称「Claude Opus 5.5 · 性能分组」；provider 参数 \`qywork\`；model 参数 \`${opus}\`（当前会话）`,
     )
+    expect(detail).toContain(
+      `名称「Claude Opus 5.5 · 特惠分组」；provider 参数 \`qywork\`；model 参数 \`${saver}\`；上下文上限`,
+    )
+    expect(detail.match(/（当前会话）/g)).toHaveLength(1)
+    for (const text of [snapshot, detail]) {
+      expect(text).toContain('按显示名称和指定的分组选择同一行的 provider 与 model')
+      expect(text).toContain('只指定型号且多个分组有同名模型时先确认分组')
+      expect(text).toContain('未点名模型时沿用当前会话或角色指定的模型')
+    }
+    expect(snapshot).not.toContain(saver)
+    expect(snapshot).toContain('角色 id `writer`：撰稿，写稿；模型「Claude Opus 5.5 · 特惠分组」')
     expect(detail).toContain(
       `名称「Claude Sonnet 5.5」；provider 参数 \`qywork\`；model 参数 \`${sonnet}\`；上下文上限 50 万 token\n`,
     )
-    // 已下架的同名型号不列出：列出时清单中有两行「Claude Opus 5.5」，模型无法按名称确定填写哪一行。
     expect(detail).not.toContain(retired)
-    expect(detail.match(/名称「Claude Opus 5\.5」/g)).toHaveLength(1)
-    expect(snapshot).toContain('角色 id `writer`：撰稿，写稿；模型「Claude Sonnet 5.5」')
+    expect(detail.match(/名称「Claude Opus 5\.5 · 性能分组」/g)).toHaveLength(1)
     expect(snapshot).toContain(
-      'subagentId `cv_render`：渲染管线，临时，模型「Claude Opus 5.5」，进行中',
+      'subagentId `cv_render`：渲染管线，临时，模型「Claude Opus 5.5 · 性能分组」，进行中',
     )
     expect(snapshot).not.toContain('qyd_device_key')
     store.close()

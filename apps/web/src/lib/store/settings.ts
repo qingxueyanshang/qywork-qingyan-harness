@@ -8,6 +8,7 @@
 import type {
   Attachment,
   CanvasInputModel,
+  CloudModel,
   CompactPercentSetting,
   ConversationSummary,
   Currency,
@@ -223,13 +224,16 @@ export async function saveServerConfig(
 // ───────────────────────── 模型目录 ─────────────────────────
 
 /** 接口下的一个模型。 */
-export interface ModelOption {
+export interface ModelOption
+  extends Pick<Extract<CloudModel, { output: 'chat' }>, 'group' | 'shortName'> {
   chatToolSchema: ToolSchemaMode
   id: string
   /** Base URL 留空时使用的官方地址；未登记时省略。 */
   defaultBaseUrl?: string
-  /** 内置目录中的显示名；目录中没有时为 id 本身。 */
+  /** 完整显示名称，账号对话模型包含分组名称。 */
   label: string
+  /** 官方价倍率或每百万 token 的输入、输出积分。 */
+  price?: { scale: number } | { input: number; output: number }
   /** 该模型支持的思考强度档位。空数组表示当前链路无法调节，界面据此不显示档位开关。 */
   effortLevels: EffortLevel[]
   /** 用户为该模型选定的档位。null 表示未选择，不发送思考字段。与上一字段同源。 */

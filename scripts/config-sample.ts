@@ -122,7 +122,10 @@ export function sampleConfig(): QyConfig {
             },
           ],
         },
-        displayName: `Sample model ${n}`,
+        displayName: `Sample model ${n} · Sample group`,
+        shortName: `Sample model ${n}`,
+        group: { id: 'sample', name: 'Sample group' },
+        officialRatio: 1,
         delisted: true,
       }
       catalog[`${id}|${kind}`] = {

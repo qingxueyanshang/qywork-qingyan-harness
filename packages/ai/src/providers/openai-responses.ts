@@ -218,7 +218,7 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
       res = await traceFetch(
         trace,
         fetch,
-        req.cloudAttempt?.(),
+        req.cloudAttempt,
       )(`${this.baseUrl}/responses`, {
         method: 'POST',
         headers: this.headers,

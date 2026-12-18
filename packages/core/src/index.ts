@@ -713,6 +713,7 @@ export {
   parseControl,
   peerWindows,
   pumpBody,
+  REQUEST_GROUP_HEADER,
   REQUEST_PROGRESS_HEADER,
   type RequestTransfer,
   sendableCloseCode,

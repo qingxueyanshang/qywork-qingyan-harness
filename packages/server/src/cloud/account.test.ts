@@ -106,6 +106,8 @@ const cloud = {
   usageQuery: '',
   requestsQuery: '',
   accountQuery: '',
+  /** 指定时以这组对话型号替换模拟清单。 */
+  chats: null as unknown[] | null,
   /** 型号清单中是否包含后上架的型号。 */
   extraModel: false,
   /** 型号清单中模型库没有的型号是否带规格，以及规格中的对应型号。 */
@@ -380,7 +382,7 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
       const price = { input: 300, output: 1500, cacheRead: 30, cacheWrite: 375 }
       const flat = { ratio: 1, official: false, price }
       return Response.json({
-        models: [
+        models: cloud.chats ?? [
           {
             id: 'claude-sonnet-5-5',
             displayName: 'Claude Sonnet 5.5',
@@ -498,6 +500,7 @@ beforeEach(async () => {
     usageQuery: '',
     requestsQuery: '',
     accountQuery: '',
+    chats: null,
     extraModel: false,
     nextSpec: true,
     nextBase: 'claude-sonnet-5-5',
@@ -1191,6 +1194,94 @@ async function listModels(): Promise<ModelsResponse> {
   )
   return (await res!.json()) as ModelsResponse
 }
+
+test('同型号的分组、售价与顺序来自清单；改名和停用不替换编号或推理档位', async () => {
+  const shortName = '对话 · X'
+  const fast = {
+    id: OPUS_PUBLIC,
+    protocol: 'anthropic_messages',
+    spec: { base: 'claude-opus-5-5' },
+    shortName,
+    group: { id: 'z', name: '性能分组' },
+    displayName: '对话 · X · 性能分组',
+    official: true,
+    ratio: 0.8,
+    price: { input: 20, output: 80, cacheRead: 2, cacheWrite: 25 },
+  }
+  const saver = {
+    ...fast,
+    id: 'qy-1234567890abcdef',
+    group: { id: 'a', name: '特惠分组' },
+    displayName: '对话 · X · 特惠分组',
+    official: false,
+    ratio: 2,
+    price: { input: 0.0175, output: 4, cacheRead: 0, cacheWrite: 0 },
+  }
+  cloud.chats = [fast, saver]
+  await account.login('me@example.com', PASSWORD)
+  const rows = async () =>
+    (await listModels()).providers.find((p) => p.name === CLOUD_PROVIDER)!.models
+  expect(await rows()).toMatchObject([
+    { id: fast.id, group: fast.group, shortName, label: fast.displayName, price: { scale: 0.8 } },
+    {
+      id: saver.id,
+      group: saver.group,
+      shortName,
+      label: saver.displayName,
+      price: { input: 0.0175, output: 4 },
+    },
+  ])
+  const active = { provider: CLOUD_PROVIDER, model: saver.id }
+  await writeConfig(live, (c) => {
+    const p = c.providers[CLOUD_PROVIDER]!
+    const models = {
+      [fast.id]: { ...p.models[fast.id], effort: 'high' as const },
+      [saver.id]: { ...p.models[saver.id], effort: 'low' as const },
+    }
+    return { ...c, active, providers: { ...c.providers, [CLOUD_PROVIDER]: { ...p, models } } }
+  })
+  saver.group.name = '特惠分组二'
+  saver.displayName = '对话 · X · 特惠分组二'
+  cloud.chats = [saver, fast]
+  expect((await account.overview(20)).models).toMatchObject([
+    {
+      id: saver.id,
+      group: saver.group,
+      shortName,
+      displayName: saver.displayName,
+      price: saver.price,
+    },
+    { id: fast.id, group: fast.group, shortName, displayName: fast.displayName, ratio: 0.8 },
+  ])
+  live = await loadConfig()
+  account = new CloudAccount(live, origin)
+  expect(live.active).toEqual(active)
+  expect(await rows()).toMatchObject([
+    { id: saver.id, group: saver.group, label: saver.displayName, effort: 'low' },
+    { id: fast.id, group: fast.group, label: fast.displayName, effort: 'high' },
+  ])
+  cloud.chats = [fast]
+  await account.catalogChanged()
+  expect(live.active).toBeUndefined()
+  expect((await rows())[1]).toMatchObject({
+    id: saver.id,
+    label: saver.displayName,
+    delisted: true,
+  })
+  cloud.chats = []
+  await account.catalogChanged()
+  expect((await rows()).map((m) => [m.label, m.delisted])).toEqual([
+    [fast.displayName, true],
+    [saver.displayName, true],
+  ])
+  cloud.chats = [{ ...saver, spec: {}, official: true, ratio: 0.45 }]
+  await account.catalogChanged()
+  expect((await rows())[0]?.price).toEqual({ scale: 0.45 })
+  expect(live.providers[CLOUD_PROVIDER]!.models[saver.id]).toMatchObject({
+    effort: 'low',
+    price: { ...saver.price, currency: 'CREDIT' },
+  })
+})
 
 /**
  * 原始失败形状：后台为型号填写的显示名称不显示。模型库已收录的型号（`claude-opus-5-5`）显示模型库的名称，

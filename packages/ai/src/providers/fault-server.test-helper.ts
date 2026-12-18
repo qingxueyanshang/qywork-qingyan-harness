@@ -11,7 +11,7 @@
  * `withFault`）：夹具与驱动分开维护会导致两者不一致。
  */
 
-import { REQUEST_PROGRESS_HEADER } from '@qywork/core'
+import { REQUEST_GROUP_HEADER, REQUEST_PROGRESS_HEADER } from '@qywork/core'
 import { buildAdapter } from '../factory.ts'
 import type { ProviderEvent, ProviderProfile } from '../types.ts'
 
@@ -65,6 +65,7 @@ export interface FaultServer {
   receipts: number[]
   /** 实际收到的进度关联号；自接接口不应携带。 */
   attempts: (string | null)[]
+  groups: (string | null)[]
   /**
    * 每次收到的请求正文原文，与 `receipts` 同下标。
    *
@@ -590,6 +591,7 @@ export function startFaultServer(mode: FaultMode): FaultServer {
     openaiBaseUrl: '',
     receipts: [],
     attempts: [],
+    groups: [],
     bodies: [],
     mode,
     retryAfterSeconds: 1,
@@ -603,6 +605,7 @@ export function startFaultServer(mode: FaultMode): FaultServer {
     async fetch(req) {
       fault.receipts.push(Date.now())
       fault.attempts.push(req.headers.get(REQUEST_PROGRESS_HEADER))
+      fault.groups.push(req.headers.get(REQUEST_GROUP_HEADER))
       const protocol = protocolOf(new URL(req.url).pathname)
       // 请求体必须读完，否则未消费的正文会延迟该连接的关闭。
       fault.bodies.push(await req.text())

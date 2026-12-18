@@ -1,6 +1,6 @@
 /**
  * 覆盖范围：`loop/attempt.ts` 发出的 `run.request` / `run.retrying` 两条阶段事件的字段与顺序，
- * 以及 `provider_requests.last_content_at` 的推进判据（经由 `markRequestContent`）。
+ * 内置接口的重发关联与 `provider_requests.last_content_at` 的推进判据（经由 `markRequestContent`）。
  * 故障端点来自 `@qywork/ai` 的 `providers/fault-server.test-helper.ts`。
  *
  * 使用真实的 `@qywork/store`：断言检查事件中的 requestId 与账本记录行是否一致，
@@ -8,7 +8,7 @@
  */
 
 import { expect, test } from 'bun:test'
-import { buildAdapter, DEFAULT_DENSITY } from '@qywork/ai'
+import { buildAdapter, DEFAULT_DENSITY, type WireMessage } from '@qywork/ai'
 import { type FaultServer, startFaultServer } from '@qywork/ai/fault-server.test-helper'
 import { type AgentEvent, CLOUD_PROVIDER, type ProviderRequest, type RunId } from '@qywork/core'
 import {
@@ -117,6 +117,7 @@ async function runAgainst(
   led: Ledger,
   baseUrl: string,
   providerName = 'fault',
+  history: WireMessage[] = [],
 ): Promise<AgentEvent[]> {
   const loop = new AgentLoop({
     providerName,
@@ -137,7 +138,7 @@ async function runAgainst(
   for await (const ev of loop.run({
     compactPercent: 80,
     runId: led.runId,
-    history: [],
+    history,
     signal: new AbortController().signal,
   })) {
     events.push(ev)
@@ -145,7 +146,7 @@ async function runAgainst(
   return events
 }
 
-test('内置接口重发时，网关收到的进度关联号逐次对应本地请求行，不写入模型输入', async () => {
+test('内置接口原样重发沿用首次请求号，进度关联号逐次对应本地请求行，不写入模型输入', async () => {
   const fault = startFaultServer('retry_after_then_ok')
   const led = ledger()
   try {
@@ -154,7 +155,50 @@ test('内置接口重发时，网关收到的进度关联号逐次对应本地�
     expect(rows).toHaveLength(2)
     expect(fault.attempts).toEqual(rows.map((r) => r.id))
     expect(rows[0]!.id).not.toBe(rows[1]!.id)
+    expect(fault.groups).toEqual([rows[0]!.id, rows[0]!.id])
+    expect(fault.bodies[0]).toBe(fault.bodies[1])
     for (const row of rows) expect(fault.bodies.join('')).not.toContain(row.id)
+  } finally {
+    led.close()
+    await fault.stop()
+  }
+})
+
+test('同轮复核图片沿用首个请求号，移除图片后的请求另分一组', async () => {
+  const fault = startFaultServer('inline_error')
+  fault.inlineError = { type: 'invalid_request_error', message: 'Image input is not supported' }
+  const led = ledger()
+  try {
+    await runAgainst(led, fault.openaiBaseUrl, CLOUD_PROVIDER, [
+      {
+        role: 'user',
+        content: [
+          { type: 'image', mimeType: 'image/png', source: { kind: 'base64', data: 'QUJD' } },
+        ],
+      },
+    ])
+    const rows = led.rows()
+    expect(rows.map((r) => r.turnIndex)).toEqual([0, 0, 0])
+    expect(fault.bodies[0]).toBe(fault.bodies[1])
+    expect(fault.bodies[2]).not.toBe(fault.bodies[1])
+    expect(fault.attempts).toEqual(rows.map((r) => r.id))
+    expect(fault.groups).toEqual([rows[0]!.id, rows[0]!.id, rows[2]!.id])
+  } finally {
+    led.close()
+    await fault.stop()
+  }
+})
+
+test('工具结果在下一轮独立分组，连续重发及等待服务恢复均沿用该轮首个请求号', async () => {
+  const fault = startFaultServer('tool_then_unavailable')
+  const led = ledger()
+  try {
+    await runAgainst(led, fault.openaiBaseUrl, CLOUD_PROVIDER)
+    const rows = led.rows()
+    expect(rows.some((r) => r.diagnostic?.retry?.decision === 'recovery_wait')).toBe(true)
+    expect(rows[1]!.turnIndex).not.toBe(rows[0]!.turnIndex)
+    expect(fault.attempts).toEqual(rows.map((r) => r.id))
+    expect(fault.groups).toEqual(rows.map((_, i) => (i === 0 ? rows[0]!.id : rows[1]!.id)))
   } finally {
     led.close()
     await fault.stop()
@@ -168,6 +212,7 @@ test('退避重发的阶段事件：退避 → 发出 → 响应头 → 内容�
   try {
     const events = await runAgainst(led, fault.openaiBaseUrl)
     expect(fault.attempts).toEqual([null, null])
+    expect(fault.groups).toEqual([null, null])
     const phases = events
       .filter(
         (e) => e.type === 'run.request' || e.type === 'run.retrying' || e.type === 'text.delta',

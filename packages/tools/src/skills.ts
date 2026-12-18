@@ -269,7 +269,7 @@ export const readSkillTool: ToolSpec = {
     ) {
       return {
         status: 'failure',
-        message: `内置技能 ${ref?.name ?? wanted} 只能由账号订阅的模型使用，本轮使用的不是账号订阅的模型。需要用户在模型下拉列表中切换到账号订阅的模型，然后重新发送消息。`,
+        message: `内置技能 ${ref?.name ?? wanted} 只能由账号提供的对话模型使用，本轮使用的不是账号提供的对话模型。需要用户在模型下拉列表中切换到账号提供的对话模型，然后重新发送消息。`,
         errorKind: 'not_found',
       }
     }

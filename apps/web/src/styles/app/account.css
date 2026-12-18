@@ -751,6 +751,11 @@
 .lib-table.account-table thead th {
   background-clip: padding-box;
 }
+.account-table th[scope="rowgroup"] {
+  color: var(--text-secondary);
+  font-weight: 500;
+  background: var(--bg-inset);
+}
 /* 标题后的单位：与标题同行，字号与颜色同表头。 */
 .account-unit {
   margin-left: var(--s-2);

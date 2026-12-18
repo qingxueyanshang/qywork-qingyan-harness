@@ -102,7 +102,7 @@ describe('上下文末尾注记', () => {
     expect(projectOnly).not.toContain('### 全局技能')
   })
 
-  test('本轮不经账号订阅的模型发送时，内置技能单独列出并要求标为受阻，不列入可用技能', () => {
+  test('本轮未使用账号提供的对话模型时，内置技能单独列出并要求标为受阻，不列入可用技能', () => {
     const notes = buildTailNotes({
       ...base,
       lockedSkills: [{ name: '演示文稿', description: '制作演示文稿' }],
@@ -110,7 +110,8 @@ describe('上下文末尾注记', () => {
     const locked = notes.find((n) => n.content.includes('本轮不可用的内置技能'))?.content ?? ''
     expect(locked).toContain('- 演示文稿：制作演示文稿')
     expect(locked).toContain('user_only')
-    expect(locked).toContain('账号订阅')
+    expect(locked).toContain('切换到账号提供的对话模型')
+    expect(locked).not.toContain('账号订阅')
     expect(notes.some((n) => n.content.includes('## 可用技能'))).toBe(false)
     expect(buildTailNotes(base).some((n) => n.content.includes('不可用的内置技能'))).toBe(false)
   })
@@ -146,7 +147,7 @@ describe('上下文末尾注记', () => {
     expect(models).toContain(
       '- 名称「Claude Opus 5.5」；provider 参数 `qywork`；model 参数 `qy-e0786e2614754b92`',
     )
-    expect(models).toContain('按显示名称选择同一行的 provider 与 model')
+    expect(models).toContain('按显示名称和指定的分组选择同一行的 provider 与 model')
     expect(models).toContain('接口不能确定时先确认')
   })
 

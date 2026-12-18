@@ -8,7 +8,7 @@
  */
 
 import { afterAll, beforeAll, expect, spyOn, test } from 'bun:test'
-import { REQUEST_PROGRESS_HEADER } from '@qywork/core'
+import { REQUEST_GROUP_HEADER, REQUEST_PROGRESS_HEADER } from '@qywork/core'
 import { ERROR_BODY_TIMEOUT_MS, newTrace, readTransport, traceFetch } from './transport.ts'
 
 const enc = new TextEncoder()
@@ -102,21 +102,27 @@ beforeAll(() => {
 
 afterAll(() => server.stop(true))
 
-test('单次云端请求号只写入本次请求头，不更改模型输入和共用请求头', async () => {
+test('云端请求号和重发组号只写入本次请求头，不更改模型输入和共用请求头', async () => {
   const headers = new Headers({ 'content-type': 'application/json' })
-  const sent: (string | null)[] = []
+  const sent: (string | null)[][] = []
   const send = async (_: unknown, init?: RequestInit) => {
     const h = new Headers(init?.headers)
-    sent.push(h.get(REQUEST_PROGRESS_HEADER))
+    sent.push([h.get(REQUEST_PROGRESS_HEADER), h.get(REQUEST_GROUP_HEADER)])
     expect(h.get('content-type')).toBe('application/json')
     expect(init?.body).toBe('{}')
     return new Response(null)
   }
-  for (const id of ['pr_one', 'pr_two', undefined]) {
-    await traceFetch(newTrace(), send, id)(base, { method: 'POST', headers, body: '{}' })
+  for (const requestId of ['pr_one', 'pr_two', undefined]) {
+    const attempt = requestId ? () => ({ requestId, groupId: 'pr_one' }) : undefined
+    await traceFetch(newTrace(), send, attempt)(base, { method: 'POST', headers, body: '{}' })
   }
-  expect(sent).toEqual(['pr_one', 'pr_two', null])
+  expect(sent).toEqual([
+    ['pr_one', 'pr_one'],
+    ['pr_two', 'pr_one'],
+    [null, null],
+  ])
   expect(headers.has(REQUEST_PROGRESS_HEADER)).toBe(false)
+  expect(headers.has(REQUEST_GROUP_HEADER)).toBe(false)
 })
 
 test('记录响应头、正文字节与保活行，正文原样透传', async () => {

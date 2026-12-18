@@ -590,7 +590,7 @@ export function assignmentCatalog(models: AssignableModel[], loaders: string[]) 
       `- 名称「${m.label}」；provider 参数 \`${m.provider}\`；model 参数 \`${m.model}\`${m.current ? '（当前会话）' : ''}${m.contextWindow ? `；上下文上限 ${wan(m.contextWindow)} 万 token` : ''}`,
   )
   const choice =
-    '用户点名模型时按显示名称选择同一行的 provider 与 model，写在任务正文中不生效；未列出时说明缺少该模型，不改派同名外部 CLI。接口不能确定时先确认。未指定时沿用当前会话或角色指定的模型。'
+    '用户点名模型时按显示名称和指定的分组选择同一行的 provider 与 model，写在任务正文中不生效；未列出时说明缺少该模型，不改派同名外部 CLI。只指定型号且多个分组有同名模型时先确认分组。接口不能确定时先确认。未点名模型时沿用当前会话或角色指定的模型。'
   const detail = `${title}\n${rows.join('\n')}\n\n${choice}向用户提及模型时使用名称。`
   const note = loaders.length
     ? `${title}\n共 ${models.length} 个（版本 ${catalogVersion(detail)}），用 load_tool 读取 ${loaders.join('、')} 中所需工具的定义时可查模型与窗口上限。${choice}`
@@ -639,7 +639,7 @@ export function buildTailNotes(input: {
   /** 技能索引：含 name、description 与来源层（builtin / project / global），正文由模型按需通过 read_skill 读取。 */
   skills?: { name: string; description: string; scope: Scope }[]
   /**
-   * 账号提供、但本轮不经账号订阅的模型发送而无法读取的内置技能。必须告知模型：未告知时模型在缺少技能的情况下
+   * 本轮未使用账号提供的对话模型，无法读取的内置技能。必须告知模型：未告知时模型在缺少技能的情况下
    * 继续执行，用户无从得知应切换模型。
    */
   lockedSkills?: { name: string; description: string }[]
@@ -795,10 +795,10 @@ export function buildTailNotes(input: {
     const list = input.lockedSkills.map((s) => `- ${s.name}：${s.description}`).join('\n')
     notes.push({
       content:
-        `## 本轮不可用的内置技能（只能由账号订阅的模型使用）\n${list}\n\n` +
-        '本轮使用的不是账号订阅的模型，以上技能无法读取。用户用 `#技能名` 选中其中一项，或任务需要按其中一项的步骤执行时，' +
+        `## 本轮不可用的内置技能（只能由账号提供的对话模型使用）\n${list}\n\n` +
+        '本轮使用的不是账号提供的对话模型，以上技能无法读取。用户用 `#技能名` 选中其中一项，或任务需要按其中一项的步骤执行时，' +
         '不要在缺少该技能的情况下继续执行，应调用 write_todos，将对应待办项的状态设为 blocked，blocker 设为 user_only，' +
-        'need 填写「在模型下拉列表中切换到账号订阅的模型，然后重新发送消息」。',
+        'need 填写「在模型下拉列表中切换到账号提供的对话模型，然后重新发送消息」。',
       group: 'skills',
     })
   }

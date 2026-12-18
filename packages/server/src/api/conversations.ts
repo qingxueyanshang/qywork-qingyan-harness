@@ -37,7 +37,7 @@ import type {
   StepId,
   ToolSchemaMode,
 } from '@qywork/core'
-import { conversationSummary, mediaKindOutput, RESEND_LIMIT } from '@qywork/core'
+import { CLOUD_PROVIDER, conversationSummary, mediaKindOutput, RESEND_LIMIT } from '@qywork/core'
 import {
   catalogKey,
   compactPercentFor,
@@ -53,6 +53,7 @@ import {
   requestItems,
   resolveModel,
   type StoredCatalogEntry,
+  type StoredModel,
 } from '@qywork/runtime'
 import {
   archiveConversation,
@@ -82,13 +83,15 @@ import { attachmentsDirOf } from './attachments.ts'
 import { type ApiHandler, type ApiRequestDeps, json } from './types.ts'
 
 /** 接口下配置的一个模型。只列出配置中存在的模型：未配置的模型无法发出请求。 */
-export interface ModelRow {
+export interface ModelRow extends Pick<StoredModel, 'group' | 'shortName'> {
   chatToolSchema: ToolSchemaMode
   id: string
   /** Base URL 留空时使用的官方地址；未登记时省略。 */
   defaultBaseUrl?: string
   /** 模型名称（`modelLabel`）：保存的显示名称；没有时为内置目录中的显示名，目录未收录时为 id 本身。 */
   label: string
+  /** 账号分组内的售价：官方价倍率或每百万 token 的输入、输出积分。 */
+  price?: { scale: number } | { input: number; output: number }
   /** 该模型支持的思考强度档位。空数组表示当前接口无法调节思考强度，界面据此不显示开关。 */
   effortLevels: EffortLevel[]
   /**
@@ -116,7 +119,23 @@ export interface ModelRow {
   delisted?: true
 }
 
-/** 一个接口。名称由用户设定，界面按名称分组。 */
+/** 组内售价取自本次同步的配置，不按本机模型库重新估价。 */
+function chatListing(model: StoredModel) {
+  const { group, shortName, price, officialRatio } = model
+  if (!group || !shortName) return {}
+  if (!price) return { group, shortName }
+  if ('scale' in price) return { group, shortName, price: { scale: price.scale } }
+  return {
+    group,
+    shortName,
+    price:
+      officialRatio === undefined
+        ? { input: price.input, output: price.output }
+        : { scale: officialRatio },
+  }
+}
+
+/** 一个接口。个人接口按名称分组。 */
 export interface ProviderRow {
   name: string
   models: ModelRow[]
@@ -405,16 +424,18 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
     /*
      * 渠道已不再提供的型号（`delisted`）带标记列出，选择器不列为可选：选中后的请求必然被拒绝。
      * 不要从目录中去掉：仍在使用它的会话与历史轮次按目录显示名称，去掉后显示的是云端型号的对外编号。
-     * 只有已下架型号的接口不列出：界面据接口数判断是否配置了模型。
+     * 接口下全部下架时只保留带分组的账号接口，供原会话显示完整名称和下架状态。
      */
-    const usable = (models: QyConfig['providers'][string]['models']) =>
-      Object.keys(models).some((id) => !models[id]?.delisted)
     const providers: ProviderRow[] = Object.entries(d.config.providers)
-      .filter(([, provider]) => usable(provider.models))
+      .filter(([name, provider]) =>
+        Object.values(provider.models).some(
+          (m) => !m.delisted || (name === CLOUD_PROVIDER && m.group),
+        ),
+      )
       .map(([name, provider]) => ({
         name,
         models: Object.keys(provider.models).map((id) => {
-          const declared = provider.models[id]
+          const declared = provider.models[id]!
           // 与运行时、派发子 agent 时的档位校验使用同一份规格。接口与模型均取自配置本身，解析必然成功。
           const spec = modelSpecOf(d.config, { provider: name, model: id })!
           const effortLevels = transmittableEffortLevels(spec)
@@ -424,17 +445,18 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
             ...(defaultBaseUrl ? { defaultBaseUrl } : {}),
             chatToolSchema: spec.chatToolSchema,
             label: modelLabel(d.config, { provider: name, model: id }),
+            ...(name === CLOUD_PROVIDER ? chatListing(declared) : {}),
             // 界面据此决定是否显示思考强度开关。空数组表示当前接口无法调节思考强度，
             // 此时显示的开关选择后不产生任何效果。
             effortLevels,
             // 目录或端点校准变化后，旧选择不在可用档位中时视为未选择，不显示失效的状态。
             effort:
-              declared?.effort && effortLevels.includes(declared.effort) ? declared.effort : null,
+              declared.effort && effortLevels.includes(declared.effort) ? declared.effort : null,
             currency: spec.pricing.currency ?? 'USD',
             vision: spec.vision,
             video: spec.video,
             known: spec.catalogued !== false,
-            ...(declared?.delisted ? { delisted: true as const } : {}),
+            ...(declared.delisted ? { delisted: true as const } : {}),
           }
         }),
       }))

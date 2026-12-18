@@ -95,11 +95,13 @@ export function makeSummarizer(opts: SummarizerOptions): Summarizer {
      * （`transientErrorCode`）、同一次数上限与退避（`RESEND_LIMIT`、`resendDelay`）。不重发时，一次 503
      * 即导致手动压缩只完成收纳、摘要未完成，而同一时刻的主请求会自行恢复。
      */
+    let groupId = ''
     for (let resends = 0; ; resends++) {
       let text = ''
       let done: Extract<ProviderEvent, { type: 'done' }> | undefined
       let usage: ProviderUsage | null = null
       const requestId = trace.open(req, adapter, resends)
+      if (resends === 0) groupId = requestId
       // 请求登记晚于提示词处理；按请求号补充准备起点，其余时刻取自逐请求账本。
       log.info('compaction', '摘要请求准备计时', { requestId, preparationStartedAt })
       let providerEvents = 0
@@ -112,7 +114,7 @@ export function makeSummarizer(opts: SummarizerOptions): Summarizer {
           opts.signal ?? new AbortController().signal,
         )
         release = granted
-        const request = trace.cloud ? { ...req, cloudAttempt: () => requestId } : req
+        const request = trace.cloud ? { ...req, cloudAttempt: () => ({ requestId, groupId }) } : req
         for await (const ev of adapter.stream(request)) {
           // 适配器在请求体装配完成后、调用传输层前报告 request_prepared。
           if (ev.type === 'request_prepared') {

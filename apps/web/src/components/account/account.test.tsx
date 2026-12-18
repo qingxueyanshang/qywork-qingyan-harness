@@ -1,7 +1,7 @@
 /**
  * 账号界面：`../SettingsEntry.tsx`（侧栏最底部一行：账号与系统设置图标）、`AccountDialog.tsx`（账号弹窗，其中的手机接入见 `PairPanel.test.tsx`）、`LoginForm.tsx`（登录表单）、`NameEdit.tsx`（用户名的修改）、
  * `RechargeDialog.tsx`（充值窗口）、`RedeemDialog.tsx`（兑换码窗口）、`SupportDialog.tsx`（联系客服窗口）与 `lib/store/support.ts`、
- * `ActivityGrid.tsx`（Token 活动方格）、`../LoginGate.tsx`（首次启动的登录页），以及 `lib/store/cloud.ts`。
+ * `ActivityGrid.tsx`（Token 活动方格）、`../LoginGate.tsx`（首次启动的登录页）、`../ModelPicker.tsx` 与 `lib/store/cloud.ts`。
  * 服务端接口以替身代替，状态以替身返回值为准。
  */
 import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test'
@@ -27,6 +27,17 @@ let supportRefusal: string | null
 let ApiError: typeof import('../../lib/client.ts').ApiError
 let cloud: CloudState
 let providers: unknown[]
+let grouped: boolean
+const fast = {
+  shortName: '对话 · X',
+  group: { id: 'z', name: '性能分组' },
+  displayName: '对话 · X · 性能分组',
+}
+const saver = {
+  shortName: '对话 · X',
+  group: { id: 'a', name: '特惠分组' },
+  displayName: '对话 · X · 特惠分组',
+}
 /** 模型目录中已配置的生成模型。 */
 let media: unknown[]
 let calls: string[]
@@ -209,6 +220,7 @@ beforeAll(async () => {
           {
             output: 'chat',
             id: 'claude-opus-5-5',
+            ...(grouped ? fast : {}),
             ratio: 0.85,
             official: true,
             price: { input: 300, output: 1500, cacheRead: 30, cacheWrite: 375 },
@@ -216,6 +228,7 @@ beforeAll(async () => {
           {
             output: 'chat',
             id: 'relay-model',
+            ...(grouped ? saver : {}),
             ratio: 1,
             official: false,
             price: { input: 100, output: 200, cacheRead: 0.0175, cacheWrite: 0 },
@@ -299,6 +312,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   cloud = { state: 'signed_out' }
+  grouped = false
   providers = []
   media = []
   calls = []
@@ -807,7 +821,7 @@ test('Token 活动：53 列 × 7 行，今天之后不绘制，按有请求各�
   expect(months).toHaveLength(53)
 })
 
-test('模型下拉列表：已登录时账号的模型排在最前，分组名为「账号订阅」', async () => {
+test('模型下拉列表：清单没有分组时沿用「账号订阅」，账号模型排在最前', async () => {
   const row = (id: string) => ({
     id,
     label: id,
@@ -1400,6 +1414,131 @@ test('充值窗口打开时按 Escape 只关闭充值窗口：焦点不在窗口
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
   expect(store.accountOpen()).toBe(false)
   view.close()
+})
+
+test('模型菜单只列非空组和短名，选中同名另一组后按编号显示完整名称和该项原有档位', async () => {
+  const provider = 'qywork'
+  const a = { ...fast, id: 'qy-a', label: fast.displayName, price: { scale: 0.85 }, effort: 'high' }
+  const b = {
+    ...saver,
+    id: 'qy-b',
+    label: saver.displayName,
+    price: { input: 0.0175, output: 12 },
+    effort: 'low',
+  }
+  const models = [
+    a,
+    { ...a, id: 'qy-c', shortName: '模型 Y', label: '模型 Y · 性能分组' },
+    b,
+    { ...b, id: 'qy-d', group: { id: 'd', name: '停用分组' }, delisted: true },
+  ]
+  providers = [
+    { name: '个人接口', models: [{ id: b.id, label: '个人模型', known: false }] },
+    { name: provider, models: models.map((m) => ({ ...m, effortLevels: ['low', 'high'] })) },
+  ]
+  cloud = SIGNED_IN
+  await cloudStore.refreshCloudState()
+  await store.reloadModelCatalog()
+  store.setState({
+    activeConversation: 'cv',
+    conversations: [{ id: 'cv', provider, model: a.id } as never],
+  })
+  const send = store.client.send
+  const commands: unknown[] = []
+  store.client.send = (command) => {
+    commands.push(command)
+    return true
+  }
+  const { ModelPicker } = await import('../ModelPicker.tsx')
+  const view = await mount(() => <ModelPicker />)
+  try {
+    const chip = view.host.querySelector<HTMLButtonElement>('.mode-chip')!
+    expect(chip.textContent).toBe(`${fast.displayName}high`)
+    chip.click()
+    const entry = view.host.querySelector<HTMLButtonElement>('.model-entry')!
+    entry.click()
+    const list = view.host.querySelector('.model-sub')!
+    const labels = (selector: string) =>
+      [...list.querySelectorAll(selector)].map((el) => el.textContent)
+    expect(list.textContent).not.toContain('账号订阅')
+    expect(labels('.model-group-name')).toEqual(['性能分组', '特惠分组', '个人接口'])
+    expect(labels('.model-name')).toEqual(['对话 · X', '模型 Y', '对话 · X', '个人模型'])
+    expect(labels('.model-price')).toEqual([
+      '官方价 0.85×',
+      '官方价 0.85×',
+      '输入 0.0175 · 输出 12 积分 / 百万 token',
+    ])
+    expect(labels('.model-tag')).toEqual(['自定义'])
+    expect(labels('[aria-selected=true] .model-price')).toEqual(['官方价 0.85×'])
+    list.querySelectorAll<HTMLButtonElement>('.model-item')[2]!.click()
+    expect(commands).toEqual([
+      { type: 'conversation.setModel', conversationId: 'cv', provider, model: b.id },
+    ])
+    store.setState('conversations', 0, 'model', b.id)
+    expect(entry.textContent).toBe(`模型${saver.displayName}`)
+    entry.click()
+    expect(view.host.querySelectorAll('.model-item.active')).toHaveLength(1)
+    expect(view.host.querySelector('.model-item.active .model-price')?.textContent).toContain(
+      '0.0175',
+    )
+    chip.click()
+    expect(chip.textContent).toBe(`${saver.displayName}low`)
+    expect(calls).not.toContain('PUT /api/config')
+  } finally {
+    view.close()
+    store.client.send = send
+    store.setState({ activeConversation: null, conversations: [] })
+  }
+})
+
+test('账号对话表只列一行表头和各组标题，默认模型全表唯一，历史保留请求时的完整名称', async () => {
+  grouped = true
+  cloud = SIGNED_IN
+  pages = [[record('1', null, { model: '对话 · X · 原分组' })]]
+  await cloudStore.refreshCloudState()
+  const { reloadConfig, configBusy } = await import('../settings/configStore.ts')
+  await reloadConfig()
+  const view = await dialog()
+  try {
+    await until(() => !!view.host.querySelector('th[scope=rowgroup]'))
+    const table = view.host.querySelector('th[scope=rowgroup]')!.closest('table')!
+    expect(table.querySelectorAll('thead tr')).toHaveLength(1)
+    expect(table.textContent).not.toContain('账号订阅')
+    expect(
+      [...table.querySelectorAll('tbody th')].map((th) => [
+        th.textContent,
+        th.getAttribute('colspan'),
+      ]),
+    ).toEqual([
+      ['性能分组', '7'],
+      ['特惠分组', '7'],
+    ])
+    expect(
+      [...table.querySelectorAll('tbody tr')].map((tr) => tr.firstElementChild?.textContent),
+    ).toEqual(['性能分组', '对话 · X', '特惠分组', '对话 · X'])
+    expect([...table.querySelectorAll('td.num')].map((td) => td.textContent)).toEqual([
+      '0.85×',
+      '300',
+      '1,500',
+      '30',
+      '375',
+      '—',
+      '100',
+      '200',
+      '0.0175',
+      '0',
+    ])
+    expect(view.text()).toContain('对话 · X · 原分组')
+    for (const [i, model] of ['claude-opus-5-5', 'relay-model'].entries()) {
+      const pick = table.querySelectorAll<HTMLButtonElement>('.model-pick')[i]!
+      pick.click()
+      await until(() => !configBusy() && pick.classList.contains('on'))
+      expect(table.querySelectorAll('.model-pick.on')).toHaveLength(1)
+      expect(stored.active).toEqual({ provider: 'qywork', model })
+    }
+  } finally {
+    view.close()
+  }
 })
 
 test('可用模型可设为默认对话模型，写入与模型设置页同一处；再次点击取消默认', async () => {

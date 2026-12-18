@@ -407,6 +407,11 @@ export interface StoredModel {
    * 不写入模型库覆盖层：覆盖层与接口无关，写入后同名同协议的其他接口也显示该名称。
    */
   displayName?: string
+  /** 账号对话模型的分组与组内名称，不参与模型解析。 */
+  group?: { id: string; name: string }
+  shortName?: string
+  /** 本机缺少官方价而按单价记账时，保留云端的官方价倍率供选择器显示。 */
+  officialRatio?: number
   /** 上一次拉取时第三方接口的计费清单中已没有该型号。 */
   delisted?: true
 }
@@ -1182,6 +1187,22 @@ export function diagnoseConfig(cfg: QyConfig, invalidFields?: Set<string>): stri
         addProblem('delisted', `${name} / ${id} 的 delisted 只能为 true。`)
       if (m.displayName !== undefined && (typeof m.displayName !== 'string' || !m.displayName))
         addProblem('displayName', `${name} / ${id} 的 displayName 必须是非空字符串。`)
+      if (
+        m.group !== undefined &&
+        (!m.group ||
+          typeof m.group.id !== 'string' ||
+          !m.group.id ||
+          typeof m.group.name !== 'string' ||
+          !m.group.name)
+      )
+        addProblem('group', `${name} / ${id} 的分组编号与名称必须是非空字符串。`)
+      if (m.shortName !== undefined && (typeof m.shortName !== 'string' || !m.shortName))
+        addProblem('shortName', `${name} / ${id} 的 shortName 必须是非空字符串。`)
+      if (
+        m.officialRatio !== undefined &&
+        (!Number.isFinite(m.officialRatio) || m.officialRatio <= 0)
+      )
+        addProblem('officialRatio', `${name} / ${id} 的官方价倍率必须是正数。`)
       const check = m.transport?.toolCalls
       if (
         check !== undefined &&

@@ -1,5 +1,5 @@
 import type { EffortLevel } from '@qywork/core'
-import { createEffect, createSignal, For, onCleanup, onMount, Show } from 'solid-js'
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js'
 import { browserViewBounds } from '../lib/browser.ts'
 import { cloudState } from '../lib/store/cloud.ts'
 import {
@@ -10,11 +10,13 @@ import {
   isRunning,
   modelCatalog,
   modelCatalogError,
+  narrowScreen,
   setEffort,
   setModel,
   setState,
   state,
 } from '../lib/store/index.ts'
+import { chatGroups, formatRatio, formatUnitPrice } from './account/format.ts'
 import { IconChevron } from './Icons.tsx'
 
 /**
@@ -86,14 +88,22 @@ export function ModelPicker() {
       const view = browserViewBounds()
       const menu = el.parentElement!.getBoundingClientRect()
       const room = el.offsetWidth + 8
-      const overlaps = view && menu.bottom > view.top && menu.right + room > view.left
+      const overlaps =
+        (view && menu.bottom > view.top && menu.right + room > view.left) ||
+        (!narrowScreen() && menu.right + room > window.innerWidth)
       el.classList.toggle('open-left', !!overlaps && menu.left >= room)
       el.classList.toggle('open-above', !!overlaps && menu.left < room)
+      // 空会话的输入框居中，窄屏上方的可用高度可能小于菜单高度。
+      el.style.setProperty('--model-room', `${el.getBoundingClientRect().bottom - 8}px`)
     }
     createEffect(position)
     const observer = new ResizeObserver(position)
     observer.observe(el)
-    onCleanup(() => observer.disconnect())
+    window.addEventListener('resize', position)
+    onCleanup(() => {
+      observer.disconnect()
+      window.removeEventListener('resize', position)
+    })
   }
 
   /**
@@ -112,22 +122,30 @@ export function ModelPicker() {
     return row?.label || activeModel()?.model || '选择模型'
   }
 
-  /** 已登录时账号的接口名；其模型排在最前。 */
-  const accountProvider = () => {
+  // 账号模型排在个人接口之前。先排除已下架的型号，避免显示空组。
+  const groups = createMemo(() => {
     const s = cloudState()
-    return s?.state === 'signed_in' ? s.provider : null
-  }
-  // 已下架的型号不列为可选：选中后的请求必然被拒绝。目录保留它们只为显示名称。
-  const groups = () => {
-    const all = (modelCatalog()?.providers ?? []).map((p) => ({
-      ...p,
-      models: p.models.filter((m) => !m.delisted),
-    }))
-    const mine = accountProvider()
-    return mine
-      ? [...all.filter((p) => p.name === mine), ...all.filter((p) => p.name !== mine)]
-      : all
-  }
+    const all = (modelCatalog()?.providers ?? [])
+      .map((p) => ({
+        name: p.name,
+        title: p.name,
+        models: p.models.filter((m) => !m.delisted),
+      }))
+      .filter((p) => p.models.length)
+    const account = all.find((p) =>
+      s?.state === 'signed_in' ? p.name === s.provider : p.models.some((m) => m.group),
+    )
+    if (!account) return all
+    const sections = chatGroups(account.models)
+    return [
+      ...sections.map(({ name, models }) => ({
+        name: account.name,
+        title: name ?? (sections.length === 1 ? '账号订阅' : ''),
+        models,
+      })),
+      ...all.filter((p) => p !== account),
+    ]
+  })
 
   const isLive = (provider: string, id: string) => {
     const ref = activeModel()
@@ -152,7 +170,7 @@ export function ModelPicker() {
   }
 
   return (
-    <div class="model-picker">
+    <div class="model-picker" classList={{ grouped: !!activeModelRow()?.group }}>
       {/* 运行期间禁用切换：run 已使用旧模型发出，中途切换不会改变本轮。 */}
       <button
         class="mode-chip"
@@ -162,8 +180,10 @@ export function ModelPicker() {
         data-tip="模型与推理等级"
         onClick={toggle}
       >
-        <span class="truncate">{label()}</span>
-        <Show when={selected()}>{(lv) => <span class="model-chip-effort">{lv()}</span>}</Show>
+        <span class="model-chip-value">
+          <span class="truncate">{label()}</span>
+          <Show when={selected()}>{(lv) => <span class="model-chip-effort">{lv()}</span>}</Show>
+        </span>
         <IconChevron size={11} dir={open() ? 'up' : 'down'} />
       </button>
 
@@ -206,11 +226,9 @@ export function ModelPicker() {
               <For each={groups()}>
                 {(p) => (
                   <>
-                    {/* 接口名即分组名。它由用户自行命名，比协议名更有辨识度。
-                        账号的接口不是用户命名的，分组名写「账号订阅」。 */}
-                    <div class="model-group-name">
-                      {p.name === accountProvider() ? '账号订阅' : p.name}
-                    </div>
+                    <Show when={p.title}>
+                      <div class="model-group-name">{p.title}</div>
+                    </Show>
                     <For each={p.models}>
                       {(m) => (
                         <button
@@ -224,10 +242,17 @@ export function ModelPicker() {
                             setSub(null)
                           }}
                         >
-                          <span class="model-name truncate">{m.label}</span>
-                          {/* 标出内置目录中没有的模型：它没有计价与能力信息，
-                              用量和费用只能按 provider 返回的数据计算。 */}
-                          <Show when={!m.known}>
+                          <span class="model-name truncate">{m.shortName ?? m.label}</span>
+                          <Show when={m.price} keyed>
+                            {(price) => (
+                              <span class="model-price">
+                                {'scale' in price
+                                  ? `官方价 ${formatRatio(price.scale)}`
+                                  : `输入 ${formatUnitPrice(price.input)} · 输出 ${formatUnitPrice(price.output)} 积分 / 百万 token`}
+                              </span>
+                            )}
+                          </Show>
+                          <Show when={!m.known && !m.group}>
                             <span class="model-tag">自定义</span>
                           </Show>
                         </button>
@@ -237,7 +262,7 @@ export function ModelPicker() {
                 )}
               </For>
               {/* 未配置任何模型时选择器没有可选项。此处说明配置位置，不显示空框。 */}
-              <Show when={modelCatalog() && groups().every((p) => p.models.length === 0)}>
+              <Show when={modelCatalog() && !groups().length}>
                 <div class="model-menu-error">尚未配置模型，请在设置的「模型」中为接口添加模型</div>
               </Show>
             </div>

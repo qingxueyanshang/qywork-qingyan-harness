@@ -1,3 +1,17 @@
+/** 按清单中分组编号首次出现的顺序排列，组内沿用清单顺序。 */
+export function chatGroups<T extends { group?: { id: string; name: string } }>(
+  models: readonly T[],
+) {
+  const groups = new Map<string | undefined, { name: string | undefined; models: T[] }>()
+  for (const model of models) {
+    const id = model.group?.id
+    const group = groups.get(id)
+    if (group) group.models.push(model)
+    else groups.set(id, { name: model.group?.name, models: [model] })
+  }
+  return [...groups.values()]
+}
+
 /** 积分数值：不足 0.01 时四位小数，不足 0.0001 时写「<0.0001」，不显示为 0；其余两位小数。 */
 export function formatCredits(n: number): string {
   if (n > 0 && n < 0.0001) return '<0.0001'

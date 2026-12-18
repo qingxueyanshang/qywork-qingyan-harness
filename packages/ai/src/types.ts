@@ -116,8 +116,8 @@ export interface ProviderProfile {
 // ─────────────────────────────── 请求 ───────────────────────────────
 
 export interface ChatRequest {
-  /** 仅内置网关的对话传输使用，不写入模型输入。 */
-  cloudAttempt?: () => string
+  /** 仅内置网关使用。按实际发送的请求体指纹取得本次请求号和原样重发的首个请求号。 */
+  cloudAttempt?: (bodyHash: bigint) => { requestId: string; groupId: string }
   model: string
   /** 冻结前缀：跨 run 逐字节稳定。日期、技能、记忆一律不放入此处。 */
   system: SystemBlock[]

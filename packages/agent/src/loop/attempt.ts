@@ -276,6 +276,14 @@ export async function* sendTurn(
   const { adapter, input, persist, transcript } = run
   /** 本轮已开的请求记录行数。`uq_provider_run_turn` 的第三列取该值。 */
   const ledger = { sendIndex: 0 }
+  // 账本指纹在媒体读取前计算。仅同一请求轮次内、实际发送内容相同的连续尝试共用首个请求号。
+  let group: { turn: number; hash: bigint; id: string } | undefined
+  const cloudAttempt = (hash: bigint) => {
+    if (group?.turn !== run.requestTurn || group.hash !== hash) {
+      group = { turn: run.requestTurn, hash, id: turn.requestId }
+    }
+    return { requestId: turn.requestId, groupId: group.id }
+  }
   /**
    * 本轮自动重发的次数。上限为 `limit`；携带上下文继续发送的一轮沿用上一轮的计数。
    *
@@ -338,9 +346,7 @@ export async function* sendTurn(
       release = await sendLimiter.acquire(sendLane(adapter), input.signal)
       // 同一次适配器调用可续接多个 HTTP 请求，发送时读取对应的新请求号。
       const request =
-        host.deps.providerName === CLOUD_PROVIDER
-          ? { ...turn.req, cloudAttempt: () => turn.requestId }
-          : turn.req
+        host.deps.providerName === CLOUD_PROVIDER ? { ...turn.req, cloudAttempt } : turn.req
       const opened = await host.openStream(run, request)
       sent = opened.media
       yield markSent(run, turn, resends)

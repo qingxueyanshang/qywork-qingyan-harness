@@ -45,7 +45,7 @@ import { LoadState, Skeleton } from '../settings/LoadState.tsx'
 import { referenceLimits } from '../settings/pulled.ts'
 import { ActivityGrid } from './ActivityGrid.tsx'
 import { AccountAvatar, squareAvatar } from './Avatar.tsx'
-import { durationRange, formatCredits, formatRatio, formatUnitPrice } from './format.ts'
+import { chatGroups, durationRange, formatCredits, formatRatio, formatUnitPrice } from './format.ts'
 import { LoginForm } from './LoginForm.tsx'
 import { NameEdit } from './NameEdit.tsx'
 import RechargeDialog from './RechargeDialog.tsx'
@@ -578,7 +578,7 @@ function ModelTable(props: { provider: string; models: readonly CloudModel[] }) 
   const isDefault = (id: string) =>
     config()?.active?.provider === props.provider && config()?.active?.model === id
   const listed = (id: string) => Boolean(config()?.providers[props.provider]?.models[id])
-  const list = () => props.models.flatMap((m) => (m.output === 'chat' ? [m] : []))
+  const groups = () => chatGroups(props.models.filter((m) => m.output === 'chat'))
   const media = () => props.models.flatMap((m) => (m.output === 'chat' ? [] : [m]))
   return (
     <>
@@ -596,34 +596,45 @@ function ModelTable(props: { provider: string; models: readonly CloudModel[] }) 
                 <th />
               </tr>
             </thead>
-            <tbody>
-              <For each={list()}>
-                {(m) => (
-                  <tr>
-                    <td>{modelName(props.provider, m.id)}</td>
-                    {/* 按单价计价的型号没有官方价，单价列即最终单价。 */}
-                    <td class="num">{m.official ? formatRatio(m.ratio) : '—'}</td>
-                    <td class="num">{m.price ? formatUnitPrice(m.price.input) : '—'}</td>
-                    <td class="num">{m.price ? formatUnitPrice(m.price.output) : '—'}</td>
-                    <td class="num">{m.price ? formatUnitPrice(m.price.cacheRead) : '—'}</td>
-                    <td class="num">{m.price ? formatUnitPrice(m.price.cacheWrite) : '—'}</td>
-                    <td class="account-default">
-                      <DefaultToggle
-                        on={isDefault(m.id)}
-                        disabled={!listed(m.id) || configBusy()}
-                        onSet={() =>
-                          void replaceConfig((cur) => ({
-                            ...cur,
-                            active: { provider: props.provider, model: m.id },
-                          }))
-                        }
-                        onUnset={() => void replaceConfig(withoutActive)}
-                      />
-                    </td>
-                  </tr>
-                )}
-              </For>
-            </tbody>
+            <For each={groups()}>
+              {(group) => (
+                <tbody>
+                  <Show when={group.name}>
+                    <tr>
+                      <th scope="rowgroup" colSpan={7}>
+                        {group.name}
+                      </th>
+                    </tr>
+                  </Show>
+                  <For each={group.models}>
+                    {(m) => (
+                      <tr>
+                        <td>{m.shortName ?? modelName(props.provider, m.id)}</td>
+                        {/* 按单价计价的型号没有官方价，单价列即最终单价。 */}
+                        <td class="num">{m.official ? formatRatio(m.ratio) : '—'}</td>
+                        <td class="num">{m.price ? formatUnitPrice(m.price.input) : '—'}</td>
+                        <td class="num">{m.price ? formatUnitPrice(m.price.output) : '—'}</td>
+                        <td class="num">{m.price ? formatUnitPrice(m.price.cacheRead) : '—'}</td>
+                        <td class="num">{m.price ? formatUnitPrice(m.price.cacheWrite) : '—'}</td>
+                        <td class="account-default">
+                          <DefaultToggle
+                            on={isDefault(m.id)}
+                            disabled={!listed(m.id) || configBusy()}
+                            onSet={() =>
+                              void replaceConfig((cur) => ({
+                                ...cur,
+                                active: { provider: props.provider, model: m.id },
+                              }))
+                            }
+                            onUnset={() => void replaceConfig(withoutActive)}
+                          />
+                        </td>
+                      </tr>
+                    )}
+                  </For>
+                </tbody>
+              )}
+            </For>
           </table>
         </div>
       </section>

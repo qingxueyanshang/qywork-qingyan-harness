@@ -113,9 +113,10 @@ function storedMedia(list: readonly CatalogMediaModel[]): Record<string, StoredM
 }
 
 /** 云端 `/v1/catalog` 中的一个型号。单价为基础档单价乘以倍率，单位为积分 / 百万 token。 */
-interface CatalogModel {
+interface CatalogModel
+  extends Pick<Extract<CloudModel, { output: 'chat' }>, 'group' | 'shortName'> {
   id: string
-  /** 后台填写的显示名称。 */
+  /** 云端给出的完整显示名称。 */
   displayName: string
   protocol: ProviderKind
   /** 售价倍率。 */
@@ -128,6 +129,14 @@ interface CatalogModel {
    * 其中的显示名称不读取，以顶层的 `displayName` 为准。
    */
   spec?: { base?: string; contextWindow?: number; maxOutputTokens?: number }
+}
+
+/** 型号清单与账号概览共用云端的组名和短名，不拆分完整名称。 */
+function chatNames(m: CatalogModel) {
+  const { group, shortName, displayName } = m
+  return group && shortName
+    ? { group: { id: group.id, name: group.name }, shortName, displayName }
+    : { displayName }
 }
 
 /**
@@ -147,7 +156,8 @@ function storedModels(list: readonly CatalogModel[]): Record<string, StoredModel
     models[m.id] = {
       ...(m.protocol !== DEFAULT_KIND ? { kind: m.protocol } : {}),
       price: scaled ? { scale: m.ratio, currency: 'CREDIT' } : { ...m.price, currency: 'CREDIT' },
-      displayName: m.displayName,
+      ...chatNames(m),
+      ...(m.group && m.official && !scaled ? { officialRatio: m.ratio } : {}),
     }
   }
   return models
@@ -311,6 +321,7 @@ function cloudModels(list: Catalog): CloudModel[] {
       (m): CloudModel => ({
         output: 'chat',
         id: m.id,
+        ...(m.group ? chatNames(m) : {}),
         ratio: m.ratio,
         official: m.official === true,
         price: m.price,
@@ -934,7 +945,16 @@ export class CloudAccount {
           models[id] = hit
           continue
         }
-        const { kind: _kind, price: _price, delisted: _delisted, ...rest } = kept
+        const {
+          kind: _kind,
+          price: _price,
+          displayName: _displayName,
+          group: _group,
+          shortName: _shortName,
+          officialRatio: _officialRatio,
+          delisted: _delisted,
+          ...rest
+        } = kept
         models[id] = { ...rest, ...hit }
       }
       // 清单中已没有的型号标记已下架，引用它的设置显示已下架。没有显示名称的条目是云端型号使用对外编号之前按内部 id 写入的，

@@ -140,7 +140,7 @@ export class GeminiAdapter implements LlmAdapter {
       res = await traceFetch(
         trace,
         fetch,
-        req.cloudAttempt?.(),
+        req.cloudAttempt,
       )(`${this.base}/models/${encodeURIComponent(req.model)}:streamGenerateContent?alt=sse`, {
         method: 'POST',
         headers: this.headers,

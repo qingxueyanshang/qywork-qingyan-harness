@@ -5,7 +5,12 @@ import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { buildAdapter, CLOUD_REQUEST_ID_HEADER } from '@qywork/ai'
-import type { AgentEvent } from '@qywork/core'
+import {
+  type AgentEvent,
+  CLOUD_PROVIDER,
+  REQUEST_GROUP_HEADER,
+  REQUEST_PROGRESS_HEADER,
+} from '@qywork/core'
 import {
   createConversation,
   createRun,
@@ -46,11 +51,13 @@ async function runVideo(failure?: 'http' | 'reader') {
     contextSnapshot: [],
   }).id
   const requests: string[] = []
+  const ids: (string | null)[][] = []
   const batches: string[] = []
   const server = Bun.serve({
     hostname: '127.0.0.1',
     port: 0,
     async fetch(req) {
+      ids.push([req.headers.get(REQUEST_PROGRESS_HEADER), req.headers.get(REQUEST_GROUP_HEADER)])
       const raw = await req.text()
       const n = requests.push(raw)
       const headers = { [CLOUD_REQUEST_ID_HEADER]: `rq_${n}`, 'content-type': 'text/event-stream' }
@@ -103,6 +110,7 @@ async function runVideo(failure?: 'http' | 'reader') {
       },
     })
     const loop = new AgentLoop({
+      providerName: CLOUD_PROVIDER,
       adapter,
       registry: new ToolRegistry(),
       systemPrompt: '视频理解',
@@ -152,6 +160,7 @@ async function runVideo(failure?: 'http' | 'reader') {
     }))
       events.push(ev)
     const rows = listProviderRequests(store, runId)
+    expect(ids).toEqual(rows.map((r) => [r.id, r.id]))
     const anchor = latestAnchoredProviderRequest(store, conversationId)
     const finished = events.find((ev) => ev.type === 'run.finished')
     return { requests, rows, events, finished, anchor, batches }

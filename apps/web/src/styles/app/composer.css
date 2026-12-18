@@ -422,6 +422,31 @@
 .model-picker .mode-chip {
   max-width: 240px;
 }
+.model-chip-value {
+  display: contents;
+}
+/* 分组名与档位都用于区分选项。空间不足时在原按钮内换行。 */
+.model-picker.grouped {
+  min-width: 0;
+}
+.model-picker.grouped .mode-chip {
+  max-width: min(100%, 300px);
+}
+.model-picker.grouped .model-chip-value {
+  display: block;
+  min-width: 0;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  text-wrap: balance;
+  line-height: 1.15;
+}
+.model-chip-value .truncate {
+  white-space: inherit;
+}
+.model-picker.grouped .model-chip-effort {
+  margin-left: 5px;
+}
 /* chip 上的模型与档位两部分。档位使用三级文字色：它是模型的参数，
    阅读顺序是先模型后档位。 */
 .model-chip-effort {
@@ -517,9 +542,16 @@
   right: 0;
   bottom: calc(100% + 4px);
 }
-/* 接口名作为分组标题。选择器的第一层是接口而不是模型：凭证与端点属于接口，
-   切换模型实质上是切换接口与模型。 */
+/* 价格随模型列出，档位和个人接口仍按原有内容宽度展开。 */
+.model-sub:has(.model-price) {
+  max-width: 400px;
+  max-height: min(320px, var(--model-room, 320px));
+}
+.model-picker.grouped .model-menu {
+  width: min(300px, calc(100vw - 48px));
+}
 .model-group-name {
+  overflow-wrap: anywhere;
   padding: var(--s-2) var(--s-3) 4px;
   color: var(--text-tertiary);
   font-size: var(--fs-xs);
@@ -552,6 +584,22 @@
  * 而 `.truncate` 在全仓约有二十处使用。 */
 .model-name {
   flex: 1;
+}
+.model-item:has(.model-price) {
+  flex: none;
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+.model-item:has(.model-price) .model-name {
+  flex-basis: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.model-price {
+  margin-left: auto;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
 }
 .model-tag {
   flex-shrink: 0;
@@ -930,8 +978,7 @@
 /* ── 窄屏的输入区工具栏 ──
  *
  * 桌面上这一行有六个控件（附件 / 权限 / 上下文 / 模型 / 语音 / 发送），
- * 390px 宽度下无法容纳。不删除控件，因为每一个都有实际用途；改为压缩可压缩的部分：
- * 截断模型名、间距归零。模型名是此处唯一长度不可控的项。
+ * 390px 宽度下无法容纳。保留全部控件，收紧间距并限制模型按钮宽度。
  */
 @media (max-width: 820px) {
   .run-status {
@@ -953,6 +1000,11 @@
   }
   .model-picker .mode-chip {
     max-width: 100%;
+  }
+  .model-picker.grouped .mode-chip {
+    font-size: var(--fs-xs);
+    padding: 1px 3px;
+    gap: 2px;
   }
   .model-chip-effort {
     flex-shrink: 1;
@@ -981,6 +1033,11 @@
     min-width: 0;
     max-width: none;
     width: 100%;
+  }
+  .model-sub:has(.model-price) {
+    left: auto;
+    right: 0;
+    width: min(400px, calc(100vw - 48px));
   }
 }
 

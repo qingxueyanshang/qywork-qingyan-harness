@@ -348,7 +348,7 @@ describe('read_skill 读取内置技能中的其他文件', () => {
    * 原始失败形状：已登录账号、本轮使用自己配置的接口时，模型读取内置技能只得到「未找到技能」，
    * 没有技能步骤便继续执行，用户无从得知应切换模型。
    */
-  test('本轮不经账号订阅的模型发送时，读取内置技能返回切换模型的说明', async () => {
+  test('本轮未使用账号提供的对话模型时，读取内置技能返回切换模型的说明', async () => {
     const root = await workspace()
     const base = ctx(root, undefined)
     const locked = new Ports([
@@ -356,7 +356,8 @@ describe('read_skill 读取内置技能中的其他文件', () => {
     ]).get
     const out = await readSkillTool.fn({ name: '演示' }, { ...base, port: locked })
     expect(out.status).toBe('failure')
-    expect(out.message).toContain('账号订阅的模型')
+    expect(out.message).toContain('切换到账号提供的对话模型')
+    expect(out.message).not.toContain('账号订阅')
     const other = await readSkillTool.fn({ name: '其他' }, { ...base, port: locked })
     expect(other.message).toStartWith('未找到技能 其他')
   })

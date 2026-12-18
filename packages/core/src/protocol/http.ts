@@ -346,6 +346,10 @@ export type CloudModel =
   | {
       output: 'chat'
       id: string
+      /** 分组只用于展示。组内显示短名，组外使用云端给出的完整名称。 */
+      group?: { id: string; name: string }
+      shortName?: string
+      displayName?: string
       ratio: number
       /** true：售价为官方价乘以倍率；false：售价为后台填写的单价乘以倍率，界面不列出倍率。 */
       official: boolean
