@@ -48,9 +48,11 @@ import {
   contentPathFor,
   getConversation,
   getWorkspaceByPath,
+  listPanelTabs,
   listWorkspaces,
   loadToolImages,
   markProviderRequestWaiting,
+  mediaTaskUsage,
   nextScheduledAt,
   recoverStaleRuns,
   upsertWorkspace,
@@ -59,7 +61,6 @@ import type { ServerWebSocket } from 'bun'
 import { uiMediaPort } from './api/canvas.ts'
 import { watchConfig } from './api/config.ts'
 import { handleApi, json } from './api/index.ts'
-import { publishPanelTabs } from './api/panel.ts'
 import { serveArt } from './art.ts'
 import { BrowserBridge } from './browser/bridge.ts'
 import { browserCapability } from './browser/capability.ts'
@@ -233,6 +234,7 @@ export function serve(opts: ServeOptions) {
   // 画布的写入与画布上的生成仅经由此实例；事件不带会话 id，推送给所有客户端。
   // 使用对话模型的类别（art、text）参数表与指代写法是固定的，不查生成目录；模型须配置在接口下，与生成时同一判定（`resolveChatModel`）。
   const canvas = new CanvasService({
+    workspaceIdOf: (root) => getWorkspaceByPath(opts.store, root)?.id,
     paramSpecsOf: (output, pick) => {
       if (isChatOutput(output))
         return resolveChatModel(opts.config, pick) ? CHAT_OUTPUT_PARAMS[output] : undefined
@@ -249,6 +251,12 @@ export function serve(opts: ServeOptions) {
     displayNameOf: (output, pick) => savedDisplayName(opts.config, output, pick),
     publish: (event) => bus.publish(event),
     updating: () => runs.updating,
+    taskOwner: (workspaceId, task) => {
+      const id = mediaTaskUsage(opts.store, workspaceId, task)?.conversationId
+      if (!id) return undefined
+      const source = getConversation(opts.store, id as ConversationId)
+      return source?.parentConversationId ?? source?.id
+    },
     // 撤销请求最长等待 10 秒：超时按撤销失败处理，停止本地等待并保留任务。
     cancelTask: (task) => cancelMediaTask(opts.config, task, AbortSignal.timeout(10_000)),
     mediaSpecOf: (output, pick) => {
@@ -868,7 +876,7 @@ export function serve(opts: ServeOptions) {
             announceBrowserTabs: () => {
               bus.publish({ type: 'browser.tabs', tabs: browserTabsOf(browserBridge) })
             },
-            announcePanelTabs: () => publishPanelTabs(opts.store, bus),
+            panelTabs: () => listPanelTabs(opts.store),
           })
           return
         }

@@ -130,9 +130,7 @@ test('主会话派发任务结束后刷新或切回，显示子任务进度且�
   ;(store.client as unknown as { api: (path: string) => Promise<unknown> }).api = async (path) => {
     // 目标与队列读取失败时整次加载报错，因此按服务端的空值答复。
     if (path.includes('/context')) return { context: null }
-    if (path.includes('/goal')) return { goal: null }
-    if (path.includes('/queue')) return { queue: [] }
-    if (path.includes('/commands')) return { commands: [] }
+    if (path.includes('/queue')) return { commands: [], goal: null, queue: [] }
     if (!path.includes('/history')) throw new Error('本用例只提供会话历史')
     return {
       messages: [{ id: 'ms_dispatch', role: 'user', content: '做赛车游戏', createdAt: 1 }],
@@ -1262,6 +1260,41 @@ test('在面板中打开文件的工具行显示「面板控制 · 打开 page.h
     host.remove()
     await resetStore()
     store.setWorkspace(workspaceBefore)
+  }
+})
+
+test('面板查询沿用折叠工具行，展开后才显示发送时的文件', async () => {
+  const { render } = await import('solid-js/web')
+  const { GenericToolCard } = await import('./transcript/tools/GenericToolCard.tsx')
+  const host = document.createElement('div')
+  document.body.append(host)
+  const item = {
+    id: 'get-view',
+    kind: 'tool',
+    text: '',
+    toolName: 'get_viewing',
+    action: { kind: 'read', head: '面板查询', verb: '查看', object: '当前文件', target: null },
+    args: {},
+    status: 'success',
+    outcome: {
+      status: 'success',
+      executed: true,
+      message: '发送消息时本端显示的文件：作品/甲.canvas.json',
+      data: { path: '作品/甲.canvas.json', source: 'visible' },
+    },
+  } as const
+  const dispose = render(() => <GenericToolCard item={item} />, host)
+  try {
+    expect(host.querySelector('.fold-label')?.textContent).toBe('面板查询')
+    expect(host.querySelector('.fold-target')?.getAttribute('data-tip')).toBe('查看 当前文件')
+    expect(host.textContent).not.toContain('作品/甲.canvas.json')
+    const fold = host.querySelector('details')!
+    fold.open = true
+    fold.dispatchEvent(new Event('toggle'))
+    expect(host.querySelector('.fold-out')?.textContent).toContain('作品/甲.canvas.json')
+  } finally {
+    dispose()
+    host.remove()
   }
 })
 
@@ -2769,6 +2802,7 @@ describe('子会话与主会话共用流式外壳', () => {
       return { messages: [], steps: [], runs: [], todos: [], nextCursor: null }
     }
 
+    store.setState('activeConversation', 'cv_parent')
     store.openConversationTab('cv_child_legacy', '旧进程成员')
     store.syncViews()
     store.setState({

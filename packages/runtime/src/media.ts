@@ -120,8 +120,9 @@ function spendOf(
  */
 export function makeMediaPort(
   config: QyConfig,
-  onSpend?: (spend: MediaSpend) => void,
+  onSpend?: (spend: MediaSpend, taskId?: string) => void,
   office?: OfficePort,
+  rememberTask?: (task: { taskId: string; provider: string; model: string }) => void,
 ): MediaPort {
   // 端口按一轮执行创建；结果未知或待取回时，本轮只允许恢复该类产物，避免自动重发计费请求。
   const unresolved = new Set<MediaOutput>()
@@ -236,12 +237,19 @@ export function makeMediaPort(
         ...(target.spec ? { spec: target.spec } : {}),
       })
       let receivedImage = false
+      let taskId = call.resumeTaskId
+      const remember = (id: string) => {
+        const task = { taskId: id, provider: target.provider, model: target.model }
+        if (!call.resumeTaskId && id !== taskId) rememberTask?.(task)
+        taskId = id
+        return task
+      }
       let spendReported = false
       const reportSpend = (usage: MediaUsage) => {
         if (spendReported || call.resumeImageResult) return
         spendReported = true
         const spend = spendOf(adapter.spec, usage, type, target)
-        onSpend?.(spend)
+        onSpend?.(spend, taskId)
         call.onSpend?.(spend)
       }
       const transfer = {
@@ -275,10 +283,10 @@ export function makeMediaPort(
           {
             signal,
             ...transfer,
-            onSubmit: (taskId) =>
-              call.onSubmit?.(
-                taskId ? { taskId, provider: target.provider, model: target.model } : undefined,
-              ),
+            onSubmit: (id) => {
+              const task = id ? remember(id) : undefined
+              return call.onSubmit?.(task)
+            },
             ...(type === 'image'
               ? {
                   onImageResult: async (result: MediaImageResult) => {
@@ -288,12 +296,10 @@ export function makeMediaPort(
                   },
                 }
               : {}),
-            ...(call.onTask
-              ? {
-                  onTask: (taskId: string) =>
-                    call.onTask?.({ taskId, provider: target.provider, model: target.model }),
-                }
-              : {}),
+            onTask: (id) => {
+              const task = remember(id)
+              return call.onTask?.(task)
+            },
             ...(call.onStatus ? { onStatus: call.onStatus } : {}),
             ...(call.onRetry ? { onRetry: call.onRetry } : {}),
             ...(call.resumeTaskId ? { resumeTaskId: call.resumeTaskId } : {}),

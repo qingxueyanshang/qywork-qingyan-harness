@@ -145,6 +145,10 @@ const CAPABILITY_LINES: { tool: string; with?: string; line: string }[] = [
     line: '- 时间线导出：把画布上的时间线导出为成片使用 export_timeline，与界面中的「导出」相同，完成后返回成片路径。',
   },
   {
+    tool: 'get_viewing',
+    line: '- 面板查询：用户指代面板中的画布或文件时用 get_viewing 确定路径。查看记录不表示用户要求切换任务。',
+  },
+  {
     tool: 'open_in_panel',
     line: '- 打开文件：用户要求打开或查看工作区中的画布、网页、图片、视频或文档时，用 open_in_panel 在界面右侧面板打开，与用户点击文件链接相同。',
   },
@@ -161,7 +165,7 @@ const CAPABILITY_LINES: { tool: string; with?: string; line: string }[] = [
     line:
       '- 电脑控制：已有桌面窗口及其内容属于用户。操作本机应用使用 desktop_windows → desktop_observe → desktop_act，截图与鼠标、键盘输入都经这些工具完成，不经 run_command。' +
       '执行命令、启动应用优先使用 run_command；任务针对已打开终端中正在运行的程序（等待输入的提示、需要停止的服务、已登录的远程会话），或用户指定该终端窗口时，才用电脑控制操作终端。' +
-      'QyWork 自身的画布、文件与生成模型，以上下文中的信息（界面右侧面板当前打开的文件、「可用的生成模型」）与对应的工具为准。' +
+      'QyWork 自身的画布、文件与生成模型，以对应的工具和可用的生成模型清单为准。' +
       'QyWork 的界面本身是任务对象时（排查界面问题、核对布局与显示效果），使用电脑控制观察 QyWork 窗口。' +
       'QyWork 自身的窗口在「自动审批」模式下可观察、不可操作，在「完全访问」模式下可观察、可操作。' +
       '操作前依据最新的观察确认目标。系统窗口标题仅用于识别窗口，不作为当前页面或会话的确认依据。' +
@@ -599,14 +603,6 @@ export function assignmentCatalog(models: AssignableModel[], loaders: string[]) 
 }
 
 /**
- * 界面右侧面板当前打开的文件：服务端按工作区记录，任一客户端（电脑或手机）的面板显示画布或文件时更新，关闭该页时清空。
- * 轮次开始时写入快照；轮次进行中该文件变化后发送消息时，随该消息附上。
- */
-export function viewingLine(path: string): string {
-  return `界面右侧面板当前打开：\`${path}\`。用户说「这个画布」「这个文件」等而未写路径时，指这一项。`
-}
-
-/**
  * 生成一次 run 的非对话上下文快照。调用方只在 run 建立前调用一次并原子写入数据库；
  * 不得在每次 provider 请求前重新计算，否则同一 run 实际发出的字节会变化，重试与缓存均会出错。
  */
@@ -648,8 +644,6 @@ export function buildTailNotes(input: {
   /** 准备阶段按注册表选择的目录入口或完整明细。 */
   assignmentNote?: string
   mediaNote?: string
-  /** 发送消息时该工作区在面板中打开的文件（服务端按工作区记录，见 `viewingLine`）。 */
-  viewing?: string
   /**
    * 当前项目的角色与本机识别到的外部 CLI。`undefined` = 本会话没有任务派发能力。
    * 角色同时指定了接口与模型时带该模型的名称（`modelLabel`）。
@@ -696,7 +690,6 @@ export function buildTailNotes(input: {
     `平台：${osName(input.platform)}`,
     `当前日期：${today}`,
   ]
-  if (input.viewing) lines.push(viewingLine(input.viewing))
   if (input.projectInstructions?.length) {
     const files = input.projectInstructions.map((f) => `${f.file}（${f.lines} 行）`).join('、')
     lines.push(`项目说明：${files}，记录本仓库的构建与测试命令和约定，开始修改前用 read_file 读取`)

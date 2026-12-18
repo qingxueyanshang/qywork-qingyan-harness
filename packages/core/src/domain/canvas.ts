@@ -218,6 +218,8 @@ export type CanvasNodeState =
   /** `taskId` 供查询与取回，不表示模型服务已创建任务。进度只取自执行阶段和模型服务回执。 */
   | {
       state: 'running'
+      /** 可以停止此次生成的顶层会话。 */
+      ownerConversationId?: string
       startedAt: number
       taskId?: string
       phase?: MediaPhase

@@ -171,7 +171,7 @@ export function makeLoop(
           followUps: async () => {
             const taken = session.opts.followUps?.(conversationId) ?? []
             // 按注入顺序逐条比较：同一变化只随第一条消息告知，之后的消息以更新后的值为基准。
-            const facts = taken.map((f) => changedContext(session, known, f.viewing))
+            const facts = taken.map(() => changedContext(session, known))
             return Promise.all(
               taken.map(async (f, i) => ({
                 id: f.id,

@@ -11,7 +11,13 @@
  *   事件，使界面停留在不完整的状态且没有任何提示。
  */
 
-import type { AgentEvent, ConversationId, EventEnvelope, ResumePosition } from '@qywork/core'
+import type {
+  AgentEvent,
+  ConversationId,
+  EventEnvelope,
+  HelloFrame,
+  ResumePosition,
+} from '@qywork/core'
 
 /** 保留窗口。足以覆盖数分钟的断线；更长的断线应改为全量重新获取。 */
 const RETAIN = 5000
@@ -43,9 +49,10 @@ export interface Subscriber {
    * 当作全订阅时，所有会话的事件都会发送到该客户端，
    * 而客户端会无条件将其写入当前 transcript。
    *
-   * 两种状态都不影响工作区级事件（帧上没有 conversationId 的事件），它们对所有订阅者可见。
+   * 会话订阅不影响工作区级事件。画布中间进度按正在查看的画布另行过滤。
    */
   conversations: Set<ConversationId> | null
+  canvas?: HelloFrame['canvas']
   send(frame: EventEnvelope): void
 }
 
@@ -56,6 +63,20 @@ export interface Subscriber {
  * 补发路径上缺少这一步时，按会话隔离只在其中一条路径上成立。
  */
 function visibleTo(sub: Subscriber, frame: EventEnvelope): boolean {
+  // 只有可见画布需要中间进度。起止通知仍使后台页签失效，结算仍刷新账本。
+  const ev = frame.event
+  if (
+    ev.type === 'canvas.run' &&
+    ev.progress &&
+    sub.canvas !== undefined &&
+    (ev.progress.download || ev.progress.phase || ev.progress.retry)
+  ) {
+    return (
+      sub.canvas?.workspaceId === ev.workspaceId &&
+      typeof sub.canvas.path === 'string' &&
+      sub.canvas.path.toLowerCase() === ev.path.toLowerCase()
+    )
+  }
   // 会话属性属于侧栏列表；未打开会话的客户端也须收到首次命名与后续改名。
   if (!frame.conversationId || frame.event.type === 'conversation.updated') return true
   if (sub.conversations === null) return true // 尚未声明订阅
@@ -88,10 +109,15 @@ export class EventBus {
     return () => this.subscribers.delete(sub.id)
   }
 
-  setSubscription(id: string, conversations: ConversationId[]): void {
+  setSubscription(
+    id: string,
+    conversations: ConversationId[],
+    canvas?: HelloFrame['canvas'],
+  ): void {
     const sub = this.subscribers.get(id)
     if (!sub) return
     sub.conversations = new Set(conversations)
+    sub.canvas = canvas
   }
 
   /**

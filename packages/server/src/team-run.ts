@@ -322,7 +322,11 @@ export async function runBuiltinMember(
                 CanvasPort,
                 canvasPort(
                   deps.canvas,
-                  { id: workspaceId, root: ctx.workspaceRoot },
+                  {
+                    id: workspaceId,
+                    root: ctx.workspaceRoot,
+                    ownerConversationId: ownerConversation,
+                  },
                   deps.browser?.available()
                     ? artRenderOf(deps.browser, ownerConversation, workspaceId, ctx.workspaceRoot)
                     : undefined,

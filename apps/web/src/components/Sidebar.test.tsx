@@ -12,6 +12,48 @@ afterAll(async () => {
   await GlobalRegistrator.unregister()
 })
 
+test.each([true, false])(
+  '首次握手复用在途项目清单，失败才补读，首个请求成功：%s',
+  async (success) => {
+    const store = await import('../lib/store/index.ts')
+    const { render } = await import('solid-js/web')
+    const { Sidebar } = await import('./Sidebar.tsx')
+    const original = store.client.api
+    const connection = store.state.connection
+    const first = Promise.withResolvers<void>()
+    let reads = 0
+    store.client.api = (async (path: string) => {
+      if (path !== '/api/workspaces') throw new Error(path)
+      if (++reads === 1) {
+        await first.promise
+        if (!success) throw new Error('尚未就绪')
+      }
+      return {
+        workspaces: [
+          { id: 'ws_test', rootPath: 'C:/w', name: '已加载', conversations: 0, lastOpenedAt: 1 },
+        ],
+      }
+    }) as typeof original
+    store.setState('connection', 'connecting')
+    const host = document.createElement('div')
+    const dispose = render(() => <Sidebar />, host)
+    try {
+      store.setState('connection', 'ready')
+      expect(reads).toBe(1)
+      first.resolve()
+      await until(
+        () => host.querySelector('.project-name')?.textContent === '已加载',
+        '加载项目清单',
+      )
+      expect(reads).toBe(success ? 1 : 2)
+    } finally {
+      dispose()
+      store.client.api = original
+      store.setState('connection', connection)
+    }
+  },
+)
+
 /**
  * 原始失败形状：切换项目后重新获取的项目清单是新对象，全部项目行重建，光标下的行先失去悬停底色，
  * 再按过渡重新淡入。
@@ -127,9 +169,7 @@ test('侧栏移除当前项目：取消、拒绝、重复确认与成功切换�
         nextCursor: null,
         live: { runId: null, seq: 0, request: null },
       }
-    if (path.endsWith('/commands')) return { commands: [] }
-    if (path.endsWith('/queue')) return { queue: [] }
-    if (path.endsWith('/goal')) return { goal: null }
+    if (path.endsWith('/queue')) return { commands: [], goal: null, queue: [] }
     if (path.endsWith('/context')) return { context: null }
     throw new Error(`意外请求：${path}`)
   }) as typeof store.client.api

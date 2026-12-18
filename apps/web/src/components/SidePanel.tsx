@@ -24,6 +24,7 @@ import {
   setSidePanel,
   setState,
   sidePanel,
+  state,
   togglePanelMax,
   workbenches,
   workbenchKey,
@@ -317,7 +318,7 @@ export default function SidePanel() {
     const page = sidePanel()
     if (page !== null && typeof page === 'object') return `tab:${page.tab}`
     const ws = workspace()?.id
-    return page !== null && ws ? `${page}:${ws}` : undefined
+    return page !== null && ws ? `${page}:${ws}:${state.activeConversation ?? ''}` : undefined
   }
   /** 正在显示的可多开的页，由 `HoldSwitch` 的显示项决定，最多比当前页晚 `SLOW_MS`。 */
   const [shownTab, setShownTab] = createSignal<string | null>(null)
@@ -472,7 +473,7 @@ export default function SidePanel() {
            * 文件树的数据已更新而这些状态仍是旧值，点击不产生任何响应。
            *
            * 逐项清除不可行：那需要维护一份全部局部状态的清单，每新增一个 signal 都可能遗漏。
-           * 重新挂载是唯一不会遗漏的做法。`openFile` 不在此处，由 `activateWorkspace` 清除。
+           * 重新挂载是唯一不会遗漏的做法。`openFile` 随会话恢复。
            *
            * 切换到固定页签时保留上一页，新页的代码与首次读取完成后在同一次更新中替换。上一页是可多开的页时，
            * 该页保持显示（`shownTab`），内置浏览器的网页随之保留在原位。

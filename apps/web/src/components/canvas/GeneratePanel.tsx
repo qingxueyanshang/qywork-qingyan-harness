@@ -65,6 +65,7 @@ import {
   openFileInPanel,
   openSettings,
   quoteCard,
+  state,
   workspace,
 } from '../../lib/store/index.ts'
 import { AnchoredMenu } from '../AnchoredMenu.tsx'
@@ -343,8 +344,8 @@ export function GeneratePanel(props: {
   const nodeId = props.node.id
   const apply = props.apply
   let saved = props.node.prompt
-  /** 本卡片未提交的提示词草稿按工作区与路径隔离。 */
-  const key = `qywork.canvas.card:${workspace()?.id ?? ''}:${props.view.path}:${nodeId}`
+  /** 草稿只属于编辑它的会话，提交后的提示词随画布共享。 */
+  const key = `qywork.canvas.card:${workspace()?.id ?? ''}:${state.activeConversation ?? ''}:${props.view.path}:${nodeId}`
   /**
    * 未提交的草稿与其所依据的提示词。依据的提示词已被修改时（模型或另一端编辑）丢弃草稿：
    * 恢复后失焦即提交，会覆盖该修改。
@@ -373,6 +374,10 @@ export function GeneratePanel(props: {
       : null
   }
   const running = () => props.state?.state === 'running'
+  const otherSession = () => {
+    const owner = props.state?.state === 'running' && props.state.ownerConversationId
+    return !!owner && owner !== state.activeConversation
+  }
   /** 停止请求尚未返回：停止键禁用，避免重复撤销。 */
   const [stopping, setStopping] = createSignal(false)
   const [stopNotice, setStopNotice] = createSignal<string | null>(null)
@@ -394,7 +399,7 @@ export function GeneratePanel(props: {
     disposed = true
   })
   const stop = async () => {
-    if (stopping()) return
+    if (stopping() || otherSession()) return
     const sequence = ++stopSequence
     const current = () => !disposed && sequence === stopSequence
     setStopNotice(null)
@@ -717,9 +722,7 @@ export function GeneratePanel(props: {
       const source = previewSource()
       if (!source) return ''
       // 只有 404 是文件不存在；连接失败与其他状态码按实际情况报告。
-      const res = await fetch(fileUrlOf(props.view, source.path), { cache: 'no-store' }).catch(
-        () => null,
-      )
+      const res = await fetch(fileUrlOf(props.view, source.path)).catch(() => null)
       if (!res) return '无法读取文件：连接失败'
       if (res.status === 404) return '文件不存在'
       if (!res.ok) return `无法读取文件：HTTP ${res.status}`
@@ -1103,47 +1106,41 @@ export function GeneratePanel(props: {
     if (ops.length) void props.apply(ops)
   }
 
-  // 模型、参数或输入数量变化时重新查询价格。
+  // 只在计价条件变化时查询，平移、缩放与文档刷新不重复询价。
+  const quoteKey = createMemo(() =>
+    JSON.stringify([model()?.provider, model()?.id, props.node.output, activeParams(), roles()]),
+  )
   let quoteSeq = 0
   createEffect(
-    on(
-      () =>
-        JSON.stringify([
-          model()?.provider,
-          model()?.id,
-          props.node.params,
-          edges().map((e) => e.role),
-        ]),
-      () => {
-        const m = model()
-        const mine = ++quoteSeq
+    on(quoteKey, () => {
+      const m = model()
+      const mine = ++quoteSeq
+      setPrice(null)
+      const output = props.node.output
+      // 使用对话模型的类别按 token 计价，发送前无法估算。
+      if (!m || isChatOutput(output)) {
         setPrice(null)
-        const output = props.node.output
-        // 使用对话模型的类别按 token 计价，发送前无法估算。
-        if (!m || isChatOutput(output)) {
-          setPrice(null)
-          return
-        }
-        const timer = setTimeout(() => {
-          const roles = edges().map((e) => e.role)
-          void quoteCard({
-            output,
-            provider: m.provider,
-            model: m.id,
-            params: activeParams(),
-            inputs: {
-              images: roles.filter((r) => r !== 'video' && r !== 'audio').length,
-              videos: roles.filter((r) => r === 'video').length,
-              audios: roles.filter((r) => r === 'audio').length,
-            },
-          }).then(
-            (q) => mine === quoteSeq && setPrice(q),
-            () => mine === quoteSeq && setPrice(null),
-          )
-        }, 300)
-        onCleanup(() => clearTimeout(timer))
-      },
-    ),
+        return
+      }
+      const timer = setTimeout(() => {
+        const roles = edges().map((e) => e.role)
+        void quoteCard({
+          output,
+          provider: m.provider,
+          model: m.id,
+          params: activeParams(),
+          inputs: {
+            images: roles.filter((r) => r !== 'video' && r !== 'audio').length,
+            videos: roles.filter((r) => r === 'video').length,
+            audios: roles.filter((r) => r === 'audio').length,
+          },
+        }).then(
+          (q) => mine === quoteSeq && setPrice(q),
+          () => mine === quoteSeq && setPrice(null),
+        )
+      }, 300)
+      onCleanup(() => clearTimeout(timer))
+    }),
   )
 
   const InputTile = (p: { edge: ReturnType<typeof mediaInputsOf>[number] }) => (
@@ -1434,8 +1431,12 @@ export function GeneratePanel(props: {
             aria-label={stopping() ? '正在请求停止' : '停止'}
             aria-busy={stopping()}
             aria-describedby={stopping() || stopNotice() ? `canvas-stop-${nodeId}` : undefined}
-            data-tip={stopNotice() ?? '暂停等待；支持取消时撤销任务'}
-            disabled={stopping()}
+            data-tip={
+              otherSession()
+                ? '请在发起生成的会话中停止'
+                : (stopNotice() ?? '暂停等待；支持取消时撤销任务')
+            }
+            disabled={stopping() || otherSession()}
             onClick={() => void stop()}
           >
             <Show when={stopping()} fallback={<IconStop size={16} />}>

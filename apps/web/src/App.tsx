@@ -181,7 +181,7 @@ export function App() {
   closeOnBack(() => settingsPage() !== null, closeSettings)
   closeOnBack(accountOpen, () => setAccountOpen(false))
   closeOnBack(squareOpen, () => setSquareOpen(false))
-  // 面板显示画布或文件时上报给电脑，发送消息时由服务端附上（手机发出的消息同样带上电脑上打开的画布）。
+  // 同步本会话最近查看的文件，供其他客户端发送消息时查询。
   watchViewing()
   // 设置页或插件工作台把指令送入输入框时（`askInChat`），窄屏上收起遮挡输入框的抽屉与覆盖全屏的面板，
   // 否则文字写入被遮挡的输入框，获得焦点后弹出的键盘也覆盖在面板上。

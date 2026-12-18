@@ -434,15 +434,18 @@ export function observeModelCatalog(): () => void {
     if (modelCatalog() || modelCatalogLoading()) void reloadModelCatalog()
   }
   return createRoot((dispose) => {
-    createEffect(
-      on(
-        () => state.connection === 'ready',
-        (ready) => {
-          if (ready) refresh()
-        },
-        { defer: true },
-      ),
-    )
+    let connected = state.connection === 'ready'
+    createEffect((wasReady: boolean) => {
+      const ready = state.connection === 'ready'
+      if (ready && !wasReady) {
+        // 登录页与画布在握手前即可读取目录。首次只补读失败的请求，重连才重新取已加载的目录。
+        if (!connected && modelCatalogLoading()) return false
+        if (modelCatalogError()) void reloadModelCatalog()
+        else if (connected) refresh()
+        connected = true
+      }
+      return ready
+    }, connected)
     createEffect(on(configChange, refresh, { defer: true }))
     return dispose
   })

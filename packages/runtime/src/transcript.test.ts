@@ -33,7 +33,12 @@ import {
   settleToolStep,
   upsertWorkspace,
 } from '@qywork/store'
-import { buildHistory, stepsToUnits, stepsToWireMessages } from './transcript.ts'
+import {
+  buildHistory,
+  latestContextSnapshot,
+  stepsToUnits,
+  stepsToWireMessages,
+} from './transcript.ts'
 
 const noAttachments = async (content: string) => content
 
@@ -528,6 +533,41 @@ describe('历史装配', () => {
     expect(first[3]!.content).toBe('第二轮')
     expect(first[4]!.content).toBe('## 记忆索引\n- no-repeat\n- second')
     expect(first[5]!.content).toBe('第三轮')
+    store.close()
+  })
+
+  test('旧快照与注入通知中的面板提示不再回放或补回，用户引用的同一句话保留', async () => {
+    const { store, conv, ask, run } = fixture()
+    const line =
+      '界面右侧面板当前打开：`日影.canvas.json`。用户说「这个画布」「这个文件」等而未写路径时，指这一项。'
+    const r = run(ask('继续时间有纹'), [
+      { group: 'workspaceState', content: `工作区：W\n${line}\n平台：Windows` },
+    ])
+    appendStep(store, {
+      runId: r.id,
+      seq: 1,
+      kind: 'user',
+      payload: { kind: 'user', notice: true },
+      content: line,
+    })
+    appendStep(store, {
+      runId: r.id,
+      seq: 2,
+      kind: 'user',
+      payload: { kind: 'user', notice: true },
+      content: `模型清单\n\n${line}`,
+    })
+    const m = ask(line)
+    expect(latestContextSnapshot(store, conv.id)?.segments[0]?.content).toBe(
+      '工作区：W\n平台：Windows',
+    )
+    const history = await buildHistory(store, conv.id, m, noAttachments)
+    expect(history.map((h) => h.content)).toEqual([
+      '工作区：W\n平台：Windows',
+      '继续时间有纹',
+      '模型清单',
+      line,
+    ])
     store.close()
   })
 

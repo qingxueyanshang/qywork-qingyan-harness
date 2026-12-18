@@ -1,7 +1,7 @@
 /** 生成与联网搜索花费的记账。 */
 
 import type { AgentEvent, ConversationId, MediaSpend, RunId } from '@qywork/core'
-import { appendRunMedia, recordUsage } from '@qywork/store'
+import { recordMediaUsage } from '@qywork/store'
 import type { SessionState } from './types.ts'
 
 /**
@@ -15,22 +15,10 @@ export function recordMediaSpend(
   conversationId: ConversationId,
   spend: MediaSpend,
   emit: (e: AgentEvent) => void,
+  taskId?: string,
 ): void {
-  const store = session.opts.store
-  recordUsage(store, {
-    kind: 'media',
-    runId,
-    conversationId,
-    workspaceId: session.workspaceId,
-    model: spend.model,
-    provider: spend.kind,
-    inputTokens: 0,
-    outputTokens: 0,
-    cost: spend.cost,
-    currency: spend.currency,
-    occurredAt: spend.at,
-  })
-  appendRunMedia(store, runId, spend)
+  const owner = { runId, conversationId, workspaceId: session.workspaceId }
+  if (recordMediaUsage(session.opts.store, owner, spend, taskId) !== runId) return
   const spends = session.mediaSpends.get(runId)
   if (!spends) return
   session.mediaSpends.set(runId, [...spends, spend])

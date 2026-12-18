@@ -268,7 +268,10 @@ import { MEDIA_TOOLS, retrieveMediaTool } from './generate.ts'
 import { readHistoryTool } from './history.ts'
 import { OfficePort } from './office/port.ts'
 import { officeTools } from './office.ts'
-import { openInPanelTool } from './panel.ts'
+import { getViewingTool, openInPanelTool } from './panel.ts'
+
+export { ViewingPort } from './panel.ts'
+
 import { installPluginTool } from './plugin-install.ts'
 import { squareTool } from './square/tool.ts'
 import { stopSubagentTool } from './stop-subagent.ts'
@@ -393,7 +396,7 @@ function builtinCandidates(ports: Ports, opts: BuiltinOptions): ToolSpec[] {
     ...(media && ports.get(OfficePort)?.videoDecoder === true ? [captureCanvasFrameTool] : []),
     // 面板由界面打开：没有界面呈现本会话时调用没有效果（B5）。画布端口只由服务端提供给有界面的会话。
     ...(user && ports.has(CanvasPort) ? [openInPanelTool] : []),
-    ...(user ? [personalizeTool, petTool] : []),
+    ...(user ? [getViewingTool, personalizeTool, petTool] : []),
     createScheduleTool,
     listSchedulesTool,
     deleteScheduleTool,

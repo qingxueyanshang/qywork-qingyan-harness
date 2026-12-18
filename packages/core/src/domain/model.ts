@@ -1224,11 +1224,8 @@ export interface FollowUp {
    * `payload.origin`，开始新一轮时写入 `messages.origin`。
    */
   origin?: 'subagent' | 'workflow' | 'command'
-  /**
-   * 发送时该工作区最近在面板中查看的文件（服务端按工作区记录，任一客户端的面板显示画布或文件时更新）。开始新一轮时写入上下文快照；
-   * 注入当前轮次时与本轮已知的值不同才告知模型。
-   */
-  viewing?: string
+  /** 发送时的会话面板快照，只供 get_viewing 读取。 */
+  viewing?: { path: string; source: 'visible' | 'recent' }
 }
 
 /**

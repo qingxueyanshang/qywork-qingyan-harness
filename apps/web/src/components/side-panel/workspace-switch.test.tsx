@@ -28,9 +28,9 @@ const browserTab = (id: string, url: string) => ({
   createdSeq: 1,
 })
 const SAVED = {
-  ws_many_a: {
+  ws_many_a: { tabs: [browserTab('bt_1', 'http://a.test/')], page: null },
+  'ws_many_a/cv_ws_many_a': {
     tabs: [
-      browserTab('bt_1', 'http://a.test/'),
       { id: 'preview-1', kind: 'preview', title: 'p', url: 'about:blank', createdSeq: 2 },
       {
         id: 'canvas-a.canvas.json',
@@ -44,9 +44,9 @@ const SAVED = {
     ],
     page: { tab: 'bt_1' },
   },
-  ws_many_b: {
+  ws_many_b: { tabs: [browserTab('bt_2', 'http://b.test/')], page: null },
+  'ws_many_b/cv_ws_many_b': {
     tabs: [
-      browserTab('bt_2', 'http://b.test/'),
       {
         id: 'canvas-b.canvas.json',
         kind: 'canvas',
@@ -198,6 +198,7 @@ test('各类页都显示过之后反复切换项目，含连续切换：每次�
   const B = { id: 'ws_many_b', rootPath: 'C:/b', name: 'b' }
   stubApi(store, [A, B])
   store.setWorkspace({ id: A.id, root: A.rootPath, name: A.name })
+  store.setState('activeConversation', `cv_${A.id}`)
 
   const { createSignal, Show } = await import('solid-js')
   const { render } = await import('solid-js/web')

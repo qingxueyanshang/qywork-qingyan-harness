@@ -14,6 +14,7 @@ import {
   listMessages,
   listSchedules,
   recordFileRead,
+  rememberMediaTask,
   updateGoal,
 } from '@qywork/store'
 import {
@@ -161,8 +162,15 @@ export function makeToolContext(
               MediaPort,
               makeMediaPort(
                 session.opts.config,
-                (spend) => recordMediaSpend(session, runId, conversationId, spend, emit),
+                (spend, taskId) =>
+                  recordMediaSpend(session, runId, conversationId, spend, emit, taskId),
                 session.ports.get(OfficePort) ?? undefined,
+                (task) =>
+                  rememberMediaTask(
+                    store,
+                    { workspaceId: session.workspaceId, conversationId, runId },
+                    task,
+                  ),
               ),
             ),
           ]

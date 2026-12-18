@@ -555,45 +555,27 @@ export async function reloadActiveConversation(): Promise<void> {
             }),
           )
         }),
+      // 辅助状态一次传输，仍逐项保护请求期间已经到达的实时更新。读取失败由历史页报告并重试。
       client
-        .api<{ goal: Goal | null }>(`/api/conversations/${id}/goal`, {
-          signal: lease.controller.signal,
-        })
-        // 目标与队列读取失败时整次加载失败，由历史记录的报错与重试显示：
-        // 按空处理会使已设定的目标与排队的消息从界面上消失，且没有任何提示。
-        .then((r) => r.goal)
-        .then((goal) => {
-          if (current() && state.goal === initialGoal)
-            setState(
-              produce((s) => {
-                s.goal = goal
-              }),
-            )
-        }),
-      client
-        .api<{ queue: FollowUp[] }>(`/api/conversations/${id}/queue`, {
-          signal: lease.controller.signal,
-        })
-        .then((r) => r.queue)
-        .then((queue) => {
-          if (
-            current() &&
-            state.followUps === initialQueue &&
-            state.followUps.length === initialQueueLength
-          ) {
-            setState('followUps', queue)
-          }
-        }),
-      // 读取失败同样使整次加载失败，理由同队列：按空处理时正在运行的后台命令从界面上消失。
-      client
-        .api<{ commands: BackgroundCommand[] }>(`/api/conversations/${id}/commands`, {
-          signal: lease.controller.signal,
-        })
-        .then((r) => {
-          // 请求期间已有实时快照写入时，较早发起的读取不得覆盖它。
-          if (current() && state.backgroundCommands === initialCommands) {
-            setState('backgroundCommands', r.commands)
-          }
+        .api<{ queue: FollowUp[]; goal: Goal | null; commands: BackgroundCommand[] }>(
+          `/api/conversations/${id}/queue`,
+          {
+            signal: lease.controller.signal,
+          },
+        )
+        .then(({ goal, queue, commands }) => {
+          if (!current()) return
+          const sameGoal = state.goal === initialGoal
+          const sameQueue =
+            state.followUps === initialQueue && state.followUps.length === initialQueueLength
+          const sameCommands = state.backgroundCommands === initialCommands
+          setState(
+            produce((s) => {
+              if (sameGoal) s.goal = goal
+              if (sameQueue) s.followUps = queue
+              if (sameCommands) s.backgroundCommands = commands
+            }),
+          )
         }),
     ])
   } catch (error) {

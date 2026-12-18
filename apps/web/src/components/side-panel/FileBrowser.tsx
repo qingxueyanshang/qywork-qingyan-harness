@@ -140,7 +140,12 @@ export function FileBrowser() {
   // 打开文件时同步选中并展开祖先目录；后续点击目录仍由 selected 决定高亮。
   createEffect(
     on(fileRevealRequest, (request) => {
-      if (!request || request.workspaceId !== ws) return
+      if (
+        !request ||
+        request.workspaceId !== ws ||
+        request.conversationId !== state.activeConversation
+      )
+        return
       setSelected({ path: request.path, kind: 'file' })
       setQuery('')
       setRootOpen(true)

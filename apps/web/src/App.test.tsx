@@ -298,9 +298,7 @@ describe('连接恢复', () => {
           return { conversations: [{ id, title: '第一条' }], seq: 0 }
         if (path.includes('/history?')) return history.promise
         if (path.endsWith('/context')) return context.promise
-        if (path.endsWith('/commands')) return { commands: [] }
-        if (path.endsWith('/queue')) return { queue: [] }
-        if (path.endsWith('/goal')) return { goal: null }
+        if (path.endsWith('/queue')) return { commands: [], goal: null, queue: [] }
         throw new Error(path)
       }) as typeof client.api
       store.setWorkspace(null)
@@ -399,9 +397,7 @@ describe('连接恢复', () => {
           nextCursor: null,
           live: { runId: null, seq: 0, request: null },
         }
-      if (path.endsWith('/commands')) return { commands: [] }
-      if (path.endsWith('/queue')) return { queue: [] }
-      if (path.endsWith('/goal')) return { goal: null }
+      if (path.endsWith('/queue')) return { commands: [], goal: null, queue: [] }
       if (path.endsWith('/context')) return { context: null }
       throw new Error(path)
     }) as typeof store.client.api
@@ -519,9 +515,7 @@ test('快速切换会话时保持已确认的布局，重复选择不重新获�
       })
     }
     if (path.endsWith('/context')) return { context: null } as T
-    if (path.endsWith('/goal')) return { goal: null } as T
-    if (path.endsWith('/queue')) return { queue: [] } as T
-    if (path.endsWith('/commands')) return { commands: [] } as T
+    if (path.endsWith('/queue')) return { commands: [], goal: null, queue: [] } as T
     throw new Error(`未预期请求：${path}`)
   }
   store.setWorkspace(null)

@@ -875,17 +875,16 @@ describe('生成模型清单与参数表', () => {
         '视频：1 个，没有默认模型，须写明 provider 与 model；generate_video',
       )
       expect(snapshot).not.toContain('clip/old')
-      expect(changedContext(state, plan.known, undefined)).toBeNull()
+      expect(changedContext(state, plan.known)).toBeNull()
       const rows = cfg.providers.qwen!.media!
       rows['clip/new'] = rows['clip/old']!
       delete rows['clip/old']
-      const changed = changedContext(state, plan.known, 'board.canvas.json')
+      const changed = changedContext(state, plan.known)
       expect(plan.known.mediaVersion).not.toBe(version)
       expect(changed).toContain('clip/new')
       expect(changed).not.toContain('clip/old')
       expect(changed).not.toContain('prompt_extend')
-      expect(changed).toContain('board.canvas.json')
-      expect(changedContext(state, plan.known, 'board.canvas.json')).toBeNull()
+      expect(changedContext(state, plan.known)).toBeNull()
       expect(plan.contextSnapshot[0]!.content).toBe(snapshot)
       const ctx = makeToolContext(
         state,

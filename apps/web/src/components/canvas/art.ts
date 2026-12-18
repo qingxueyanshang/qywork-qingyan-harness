@@ -420,7 +420,7 @@ export function artPoster(url: string): Promise<Blob> {
 }
 
 async function renderPoster(url: string): Promise<Blob> {
-  const res = await fetch(url, { cache: 'no-store' })
+  const res = await fetch(url)
   if (!res.ok) throw new Error(`页面读取失败：${res.status}`)
   const html = await res.text()
   const page = await loadArtPage(html, url)

@@ -84,6 +84,7 @@ import {
   PetPort,
   PluginPort,
   redactSecrets,
+  ViewingPort,
 } from '@qywork/tools'
 import { personalizationPort, petPort } from './appearance.ts'
 import { artRenderOf, canvasPort } from './canvas/port.ts'
@@ -101,6 +102,7 @@ function topLevelPorts(
   conversationId: ConversationId,
   runProvider: string | undefined,
   officePorts: Awaited<ReturnType<typeof officePortsOf>>,
+  viewing: (previous: number) => FollowUp['viewing'] = () => undefined,
 ): Ports {
   // 子 agent 与后台命令的回执可能在本轮结束较长时间之后才到达，此时该 Session 已经 dispose：
   // 投递经由会话级路径，与用户发送消息使用同一个函数。
@@ -118,6 +120,7 @@ function topLevelPorts(
     })
   }
   return new Ports([
+    provide(ViewingPort, viewing),
     // 任务派发通道只提供给顶层会话。成员会话（`team-run.ts`）不提供，因此成员会话中
     // 不注册 `subagent` 工具：子 agent 再派发任务没有终止条件。
     provide(
@@ -184,7 +187,7 @@ function topLevelPorts(
             CanvasPort,
             canvasPort(
               deps.canvas,
-              { id: ws.id, root: ws.rootPath },
+              { id: ws.id, root: ws.rootPath, ownerConversationId: conversationId },
               deps.browser?.available()
                 ? artRenderOf(deps.browser, conversationId, ws.id, ws.rootPath)
                 : undefined,
@@ -284,8 +287,8 @@ export async function startRun(
   deps: Omit<CommandDeps, 'ws'>,
   attachments?: Attachment[],
   source?: RoundSource,
-  /** 发送时界面右侧面板显示的工作区文件，写入本轮的上下文快照。 */
-  viewing?: string,
+  /** 消息发送时的面板快照，只供查询。 */
+  viewing?: FollowUp['viewing'],
 ): Promise<void> {
   /*
    * 占位与检查必须在同一个同步步骤中完成：只检查不占位时，此处到 `runs.register()`
@@ -423,15 +426,27 @@ export async function startRun(
           log.warn('cloud', `同步云端价格失败，沿用已保存的价格：${String(err)}`)
         })
       }
+      const views: FollowUp['viewing'][] = source ? [] : [viewing]
       session = new Session({
         store: deps.store,
         config: deps.config,
         content: deps.content,
         workspaceRoot: ws.rootPath,
         signal: controller.signal,
-        ports: topLevelPorts(deps, ws, conversationId, runProvider, await officePortsOf(deps)),
-        // 本会话排入的回执与「调整方向」消息在工具步骤结束后注入。
-        followUps: (id) => deps.runs.takeSteered(id),
+        ports: topLevelPorts(
+          deps,
+          ws,
+          conversationId,
+          runProvider,
+          await officePortsOf(deps),
+          (previous) => views[views.length - 1 - previous],
+        ),
+        followUps: (id) => {
+          const taken = deps.runs.takeSteered(id)
+          // 多条消息可能同时送达。没有文件的用户消息也占一位，防止错取上一条的文件。
+          for (const item of taken) if (!item.origin) views.push(item.viewing)
+          return taken
+        },
       })
 
       for await (const ev of session.ask(content, conversationId, {
@@ -439,7 +454,6 @@ export async function startRun(
         ...(attachments?.length ? { attachments } : {}),
         // 由回执启动的一轮，消息行必须标明投递方：界面据此渲染为回执行，而不是用户气泡。
         ...(source?.kind === 'receipt' ? { origin: source.origin } : {}),
-        ...(viewing ? { viewing } : {}),
         startedAt,
       })) {
         // 并非所有事件都带 runId（git.state / file.changed 是工作区级的），

@@ -23,12 +23,13 @@ export function ArtView(props: {
   h: number
   z: number
   live: boolean
+  visible: boolean
   register: (live: ArtLive | null) => void
 }) {
   const [html] = createResource(
     () => (props.live ? props.url : null),
     async (url) => {
-      const res = await fetch(url, { cache: 'no-store' })
+      const res = await fetch(url)
       if (!res.ok) throw new Error(`页面读取失败：${res.status}`)
       return loadArtPage(await res.text(), url)
     },
@@ -39,6 +40,7 @@ export function ArtView(props: {
       fallback={
         <Bitmap
           kind="art"
+          visible={props.visible}
           src={props.url}
           width={props.w * props.z * window.devicePixelRatio}
           height={props.h * props.z * window.devicePixelRatio}

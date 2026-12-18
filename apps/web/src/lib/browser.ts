@@ -14,10 +14,11 @@ import { createSignal, untrack } from 'solid-js'
 import { tauriInvoke, tauriListen } from './store/shell.ts'
 
 /**
- * 界面可见的一个页面。与 Rust `TabView` 结构相同：只有 id / 地址 / 标题 / 工作区 / 创建序号 / 缩放比例 /
+ * 界面可见的一个页面。与 Rust `TabView` 结构相同：包含 id / 地址 / 标题 / 工作区 / 会话 / 创建序号 / 缩放比例 /
  * 能否后退与前进 / 打开它的页 / 是否隐藏。
  */
 export interface NativeTab {
+  conversationId?: string | null
   tabId: string
   url: string
   title: string

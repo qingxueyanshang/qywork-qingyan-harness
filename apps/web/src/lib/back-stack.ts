@@ -3,7 +3,7 @@
  *
  * - 浮层打开时压入一条浏览记录（地址不变），后退时关闭最上层的浮层。
  * - 浮层以其他方式关闭（关闭按钮、遮罩、Esc）时撤回它的记录：不撤回时，下一次后退只消耗这条记录，看起来没有反应。
- *   撤回经 `history.back()` 完成，随之到达的 `popstate` 不再关闭浮层（`skip`）。
+ *   撤回经 `history.back()` 完成，随之到达的 `popstate` 不再关闭浮层。
  * - 只在窄屏启用：宽屏的面板与侧栏并排显示，不是浮层，鼠标侧键后退不应收起它们。打开时判定一次。
  * - 页面嵌在云端网页的 iframe 中时，iframe 内压入的记录同样位于浏览器的会话历史中，后退先回退 iframe 内的记录。
  */
@@ -16,28 +16,42 @@ interface Layer {
 }
 
 const stack: Layer[] = []
-/** 待忽略的 `popstate` 次数：撤回记录时由本模块发起的后退。 */
-let skip = 0
+/** 浏览器已压入的层数。撤回是异步的，其间打开新层须等后退落定再压入，否则会越过新记录。 */
+let depth = 0
+let retreating = false
 
-globalThis.addEventListener?.('popstate', () => {
-  if (skip > 0) {
-    skip -= 1
+function syncHistory(): void {
+  if (retreating) return
+  if (depth > stack.length) {
+    retreating = true
+    history.back()
     return
   }
-  stack.pop()?.close()
+  while (depth < stack.length) {
+    history.pushState(history.state, '')
+    depth++
+  }
+}
+
+globalThis.addEventListener?.('popstate', () => {
+  if (!depth) return
+  depth--
+  if (retreating) {
+    retreating = false
+    syncHistory()
+  } else stack.pop()?.close()
 })
 
 /** 压入一层，返回撤回函数；该层已由后退关闭时撤回不做任何事。 */
 function push(close: () => void): () => void {
   const layer: Layer = { close }
   stack.push(layer)
-  history.pushState(history.state, '')
+  syncHistory()
   return () => {
     const i = stack.indexOf(layer)
     if (i < 0) return
     stack.splice(i, 1)
-    skip += 1
-    history.back()
+    syncHistory()
   }
 }
 

@@ -192,8 +192,15 @@ describe('画布服务：写入', () => {
     const root = await workspace(withNodes(1))
     const { svc, events } = service()
     const id = (await onDisk(root)).nodes[0]!.id
-    await svc.docs.apply(root, PATH, [{ op: 'update', id, x: 5 }])
-    expect(events).toEqual([{ type: 'file.changed', runId: null, changes: [] }])
+    const { step } = await svc.docs.apply(root, PATH, [{ op: 'update', id, x: 5 }])
+    expect(events).toEqual([
+      {
+        type: 'file.changed',
+        runId: null,
+        changes: [],
+        canvas: { path: PATH, revision: step.after },
+      },
+    ])
     await svc.docs.apply(root, PATH, [{ op: 'update', id, x: 5 }])
     expect(events).toHaveLength(1)
   })
@@ -722,7 +729,7 @@ describe('画布服务：时间线导出', () => {
       { op: 'add_timeline', ref: '$t', name: '粗剪', x: 0, y: 400, clips: [] },
       { op: 'add_file', ref: '$v', path: 'generated/a.mp4', x: 0, y: 0 },
     ])
-    const ws = { id: 'w1', root }
+    const ws = { id: 'w1', root, ownerConversationId: 'cv_export' }
     expect((await failure(svc.exports.requestExport(ws, PATH, refs.$t!))).message).toBe(
       '时间线中没有片段',
     )
@@ -735,7 +742,13 @@ describe('画布服务：时间线导出', () => {
     const requests = () => events.filter((e) => e.type === 'canvas.export')
     await until(() => requests().length > 0, '向界面发出导出请求')
     expect(requests()).toEqual([
-      { type: 'canvas.export', workspaceId: 'w1', path: PATH, nodeId: refs.$t! },
+      {
+        type: 'canvas.export',
+        workspaceId: 'w1',
+        ownerConversationId: 'cv_export',
+        path: PATH,
+        nodeId: refs.$t!,
+      },
     ])
     const id = await svc.exports.exportStart(root, PATH, refs.$t!)
     expect((await failure(svc.exports.exportStart(root, PATH, refs.$t!))).status).toBe(409)

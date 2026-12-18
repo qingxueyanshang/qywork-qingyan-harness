@@ -6,7 +6,8 @@
  */
 
 import type { ConversationId } from '../domain/ids.ts'
-import type { Attachment, PermissionMode } from '../domain/model.ts'
+import type { Attachment, FollowUp, PermissionMode } from '../domain/model.ts'
+import type { SharedPanelTab } from './events.ts'
 import type { BrowserPresentation, BrowserUnavailableReason } from './native-browser.ts'
 import type { DesktopGrant } from './native-desktop.ts'
 
@@ -52,6 +53,7 @@ export interface HelloFrame {
   resume?: ResumePosition
   /** 只订阅这些会话的事件，以节省手机流量；不传时订阅全部。 */
   subscribe?: ConversationId[]
+  canvas?: SubscribeCommand['canvas']
 }
 
 /** 客户端在某条事件流上停留的位置。`streamId` 来自 `HelloOkFrame`。 */
@@ -84,6 +86,8 @@ export interface HelloOkFrame {
    * 快照与增量经由同一个连接，才不存在先后顺序不确定的窗口。
    */
   busyConversations: ConversationId[]
+  /** 截至 currentSeq 的共享页签。只发给建立连接的客户端。 */
+  panelTabs: SharedPanelTab[]
   capabilities: ServerCapabilities
   /**
    * 发出本帧时服务端的时钟（epoch ms）。客户端据此得出本机与服务端的时差，把事件与快照中的
@@ -253,6 +257,8 @@ export interface SendMessageCommand {
   conversationId: ConversationId
   content: string
   attachments?: Attachment[]
+  /** 发送端显示或收起前的文件。没有本端记录时省略，当前页不是文件时显式传 null。 */
+  viewing?: FollowUp['viewing'] | null
   /** 不传时使用会话当前模型。 */
   model?: string
   /**
@@ -282,6 +288,8 @@ export interface InterruptConversationCommand {
 export interface SubscribeCommand {
   type: 'subscribe'
   conversationIds: ConversationId[]
+  /** 当前可见的画布。null 不接收中间进度，未声明时接收全部。 */
+  canvas?: { workspaceId: string; path: string } | null
 }
 
 export interface SetModelCommand {

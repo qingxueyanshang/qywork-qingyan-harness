@@ -120,6 +120,7 @@ function project(list: NativeTab[], close: (tabId: string) => Promise<unknown>):
       title: labelOf(t),
       url: t.url,
       workspaceId: t.workspaceId,
+      ...(t.conversationId ? { conversationId: t.conversationId } : {}),
       createdSeq: t.createdSeq,
       ...(t.openerTabId ? { opener: t.openerTabId } : {}),
     })),
@@ -147,7 +148,7 @@ export function navigateRemotePage(
 }
 
 /** 新建后待切换到的页：服务端的清单可能先于新建的响应到达，也可能在其后到达，两处都检查。 */
-let showWhenListed: { workspaceId: string; tabId: string } | null = null
+const showWhenListed = new Map<string, { workspaceId: string; conversationId: string | null }>()
 
 /**
  * 服务端推送的页签清单（`browser.tabs`），只在桌面外壳以外的客户端采用：桌面外壳读取宿主的推送。
@@ -167,10 +168,11 @@ export function projectRemoteTabs(list: readonly BrowserTabView[]): void {
     })),
     closeRemotePage,
   )
-  const pending = showWhenListed
-  if (pending && list.some((t) => t.tabId === pending.tabId)) {
-    showWhenListed = null
-    showPanelTab(pending.workspaceId, pending.tabId)
+  for (const tab of list) {
+    const pending = showWhenListed.get(tab.tabId)
+    if (!pending) continue
+    showWhenListed.delete(tab.tabId)
+    showPanelTab(pending.workspaceId, tab.tabId, pending.conversationId)
   }
 }
 
@@ -195,18 +197,20 @@ export function createRemotePage(url: string | undefined, hidden = false): Promi
 export async function openBrowserTab(url?: string): Promise<void> {
   // 没有当前工作区时页面没有归属，宿主也会拒绝。
   const workspaceId = workspace()?.id
+  const conversationId = state.activeConversation
   if (!workspaceId) return
   if (!isDesktopShell()) {
     const tab = await createRemotePage(url)
-    if (tabs().some((t) => t.tabId === tab.tabId)) showPanelTab(workspaceId, tab.tabId)
-    else showWhenListed = { workspaceId, tabId: tab.tabId }
+    if (tabs().some((t) => t.tabId === tab.tabId))
+      showPanelTab(workspaceId, tab.tabId, conversationId)
+    else showWhenListed.set(tab.tabId, { workspaceId, conversationId })
     return
   }
   const tab = await openBrowserPage(url, workspaceId)
   const list = await listBrowserTabs()
   project(list, closeBrowserPage)
   if (list.some((t) => t.tabId === tab.tabId && t.workspaceId === workspaceId)) {
-    showPanelTab(workspaceId, tab.tabId)
+    showPanelTab(workspaceId, tab.tabId, conversationId)
   }
 }
 
@@ -268,7 +272,11 @@ export function openLinkInPanel(url: string): void {
     }
     const target = local ?? url
     const open = tabs().find(
-      (t) => !t.hidden && t.workspaceId === ws.id && comparableUrl(t.url) === comparableUrl(target),
+      (t) =>
+        !t.hidden &&
+        t.workspaceId === ws.id &&
+        (!t.conversationId || t.conversationId === state.activeConversation) &&
+        comparableUrl(t.url) === comparableUrl(target),
     )
     if (open) {
       showPanelTab(ws.id, open.tabId)
@@ -294,7 +302,10 @@ export function openLinkInPanel(url: string): void {
   if (ws && browserReady()) {
     const target = local ?? url
     const open = tabs().find(
-      (t) => t.workspaceId === ws.id && comparableUrl(t.url) === comparableUrl(target),
+      (t) =>
+        t.workspaceId === ws.id &&
+        (!t.conversationId || t.conversationId === state.activeConversation) &&
+        comparableUrl(t.url) === comparableUrl(target),
     )
     if (open) {
       showPanelTab(ws.id, open.tabId)

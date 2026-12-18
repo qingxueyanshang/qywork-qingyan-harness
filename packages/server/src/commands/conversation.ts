@@ -7,7 +7,7 @@ import { reject } from './reject.ts'
 export const conversationCommands = handlers({
   subscribe: {
     handle(cmd, deps) {
-      deps.bus.setSubscription(deps.ws.data.id, cmd.conversationIds)
+      deps.bus.setSubscription(deps.ws.data.id, cmd.conversationIds, cmd.canvas)
     },
   },
 

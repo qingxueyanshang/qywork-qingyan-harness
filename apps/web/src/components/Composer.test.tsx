@@ -36,8 +36,10 @@ async function mountComposer(maximized = true, empty: () => boolean = () => true
   const { render } = await import('solid-js/web')
   const { Composer } = await import('./Composer.tsx')
   const store = await import('../lib/store/index.ts')
-  store.setPanelMaximized(maximized)
+  if (!store.workspace()) store.setWorkspace({ id: 'ws_composer', root: 'C:/work', name: 'work' })
   if (!store.state.activeConversation) store.setState('activeConversation', 'cv_composer')
+  store.openPanel('files')
+  store.setPanelMaximized(maximized)
   // ModelPicker 挂载时会获取一次目录；本测试只测试停靠交互，不应依赖本地服务是否启动。
   const originalApi = store.client.api
   store.client.api = async <T,>(path: string, init?: RequestInit) => {
@@ -545,7 +547,12 @@ test('选中 /new 只填入命令；写下要求后提交，新建会话并把�
     if (path === '/api/conversations' && init?.method === 'POST') {
       created.push(path)
       return {
-        conversation: { id: 'cv_slash_opened', provider: 'test', model: 'test-model' },
+        conversation: {
+          id: 'cv_slash_opened',
+          workspaceId: store.workspace()?.id,
+          provider: 'test',
+          model: 'test-model',
+        },
       } as T
     }
     if (path === '/api/models') return mountedApi.call(store.client, path, init) as Promise<T>

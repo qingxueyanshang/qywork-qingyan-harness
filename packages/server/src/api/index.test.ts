@@ -1776,6 +1776,21 @@ describe('工具清单', () => {
   })
 })
 
+test('会话切换时队列、后台命令与目标由一次请求返回', async () => {
+  const d = deps()
+  const cv = createConversation(d.store, {
+    workspaceId: d.wsId as never,
+    provider: 'p',
+    model: 'm',
+  })
+  const queue = [{ id: 'q_a', content: '继续' }]
+  const commands = [{ id: 'cmd_b' }]
+  d.runs.queueOf = () => queue as never
+  d.commands.listOf = () => commands as never
+  const res = await call(`/api/conversations/${cv.id}/queue`, undefined, d)
+  expect(await res?.json()).toEqual({ queue, commands, goal: null })
+})
+
 describe('会话历史分页接口', () => {
   test('一条请求返回完整轮次并给出下一页游标', async () => {
     const d = deps()

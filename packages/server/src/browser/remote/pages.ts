@@ -16,7 +16,13 @@ export function browserTabsOf(bridge: BrowserBridge | null): BrowserTabView[] {
   return bridge
     .tabs()
     .filter((t) => !t.hidden)
-    .map((t) => ({ tabId: t.tabId, url: t.url, title: t.title, workspaceId: t.workspaceId }))
+    .map((t) => ({
+      tabId: t.tabId,
+      url: t.url,
+      title: t.title,
+      workspaceId: t.workspaceId,
+      ...(t.conversationId ? { conversationId: t.conversationId } : {}),
+    }))
 }
 
 /** 宿主连接、断开与页面变化时发布 `browser.tabs`，返回注销函数。 */

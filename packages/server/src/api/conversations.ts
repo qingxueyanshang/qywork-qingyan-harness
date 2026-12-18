@@ -790,9 +790,13 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
       if (!page) return json({ error: 'after 不是本会话的主请求' }, 422)
       return json(page)
     }
-    // 排队中的跟进消息。刷新与重连之后卡片据此重建；与 `queue.changed` 同源，
-    // 均读取 `RunManager` 中的同一份队列，快照与增量因此不会不一致。
-    if (convMatch[2] === 'queue') return json({ queue: d.runs.queueOf(id) })
+    // 切换、刷新与重连共用一次辅助快照。三项与各自的实时通知同源，不等待历史与上下文计算。
+    if (convMatch[2] === 'queue')
+      return json({
+        queue: d.runs.queueOf(id),
+        commands: d.commands.listOf(id),
+        goal: currentGoal(d.store, id),
+      })
     // 正在后台运行的命令。与 `commands.changed` 同源，均读取同一张任务表。
     if (convMatch[2] === 'commands') return json({ commands: d.commands.listOf(id) })
     if (convMatch[2] === 'board') {

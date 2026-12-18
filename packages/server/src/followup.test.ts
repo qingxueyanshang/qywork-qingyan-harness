@@ -26,7 +26,6 @@ import {
   appendMessage,
   appendStep,
   ContentStore,
-  clearViewing,
   contentPathFor,
   createConversation,
   createGoal,
@@ -58,19 +57,19 @@ function usage() {
   return { input_tokens: 10, output_tokens: 5, input_tokens_details: { cached_tokens: 0 } }
 }
 
-/** 一轮工具调用。使用 `list_dir`：只读、不修改工作区、参数简单。 */
-function toolTurn(callId: string): string {
+/** 一轮工具调用，默认只读取目录。 */
+function toolTurn(callId: string, name = 'list_dir', args: object = { path: '.' }): string {
   return sse([
     { type: 'response.created', response: { id: 'resp_tool' } },
     {
       type: 'response.output_item.added',
       output_index: 0,
-      item: { type: 'function_call', id: 'fc_1', call_id: callId, name: 'list_dir' },
+      item: { type: 'function_call', id: 'fc_1', call_id: callId, name },
     },
     {
       type: 'response.function_call_arguments.delta',
       item_id: 'fc_1',
-      delta: JSON.stringify({ path: '.' }),
+      delta: JSON.stringify(args),
     },
     { type: 'response.output_item.done', output_index: 0, item: { type: 'function_call' } },
     {
@@ -690,29 +689,159 @@ describe('注入时告知已变化的上下文', () => {
     }
   }, 30_000)
 
-  test('工作区在面板中打开的文件（客户端面板上报，服务端记录）：写入本轮快照；轮次中改看另一个文件后发送的消息附上新文件', async () => {
+  test('临时查看另一部作品后继续生成：传给模型的任务和素材保持不变，显式查询才返回另一画布', async () => {
     const cv = conversation()
-    const held = gate(toolTurn('call_v1'))
-    script = [held.turn, ok(textTurn('好。'))]
     const sock = socket()
+    const current = '时间有纹.canvas.json'
+    const other = '一寸日影.canvas.json'
+    const inputs = Array.from({ length: 24 }, (_, i) => `时间有纹/原画${i + 1}.png`)
+    appendMessage(store, {
+      conversationId: cv,
+      role: 'user',
+      content: `使用 ${current}，每三张原画生成一段视频：${inputs.join('、')}`,
+    })
+    setViewing(store, cv, other)
+    script = [ok(textTurn('正在制作。'))]
+    await send(
+      cv,
+      'continue',
+      '继续生成视频',
+      { viewing: { path: other, source: 'visible' } },
+      sock,
+    )
+    await idle(cv)
+    const first = JSON.stringify(sentMessages(bodies[0]!))
+    expect(first).toContain(current)
+    for (const input of inputs) expect(first).toContain(input)
+    expect(first).not.toContain(other)
+    script = [ok(toolTurn('ref', 'get_viewing', {})), ok(textTurn('已找到参考画布。'))]
+    await send(
+      cv,
+      'reference',
+      '仅参考右边画布的风格',
+      { viewing: { path: other, source: 'visible' } },
+      sock,
+    )
+    await idle(cv)
+    expect(bodies[1]).not.toContain(other)
+    expect(bodies[2]).toContain(other)
+    expect(bodies[2]).toContain(current)
+    const history = await buildHistory(store, cv, null, async (text) => text)
+    expect(history.filter((m) => JSON.stringify(m).includes(other)).map((m) => m.role)).toEqual([
+      'tool',
+    ])
+  }, 30000)
 
-    // 消息本身不带文件：手机发出的消息同样附上电脑上打开的画布。
-    setViewing(store, workspaceId, '作品/甲/甲_第五版.canvas.json')
-    await send(cv, 'req-v0', '批量生成这个画布', {}, sock)
+  test('同项目两会话：未查询不发送路径，按需查询只返回本会话发送时的文件', async () => {
+    const other = conversation()
+    const cv = conversation()
+    const sock = socket()
+    setViewing(store, cv, '甲.canvas.json')
+    setViewing(store, other, '乙.canvas.json')
+    const held = gate(toolTurn('v0', 'get_viewing', {}))
+    script = [held.turn, ok(textTurn('已查看。'))]
+    await send(cv, 'req-v0', '这个画布叫什么？', {}, sock)
     await waitFor((e) => e.type === 'run.started')
-    setViewing(store, workspaceId, '作品/乙/乙.canvas.json')
-    await send(cv, 'req-v1', '这个也一样', { steer: true }, sock)
+    setViewing(store, cv, '丙.canvas.json')
     held.release()
     await idle(cv)
+    expect(bodies).toHaveLength(2)
+    expect(bodies[0]).toContain('get_viewing')
+    expect(bodies[0]).not.toContain('甲.canvas.json')
+    expect(bodies[1]).toContain('甲.canvas.json')
+    expect(bodies[1]).toContain('recent')
+    for (const body of bodies) {
+      expect(body).not.toContain('乙.canvas.json')
+      expect(body).not.toContain('丙.canvas.json')
+      expect(body).not.toContain('界面右侧面板当前打开')
+    }
+  }, 30000)
 
-    const first = JSON.stringify(sentMessages(bodies[0] ?? ''))
-    expect(first).toContain('界面右侧面板当前打开：`作品/甲/甲_第五版.canvas.json`')
-    const after = sentMessages(bodies[1] ?? '')
-    const at = after.findIndex((m) => text(m).includes('这个也一样'))
-    expect(text(after[at + 1])).toContain('界面右侧面板当前打开：`作品/乙/乙.canvas.json`')
-    // 记录按工作区保存，本文件的用例共用一个工作区。
-    clearViewing(store, workspaceId, '作品/乙/乙.canvas.json')
-  }, 30_000)
+  test('执行中追加消息只更新查询快照，当前显示优先于最近记录，未查询时历史不含路径', async () => {
+    const cv = conversation()
+    const sock = socket()
+    const held = gate(toolTurn('v1'))
+    script = [held.turn, ok(toolTurn('v2', 'get_viewing', {})), ok(textTurn('已查看。'))]
+    await send(
+      cv,
+      'v1',
+      '继续制作之前的视频',
+      { viewing: { path: '甲.canvas.json', source: 'visible' } },
+      sock,
+    )
+    await waitFor((e) => e.type === 'run.started')
+    setViewing(store, cv, '丙.canvas.json')
+    await send(
+      cv,
+      'v2',
+      '查看右侧文件',
+      { steer: true, viewing: { path: '乙.canvas.json', source: 'visible' } },
+      sock,
+    )
+    held.release()
+    await idle(cv)
+    expect(bodies).toHaveLength(3)
+    expect(bodies[1]).toContain('查看右侧文件')
+    expect(bodies[1]).not.toContain('乙.canvas.json')
+    expect(bodies[2]).toContain('乙.canvas.json')
+    expect(bodies[2]).toContain('visible')
+    expect(bodies[2]).not.toContain('丙.canvas.json')
+    const history = await buildHistory(store, cv, null, async (text) => text)
+    expect(JSON.stringify(history)).not.toContain('甲.canvas.json')
+    expect(JSON.stringify(history.filter((m) => m.role !== 'tool'))).not.toContain('乙.canvas.json')
+  }, 30000)
+
+  test('手机收起后连续追加两条消息，各自查询发送时记录，不取其他端的最近文件', async () => {
+    const cv = conversation()
+    const sock = socket()
+    const held = gate(toolTurn('start'))
+    script = [
+      held.turn,
+      ok(toolTurn('last', 'get_viewing', {})),
+      ok(toolTurn('prior', 'get_viewing', { previous: 1 })),
+      ok(textTurn('已对照。')),
+    ]
+    await send(cv, 'start', '对照素材', {}, sock)
+    await waitFor((e) => e.type === 'run.started')
+    setViewing(store, cv, '电脑.canvas.json')
+    await send(
+      cv,
+      'mobile1',
+      '先看这个画布',
+      { steer: true, viewing: { path: '手机甲.canvas.json', source: 'recent' } },
+      sock,
+    )
+    await send(
+      cv,
+      'mobile2',
+      '和这个画布对比',
+      { steer: true, viewing: { path: '手机乙.canvas.json', source: 'recent' } },
+      sock,
+    )
+    held.release()
+    await idle(cv)
+    expect(bodies).toHaveLength(4)
+    expect(bodies[1]).not.toContain('手机甲.canvas.json')
+    expect(bodies[1]).not.toContain('手机乙.canvas.json')
+    expect(bodies[2]).toContain('手机乙.canvas.json')
+    expect(bodies[2]).toContain('recent')
+    expect(bodies[2]).not.toContain('手机甲.canvas.json')
+    expect(bodies[3]).toContain('手机甲.canvas.json')
+    expect(bodies.join('')).not.toContain('电脑.canvas.json')
+  }, 30000)
+
+  test('没有面板文件时不沿用旧记录，也不从同项目其他会话读取', async () => {
+    const other = conversation(),
+      cv = conversation()
+    setViewing(store, other, '乙.canvas.json')
+    setViewing(store, cv, '旧.txt')
+    script = [ok(toolTurn('none', 'get_viewing', {})), ok(textTurn('没有。'))]
+    await send(cv, 'none', '面板里有什么？', { viewing: null }, socket())
+    await idle(cv)
+    expect(bodies[1]).toContain('没有可供查询的面板文件')
+    expect(bodies[1]).not.toContain('旧.txt')
+    expect(bodies[1]).not.toContain('乙.canvas.json')
+  }, 30000)
 })
 
 describe('队列卡片上的两个操作', () => {
@@ -1094,6 +1223,34 @@ describe('手动压缩占用会话', () => {
       await idle(cv)
     }
   }, 30_000)
+
+  test('压缩期间排队的消息：正文和摘要不包含面板路径，查询仍对应发送时的文件', async () => {
+    const cv = longConversation()
+    const held = gate(textTurn('整理完毕。'))
+    script = [held.turn, ok(toolTurn('view_after', 'get_viewing', {})), ok(textTurn('已读取。'))]
+    const sock = socket()
+    const running = compact(cv, sock)
+    try {
+      await until(() => bodies.length === 1, '摘要请求到达', 10000)
+      setViewing(store, cv, '发送时.canvas.json')
+      await send(cv, 'queued-view', sock)
+      setViewing(store, cv, '后来.canvas.json')
+      held.release()
+      await running
+      await waitFor((e) => e.type === 'run.started')
+      await idle(cv)
+      expect(getConversation(store, cv)?.compactionManifest).not.toBeNull()
+      expect(bodies).toHaveLength(3)
+      expect(bodies[0]).not.toContain('发送时.canvas.json')
+      expect(bodies[1]).not.toContain('发送时.canvas.json')
+      expect(bodies[2]).toContain('发送时.canvas.json')
+      expect(bodies.join('')).not.toContain('后来.canvas.json')
+    } finally {
+      held.release()
+      await running
+      await idle(cv)
+    }
+  }, 30000)
 
   test('压缩正常结束后，期间排队的消息发起下一轮', async () => {
     const cv = longConversation()

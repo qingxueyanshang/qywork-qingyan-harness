@@ -66,6 +66,35 @@ test('后退依次关闭最上层；以关闭按钮关闭时撤回记录，随�
   expect(closed).toEqual(['设置', '设置'])
 })
 
+test('抽屉中从画布列表转入面板，撤回完成后再登记新层，切换会话不退出页面', async () => {
+  const { layer, counts } = await setup(true)
+  const closed: string[] = []
+  const drawer = layer('抽屉', closed),
+    picker = layer('列表', closed),
+    panel = layer('画布', closed)
+  let backs = 0
+  history.back = () => {
+    backs++
+  }
+  const pop = () => window.dispatchEvent(new PopStateEvent('popstate'))
+  drawer.setOpen(true)
+  picker.setOpen(true)
+  picker.setOpen(false)
+  panel.setOpen(true)
+  expect(backs).toBe(1)
+  expect(counts().pushes).toBe(2)
+  pop()
+  expect(counts().pushes).toBe(3)
+  panel.setOpen(false)
+  drawer.setOpen(false)
+  expect(backs).toBe(2)
+  pop()
+  expect(backs).toBe(3)
+  pop()
+  expect(closed).toEqual([])
+  expect(backs).toBe(counts().pushes)
+})
+
 test('宽屏不压入记录', async () => {
   const { layer, counts } = await setup(false)
   const closed: string[] = []

@@ -125,7 +125,13 @@ export class CanvasExports {
       }
       request = fresh
       this.exportRequests.set(key, request)
-      this.deps.publish({ type: 'canvas.export', workspaceId: ws.id, path: rel, nodeId })
+      this.deps.publish({
+        type: 'canvas.export',
+        workspaceId: ws.id,
+        ...(ws.ownerConversationId ? { ownerConversationId: ws.ownerConversationId } : {}),
+        path: rel,
+        nodeId,
+      })
     }
     const waiting = request.done
     if (!signal) return waiting

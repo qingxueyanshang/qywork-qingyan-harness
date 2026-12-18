@@ -77,9 +77,42 @@ function helloDeps(
     announceGit: () => {},
     announceDesktopTarget: () => {},
     announceBrowserTabs: () => {},
-    announcePanelTabs: () => {},
+    panelTabs: () => [],
   }
 }
+
+test('重连只向新连接发送页签快照，补发不再先关闭后打开同一页', () => {
+  const bus = new EventBus()
+  const sock = fakeSocket()
+  const opened = {
+    id: 'canvas-a',
+    kind: 'canvas' as const,
+    title: '甲',
+    path: 'a',
+    workspaceId: 'w',
+    conversationId: c1,
+  }
+  bus.publish(delta('a'), c1)
+  bus.publish({
+    type: 'panel.tabs',
+    closed: { id: opened.id, workspaceId: 'w', conversationId: c1 },
+  })
+  bus.publish({ type: 'panel.tabs', opened })
+  bus.publish(delta('b'), c1)
+  handleHello(
+    sock.ws,
+    {
+      type: 'hello',
+      token: 'tk',
+      origin: 'mobile',
+      resume: { streamId: bus.streamId, lastSeq: 1 },
+    },
+    { ...helloDeps(bus), panelTabs: () => [opened] },
+  )
+  expect(sock.ok()).toMatchObject({ panelTabs: [opened], resync: false })
+  expect(sock.backlog().map((f) => f.seq)).toEqual([4])
+  expect(bus.currentSeq).toBe(4)
+})
 
 function shake(
   bus: EventBus,

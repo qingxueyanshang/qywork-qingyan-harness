@@ -96,14 +96,18 @@ export function Sidebar(props: { needsProject?: boolean; onClose?: () => void })
    */
   const workspaceById = createMemo(() => new Map(workspaces().map((w) => [w.id, w])))
 
+  let connected = state.connection === 'ready'
   createEffect((wasReady: boolean) => {
     const ready = state.connection === 'ready'
     if (ready && !wasReady) {
+      // 首次握手与清单请求并行。等首次请求结束，只重试失败的请求；断线重连仍须刷新。
+      if (!connected && known.loading) return false
       setError(null)
-      void refetchWorkspaces()
+      if (connected || known.error) void refetchWorkspaces()
+      connected = true
     }
     return ready
-  }, state.connection === 'ready')
+  }, connected)
 
   /**
    * 左栏显示的当前项目、会话列表与当前会话。切换项目时新项目的列表在 upsert 返回前为空，

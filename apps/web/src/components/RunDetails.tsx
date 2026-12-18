@@ -28,7 +28,7 @@ import { LoadState } from './settings/LoadState.tsx'
  * 会话流每轮末尾的读数条已逐轮显示耗时、用量、命中率、金额与停止原因。
  *
  * 合计取自账本，不由 runs 相加得出：账本（`usage_ledger`）按会话 id 记录该会话产生的每一笔费用，
- * 包括轮次之间的压缩摘要调用；由 runs 相加会遗漏这部分。
+ * 包括手动画布生成与轮次之间的压缩摘要调用；由 runs 相加会遗漏这部分。
  *
  * 卡片分为两列：读数列（本会话、耗时、工具、轮次）与上下文列（趋势、缓存、浏览）。面板较宽时两列并排，各自伸展到面板底部；
  * 较窄时两列的卡片按 `order` 交错排为一列（`run.css` 的容器查询）。
@@ -37,7 +37,7 @@ export default function RunDetails() {
   // 只合并同一会话的连续刷新；切换会话不等待。
   const key = createRefreshKey(
     () => state.activeConversation as ConversationId | null,
-    ledgerRevision,
+    () => `${ledgerRevision()}:${state.canvasUsageVersion}`,
   )
 
   const [runData, { refetch: refetchRuns }] = createResource(key, async (k) =>

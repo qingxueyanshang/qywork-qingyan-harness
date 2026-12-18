@@ -27,7 +27,7 @@ import {
 } from './settings.ts'
 import { isDesktopShell, tauriInvoke } from './shell.ts'
 import { beginRoundDraft, hasRun, isRunning, prepayBusy, setState, state } from './state.ts'
-import { setOpenFile, setWorkspace, type WorkspaceInfo, workspace } from './ui.ts'
+import { setWorkspace, viewingAtSend, type WorkspaceInfo, workspace } from './ui.ts'
 import { reloadActiveConversation } from './views/history.ts'
 import { syncViews } from './views/subscription.ts'
 
@@ -88,7 +88,7 @@ let selection = 0
 /**
  * 把前端的当前项目换为 `info`。项目、会话列表、打开的文件、分支状态与当前会话在同一批更新中替换，
  * 面板不会在新项目下先渲染上一项目的会话。`conversationId` 为 null 时不打开任何会话。
- * 打开的文件与分支状态只在项目确实变化时清空：upsert 响应到达时以同一项目再次调用，
+ * 分支状态只在项目确实变化时清空：upsert 响应到达时以同一项目再次调用，
  * 此前用户在新项目中打开的文件不应被关闭。
  */
 function switchTo(
@@ -98,7 +98,6 @@ function switchTo(
 ): Promise<void> {
   return batch(() => {
     if (workspace()?.id !== info?.id) {
-      setOpenFile(null)
       setState('git', null)
     }
     setWorkspace(info)
@@ -136,8 +135,7 @@ function switchTo(
  *
  * 等待期间又切换到其他项目时，本次的响应不再写入（`activation`），较早的响应不覆盖较晚的选择。
  *
- * 打开的文件同样须清空，理由相同：它是上一个项目中的相对路径。保留时新项目中
- * 通常没有该文件，面板会显示无法取得内容的空白区域，而旁边的文件树已属于新项目。
+ * 面板的打开文件按项目与会话读取。
  * 面板中「展开了哪些目录 / 选中了哪一行 / 正在查看哪个 diff」不在此处清除：
  * 它们是面板的局部状态，由 `SidePanel` 按项目 id 整体重新挂载处理（见该处注释）。
  *
@@ -650,9 +648,11 @@ export function sendMessage(content: string, attachments?: Attachment[], steer =
   // 不应要求额外输入文字。
   if (!id || (!content.trim() && !attachments?.length)) return false
   const requestId = newRequestId()
+  const viewing = viewingAtSend()
   if (
     !client.send({
       type: 'message.send',
+      ...(viewing !== undefined ? { viewing } : {}),
       clientRequestId: requestId,
       conversationId: id as never,
       content,

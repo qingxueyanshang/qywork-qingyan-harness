@@ -56,7 +56,14 @@ import {
   pickOf,
   sizeField,
 } from './docs.ts'
-import { type CanvasStates, type CanvasTask, type CardAt, keyOf, type RunEntry } from './states.ts'
+import {
+  type CanvasStates,
+  type CanvasTask,
+  type CardAt,
+  keyOf,
+  type RunEntry,
+  runningState,
+} from './states.ts'
 
 /** 云端生成结果的保留时长，期满后结果文件删除。 */
 const CLOUD_RESULT_RETENTION_MS = 7 * 24 * 3600_000
@@ -168,11 +175,16 @@ export interface CanvasRunsDeps extends Pick<CanvasDocsDeps, 'publish'> {
   updating?(): boolean
   /** 按配置撤销远端任务，见 `CanvasRuns.cancelTask`。只在服务端装配时提供。 */
   cancelTask?: CanvasCancelTask
+  /** 已受理任务的原发起会话，取回与重启时从用量账本读取。 */
+  taskOwner?(
+    workspaceId: string,
+    task: Pick<CanvasTask, 'provider' | 'model' | 'taskId'>,
+  ): string | undefined
 }
 
 /**
- * 运行或取回的计费归属由调用方提供：界面发起时使用服务端创建的端口（花费记为不属于任何轮次），
- * Agent 发起时使用其本轮的生成端口（花费计入本轮）。
+ * 发起时由端口登记计费归属：手动生成不属于对话轮次，Agent 生成计入发起轮次。
+ * 取回沿用已登记的任务归属。
  */
 export interface CanvasRunOptions {
   media: MediaPort
@@ -473,17 +485,35 @@ export class CanvasRuns {
    * 成功时该版本改为指向产物，多张图像对应多个版本；没有可取回的结果时删除该版本（`settleRun`）。
    * 取得任务号或图片来源之后，停止、查询被拒绝或进程退出均可取回。
    */
-  async run(
+  run(
     ws: CanvasWorkspace,
     path: string,
     nodeId: string,
     opts: CanvasRunOptions,
+    ops: CanvasOp[] = [],
   ): Promise<{ done: Promise<CanvasRunResult> }> {
-    const { rel, key, node, doc, running } = await this.target(ws, path, nodeId)
+    return this.docs.startCard(ws.root, path, nodeId, () =>
+      this.startRun(ws, path, nodeId, opts, ops),
+    )
+  }
+
+  private async startRun(
+    ws: CanvasWorkspace,
+    path: string,
+    nodeId: string,
+    opts: CanvasRunOptions,
+    ops: CanvasOp[],
+  ) {
+    const target = await this.target(ws, path, nodeId)
+    const { rel, key, running } = target
     if (running) {
       if (opts.join) return { done: this.joined(running, opts.signal) }
       throw new CanvasFailure('该卡片正在生成', 409)
     }
+    // 先判定运行归属再提交草稿，拒绝的重复请求不能修改已运行卡片的内容。
+    const doc = ops.length ? (await this.docs.apply(ws.root, path, ops)).doc : target.doc
+    const node = ops.length ? doc.nodes.find((n) => n.id === nodeId) : target.node
+    if (node?.type !== 'generate') throw new CanvasFailure('只有生成节点能运行', 422)
     if (opts.rejectPending && node.versions.some((v) => v.path.endsWith(TASK_SUFFIX)))
       throw new CanvasFailure('已有待取回版本，请使用 retrieve_canvas，不要重复提交生成', 409)
     const inputs: CanvasMade['inputs'] = []
@@ -563,17 +593,11 @@ export class CanvasRuns {
         signal: this.signalFor(entry),
         onSubmit: () => {
           entry.requestSent = true
-          this.deps.publish({
-            type: 'canvas.run',
-            workspaceId: ws.id,
-            path: rel,
-            nodeId,
-            state: 'running',
-          })
+          this.progress(entry, rel, nodeId)
         },
-        onStatus: (status) => this.advance(entry, ws, rel, nodeId, status),
-        onRetry: (retry) => this.retrying(entry, ws, rel, nodeId, retry),
-        onDownload: (received, total) => this.downloading(entry, ws, rel, nodeId, received, total),
+        onStatus: (status) => this.advance(entry, rel, nodeId, status),
+        onRetry: (retry) => this.retrying(entry, rel, nodeId, retry),
+        onDownload: (received, total) => this.downloading(entry, rel, nodeId, received, total),
         onSpend: (spend) => {
           facts.cost = spend.cost
           facts.currency = spend.currency
@@ -604,7 +628,7 @@ export class CanvasRuns {
           // 有任务号的生成停止时按任务号撤销（`cancel`）：视频，以及经由云端的出图与音频（云端撤销尚未发往上游的任务，
           // 已发往上游的答复已开始）。使用对话模型的类别没有任务号。
           if (taskId && !isChatOutput(node.output))
-            this.submitted(entry, ws, rel, nodeId, {
+            this.submitted(entry, rel, nodeId, {
               taskId,
               provider,
               model,
@@ -700,13 +724,25 @@ export class CanvasRuns {
    * 取回已有图片结果或视频任务：只查询与下载，不再提交。`versionId` 缺省时取当前版本，当前版本不是任务记录时取最新的任务记录版本。
    * 该卡正在等待另一个任务时只结束那次本地等待（`release`）。远端已失败或结果已过期时删除该版本与任务记录。
    */
-  async retrieve(
+  retrieve(
     ws: CanvasWorkspace,
     path: string,
     nodeId: string,
     versionId: string | undefined,
     opts: CanvasRunOptions,
   ): Promise<{ done: Promise<CanvasRunResult> }> {
+    return this.docs.startCard(ws.root, path, nodeId, () =>
+      this.startRetrieve(ws, path, nodeId, versionId, opts),
+    )
+  }
+
+  private async startRetrieve(
+    ws: CanvasWorkspace,
+    path: string,
+    nodeId: string,
+    versionId: string | undefined,
+    opts: CanvasRunOptions,
+  ) {
     const { rel, key, node, running } = await this.target(ws, path, nodeId)
     const tasks = node.versions.filter((v) => v.path.endsWith(TASK_SUFFIX))
     const version =
@@ -718,24 +754,34 @@ export class CanvasRuns {
     if (running?.record?.key === keyOf(ws.root, version.path)) {
       return { done: this.joined(running, opts.signal) }
     }
-    if (running) await this.release(running, `改为取回版本 ${version.id}`)
+    if (running) {
+      this.requireOwner(running, ws.ownerConversationId)
+      await this.release(running, `改为取回版本 ${version.id}`)
+    }
 
     const facts: RunFacts = {
       action: 'retrieve',
       start: new Date().toISOString(),
       version: version.id,
     }
+    const task = await this.docs.readTask(ws.root, version.path)
+    const owner = task && this.deps.taskOwner?.(ws.id, task)
     opts.signal?.throwIfAborted()
-    const entry = this.begin(key, ws, rel, nodeId, 'retrieve')
+    const entry = this.begin(
+      key,
+      owner ? { ...ws, ownerConversationId: owner } : ws,
+      rel,
+      nodeId,
+      'retrieve',
+    )
     entry.version = version.id
     entry.record = { path: version.path, key: keyOf(ws.root, version.path) }
     const done = this.settleRun(key, ws, rel, nodeId, facts, async () => {
       if (!(await this.isFile(ws.root, version.path))) {
         return { ok: false, message: `任务记录已不存在：${version.path}`, pending: false }
       }
-      const task = await this.docs.readTask(ws.root, version.path)
       if (task && !isChatOutput(node.output))
-        this.submitted(entry, ws, rel, nodeId, {
+        this.submitted(entry, rel, nodeId, {
           taskId: task.taskId,
           provider: task.provider,
           model: task.model,
@@ -748,9 +794,9 @@ export class CanvasRuns {
         roots: ws.root,
         media: opts.media,
         signal: this.signalFor(entry),
-        onStatus: (status) => this.advance(entry, ws, rel, nodeId, status),
-        onRetry: (retry) => this.retrying(entry, ws, rel, nodeId, retry),
-        onDownload: (received, total) => this.downloading(entry, ws, rel, nodeId, received, total),
+        onStatus: (status) => this.advance(entry, rel, nodeId, status),
+        onRetry: (retry) => this.retrying(entry, rel, nodeId, retry),
+        onDownload: (received, total) => this.downloading(entry, rel, nodeId, received, total),
         onSpend: (spend) => {
           facts.cost = spend.cost
           facts.currency = spend.currency
@@ -860,6 +906,11 @@ export class CanvasRuns {
     })
   }
 
+  private requireOwner(entry: RunEntry, conversationId?: string) {
+    if (entry.ownerConversationId && entry.ownerConversationId !== conversationId)
+      throw new CanvasFailure('请在发起生成的会话中停止', 409)
+  }
+
   private begin(
     key: string,
     ws: CanvasWorkspace,
@@ -872,50 +923,38 @@ export class CanvasRuns {
     if (this.states.running.has(key)) throw new CanvasFailure('该卡片正在生成', 409)
     const entry: RunEntry = {
       workspaceId: ws.id,
+      ...(ws.ownerConversationId ? { ownerConversationId: ws.ownerConversationId } : {}),
       startedAt: Date.now(),
       action,
       stop: new AbortController(),
     }
     this.states.running.set(key, entry)
     this.states.failures.delete(key)
-    this.deps.publish({
-      type: 'canvas.run',
-      workspaceId: ws.id,
-      path: rel,
-      nodeId,
-      state: 'running',
-    })
+    this.progress(entry, rel, nodeId)
     return entry
   }
 
-  /** 任务号落盘后即可对外读取，不必等待生成结束或首次查询返回。 */
-  private submitted(
-    entry: RunEntry,
-    ws: CanvasWorkspace,
-    rel: string,
-    nodeId: string,
-    task: CanvasTask,
-  ): void {
-    entry.task = task
-    entry.requestSent = true
-    if (task.versionId) entry.version = task.versionId
+  private progress(entry: RunEntry, path: string, nodeId: string) {
     this.deps.publish({
       type: 'canvas.run',
-      workspaceId: ws.id,
-      path: rel,
+      workspaceId: entry.workspaceId,
+      path,
       nodeId,
       state: 'running',
+      progress: runningState(entry),
     })
   }
 
+  /** 任务号落盘后即可对外读取，不必等待生成结束或首次查询返回。 */
+  private submitted(entry: RunEntry, rel: string, nodeId: string, task: CanvasTask): void {
+    entry.task = task
+    entry.requestSent = true
+    if (task.versionId) entry.version = task.versionId
+    this.progress(entry, rel, nodeId)
+  }
+
   /** 执行阶段变化时通知界面；任务记录本身不代表模型服务已受理。 */
-  private advance(
-    entry: RunEntry,
-    ws: CanvasWorkspace,
-    rel: string,
-    nodeId: string,
-    status: string,
-  ): void {
+  private advance(entry: RunEntry, rel: string, nodeId: string, status: string): void {
     const phase = taskPhase(status)
     if (!phase || phase === entry.phase) return
     if (phase === 'submitting' && !entry.task && !entry.phase && entry.requestSent) return
@@ -925,46 +964,26 @@ export class CanvasRuns {
       delete entry.download
       delete entry.downloadSent
     }
-    this.deps.publish({
-      type: 'canvas.run',
-      workspaceId: ws.id,
-      path: rel,
-      nodeId,
-      state: 'running',
-    })
+    this.progress(entry, rel, nodeId)
   }
 
   /**
    * 请求被拒绝后的重试等待（`MediaCall.onRetry`），生成与取回共用：记在运行条目上供卡片显示，发送一条 `canvas.run`。
    * 取回的重试来自云端一侧（经由云端的任务在云端被上游拒绝后重试）。
    */
-  private retrying(
-    entry: RunEntry,
-    ws: CanvasWorkspace,
-    rel: string,
-    nodeId: string,
-    retry: RetryWait | null,
-  ): void {
+  private retrying(entry: RunEntry, rel: string, nodeId: string, retry: RetryWait | null): void {
     if (retry) entry.retry = retry
     else delete entry.retry
     // 等待重试期间接口没有受理请求，此时停止不产生费用；请求重新发出后恢复为已发出。
     if (retry && entry.requestSent !== undefined && !entry.task) entry.requestSent = false
-    this.deps.publish({
-      type: 'canvas.run',
-      workspaceId: ws.id,
-      path: rel,
-      nodeId,
-      state: 'running',
-    })
+    this.progress(entry, rel, nodeId)
   }
 
   /**
-   * 结果下载的进度：记在运行条目上供卡片显示（`canvasRunLabel`）。每次进度都发送 `canvas.run` 时，界面每 0.5 秒重新读取一次整张画布，
-   * 远程访问时每次都经隧道传输，因此只在进度跨过 `DOWNLOAD_STEP` 个百分点或距上次发送超过 `DOWNLOAD_EVENT_MS` 时发送，下载完成时必发送。
+   * 进度跨过 `DOWNLOAD_STEP` 个百分点或距上次发送超过 `DOWNLOAD_EVENT_MS` 时推送单卡状态，下载完成时必发送。
    */
   private downloading(
     entry: RunEntry,
-    ws: CanvasWorkspace,
     rel: string,
     nodeId: string,
     received: number,
@@ -982,13 +1001,7 @@ export class CanvasRuns {
     )
       return
     entry.downloadSent = { at: now, percent }
-    this.deps.publish({
-      type: 'canvas.run',
-      workspaceId: ws.id,
-      path: rel,
-      nodeId,
-      state: 'running',
-    })
+    this.progress(entry, rel, nodeId)
   }
 
   /** 生成与轮询的中止信号：只有卡片自身的停止与应用关闭。调用方的信号只结束等待（`joined`）。 */
@@ -1023,6 +1036,7 @@ export class CanvasRuns {
     path: string,
     nodeId: string,
     cancelTask: CanvasCancelTask,
+    conversationId?: string,
   ): Promise<CanvasCancelOutcome> {
     const canvasKey = keyOf(workspaceRoot, path)
     const node = (await this.docs.load(await this.docs.locate(workspaceRoot, path))).nodes.find(
@@ -1030,6 +1044,7 @@ export class CanvasRuns {
     )
     const entry = node ? this.states.entryOf(workspaceRoot, canvasKey, node) : undefined
     if (!entry) throw new CanvasFailure('该卡片未在生成', 409)
+    this.requireOwner(entry, conversationId)
     if (entry.cancelled) return 'cancelled'
     // 每次停止写一行日志：停止之后仍被计费或仍有结果时，据此确认停止的时刻、停止时是否已有任务号与远端的答复。
     const ended = (outcome: CanvasCancelOutcome, remote?: string): CanvasCancelOutcome => {
@@ -1147,6 +1162,7 @@ export class CanvasRuns {
         workspaceId: ws.id,
         path: home.path,
         nodeId: home.nodeId,
+        ...(facts.cost !== undefined ? { usageChanged: true as const } : {}),
         ...(result.ok || entry?.cancelled || unsent
           ? { state: 'done' }
           : { state: 'failed', message: result.message }),

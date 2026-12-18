@@ -123,7 +123,8 @@ export function canvasPort(
         async () =>
           (await service.runs.retrieve(ws, path, nodeId, version, { media, signal })).done,
       ),
-    cancel: (path, nodeId) => service.runs.cancel(ws.root, path, nodeId, service.runs.cancelTask),
+    cancel: (path, nodeId) =>
+      service.runs.cancel(ws.root, path, nodeId, service.runs.cancelTask, ws.ownerConversationId),
     captureFrame: (path, nodeId, label, png) =>
       service.assets.captureFrame(ws.root, path, nodeId, label, png),
   }

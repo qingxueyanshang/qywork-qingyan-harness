@@ -6,8 +6,9 @@
  * 非响应式的字段（`stage`、`drag` 等）是本函数内的局部变量，经 get/set 暴露，控制器内部直接读写局部变量。
  */
 import type { CanvasExcerpt, CanvasNode, CanvasOp, CanvasView } from '@qywork/core'
-import { createEffect, createMemo, createSignal, on, onCleanup } from 'solid-js'
-import { readSession, SET_CODEC, sessionSignal } from '../../../lib/session.ts'
+import { createEffect, createMemo, createSignal, on, onCleanup, untrack } from 'solid-js'
+import { createMutable } from 'solid-js/store'
+import { readSession, SET_CODEC, type SessionCodec, sessionSignal } from '../../../lib/session.ts'
 import {
   type CanvasEdit,
   editCanvas,
@@ -108,30 +109,33 @@ type Drag =
 
 export function createCanvasController(props: { path: string; active: boolean }) {
   void ensureModelCatalog()
-  /** 本页记录的键前缀。视口、选中、全屏中的时间线与面板展开态按项目与画布文件记录，刷新后恢复。 */
-  const key = `qywork.canvas:${workspace()?.id ?? ''}:${props.path}`
+  // 同一画布在两个会话之间切换时复用文档和节点，只切换各自的交互状态。
+  const ws = workspace()?.id ?? ''
+  const key = createMemo(
+    () => `qywork.canvas:${ws}:${state.activeConversation ?? ''}:${props.path}`,
+  )
+  function pageSignal<T>(name: string, initial: T, codec?: SessionCodec<T>) {
+    const current = createMemo(() => sessionSignal(`${key()}.${name}`, initial, codec))
+    return [() => current()[0](), (value: T) => untrack(current)[1](() => value)] as const
+  }
   const [view, setView] = createSignal<CanvasView | null>(null)
   /** 无法读取画布时的原因（格式错误、文件已删除）。此时不发送任何写操作。 */
   const [broken, setBroken] = createSignal<string | null>(null)
   /** 最近一次操作失败的原文，下一次操作成功时清空。 */
   const [fault, setFault] = createSignal<string | null>(null)
-  const [z, setZ] = sessionSignal(`${key}.z`, 1)
-  const [px, setPx] = sessionSignal(`${key}.px`, 40)
-  const [py, setPy] = sessionSignal(`${key}.py`, 60)
+  const [z, setZ] = pageSignal('z', 1)
+  const [px, setPx] = pageSignal('px', 40)
+  const [py, setPy] = pageSignal('py', 60)
   /** 画布区的实际尺寸，由 ResizeObserver 写入；尚未测得时为 0。 */
   const [size, setSize] = createSignal({ w: 0, h: 0 })
-  const [selected, setSelected] = sessionSignal<ReadonlySet<string>>(
-    `${key}.selected`,
-    new Set(),
-    SET_CODEC,
-  )
+  const [selected, setSelected] = pageSignal<ReadonlySet<string>>('selected', new Set(), SET_CODEC)
   const [moving, setMoving] = createSignal<Readonly<Record<string, { x: number; y: number }>>>({})
   const [marquee, setMarquee] = createSignal<{ x: number; y: number; w: number; h: number } | null>(
     null,
   )
   const [renaming, setRenaming] = createSignal<string | null>(null)
   /** 选中的连线。与选中的节点互斥。 */
-  const [edgeSelected, setEdgeSelected] = sessionSignal<string | null>(`${key}.edge`, null)
+  const [edgeSelected, setEdgeSelected] = pageSignal<string | null>('edge', null)
   /** 从连接点拖出的连线：起点节点与指针位置（画布坐标），以及当前指向的可连接目标。 */
   const [linking, setLinking] = createSignal<{ from: string; x: number; y: number } | null>(null)
   const [linkTarget, setLinkTarget] = createSignal<string | null>(null)
@@ -143,7 +147,7 @@ export function createCanvasController(props: { path: string; active: boolean })
   /** 按下 Ctrl+Shift+V 时为真，随后的 paste 事件同时复制外部输入连线。 */
   let pasteWithInputs = false
   const [menu, setMenu] = createSignal<Menu | null>(null)
-  const [tall, setTall] = sessionSignal(`${key}.tall`, false)
+  const [tall, setTall] = pageSignal('tall', false)
   const [now, setNow] = createSignal(Date.now())
   /** 流动虚线层能否用 WebGL 绘制；不能时生成中的连线在连线层中显示为静止的渐变虚线。 */
   const [flowGl, setFlowGl] = createSignal(false)
@@ -152,15 +156,14 @@ export function createCanvasController(props: { path: string; active: boolean })
   /** 单独选中的 Art 节点的实时页面；截图与录制经由它执行。 */
   const arts = new Map<string, ArtLive>()
   /** 全屏编辑中的时间线。全屏打开时画布的按键处理只保留撤销与重做。 */
-  const [fullscreen, setFullscreen] = sessionSignal<string | null>(`${key}.fullscreen`, null)
+  const [fullscreen, setFullscreen] = pageSignal<string | null>('fullscreen', null)
   /** 导出中的时间线、录制中的 Art 节点与进度（0–1）。 */
   const [exports, setExports] = createSignal<Readonly<Record<string, number>>>({})
   const exportAborts = new Map<string, AbortController>()
   /** 拖动视频节点时指针下的时间线：松开指针时把这些视频加入其轨道。 */
   const [clipTarget, setClipTarget] = createSignal<string | null>(null)
   let stage!: HTMLDivElement
-  /** 有视口记录（刷新前的视口）时不执行首次适配。 */
-  let fitted = readSession(`${key}.z`) !== undefined
+  let fitted: string | undefined
   let drag: Drag | null = null
   /** 按下中的手指（`pointerId` 到屏幕坐标），双指缩放按它计算。 */
   const touches = new Map<number, { x: number; y: number }>()
@@ -193,10 +196,23 @@ export function createCanvasController(props: { path: string; active: boolean })
    */
   let seq = 0
   let shown = 0
-  const show = (mine: number, next: CanvasView): boolean => {
+  let editRevision: string | undefined
+  // 只记录进度到达时的请求序号。在途的旧响应不得覆盖更新的进度，也不能因此丢弃文档修改。
+  const advanced = new Map<string, number>()
+  const show = (mine: number, next: CanvasView & Partial<Pick<CanvasEdit, 'step'>>): boolean => {
     if (mine < shown) return false
     shown = mine
-    setView((prev) => shareUnchanged(prev, next))
+    editRevision = next.step?.after
+    setView((prev) => {
+      for (const [id, after] of advanced) {
+        const progress = prev?.states[id]
+        if (after >= mine && progress?.state === 'running' && next.states[id])
+          next.states[id] = progress
+        else advanced.delete(id)
+      }
+      const merged = shareUnchanged(prev, next)
+      return { ...merged, states: createMutable(merged.states) }
+    })
     return true
   }
   const load = async () => {
@@ -235,16 +251,18 @@ export function createCanvasController(props: { path: string; active: boolean })
    * 待重新读取：生成或执行命令时变动连续到达，合并后读取一次；页签不在显示时只记录，切回时再读取。
    * 文本卡与媒体卡按读取结果中各文件的版本（`revisions`）更新，不另设读取序号。
    */
-  let pending = false
+  // 字符串只表示一次文档写入。素材、生成状态或路径未知的变动始终重新读取。
+  let pending: boolean | string = false
   let flushTimer: ReturnType<typeof setTimeout> | undefined
   const flushPending = () => {
     flushTimer = undefined
     if (!pending || !props.active) return
+    const covered = pending === editRevision
     pending = false
-    void load()
+    if (!covered) void load()
   }
-  const schedule = () => {
-    pending = true
+  const schedule = (revision?: string | null) => {
+    if (pending !== true) pending = revision || true
     if (props.active && flushTimer === undefined)
       flushTimer = setTimeout(flushPending, RELOAD_DELAY_MS)
   }
@@ -262,15 +280,30 @@ export function createCanvasController(props: { path: string; active: boolean })
         const hit = [...watched()].some((w) =>
           paths.some((p) => w === p || w.startsWith(`${p.replace(/\/$/, '')}/`)),
         )
-        if (hit) schedule()
+        if (hit) schedule(paths[0] === normPath(props.path) ? state.canvasRevision : null)
       },
       { defer: true },
     ),
   )
   createEffect(
     on(
-      () => state.canvasVersion,
-      () => schedule(),
+      () => state.canvasEvent,
+      (ev) => {
+        if (!ev || ev.workspaceId !== ws || normPath(ev.path) !== normPath(props.path)) return
+        const current = view()
+        if (
+          ev.state !== 'running' ||
+          !ev.progress ||
+          !props.active ||
+          !current?.states[ev.nodeId]
+        ) {
+          advanced.delete(ev.nodeId)
+          schedule()
+          return
+        }
+        advanced.set(ev.nodeId, seq)
+        current.states[ev.nodeId] = ev.progress
+      },
       { defer: true },
     ),
   )
@@ -278,6 +311,7 @@ export function createCanvasController(props: { path: string; active: boolean })
     on(
       () => props.active,
       (active) => {
+        if (!active && hasRunning()) pending = true
         if (active && pending && flushTimer === undefined) flushPending()
       },
       { defer: true },
@@ -301,15 +335,32 @@ export function createCanvasController(props: { path: string; active: boolean })
    * 本页发起的编辑：每一步记录修改前后两份文档的指纹。撤销恢复修改前的文档，重做恢复修改后的文档，
    * 由服务端核对当前文件仍是记录中的文档。上传、拖入、取帧与生成结果写回不进入栈。
    */
-  const undoStack: CanvasEdit['step'][] = []
-  const redoStack: CanvasEdit['step'][] = []
-  /** 两个栈的深度：栈本身不是响应式的，工具条的撤销、重做按钮按它禁用。每次修改栈之后调用 `syncDepth`。 */
+  // 只在首次编辑时建立本会话的栈。异步回执始终回到发起方，文档仍由所有会话共用。
+  type History = {
+    undo: CanvasEdit['step'][]
+    redo: CanvasEdit['step'][]
+    editing?: Promise<unknown>
+  }
+  const histories = new Map<string, History>()
   const [depth, setDepth] = createSignal({ undo: 0, redo: 0 })
-  const syncDepth = () => setDepth({ undo: undoStack.length, redo: redoStack.length })
-  /** 本页最近一次编辑：撤销与重做先等待其返回，否则松开指针后立即撤销时该步尚未进入撤销栈，撤销无效。 */
-  let editing: Promise<unknown> = Promise.resolve()
+  const syncDepth = () => {
+    const history = histories.get(key())
+    setDepth({ undo: history?.undo.length ?? 0, redo: history?.redo.length ?? 0 })
+  }
+  createEffect(
+    on(key, () => {
+      syncDepth()
+      setMenu(null)
+      setRenaming(null)
+      setFault(null)
+    }),
+  )
 
   const apply = (ops: CanvasOp[]): Promise<CanvasEdit | null> => {
+    const owner = key()
+    const history: History = histories.get(owner) ?? { undo: [], redo: [] }
+    histories.set(owner, history)
+    const { undo: undoStack, redo: redoStack } = history
     const job = (async () => {
       if (broken()) return null
       try {
@@ -326,13 +377,16 @@ export function createCanvasController(props: { path: string; active: boolean })
         return null
       }
     })()
-    editing = job
+    history.editing = job
     return job
   }
 
   /** 撤销（`back` 为真）或重做一步。服务端拒绝时清空两个栈：文件已不再对应栈中记录的历史。 */
   const travel = async (back: boolean) => {
-    await editing
+    const history = histories.get(key())
+    if (!history) return
+    await history.editing
+    const { undo: undoStack, redo: redoStack } = history
     const from = back ? undoStack : redoStack
     const to = back ? redoStack : undoStack
     const step = from.pop()
@@ -368,7 +422,7 @@ export function createCanvasController(props: { path: string; active: boolean })
     Object.values(view()?.states ?? {}).some((s) => s.state === 'running'),
   )
   createEffect(() => {
-    if (!hasRunning()) return
+    if (!props.active || !hasRunning()) return
     setNow(Date.now())
     const timer = setInterval(() => setNow(Date.now()), 1000)
     onCleanup(() => clearInterval(timer))
@@ -381,6 +435,20 @@ export function createCanvasController(props: { path: string; active: boolean })
   const index = createMemo(() => new Map(nodes().map((n) => [n.id, n])))
   const byId = (id: string) => index().get(id)
   const pos = (n: CanvasNode) => moving()[n.id] ?? { x: n.x, y: n.y }
+  /** 可见区外预留半张卡片，平移到边缘时提前加载；尚未测得尺寸时不阻塞首次显示。 */
+  const inView = (id: string) => {
+    if (!props.active) return false
+    const n = byId(id)
+    const { w, h } = size()
+    if (!n || !w || !h) return true
+    const at = pos(n)
+    const scale = z()
+    const x = px() + at.x * scale
+    const y = py() + at.y * scale
+    const width = n.w * scale
+    const height = n.h * scale
+    return x < w + width / 2 && y < h + height / 2 && x + width * 1.5 > 0 && y + height * 1.5 > 0
+  }
   /** 屏幕上的网格点距接近 24px：画布点距取 20 × 2ⁿ，n 取使屏幕点距最接近 24px 的值。 */
   const grid = () => {
     const n = Math.max(-2, Math.min(6, Math.round(Math.log2(24 / (20 * z())))))
@@ -428,8 +496,10 @@ export function createCanvasController(props: { path: string; active: boolean })
       return
     }
     const from = { z: z(), px: px(), py: py() }
+    const owner = key()
     const t0 = performance.now()
     const step = (t: number) => {
+      if (owner !== key()) return
       const k = 1 - (1 - Math.min(1, (t - t0) / 180)) ** 3
       setZ(from.z + (target.z - from.z) * k)
       setPx(from.px + (target.px - from.px) * k)
@@ -441,9 +511,10 @@ export function createCanvasController(props: { path: string; active: boolean })
 
   // 首次适配等待画布区测得尺寸：标签页在后台打开时尺寸为 0，按缺省尺寸计算的视口与实际不符。
   createEffect(() => {
-    if (fitted || !view() || size().w === 0) return
-    fitted = true
-    fit(false)
+    const page = key()
+    if (fitted === page || !view() || size().w === 0) return
+    fitted = page
+    if (readSession(`${page}.z`) === undefined) fit(false)
   })
 
   /** 以画布区中心为不动点缩放到 `next`。 */
@@ -533,7 +604,7 @@ export function createCanvasController(props: { path: string; active: boolean })
     const url = fileUrlOf(view(), path)
     const hit = fileTexts.get(path)
     if (hit?.url === url) return hit.text
-    const text = fetch(url, { cache: 'no-store' }).then(
+    const text = fetch(url).then(
       (r) => (r.ok ? r.text() : null),
       () => null,
     )
@@ -576,6 +647,7 @@ export function createCanvasController(props: { path: string; active: boolean })
     py,
     setPy,
     size,
+    inView,
     setSize,
     selected,
     setSelected,

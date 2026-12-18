@@ -10,6 +10,7 @@
  */
 
 import type { UiPreferences } from '../domain/appearance/preferences.ts'
+import type { CanvasNodeState } from '../domain/canvas.ts'
 import type { ConversationId, MessageId, RunId, StepId } from '../domain/ids.ts'
 import type {
   Attachment,
@@ -218,7 +219,7 @@ export interface MessageInjectedEvent {
  * 会话中正在后台运行的命令。内容是完整快照，理由同 `QueueChangedEvent`。
  *
  * 按会话过滤下发：只在打开该会话的客户端显示。快照的另一个来源是
- * `GET /api/conversations/:id/commands`，两者读取服务端同一张任务表。
+ * `GET /api/conversations/:id/queue`，两者读取服务端同一张任务表。
  */
 export interface CommandsChangedEvent {
   type: 'commands.changed'
@@ -631,6 +632,8 @@ export interface CompactionEvent {
  */
 export interface FileChangedEvent {
   type: 'file.changed'
+  /** 画布写入的定位信息，不计入本轮文件变更。 */
+  canvas?: { workspaceId?: string; path: string; revision?: string }
   changes: FileChange[]
   /** 所属的 run；外部编辑器修改的文件为 null。 */
   runId: RunId | null
@@ -650,6 +653,10 @@ export interface CanvasRunEvent {
   path: string
   nodeId: string
   state: 'running' | 'done' | 'failed'
+  /** 进度取自同一条运行记录，不需重新读取整个画布。 */
+  progress?: Extract<CanvasNodeState, { state: 'running' }>
+  /** 本次生成已回报费用，运行面板应重新查询账本。 */
+  usageChanged?: true
   /** `failed` 时的错误原文。 */
   message?: string
 }
@@ -657,12 +664,14 @@ export interface CanvasRunEvent {
 /**
  * 大模型请求界面导出一条时间线。工作区级事件，信封上不带 `conversationId`。
  *
- * 编码只在界面进行（`renderTimeline`）：界面收到后打开该画布，执行与「导出」按钮相同的导出；
+ * 编码只在界面进行（`renderTimeline`）：只有发起会话在前台时打开画布，其他会话的导出在后台执行；
  * 服务端以该时间线的导出会话完成作为结果（`CanvasExports.requestExport`）。
  */
 export interface CanvasExportEvent {
   type: 'canvas.export'
   workspaceId: string
+  /** 请求导出的顶层会话，不改变工作区级事件的分发范围。 */
+  ownerConversationId?: string
   /** 画布文件的工作区相对路径（正斜杠）。 */
   path: string
   /** 时间线节点的 id。 */
@@ -766,22 +775,17 @@ export interface BrowserTabsEvent {
   tabs: BrowserTabView[]
 }
 
-/**
- * 右侧面板中各客户端共享的页签（画布、文件预览、插件工作台）的完整清单。进程级事件，信封上不带 `conversationId`。
- *
- * 清单按工作区记录在电脑上（服务端），全部客户端显示同一份：任一客户端打开或关闭，其余客户端随之变化；
- * 客户端离线期间的变化在重新连接后的握手中取得。握手后与清单变化时发送全部工作区的清单。
- * 各客户端当前显示哪一页、面板是否展开不在清单中，由各客户端自己记录。
- */
-export interface PanelTabsEvent {
-  type: 'panel.tabs'
-  tabs: SharedPanelTab[]
-}
+/** 握手后只同步变动的页签。其余页签可能仍在本地等待提交，不能从清单缺项推断它们已关闭。 */
+export type PanelTabsEvent = { type: 'panel.tabs' } & (
+  | { opened: SharedPanelTab }
+  | { closed: Pick<SharedPanelTab, 'workspaceId' | 'conversationId' | 'id'> }
+)
 
-/** 共享页签。按工作区内的打开顺序排列；`id` 由类型与对象确定（`sharedPanelTabId`），同一对象只有一页。 */
+/** 共享页签。按会话内的打开顺序排列；`id` 由类型与对象确定（`sharedPanelTabId`），同一对象只有一页。 */
 export type SharedPanelTab = {
   id: string
   workspaceId: string
+  conversationId: string
   /** 页签标题，打开时确定，此后不变。 */
   title: string
 } & ({ kind: 'canvas' | 'file'; path: string } | { kind: 'plugin'; workbench: string })
@@ -798,6 +802,8 @@ export function sharedPanelTabId(
 
 /** `browser.tabs` 中的一个页面。 */
 export interface BrowserTabView {
+  /** 已由会话控制的页面只在所属会话中列出。 */
+  conversationId?: string
   tabId: string
   url: string
   title: string

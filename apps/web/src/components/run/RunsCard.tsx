@@ -116,7 +116,7 @@ function RunRow(props: {
 }
 
 /**
- * 不属于任何轮次的条目（手动压缩的摘要）。
+ * 不属于任何轮次的条目（手动画布生成、独立压缩摘要）。
  *
  * **列出该条目是为了使合计与清单一致**：这项费用已实际产生，但不在任何轮次的 usage 中。
  * 它没有 run，因此没有展开区与折叠符号；占位元素使时间列保持对齐。
@@ -337,5 +337,6 @@ const MEDIA_REQUEST: Record<SpendOutput, string> = {
 
 /** 账本中非轮次条目的中文名称。键取自 `UsageKind`。 */
 const KIND_LABEL: Record<string, string> = {
+  media: '画布生成',
   summary: '压缩摘要',
 }

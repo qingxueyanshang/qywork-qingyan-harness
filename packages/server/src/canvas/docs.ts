@@ -127,6 +127,7 @@ export interface CanvasDocsDeps {
     output: GenerateOutput,
     pick: { provider: string; model: string },
   ): string | undefined
+  workspaceIdOf?(root: string): string | undefined
   /** 发送一条全局事件（不带会话 id）。 */
   publish(event: AgentEvent): void
   /** 当前型号的完整规格，用于编译提示词和校验实际输入。 */
@@ -144,6 +145,8 @@ export interface CanvasDocsDeps {
 export interface CanvasWorkspace {
   id: string
   root: string
+  /** 发起操作的顶层会话，用于停止生成与定位导出，不参与文件寻址。 */
+  ownerConversationId?: string
 }
 
 export class CanvasDocs {
@@ -195,8 +198,9 @@ export class CanvasDocs {
         }
         throw err
       }
-      this.changed()
-      return this.relativeTo(workspaceRoot, abs)
+      const path = await this.relativeTo(workspaceRoot, abs)
+      this.changed(workspaceRoot, path)
+      return path
     }
   }
 
@@ -237,8 +241,9 @@ export class CanvasDocs {
       })
       await mkdir(dirname(abs), { recursive: true })
       await writeFile(abs, serializeCanvas(doc), { flag: 'wx' })
-      this.changed()
-      return this.relativeTo(workspaceRoot, abs)
+      const path = await this.relativeTo(workspaceRoot, abs)
+      this.changed(workspaceRoot, path)
+      return path
     } catch (err) {
       await rm(root, { recursive: true, force: true })
       throw err
@@ -571,7 +576,7 @@ export class CanvasDocs {
     return this.enqueue(keyOf(workspaceRoot, path), async () => {
       const abs = await this.locate(workspaceRoot, path)
       const normalized = await Promise.all(ops.map((op) => this.normalizePath(workspaceRoot, op)))
-      const r = await this.commit(abs, (doc) => {
+      const r = await this.commit(workspaceRoot, abs, (doc) => {
         this.refuseRemovingRunning(workspaceRoot, path, doc, normalized)
         return applyCanvasOps(doc, normalized, this.deps.newId)
       })
@@ -630,7 +635,7 @@ export class CanvasDocs {
           return { ok: false, error: (err as Error).message }
         }
       }
-      const r = await this.commit(abs, (doc) => {
+      const r = await this.commit(workspaceRoot, abs, (doc) => {
         before = doc
         skipped = [...unready]
         const all = attempt(
@@ -669,7 +674,7 @@ export class CanvasDocs {
       const text = this.snapshots.get(abs)?.get(to)
       if (text === undefined) throw new CanvasFailure('该步骤已无法撤销', 404)
       const target = this.parse(text)
-      const r = await this.commit(abs, (doc) => {
+      const r = await this.commit(workspaceRoot, abs, (doc) => {
         if (fingerprint(serializeCanvas(doc)) !== from) {
           throw new CanvasFailure('画布在此之后已被修改，无法撤销', 409)
         }
@@ -691,7 +696,7 @@ export class CanvasDocs {
     change: (doc: CanvasDoc) => CanvasResult,
   ): Promise<Extract<CanvasResult, { ok: true }> & { step: CanvasStep }> {
     return this.enqueue(keyOf(workspaceRoot, path), async () =>
-      this.commit(await this.locate(workspaceRoot, path), change),
+      this.commit(workspaceRoot, await this.locate(workspaceRoot, path), change),
     )
   }
 
@@ -717,6 +722,7 @@ export class CanvasDocs {
    * 前后两份均按规范化文本记录，供撤销恢复。
    */
   private async commit(
+    workspaceRoot: string,
     abs: string,
     change: (doc: CanvasDoc) => CanvasResult,
   ): Promise<Extract<CanvasResult, { ok: true }> & { step: CanvasStep }> {
@@ -736,8 +742,9 @@ export class CanvasDocs {
       } finally {
         await rm(part, { force: true })
       }
-      this.changed()
-      return { ...r, step: { before: was, after: this.remember(abs, text) } }
+      const after = this.remember(abs, text)
+      this.changed(workspaceRoot, await this.relativeTo(workspaceRoot, abs), after)
+      return { ...r, step: { before: was, after } }
     }
     throw new CanvasFailure('画布文件正在被连续修改，请稍后重试', 409)
   }
@@ -836,8 +843,19 @@ export class CanvasDocs {
   }
 
   /** 磁盘内容已变化：更新各客户端的文件快照，不计入「本轮改动」。 */
-  private changed(): void {
-    this.deps.publish({ type: 'file.changed', runId: null, changes: [] })
+  private changed(root: string, path: string, revision?: string): void {
+    const workspaceId = this.deps.workspaceIdOf?.(root)
+    this.deps.publish({
+      type: 'file.changed',
+      runId: null,
+      changes: [],
+      canvas: { path, ...(workspaceId ? { workspaceId } : {}), ...(revision ? { revision } : {}) },
+    })
+  }
+
+  /** 同卡的运行与取回只排队到登记运行状态，不等待远端结果。文档写入仍按文件排队。 */
+  startCard<T>(root: string, path: string, nodeId: string, start: () => Promise<T>): Promise<T> {
+    return this.enqueue(`${keyOf(root, path)}\u0000${nodeId}`, start)
   }
 
   private enqueue<T>(key: string, task: () => Promise<T>): Promise<T> {

@@ -287,7 +287,7 @@ describe('内置工具分档', () => {
       .filter((s) => s.deferred)
       .map((s) => s.name)
       .sort()
-    expect(registry.schemas()).toHaveLength(71)
+    expect(registry.schemas()).toHaveLength(72)
     expect(deferred).toEqual(
       [
         'browser_act',

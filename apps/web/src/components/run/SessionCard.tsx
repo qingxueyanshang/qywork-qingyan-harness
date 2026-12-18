@@ -1,5 +1,4 @@
 import type { Run, UsageTotals } from '@qywork/core'
-import { runCosts } from '@qywork/core'
 import { createMemo } from 'solid-js'
 import { compact } from '../../lib/step-view.ts'
 import { IconCoins, IconLoop, IconTarget } from '../Icons.tsx'
@@ -9,8 +8,7 @@ import { addCosts, addMaybe, money, NA, percent } from './format.ts'
 /**
  * 本会话：金额、轮次、命中率与 token 构成。范围与账本相同，含子会话的轮次与压缩摘要调用。
  *
- * 运行中的轮次单独累加：账本在轮次收尾时才写入记录。判据为 `finishedAt === null`：
- * 未结算的轮次一定不在账本中，因此不会重复计算。
+ * 运行中的轮次只补入尚未结算的模型费用。生成与联网工具的费用在收到用量时即入账，不能随轮次再加一次。
  *
  * 环形图按单价区分三类输入，颜色越深单价越高：缓存写入、未命中、缓存命中；输出另用一种颜色。
  * 上游未回报命中或写入时该项为 N/A，不计入环形图。
@@ -23,7 +21,10 @@ export function SessionCard(props: { runs: Run[]; ledger: UsageTotals }) {
         (acc, r) => ({
           input: acc.input + (r.usage?.inputTokens ?? 0),
           output: acc.output + (r.usage?.outputTokens ?? 0),
-          cost: addCosts(acc.cost, r.usage ? runCosts(r.usage) : {}),
+          cost: addCosts(
+            acc.cost,
+            r.usage && r.usage.cost > 0 ? { [r.usage.currency]: r.usage.cost } : {},
+          ),
           cached: addMaybe(acc.cached, r.usage?.cachedTokens),
           cacheWrite: addMaybe(acc.cacheWrite, r.usage?.cacheWriteTokens),
         }),

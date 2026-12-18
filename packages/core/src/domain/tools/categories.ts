@@ -23,6 +23,7 @@ export const TOOL_CATEGORY_HEADS = {
   canvas: '画布控制',
   generate: '媒体生成',
   panel: '面板控制',
+  viewing: '面板查询',
   memory: '记忆管理',
   skills: '技能管理',
   planning: '待办管理',

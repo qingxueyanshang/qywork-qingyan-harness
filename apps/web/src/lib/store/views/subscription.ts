@@ -14,7 +14,7 @@
 import { createEffect, createRoot, createSignal } from 'solid-js'
 import { client } from '../client.ts'
 import { dropView, openView, state } from '../state.ts'
-import { activePanelTab, panelTabs, tabConversationId } from '../ui.ts'
+import { activePanelTab, panelTabs, tabConversationId, workspace } from '../ui.ts'
 import { abortHistoryLoad } from './history.ts'
 
 let reported = ''
@@ -50,7 +50,11 @@ export function syncViews(): void {
   if (state.activeConversation) want.add(state.activeConversation)
   const shown = activePanelTab()
   const held = mounted()
-  for (const t of panelTabs()) {
+  const tabs = panelTabs()
+  const tab = tabs.find((t) => t.id === shown)
+  const ws = workspace()
+  const canvas = tab?.kind === 'canvas' && ws ? { workspaceId: ws.id, path: tab.path } : null
+  for (const t of tabs) {
     if (t.kind !== 'conversation') continue
     const id = tabConversationId(t.id)
     if (t.id === shown || held.has(id)) want.add(id)
@@ -63,10 +67,10 @@ export function syncViews(): void {
   }
   // 未变化时不报告：本函数既由下方的 effect 触发，也在切换会话的路径上被显式调用一次，
   // 同一组会话报告两次只会产生两条无效指令。
-  const line = [...want].sort().join(',')
+  const line = JSON.stringify([[...want].sort(), canvas])
   if (line === reported) return
   reported = line
-  client.subscribe([...want])
+  client.subscribe([...want], canvas)
 }
 
 /*

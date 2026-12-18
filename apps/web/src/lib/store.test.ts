@@ -184,9 +184,7 @@ test('刷新恢复压缩后继续更新同一进度条，旧快照不覆盖新�
       }
     }
     if (path.includes('/context')) return { context: null }
-    if (path.includes('/goal')) return { goal: null }
-    if (path.includes('/queue')) return { queue: [] }
-    if (path.includes('/commands')) return { commands: [] }
+    if (path.includes('/queue')) return { commands: [], goal: null, queue: [] }
     throw new Error(`未预期请求：${path}`)
   }
   try {
@@ -346,9 +344,7 @@ describe('切换到已知项目：立即切换，历史与 upsert 并行', () =>
         })
       }
       if (path.includes('/history')) return Promise.resolve(HISTORY)
-      if (path.includes('/goal')) return Promise.resolve({ goal: null })
-      if (path.includes('/queue')) return Promise.resolve({ queue: [] })
-      if (path.includes('/commands')) return Promise.resolve({ commands: [] })
+      if (path.includes('/queue')) return Promise.resolve({ commands: [], goal: null, queue: [] })
       return Promise.reject(new Error(`投影不可用：${path}`))
     }
     return {
@@ -1265,8 +1261,7 @@ describe('整页刷新后回到刷新前的会话', () => {
       if (p.startsWith('/api/conversations?') || p === '/api/conversations') {
         return { conversations: list }
       }
-      if (p.includes('/queue')) return { queue: [] }
-      if (p.includes('/commands')) return { commands: [] }
+      if (p.includes('/queue')) return { commands: [], goal: null, queue: [] }
       return {
         messages: [],
         runs: [],
@@ -1460,9 +1455,8 @@ describe('事件按会话归属过滤', () => {
         }
       }
       if (path.includes('/context')) return { context: null }
-      if (path.includes('/goal')) return { goal: null }
-      if (path.includes('/queue')) return { queue: path.includes('/cv_queue_a/') ? [receipt] : [] }
-      if (path.includes('/commands')) return { commands: [] }
+      if (path.includes('/queue'))
+        return { commands: [], goal: null, queue: path.includes('/cv_queue_a/') ? [receipt] : [] }
       throw new Error(`未预期请求：${path}`)
     }
     const loading = selectConversation('cv_queue_b')
@@ -2626,13 +2620,18 @@ describe('画布运行事件', () => {
       },
     } as never)
 
-  test('本项目的事件推进画布序号，其他项目的事件丢弃', () => {
+  test('保留本项目的画布路径和卡片，其他项目的事件丢弃', () => {
     setWorkspace(WS_A)
-    setState({ canvasVersion: 0 })
+    setState({ canvasEvent: null })
     run(1, WS_A.id)
-    expect(state.canvasVersion).toBe(1)
+    expect(state.canvasEvent).toMatchObject({
+      workspaceId: WS_A.id,
+      path: 'a.canvas.json',
+      nodeId: 'n1',
+    })
+    const first = state.canvasEvent
     run(2, WS_B.id)
-    expect(state.canvasVersion).toBe(1)
+    expect(state.canvasEvent).toBe(first)
   })
 })
 
@@ -3188,9 +3187,7 @@ describe('重新获取会话：账本中的内容必须出现在界面上', () =
         }
       }
       if (path.includes('/context')) return { context: null }
-      if (path.includes('/goal')) return { goal: null }
-      if (path.includes('/queue')) return { queue: [] }
-      if (path.includes('/commands')) return { commands: [] }
+      if (path.includes('/queue')) return { commands: [], goal: null, queue: [] }
       throw new Error(`未预期请求：${path}`)
     }
 
@@ -3256,9 +3253,7 @@ describe('重新获取会话：账本中的内容必须出现在界面上', () =
         }
       }
       if (path.includes('/context')) return { context: null }
-      if (path.includes('/goal')) return { goal: null }
-      if (path.includes('/queue')) return { queue: [] }
-      if (path.includes('/commands')) return { commands: [] }
+      if (path.includes('/queue')) return { commands: [], goal: null, queue: [] }
       throw new Error(`未预期请求：${path}`)
     }
 
@@ -3307,9 +3302,7 @@ describe('重新获取会话：账本中的内容必须出现在界面上', () =
       const api = client.api
       ;(client as unknown as { api: (path: string) => Promise<unknown> }).api = async (path) => {
         if (path.includes('/history')) return api(path)
-        if (path.endsWith('/queue')) return { queue: [] }
-        if (path.endsWith('/commands')) return { commands: [] }
-        if (path.endsWith('/goal')) return { goal: null }
+        if (path.endsWith('/queue')) return { commands: [], goal: null, queue: [] }
         return { context: null }
       }
       if (loaded) await reloadActiveConversation()
@@ -3415,9 +3408,7 @@ describe('重新获取会话：账本中的内容必须出现在界面上', () =
     const apiBefore = client.api
     ;(client as unknown as { api: (path: string) => Promise<unknown> }).api = async (path) => {
       if (path.includes('/history')) return history.promise
-      if (path.endsWith('/queue')) return { queue: [] }
-      if (path.endsWith('/commands')) return { commands: [] }
-      if (path.endsWith('/goal')) return { goal: null }
+      if (path.endsWith('/queue')) return { commands: [], goal: null, queue: [] }
       return { context: null }
     }
     try {
@@ -3485,9 +3476,7 @@ describe('重新获取会话：账本中的内容必须出现在界面上', () =
           queueSignal = init?.signal
           return queue
         }
-        if (path.endsWith('/queue')) return { queue: [] }
-        if (path.endsWith('/commands')) return { commands: [] }
-        if (path.endsWith('/goal')) return { goal: null }
+        if (path.endsWith('/queue')) return { commands: [], goal: null, queue: [] }
         return { context: null }
       }
     try {
@@ -3567,8 +3556,10 @@ describe('当前目标：由事件推送，刷新后仍须存在', () => {
           live: NO_LIVE,
         }
       }
-      if (p.includes('/goal')) {
+      if (p.includes('/queue')) {
         return {
+          queue: [],
+          commands: [{ id: 'cmd_saved', command: 'bun run test' }],
           goal: {
             ...goal,
             status: 'blocked',
@@ -3582,6 +3573,7 @@ describe('当前目标：由事件推送，刷新后仍须存在', () => {
     await reloadActiveConversation()
 
     expect(state.goal?.status).toBe('blocked')
+    expect(state.backgroundCommands).toEqual([{ id: 'cmd_saved', command: 'bun run test' }])
     expect(state.goal?.blockedReason).toContain('连续无进展')
   })
 })
@@ -4332,6 +4324,45 @@ describe('读取配置后模型目录随之重新计算', () => {
     // 目录在保存之后获取：顺序相反时取得的是落盘前的版本，界面如同保存未生效。
     expect(calls.indexOf('GET /api/models')).toBeGreaterThan(calls.indexOf('PUT /api/config'))
   })
+
+  test.each([true, false])(
+    '首次握手与目录请求并行，重连重新读取，首个请求成功：%s',
+    async (success) => {
+      const original = client.api
+      const connection = state.connection
+      const first = Promise.withResolvers<void>()
+      let reads = 0
+      client.api = (async (path: string) => {
+        if (path !== '/api/models') throw new Error(path)
+        if (++reads === 1) {
+          await first.promise
+          if (!success) throw new Error('尚未就绪')
+        }
+        return { providers: [], media: [{ id: String(reads) }], library: [] }
+      }) as typeof original
+      setState('connection', 'connecting')
+      const stop = observeModelCatalog()
+      try {
+        const response = reloadModelCatalog()
+        setState('connection', 'ready')
+        expect(reads).toBe(1)
+        first.resolve()
+        await response
+        await new Promise((r) => setTimeout(r, 0))
+        const initial = success ? 1 : 2
+        expect(reads).toBe(initial)
+        expect(modelCatalog()?.media[0]?.id).toBe(String(initial))
+        setState('connection', 'reconnecting')
+        setState('connection', 'ready')
+        await new Promise((r) => setTimeout(r, 0))
+        expect(modelCatalog()?.media[0]?.id).toBe(String(initial + 1))
+      } finally {
+        stop()
+        client.api = original
+        setState('connection', connection)
+      }
+    },
+  )
 
   /** 原始失败形状：服务端同步云端型号清单后写入配置，界面的目录保持为首次读取的内容，重新加载页面才更新。 */
   test('收到 config.changed 后重新读取目录', async () => {
@@ -5627,12 +5658,10 @@ describe('会话的辅助读取失败时显示原因', () => {
         }
         return { context: null }
       }
-      if (p.includes('/goal')) return { goal: null }
       if (p.includes('/queue')) {
         if (fail === 'queue') throw new ApiError(500, p, '{"error":"队列读取失败"}')
-        return { queue: [] }
+        return { queue: [], commands: [], goal: null }
       }
-      if (p.includes('/commands')) return { commands: [] }
       throw new Error(`未预期请求：${p}`)
     }
   }

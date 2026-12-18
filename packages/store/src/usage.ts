@@ -7,9 +7,18 @@
  * 因此账本不设外键：`run_id` / `conversation_id` 只是线索，所指向的行被删除不影响账目成立。
  */
 
-import type { Currency, UsageBucket, UsageKind, UsageLedgerRow, UsageTotals } from '@qywork/core'
+import type {
+  Currency,
+  MediaSpend,
+  RunId,
+  UsageBucket,
+  UsageKind,
+  UsageLedgerRow,
+  UsageTotals,
+} from '@qywork/core'
 import { log, newUsageId } from '@qywork/core'
 import type { Store } from './db.ts'
+import { appendRunMedia } from './repos/runs.ts'
 
 export interface UsageEntry {
   kind: UsageKind
@@ -38,7 +47,7 @@ export interface UsageEntry {
  * 账本是旁路记账，不应使一个已执行完毕的 run 在收尾时失败。
  * 但结果必须可见，因此返回是否实际写入。
  */
-export function recordUsage(store: Store, entry: UsageEntry): boolean {
+export function recordUsage(store: Store, entry: UsageEntry, id = newUsageId()): boolean {
   try {
     store.db
       .query(
@@ -49,7 +58,7 @@ export function recordUsage(store: Store, entry: UsageEntry): boolean {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
-        newUsageId(),
+        id,
         entry.kind,
         entry.runId ?? null,
         entry.conversationId ?? null,
@@ -83,6 +92,91 @@ export function recordUsage(store: Store, entry: UsageEntry): boolean {
     }
     return false
   }
+}
+
+interface MediaOwner {
+  workspaceId: string
+  conversationId: string | null
+  runId: RunId | null
+}
+
+/** 任务号可能先在提交前取得，随后又随应答送达。只由发起方登记，取回方不得覆盖。 */
+export function rememberMediaTask(
+  store: Store,
+  owner: MediaOwner,
+  task: { provider: string; model: string; taskId: string },
+): void {
+  store.db
+    .query(`INSERT INTO media_task_usage
+      (workspace_id, provider, model, task_id, conversation_id, run_id, usage_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`)
+    .run(
+      owner.workspaceId,
+      task.provider,
+      task.model,
+      task.taskId,
+      owner.conversationId,
+      owner.runId,
+      newUsageId(),
+    )
+}
+
+/** 生成、恢复与结算使用同一份任务归属。 */
+export function mediaTaskUsage(
+  store: Store,
+  workspaceId: string,
+  task: { provider: string; model: string; taskId: string },
+) {
+  return store.db
+    .query<
+      {
+        conversationId: string | null
+        runId: RunId | null
+        usageId: string
+      },
+      [string, string, string, string]
+    >(`SELECT conversation_id AS conversationId, run_id AS runId, usage_id AS usageId
+    FROM media_task_usage WHERE workspace_id=? AND provider=? AND model=? AND task_id=?`)
+    .get(workspaceId, task.provider, task.model, task.taskId)
+}
+
+/** 同一个异步任务只写入一次账本和轮次明细。返回实际新增费用的轮次，独立生成不属于任何轮次。 */
+export function recordMediaUsage(
+  store: Store,
+  owner: MediaOwner,
+  spend: MediaSpend,
+  taskId?: string,
+): RunId | null {
+  const task = taskId
+    ? mediaTaskUsage(store, owner.workspaceId, {
+        provider: spend.provider,
+        model: spend.model,
+        taskId,
+      })
+    : null
+  const { conversationId, runId } = task ?? owner
+  return store.tx(() => {
+    const added = recordUsage(
+      store,
+      {
+        kind: 'media',
+        runId,
+        conversationId,
+        workspaceId: owner.workspaceId,
+        model: spend.model,
+        provider: spend.kind,
+        inputTokens: 0,
+        outputTokens: 0,
+        cost: spend.cost,
+        currency: spend.currency,
+        occurredAt: spend.at,
+      },
+      task?.usageId,
+    )
+    if (!added || !runId) return null
+    appendRunMedia(store, runId, spend)
+    return runId
+  })
 }
 
 export interface UsageQuery {

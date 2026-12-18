@@ -12,6 +12,7 @@
 
 import type {
   ActionDescriptor,
+  AgentEvent,
   Attachment,
   BackgroundCommand,
   CompactionStage,
@@ -382,7 +383,7 @@ export interface AppState {
   followUps: FollowUp[]
   /**
    * 当前会话正在后台运行的命令。整表快照语义：`commands.changed` 每次整体替换；
-   * 打开会话时从 `/api/conversations/:id/commands` 读取，两者是服务端同一张任务表的投影。
+   * 打开会话时从 `/api/conversations/:id/queue` 一同读取，两者是服务端同一张任务表的投影。
    */
   backgroundCommands: BackgroundCommand[]
   /** 当前待办清单。整表快照语义：每次 todos 事件整体替换。 */
@@ -421,11 +422,12 @@ export interface AppState {
    * 因此读取 `fileVersion` 的计算总能同时读取对应的这一项。
    */
   fileTouched: string[] | null
-  /**
-   * 画布卡片运行状态的变化序号。每收到一条本项目的 `canvas.run` 就递增一次，已打开的画布页签据此重新读取；
-   * 卡片状态与失败原文以画布读取接口的响应为准，此处不另存一份。
-   */
-  canvasVersion: number
+  /** 本次通知的画布指纹，供已收到同一编辑结果的页面免去复读。 */
+  canvasRevision: string | null
+  /** 最近一条画布通知：对应页签按卡片更新进度，结束时读取产物。 */
+  canvasEvent: Extract<AgentEvent, { type: 'canvas.run' }> | null
+  /** 只有回报费用的画布任务结束时递增，下载进度不触发账本查询。 */
+  canvasUsageVersion: number
   /** 本轮的每一次写入，按到达顺序排列；净效果由 `foldFileChanges` 折叠计算，与变更页口径相同。 */
   fileChanges: FileChange[]
   git: Omit<GitStateEvent, 'type'> | null
@@ -445,7 +447,9 @@ const initial: AppState = {
   contextError: null,
   fileVersion: 0,
   fileTouched: null,
-  canvasVersion: 0,
+  canvasRevision: null,
+  canvasEvent: null,
+  canvasUsageVersion: 0,
   fileChanges: [],
   git: null,
   desktopTargets: [],

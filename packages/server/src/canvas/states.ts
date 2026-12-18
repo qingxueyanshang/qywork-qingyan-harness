@@ -45,6 +45,7 @@ export interface CanvasTask {
 /** 一张卡的一次生成（运行或取回）。 */
 export interface RunEntry {
   workspaceId: string
+  ownerConversationId?: string
   startedAt: number
   action: 'run' | 'retrieve'
   version?: string
@@ -87,6 +88,7 @@ export function runningState(run: RunEntry): Extract<CanvasNodeState, { state: '
   return {
     state: 'running',
     startedAt: run.startedAt,
+    ...(run.ownerConversationId ? { ownerConversationId: run.ownerConversationId } : {}),
     action: run.action,
     ...(run.version ? { version: run.version } : {}),
     ...(run.requestSent !== undefined && !run.task

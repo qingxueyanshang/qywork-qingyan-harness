@@ -114,14 +114,18 @@ export const sessionEvents = handlers({
       }
     },
     active(ev) {
+      if (ev.canvas?.workspaceId && ev.canvas.workspaceId !== workspace()?.id) return
       setState(
         produce((s) => {
           // 即使 `changes` 为空也要递增版本：空数组表示执行类工具使文件快照失效，
           // 但没有可靠的逐路径增删明细，不能为刷新 UI 伪造一条变更。
           s.fileVersion += 1
-          s.fileTouched = ev.changes.length
-            ? ev.changes.flatMap((c) => (c.renamedFrom ? [c.path, c.renamedFrom] : [c.path]))
-            : null
+          s.canvasRevision = ev.canvas?.revision ?? null
+          s.fileTouched = ev.canvas
+            ? [ev.canvas.path]
+            : ev.changes.length
+              ? ev.changes.flatMap((c) => (c.renamedFrom ? [c.path, c.renamedFrom] : [c.path]))
+              : null
           // 本轮读数只计本轮的写入：后台命令结束时追加的改动带发起它的那一轮的 runId，计入那一轮。
           if (ev.runId === s.lastRunId) s.fileChanges.push(...ev.changes)
         }),

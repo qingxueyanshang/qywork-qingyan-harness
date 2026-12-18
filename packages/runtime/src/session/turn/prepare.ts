@@ -174,10 +174,9 @@ export async function prepareTurn(
       )
     : undefined
   const media = registeredMediaCatalog(session)
-  // 跟进消息注入时的比较基准：本轮快照中的生成模型与面板文件（`changedContext`）。
+  // 跟进消息注入时的比较基准：本轮快照中的生成模型（`changedContext`）。
   const known: KnownContext = {
     mediaVersion: media?.version,
-    ...(options?.viewing ? { viewing: options.viewing } : {}),
   }
   // 角色、外部 CLI、本会话已有的子 agent：模型据此按 id 引用，不推测名称。
   // 所用模型按名称写出（`modelLabel`）：云端型号的 id 是编号，只写 id 时无法判断是哪一个模型。
@@ -262,7 +261,6 @@ export async function prepareTurn(
     ...(assignment ? { assignmentNote: assignment.note } : {}),
     ...delegateFacts,
     ...(media ? { mediaNote: media.note } : {}),
-    ...(options?.viewing ? { viewing: options.viewing } : {}),
     pendingMcp: session.extensions?.mcpConfig.pending ?? [],
     todos: latestTodos(store, conversationId),
     // 未执行完毕的任务图随快照一并冻结。没有派发通道时不存在任务图，无需查询。

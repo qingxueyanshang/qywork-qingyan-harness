@@ -38,6 +38,25 @@ import {
   type Store,
 } from '@qywork/store'
 
+/** 旧轮次中系统生成的面板提示不能再充当当前任务的指令。保留原始快照与用户消息。 */
+function withoutPanelLine(text: string): string {
+  if (!text.includes('界面右侧面板当前打开：')) return text
+  return text
+    .replace(
+      /^界面右侧面板当前打开：`[^\n]*`。用户说「这个画布」「这个文件」等而未写路径时，指这一项。\n?/gm,
+      '',
+    )
+    .trimEnd()
+}
+
+function contextForReplay(segments: RunContextSegment[]): RunContextSegment[] {
+  return segments.flatMap((segment) => {
+    if (segment.group !== 'workspaceState') return [segment]
+    const content = withoutPanelLine(segment.content)
+    return content ? [{ ...segment, content }] : []
+  })
+}
+
 /** 段相同的判据：分组与正文逐字相等。回放去重与压缩补回共用此判据，两处判据不一致会导致遗漏段落或重复。 */
 export function sameContextSegment(a: RunContextSegment, b: RunContextSegment): boolean {
   return a.group === b.group && a.content === b.content
@@ -59,7 +78,7 @@ export function replayedContextByUser(
   for (const snapshot of listRunContextSnapshots(store, conversationId)) {
     if (!snapshot.userMessageId) continue
     // 重复 set 保持首次插入的位置，值取最后一次 run 的快照。
-    fullByUser.set(snapshot.userMessageId, snapshot.segments)
+    fullByUser.set(snapshot.userMessageId, contextForReplay(snapshot.segments))
   }
   const out = new Map<MessageId, RunContextSegment[]>()
   let previous: RunContextSegment[] = []
@@ -83,7 +102,7 @@ export function latestContextSnapshot(
     (s) => s.userMessageId !== null && (!upperBound || s.userMessageId <= upperBound),
   )
   return latest?.userMessageId
-    ? { userMessageId: latest.userMessageId, segments: latest.segments }
+    ? { userMessageId: latest.userMessageId, segments: contextForReplay(latest.segments) }
     : null
 }
 
@@ -310,10 +329,16 @@ export function stepsToUnits(steps: Step[], opts: ProjectOptions = {}): StepUnit
       flushText()
       const stamp = stepStamp(step.runId, step.seq)
       // 执行事实与实时 transcript 中 `RunState.notify` 的分组相同：其内容不是用户输入。
-      const group = isNoticeStep(step) ? 'workspaceState' : USER_GROUP
+      const notice = isNoticeStep(step)
+      const content = notice ? withoutPanelLine(step.content ?? '') : (step.content ?? '')
+      if (notice && !content) {
+        i += 1
+        continue
+      }
+      const group = notice ? 'workspaceState' : USER_GROUP
       units.push({
         stamp,
-        messages: [mark({ role: 'user', content: step.content ?? '', _group: group }, stamp)],
+        messages: [mark({ role: 'user', content, _group: group }, stamp)],
         steps: [],
         userStep: step,
       })

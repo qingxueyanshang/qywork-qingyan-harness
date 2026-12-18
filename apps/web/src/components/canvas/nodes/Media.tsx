@@ -23,6 +23,7 @@ export function Media(p: {
   const [length, setLength] = createSignal<number | null>(null)
   // 经 memo 取值：重新读取画布而文件未变时地址不变，媒体不重新载入。
   const src = createMemo(() => fileUrlOf(canvas.view(), p.path))
+  const visible = createMemo(() => canvas.inView(p.nodeId))
   return (
     <Switch
       fallback={
@@ -42,6 +43,7 @@ export function Media(p: {
       <Match when={p.kind === 'image'}>
         <div class="canvas-media">
           <Bitmap
+            visible={visible()}
             src={src()}
             width={p.w * canvas.z() * window.devicePixelRatio}
             height={p.h * canvas.z() * window.devicePixelRatio}
@@ -56,6 +58,7 @@ export function Media(p: {
             fallback={
               <Bitmap
                 kind="video"
+                visible={visible()}
                 src={src()}
                 width={p.w * canvas.z() * window.devicePixelRatio}
                 height={p.h * canvas.z() * window.devicePixelRatio}
@@ -89,6 +92,7 @@ export function Media(p: {
             w={p.w}
             h={p.h}
             z={canvas.z()}
+            visible={visible()}
             live={p.controls && canvas.selected().size === 1}
             register={(live) => {
               if (live) canvas.arts.set(p.nodeId, live)

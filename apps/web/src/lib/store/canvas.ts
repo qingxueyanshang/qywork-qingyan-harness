@@ -1,7 +1,7 @@
 /**
  * 画布的接口调用。读写与运行都由服务端画布服务执行，此处只发送请求并取回应用后的画布。
  *
- * 卡片状态与失败原文以读取画布的响应体为准；`canvas.run` 事件只递增 `canvasVersion`，已打开的页签据此重新读取。
+ * 生成中由 `canvas.run` 推送单卡状态，结束时读取画布中的产物与失败原文。
  */
 
 import type {
@@ -14,6 +14,7 @@ import type {
 } from '@qywork/core'
 import { createSignal } from 'solid-js'
 import { client } from './client.ts'
+import { state } from './state.ts'
 
 /**
  * 大模型请求导出、尚未由画布页签接手的时间线（`canvas.export`）。打开该画布的页签读取完成后取走并执行导出；
@@ -55,7 +56,13 @@ export function editCanvas(path: string, ops: CanvasOp[]): Promise<CanvasEdit> {
 
 /** 发送：在同一次请求中先提交面板中的改动再运行。卡片标记为运行中后立即返回。 */
 export function runCard(path: string, nodeId: string, ops: CanvasOp[] = []): Promise<CanvasView> {
-  return post<CanvasView>('/api/canvas/run', { path, nodeId, ...(ops.length ? { ops } : {}) })
+  const conversationId = state.activeConversation
+  return post<CanvasView>('/api/canvas/run', {
+    path,
+    nodeId,
+    ...(conversationId ? { conversationId } : {}),
+    ...(ops.length ? { ops } : {}),
+  })
 }
 
 /**
@@ -65,7 +72,7 @@ export async function cancelCard(path: string, nodeId: string): Promise<CanvasCa
   return (
     await client.api<{ outcome: CanvasCancelOutcome }>('/api/canvas/cancel', {
       method: 'POST',
-      body: JSON.stringify({ path, nodeId }),
+      body: JSON.stringify({ path, nodeId, conversationId: state.activeConversation ?? undefined }),
       signal: AbortSignal.timeout(15_000),
     })
   ).outcome
@@ -75,6 +82,7 @@ export function retrieveCard(path: string, nodeId: string, version?: string): Pr
   return post<CanvasView>('/api/canvas/retrieve', {
     path,
     nodeId,
+    conversationId: state.activeConversation ?? undefined,
     ...(version ? { version } : {}),
   })
 }

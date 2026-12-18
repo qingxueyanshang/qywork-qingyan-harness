@@ -2,6 +2,7 @@
 import { sharedPanelTabId } from '@qywork/core'
 import { createSignal } from 'solid-js'
 import { openCanvasTab, openWorkbenchTab } from './panel-share.ts'
+import { state } from './state.ts'
 import { closePanel, openPanel, setOpenFile, sidePanel, viewingFile, workspace } from './ui.ts'
 
 /** 画布文件的后缀。文件树据此用画布页签打开文件。 */
@@ -18,6 +19,7 @@ export function canvasTitle(path: string): string {
 
 export const [fileRevealRequest, setFileRevealRequest] = createSignal<{
   workspaceId: string
+  conversationId: string | null
   path: string
 } | null>(null)
 
@@ -68,7 +70,7 @@ export function togglePanelTarget(data: Record<string, unknown> | undefined): vo
 export function openFileInPanel(path: string): void {
   const ws = workspace()
   if (!ws) return
-  setFileRevealRequest({ workspaceId: ws.id, path })
+  setFileRevealRequest({ workspaceId: ws.id, conversationId: state.activeConversation, path })
   if (path.toLowerCase().endsWith(CANVAS_SUFFIX)) {
     setOpenFile(null)
     openCanvasTab(path, canvasTitle(path))

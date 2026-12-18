@@ -68,8 +68,7 @@ export function handleHello(
     announceDesktopTarget(): void
     /** 补发完成后广播内置浏览器的页签清单（`browser.tabs`）：该清单只在变化时广播，新连接的客户端无法据此取得当前值。 */
     announceBrowserTabs(): void
-    /** 补发完成后广播右侧面板的共享页签（`panel.tabs`），理由同 `announceBrowserTabs`：离线期间的变化由此取得。 */
-    announcePanelTabs(): void
+    panelTabs(): HelloOkFrame['panelTabs']
   },
 ) {
   if (!deps.verify(frame.token)) {
@@ -93,6 +92,7 @@ export function handleHello(
     id: ws.data.id,
     origin: frame.origin,
     conversations: frame.subscribe ? new Set(frame.subscribe) : null,
+    canvas: frame.canvas,
     send: (f) => sendOrClose(ws, f),
   }
   const off = deps.bus.subscribe(subscriber)
@@ -106,7 +106,8 @@ export function handleHello(
   if (frame.resume) {
     const replay = deps.bus.replayFrom(frame.resume, subscriber)
     if (replay === null) resync = true
-    else backlog = replay
+    // 页签已由握手快照恢复，重放旧的关闭事件会使已重新打开的页签失去焦点。
+    else backlog = replay.filter((f) => f.event.type !== 'panel.tabs')
   }
   log.info('ws', '握手成功', {
     id: ws.data.id,
@@ -129,6 +130,7 @@ export function handleHello(
      * 状态：相应的轮次早已执行完毕，左栏却一直显示运行中。
      */
     busyConversations: deps.runs.busyConversations(),
+    panelTabs: deps.panelTabs(),
     /*
      * **只报告进程级的能力。** 插件 / MCP / 外部 CLI 以工作区为单位，而该连接
      * 覆盖用户打开的所有项目：在这里报告等于「A 项目的插件显示在 B 项目上」，
@@ -147,7 +149,6 @@ export function handleHello(
   for (const f of backlog) if (!sendOrClose(ws, f)) break
   deps.announceDesktopTarget()
   deps.announceBrowserTabs()
-  deps.announcePanelTabs()
 }
 
 /**

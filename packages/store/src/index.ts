@@ -166,7 +166,10 @@ export { isStoredToolImage, loadToolImages, type StoredToolImage } from './tool-
 // 花费账本
 export {
   type GroupBy,
+  mediaTaskUsage,
+  recordMediaUsage,
   recordUsage,
+  rememberMediaTask,
   summaryOutputPercentile,
   usageBy,
   usageEntries,

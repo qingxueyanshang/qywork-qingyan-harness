@@ -10,14 +10,15 @@ import { setPersonalizationChange } from '../appearance/personalization.ts'
 import { setPetsChange } from '../appearance/pet.ts'
 import { receivePreferences } from '../appearance/preferences.ts'
 import { projectRemoteTabs } from '../browser.ts'
-import { setExportRequests } from '../canvas.ts'
+import { readCanvas, setExportRequests } from '../canvas.ts'
 import { client } from '../client.ts'
+import { report } from '../client-log.ts'
 import { applyListChange, noteListChange } from '../conversation-list.ts'
 import { openFileInPanel } from '../files.ts'
 import { setConfigChange } from '../settings.ts'
 import { setState, settleBusy, state } from '../state.ts'
 import { supportChanged } from '../support.ts'
-import { syncSharedTabs, workspace } from '../ui.ts'
+import { applySharedTab, workspace } from '../ui.ts'
 import { handlers } from './handler.ts'
 import { flushText } from './pace.ts'
 
@@ -105,12 +106,7 @@ export const globalEvents = handlers({
     },
   },
 
-  /* 共享页签（画布、文件预览、插件工作台）的完整清单：权威在电脑上，全部客户端照此显示。 */
-  'panel.tabs': {
-    process(ev) {
-      syncSharedTabs(ev.tabs)
-    },
-  },
+  'panel.tabs': { process: applySharedTab },
 
   // 全局接收在途目标快照，状态条按会话选择，宠物读取全部会话的前台操作。
   'desktop.state': {
@@ -160,13 +156,23 @@ export const globalEvents = handlers({
   // 画布卡片的运行状态：工作区级事件，与 `git.state` 相同，丢弃其他项目的事件。
   'canvas.run': {
     process(ev) {
-      if (ev.workspaceId === workspace()?.id) setState('canvasVersion', (n) => n + 1)
+      if (ev.workspaceId !== workspace()?.id) return
+      setState({ canvasEvent: ev })
+      if (ev.usageChanged) setState('canvasUsageVersion', (n) => n + 1)
     },
   },
-  // 大模型请求导出时间线：登记请求并打开该画布，画布页签读取完成后取走请求、执行与「导出」按钮相同的导出。
+  // 后台会话沿用同一编码和认领流程，但不抢占当前会话的面板。
   'canvas.export': {
     process(ev) {
       if (ev.workspaceId !== workspace()?.id) return
+      if (ev.ownerConversationId && ev.ownerConversationId !== state.activeConversation) {
+        void Promise.all([readCanvas(ev.path), import('../../../components/canvas/input/clips.ts')])
+          .then(([view, { exportTimeline }]) => {
+            if (workspace()?.id === ev.workspaceId) return exportTimeline(view, ev.nodeId, true)
+          })
+          .catch((e) => report('warn', `后台导出失败：${String(e)}`))
+        return
+      }
       setExportRequests((all) => [...all, { path: ev.path, nodeId: ev.nodeId }])
       openFileInPanel(ev.path)
     },

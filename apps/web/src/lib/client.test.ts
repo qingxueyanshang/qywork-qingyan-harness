@@ -46,6 +46,7 @@ function client(token = 'tk') {
   const resyncs: number[] = []
   const streamChanges: number[] = []
   const busy: ConversationId[][] = []
+  const panels: unknown[] = []
   const c = new QyClient(
     {
       onEvent: (f) => frames.push(f),
@@ -54,6 +55,7 @@ function client(token = 'tk') {
       onStreamChanged: () => streamChanges.push(1),
       onCapabilities: () => {},
       onBusy: (ids) => busy.push(ids),
+      onPanelTabs: (tabs) => panels.push(tabs),
       onRejected: (f) => rejected.push(f),
       onRequest: () => {},
     },
@@ -66,7 +68,7 @@ function client(token = 'tk') {
       },
     },
   )
-  return { c, sockets, states, frames, rejected, resyncs, streamChanges, busy }
+  return { c, sockets, states, frames, rejected, resyncs, streamChanges, busy, panels }
 }
 
 describe('握手', () => {
@@ -77,6 +79,30 @@ describe('握手', () => {
     const hello = JSON.parse(sockets[0]!.sent[0]!)
     expect(hello.type).toBe('hello')
     expect(hello.token).toBe('tk')
+  })
+
+  test('握手中的页签快照交给本端，重连时空清单也生效', () => {
+    const { c, sockets, panels } = client()
+    c.connect()
+    sockets[0]!.fire('open')
+    const tab = {
+      id: 'canvas-a',
+      workspaceId: 'ws',
+      conversationId: 'cv',
+      kind: 'canvas',
+      path: 'a',
+      title: '甲',
+    }
+    for (const panelTabs of [[tab], []])
+      sockets[0]!.deliver({
+        type: 'hello.ok',
+        capabilities: {},
+        busyConversations: [],
+        currentSeq: 0,
+        resync: false,
+        panelTabs,
+      })
+    expect(panels).toEqual([[tab], []])
   })
 
   test('没有令牌时不连接，直接报告未配对', () => {
@@ -369,13 +395,16 @@ describe('重连时原样携带订阅', () => {
     const { c, sockets } = client()
     c.connect()
     sockets[0]!.fire('open')
-    c.subscribe(['cv_a'])
+    const canvas = { workspaceId: 'ws_1', path: 'a.canvas.json' }
+    c.subscribe(['cv_a'], canvas)
+    expect(JSON.parse(sockets[0]!.sent.at(-1)!)).toMatchObject({ type: 'subscribe', canvas })
     sockets[0]!.fire('close')
 
     // 退避带有随机抖动，不等待自动重连，直接再连接一次，验证 hello 的内容。
     c.connect()
     sockets[1]!.fire('open')
     expect(helloOf(sockets[1]!).subscribe).toEqual(['cv_a'])
+    expect(helloOf(sockets[1]!).canvas).toEqual(canvas)
     c.close()
   })
 

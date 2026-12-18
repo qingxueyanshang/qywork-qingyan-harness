@@ -73,6 +73,7 @@ export interface ClientOptions {
    * 重连无法补齐缺口时，客户端持有的是断线前的数据，已执行完毕的轮次会持续显示为运行中。
    */
   onBusy(conversations: ConversationId[]): void
+  onPanelTabs(tabs: HelloOkFrame['panelTabs']): void
   /**
    * 指令被服务端拒绝。必须实现：不处理即为静默丢弃，用户的操作没有任何反馈。
    */
@@ -258,6 +259,7 @@ export class QyClient {
    * 切换项目后重连一次就会重新收到其他会话的事件。
    */
   private subscribed: string[] | null = null
+  private canvas: HelloFrame['canvas']
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   /** 本机时钟减服务端时钟，每次握手按 `HelloOkFrame.serverTime` 更新。握手之前为 0。 */
   private clockOffset = 0
@@ -332,6 +334,7 @@ export class QyClient {
           : {}),
         // 判定 `!== null` 而不是 `.length`：空集须原样携带，见 `subscribed` 的注释。
         ...(this.subscribed !== null ? { subscribe: this.subscribed as never } : {}),
+        ...(this.canvas !== undefined ? { canvas: this.canvas } : {}),
       }
       ws.send(JSON.stringify(hello))
     })
@@ -359,6 +362,7 @@ export class QyClient {
         if (!sameStream || ok.resync) this.lastSeq = ok.currentSeq
         this.opts.onCapabilities(ok.capabilities)
         this.opts.onBusy(ok.busyConversations)
+        this.opts.onPanelTabs(ok.panelTabs)
         this.opts.onState('ready')
         if (ok.resync) this.opts.onResync()
         // 首次握手没有之前的事件流，不得刷新；否则刷新后的新 client 会再次把首次连接
@@ -472,12 +476,17 @@ export class QyClient {
    * （`Subscriber.conversations`）：未声明表示全部接收，空集表示明确退订。
    * 切换项目时必须区分二者：此时旧会话不应继续推送，而新会话尚未选定。
    */
-  subscribe(conversationIds: string[]): void {
+  subscribe(conversationIds: string[], canvas?: HelloFrame['canvas']): void {
     this.subscribed = conversationIds
+    this.canvas = canvas
     // 未连通时只记录：下一次握手的 hello 帧携带它。不要改为经 `send` 报告 `not_ready`：
     // 服务重启后的一秒重连期间切换子会话页，会显示一条与实际状态不符的断线提示。
     if (this.ws?.readyState !== WebSocket.OPEN) return
-    this.send({ type: 'subscribe', conversationIds: conversationIds as never })
+    this.send({
+      type: 'subscribe',
+      conversationIds: conversationIds as never,
+      ...(canvas !== undefined ? { canvas } : {}),
+    })
   }
 
   close(): void {

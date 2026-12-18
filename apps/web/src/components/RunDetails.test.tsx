@@ -115,6 +115,132 @@ describe('运行页', () => {
     expect(calls.filter((path) => path.startsWith('/api/usage?'))).toHaveLength(1)
   })
 
+  test('没有对话轮次时，画布生成结算刷新本会话与独立明细，切换会话不沿用费用', async () => {
+    const store = await import('../lib/store/index.ts')
+    const original = store.client.api
+    const ws = store.workspace()
+    let reads = 0
+    let billed = false
+    ;(store.client as unknown as { api: (path: string) => Promise<unknown> }).api = async (
+      path,
+    ) => {
+      if (path.endsWith('/runs')) return { runs: [], childRuns: [] }
+      if (path.endsWith('/usage')) {
+        reads++
+        const show = billed && path.includes('/cv_a/')
+        return {
+          totals: {
+            entries: show ? 1 : 0,
+            inputTokens: 0,
+            outputTokens: 0,
+            cachedTokens: null,
+            cacheWriteTokens: null,
+            cost: show ? { CREDIT: 8.86 } : {},
+          },
+          entries: show
+            ? [
+                {
+                  id: 'ug_canvas',
+                  kind: 'media',
+                  model: 'demo',
+                  runId: null,
+                  currency: 'CREDIT',
+                  cost: 8.86,
+                  occurredAt: Date.now(),
+                },
+              ]
+            : [],
+        }
+      }
+      if (path.startsWith('/api/usage')) return { totals: { cost: {} } }
+      return {}
+    }
+    restoreApi = () => {
+      store.client.api = original
+      store.setWorkspace(ws)
+    }
+    store.setWorkspace({ id: 'ws_charge', root: '/w', name: '创作' })
+    store.setState({ activeConversation: 'cv_a', connection: 'ready' })
+    const { render } = await import('solid-js/web')
+    const { default: RunDetails } = await import('./RunDetails.tsx')
+    const host = document.createElement('div')
+    document.body.append(host)
+    dispose = render(() => <RunDetails />, host as unknown as HTMLElement)
+    await waitFor(
+      () => reads === 1 && !host.querySelector('.run-load'),
+      () => host.textContent ?? '',
+    )
+    expect(host.querySelector('.run-sum-cost')).toBeNull()
+    const event = {
+      type: 'canvas.run' as const,
+      workspaceId: 'ws_charge',
+      path: '共用.canvas.json',
+      nodeId: 'n1',
+    }
+    const version = store.state.canvasUsageVersion
+    store.applyEvent({ seq: 1, at: 1, event: { ...event, state: 'running' } })
+    store.applyEvent({
+      seq: 2,
+      at: 2,
+      event: { ...event, state: 'done', workspaceId: 'elsewhere', usageChanged: true },
+    })
+    expect(store.state.canvasUsageVersion).toBe(version)
+    billed = true
+    store.applyEvent({ seq: 3, at: 3, event: { ...event, state: 'done', usageChanged: true } })
+    await waitFor(
+      () => host.querySelector('.run-sum-cost')?.textContent === '8.86 积分',
+      () => host.textContent ?? '',
+    )
+    expect(reads).toBe(2)
+    expect(host.querySelectorAll('.run-row')).toHaveLength(1)
+    expect(host.querySelector('.run-row.static .run-mark')?.textContent).toBe('画布生成')
+    expect(host.querySelector('.run-money')?.textContent).toBe('8.86 积分')
+    expect(host.querySelector('.run-stat-value')?.textContent).toBe('0')
+    store.setState('activeConversation', 'cv_b')
+    await waitFor(
+      () => reads === 3 && !host.querySelector('.run-row'),
+      () => host.textContent ?? '',
+    )
+    expect(host.textContent).not.toContain('8.86 积分')
+  })
+
+  test('对话运行中只补入未结算的模型费用，已入账的工具生成和手动画布生成各统计一次', async () => {
+    const { render } = await import('solid-js/web')
+    const { SessionCard } = await import('./run/SessionCard.tsx')
+    const host = document.createElement('div')
+    document.body.append(host)
+    const running = {
+      ...run('rn_active', 1, 'USD'),
+      finishedAt: null,
+      status: 'running',
+      usage: {
+        inputTokens: 1,
+        outputTokens: 1,
+        cachedTokens: null,
+        cacheWriteTokens: null,
+        reasoningTokens: 0,
+        cost: 0.25,
+        currency: 'CREDIT',
+        turns: [],
+        media: [{ cost: 8.86, currency: 'CREDIT' }],
+      },
+    }
+    const ledger = {
+      entries: 2,
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedTokens: null,
+      cacheWriteTokens: null,
+      reasoningTokens: 0,
+      cost: { CREDIT: 17.72 },
+    }
+    dispose = render(
+      () => <SessionCard runs={[running as never]} ledger={ledger} />,
+      host as unknown as HTMLElement,
+    )
+    expect(host.querySelector('.run-sum-cost')?.textContent).toBe('17.97 积分')
+  })
+
   test('子会话的轮次计入清单与合计，行上显示角色 id', async () => {
     const store = await import('../lib/store/index.ts')
     const originalApi = store.client.api

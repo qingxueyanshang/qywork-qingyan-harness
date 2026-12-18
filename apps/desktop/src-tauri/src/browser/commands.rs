@@ -9,7 +9,7 @@
 
 use serde::Serialize;
 
-/// 界面可见的页面。**只有 id / 地址 / 标题 / 工作区 / 创建序号 / 缩放比例 / 能否后退与前进 / 打开它的页 / 是否隐藏**：
+/// 界面可见的页面。归属用于筛选会话页签，不授予控制权。
 /// 会话归属由协调器负责，工具栏是标准浏览器 chrome，不区分人工页面与 AI 页面。
 /// 包含工作区，是因为界面按它决定该页面是否显示在当前页签条上；
 /// 创建序号与终端会话共用一个计数器，界面按它把两份清单合并排列为一条页签条。
@@ -20,6 +20,7 @@ pub struct TabView {
     pub url: String,
     pub title: String,
     pub workspace_id: String,
+    pub conversation_id: Option<String>,
     pub created_seq: u64,
     /// 1 为 100%。页面位于独立窗口中时恒为 1，界面不显示。
     pub zoom: f64,

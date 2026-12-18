@@ -69,7 +69,7 @@ afterEach(async () => {
   restore = undefined
   document.body.replaceChildren()
   const store = await import('../../lib/store/index.ts')
-  store.setState({ fileVersion: 0, fileTouched: null, canvasVersion: 0 })
+  store.setState({ fileVersion: 0, fileTouched: null, canvasRevision: null, canvasEvent: null })
   // 视口、选中与草稿在挂载之间保留（刷新恢复），每条用例从未记录的状态开始。
   const { flushSession } = await import('../../lib/session.ts')
   flushSession()
@@ -175,12 +175,13 @@ const MODELS = {
 
 interface Server {
   ops: CanvasOp[][]
-  runs: { nodeId: string; ops: CanvasOp[] }[]
+  runs: { nodeId: string; ops: CanvasOp[]; conversationId?: string }[]
   reads: number
   doc: () => CanvasDoc
   setView(next: Partial<CanvasView>): void
   broken: boolean
   quote: MediaQuote | null
+  quotes: number
   /** 上传请求的查询字符串，按请求顺序记录。 */
   uploads: URLSearchParams[]
   /** 撤销与重做请求，按请求顺序记录。 */
@@ -270,6 +271,7 @@ async function mount(
     },
     broken: false,
     quote: null,
+    quotes: 0,
     uploads: [],
     restores: [],
     exports: [],
@@ -339,7 +341,11 @@ async function mount(
       return view()
     }
     if (path.startsWith('/api/canvas/run')) {
-      server.runs.push({ nodeId: body.nodeId, ops: body.ops ?? [] })
+      server.runs.push({
+        nodeId: body.nodeId,
+        ops: body.ops ?? [],
+        ...(body.conversationId ? { conversationId: body.conversationId } : {}),
+      })
       if (body.ops) {
         const r = core.applyCanvasOps(doc, body.ops, ids)
         if (r.ok) doc = r.doc
@@ -348,7 +354,10 @@ async function mount(
       if (server.runHold) await server.runHold
       return reply
     }
-    if (path.startsWith('/api/canvas/quote')) return { quote: server.quote }
+    if (path.startsWith('/api/canvas/quote')) {
+      server.quotes++
+      return { quote: server.quote }
+    }
     // 文本卡的节点预览；内容不参与断言。
     if (path.startsWith('/api/files/preview')) return { content: '' }
     if (path.startsWith('/api/files/find')) {
@@ -524,6 +533,31 @@ describe('画布：节点操作', () => {
       () => host.querySelectorAll('.canvas-bitmap-failed').length === 2,
       () => host.innerHTML.slice(0, 400),
     )
+  })
+
+  test('恢复放大的视口时不请求屏幕外的预览，平移后只加载进入视口的图片', async () => {
+    const store = await import('../../lib/store/index.ts')
+    const { writeSession } = await import('../../lib/session.ts')
+    const key = `qywork.canvas:${store.workspace()?.id ?? ''}:${store.state.activeConversation ?? ''}:board.canvas.json`
+    writeSession(`${key}.z`, 1)
+    const start = fetched.length
+    const { host } = await mount([
+      FILES[0]!,
+      { op: 'add_file', path: 'distant.jpg', x: 3000, y: 0 },
+    ])
+    const stage = host.querySelector<HTMLElement>('.canvas-stage')!
+    resize(stage, 800, 600)
+    await waitFor(
+      () => fetched.length > start,
+      () => String(fetched.length),
+    )
+    expect(fetched.slice(start).some((url) => url.includes('distant.jpg'))).toBe(false)
+    stage.dispatchEvent(new WheelEvent('wheel', { deltaX: 3000, bubbles: true }))
+    await waitFor(
+      () => fetched.slice(start).some((url) => url.includes('distant.jpg')),
+      () => String(fetched.length),
+    )
+    expect(fetched.slice(start)).toHaveLength(2)
   })
 
   test('首次适配等待画布区测得尺寸，测得后全部节点位于画布区内', async () => {
@@ -987,7 +1021,7 @@ describe('画布：节点操作', () => {
     )
     // 编辑发出之后，其他位置的修改引起一次重新读取：$b 的文件已被删除。
     server.setView({ states: { [refs.$b!]: { state: 'missing' } } })
-    store.setState('canvasVersion', (n) => n + 1)
+    store.setState('fileVersion', (n) => n + 1)
     await waitFor(
       () => node(host, refs.$b!).textContent?.includes('缺失') === true,
       () => node(host, refs.$b!).innerHTML,
@@ -1199,11 +1233,107 @@ describe('画布：节点操作', () => {
     }
   })
 
-  test('文件快照或画布事件序号变化时重新读取', async () => {
+  test('只更新本画布的进度，迟到的旧文档保留新进度，其他画布的读写不触发刷新', async () => {
+    const store = await import('../../lib/store/index.ts')
+    const original = store.workspace()
+    const waiting = Promise.withResolvers<void>()
+    try {
+      store.setWorkspace({ id: 'ws_progress', root: 'C:/w', name: '进度' })
+      const { host, server, refs } = await mount(CARD, {
+        n2: { state: 'running', startedAt: 1, phase: 'queued' },
+      })
+      const before = server.reads
+      const first = node(host, refs.$a!)
+      const card = node(host, refs.$v!)
+      const base = {
+        type: 'canvas.run' as const,
+        workspaceId: 'ws_progress',
+        path: 'board.canvas.json',
+        nodeId: 'n2',
+        state: 'running' as const,
+      }
+      let seq = 0
+      const progress = (received: number, path = base.path) =>
+        store.applyEvent({
+          seq: ++seq,
+          at: 0,
+          event: {
+            ...base,
+            path,
+            progress: { state: 'running', startedAt: 1, download: { received, total: 100 } },
+          },
+        })
+      jest.useFakeTimers()
+      for (let i = 1; i <= 20; i++) {
+        progress(i, 'other.canvas.json')
+        store.applyEvent({
+          seq: ++seq,
+          at: 0,
+          event: {
+            type: 'file.changed',
+            runId: null,
+            changes: [],
+            canvas: { workspaceId: base.workspaceId, path: 'other.canvas.json' },
+          },
+        })
+        jest.advanceTimersByTime(500)
+      }
+      expect(server.reads).toBe(before)
+      expect(card.textContent).not.toContain('下载中')
+      for (let i = 1; i <= 20; i++) {
+        progress(i)
+        jest.advanceTimersByTime(500)
+      }
+      expect(server.reads).toBe(before)
+      expect(card.textContent).toContain('下载中 20%')
+      expect(node(host, refs.$a!)).toBe(first)
+      server.readHold = waiting.promise
+      store.applyEvent({
+        seq: ++seq,
+        at: 0,
+        event: {
+          type: 'file.changed',
+          runId: null,
+          changes: [],
+          canvas: { workspaceId: base.workspaceId, path: base.path },
+        },
+      })
+      jest.advanceTimersByTime(500)
+      expect(server.reads).toBe(before + 1)
+      progress(75)
+      waiting.resolve()
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(card.textContent).toContain('下载中 75%')
+      server.setView({ states: { n2: { state: 'failed', message: '上游拒绝' } } })
+      store.applyEvent({
+        seq: ++seq,
+        at: 0,
+        event: { ...base, state: 'failed', message: '上游拒绝' },
+      })
+      jest.advanceTimersByTime(500)
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(card.textContent).toContain('上游拒绝')
+      expect(server.reads).toBe(before + 2)
+    } finally {
+      waiting.resolve()
+      jest.useRealTimers()
+      store.setWorkspace(original)
+    }
+  })
+
+  test('文件快照或本画布生成结束时重新读取', async () => {
     const { server } = await mount(FILES)
     const store = await import('../../lib/store/index.ts')
     const before = server.reads
-    store.setState('canvasVersion', 1)
+    store.setState({
+      canvasEvent: {
+        type: 'canvas.run',
+        workspaceId: store.workspace()?.id ?? '',
+        path: 'board.canvas.json',
+        nodeId: 'n1',
+        state: 'done',
+      },
+    })
     await waitFor(
       () => server.reads === before + 1,
       () => `reads=${server.reads}`,
@@ -1284,7 +1414,7 @@ describe('画布：节点操作', () => {
     try {
       setActive(false)
       store.setState({ fileVersion: store.state.fileVersion + 1, fileTouched: null })
-      store.setState('canvasVersion', (v) => v + 1)
+      store.setState('fileVersion', (v) => v + 1)
       jest.advanceTimersByTime(1_000)
       expect(server.reads).toBe(before)
       setActive(true)
@@ -1305,7 +1435,7 @@ describe('画布：节点操作', () => {
     const store = await import('../../lib/store/index.ts')
     const first = host.querySelector('[data-node="n1"]')
     const before = server.reads
-    store.setState('canvasVersion', (v) => v + 1)
+    store.setState('fileVersion', (v) => v + 1)
     await waitFor(
       () => server.reads === before + 1,
       () => `reads=${server.reads}`,
@@ -1341,6 +1471,38 @@ describe('画布：生成卡与生成面板', () => {
       () => host.innerHTML.slice(0, 200),
     )
   }
+
+  test('共享画布的生成按钮按点击时的会话发起，切换会话不改变已发请求', async () => {
+    const store = await import('../../lib/store/index.ts')
+    const previous = store.state.activeConversation
+    const pending = Promise.withResolvers<void>()
+    try {
+      store.setState('activeConversation', 'cv_submit_a')
+      const { host, server, refs } = await mount([
+        ...CARD,
+        { op: 'update', id: '$v', prompt: '日出' },
+      ])
+      const send = async () => {
+        await select(host, refs.$v!)
+        const button = host.querySelector<HTMLButtonElement>('.canvas-panel .send-btn')!
+        await waitFor(
+          () => !button.disabled,
+          () => button.outerHTML,
+        )
+        button.click()
+      }
+      server.runHold = pending.promise
+      await send()
+      store.setState('activeConversation', 'cv_submit_b')
+      pending.resolve()
+      await nextTurn()
+      await send()
+      expect(server.runs.map((r) => r.conversationId)).toEqual(['cv_submit_a', 'cv_submit_b'])
+    } finally {
+      pending.resolve()
+      store.setState('activeConversation', previous)
+    }
+  })
 
   test('选中生成卡时显示面板，取消选中时关闭；两档高度都是固定值', async () => {
     const { host, refs } = await mount(CARD)
@@ -1404,7 +1566,7 @@ describe('画布：生成卡与生成面板', () => {
     g.current = 'v1'
     server.setView({ doc })
     const store = await import('../../lib/store/index.ts')
-    store.setState('canvasVersion', (v) => v + 1)
+    store.setState('fileVersion', (v) => v + 1)
     const title = (id: string) =>
       node(host, id).querySelector('.canvas-node-title .model')?.textContent
     await waitFor(
@@ -1422,7 +1584,7 @@ describe('画布：生成卡与生成面板', () => {
       },
     })
     const store = await import('../../lib/store/index.ts')
-    store.setState('canvasVersion', (v) => v + 1)
+    store.setState('fileVersion', (v) => v + 1)
     await select(host, refs.$v!)
     await waitFor(
       () => !!host.querySelector('.canvas-check-notice'),
@@ -1551,7 +1713,7 @@ describe('画布：生成卡与生成面板', () => {
       // 生成结束后停止推进。
       server.setView({ states: {} })
       const store = await import('../../lib/store/index.ts')
-      store.setState('canvasVersion', (v) => v + 1)
+      store.setState('fileVersion', (v) => v + 1)
       await waitFor(
         () => !host.querySelector('.canvas-edges path.live'),
         () => host.querySelector('.canvas-edges')!.innerHTML,
@@ -1581,7 +1743,7 @@ describe('画布：生成卡与生成面板', () => {
       expect(host.querySelector('.canvas-edges path.live')).toBeNull()
       server.setView({ states: { n2: { state: 'running', startedAt: Date.now() } } })
       const store = await import('../../lib/store/index.ts')
-      store.setState('canvasVersion', (v) => v + 1)
+      store.setState('fileVersion', (v) => v + 1)
       await waitFor(
         () =>
           host.querySelector<SVGPathElement>('.canvas-edges path.live')?.style.stroke === 'none',
@@ -1642,7 +1804,7 @@ describe('画布：生成卡与生成面板', () => {
         n3: { state: 'running', startedAt: Date.now(), taskId: 'submitted-task', phase: 'created' },
       },
     })
-    store.setState('canvasVersion', 1)
+    store.setState('fileVersion', (v) => v + 1)
     await waitFor(
       () => phase.textContent === '任务已创建，等待生成',
       () => phase.textContent ?? '',
@@ -1653,7 +1815,7 @@ describe('画布：生成卡与生成面板', () => {
         n3: { state: 'running', startedAt: Date.now(), taskId: 'submitted-task', phase: 'running' },
       },
     })
-    store.setState('canvasVersion', 2)
+    store.setState('fileVersion', (v) => v + 1)
     await waitFor(
       () => phase.textContent === '生成中',
       () => live.textContent ?? '',
@@ -1683,7 +1845,7 @@ describe('画布：生成卡与生成面板', () => {
     const added = core.addVersions(server.doc(), id, [previous])
     if (!added.ok) throw new Error(added.error)
     server.setView({ doc: added.doc, states: { [id]: { state: 'normal' } } })
-    store.setState('canvasVersion', 1)
+    store.setState('fileVersion', (v) => v + 1)
     await select(host, id)
     await waitFor(
       () => !!node(host, id).querySelector('video'),
@@ -1713,7 +1875,7 @@ describe('画布：生成卡与生成面板', () => {
     server.setView({
       states: { [id]: { state: 'running', action: 'run', startedAt, stage: 'submitting' } },
     })
-    store.setState('canvasVersion', (v) => v + 1)
+    store.setState('fileVersion', (v) => v + 1)
     await waitFor(
       () => phase() === '提交中',
       () => node(host, id).textContent ?? '',
@@ -1723,7 +1885,7 @@ describe('画布：生成卡与生成面板', () => {
     expect(card?.type === 'generate' && card.current).toBe(previous.id)
     expect(card?.type === 'generate' && card.versions).toEqual([previous])
     server.setView({ states: { [id]: { state: 'failed', message: '生成请求被拒绝' } } })
-    store.setState('canvasVersion', (v) => v + 1)
+    store.setState('fileVersion', (v) => v + 1)
     await waitFor(
       () => !!node(host, id).querySelector('video'),
       () => node(host, id).innerHTML,
@@ -1737,7 +1899,7 @@ describe('画布：生成卡与生成面板', () => {
     server.setView({
       states: { [id]: { state: 'unknown', message: '已结束：未取得任务号，积分已退回' } },
     })
-    store.setState('canvasVersion', (v) => v + 1)
+    store.setState('fileVersion', (v) => v + 1)
     await waitFor(
       () =>
         node(host, id)
@@ -1786,7 +1948,7 @@ describe('画布：生成卡与生成面板', () => {
         () => JSON.stringify(server.runs),
       )
       const reads = server.reads
-      store.setState('canvasVersion', (v) => v + 1)
+      store.setState('fileVersion', (v) => v + 1)
       await waitFor(
         () => server.reads === reads + 1,
         () => String(server.reads),
@@ -1824,7 +1986,7 @@ describe('画布：生成卡与生成面板', () => {
     try {
       // 读取在运行之前发出，内容是运行之前的画布。
       const reads = server.reads
-      store.setState('canvasVersion', (v) => v + 1)
+      store.setState('fileVersion', (v) => v + 1)
       await waitFor(
         () => server.reads === reads + 1,
         () => String(server.reads),
@@ -1863,7 +2025,7 @@ describe('画布：生成卡与生成面板', () => {
       time += 60_000
       const startedAt = time - 23_000
       server.setView({ states: { n2: { state: 'running', startedAt } } })
-      store.setState('canvasVersion', 1)
+      store.setState('fileVersion', (v) => v + 1)
       jest.advanceTimersByTime(1_000)
       await turn()
       const elapsed = () => node(host, refs.$v!).querySelector('.canvas-live .time')?.textContent
@@ -1876,12 +2038,37 @@ describe('画布：生成卡与生成面板', () => {
         jest.advanceTimersByTime(200)
         await turn()
         server.setView({ states: { n2: { state: 'running', startedAt } } })
-        store.setState('canvasVersion', (v) => v + 1)
+        store.setState('fileVersion', (v) => v + 1)
       }
       expect(elapsed()).toBe('00:27')
     } finally {
       jest.useRealTimers()
       date.mockRestore()
+    }
+  })
+
+  test('共享画布可见其他会话的进度，只有发起方能停止', async () => {
+    const store = await import('../../lib/store/index.ts')
+    const previous = store.state.activeConversation
+    try {
+      store.setState('activeConversation', 'cv_watch')
+      const { host, server, refs } = await mount(CARD, {
+        n2: { state: 'running', startedAt: Date.now(), ownerConversationId: 'cv_run' },
+      })
+      const button = () =>
+        host.querySelector<HTMLButtonElement>('.canvas-panel [aria-label="停止"]')!
+      await select(host, refs.$v!)
+      expect(node(host, refs.$v!).querySelector('.canvas-live')).not.toBeNull()
+      expect(button().disabled).toBe(true)
+      button().click()
+      expect(server.cancels).toEqual([])
+      store.setState('activeConversation', 'cv_run')
+      await select(host, refs.$v!)
+      expect(button().disabled).toBe(false)
+      button().click()
+      expect(server.cancels).toEqual([refs.$v!])
+    } finally {
+      store.setState('activeConversation', previous)
     }
   })
 
@@ -1927,7 +2114,7 @@ describe('画布：生成卡与生成面板', () => {
 
     const store = await import('../../lib/store/index.ts')
     server.setView({ states: { n2: { state: 'running', startedAt, phase: 'running' } } })
-    store.setState('canvasVersion', (v) => v + 1)
+    store.setState('fileVersion', (v) => v + 1)
     await waitFor(
       () => node(host, refs.$v!).querySelector('.phase')?.textContent === '生成中',
       () => node(host, refs.$v!).textContent ?? '',
@@ -1936,7 +2123,7 @@ describe('画布：生成卡与生成面板', () => {
     expect(notice()).toContain('已停止等待')
 
     server.setView({ states: { n2: { state: 'normal' } } })
-    store.setState('canvasVersion', (v) => v + 1)
+    store.setState('fileVersion', (v) => v + 1)
     await waitFor(
       () => host.querySelector('.canvas-panel .send-btn')?.getAttribute('aria-label') === '生成',
       () => host.querySelector('.canvas-panel')?.textContent ?? '',
@@ -1944,7 +2131,7 @@ describe('画布：生成卡与生成面板', () => {
     expect(notice()).toContain('远端可能继续计费')
 
     server.setView({ states: { n2: { state: 'running', startedAt: startedAt + 60_000 } } })
-    store.setState('canvasVersion', (v) => v + 1)
+    store.setState('fileVersion', (v) => v + 1)
     await waitFor(
       () => notice() === '',
       () => stop.outerHTML,
@@ -1969,7 +2156,7 @@ describe('画布：生成卡与生成面板', () => {
     host.querySelector<HTMLButtonElement>('.canvas-panel .send-btn')!.click()
     const store = await import('../../lib/store/index.ts')
     server.setView({ states: { n2: { state: 'normal' } } })
-    store.setState('canvasVersion', (v) => v + 1)
+    store.setState('fileVersion', (v) => v + 1)
     try {
       await waitFor(
         () => host.querySelector('.canvas-panel .send-btn')?.getAttribute('aria-label') === '生成',
@@ -2053,7 +2240,7 @@ describe('画布：生成卡与生成面板', () => {
     stop.click()
     const store = await import('../../lib/store/index.ts')
     server.setView({ states: { n2: { state: 'running', startedAt: startedAt + 60_000 } } })
-    store.setState('canvasVersion', (v) => v + 1)
+    store.setState('fileVersion', (v) => v + 1)
     try {
       await waitFor(
         () => !stop.disabled,
@@ -2112,7 +2299,7 @@ describe('画布：生成卡与生成面板', () => {
         },
       },
     })
-    store.setState('canvasVersion', 1)
+    store.setState('fileVersion', (v) => v + 1)
     await select(host, id)
     expect(host.querySelector('.canvas-task-toggle')).toBeNull()
     expect(node(host, id).querySelector('.canvas-task-notice')).toBeNull()
@@ -2162,7 +2349,7 @@ describe('画布：生成卡与生成面板', () => {
         },
       },
     })
-    store.setState('canvasVersion', (v) => v + 1)
+    store.setState('fileVersion', (v) => v + 1)
     await waitFor(
       () => node(host, id).querySelector('.phase')?.textContent === '取回中',
       () => node(host, id).textContent ?? '',
@@ -2186,7 +2373,7 @@ describe('画布：生成卡与生成面板', () => {
           },
         },
       })
-      store.setState('canvasVersion', (v) => v + 1)
+      store.setState('fileVersion', (v) => v + 1)
       await waitFor(
         () => node(host, id).querySelector('.phase')?.textContent === label,
         () => node(host, id).textContent ?? '',
@@ -2242,7 +2429,7 @@ describe('画布：生成卡与生成面板', () => {
       doc: added.doc,
       states: { [id]: { state: 'running', startedAt: Date.now(), version: 'now' } },
     })
-    store.setState('canvasVersion', (v) => v + 1)
+    store.setState('fileVersion', (v) => v + 1)
     await select(host, id)
     const versions = () => node(host, id).querySelector<HTMLButtonElement>('.canvas-badge.version')!
     await waitFor(
@@ -2288,7 +2475,7 @@ describe('画布：生成卡与生成面板', () => {
       doc: shown.doc,
       states: { [id]: { state: 'running', startedAt: Date.now(), version: 'now' } },
     })
-    store.setState('canvasVersion', (v) => v + 1)
+    store.setState('fileVersion', (v) => v + 1)
     const button = () =>
       [...node(host, id).querySelectorAll<HTMLButtonElement>('button')].find(
         (b) => b.textContent === '取回',
@@ -2344,7 +2531,7 @@ describe('画布：生成卡与生成面板', () => {
       { ...record, version: 'another-version', message: '其他版本的失败原因' },
     ]
     server.setView({ doc, states: { [id]: { state: 'pending', version: 'task' } } })
-    store.setState('canvasVersion', (v) => v + 1)
+    store.setState('fileVersion', (v) => v + 1)
     const notice = () => node(host, id).querySelector('.canvas-task-notice')
     await waitFor(
       () => notice()?.textContent?.includes('查询连接中断') === true,
@@ -2356,7 +2543,7 @@ describe('画布：生成卡与生成面板', () => {
     const next = structuredClone(doc)
     next.runs = []
     server.setView({ doc: next })
-    store.setState('canvasVersion', (v) => v + 1)
+    store.setState('fileVersion', (v) => v + 1)
     await waitFor(
       () => notice()?.textContent?.includes('原任务待取回') === true,
       () => notice()?.textContent ?? '',
@@ -2380,7 +2567,7 @@ describe('画布：生成卡与生成面板', () => {
           },
         },
       })
-      store.setState('canvasVersion', (v) => v + 1)
+      store.setState('fileVersion', (v) => v + 1)
       await waitFor(
         () => node(host, id).querySelector('.phase')?.textContent === label,
         () => node(host, id).textContent ?? '',
@@ -2394,7 +2581,7 @@ describe('画布：生成卡与生成面板', () => {
       doc,
       states: { [id]: { state: 'running', action: 'run', version: 'task', startedAt: Date.now() } },
     })
-    store.setState('canvasVersion', (v) => v + 1)
+    store.setState('fileVersion', (v) => v + 1)
     await waitFor(
       () => !!node(host, id).querySelector('.canvas-live') && !notice(),
       () => node(host, id).textContent ?? '',
@@ -2405,7 +2592,7 @@ describe('画布：生成卡与生成面板', () => {
     if (card?.type !== 'generate') throw new Error('缺少生成卡')
     card.versions[0]!.path = 'generated/video.mp4'
     server.setView({ doc: completed, states: { [id]: { state: 'normal' } } })
-    store.setState('canvasVersion', (v) => v + 1)
+    store.setState('fileVersion', (v) => v + 1)
     await waitFor(
       () => !node(host, id).querySelector('.canvas-slot'),
       () => node(host, id).textContent ?? '',
@@ -3297,7 +3484,7 @@ describe('画布：生成卡与生成面板', () => {
     expect(host.querySelector<HTMLElement>('.canvas-stage')!.style.cssText).toBe(canvasStyle)
     const store = await import('../../lib/store/index.ts')
     const beforeRead = server.reads
-    store.setState('canvasVersion', (v) => v + 1)
+    store.setState('fileVersion', (v) => v + 1)
     await waitFor(
       () => server.reads > beforeRead,
       () => '',
@@ -3714,7 +3901,7 @@ describe('画布：生成卡与生成面板', () => {
     old.current = 'v1'
     server.setView({ doc })
     const store = await import('../../lib/store/index.ts')
-    store.setState('canvasVersion', (v) => v + 1)
+    store.setState('fileVersion', (v) => v + 1)
     const chip = () => host.querySelector<HTMLButtonElement>('.canvas-bar .mode-chip.model')
     const items = () =>
       [...document.querySelectorAll<HTMLButtonElement>('.canvas-bar-menu button')].map(
@@ -4059,7 +4246,7 @@ describe('画布：生成卡与生成面板', () => {
         mentions: { [refs.$v!]: { image: '@Image{n}' } },
       })
       const store = await import('../../lib/store/index.ts')
-      store.setState('canvasVersion', (v) => v + 1)
+      store.setState('fileVersion', (v) => v + 1)
       await select(host, refs.$v!)
       const notice = () => host.querySelector('.canvas-relabel-notice')?.textContent ?? ''
       await waitFor(() => notice() === '发送时改写：@图片1→@Image1、图片1→Image1', notice)
@@ -4232,7 +4419,7 @@ describe('画布：生成卡与生成面板', () => {
     const store = await import('../../lib/store/index.ts')
     const change = async (ops: CanvasOp[]) => {
       await store.client.api('/api/canvas/ops', { method: 'POST', body: JSON.stringify({ ops }) })
-      store.setState('canvasVersion', (v) => v + 1)
+      store.setState('fileVersion', (v) => v + 1)
     }
     await select(host, refs.$v!)
     await change([{ op: 'update', id: refs.$v!, prompt: `@[${refs.$a!}] 向前走` }])
@@ -4317,7 +4504,7 @@ describe('画布：生成卡与生成面板', () => {
     )
     server.setView({ doc: { ...server.doc(), edges: [] } })
     const store = await import('../../lib/store/index.ts')
-    store.setState('canvasVersion', 1)
+    store.setState('fileVersion', (v) => v + 1)
     await waitFor(
       () => document.querySelectorAll('.canvas-pick-list > button').length === 0,
       () => document.querySelector('.canvas-pick')?.innerHTML ?? '',
@@ -4396,6 +4583,12 @@ describe('画布：生成卡与生成面板', () => {
       () => '',
     )
     expect(host.querySelector('.canvas-price')!.textContent).toBe('¥3.00')
+    const stage = host.querySelector<HTMLElement>('.canvas-stage')!
+    stage.dispatchEvent(new WheelEvent('wheel', { deltaX: 30, bubbles: true }))
+    stage.dispatchEvent(new WheelEvent('wheel', { deltaY: 60, ctrlKey: true, bubbles: true }))
+    await new Promise((r) => setTimeout(r, 350))
+    expect(server.quotes).toBe(1)
+    expect(host.querySelector('.canvas-price')?.textContent).toBe('¥3.00')
   })
 
   test('Token 用量未知时显示计价方式与全局单价提示，不显示虚构金额', async () => {
@@ -4562,7 +4755,7 @@ describe('画布：生成卡与生成面板', () => {
     )
     if (!r.ok) throw new Error(r.error)
     server.setView({ doc: r.doc, states: { [id]: { state: 'normal' } } })
-    store.setState('canvasVersion', 1)
+    store.setState('fileVersion', (v) => v + 1)
     await waitFor(
       () => !!host.querySelector('.canvas-badge.version'),
       () => host.textContent ?? '',
@@ -4587,7 +4780,7 @@ describe('画布：生成卡与生成面板', () => {
     card.versions = [card.versions[0]!]
     card.versions[0]!.warning = '请求 4 张，实际返回 1 张'
     server.setView({ doc: partial })
-    store.setState('canvasVersion', 2)
+    store.setState('fileVersion', (v) => v + 1)
     await waitFor(
       () =>
         host
@@ -4606,7 +4799,7 @@ describe('画布：生成卡与生成面板', () => {
     server.setView({
       states: { [id]: { state: 'failed', message: 'HTTP 400：rejected by the safety system' } },
     })
-    store.setState('canvasVersion', 3)
+    store.setState('fileVersion', (v) => v + 1)
     const failure = () => node(host, id).querySelector<HTMLDetailsElement>('.canvas-retry-failure')
     await waitFor(
       () => failure()?.querySelector('summary')?.textContent === '本次生成失败',
@@ -4649,7 +4842,7 @@ describe('画布：生成卡与生成面板', () => {
       doc: result.doc,
       states: { [id]: { state: 'failed', message: '远端任务失败' } },
     })
-    store.setState('canvasVersion', 1)
+    store.setState('fileVersion', (v) => v + 1)
     const card = node(host, id)
     await waitFor(
       () => !!card.querySelector('.canvas-bitmap'),
@@ -4679,7 +4872,7 @@ describe('画布：生成卡与生成面板', () => {
       play.mockRestore()
     }
     server.setView({ states: { [id]: { state: 'normal' } } })
-    store.setState('canvasVersion', 2)
+    store.setState('fileVersion', (v) => v + 1)
     await waitFor(
       () => !card.querySelector('.canvas-retry-failure'),
       () => host.textContent ?? '',
@@ -4947,7 +5140,7 @@ describe('画布：右键菜单', () => {
     if (card.type !== 'generate') throw new Error('不是生成节点')
     card.current = 'v2'
     server.setView({ doc: r.doc })
-    store.setState('canvasVersion', 1)
+    store.setState('fileVersion', (v) => v + 1)
     await waitFor(
       () => !!node(host, refs.$v!).querySelector('.canvas-badge.version'),
       () => '',
@@ -5018,7 +5211,7 @@ describe('画布：右键菜单', () => {
     ])
     if (!r.ok) throw new Error(r.error)
     server.setView({ doc: r.doc, states: { [refs.$v!]: { state: 'pending', version: 'pending' } } })
-    store.setState('canvasVersion', 1)
+    store.setState('fileVersion', (v) => v + 1)
     await waitFor(
       () => node(host, refs.$v!).textContent?.includes('取回') === true,
       () => '',
@@ -5161,6 +5354,48 @@ describe('画布：刷新后恢复', () => {
   }
   const viewport = (host: HTMLElement) => [zoom(host), offset(host).x, offset(host).y]
 
+  test('同一画布切换会话：分别恢复选区和视口，不重建节点、不重复读取或生成', async () => {
+    const store = await import('../../lib/store/index.ts')
+    const previous = store.state.activeConversation
+    store.setState('activeConversation', 'cv_canvas_a')
+    try {
+      const { host, server, refs } = await mount(FILES)
+      const stage = host.querySelector<HTMLElement>('.canvas-stage')!
+      resize(stage, 1000, 700)
+      const a = node(host, refs.$a!),
+        b = node(host, refs.$b!)
+      const select = (target: HTMLElement) => {
+        pointer(target, 'pointerdown', 10, 10)
+        pointer(stage, 'pointerup', 10, 10)
+      }
+      stage.dispatchEvent(new WheelEvent('wheel', { deltaX: 120, deltaY: 80, bubbles: true }))
+      select(a)
+      const first = viewport(host)
+      const reads = server.reads
+      store.setState('activeConversation', 'cv_canvas_b')
+      expect(a.classList.contains('selected')).toBe(false)
+      expect(viewport(host)).not.toEqual(first)
+      select(b)
+      const second = viewport(host)
+      for (let i = 0; i < 30; i++) {
+        store.setState('activeConversation', 'cv_canvas_a')
+        expect(viewport(host)).toEqual(first)
+        expect(a.classList.contains('selected')).toBe(true)
+        expect(b.classList.contains('selected')).toBe(false)
+        store.setState('activeConversation', 'cv_canvas_b')
+        expect(viewport(host)).toEqual(second)
+        expect(b.classList.contains('selected')).toBe(true)
+      }
+      await nextTurn()
+      expect(node(host, refs.$a!)).toBe(a)
+      expect(server.reads).toBe(reads)
+      expect(server.runs).toEqual([])
+      expect(server.ops).toEqual([])
+    } finally {
+      store.setState('activeConversation', previous)
+    }
+  })
+
   test('视口与选中的节点按刷新前恢复，不重新适配', async () => {
     const first = await mount(CARD)
     resize(first.host.querySelector<HTMLElement>('.canvas-stage')!, 1000, 700)
@@ -5175,6 +5410,43 @@ describe('画布：刷新后恢复', () => {
     resize(second.host.querySelector<HTMLElement>('.canvas-stage')!, 1000, 700)
     expect(viewport(second.host)).toEqual(before)
     expect(node(second.host, second.refs.$a!).classList.contains('selected')).toBe(true)
+  })
+
+  test('同一张生成卡的未提交草稿只在编辑它的会话恢复', async () => {
+    const store = await import('../../lib/store/index.ts')
+    const previous = store.state.activeConversation
+    store.setState('activeConversation', 'cv_editor_a')
+    try {
+      const { host, refs, server } = await mount(CARD)
+      const select = () => {
+        pointer(node(host, refs.$v!), 'pointerdown', 10, 10)
+        pointer(host.querySelector('.canvas-stage')!, 'pointerup', 10, 10)
+      }
+      const editor = () => host.querySelector<HTMLElement>('.canvas-prompt')!
+      const write = (text: string) => {
+        editor().textContent = text
+        editor().dispatchEvent(new Event('input', { bubbles: true }))
+      }
+      select()
+      await waitFor(
+        () => !!editor(),
+        () => '生成面板未打开',
+      )
+      const initial = editor().textContent
+      write('时间有纹')
+      store.setState('activeConversation', 'cv_editor_b')
+      select()
+      expect(editor().textContent).toBe(initial)
+      write('一寸日影')
+      store.setState('activeConversation', 'cv_editor_a')
+      expect(editor().textContent).toBe('时间有纹')
+      store.setState('activeConversation', 'cv_editor_b')
+      expect(editor().textContent).toBe('一寸日影')
+      expect(server.ops).toEqual([])
+      expect(server.runs).toEqual([])
+    } finally {
+      store.setState('activeConversation', previous)
+    }
   })
 
   test('未提交的提示词草稿按刷新前恢复；提示词已被修改时丢弃草稿', async () => {
@@ -5230,6 +5502,85 @@ describe('画布：撤销与重做', () => {
     pointer(stage, 'pointermove', 110, 60)
     pointer(stage, 'pointerup', 110, 60)
   }
+
+  test('共享画布的撤销与重做只属于发起会话，延后的编辑回执不能串入另一会话', async () => {
+    const store = await import('../../lib/store/index.ts')
+    const previous = store.state.activeConversation
+    const pending = Promise.withResolvers<void>()
+    try {
+      store.setState('activeConversation', 'cv_a')
+      const { host, server, refs } = await mount(FILES)
+      const disabled = (name: string) =>
+        host.querySelector<HTMLButtonElement>(`.canvas-dock [aria-label="${name}"]`)!.disabled
+      server.hold = pending.promise
+      dragA(host, refs.$a!)
+      store.setState('activeConversation', 'cv_b')
+      pending.resolve()
+      await nextTurn()
+      expect(disabled('撤销')).toBe(true)
+      key('z')
+      await nextTurn()
+      expect(server.restores).toEqual([])
+      store.setState('activeConversation', 'cv_a')
+      expect(disabled('撤销')).toBe(false)
+      key('z')
+      await nextTurn()
+      store.setState('activeConversation', 'cv_b')
+      expect(disabled('重做')).toBe(true)
+      key('z', { shiftKey: true })
+      await nextTurn()
+      expect(server.restores).toHaveLength(1)
+      store.setState('activeConversation', 'cv_a')
+      key('z', { shiftKey: true })
+      await nextTurn()
+      expect(server.restores).toHaveLength(2)
+    } finally {
+      pending.resolve()
+      store.setState('activeConversation', previous)
+    }
+  })
+
+  test('已收到编辑响应时不重复读取同一版本，其他版本和素材变化仍会刷新', async () => {
+    const store = await import('../../lib/store/index.ts')
+    const { host, server, refs } = await mount(FILES)
+    const before = server.reads
+    const notify = (seq: number, revision: string) =>
+      store.applyEvent({
+        seq,
+        at: 0,
+        event: {
+          type: 'file.changed',
+          changes: [],
+          runId: null,
+          canvas: { path: 'board.canvas.json', revision },
+        },
+      })
+    dragA(host, refs.$a!)
+    await waitFor(
+      () => server.ops.length === 1,
+      () => JSON.stringify(server.ops),
+    )
+    await nextTurn()
+    notify(1, 'd1')
+    await new Promise((r) => setTimeout(r, 210))
+    expect(server.reads).toBe(before)
+    notify(2, 'd2')
+    await waitFor(
+      () => server.reads === before + 1,
+      () => String(server.reads),
+    )
+    key('z')
+    await waitFor(
+      () => server.restores.length === 1,
+      () => String(server.restores.length),
+    )
+    store.applyEvent({ seq: 3, at: 0, event: { type: 'file.changed', runId: null, changes: [] } })
+    notify(4, 'd0')
+    await waitFor(
+      () => server.reads === before + 2,
+      () => String(server.reads),
+    )
+  })
 
   test('Ctrl+Z 撤销移动，Ctrl+Shift+Z 重做', async () => {
     const { host, server, refs } = await mount(FILES)
@@ -6458,6 +6809,44 @@ describe('画布：时间线', () => {
       () => host.querySelector('.canvas-fault')?.textContent === '该时间线正在由另一个界面导出',
       () => host.querySelector('.canvas-fault')?.textContent ?? '',
     )
+  })
+
+  test('后台会话的时间线继续导出，不切换前台会话的文件或选区', async () => {
+    const store = await import('../../lib/store/index.ts')
+    const old = store.workspace(),
+      previous = store.state.activeConversation
+    try {
+      store.setWorkspace({ id: 'ws_export', root: 'C:/w', name: '测试项目' })
+      store.setState('activeConversation', 'cv_front')
+      store.setSidePanel('files')
+      store.setOpenFile('前台.md')
+      const { server, refs } = await mount(TIMELINE)
+      server.exportClaimed = true
+      store.applyEvent({
+        at: Date.now(),
+        seq: 1,
+        event: {
+          type: 'canvas.export',
+          workspaceId: 'ws_export',
+          ownerConversationId: 'cv_back',
+          path: 'board.canvas.json',
+          nodeId: refs.$t!,
+        },
+      })
+      await waitFor(
+        () => server.exports.includes('start'),
+        () => JSON.stringify(server.exports),
+      )
+      await nextTurn()
+      expect(store.sidePanel()).toBe('files')
+      expect(store.openFile()).toBe('前台.md')
+      expect(store.panelTabs()).toEqual([])
+      expect(store.exportRequests()).toEqual([])
+      expect(server.exports).toEqual(['start'])
+    } finally {
+      store.setWorkspace(old)
+      store.setState('activeConversation', previous)
+    }
   })
 
   /** 大模型停止了它请求的导出：服务端结束导出会话，界面的下一次写入得到 404。这是停止，不是本界面的错误。 */

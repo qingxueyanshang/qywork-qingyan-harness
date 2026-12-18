@@ -80,9 +80,7 @@ async function mount(httpFork = false) {
     if (path.includes('/history?'))
       return (path.includes(`/${branch}/`) ? await history.promise : page) as T
     if (path.endsWith('/context')) return { context: null } as T
-    if (path.endsWith('/goal')) return { goal: null } as T
-    if (path.endsWith('/commands')) return { commands: [] } as T
-    if (path.endsWith('/queue')) return { queue: [] } as T
+    if (path.endsWith('/queue')) return { commands: [], goal: null, queue: [] } as T
     if (path.endsWith('/board')) {
       const id = path.includes(`/${source}/`)
         ? child

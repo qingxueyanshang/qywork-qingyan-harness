@@ -14,14 +14,21 @@ import {
   applyCanvasOps,
   type CanvasListResponse,
   type CanvasView,
+  type ConversationUsageResponse,
   emptyCanvas,
   serializeCanvas,
   type UsageResponse,
 } from '@qywork/core'
 import type { QyConfig } from '@qywork/runtime'
-import { Store, upsertWorkspace } from '@qywork/store'
+import {
+  createConversation,
+  mediaTaskUsage,
+  Store,
+  upsertWorkspace,
+  usageTotals,
+} from '@qywork/store'
 import { CanvasService } from '../canvas/service.ts'
-import type { CanvasQuoteResponse } from './canvas.ts'
+import { type CanvasQuoteResponse, uiMediaPort } from './canvas.ts'
 import type { ModelsResponse } from './conversations.ts'
 import { type ApiDeps, handleApi } from './index.ts'
 
@@ -219,6 +226,228 @@ describe('画布接口', () => {
     const r = (await done.json()) as { path: string }
     expect(r.path).toBe('generated/粗剪.mp4')
     expect(new Uint8Array(await readFile(join(root, r.path)))).toEqual(mp4)
+  })
+
+  test('两会话同时提交同一卡片，拒绝方的提示词不写入共享文档', async () => {
+    const { d, nodeId, done } = await setup()
+    const create = () =>
+      createConversation(d.store, {
+        workspaceId: d.workspaceId as never,
+        provider: 'ds',
+        model: 'qwen-plus',
+      }).id
+    const ids = [create(), create()]
+    held = new Promise((resolve) => {
+      release = resolve
+    })
+    try {
+      const results = await Promise.all(
+        ids.map((conversationId, i) =>
+          call(d, '/api/canvas/run', {
+            path: PATH,
+            nodeId,
+            conversationId,
+            ops: [{ op: 'update', id: nodeId, prompt: `镜头${i}` }],
+          }),
+        ),
+      )
+      expect(results.map((r) => r.status).sort()).toEqual([200, 409])
+      const winner = results.findIndex((r) => r.status === 200)
+      const snapshot = (await (await call(d, `/api/canvas?path=${PATH}`)).json()) as CanvasView
+      expect(snapshot.doc.nodes[0]).toMatchObject({ prompt: `镜头${winner}` })
+      expect(snapshot.states[nodeId]).toMatchObject({ ownerConversationId: ids[winner] })
+    } finally {
+      release()
+    }
+    await done()
+    expect(usageTotals(d.store).entries).toBe(1)
+  })
+
+  test('同一画布由两个会话先后运行，每次只计入发起会话，项目合计不重复', async () => {
+    const { d, nodeId, done } = await setup()
+    const create = () =>
+      createConversation(d.store, {
+        workspaceId: d.workspaceId as never,
+        provider: 'ds',
+        model: 'qwen-plus',
+      }).id
+    const a = create(),
+      b = create()
+    const ledger = async (id: string) =>
+      (await (await call(d, `/api/conversations/${id}/usage`)).json()) as ConversationUsageResponse
+    held = new Promise((resolve) => {
+      release = resolve
+    })
+    try {
+      const res = await call(d, '/api/canvas/run', { path: PATH, nodeId, conversationId: a })
+      expect(res.status).toBe(200)
+      expect(((await res.json()) as CanvasView).states[nodeId]).toMatchObject({
+        ownerConversationId: a,
+      })
+      for (const conversationId of [b, undefined]) {
+        const stop = await call(d, '/api/canvas/cancel', { path: PATH, nodeId, conversationId })
+        expect(stop.status).toBe(409)
+        expect(await stop.json()).toMatchObject({ message: '请在发起生成的会话中停止' })
+      }
+      const duplicate = await call(d, '/api/canvas/run', {
+        path: PATH,
+        nodeId,
+        conversationId: b,
+        ops: [{ op: 'update', id: nodeId, prompt: '第二个会话' }],
+      })
+      expect(duplicate.status).toBe(409)
+      const current = (await (await call(d, `/api/canvas?path=${PATH}`)).json()) as CanvasView
+      expect(current.doc.nodes[0]).toMatchObject({ prompt: '一只猫' })
+      expect((await ledger(b)).entries).toHaveLength(0)
+    } finally {
+      release()
+    }
+    await done()
+    const first = await ledger(a)
+    expect(first.entries).toMatchObject([
+      { kind: 'media', runId: null, cost: 0.18, currency: 'CNY' },
+    ])
+    expect((await ledger(b)).entries).toHaveLength(0)
+    expect(
+      (await call(d, '/api/canvas/run', { path: PATH, nodeId, conversationId: b })).status,
+    ).toBe(200)
+    await d.canvas.runs.drain()
+    expect((await ledger(b)).totals.cost).toEqual({ CNY: 0.18 })
+    expect((await ledger(a)).totals.cost).toEqual({ CNY: 0.18 })
+    expect(usageTotals(d.store, { workspaceId: d.workspaceId })).toMatchObject({
+      entries: 2,
+      cost: { CNY: 0.36 },
+    })
+  })
+
+  test.each(['手动取回', '启动恢复'])(
+    '云端生成中断后%s：按原会话记一次积分，不向取回会话转移',
+    async (mode) => {
+      const { d, root, nodeId } = await setup()
+      const path = join(root, 'usage.sqlite')
+      d.store.close()
+      d.store = new Store({ path })
+      const ws = upsertWorkspace(d.store, root, 'demo')
+      d.workspaceId = ws.id
+      const create = () =>
+        createConversation(d.store, { workspaceId: ws.id, provider: 'cloud', model: 'm' }).id
+      const a = create(),
+        b = create()
+      let submitted = 0,
+        available = false,
+        taskId = ''
+      const site = Bun.serve({
+        port: 0,
+        hostname: '127.0.0.1',
+        async fetch(req) {
+          const url = new URL(req.url)
+          if (req.method === 'POST' && url.pathname === '/v1/media/jobs') {
+            submitted++
+            taskId = JSON.parse(String((await req.formData()).get('request'))).id
+            return Response.json({ id: taskId }, { status: 201 })
+          }
+          if (url.pathname === `/v1/media/jobs/${taskId}`)
+            return available
+              ? Response.json({ status: 'succeeded', credits: 8.86, files: 1 })
+              : Response.json({ error: { message: 'denied' } }, { status: 401 })
+          if (url.pathname === `/v1/media/jobs/${taskId}/files/0`)
+            return new Response(JPEG, { headers: { 'content-type': 'image/jpeg' } })
+          return new Response('not found', { status: 404 })
+        },
+      })
+      try {
+        d.config.providers.cloud = {
+          kind: 'openai_chat_completions',
+          apiKey: 'qk-test',
+          baseUrl: site.url.origin,
+          models: {},
+          media: { 'gpt-image-2': { kind: 'qywork_images' } },
+        }
+        d.config.mediaDefaults = { image: { provider: 'cloud', model: 'gpt-image-2' } }
+        const res = await call(d, '/api/canvas/run', { path: PATH, nodeId, conversationId: a })
+        expect(res.status).toBe(200)
+        await d.canvas.runs.drain()
+        expect(submitted).toBe(1)
+        expect(usageTotals(d.store).entries).toBe(0)
+        await d.canvas.stop()
+        d.store.close()
+        d.store = new Store({ path })
+        const events: AgentEvent[] = []
+        d.canvas = new CanvasService({
+          publish: (e) => events.push(e),
+          taskOwner: (workspaceId, task) =>
+            mediaTaskUsage(d.store, workspaceId, task)?.conversationId ?? undefined,
+        })
+        available = true
+        if (mode === '手动取回') {
+          const result = await call(d, '/api/canvas/retrieve', {
+            path: PATH,
+            nodeId,
+            conversationId: b,
+          })
+          expect(result.status).toBe(200)
+          expect(((await result.json()) as CanvasView).states[nodeId]).toMatchObject({
+            ownerConversationId: a,
+          })
+          await d.canvas.runs.drain()
+        } else await d.canvas.runs.recover([{ id: ws.id, root }], () => uiMediaPort(d))
+        expect(events).toContainEqual(
+          expect.objectContaining({ type: 'canvas.run', state: 'done', usageChanged: true }),
+        )
+        const first = (await (
+          await call(d, `/api/conversations/${a}/usage`)
+        ).json()) as ConversationUsageResponse
+        expect(first.totals.cost).toEqual({ CREDIT: 8.86 })
+        expect(first.entries).toMatchObject([
+          { kind: 'media', runId: null, cost: 8.86, currency: 'CREDIT' },
+        ])
+        const repeated = await uiMediaPort(d, b).generate(
+          {
+            type: 'image',
+            inputs: [],
+            prompt: '',
+            params: {},
+            provider: 'cloud',
+            model: 'gpt-image-2',
+            resumeTaskId: taskId,
+          },
+          new AbortController().signal,
+        )
+        expect(repeated.ok).toBe(true)
+        expect(submitted).toBe(1)
+        expect(usageTotals(d.store, { conversationId: b }).entries).toBe(0)
+        expect(usageTotals(d.store, { workspaceId: ws.id })).toMatchObject({
+          entries: 1,
+          cost: { CREDIT: 8.86 },
+        })
+      } finally {
+        await d.canvas.stop()
+        await site.stop(true)
+        d.store.close()
+      }
+    },
+  )
+
+  test('画布运行拒绝其他项目和无效会话，不写入草稿也不提交生成', async () => {
+    const { d, root, nodeId } = await setup()
+    const other = upsertWorkspace(d.store, join(root, 'other'), 'other')
+    const id = createConversation(d.store, {
+      workspaceId: other.id,
+      provider: 'ds',
+      model: 'qwen-plus',
+    }).id
+    const before = await readFile(join(root, PATH), 'utf8')
+    for (const conversationId of [id, 'cv_gone', '', 123]) {
+      const res = await call(d, '/api/canvas/run', {
+        path: PATH,
+        nodeId,
+        conversationId,
+        ops: [{ op: 'update', id: nodeId, prompt: '不应写入' }],
+      })
+      expect(res.status).toBe(422)
+    }
+    expect(await readFile(join(root, PATH), 'utf8')).toBe(before)
+    expect(usageTotals(d.store).entries).toBe(0)
   })
 
   test('运行立即返回；生成完成后账本新增一行无轮次、无会话、带项目的 media 账目，并在用量页列出', async () => {

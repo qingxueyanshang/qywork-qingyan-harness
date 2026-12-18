@@ -23,6 +23,7 @@ export const client = new QyClient({
   onStreamChanged: () => wired().onStreamChanged(),
   onCapabilities: (caps) => wired().onCapabilities(caps),
   onBusy: (ids) => wired().onBusy(ids),
+  onPanelTabs: (tabs) => wired().onPanelTabs(tabs),
   onRejected: (frame) => wired().onRejected(frame),
   onRequest: (timing) => wired().onRequest(timing),
 })

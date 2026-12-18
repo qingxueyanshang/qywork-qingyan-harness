@@ -6,7 +6,13 @@
  * 记录在本机的 IndexedDB 中（`panel-record.ts`），应用重启后同样恢复（`panels`）。浮层计数等一次操作过程中的状态不记录。
  */
 
-import { type FollowUpMode, type SharedPanelTab, sharedPanelTabId } from '@qywork/core'
+import {
+  type FollowUp,
+  type FollowUpMode,
+  type PanelTabsEvent,
+  type SharedPanelTab,
+  sharedPanelTabId,
+} from '@qywork/core'
 import { createEffect, createSignal, onCleanup } from 'solid-js'
 import { createStore, unwrap } from 'solid-js/store'
 import { absoluteFilePath } from '../links.ts'
@@ -14,6 +20,7 @@ import { readSession, sessionSignal, writeSession } from '../session.ts'
 import type { TerminalSession } from '../terminal.ts'
 import { readPanelRecord, writePanelRecord } from './panel-record.ts'
 import { isDesktopShell, tauriInvoke } from './shell.ts'
+import { state } from './state.ts'
 
 /**
  * 右侧面板的固定页。不可关闭，始终位于页签条最前面。
@@ -91,6 +98,7 @@ export type PanelTab = PanelTabBase &
     | { kind: 'terminal' | 'conversation' | 'cli' }
     | {
         kind: 'browser'
+        conversationId?: string
         /**
          * 网页的地址。宿主中有该页时是宿主上报地址的投影（`alignBrowserTabs` 写入），以宿主为准；
          * 应用重启后宿主中已没有该页，此地址是重新打开它的唯一记录。
@@ -138,30 +146,25 @@ export type PanelTab = PanelTabBase &
  */
 export type PanelPage = PanelView | { tab: string }
 
-/**
- * 单个工作区的面板：打开了哪些页，当前显示哪一页。
- *
- * 两者放在同一个条目中，而不是两张按工作区索引的表：当前页通常是 `tabs` 中的一项，
- * 分开存储时「页签已是 B 的、当前页仍是 A 的」在类型上合法。
- */
+/** 面板按项目与会话索引。宿主资源只在项目项保存，切换会话不新建或关闭宿主页。 */
 interface WorkspacePanel {
   tabs: readonly PanelTab[]
   page: PanelPage | null
+  lastPage?: PanelPage
+  file?: string | null
+  maximized?: boolean
 }
 
 const EMPTY_PANEL: WorkspacePanel = { tabs: [], page: null }
 
-/**
- * 面板状态按工作区分别记录。切换工作区不释放任何资源，只改用另一个键读取。
- *
- * 键只能是 `WorkspaceInfo.id`。没有活动工作区时不创建条目：空字符串键的条目
- * 在任何工作区下都无法读取，其中登记的 PTY 与原生页此后没有任何界面可以访问。
- *
- * 记录保存在本机（`panel-record.ts`），整页刷新与应用重启后都按记录恢复全部页签与当前页，两种情况的处理不同。
- * 整页刷新时外壳进程仍在，终端与内置浏览器页的权威在外壳，恢复的页签随后与宿主清单对账
- * （`restoreTerminalTabs` / `syncBrowserTabs`），外壳中已不存在的页在对账时移除。应用启动时外壳进程是新的，
- * 记录先经 `restoredPanels` 改写，再与宿主清单对账。
- */
+function panelKey(wsId: string, conversationId = state.activeConversation): string {
+  return conversationId ? `${wsId}/${conversationId}` : wsId
+}
+
+function currentPanel(): WorkspacePanel {
+  const id = workspace()?.id
+  return id ? panelOf(panelKey(id)) : EMPTY_PANEL
+}
 
 /**
  * 本次页面加载是否为应用启动，而不是整页刷新。
@@ -235,47 +238,97 @@ function updatePanel(wsId: string, next: (cur: WorkspacePanel) => WorkspacePanel
 function restoredPanels(
   saved: Readonly<Record<string, WorkspacePanel>>,
 ): Record<string, WorkspacePanel> {
-  let seq = -Object.values(saved).reduce((n, panel) => n + panel.tabs.length, 0)
+  const allTabs = Object.values(saved)
+    .flatMap((p) => p.tabs)
+    .sort((a, b) => a.createdSeq - b.createdSeq)
+  const ranks = new Map(allTabs.map((t, i) => [t, i + 1 - allTabs.length]))
   let browsers = 0
+  const ids = new Map<string, string>()
   const next: Record<string, WorkspacePanel> = {}
-  for (const [wsId, panel] of Object.entries(saved)) {
-    const gone = panel.tabs.filter((t) => t.kind === 'terminal' || t.kind === 'cli')
-    const ids = new Map<string, string>()
+  for (const [key, panel] of Object.entries(saved)) {
+    const ws = key.split('/')[0]!
+    const visible = tabsFor(key, panel, saved[ws]?.tabs ?? [])
+    const gone = visible.filter((t) => t.kind === 'terminal' || t.kind === 'cli')
     const tabs = panel.tabs
       .filter((t) => !gone.includes(t))
       .map((t): PanelTab => {
-        seq += 1
-        if (t.kind !== 'browser' || !isDesktopShell()) return { ...t, createdSeq: seq }
-        browsers += 1
-        const id = `browser-${browsers}`
-        ids.set(t.id, id)
-        return { ...t, id, createdSeq: seq, live: false }
+        const createdSeq = ranks.get(t)!
+        if (t.kind !== 'browser' || !isDesktopShell()) return { ...t, createdSeq }
+        const id = `browser-${++browsers}`
+        ids.set(`${ws}/${t.id}`, id)
+        return { ...t, id, createdSeq, live: false }
       })
-    const page = pageWithout(panel, gone)
-    next[wsId] = {
-      tabs,
-      page:
-        page !== null && typeof page === 'object' ? { tab: ids.get(page.tab) ?? page.tab } : page,
+    next[key] = { ...panel, tabs, page: pageWithout({ tabs: visible, page: panel.page }, gone) }
+  }
+  // 各会话对同一宿主页的选择均指向恢复后的页签。
+  for (const [scope, panel] of Object.entries(next)) {
+    for (const key of ['page', 'lastPage'] as const) {
+      const page = panel[key]
+      if (page && typeof page === 'object') {
+        const tab = ids.get(`${scope.split('/')[0]}/${page.tab}`)
+        if (tab) panel[key] = { tab }
+      }
     }
   }
   return next
 }
 
-/** 当前工作区打开的可多开页。顺序即页签条上的顺序。 */
+function tabsFor(
+  key: string,
+  panel: WorkspacePanel,
+  hostTabs: readonly PanelTab[],
+): readonly PanelTab[] {
+  const cv = key.split('/')[1]
+  if (!cv) return panel.tabs
+  const host = hostTabs.filter(
+    (t) =>
+      t.kind === 'terminal' ||
+      (t.kind === 'browser' && (!t.conversationId || t.conversationId === cv)),
+  )
+  return host.length ? insertBySeq(panel.tabs, host) : panel.tabs
+}
+
+/** 合并本会话的页签与可见的宿主页，保留创建顺序。 */
 export function panelTabs(): readonly PanelTab[] {
-  return panelOf(workspace()?.id).tabs
+  const wsId = workspace()?.id
+  return wsId ? tabsFor(panelKey(wsId), currentPanel(), panelOf(wsId).tabs) : []
+}
+
+/** 宿主移除页面时，使用各会话原先可见的相邻页替换选中项。 */
+function syncHost(
+  wsId: string,
+  cur: WorkspacePanel,
+  tabs: readonly PanelTab[],
+  gone: readonly PanelTab[],
+): void {
+  const next = { ...panels(), [wsId]: { ...cur, tabs, page: pageWithout(cur, gone) } }
+  if (gone.length)
+    for (const [key, panel] of Object.entries(next)) {
+      if (!key.startsWith(`${wsId}/`) || !gone.some((t) => t.id === activeTabOf(panel))) continue
+      next[key] = {
+        ...panel,
+        page: pageWithout({ tabs: tabsFor(key, panel, cur.tabs), page: panel.page }, gone),
+      }
+    }
+  setPanels(next)
+  savePanels(next)
 }
 
 /** 当前工作区的面板显示的页。`null` 表示收起；没有活动工作区时也为 `null`。 */
 export function sidePanel(): PanelPage | null {
-  return panelOf(workspace()?.id).page
+  const page = currentPanel().page
+  return page && !pageAlive(page) ? 'files' : page
 }
 
 /** 切换到指定页。没有活动工作区时不写入：该页没有可归属的条目。 */
 export function setSidePanel(page: PanelPage | null): void {
   const wsId = workspace()?.id
   if (!wsId) return
-  updatePanel(wsId, (cur) => ({ ...cur, page }))
+  updatePanel(panelKey(wsId), (cur) => ({
+    ...cur,
+    page,
+    ...(page ? { lastPage: page } : { maximized: false }),
+  }))
 }
 
 /**
@@ -284,8 +337,12 @@ export function setSidePanel(page: PanelPage | null): void {
  * 异步响应使用此函数，不要使用 `setSidePanel`：后者读取响应时的当前工作区，
  * 而请求期间用户可能已切换工作区。
  */
-export function showPanelTab(wsId: string, id: string): void {
-  updatePanel(wsId, (cur) => ({ ...cur, page: { tab: id } }))
+export function showPanelTab(
+  wsId: string,
+  id: string,
+  conversationId = state.activeConversation,
+): void {
+  updatePanel(panelKey(wsId, conversationId), (cur) => ({ ...cur, page: { tab: id } }))
 }
 
 /** 当前显示的页 id；显示固定视图时为 `null`。这是派生值，不是第二份状态。 */
@@ -387,7 +444,14 @@ export function openPanelTab(kind: NumberedKind, url?: string): void {
   const base = { id, title: `${TAB_LABEL[kind]} ${n}`, createdSeq: nextLocalSeq() }
   // 已开启 `exactOptionalPropertyTypes`：没有地址时该键必须不存在，不能写入 undefined。
   const tab: PanelTab = kind === 'preview' && url ? { ...base, kind, url } : { ...base, kind }
-  updatePanel(wsId, (cur) => ({ tabs: [...cur.tabs, tab], page: { tab: id } }))
+  const key = panelKey(wsId)
+  const owner = kind === 'terminal' ? wsId : key
+  updatePanel(owner, (cur) => ({
+    ...cur,
+    tabs: [...cur.tabs, tab],
+    page: owner === key ? { tab: id } : cur.page,
+  }))
+  if (owner !== key) showPanelTab(wsId, id)
 }
 
 /**
@@ -415,7 +479,7 @@ export function panelTabUrl(id: string): string {
 export function setPanelTabUrl(id: string, url: string): void {
   const wsId = workspace()?.id
   if (!wsId) return
-  updatePanel(wsId, (cur) => ({
+  updatePanel(panelKey(wsId), (cur) => ({
     ...cur,
     tabs: cur.tabs.map((t) => (t.id === id && t.kind === 'preview' ? { ...t, url } : t)),
   }))
@@ -442,6 +506,7 @@ export function syncBrowserTabs(
     title: string
     url: string
     workspaceId: string
+    conversationId?: string
     createdSeq: number
     opener?: string
   }[],
@@ -458,6 +523,7 @@ export function syncBrowserTabs(
       title: t.title,
       url: t.url,
       createdSeq: t.createdSeq,
+      ...(t.conversationId ? { conversationId: t.conversationId } : {}),
       ...(t.opener ? { opener: t.opener } : {}),
     })
     groups.set(t.workspaceId, list)
@@ -466,6 +532,7 @@ export function syncBrowserTabs(
 }
 
 interface HostTab {
+  conversationId?: string
   id: string
   title: string
   url: string
@@ -498,6 +565,7 @@ function alignBrowserTabs(wsId: string, tabs: readonly HostTab[]): void {
       (t): PanelTab => ({
         id: t.id,
         kind: 'browser',
+        ...(t.conversationId ? { conversationId: t.conversationId } : {}),
         title: t.title,
         url: t.url,
         live: true,
@@ -508,8 +576,15 @@ function alignBrowserTabs(wsId: string, tabs: readonly HostTab[]): void {
   const updated = (t: PanelTab): PanelTab | undefined => {
     if (t.kind !== 'browser' || !t.live) return undefined
     const h = hosted.get(t.id)
-    if (!h || (h.title === t.title && h.url === t.url)) return undefined
-    return { ...t, title: h.title, url: h.url }
+    if (!h || (h.title === t.title && h.url === t.url && t.conversationId === h.conversationId))
+      return undefined
+    const { conversationId: _, ...rest } = t
+    return {
+      ...rest,
+      title: h.title,
+      url: h.url,
+      ...(h.conversationId ? { conversationId: h.conversationId } : {}),
+    }
   }
   if (!gone.length && !added.length && !cur.tabs.some(updated)) return
   for (const t of gone) tabDisposers.delete(t.id)
@@ -517,12 +592,10 @@ function alignBrowserTabs(wsId: string, tabs: readonly HostTab[]): void {
     cur.tabs.filter((t) => !gone.includes(t)).map((t) => updated(t) ?? t),
     added,
   )
-  const shown = activeTabOf(cur)
+  const shown = workspace()?.id === wsId ? activePanelTab() : null
   const popup = tabs.find((t) => !known.has(t.id) && shown !== null && t.opener === shown)
-  updatePanel(wsId, () => ({
-    tabs: list,
-    page: popup ? { tab: popup.id } : pageWithout(cur, gone),
-  }))
+  syncHost(wsId, cur, list, gone)
+  if (popup) showPanelTab(wsId, popup.id)
 }
 
 /**
@@ -560,11 +633,24 @@ export function adoptBrowserTab(wsId: string, id: string, tabId: string): boolea
   if (!entry) return false
   const shown = activeTabOf(cur)
   updatePanel(wsId, () => ({
+    ...cur,
     tabs: cur.tabs
       .filter((t) => t.id !== tabId)
       .map((t) => (t === entry ? { ...entry, id: tabId, live: true } : t)),
     page: shown === id || shown === tabId ? { tab: tabId } : cur.page,
   }))
+  // 已恢复页的多个引用同步更名，不改变当前选中的其他页。
+  for (const [key, panel] of Object.entries(panels())) {
+    if (!key.startsWith(`${wsId}/`)) continue
+    const active = activeTabOf(panel) === id
+    const last = typeof panel.lastPage === 'object' && panel.lastPage.tab === id
+    if (active || last)
+      updatePanel(key, (cur) => ({
+        ...cur,
+        ...(active ? { page: { tab: tabId } } : {}),
+        ...(last ? { lastPage: { tab: tabId } } : {}),
+      }))
+  }
   return true
 }
 
@@ -578,7 +664,8 @@ export function openConversationTab(conversationId: string, title: string): void
   const wsId = workspace()?.id
   if (!wsId) return
   const id = `conversation-${conversationId}`
-  updatePanel(wsId, (cur) => ({
+  updatePanel(panelKey(wsId), (cur) => ({
+    ...cur,
     tabs: cur.tabs.some((t) => t.id === id)
       ? cur.tabs
       : [...cur.tabs, { id, kind: 'conversation', title, createdSeq: nextLocalSeq() }],
@@ -597,13 +684,14 @@ export type SharedTabTarget =
 /**
  * 在本端显示一个共享页签并切换到该页；同一对象已打开时只切换，不并排新建第二页（同 `openConversationTab`）。
  * id 由类型与对象确定（`sharedPanelTabId`），与服务端随后推送的是同一页。返回该页的 id；没有活动工作区时为 `null`。
- * 只由 `panel-share.ts` 调用：打开须同时通知服务端，只在本端显示的页会在下一次推送时被移除。
+ * 只由 `panel-share.ts` 调用：打开须同时通知服务端，重连时按电脑上的记录恢复。
  */
 export function showSharedTab(target: SharedTabTarget): string | null {
   const wsId = workspace()?.id
   if (!wsId) return null
   const id = sharedPanelTabId(target)
-  updatePanel(wsId, (cur) => ({
+  updatePanel(panelKey(wsId), (cur) => ({
+    ...cur,
     tabs: cur.tabs.some((t) => t.id === id)
       ? cur.tabs
       : [...cur.tabs, { ...target, id, createdSeq: nextLocalSeq() }],
@@ -612,8 +700,30 @@ export function showSharedTab(target: SharedTabTarget): string | null {
   return id
 }
 
+function localTab({ workspaceId: _, conversationId: _owner, ...tab }: SharedPanelTab): PanelTab {
+  return { ...tab, createdSeq: nextLocalSeq() }
+}
+
+/** 实时同步只改动指定会话中的一页，不切换当前页面，也不覆盖尚未收到回执的其他页。 */
+export function applySharedTab(change: PanelTabsEvent): void {
+  const { workspaceId, conversationId, id } = 'opened' in change ? change.opened : change.closed
+  const key = panelKey(workspaceId, conversationId)
+  const cur = panelOf(key)
+  const existing = cur.tabs.find((t) => t.id === id)
+  if ('opened' in change) {
+    if (!existing)
+      updatePanel(key, () => ({ ...cur, tabs: [...cur.tabs, localTab(change.opened)] }))
+  } else if (existing && SHARED_KINDS.has(existing.kind)) {
+    updatePanel(key, () => ({
+      ...cur,
+      tabs: cur.tabs.filter((t) => t !== existing),
+      page: pageWithout(cur, [existing]),
+    }))
+  }
+}
+
 /**
- * 按电脑上的清单（`panel.tabs`）同步全部工作区的共享页签。本函数只做投影，不通知服务端。
+ * 握手时按电脑上的清单同步全部工作区的共享页签。本函数只做投影，不通知服务端。
  *
  * 同步范围是「已有条目中含共享页签的工作区」与「本次清单中的工作区」的并集，理由同 `syncBrowserTabs`：
  * 某工作区的最后一页在其他客户端关闭后，该工作区不在清单中，本端的页签仍须移除。
@@ -624,25 +734,32 @@ export function syncSharedTabs(tabs: readonly SharedPanelTab[]): void {
   for (const [wsId, panel] of Object.entries(panels())) {
     if (panel.tabs.some((t) => SHARED_KINDS.has(t.kind))) groups.set(wsId, [])
   }
-  for (const t of tabs) groups.set(t.workspaceId, [...(groups.get(t.workspaceId) ?? []), t])
-  for (const [wsId, list] of groups) {
-    const cur = panelOf(wsId)
+  for (const t of tabs) {
+    const key = panelKey(t.workspaceId, t.conversationId)
+    const list = groups.get(key) ?? []
+    list.push(t)
+    groups.set(key, list)
+  }
+  // 重连时可能有多个会话需要更新，合并为一次本地保存。
+  const changed: Record<string, WorkspacePanel> = {}
+  for (const [key, list] of groups) {
+    const cur = panelOf(key)
     const listed = new Set(list.map((t) => t.id))
     const known = new Set(cur.tabs.map((t) => t.id))
     const gone = cur.tabs.filter((t) => SHARED_KINDS.has(t.kind) && !listed.has(t.id))
-    const added = list
-      .filter((t) => !known.has(t.id))
-      .map((t): PanelTab => {
-        const { workspaceId: _, ...tab } = t
-        return { ...tab, createdSeq: nextLocalSeq() }
-      })
+    const added = list.filter((t) => !known.has(t.id)).map(localTab)
     if (!gone.length && !added.length) continue
     for (const t of gone) tabDisposers.delete(t.id)
-    updatePanel(wsId, () => ({
+    changed[key] = {
+      ...cur,
       tabs: [...cur.tabs.filter((t) => !gone.includes(t)), ...added],
       page: pageWithout(cur, gone),
-    }))
+    }
   }
+  if (!Object.keys(changed).length) return
+  const next = { ...panels(), ...changed }
+  setPanels(next)
+  savePanels(next)
 }
 
 /** 从页 id 解析会话 id。`openConversationTab` 是唯一的生产者。 */
@@ -662,7 +779,8 @@ export function openCliTab(stepId: string, nodeId: string, title: string): void 
   const id = `cli-${stepId}-${nodeId}`
   // 标题由调用方单独传入，不以 `nodeId` 代替：单任务派发卡片的节点 id 是内部常量，
   // 直接使用会使页签标题显示为该常量。
-  updatePanel(wsId, (cur) => ({
+  updatePanel(panelKey(wsId), (cur) => ({
+    ...cur,
     tabs: cur.tabs.some((t) => t.id === id)
       ? cur.tabs
       : [...cur.tabs, { id, kind: 'cli', title, createdSeq: nextLocalSeq() }],
@@ -726,7 +844,7 @@ export function restoreTerminalTabs(sessions: readonly TerminalSession[]): void 
       cur.tabs.filter((t) => !gone.includes(t)),
       added,
     )
-    updatePanel(wsId, () => ({ tabs, page: pageWithout(cur, gone) }))
+    syncHost(wsId, cur, tabs, gone)
   }
 }
 
@@ -740,14 +858,20 @@ export function restoreTerminalTabs(sessions: readonly TerminalSession[]): void 
 export function removePanelTab(id: string): void {
   const wsId = workspace()?.id
   if (!wsId) return
-  const cur = panelOf(wsId)
-  const i = cur.tabs.findIndex((t) => t.id === id)
-  if (i < 0) return
-  const next = cur.tabs[i + 1] ?? cur.tabs[i - 1]
-  const tabs = cur.tabs.filter((t) => t.id !== id)
-  const page: PanelPage | null =
-    activeTabOf(cur) === id ? (next ? { tab: next.id } : 'files') : cur.page
-  updatePanel(wsId, () => ({ tabs, page }))
+  const tabs = panelTabs()
+  const gone = tabs.find((t) => t.id === id)
+  if (!gone) return
+  const key = panelKey(wsId)
+  const owner = gone.kind === 'terminal' || gone.kind === 'browser' ? wsId : key
+  const cur = panelOf(owner)
+  const remaining = cur.tabs.filter((t) => t.id !== id)
+  if (owner === wsId) syncHost(wsId, cur, remaining, [gone])
+  else
+    updatePanel(key, () => ({
+      ...cur,
+      tabs: remaining,
+      page: pageWithout({ tabs, page: cur.page }, [gone]),
+    }))
   disposeTab(id)
 }
 
@@ -846,24 +970,17 @@ export function resizePanel(px: number): void {
  * 面板收起时一并复位：放大只在本次展开期间有效，不复位时下次展开直接进入放大态。
  * 因此该标志没有独立的关闭路径，只随面板变化。
  */
-export const [panelMaximized, setPanelMaximized] = sessionSignal('qywork.panel.max', false)
+export function panelMaximized(): boolean {
+  return currentPanel().maximized === true && sidePanel() !== null
+}
+export function setPanelMaximized(maximized: boolean): void {
+  const wsId = workspace()?.id
+  if (wsId) updatePanel(panelKey(wsId), (cur) => ({ ...cur, maximized }))
+}
 export function togglePanelMax(): void {
-  setPanelMaximized((v) => !v)
+  setPanelMaximized(!panelMaximized())
 }
 
-/**
- * 上一次显示的页。
- *
- * 顶栏只有一个按钮负责展开与收起，展开时应回到用户上次所在的页，而不是
- * 一律回到文件页：否则在变更视图中误触收起后，再展开需要重新选择页签。
- */
-const [lastPage, setLastPage] = sessionSignal<PanelPage>('qywork.panel.last', 'files')
-
-/**
- * 判断该页在当前工作区是否仍存在。记录的页随时可能失效：已被关闭，
- * 或属于另一个工作区（`lastPage` 只有一份，跨工作区共用）。
- * 不做此判断时，展开后显示一块无法关闭的空白。
- */
 function pageAlive(page: PanelPage): boolean {
   return typeof page === 'string' || panelTabs().some((t) => t.id === page.tab)
 }
@@ -876,9 +993,9 @@ function pageAlive(page: PanelPage): boolean {
  */
 export function closePanel(): void {
   const page = sidePanel()
-  if (page) setLastPage(page)
-  setSidePanel(null)
-  setPanelMaximized(false)
+  const wsId = workspace()?.id
+  if (wsId && page)
+    updatePanel(panelKey(wsId), (cur) => ({ ...cur, lastPage: page, page: null, maximized: false }))
 }
 
 export function togglePanel(): void {
@@ -886,11 +1003,10 @@ export function togglePanel(): void {
     closePanel()
     return
   }
-  const page = lastPage()
+  const page = currentPanel().lastPage ?? 'files'
   setSidePanel(pageAlive(page) ? page : 'files')
 }
 export function openPanel(view: PanelView): void {
-  setLastPage(view)
   setSidePanel(view)
 }
 
@@ -963,14 +1079,32 @@ export const [accountOpen, setAccountOpen] = sessionSignal<boolean>('qywork.acco
  * 高亮由 `FileBrowser` 中的 `selected` 决定。打开文件时同步选择，
  * 随后点击目录可以改变选中行，不能用预览路径覆盖目录选择。
  */
-export const [openFile, setOpenFile] = sessionSignal<string | null>('qywork.file.open', null)
+export function openFile(): string | null {
+  return currentPanel().file ?? null
+}
+export function setOpenFile(file: string | null): void {
+  const wsId = workspace()?.id
+  if (wsId && openFile() !== file) updatePanel(panelKey(wsId), (cur) => ({ ...cur, file }))
+}
 
 /**
  * 本端右侧面板当前显示的工作区文件：画布页、文件预览页，或文件页中打开的文件。面板收起或显示其他页时为 undefined。
- * 显示时上报给电脑（`panel-share.ts` 的 `watchViewing`），发送消息时由服务端附上，模型据此理解「这个画布」「这个文件」。
+ * 发送消息时采集该路径，供本会话按需查询。
  */
 export function viewingFile(): string | undefined {
+  return fileOfPage(sidePanel())
+}
+
+/** 手机输入时须收起面板，优先保留本端收起前的文件，不以其他设备的上报代替。 */
+export function viewingAtSend(): FollowUp['viewing'] | null {
   const page = sidePanel()
+  const target = page ?? currentPanel().lastPage
+  if (!target) return undefined
+  const path = fileOfPage(target)
+  return path ? { path, source: page ? 'visible' : 'recent' } : null
+}
+
+function fileOfPage(page: PanelPage | null): string | undefined {
   if (page === null) return undefined
   if (typeof page === 'object') {
     const tab = panelTabs().find((t) => t.id === page.tab)

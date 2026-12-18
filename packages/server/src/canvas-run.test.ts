@@ -2111,7 +2111,14 @@ describe('画布运行：排队中与生成中', () => {
     for (const received of [0, 10, 30, 49, 51, 52, 990]) p.call.onDownload?.(received, total)
     // 进度 0%、5.1%、99% 各发送一次；1%、3%、4.9%、5.2% 不发送。
     expect(runningEvents()).toBe(before + 3)
-    expect((await svc.docs.read(ws.root, PATH)).states[ids.$v!]).toMatchObject({
+    const live = (await svc.docs.read(ws.root, PATH)).states[ids.$v!]
+    expect(events.at(-1)).toMatchObject({
+      type: 'canvas.run',
+      path: PATH,
+      nodeId: ids.$v!,
+      progress: live,
+    })
+    expect(live).toMatchObject({
       state: 'running',
       download: { received: 990, total },
     })

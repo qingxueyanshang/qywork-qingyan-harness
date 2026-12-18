@@ -2,17 +2,63 @@ import { describe, expect, test } from 'bun:test'
 import { Store } from './db.ts'
 import { createConversation } from './repos/conversations.ts'
 import { openProviderRequest, settleProviderRequest } from './repos/provider-requests.ts'
-import { createRun } from './repos/runs.ts'
+import { createRun, getRun } from './repos/runs.ts'
 import { upsertWorkspace } from './repos/workspaces.ts'
 import {
   pruneUsage,
+  recordMediaUsage,
   recordUsage,
+  rememberMediaTask,
   summaryOutputPercentile,
   type UsageEntry,
   usageBy,
   usageEntries,
   usageTotals,
 } from './usage.ts'
+
+test('按任务号记账：跨会话取回沿用原发起方，重复回报不增加金额或轮次明细', () => {
+  const s = fresh()
+  try {
+    const ws = upsertWorkspace(s, '/tmp/media', 'media')
+    const config = { workspaceId: ws.id, provider: 'cloud', model: 'm' }
+    const a = createConversation(s, config),
+      b = createConversation(s, config)
+    const run = createRun(s, {
+      ...config,
+      conversationId: a.id,
+      userMessageId: null,
+      messageIdUpperBound: null,
+      clientRequestId: 'run',
+      contextSnapshot: [],
+    })
+    const agent = { workspaceId: ws.id, conversationId: a.id, runId: run.id }
+    const manual = { workspaceId: ws.id, conversationId: b.id, runId: null }
+    const spend = {
+      kind: 'qywork_videos',
+      provider: 'cloud',
+      model: 'm',
+      output: 'video',
+      quantity: 1,
+      cost: 8.86,
+      currency: 'CREDIT',
+      at: Date.now(),
+    } as const
+    rememberMediaTask(s, agent, { ...spend, taskId: 'tool' })
+    rememberMediaTask(s, manual, { ...spend, taskId: 'hand' })
+    rememberMediaTask(s, manual, { ...spend, taskId: 'tool' })
+    expect(usageEntries(s)).toEqual([])
+    for (let i = 0; i < 2; i++) {
+      recordMediaUsage(s, manual, spend, 'tool')
+      recordMediaUsage(s, agent, spend, 'hand')
+    }
+    expect(usageEntries(s, { conversationId: a.id })).toMatchObject([{ runId: run.id, cost: 8.86 }])
+    expect(usageEntries(s, { conversationId: b.id })).toMatchObject([{ runId: null, cost: 8.86 }])
+    expect(getRun(s, run.id)?.usage?.media).toEqual([spend])
+    expect(usageTotals(s).cost.CREDIT).toBeCloseTo(17.72, 6)
+  } finally {
+    s.close()
+  }
+})
 
 const DAY = 86_400_000
 

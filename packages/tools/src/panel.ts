@@ -8,7 +8,8 @@
 
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { globalScopeRoot, type ToolSpec } from '@qywork/agent'
+import { definePort, globalScopeRoot, type ToolSpec } from '@qywork/agent'
+import type { FollowUp } from '@qywork/core'
 import { displayPath, resolveInWorkspace, rootsOf } from './paths.ts'
 
 type Outcome = Awaited<ReturnType<ToolSpec['fn']>>
@@ -35,6 +36,49 @@ async function workbenchTitle(key: string): Promise<string | null> {
   } catch {
     return null
   }
+}
+
+/** 按本轮用户消息倒序查询发送时的面板快照，后台回执不占序号。 */
+export const ViewingPort = definePort<(previous: number) => FollowUp['viewing']>('viewing')
+
+export const getViewingTool: ToolSpec = {
+  name: 'get_viewing',
+  description:
+    '用户指代面板中的画布或文件且未给出路径时，查询本轮指定用户消息发送时的面板记录。仅返回路径和来源，不读取文件。',
+  parameters: {
+    type: 'object',
+    properties: {
+      previous: {
+        type: 'integer',
+        minimum: 0,
+        description: '省略或 0 查询最新一条用户消息；1 查询本轮上一条，依此类推。',
+      },
+    },
+    additionalProperties: false,
+  },
+  requires: [ViewingPort],
+  verb: '查看',
+  object: () => '当前文件',
+  category: 'viewing',
+  facet: '查看',
+  summary: '查询发送消息时的面板文件',
+  permissionEffect: 'read',
+  parallelSafe: true,
+  async fn(args, ctx) {
+    const previous = typeof args.previous === 'number' ? args.previous : 0
+    const view = ctx.port(ViewingPort)?.(previous)
+    if (!view)
+      return {
+        status: 'success',
+        message: '发送消息时没有可供查询的面板文件。',
+        data: { path: null },
+      }
+    const label =
+      view.source === 'visible'
+        ? '发送消息时本端显示的文件'
+        : '本会话最近查看的文件，未确认发送消息时是否仍在显示'
+    return { status: 'success', message: `${label}：${view.path}`, data: { ...view } }
+  },
 }
 
 export const openInPanelTool: ToolSpec = {

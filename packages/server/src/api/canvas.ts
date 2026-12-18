@@ -13,13 +13,14 @@ import {
   type CanvasListResponse,
   type CanvasOp,
   type CanvasView,
+  type ConversationId,
   MEDIA_OUTPUTS,
   type MediaOutput,
   type MediaQuote,
   parseCanvasOps,
 } from '@qywork/core'
 import { makeMediaPort, resolveMediaModel } from '@qywork/runtime'
-import { recordUsage } from '@qywork/store'
+import { getConversation, recordMediaUsage, rememberMediaTask } from '@qywork/store'
 import { CanvasFailure, type CanvasStep } from '../canvas/docs.ts'
 import { canvasMediaQuote } from '../canvas/quote.ts'
 import { type ApiHandler, type ApiRequestDeps, json } from './types.ts'
@@ -70,30 +71,18 @@ function text(value: unknown): string | undefined {
 }
 
 /**
- * 界面发起的生成所用的端口：花费记为一行 `kind='media'`、无轮次、无会话、带项目的账目。
- * Agent 发起的生成不经过此处，使用其本轮的生成端口，花费计入本轮。Office 端口供对话生成为参考视频抽帧。
+ * 手动生成归到点击时的会话，不挂到正在执行的对话轮次。手动取回和启动恢复只认任务原归属。
  */
 export function uiMediaPort(
   d: Pick<ApiRequestDeps, 'config' | 'store' | 'workspaceId' | 'office'>,
+  conversationId: ConversationId | null = null,
 ) {
+  const owner = { workspaceId: d.workspaceId, conversationId, runId: null }
   return makeMediaPort(
     d.config,
-    (spend) => {
-      recordUsage(d.store, {
-        kind: 'media',
-        runId: null,
-        conversationId: null,
-        workspaceId: d.workspaceId,
-        model: spend.model,
-        provider: spend.kind,
-        inputTokens: 0,
-        outputTokens: 0,
-        cost: spend.cost,
-        currency: spend.currency,
-        occurredAt: spend.at,
-      })
-    },
+    (spend, taskId) => recordMediaUsage(d.store, owner, spend, taskId),
     d.office?.port(),
+    (task) => rememberMediaTask(d.store, owner, task),
   )
 }
 
@@ -286,6 +275,19 @@ export const handleCanvasApi: ApiHandler = async (url, req, d) => {
     const nodeId = text(b.nodeId)
     if (!nodeId) return invalid('缺少节点 id')
 
+    let conversationId: ConversationId | null = null
+    if (b.conversationId !== undefined) {
+      const id = text(b.conversationId) as ConversationId | undefined
+      const conversation = id && getConversation(d.store, id)
+      if (
+        !conversation ||
+        conversation.workspaceId !== d.workspaceId ||
+        conversation.source !== null
+      )
+        return invalid('发起生成的会话不存在或不属于当前项目')
+      conversationId = conversation.id
+    }
+    const source = conversationId ? { ...ws, ownerConversationId: conversationId } : ws
     // 优先撤销可取消的任务；无法撤销时暂停本地等待，保留原任务供取回。
     if (p === '/api/canvas/cancel') {
       try {
@@ -294,6 +296,7 @@ export const handleCanvasApi: ApiHandler = async (url, req, d) => {
           path,
           nodeId,
           d.canvas.runs.cancelTask,
+          conversationId ?? undefined,
         )
         return json({ outcome })
       } catch (err) {
@@ -302,15 +305,14 @@ export const handleCanvasApi: ApiHandler = async (url, req, d) => {
       }
     }
 
-    // 发送即在同一次请求中先提交面板中的改动再运行：运行使用的正是刚提交的版本。
+    // 提示词与生成一同交给卡片，在同卡排队期间只提交被接受的操作。
     if (p === '/api/canvas/run') {
-      if (ops.length > 0) await d.canvas.docs.apply(d.workspaceRoot, path, ops)
-      await d.canvas.runs.run(ws, path, nodeId, { media: uiMediaPort(d) })
+      await d.canvas.runs.run(source, path, nodeId, { media: uiMediaPort(d, conversationId) }, ops)
       return json(await d.canvas.docs.read(d.workspaceRoot, path))
     }
 
     if (p === '/api/canvas/retrieve') {
-      await d.canvas.runs.retrieve(ws, path, nodeId, text(b.version), { media: uiMediaPort(d) })
+      await d.canvas.runs.retrieve(source, path, nodeId, text(b.version), { media: uiMediaPort(d) })
       return json(await d.canvas.docs.read(d.workspaceRoot, path))
     }
   } catch (err) {

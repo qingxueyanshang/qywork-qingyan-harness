@@ -80,6 +80,7 @@ export function decodeImage(
   signal?: AbortSignal,
 ): Promise<ImageBitmap> {
   return limited(async () => {
+    signal?.throwIfAborted()
     const res = await fetch(scaledFileUrl(url, Math.max(box.w, box.h)), signal ? { signal } : {})
     if (!res.ok) throw new Error(`图片读取失败：${res.status}`)
     const full = await createImageBitmap(await res.blob())
@@ -97,8 +98,10 @@ export function decodeImage(
 export function decodeVideo(
   url: string,
   box: DecodeBox,
+  signal?: AbortSignal,
 ): Promise<{ bitmap: ImageBitmap; duration: number }> {
   return limited(async () => {
+    signal?.throwIfAborted()
     const video = await seekVideo(frameFileUrl(url, POSTER_AT), POSTER_AT)
     try {
       const natural = { w: video.videoWidth, h: video.videoHeight }
@@ -111,8 +114,9 @@ export function decodeVideo(
 }
 
 /** 取 Art 页面的封面（`artPoster`，按地址缓存）并等比缩小到填满 `box` 所需的宽度。 */
-export function decodeArt(url: string, box: DecodeBox): Promise<ImageBitmap> {
+export function decodeArt(url: string, box: DecodeBox, signal?: AbortSignal): Promise<ImageBitmap> {
   return limited(async () => {
+    signal?.throwIfAborted()
     const full = await createImageBitmap(await artPoster(url))
     const small = await shrink(full, full.width, coverWidth(box, { w: full.width, h: full.height }))
     if (small !== full) full.close()
@@ -137,6 +141,7 @@ export function Bitmap(props: {
   width: number
   height: number
   kind?: 'image' | 'video' | 'art'
+  visible?: boolean
   onDuration?: (seconds: number) => void
 }) {
   let canvas!: HTMLCanvasElement
@@ -145,10 +150,12 @@ export function Bitmap(props: {
   const src = createMemo(() => props.src)
   const kind = createMemo(() => props.kind ?? 'image')
   let held = { src: '', tier: 0 }
+  let painted: { url: string; tier: number; aspect: number; kind: string } | undefined
   // 宽高比单独计算并取到千分位：缩放只改变框的大小、不改变比例，解码只随档位与比例重新执行；
   // 不取整时宽高各乘缩放后再相除，末位误差会使每次缩放都重新解码。
   const aspect = createMemo(() => Math.round((props.width / props.height) * 1000) / 1000)
   const tier = createMemo(() => {
+    if (props.visible === false) return 0
     const need = tierOf(Math.max(props.width, props.height))
     if (held.src !== src() || need > held.tier) held = { src: src(), tier: need }
     return held.tier
@@ -156,25 +163,36 @@ export function Bitmap(props: {
   createEffect(() => {
     const url = src()
     const long = tier()
+    if (!long) return
     const r = aspect()
     const box = r >= 1 ? { w: long, h: long / r } : { w: long * r, h: long }
     const k = kind()
+    if (
+      painted?.url === url &&
+      painted.kind === k &&
+      painted.tier === long &&
+      painted.aspect === r
+    ) {
+      setFailed(false)
+      return
+    }
     const abort = new AbortController()
     const timer = setTimeout(() => {
       const work =
         k === 'video'
-          ? decodeVideo(url, box).then((r) => {
+          ? decodeVideo(url, box, abort.signal).then((r) => {
               if (!abort.signal.aborted) props.onDuration?.(r.duration)
               return r.bitmap
             })
           : k === 'art'
-            ? decodeArt(url, box)
+            ? decodeArt(url, box, abort.signal)
             : decodeImage(url, box, abort.signal)
       work.then(
         (bitmap) => {
           if (abort.signal.aborted) bitmap.close()
           else {
             paint(canvas, bitmap)
+            painted = { url, tier: long, aspect: r, kind: k }
             setFailed(false)
           }
         },

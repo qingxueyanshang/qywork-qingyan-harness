@@ -1,6 +1,6 @@
 /** 时间线的剪辑与导出：判定落点处的时间线与间隙、把视频加入轨道、导出成片。 */
 
-import { canvasMediaOf } from '@qywork/core'
+import { type CanvasView, canvasMediaOf } from '@qywork/core'
 import { createEffect, untrack } from 'solid-js'
 import { ApiError } from '../../../lib/client.ts'
 import {
@@ -11,6 +11,7 @@ import {
   exportStart,
   exportWrite,
   setExportRequests,
+  state,
 } from '../../../lib/store/index.ts'
 import { type CanvasController, normPath } from '../board/controller.ts'
 import { fileUrlOf, mediaOf } from '../GeneratePanel.tsx'
@@ -127,7 +128,7 @@ export const addClips = async (
  * 在下一次写入时得到 404（导出会话已结束）。这些都不是本界面的错误，不显示。用户点击导出时的 409、404 照常显示。
  */
 export const exportVideo = async (
-  canvas: CanvasController,
+  target: CanvasController | CanvasView,
   id: string,
   failText: string,
   encode: (
@@ -137,23 +138,25 @@ export const exportVideo = async (
   ) => Promise<void>,
   requested = false,
 ): Promise<string | null> => {
-  if (canvas.exportAborts.has(id)) return null
+  const canvas = 'props' in target ? target : undefined
+  const path = 'props' in target ? target.props.path : target.path
+  if (canvas?.exportAborts.has(id)) return null
   const ac = new AbortController()
-  canvas.exportAborts.set(id, ac)
-  canvas.setExports((x) => ({ ...x, [id]: 0 }))
+  canvas?.exportAborts.set(id, ac)
+  canvas?.setExports((x) => ({ ...x, [id]: 0 }))
   let upload: string | null = null
   try {
-    const session = await exportStart(canvas.props.path, id, requested)
+    const session = await exportStart(path, id, requested)
     upload = session
     await encode(
       (bytes, at) => exportWrite(session, at, bytes),
-      (ratio) => canvas.setExports((x) => ({ ...x, [id]: ratio })),
+      (ratio) => canvas?.setExports((x) => ({ ...x, [id]: ratio })),
       ac.signal,
     )
     const r = await exportFinish(session)
     upload = null
-    canvas.setFault(null)
-    void canvas.load()
+    canvas?.setFault(null)
+    void canvas?.load()
     return r.nodeId
   } catch (e) {
     // 未完成的文件由服务端删除；该请求失败时，服务端在空闲超时后同样会删除。
@@ -163,27 +166,34 @@ export const exportVideo = async (
       e instanceof ApiError &&
       (e.status === 409 || (upload !== null && e.status === 404))
     if ((e as Error).name !== 'AbortError' && !notThisUi) {
+      if (!canvas) throw e
       canvas.setFault(explainApiError(e, failText))
     }
     return null
   } finally {
-    canvas.exportAborts.delete(id)
-    canvas.setExports(({ [id]: _, ...rest }) => rest)
+    canvas?.exportAborts.delete(id)
+    canvas?.setExports(({ [id]: _, ...rest }) => rest)
   }
 }
 
 /** 导出时间线成片，完成后选中新节点（全屏编辑中不改变选区）。`requested` 见 `exportVideo`。 */
-export const exportTimeline = async (canvas: CanvasController, id: string, requested = false) => {
-  const n = canvas.byId(id)
+export const exportTimeline = async (
+  target: CanvasController | CanvasView,
+  id: string,
+  requested = false,
+) => {
+  const owner = state.activeConversation
+  const view = 'props' in target ? target.view() : target
+  const n = view?.doc.nodes.find((node) => node.id === id)
   if (n?.type !== 'timeline' || !n.clips.length) return
   const created = await exportVideo(
-    canvas,
+    target,
     id,
     '导出失败',
     (write, progress, signal) =>
       renderTimeline(
         n.clips.map((c) => ({
-          url: fileUrlOf(canvas.view(), c.path),
+          url: fileUrlOf(view, c.path),
           name: c.path.split('/').pop() ?? c.path,
           in: c.in,
           out: c.out,
@@ -195,7 +205,8 @@ export const exportTimeline = async (canvas: CanvasController, id: string, reque
       ),
     requested,
   )
-  if (created && !canvas.fullscreen()) canvas.setSelected(new Set([created]))
+  if (created && 'props' in target && owner === state.activeConversation && !target.fullscreen())
+    target.setSelected(new Set([created]))
 }
 
 // 大模型请求的导出（`canvas.export`）：本画布读取完成后取走请求，执行与「导出」按钮相同的导出。

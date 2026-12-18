@@ -12,6 +12,7 @@ import type { Entry } from './events/handler.ts'
 import { flushPace } from './events/pace.ts'
 import { EVENT_HANDLERS } from './events/table.ts'
 import { refundBusy, setState, state, syncBusy } from './state.ts'
+import { syncSharedTabs } from './ui.ts'
 import { reloadActiveConversation } from './views/history.ts'
 
 /**
@@ -60,6 +61,7 @@ wireClient({
   onCapabilities: (caps) => setState('capabilities', caps),
   // 握手携带的忙闲快照直接整表替换：它是服务端当前的完整状态，不是增量。
   onBusy: (ids) => syncBusy(ids),
+  onPanelTabs: syncSharedTabs,
   onResync: () => {
     // 无法补齐缺口：清空本地投影并重新获取，不在不完整的 transcript 上继续。
     // 缺口两侧或新旧两段事件流的序号不可比较，实时读数的序号归零，由重新获取的快照重新确定；
@@ -67,6 +69,9 @@ wireClient({
     setState(
       produce((s) => {
         s.todosSeq = 0
+        s.fileTouched = null
+        s.canvasRevision = null
+        s.fileVersion += 1
         for (const v of Object.values(s.views)) {
           v.liveSeq = 0
           v.runSeq = 0

@@ -1,5 +1,5 @@
-import { Show } from 'solid-js'
-import { cancelCard } from '../../../lib/store/index.ts'
+import { createMemo, Show } from 'solid-js'
+import { cancelCard, state } from '../../../lib/store/index.ts'
 import { useCanvas } from '../board/context.ts'
 import { GeneratePanel } from '../GeneratePanel.tsx'
 import { placeInput } from '../input/upload.ts'
@@ -23,10 +23,15 @@ export function PanelHost() {
       top: canvas.py() + (p.y + n.h) * canvas.z() + 16,
     }
   }
-  // 按卡片 id 重建：面板中的草稿与菜单只属于当前卡片，选中另一张卡片时不沿用。
+  // 视口移动不重建编辑框；同一张卡片在不同会话中的草稿与菜单不共用。
+  const card = createMemo(() => panelAt()?.node.id)
+  const editor = createMemo(() => {
+    const id = card()
+    return id ? { id, conversationId: state.activeConversation } : null
+  })
   return (
-    <Show when={panelAt()?.node.id} keyed>
-      {(id) => {
+    <Show when={editor()} keyed>
+      {({ id }) => {
         // 卸载时 `panelAt()` 已为 null，此处读取的仍是该卡片最后一次的位置与节点。
         let last = panelAt()!
         const at = () => {

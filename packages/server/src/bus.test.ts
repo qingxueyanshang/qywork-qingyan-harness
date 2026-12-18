@@ -52,6 +52,37 @@ function attach(bus: EventBus, id: string, conversations: Set<ConversationId> | 
   return { sub, got, types: () => got.map((f) => f.event.type) }
 }
 
+test('画布进度只发往正在查看该画布的连接，实时与补发一致，结算不受影响', () => {
+  const bus = new EventBus()
+  const { sub, got } = attach(bus, 'mobile', new Set([c1]))
+  const at = { workspaceId: 'ws_a', path: '甲.canvas.json' }
+  const run = {
+    ...at,
+    type: 'canvas.run' as const,
+    nodeId: 'n1',
+    state: 'running' as const,
+    progress: { state: 'running' as const, startedAt: 1, download: { received: 10, total: 100 } },
+  }
+  bus.setSubscription(sub.id, [c1], at)
+  bus.publish({ ...run, path: '乙.canvas.json' })
+  bus.publish({ ...run, workspaceId: 'ws_b' })
+  bus.publish(run)
+  const done = {
+    type: 'canvas.run' as const,
+    workspaceId: 'ws_a',
+    path: '乙.canvas.json',
+    nodeId: 'n1',
+    state: 'done' as const,
+    usageChanged: true as const,
+  }
+  bus.publish(done)
+  expect(got.map((f) => f.event)).toEqual([run, done])
+  const from = { streamId: bus.streamId, lastSeq: 0 }
+  expect(bus.replayFrom(from, sub)).toEqual(got)
+  bus.setSubscription(sub.id, [c1], null)
+  expect(bus.replayFrom(from, sub)?.map((f) => f.event)).toEqual([done])
+})
+
 describe('归属随帧发出', () => {
   test('帧上带 conversationId：客户端据此判断，不能只保留在服务端内存中', () => {
     const bus = new EventBus()
