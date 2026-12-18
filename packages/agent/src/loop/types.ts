@@ -47,7 +47,7 @@ export interface LoopDeps {
    * 定义为端口而不直接读取队列：队列是服务端进程内的状态，loop 不依赖它，
    * 也不应依赖（接口在 `agent`、实现在上层，与 `SinkPort` 相同）。
    *
-   * `undefined` 是合法值：成员会话与 CLI 没有该通道，不注入。
+   * 未提供队列时不注入。
    */
   followUps?: () => Promise<FollowUpInput[]>
   /** 工具批次结束后、构造下一请求前更新扩展。 */
@@ -384,6 +384,8 @@ export interface RunInput {
   effort?: ChatRequest['effort']
   cacheKey?: string
   signal: AbortSignal
+  /** 纯文本答复结束时，当前轮次是否仍有用户要求注入的消息。 */
+  hasUserSteer?: () => boolean
   /**
    * 为 true 时一次请求按暂时故障的间隔表（`TRANSIENT_RETRY_DELAYS_MS`：30 秒、2 分钟、5 分钟）重发，次数为表的长度；
    * 子 agent 的轮次传入。缺省按 `RESEND_LIMIT` 与 `resendDelay` 重发。

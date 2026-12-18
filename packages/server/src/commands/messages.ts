@@ -69,9 +69,8 @@ export const messageCommands = handlers({
         item.content,
         undefined,
         deps,
-        item.attachments,
+        item,
         item.origin ? { kind: 'receipt', origin: item.origin } : undefined,
-        item.viewing,
       )
     },
   },

@@ -282,7 +282,7 @@ async function runExec(args: string[]): Promise<number> {
       ...(officePort ? [provide(OfficePort, officePort)] : []),
       provide(CommandPort, commandPort),
     ]),
-    followUps: takeReceipts,
+    followUps: { takeSteered: takeReceipts },
   })
 
   let exitCode = 0

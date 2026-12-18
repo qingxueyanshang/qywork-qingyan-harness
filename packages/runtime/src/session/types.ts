@@ -54,7 +54,11 @@ export interface SessionOptions {
    *
    * 顶层会话接收用户插入的消息，内置成员会话接收父会话派发的补充指令；外部 CLI 没有队列。
    */
-  followUps?: (conversationId: ConversationId) => FollowUp[]
+  followUps?: {
+    takeSteered(conversationId: ConversationId): FollowUp[]
+    /** 只有顶层会话接收用户的「调整方向」，后台回执不阻止本轮结束。 */
+    hasUserSteer?(conversationId: ConversationId): boolean
+  }
 }
 
 export interface AskOptions {

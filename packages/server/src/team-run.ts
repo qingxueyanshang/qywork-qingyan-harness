@@ -350,7 +350,7 @@ export async function runBuiltinMember(
           : []),
       ]),
       // 父会话的补充指令与命令回执按入队顺序在成员的工具步骤结束后注入。
-      followUps: (id) => deps.runs.takeSteered(id),
+      followUps: { takeSteered: (id) => deps.runs.takeSteered(id) },
     })
 
     // 会话已存在，接口与模型记录在该会话行上；此处不再传递模型名。

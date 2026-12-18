@@ -235,6 +235,8 @@ export interface RunStartedEvent {
   conversationId: ConversationId
   model: string
   userMessageId: MessageId | null
+  /** 发起本轮的消息标识，客户端据此核对本地气泡或尚未确认的队列卡片。 */
+  clientRequestId?: string
   /**
    * 本轮的开始时刻（服务端时钟，毫秒），与 `runs.created_at` 相同。
    *
@@ -251,8 +253,7 @@ export interface RunStartedEvent {
    * 表的行中。缺少该字段时，这几轮在界面上只有模型的回答而没有用户气泡，
    * 需刷新页面后界面才显示该消息，而账本中该消息一直存在。
    *
-   * 客户端将正文与最后一条用户气泡比对：一致时把 id 替换为此处的真实值
-   * （乐观插入使用本地 id），不一致时补充一条。
+   * 客户端按 `clientRequestId` 将本地条目替换为账本中的真实 id；没有对应条目时补充一条。
    *
    * `origin` 同 `Message.origin`：消息的投递者，缺失表示用户本人。界面据此决定将该帧
    * 渲染为回执条目还是用户气泡。必须与落库一侧取值相同（`messages.origin`），

@@ -2,7 +2,7 @@
  * 回执到达时序 × 父轮终态的自动继续裁决。**使用假 provider 运行真实链路，不产生费用、不访问网络。**
  *
  * **覆盖范围**：`run-control.ts` 的 `submitMessage` 空闲分支与 `startRun` 收尾阶段
- * （`resetSteer` → `CONTINUABLE` → `fireFollowUpRound`）、`runs.ts` 的 `resetSteer`
+ * （`releaseAndFollowUp`）、`runs.ts` 的 `resetSteer`
  * 与队列取出，以及 `agent/loop/index.ts` 每轮开头 `takeSteered` 的注入位置。
  * 队列本身的入队幂等、翻转与删除由 `followup.test.ts` 覆盖，单项失败时其余项照常执行由
  * `delegate.test.ts` 覆盖。
@@ -210,8 +210,7 @@ async function until(check: () => boolean, label: string): Promise<void> {
 /**
  * 等待该会话空闲，且不会再自行发起下一轮。
  *
- * 收尾时先释放占位，再关闭扩展、取出跟进消息并重新占位；本文件的工作区没有插件与 MCP 服务，
- * 两步之间只经过微任务，轮询无法观察到其间的空闲。本文件不设目标，没有经 setTimeout 发起的自动继续。
+ * 收尾时关闭扩展后同步交接占位。本文件不设目标，没有经 setTimeout 发起的自动继续。
  */
 async function idle(cv: ConversationId): Promise<void> {
   await until(() => !runs.isBusy(cv) && runs.armedOf(cv) === null, '会话空闲')

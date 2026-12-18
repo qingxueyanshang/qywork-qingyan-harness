@@ -282,8 +282,7 @@ async function until(check: () => boolean, label: string): Promise<void> {
 /**
  * 等待该会话空闲，且收尾阶段不会再发起下一轮。
  *
- * 收尾时先释放占位，再关闭扩展、取出跟进消息并重新占位；本文件的工作区没有插件与 MCP 服务，
- * 两步之间只经过微任务，轮询无法观察到其间的空闲。后台命令结束时的回执另行发起一轮，用例按请求数等待。
+ * 收尾时关闭扩展后同步交接占位。后台命令结束时的回执另行发起一轮，用例按请求数等待。
  */
 async function idle(cv: ConversationId): Promise<void> {
   await until(() => !runs.isBusy(cv) && runs.armedOf(cv) === null, '会话空闲')

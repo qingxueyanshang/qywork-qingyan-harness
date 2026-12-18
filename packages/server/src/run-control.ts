@@ -30,7 +30,6 @@ import {
 } from '@qywork/ai'
 import type {
   AgentEvent,
-  Attachment,
   CompactionStage,
   ConversationId,
   ErrorCode,
@@ -263,9 +262,8 @@ export async function submitMessage(
     item.content,
     model,
     deps,
-    item.attachments,
+    item,
     item.origin ? { kind: 'receipt', origin: item.origin } : undefined,
-    item.viewing,
   )
 }
 
@@ -285,10 +283,8 @@ export async function startRun(
   content: string,
   model: string | undefined,
   deps: Omit<CommandDeps, 'ws'>,
-  attachments?: Attachment[],
+  message?: Pick<FollowUp, 'id' | 'attachments' | 'viewing'>,
   source?: RoundSource,
-  /** 消息发送时的面板快照，只供查询。 */
-  viewing?: FollowUp['viewing'],
 ): Promise<void> {
   /*
    * 占位与检查必须在同一个同步步骤中完成：只检查不占位时，此处到 `runs.register()`
@@ -426,7 +422,7 @@ export async function startRun(
           log.warn('cloud', `同步云端价格失败，沿用已保存的价格：${String(err)}`)
         })
       }
-      const views: FollowUp['viewing'][] = source ? [] : [viewing]
+      const views: FollowUp['viewing'][] = source ? [] : [message?.viewing]
       session = new Session({
         store: deps.store,
         config: deps.config,
@@ -441,17 +437,21 @@ export async function startRun(
           await officePortsOf(deps),
           (previous) => views[views.length - 1 - previous],
         ),
-        followUps: (id) => {
-          const taken = deps.runs.takeSteered(id)
-          // 多条消息可能同时送达。没有文件的用户消息也占一位，防止错取上一条的文件。
-          for (const item of taken) if (!item.origin) views.push(item.viewing)
-          return taken
+        followUps: {
+          takeSteered: (id) => {
+            const taken = deps.runs.takeSteered(id)
+            // 多条消息可能同时送达。没有文件的用户消息也占一位，防止错取上一条的文件。
+            for (const item of taken) if (!item.origin) views.push(item.viewing)
+            return taken
+          },
+          hasUserSteer: (id) => deps.runs.queueOf(id).some(isUserSteer),
         },
       })
 
       for await (const ev of session.ask(content, conversationId, {
         ...(model ? { model } : {}),
-        ...(attachments?.length ? { attachments } : {}),
+        ...(message ? { clientRequestId: message.id } : {}),
+        ...(message?.attachments?.length ? { attachments: message.attachments } : {}),
         // 由回执启动的一轮，消息行必须标明投递方：界面据此渲染为回执行，而不是用户气泡。
         ...(source?.kind === 'receipt' ? { origin: source.origin } : {}),
         startedAt,
@@ -514,21 +514,14 @@ export async function startRun(
         for (const ev of settledToolEvents(deps.store, currentRunId))
           deps.bus.publish(ev, conversationId)
       }
-      // 不释放时该会话被永久占用，之后的每条消息都以「已有任务在执行」被拒绝。
-      deps.runs.release(conversationId)
-      // 每条消息对应一个 Session，每个 Session 都持有扩展的一份引用。
-      // 不释放时引用只增不减，插件与 MCP 子进程直到进程退出都无法关闭。
-      // null 表示准备阶段在装配前已停止（未查到项目、没有模型、装配抛错）。
-      await session?.dispose().catch((error) => {
-        log.error('extensions', `会话扩展关闭失败：${String(error)}`, { conversationId })
-      })
+      // 关闭扩展期间仍持有占位，避免上一轮收尾时重置新一轮的插入消息。装配失败时同步释放。
+      if (session) {
+        deps.runs.register(conversationId, null)
+        await session.dispose().catch((error) => {
+          log.error('extensions', `会话扩展关闭失败：${String(error)}`, { conversationId })
+        })
+      }
       const interrupted = controller.signal.aborted || stopReason === 'user_interrupt'
-      /*
-       * 「调整方向」只对发出它的那一轮有效。本轮结束后，未在 step 边界取出的
-       * 用户条目已无处注入；保留标记时，下一轮开始时会把它们注入到用户
-       * 并未针对的执行中。带 `origin` 的回执不在此列，原因见 `resetSteer`。
-       */
-      deps.runs.resetSteer(conversationId)
       /*
        * **跟进消息优先于目标自动继续**：用户插入的消息才是该会话当前应执行的任务，
        * 与 `startRun` 开头「用户消息优先」的 `disarm` 遵循同一原则。
@@ -537,13 +530,7 @@ export async function startRun(
        * 自动继续，跳过它们的失败形状是：中断且队列非空时目标无法转为 `paused`，
        * 自动继续标记残留，界面上该目标始终显示运行中。
        */
-      const fired =
-        !interrupted &&
-        !!stopReason &&
-        CONTINUABLE.includes(stopReason) &&
-        fireFollowUpRound(conversationId, deps)
-      // 判定位于 dispose **之后**：占位与扩展均已释放，本轮才真正完成，
-      // 下一轮启动时不会与上一轮的子进程重叠。
+      const fired = releaseAndFollowUp(conversationId, deps, interrupted ? null : stopReason)
       settleGoalAfterRun({
         conversationId,
         deps,
@@ -558,32 +545,37 @@ export async function startRun(
   })()
 }
 
+function isUserSteer(item: FollowUp): boolean {
+  return item.steer && !item.origin
+}
+
 /**
- * run 结束时把队首的跟进消息作为下一轮发起。返回 true 表示已取出并已排队。
- *
- * **同步取出、异步发起。** 取出与「是否跳过目标自动继续」是同一个决定，拆开后会出现
- * 「自动继续已被跳过，而该消息在 setTimeout 到期前被用户删除」的情形，两者都不会执行。
- *
- * 先占位再取出。会话已再次忙碌（收尾的 await 期间另一端发起了一轮）时不取出，条目留在队首，该轮收尾时再取出。
- * 取出时的快照告知客户端该条已作为新一轮发出（`QueueChangedEvent.started`）：先取出、占位失败再放回时，
- * 客户端已把它显示到会话流，卡片随后又出现。
- * 定时回调期间会话由本函数占用，不会被他方占用。到期之前收到停止时放回队首，
- * 不发起：与被停止的一轮收尾时相同，条目留在队列。
- * 异步发起的原因与 `queueGoalRound` 相同：不嵌套在本轮的 `finally` 中执行。
+ * 在同一个同步步骤中确定下一条消息、复位本轮的去向并释放占位。
+ * 末次注入之后到达的「调整方向」优先于普通排队消息。等待用户时只由用户消息发起，不以回执自动继续。
+ * 定时回调执行前仍占用会话；期间收到停止则放回队首。
  */
-function fireFollowUpRound(conversationId: ConversationId, deps: Omit<CommandDeps, 'ws'>): boolean {
-  const item = deps.runs.queueOf(conversationId)[0]
+function releaseAndFollowUp(
+  conversationId: ConversationId,
+  deps: Omit<CommandDeps, 'ws'>,
+  stopReason: StopReason | null,
+): boolean {
+  const queue = deps.runs.queueOf(conversationId)
+  const continuable = !!stopReason && CONTINUABLE.includes(stopReason)
+  const item =
+    continuable || stopReason === 'awaiting_user'
+      ? (queue.find(isUserSteer) ?? queue.find((f) => continuable || !f.origin))
+      : undefined
+  deps.runs.resetSteer(conversationId)
+  deps.runs.release(conversationId)
   if (!item) return false
-  // 队首移交给定时回调期间仍属于待执行任务，复用会话占位阻止更新退出。
   const pending = new AbortController()
   if (!deps.runs.reserve(conversationId, pending)) return true
-  // 与上方读取队首之间没有 await，取出的即 `item`。
-  deps.runs.takeNext(conversationId, true)
+  deps.runs.removeFollowUp(conversationId, item.id, true)
   setTimeout(() => {
     // release 与 startRun 的 reserve 之间没有 await，退出占位不能插入其中。
     deps.runs.release(conversationId)
     if (pending.signal.aborted) {
-      deps.runs.enqueueFront(conversationId, item)
+      deps.runs.enqueueFront(conversationId, item.origin ? item : { ...item, steer: false })
       return
     }
     void startRun(
@@ -591,9 +583,8 @@ function fireFollowUpRound(conversationId: ConversationId, deps: Omit<CommandDep
       item.content,
       undefined,
       deps,
-      item.attachments,
+      item,
       item.origin ? { kind: 'receipt', origin: item.origin } : undefined,
-      item.viewing,
     )
   }, 0)
   return true
@@ -602,7 +593,7 @@ function fireFollowUpRound(conversationId: ConversationId, deps: Omit<CommandDep
 // ───────────────────────── 目标的自动继续 ─────────────────────────
 
 /**
- * **只有列出的停止原因视为「本轮正常执行完毕」。** 其余原因一律停止并等待用户处理。
+ * 目标与后台回执只能在上一轮正常完成后自动继续。等待用户回复时，用户本人发送的消息仍可发起下一轮。
  *
  * 使用白名单而不是黑名单：遗漏某种停止原因时，白名单的结果是停止并询问，
  * 黑名单的结果是在未经设计的状态下继续自动执行。
@@ -660,7 +651,7 @@ function settleGoalAfterRun(input: {
   /** 停止说明：`run.error` 的正文，没有时为 `RunFinishedEvent.stopDetail`。 */
   detail: string | null
   /**
-   * 队首的跟进消息已排为下一轮，**只跳过自动继续分支**。
+   * 跟进消息已排为下一轮，**只跳过自动继续分支**。
    *
    * 下方 pause / blocked 两个分支照常执行：它们是收尾而不是自动继续，跳过时目标会停留在
    * active 且自动继续标记不解除。
@@ -962,14 +953,8 @@ export async function compactConversation(
     stopReason = finished.stopReason
     return finished.receipt
   } finally {
-    deps.runs.release(conversationId)
-    deps.runs.resetSteer(conversationId)
     const interrupted = controller.signal.aborted || options?.signal?.aborted === true
-    const fired =
-      !interrupted &&
-      !!stopReason &&
-      CONTINUABLE.includes(stopReason) &&
-      fireFollowUpRound(conversationId, deps)
+    const fired = releaseAndFollowUp(conversationId, deps, interrupted ? null : stopReason)
     settleGoalAfterRun({
       conversationId,
       deps,

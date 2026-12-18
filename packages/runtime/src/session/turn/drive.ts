@@ -74,6 +74,7 @@ export async function* driveLoop(
     conversationId,
     model,
     userMessageId: userMessageId ?? null,
+    ...(options?.clientRequestId ? { clientRequestId: options.clientRequestId } : {}),
     startedAt: run.createdAt,
     // 正文一并发送：服务端自行发起的轮次（目标自动继续、定时触发、跟进消息发起）
     // 没有客户端的乐观插入，界面上显示的用户消息只能来自此处。
@@ -114,6 +115,7 @@ export async function* driveLoop(
     currentCompactPercent: () => compactPercentFor(session.opts.config, ask.adapter.spec),
     ...(effort ? { effort } : {}),
     cacheKey: conversationId,
+    hasUserSteer: () => session.opts.followUps?.hasUserSteer?.(conversationId) ?? false,
     ...(userMessageId ? { userMessageId } : {}),
     signal: session.opts.signal,
     ...(options?.transientResend ? { transientResend: true as const } : {}),
@@ -169,7 +171,7 @@ export function makeLoop(
     ...(session.opts.followUps
       ? {
           followUps: async () => {
-            const taken = session.opts.followUps?.(conversationId) ?? []
+            const taken = session.opts.followUps?.takeSteered(conversationId) ?? []
             // 按注入顺序逐条比较：同一变化只随第一条消息告知，之后的消息以更新后的值为基准。
             const facts = taken.map(() => changedContext(session, known))
             return Promise.all(

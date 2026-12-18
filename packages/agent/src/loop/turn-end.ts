@@ -358,6 +358,9 @@ export async function* concludeWithoutTools(
     return 'continue'
   }
 
+  // 末段正文输出期间收到的用户指令仍属于本轮，由下一次请求前的统一注入步骤取出。
+  if (input.hasUserSteer?.()) return 'continue'
+
   // 按本轮接续关系读清单：用户新指令需重新提交，父任务回执沿用已有清单。
   const todos = ctx.port(TodoPort)?.read(input.runId) ?? []
   // 已派发的子 agent 仍在运行时，清单未完成是因为它们在执行：本轮结束是正确的，

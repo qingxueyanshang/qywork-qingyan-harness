@@ -239,9 +239,7 @@ async function waitFor(what: (e: AgentEvent) => boolean, ms = 10_000): Promise<A
 /**
  * 等待该会话空闲，且不会再自行发起下一轮。
  *
- * 收尾时先释放占位，再关闭扩展、取出跟进消息并重新占位；本文件的工作区没有插件与 MCP 服务，
- * 两步之间只经过微任务，轮询无法观察到其间的空闲。目标自动继续经 setTimeout(0) 发起，但只在标记存在时
- * 排队。因此「不忙且没有标记」成立之后，不会再有新一轮。
+ * 收尾时关闭扩展后同步交接占位。目标自动继续异步发起，须同时检查自动继续标记。
  */
 async function idle(cv: ConversationId): Promise<void> {
   await until(
@@ -584,29 +582,107 @@ describe('注入当前一轮', () => {
     expect(secondTool).toBeGreaterThan(injected)
   }, 30_000)
 
-  test('标记了调整方向但未在 step 边界取出时，收尾后降级为发起下一轮', async () => {
+  test('末段正文输出时切换为调整方向，先在本轮注入，再发普通队列消息', async () => {
     const cv = conversation()
-    const held = gate(textTurn('这一轮直接收尾。'))
-    script = [held.turn, ok(textTurn('降级那一轮。'))]
+    const queued = '稍后检查文档'
+    const steer = '请先补充日期'
     const sock = socket()
+    const d = { ...deps(), ws: sock.ws }
+    script = [ok(textTurn('原答复。')), ok(textTurn('已补充。')), ok(textTurn('已检查。'))]
+    const unsubscribe = bus.subscribe({
+      id: 'during-text',
+      origin: 'cli',
+      conversations: new Set([cv]),
+      send({ event }) {
+        if (event.type !== 'text.delta') return
+        unsubscribe()
+        for (const [id, content] of [
+          ['q', queued],
+          ['s', steer],
+        ] as const) {
+          void handleCommand(
+            { type: 'message.send', conversationId: cv, clientRequestId: id, content },
+            d,
+          )
+        }
+        void handleCommand({ type: 'followup.steer', conversationId: cv, id: 's', steer: true }, d)
+      },
+    })
+    await startRun(cv, '第一句', undefined, d)
+    await idle(cv)
 
-    void startRun(cv, '第一句', undefined, deps())
-    await waitFor((e) => e.type === 'run.started')
+    expect(sock.sent).toEqual([])
+    expect(bodies).toHaveLength(3)
+    expect(bodies[1]?.includes(queued)).toBe(false)
+    expect(bodies[1]?.split(steer).length).toBe(2)
+    expect(bodies[2]?.includes(queued)).toBe(true)
+    expect(listMessages(store, cv).map((m) => m.content)).toEqual(['第一句', queued])
+    const first = listRuns(store, cv)[0]!
+    expect(
+      listSteps(store, first.id)
+        .filter((s) => s.kind === 'user')
+        .map((s) => s.content),
+    ).toEqual([steer])
+    expect(
+      events.flatMap(({ event }) => (event.type === 'message.injected' ? [event.followUpId] : [])),
+    ).toEqual(['s'])
+    expect(runs.queueOf(cv)).toEqual([])
+  }, 30_000)
+
+  test('等待用户回复的终态刚发出时，用户消息不滞留在队列中', async () => {
+    const cv = conversation()
+    const reply = '资料已补齐，请继续'
+    script = [
+      ok(
+        toolTurn('block', 'write_todos', {
+          todos: [
+            { content: '核对资料', status: 'blocked', blocker: 'user_only', need: '补充资料' },
+          ],
+        }),
+      ),
+      ok(textTurn('请补充资料。')),
+      ok(textTurn('已收到。')),
+    ]
+    const unsubscribe = bus.subscribe({
+      id: 'on-finish',
+      origin: 'cli',
+      conversations: new Set([cv]),
+      send({ event }) {
+        if (event.type !== 'run.finished') return
+        unsubscribe()
+        void submitMessage(cv, { id: 'reply', content: reply, steer: true }, deps())
+      },
+    })
+    await startRun(cv, '请核对资料', undefined, deps())
+    await idle(cv)
+    expect(listRuns(store, cv)[0]?.stopReason).toBe('awaiting_user')
+    expect(runs.queueOf(cv)).toEqual([])
+    expect(listMessages(store, cv).map((m) => m.content)).toEqual(['请核对资料', reply])
+    expect(bodies).toHaveLength(3)
+    expect(bodies[2]?.split(reply)).toHaveLength(2)
+  }, 30_000)
+
+  test('上一轮刚释放时直接发送，开始事件带回对应的请求标识', async () => {
+    const cv = conversation()
+    script = [ok(textTurn('第一句答复。')), ok(textTurn('补充答复。'))]
+    await startRun(cv, '第一句', undefined, deps())
+    await idle(cv)
     await handleCommand(
       {
         type: 'message.send',
-        clientRequestId: 'req-l',
+        clientRequestId: 'late',
         conversationId: cv,
-        content: '来不及注入的一句',
+        content: '再补充',
         steer: true,
-      } as never,
-      { ...deps(), ws: sock.ws },
+      },
+      { ...deps(), ws: socket().ws },
     )
-    held.release()
     await idle(cv)
-
-    // 未被静默丢弃：它成为下一轮。
-    expect(listMessages(store, cv).map((m) => m.content)).toEqual(['第一句', '来不及注入的一句'])
+    expect(bodies).toHaveLength(2)
+    expect(bodies[1]?.split('再补充').length).toBe(2)
+    expect(events.map((f) => f.event).findLast((e) => e.type === 'run.started')).toMatchObject({
+      clientRequestId: 'late',
+    })
   }, 30_000)
 })
 
