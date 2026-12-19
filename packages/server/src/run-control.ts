@@ -301,7 +301,7 @@ export async function startRun(
    * 中止句柄随占位一并登记：准备阶段收到的停止指令由此生效。
    */
   const controller = new AbortController()
-  if (!deps.runs.reserve(conversationId, controller)) {
+  if (!deps.runs.reserve(conversationId, controller, message?.id)) {
     if (!deps.runs.updating) {
       log.warn('run', '会话已有一轮在运行，本次启动取消', { conversationId })
       return
@@ -569,7 +569,7 @@ function releaseAndFollowUp(
   deps.runs.release(conversationId)
   if (!item) return false
   const pending = new AbortController()
-  if (!deps.runs.reserve(conversationId, pending)) return true
+  if (!deps.runs.reserve(conversationId, pending, item.id)) return true
   deps.runs.removeFollowUp(conversationId, item.id, true)
   setTimeout(() => {
     // release 与 startRun 的 reserve 之间没有 await，退出占位不能插入其中。

@@ -1,11 +1,12 @@
 import { CONTENT_SILENCE_MS } from '@qywork/core'
-import { createMemo, Show } from 'solid-js'
+import { createEffect, createMemo, createSignal, onCleanup, Show, untrack } from 'solid-js'
+import { client, isRunning, state, view } from '../../lib/store/index.ts'
 import { IconClock } from '../Icons.tsx'
 import { LoadState } from '../settings/LoadState.tsx'
 import type { RunMonitor } from './controller.ts'
 import { Donut } from './Donut.tsx'
 import { duration } from './format.ts'
-import { timingTotals } from './model.ts'
+import { liveRequest, timingTotals } from './model.ts'
 
 /**
  * 耗时构成只统计本会话，不含子会话。失败的请求与退避等待单列。
@@ -14,9 +15,31 @@ import { timingTotals } from './model.ts'
  * 合计会远大于实际经过的时间。颜色与上下文分组对应：工具执行用工具的颜色，压缩用会话摘要的颜色。
  */
 export function TimingCard(props: { monitor: RunMonitor }) {
+  // 只在面板显示在途请求时采样本地时钟，不按内容帧刷新图表或重新读取账本。
+  const active = createMemo(() => {
+    const last = props.monitor.requests().at(-1)
+    return last && liveRequest(last) && isRunning() && state.connection === 'ready' ? last.id : null
+  })
+  const [now, setNow] = createSignal(0)
+  createEffect(() => {
+    if (!active()) return
+    const tick = () => setNow(Date.now() - client.localTime(0))
+    tick()
+    const timer = setInterval(tick, 1000)
+    onCleanup(() => clearInterval(timer))
+  })
   const parts = createMemo(() => {
     const s = props.monitor.series()
-    const t = timingTotals(s?.requests ?? [], s?.details ?? new Map(), s?.compactionMs ?? 0)
+    const at = active() ? now() : 0
+    const t = untrack(() => {
+      const request = view().request
+      return timingTotals(
+        s?.requests ?? [],
+        s?.details ?? new Map(),
+        s?.compactionMs ?? 0,
+        at && request && request.phase !== 'backoff' ? { request, now: at } : undefined,
+      )
+    })
     return [
       {
         key: 'request',

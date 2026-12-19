@@ -818,7 +818,6 @@ async function* consumeStream(
 ): AsyncGenerator<AgentEvent, void, unknown> {
   const { adapter, input, persist, usage } = run
   for await (const ev of stream) {
-    yield* run.deferred.collect(run)
     probe.lastEventAt = Date.now()
     // 非 2xx 不产生 `request_prepared` 之外的任何事件，收到其他事件即表示接口已接受本次请求。
     if (ev.type !== 'request_prepared') yield* settleRejectionNotices(host, run)
@@ -959,7 +958,7 @@ async function* consumeStream(
         turn.turnUsage = ev.usage
         mergeUsage(usage, ev.usage, adapter, run.requestTurn)
         persist.saveUsage(input.runId, usage)
-        yield { type: 'usage', runId: input.runId, usage: structuredClone(usage) }
+        yield { type: 'usage', runId: input.runId, usage }
         break
       }
       case 'done': {

@@ -1,6 +1,7 @@
 /** 工具结果交回后异步查询原响应。待回报的估算不进入累计用量，也不作为上下文锚点。 */
 import type { ProviderEvent, ProviderUsage } from '@qywork/ai'
 import type { AgentEvent } from '@qywork/core'
+import { EventQueue } from '../event-queue.ts'
 import { mergeUsage } from './request.ts'
 import type { RunState } from './run-state.ts'
 
@@ -16,7 +17,7 @@ interface Pending {
 
 export class DeferredUsage {
   private readonly pending = new Map<string, Pending>()
-  private ready = false
+  private readonly signal = new EventQueue()
 
   add(run: RunState, requestId: string, fallback: ProviderUsage, lookup: Lookup) {
     run.persist.recordRequestDiagnostic(requestId, {
@@ -35,7 +36,7 @@ export class DeferredUsage {
         .then((result) => {
           if (result !== 'pending') {
             item.result = result
-            this.ready = true
+            this.signal.poke()
           }
         })
         .catch(() => {
@@ -47,9 +48,40 @@ export class DeferredUsage {
     }
   }
 
-  *collect(run: RunState, final = false): Generator<AgentEvent> {
-    if (!this.ready && !final) return
-    this.ready = false
+  /** 等待模型、工具或压缩时均可交付迟报。累计用量在交付时快照，避免异步等待期间的旧值覆盖实报。 */
+  async *deliver(
+    run: RunState,
+    events: AsyncGenerator<AgentEvent, void, unknown>,
+  ): AsyncGenerator<AgentEvent> {
+    try {
+      for (;;) {
+        const next = events.next()
+        const step = this.pending.size ? yield* this.wait(run, next) : await next
+        if (step.done) return
+        const event = step.value
+        yield event.type === 'usage' ? { ...event, usage: structuredClone(event.usage) } : event
+      }
+    } finally {
+      await events.return()
+    }
+  }
+
+  /** 一次只等待一个循环事件。查询只唤醒消费者，记账与投递均在消费端串行执行。 */
+  private async *wait<T>(run: RunState, work: Promise<T>): AsyncGenerator<AgentEvent, T> {
+    let done = false
+    const end = () => {
+      done = true
+      this.signal.poke()
+    }
+    void work.then(end, end)
+    do {
+      await this.signal.wait()
+      yield* this.collect(run)
+    } while (!done)
+    return await work
+  }
+
+  private *collect(run: RunState, final = false): Generator<AgentEvent> {
     for (const [requestId, item] of this.pending) {
       if (item.result === undefined && !final) continue
       this.pending.delete(requestId)
@@ -60,7 +92,12 @@ export class DeferredUsage {
       if ((usage.turns.at(-2)?.turnIndex ?? -1) > item.index) {
         usage.turns.sort((a, b) => a.turnIndex - b.turnIndex)
       }
-      persist.saveUsage(input.runId, usage, { requestId, responseId: item.lookup.responseId, turn })
+      persist.saveUsage(input.runId, usage, {
+        requestId,
+        responseId: item.lookup.responseId,
+        turn,
+        inference: item.result?.inference,
+      })
       yield { type: 'usage', runId: input.runId, usage: structuredClone(usage) }
     }
   }
@@ -68,9 +105,9 @@ export class DeferredUsage {
   async *finish(run: RunState): AsyncGenerator<AgentEvent> {
     if (!this.pending.size) return
     const tasks = () => Promise.all([...this.pending.values()].map((item) => item.work))
-    await tasks()
+    yield* this.wait(run, tasks())
     this.resume(run.input.signal)
-    await tasks()
+    yield* this.wait(run, tasks())
     yield* this.collect(run, true)
   }
 }

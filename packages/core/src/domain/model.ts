@@ -1133,9 +1133,10 @@ export type StepPayload =
   | {
       /**
        * run 内注入的用户消息。正文保存在 `content` 列，与 `text` / `thinking` 相同；
-       * 此处只保存附件引用。
+       * 跟进编号只用于核对重发的指令，不进入模型输入。
        */
       kind: 'user'
+      followUpId?: string
       attachments?: Attachment[]
       /** 同 `Message.origin`：该消息的来源，缺失表示用户本人。 */
       origin?: 'subagent' | 'workflow' | 'command'
@@ -1529,6 +1530,23 @@ export function envelopeHeadTokens(breakdown: ContextBreakdown): number {
 /** 内容间隔达到该值时，状态栏与耗时构成都把整段间隔计作等待。不影响超时与重试。 */
 export const CONTENT_SILENCE_MS = 30_000
 
+/** 已累计的间隔不含末段。从末段算到下一段内容、当前时刻或请求结束，整段只归入一种耗时。 */
+export function contentTiming(
+  r: Pick<
+    ProviderRequest,
+    'lastContentAt' | 'lastContentKind' | 'contentWaitMs' | 'toolArgumentMs'
+  >,
+  end: number | null,
+) {
+  const tail = end !== null && r.lastContentAt !== null ? Math.max(0, end - r.lastContentAt) : 0
+  const waiting = tail >= CONTENT_SILENCE_MS || r.lastContentKind === 'other'
+  return {
+    contentWaitMs: r.contentWaitMs + (waiting ? tail : 0),
+    toolArgumentMs:
+      r.toolArgumentMs + (!waiting && r.lastContentKind === 'tool_arguments' ? tail : 0),
+  }
+}
+
 export type ProviderRequestPurpose = 'turn' | 'summary'
 export type ProviderRequestContentKind = 'thinking' | 'text' | 'tool_arguments' | 'other'
 
@@ -1781,9 +1799,13 @@ export interface ProviderPrefixDiagnostic {
  * 成功与失败的主请求均可记录 `prefix`（协议前缀诊断）；失败与重试字段仅在失败路径写入。
  */
 export interface ProviderRequestDiagnostic {
+  /** 多次推理的首段输入、末段输入与末段结束占用。累计计量不能用于判断窗口占用。 */
+  inference?: { firstInput: number; lastInput: number; endTokens: number }
   /** 支持回查的工具响应。只存原响应号，不存查询地址和认证信息。 */
   usageResponseId?: string
   usagePending?: boolean
+  /** 缺少实报时保留计费估算，不能作为上下文实测。 */
+  usageEstimated?: true
   /** 上游未报告缓存命中量，与明确报告零命中分开记录。 */
   cacheReadMissing?: true
   provider?: {

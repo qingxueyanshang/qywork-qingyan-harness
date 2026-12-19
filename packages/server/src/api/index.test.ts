@@ -1938,6 +1938,8 @@ describe('会话历史分页接口', () => {
       status: 'in_flight',
       headersAt: 1_700_000_061_000,
       firstContentAt: 1_700_000_062_000,
+      contentWaitMs: 0,
+      toolArgumentMs: 0,
       lastContentAt: 1_700_000_065_000,
       lastContentKind: 'tool_arguments',
       lastVisibleAt: 1_700_000_062_000,

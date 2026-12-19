@@ -36,7 +36,7 @@ export function requestPersistence(store: Store, config: QyConfig) {
           .query(`UPDATE provider_requests SET
             provider_input_tokens = ?, provider_output_tokens = ?, provider_cached_tokens = ?,
             provider_cache_write_tokens = ?, diagnostic = json_set(diagnostic, '$.usagePending', json('false'),
-              '$.cacheReadMissing', json(?))
+              '$.cacheReadMissing', json(?), '$.inference', json(?), '$.usageEstimated', json(?))
           WHERE id = ? AND run_id = ? AND turn_index = ? AND status IN ('received','uncertain')
             AND json_extract(diagnostic, '$.usageResponseId') = ? AND json_extract(diagnostic, '$.usagePending') = 1`)
           .run(
@@ -45,6 +45,8 @@ export function requestPersistence(store: Store, config: QyConfig) {
             turn.cached,
             turn.cacheWrite,
             turn.cacheReadMissing ? 'true' : 'null',
+            JSON.stringify(receipt.inference ?? null),
+            turn.source === 'estimated' ? 'true' : 'null',
             requestId,
             runId,
             turn.turnIndex,

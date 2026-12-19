@@ -513,7 +513,7 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
       const cloudId = trace.cloudRequestId
       yield {
         type: 'usage',
-        usage: { ...settleUsage(usage), source: 'estimated' },
+        usage: settleUsage(usage),
         lookup: {
           responseId,
           read: (signal) => this.readUsage(responseId, cloudId, signal),
@@ -539,7 +539,10 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
     })
     if (response.status !== 200) {
       await response.body?.cancel()
-      return response.status === 202 || response.status === 429 || response.status >= 500
+      return response.status === 202 ||
+        response.status === 408 ||
+        response.status === 429 ||
+        response.status >= 500
         ? ('pending' as const)
         : null
     }
@@ -547,8 +550,6 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
     const raw = data?.usage
     const details = raw?.input_tokens_details as Record<string, unknown> | undefined
     const output = raw?.output_tokens_details as Record<string, unknown> | undefined
-    const count = (n: unknown): n is number =>
-      typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
     const written = details?.cache_write_tokens ?? 0
     const reasoning = output?.reasoning_tokens ?? 0
     if (
@@ -775,6 +776,47 @@ export function buildTools(
 
 // ───────────────────────── 响应解析 ─────────────────────────
 
+function count(n: unknown): n is number {
+  return typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
+}
+
+/** 分段明细仅用于还原上下文和计价档位，不替换响应合计。 */
+function applyInferenceSteps(acc: ProviderUsage, rows: unknown): void {
+  if (!Array.isArray(rows) || rows.length < 2 || acc.cacheWriteTokens) return
+  const steps = []
+  let input = 0
+  let output = 0
+  let cached = 0
+  let complete = true
+  for (const row of rows) {
+    const prompt = row?.input_tokens
+    const generated = row?.output_tokens
+    const hit = row?.cached_tokens
+    if (!count(prompt) || !count(generated) || (hit != null && (!count(hit) || hit > prompt)))
+      return
+    if (row.unallocated || hit == null) complete = false
+    input += prompt
+    output += generated
+    cached += hit ?? 0
+    steps.push({
+      inputTokens: prompt - (hit ?? 0),
+      outputTokens: generated,
+      cachedTokens: hit ?? null,
+    })
+  }
+  if (input !== acc.inputTokens + (acc.cachedTokens ?? 0) || output !== acc.outputTokens) return
+  if (acc.cachedTokens != null && cached !== acc.cachedTokens) return
+  const first = rows[0]
+  const last = rows.at(-1)
+  if (!first.input_tokens || !last.input_tokens || first.unallocated || last.unallocated) return
+  acc.inference = {
+    firstInput: first.input_tokens,
+    lastInput: last.input_tokens,
+    endTokens: last.input_tokens + last.output_tokens,
+  }
+  if (complete && acc.cachedTokens != null) acc.inferenceSteps = steps
+}
+
 /** 至少一个字段是数值时才记为 provider 回报：usage 为空对象时标记来源，账本会把全部为 0 的用量当作真实值。 */
 export function applyUsage(acc: ProviderUsage, raw: Record<string, unknown> | undefined): void {
   if (!raw) return
@@ -803,7 +845,14 @@ export function applyUsage(acc: ProviderUsage, raw: Record<string, unknown> | un
   acc.inputTokens = Math.max(0, input - (acc.cachedTokens ?? 0) - (acc.cacheWriteTokens ?? 0))
   acc.outputTokens = Number(raw.output_tokens ?? 0)
   acc.reasoningTokens = Number(outDetails?.reasoning_tokens ?? 0)
+  // 未开放回查也不能把估算当成实报；命中缺失不等于零命中。
+  if (raw.estimated === true) {
+    acc.source = 'estimated'
+    if (acc.cachedTokens === null) acc.cacheReadMissing = true
+    return
+  }
   acc.source = 'provider'
+  applyInferenceSteps(acc, raw.inference_steps)
 }
 
 /**

@@ -17,7 +17,7 @@
 
 import type { ConversationId, FollowUp, RunId } from '@qywork/core'
 import type { Store } from '@qywork/store'
-import { listConversations } from '@qywork/store'
+import { findRunByClientRequest, listConversations } from '@qywork/store'
 import { EventBus } from './bus.ts'
 import { SubagentRegistry } from './subagents.ts'
 
@@ -35,6 +35,8 @@ export interface SubagentInflight {
 interface Occupancy {
   controller: AbortController
   runId: RunId | null
+  /** 从占位或取出跟进消息到写入账本之间，重发不能再次入队。 */
+  requestIds: Set<string>
 }
 
 /**
@@ -221,9 +223,17 @@ export class RunManager {
    *
    * 返回 false 表示已有任务在运行，调用方必须直接拒绝。
    */
-  reserve(conversationId: ConversationId, controller: AbortController): boolean {
+  reserve(
+    conversationId: ConversationId,
+    controller: AbortController,
+    requestId?: string,
+  ): boolean {
     if (this.updateClaimed || this.hasRun(conversationId)) return false
-    this.occupied.set(conversationId, { controller, runId: null })
+    this.occupied.set(conversationId, {
+      controller,
+      runId: null,
+      requestIds: new Set(requestId === undefined ? [] : [requestId]),
+    })
     this.announce(conversationId)
     return true
   }
@@ -298,6 +308,15 @@ export class RunManager {
     this.wake(conversationId)
   }
 
+  /** 同一指令重连后可能已离开队列，甚至已随上一轮完成。 */
+  hasMessage(conversationId: ConversationId, id: string): boolean {
+    return (
+      this.occupied.get(conversationId)?.requestIds.has(id) ||
+      this.queues.get(conversationId)?.some((item) => item.id === id) ||
+      findRunByClientRequest(this.store, conversationId, id) !== null
+    )
+  }
+
   /** 该会话排队中的跟进消息。返回副本：调用方用它发送事件，不应修改内部数据。 */
   queueOf(conversationId: ConversationId): FollowUp[] {
     return [...(this.queues.get(conversationId) ?? [])]
@@ -364,7 +383,11 @@ export class RunManager {
       if (matches(f)) taken.push(f)
       else rest.push(f)
     }
-    if (taken.length) this.setQueue(conversationId, rest)
+    if (taken.length) {
+      const occupied = this.occupied.get(conversationId)
+      for (const item of taken) occupied?.requestIds.add(item.id)
+      this.setQueue(conversationId, rest)
+    }
     return taken
   }
 

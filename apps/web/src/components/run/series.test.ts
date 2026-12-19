@@ -251,6 +251,66 @@ describe('趋势图与耗时', () => {
     expect(cacheColumn(rows, new Map([[row.id, missing]]), { first: 1, index: 1 })).toBeNull()
   })
 
+  test('耗时：首笔在途时按当前请求计时，静默段转为等待；结束后不重复累加', () => {
+    const row = req(1, 'in_flight')
+    const open = {
+      ...detail(row.id),
+      sentAt: 0,
+      headersAt: null,
+      firstContentAt: null,
+      completedAt: null,
+    }
+    const details = new Map([[row.id, open]])
+    const current = {
+      requestId: row.id,
+      sentAt: 0,
+      headersAt: 5966,
+      waitingSince: null,
+      firstContentAt: 16044,
+      lastContentAt: 88867,
+      lastContentKind: 'thinking' as const,
+      contentWaitMs: 0,
+      toolArgumentMs: 0,
+    }
+    const during = { request: current, now: 338000 }
+    expect(timingTotals([row], details, 0, during)).toEqual({
+      request: 5966,
+      wait: 259211,
+      output: 72823,
+      tools: 0,
+      retry: 0,
+      compaction: 0,
+    })
+    expect(
+      timingTotals([row], details, 0, {
+        request: { ...current, requestId: 'pr_other' },
+        now: 338000,
+      }).wait,
+    ).toBe(0)
+    const before = { ...current, firstContentAt: null, lastContentAt: null, lastContentKind: null }
+    expect(
+      timingTotals([row], details, 0, { request: { ...before, headersAt: null }, now: 5000 })
+        .request,
+    ).toBe(5000)
+    expect(timingTotals([row], details, 0, { request: before, now: 9000 }).wait).toBe(3034)
+    const done = {
+      ...open,
+      ...current,
+      completedAt: 359066,
+      contentWaitMs: 269747,
+      toolArgumentMs: 452,
+      toolMs: 25,
+    }
+    expect(timingTotals([req(1)], new Map([[row.id, done]]), 0, during)).toEqual({
+      request: 5966,
+      wait: 279825,
+      output: 72823,
+      tools: 477,
+      retry: 0,
+      compaction: 0,
+    })
+  })
+
   test('耗时：没有进度的记录按响应头分段；首段缺失时等到结束，未完成的请求不计', () => {
     const rows = [req(1), req(2), req(3)]
     const t = timingTotals(

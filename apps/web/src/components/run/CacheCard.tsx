@@ -4,8 +4,15 @@ import { IconTarget } from '../Icons.tsx'
 import { LoadState } from '../settings/LoadState.tsx'
 import { AXIS, BOTTOM, createBoxSize, createColumns, TOP } from './chart.ts'
 import type { RunMonitor } from './controller.ts'
-import { percent } from './format.ts'
-import { cacheColumn, hitRateOf, MISS_CAUSES, MISS_LABEL, missTotals } from './model.ts'
+import { NA, percent } from './format.ts'
+import {
+  cacheColumn,
+  hitRateOf,
+  liveRequest,
+  MISS_CAUSES,
+  MISS_LABEL,
+  missTotals,
+} from './model.ts'
 
 /** 三类输入的颜色，与「本会话」环形图相同：越深单价越高。 */
 const READ = 'var(--data-neutral-3)'
@@ -32,6 +39,9 @@ export function CacheCard(props: { monitor: RunMonitor }) {
     const v = hitRateOf(detail)
     return v === null ? null : `${(v * 100).toFixed(1)}%`
   }
+  const pending = () =>
+    m.requests().some((r) => liveRequest(r) || r.usagePending) &&
+    !m.requests().some((r) => r.cacheMiss)
   const misses = () => missTotals(m.requests())
   const missSum = () => MISS_CAUSES.reduce((n, c) => n + misses()[c], 0)
 
@@ -87,8 +97,10 @@ export function CacheCard(props: { monitor: RunMonitor }) {
                   }}
                 />
               </span>
-              <span class="run-cause-value">{compact(misses()[c])}</span>
-              <span class="run-cause-share">{percent(misses()[c], missSum())}</span>
+              <span class="run-cause-value">{pending() ? NA : compact(misses()[c])}</span>
+              <span class="run-cause-share">
+                {pending() ? '' : percent(misses()[c], missSum())}
+              </span>
             </li>
           )}
         </For>

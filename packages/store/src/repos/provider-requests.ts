@@ -211,6 +211,8 @@ export function settleProviderRequest(
   id: ProviderRequestId,
   status: Exclude<ProviderRequestStatus, 'pending' | 'in_flight'>,
   usage: {
+    source?: 'estimated' | 'provider'
+    inference?: NonNullable<ProviderRequestDiagnostic['inference']>
     inputTokens: number
     outputTokens: number
     cachedTokens: number | null
@@ -231,7 +233,7 @@ export function settleProviderRequest(
            provider_cached_tokens = ?, provider_cache_write_tokens = ?,
            provider_cache_write_1h_tokens = ?, summary_text_tokens = ?, error_code = ?,
            finish_reason = ?, error_message = ?, completed_at = ?, anchored = ?,
-           diagnostic = CASE WHEN ? THEN json_set(coalesce(diagnostic, '{}'), '$.cacheReadMissing', json('true')) ELSE diagnostic END
+           diagnostic = CASE WHEN ? THEN json_patch(coalesce(diagnostic, '{}'), ?) ELSE diagnostic END
        WHERE id = ?`,
     )
     .run(
@@ -247,7 +249,12 @@ export function settleProviderRequest(
       errorMessage,
       Date.now(),
       anchored ? 1 : 0,
-      usage?.cacheReadMissing ? 1 : 0,
+      usage?.cacheReadMissing || usage?.inference || usage?.source === 'estimated' ? 1 : 0,
+      writeJson({
+        cacheReadMissing: usage?.cacheReadMissing,
+        inference: usage?.inference,
+        usageEstimated: usage?.source === 'estimated' ? true : undefined,
+      }),
       id,
     )
 }
@@ -475,7 +482,8 @@ export function recentRouteCalibrationSamples(
       `SELECT measured_input_tokens, actual_input_tokens, sent_at
          FROM (
            SELECT pr.measured_input_tokens,
-                  pr.provider_input_tokens + COALESCE(pr.provider_cached_tokens, 0) + COALESCE(pr.provider_cache_write_tokens, 0) AS actual_input_tokens,
+                  COALESCE(json_extract(pr.diagnostic, '$.inference.firstInput'),
+                    pr.provider_input_tokens + COALESCE(pr.provider_cached_tokens, 0) + COALESCE(pr.provider_cache_write_tokens, 0)) AS actual_input_tokens,
                   pr.sent_at,
                   ROW_NUMBER() OVER (PARTITION BY r.conversation_id ORDER BY pr.sent_at DESC, pr.id DESC) AS conv_rank
              FROM provider_requests pr

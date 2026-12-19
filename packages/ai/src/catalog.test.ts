@@ -1433,6 +1433,16 @@ describe('对应型号与接口价格', () => {
     expect(computeCost(deepseek, usage, Date.UTC(2026, 9, 5, 2))).toBe(1)
   })
 
+  test('多次推理按各自输入选择价格档，累计输入不触发高档', () => {
+    const spec = lookupModel('gpt-6-sol', 'openai_responses')
+    const a = { inputTokens: 180_000, cachedTokens: 0, outputTokens: 10 }
+    for (const cachedTokens of [170_000, 272_000]) {
+      const b = { inputTokens: 30_000, cachedTokens, outputTokens: 12 }
+      const usage = { inputTokens: 210_000, cachedTokens, outputTokens: 22, inferenceSteps: [a, b] }
+      expect(computeCost(spec, usage)).toBeCloseTo(computeCost(spec, a) + computeCost(spec, b), 6)
+    }
+  })
+
   test('计价条件与同一时刻的扣费为同一次判定：提示词含缓存命中与写入，边界值不进入高档', () => {
     const gpt = lookupModel('gpt-6-sol', 'openai_responses')
     const at = (input: number) => ({

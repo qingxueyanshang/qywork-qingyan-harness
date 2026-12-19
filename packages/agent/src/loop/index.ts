@@ -125,55 +125,60 @@ export class AgentLoop {
     return { stream: this.deps.adapter.stream(materialized), media }
   }
 
+  private async *turns(run: RunState): AsyncGenerator<AgentEvent, void, unknown> {
+    const { input } = run
+    const host = this.host
+    for (; ; run.requestTurn++) {
+      if (input.signal.aborted) {
+        run.stopReason = 'user_interrupt'
+        break
+      }
+
+      yield* injectFollowUps(this.deps, run)
+      await this.deps.beforeRequest?.()
+      run.refreshThreshold()
+
+      // 每轮装配一次请求体，携带本轮的中断信号 `input.signal`；同一轮的重发复用这份请求体。
+      const req = this.buildRequest(run)
+      const turn = new TurnState(run, req, breakdownOf(req, run.density, this.deps.adapter.spec))
+      run.rebaseAnchor(turn.req, turn.breakdown)
+
+      const overflow = exceedsCloudLimit(host, run, turn) ? 'local' : undefined
+      if ((yield* compactBeforeSend(host, run, turn, overflow)) === 'interrupted') break
+
+      // 前缀漂移只记录日志，不拦截请求：拦截会把计费问题变为功能故障。
+      // 但必须记录：缓存失效本身不产生任何报错，不记录则无法发现。
+      const drift = this.audit.observe(input.cacheKey ?? input.runId, turn.req.system)
+      if (drift) log.warn('agent', describeDrift(drift))
+
+      if ((yield* sendTurn(host, run, turn, !!overflow)) === 'continued') continue
+      if (!settleResponse(run, turn)) break
+      yield contextEvent(
+        host,
+        run,
+        turn,
+        measureRequest(turn.req, this.deps.adapter.spec, run.density),
+      )
+
+      if (turn.droppedInput && !run.droppedInputRecovered) {
+        const recovered = yield* recoverFromDroppedInput(host, run, turn)
+        if (recovered === 'interrupted') break
+        if (recovered === 'recovered') continue
+      }
+
+      const next =
+        turn.unusableNote || !turn.calls.length
+          ? yield* concludeWithoutTools(run, turn)
+          : yield* executeCalls(host, run, turn)
+      if (next === 'stop') break
+    }
+  }
+
   async *run(input: RunInput): AsyncGenerator<AgentEvent, void, unknown> {
     const run = new RunState(this.deps, input)
-    const host = this.host
 
     try {
-      for (; ; run.requestTurn++) {
-        if (input.signal.aborted) {
-          run.stopReason = 'user_interrupt'
-          break
-        }
-
-        yield* injectFollowUps(this.deps, run)
-        await this.deps.beforeRequest?.()
-        run.refreshThreshold()
-
-        // 每轮装配一次请求体，携带本轮的中断信号 `input.signal`；同一轮的重发复用这份请求体。
-        const req = this.buildRequest(run)
-        const turn = new TurnState(run, req, breakdownOf(req, run.density, this.deps.adapter.spec))
-        run.rebaseAnchor(turn.req, turn.breakdown)
-
-        const overflow = exceedsCloudLimit(host, run, turn) ? 'local' : undefined
-        if ((yield* compactBeforeSend(host, run, turn, overflow)) === 'interrupted') break
-
-        // 前缀漂移只记录日志，不拦截请求：拦截会把计费问题变为功能故障。
-        // 但必须记录：缓存失效本身不产生任何报错，不记录则无法发现。
-        const drift = this.audit.observe(input.cacheKey ?? input.runId, turn.req.system)
-        if (drift) log.warn('agent', describeDrift(drift))
-
-        if ((yield* sendTurn(host, run, turn, !!overflow)) === 'continued') continue
-        if (!settleResponse(run, turn)) break
-        yield contextEvent(
-          host,
-          run,
-          turn,
-          measureRequest(turn.req, this.deps.adapter.spec, run.density),
-        )
-
-        if (turn.droppedInput && !run.droppedInputRecovered) {
-          const recovered = yield* recoverFromDroppedInput(host, run, turn)
-          if (recovered === 'interrupted') break
-          if (recovered === 'recovered') continue
-        }
-
-        const next =
-          turn.unusableNote || !turn.calls.length
-            ? yield* concludeWithoutTools(run, turn)
-            : yield* executeCalls(host, run, turn)
-        if (next === 'stop') break
-      }
+      yield* run.deferred.deliver(run, this.turns(run))
       yield* run.deferred.finish(run)
     } catch (err) {
       yield* run.deferred.finish(run)
@@ -392,6 +397,7 @@ async function* injectFollowUps(
     const seq = run.nextSeq()
     const stepId = persist.landUserStep(input.runId, seq, {
       text: f.text,
+      followUpId: f.id,
       ...(f.attachments?.length ? { attachments: f.attachments } : {}),
       ...(f.origin ? { origin: f.origin } : {}),
     })

@@ -12,11 +12,12 @@ import type {
   ImageSize,
   ProviderKind,
   ProviderRequestContentKind,
+  ProviderRequestDiagnostic,
   ResponseReasoning,
   ThinkingMode,
   ToolCallCheck,
 } from '@qywork/core'
-import type { ModelSpec, SpecOverride } from './catalog.ts'
+import type { CostUsage, ModelSpec, SpecOverride } from './catalog.ts'
 import type { PreparedWirePrefix } from './providers/prefix-fingerprint.ts'
 import type { TextFeature } from './tokens.ts'
 
@@ -469,6 +470,8 @@ export interface RefusalDetail {
 }
 
 export interface ProviderUsage {
+  inference?: NonNullable<ProviderRequestDiagnostic['inference']>
+  inferenceSteps?: NonNullable<CostUsage['inferenceSteps']>
   inputTokens: number
   outputTokens: number
   /** 适配器返回的用量中，null 只出现在 `source` 为 `estimated` 时，见 `settleUsage`。 */

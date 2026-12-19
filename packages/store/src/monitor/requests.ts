@@ -19,7 +19,7 @@ import type {
   RunUsage,
   StepPayload,
 } from '@qywork/core'
-import { attributeCacheMisses, CONTENT_SILENCE_MS, reconcileBreakdown } from '@qywork/core'
+import { attributeCacheMisses, contentTiming, reconcileBreakdown } from '@qywork/core'
 import type { Store } from '../db.ts'
 import { readJson } from '../db.ts'
 import { rowToProviderRequest } from '../repos/provider-requests.ts'
@@ -32,7 +32,7 @@ export type CompactionRecord = Extract<StepPayload, { kind: 'compaction' }> & { 
 /**
  * 一次主请求对账后的分组占用。逐请求序列、消息条目重建与界面各处都取本函数的结果，不各自对账。
  *
- * 有用量时总数为「输入 + 命中 + 写入」，即该请求实际发送的输入量；没有用量时取发出时的运行中读数
+ * 多次推理取首段输入，单次取输入、命中及写入之和。没有用量时取发出时的运行中读数
  * （`occupancyTokens`，迁移前的旧行取本地测得值），并标为估算。
  */
 export function requestBreakdown(
@@ -44,15 +44,17 @@ export function requestBreakdown(
     | 'occupancyTokens'
     | 'measuredInputTokens'
     | 'sentCategories'
+    | 'diagnostic'
   >,
 ): { breakdown: ContextBreakdown; estimated: boolean } {
-  if (r.providerInputTokens === null) {
+  if (r.providerInputTokens === null || r.diagnostic?.usageEstimated) {
     return {
       breakdown: reconcileBreakdown(r.sentCategories, r.occupancyTokens ?? r.measuredInputTokens),
       estimated: true,
     }
   }
   const total =
+    r.diagnostic?.inference?.firstInput ??
     r.providerInputTokens + (r.providerCachedTokens ?? 0) + (r.providerCacheWriteTokens ?? 0)
   return { breakdown: reconcileBreakdown(r.sentCategories, total), estimated: false }
 }
@@ -259,20 +261,6 @@ function costOf(
   return turn ? { amount: turn.costUsd, currency: usage.currency } : null
 }
 
-/** 每段内容到达时已累计前一段的间隔。最后一段没有后继，只补到本次请求结束。 */
-function contentTiming(r: ProviderRequest) {
-  const tail =
-    r.completedAt !== null && r.lastContentAt !== null
-      ? Math.max(0, r.completedAt - r.lastContentAt)
-      : 0
-  const waiting = tail >= CONTENT_SILENCE_MS || r.lastContentKind === 'other'
-  return {
-    contentWaitMs: r.contentWaitMs + (waiting ? tail : 0),
-    toolArgumentMs:
-      r.toolArgumentMs + (!waiting && r.lastContentKind === 'tool_arguments' ? tail : 0),
-  }
-}
-
 /** 本会话主请求的明细，行与 `conversationRequests` 的序列逐条对应，`after` 的含义相同。 */
 export function conversationRequestDetails(
   store: Store,
@@ -305,7 +293,7 @@ export function conversationRequestDetails(
         sentAt: r.sentAt,
         headersAt: r.headersAt,
         waitingSince: r.waitingSince,
-        ...contentTiming(r),
+        ...contentTiming(r, r.completedAt),
         firstContentAt: r.firstContentAt,
         completedAt: r.completedAt,
         // 输入与输出由 `settleProviderRequest` 从同一份用量一并写入，两者同为空或同不为空。

@@ -1,6 +1,6 @@
 import type { Run, UsageTotals } from '@qywork/core'
 import { createMemo } from 'solid-js'
-import { compact } from '../../lib/step-view.ts'
+import { compact, hasModelUsage } from '../../lib/step-view.ts'
 import { IconCoins, IconLoop, IconTarget } from '../Icons.tsx'
 import { Donut } from './Donut.tsx'
 import { addCosts, addMaybe, money, NA, percent } from './format.ts'
@@ -14,6 +14,11 @@ import { addCosts, addMaybe, money, NA, percent } from './format.ts'
  * 上游未回报命中或写入时该项为 N/A，不计入环形图。
  */
 export function SessionCard(props: { runs: Run[]; ledger: UsageTotals }) {
+  // 首次实报前只有轮次的初始合计，不能将它作为已确认的零用量。
+  const pending = () =>
+    props.ledger.entries === 0 &&
+    props.runs.some((r) => r.finishedAt === null) &&
+    !props.runs.some((r) => hasModelUsage(r.usage))
   const totals = createMemo(() =>
     props.runs
       .filter((r) => r.finishedAt === null)
@@ -57,7 +62,7 @@ export function SessionCard(props: { runs: Run[]; ledger: UsageTotals }) {
         label: '未命中',
         value: t.input,
         color: 'var(--data-neutral-2)',
-        text: compact(t.input),
+        text: pending() ? NA : compact(t.input),
       },
       {
         key: 'write',
@@ -78,7 +83,7 @@ export function SessionCard(props: { runs: Run[]; ledger: UsageTotals }) {
         label: '输出',
         value: t.output,
         color: 'var(--data-output)',
-        text: compact(t.output),
+        text: pending() ? NA : compact(t.output),
       },
     ]
   }
@@ -109,7 +114,12 @@ export function SessionCard(props: { runs: Run[]; ledger: UsageTotals }) {
           <span class="run-stat-value">{hit()}</span>
         </div>
       </div>
-      <Donut parts={parts()} center={compact(sum())} caption="token" label="token 构成" />
+      <Donut
+        parts={parts()}
+        center={pending() ? NA : compact(sum())}
+        caption="token"
+        label="token 构成"
+      />
     </section>
   )
 }

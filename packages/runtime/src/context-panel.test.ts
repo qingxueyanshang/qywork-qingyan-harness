@@ -123,6 +123,36 @@ function send(
 }
 
 describe('逐请求账', () => {
+  test('恢复多次推理的末段窗口，占用不包含重复前缀', () => {
+    const { store, conversationId, runId } = fixture()
+    try {
+      const id = send(store, runId, { measured: 120_000 })
+      settleProviderRequest(
+        store,
+        id,
+        'received',
+        {
+          inputTokens: 143_000,
+          cachedTokens: 118_000,
+          cacheWriteTokens: 0,
+          outputTokens: 21_000,
+          inference: { firstInput: 120_000, lastInput: 141_000, endTokens: 142_000 },
+        },
+        null,
+        '',
+        null,
+        true,
+      )
+      const panel = contextPanel(store, conversationId, M(300_000), 80)
+      expect(panel.total).toBe(142_000)
+      expect(panel.source).toBe('actual')
+      expect(sum(panel.breakdown)).toBe(panel.total)
+      expect(panel.total).toBeLessThan(panel.compactAt)
+    } finally {
+      store.close()
+    }
+  })
+
   test('pending 状态的行不计为已发送：面板不把尚未发出的请求视为当前上下文', () => {
     const { store, conversationId, runId } = fixture()
     openProviderRequest(store, {

@@ -96,6 +96,43 @@ function seedConversation(opts: {
 }
 
 describe('后台闲时压缩调度', () => {
+  test('多次推理累计超过门槛时以末段窗口判断是否压缩', () => {
+    const store = new Store({ path: ':memory:' })
+    try {
+      const now = Date.now()
+      const { reqId, conv } = seedConversation({ store, completedAt: now, inputTokens: 300_000 })
+      settleProviderRequest(
+        store,
+        reqId,
+        'received',
+        {
+          inputTokens: 300_000,
+          cachedTokens: 0,
+          cacheWriteTokens: 0,
+          outputTokens: 180,
+          inference: { firstInput: 140_000, lastInput: 160_000, endTokens: 160_100 },
+        },
+        null,
+        '',
+        null,
+        true,
+      )
+      const scan = (min: number) =>
+        findIdleCompactionCandidate(
+          store,
+          now + IDLE_5M_TTL_MS + 10_000,
+          () => false,
+          new Set(),
+          null,
+          min,
+        )
+      expect(scan(200_000)).toBeNull()
+      expect(scan(160_099)?.conversationId).toBe(conv.id)
+    } finally {
+      store.close()
+    }
+  })
+
   test('手动压缩已覆盖中断请求时不按更早的成功请求触发；之后的新成功请求仍可触发', () => {
     const store = new Store({ path: ':memory:' })
     const now = Date.now()

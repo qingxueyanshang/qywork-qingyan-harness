@@ -193,6 +193,7 @@ export interface LoopPersistence {
     seq: number,
     input: {
       text: string
+      followUpId?: string
       attachments?: Attachment[]
       origin?: 'subagent' | 'workflow' | 'command'
       notice?: true
@@ -268,7 +269,12 @@ export interface LoopPersistence {
   saveUsage(
     runId: RunId,
     usage: RunUsage,
-    receipt?: { requestId: string; responseId: string; turn: RunUsage['turns'][number] },
+    receipt?: {
+      requestId: string
+      responseId: string
+      turn: RunUsage['turns'][number]
+      inference?: ProviderRequestDiagnostic['inference']
+    },
   ): void
   /**
    * 按同一个 seq 更新压缩 step；开始、进度与终态均写入会话账本。
@@ -358,6 +364,8 @@ export interface LoopPersistence {
     requestId: string,
     status: 'received' | 'uncertain' | 'rejected',
     usage: {
+      source?: 'estimated' | 'provider'
+      inference?: NonNullable<ProviderRequestDiagnostic['inference']>
       inputTokens: number
       outputTokens: number
       cachedTokens: number | null

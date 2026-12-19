@@ -14,7 +14,7 @@ import {
   latestSentProviderRequest,
   type Store,
 } from '@qywork/store'
-import { contextBasis } from '../../context-panel.ts'
+import { anchorUsage, contextBasis } from '../../context-panel.ts'
 import { buildHistory } from '../../transcript.ts'
 import { withAttachments } from '../attachments.ts'
 import type { SessionState } from '../types.ts'
@@ -130,20 +130,12 @@ export async function buildRunHistory(session: SessionState, ask: AskState): Pro
   const anchorRun = anchored ? getRun(store, anchored.runId) : null
   const anchor = anchored
     ? {
-        tokens:
-          (anchored.providerInputTokens ?? 0) +
-          (anchored.providerCachedTokens ?? 0) +
-          (anchored.providerCacheWriteTokens ?? 0) +
-          (anchored.providerOutputTokens ?? 0),
+        ...anchorUsage(anchored),
         throughMessageId: anchorRun?.messageIdUpperBound ?? null,
         model: anchored.model,
         headTokens: envelopeHeadTokens(anchored.sentCategories),
         // 指纹不匹配时由 loop 替换头部（切换模型时才失效）：只有装配完成后才能确定本轮的信封。
         envelopeFingerprint: anchored.cacheRouteFingerprint,
-        prompt:
-          (anchored.providerInputTokens ?? 0) +
-          (anchored.providerCachedTokens ?? 0) +
-          (anchored.providerCacheWriteTokens ?? 0),
         measured: anchored.measuredInputTokens,
       }
     : null

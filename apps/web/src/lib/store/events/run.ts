@@ -8,6 +8,7 @@
  * 因此保留为独立字段。
  */
 
+import { contentTiming } from '@qywork/core'
 import { produce } from 'solid-js/store'
 import { client } from '../client.ts'
 import {
@@ -82,6 +83,8 @@ function writeContent(
             ...prev,
             phase: 'content',
             transfer: null,
+            firstContentAt: prev.firstContentAt ?? at,
+            ...contentTiming(prev, at),
             lastContentAt: at,
             lastContentKind: kind,
             lastVisibleAt: visible ? at : prev.lastVisibleAt,
@@ -204,6 +207,10 @@ export const runEvents = handlers({
                 ? (prev?.sentAt ?? null)
                 : null,
           headersAt: ev.phase === 'headers' ? ev.at : null,
+          waitingSince: prev?.requestId === ev.requestId ? prev.waitingSince : null,
+          firstContentAt: null,
+          contentWaitMs: 0,
+          toolArgumentMs: 0,
           transfer:
             ev.phase === 'headers' && prev?.requestId === ev.requestId
               ? (prev.transfer ?? null)
@@ -222,7 +229,16 @@ export const runEvents = handlers({
       const req = viewOf(cid).request
       if (req?.requestId !== ev.requestId || req.phase === 'content' || req.phase === 'backoff')
         return
-      writeRequest(cid, seq, (prev) => prev && { ...prev, transfer: ev.transfer })
+      writeRequest(
+        cid,
+        seq,
+        (prev) =>
+          prev && {
+            ...prev,
+            transfer: ev.transfer,
+            waitingSince: prev.waitingSince ?? ev.transfer?.waitingSince ?? null,
+          },
+      )
     },
   },
 
@@ -258,6 +274,10 @@ export const runEvents = handlers({
           backoffUntil: ev.backoffMs === 0 ? 0 : ev.at + ev.backoffMs,
           sentAt: null,
           headersAt: null,
+          waitingSince: null,
+          firstContentAt: null,
+          contentWaitMs: 0,
+          toolArgumentMs: 0,
           lastContentAt: null,
           lastContentKind: null,
           lastVisibleAt: null,

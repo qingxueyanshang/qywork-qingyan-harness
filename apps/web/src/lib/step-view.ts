@@ -13,6 +13,7 @@ import {
   type NodeState,
   type ProviderRequestStatus,
   type ProviderRetryDecision,
+  type RunUsage,
   type StopReason,
   SUBAGENT_KIND_LABEL,
   SUBAGENT_NODE_ID,
@@ -37,6 +38,19 @@ export function compact(n: number): string {
   if (n < 1000) return String(n)
   if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}K`
   return `${(n / 1_000_000).toFixed(2)}M`
+}
+
+/** 首笔回报前的轮次只有空合计。已回报的零值和只有累计读数的轮次仍属有效用量。 */
+export function hasModelUsage(usage: RunUsage | null): boolean {
+  return (
+    !!usage &&
+    (usage.turns.length > 0 ||
+      usage.inputTokens > 0 ||
+      usage.outputTokens > 0 ||
+      usage.cachedTokens !== null ||
+      usage.cacheWriteTokens !== null ||
+      usage.cost > 0)
+  )
 }
 
 /** 命中率需要的字段。写成结构类型而不是 import `RunUsage`：单元测试须能直接传入数据。 */

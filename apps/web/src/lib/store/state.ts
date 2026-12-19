@@ -209,6 +209,10 @@ export interface RequestProjection {
   backoffUntil: number | null
   sentAt: number | null
   headersAt: number | null
+  waitingSince: number | null
+  firstContentAt: number | null
+  contentWaitMs: number
+  toolArgumentMs: number
   /** 最后一段非空内容到达的时刻，与 `provider_requests.last_content_at` 同一个值。 */
   lastContentAt: number | null
   /** 最近一段内容的类型，供实时事件与刷新快照共用。 */

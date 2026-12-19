@@ -119,18 +119,12 @@ export interface ContextPanel {
  * 加上 output 是因为这一轮的输出会成为下一轮输入的一部分，
  * 面板反映的是下一轮的剩余空间。
  */
-function anchorTokens(r: {
-  providerInputTokens: number | null
-  providerOutputTokens: number | null
-  providerCachedTokens: number | null
-  providerCacheWriteTokens: number | null
-}): number {
-  return (
-    (r.providerInputTokens ?? 0) +
-    (r.providerCachedTokens ?? 0) +
-    (r.providerCacheWriteTokens ?? 0) +
-    (r.providerOutputTokens ?? 0)
-  )
+export function anchorUsage(r: ProviderRequest): { prompt: number; tokens: number } {
+  const steps = r.diagnostic?.inference
+  if (steps) return { prompt: steps.firstInput, tokens: steps.endTokens }
+  const prompt =
+    (r.providerInputTokens ?? 0) + (r.providerCachedTokens ?? 0) + (r.providerCacheWriteTokens ?? 0)
+  return { prompt, tokens: prompt + (r.providerOutputTokens ?? 0) }
 }
 
 type ContextModel = {
@@ -596,7 +590,7 @@ export function contextPanel(
   const live = sent.occupancyTokens
   const { total, source } =
     anchored?.id === sent.id
-      ? { total: anchorTokens(anchored), source: 'actual' as const }
+      ? { total: anchorUsage(anchored).tokens, source: 'actual' as const }
       : live !== null
         ? { total: live, source: anchored ? ('projected' as const) : ('estimated' as const) }
         : { total: sent.measuredInputTokens, source: 'estimated' as const }

@@ -54,6 +54,7 @@ export function makePersistence(
         content: input.text,
         payload: {
           kind: 'user',
+          ...(input.followUpId !== undefined ? { followUpId: input.followUpId } : {}),
           ...(input.attachments?.length ? { attachments: input.attachments } : {}),
           ...(input.origin ? { origin: input.origin } : {}),
           ...(input.notice ? { notice: true as const } : {}),

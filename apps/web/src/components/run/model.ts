@@ -12,7 +12,8 @@ import type {
   MonitorRequestDetail,
   ProviderRequestId,
 } from '@qywork/core'
-import { CONTEXT_GROUPS } from '@qywork/core'
+import { CONTEXT_GROUPS, contentTiming } from '@qywork/core'
+import type { RequestProjection } from '../../lib/store/state.ts'
 
 /** 已结束但没有取得结果的请求。 */
 export function failedRequest(r: MonitorRequest): boolean {
@@ -185,7 +186,7 @@ export function hitRateOf(d: MonitorRequestDetail | undefined): number | null {
 }
 
 /**
- * 耗时构成（毫秒）。只拆分已取得结果的请求；失败的往返与重试等待单独统计。
+ * 耗时构成（毫秒）。在途请求按同一请求号的实时投影拆分；失败的往返与重试等待单独统计。
  * 与状态栏一致：按云端发起模型请求的通知分段，没有通知时取响应头；两者都没有则保持请求阶段。
  * 首段到达后，等待下一段和接收工具调用参数的时长分别归入等待和工具，不重复计入输出。
  */
@@ -202,6 +203,20 @@ export function timingTotals(
   requests: readonly MonitorRequest[],
   details: ReadonlyMap<ProviderRequestId, MonitorRequestDetail>,
   compactionMs: number,
+  live?: {
+    request: Pick<
+      RequestProjection,
+      | 'requestId'
+      | 'headersAt'
+      | 'waitingSince'
+      | 'firstContentAt'
+      | 'lastContentAt'
+      | 'lastContentKind'
+      | 'contentWaitMs'
+      | 'toolArgumentMs'
+    >
+    now: number
+  },
 ): TimingTotals {
   const t: TimingTotals = {
     request: 0,
@@ -216,17 +231,32 @@ export function timingTotals(
     if (!d) continue
     t.tools += d.toolMs ?? 0
     t.retry += d.retryWaitMs ?? 0
-    if (d.sentAt === null || d.completedAt === null) continue
+    if (d.sentAt === null) continue
+    const active =
+      d.completedAt === null && liveRequest(r) && live?.request.requestId === r.id ? live : null
+    const until = d.completedAt ?? active?.now
+    if (until === undefined) continue
+    const end = Math.max(d.sentAt, until)
     if (failedRequest(r)) {
-      t.retry += Math.max(0, d.completedAt - d.sentAt)
+      t.retry += end - d.sentAt
       continue
     }
     // 进度和内容来自不同连接。迟到的读数不能越过首段或请求结束时刻。
-    const end = Math.max(d.sentAt, d.completedAt)
-    const first = Math.max(d.sentAt, Math.min(end, d.firstContentAt ?? end))
-    const since = Math.max(d.sentAt, Math.min(first, d.waitingSince ?? d.headersAt ?? first))
-    const pauses = Math.min(end - first, d.contentWaitMs ?? 0)
-    const args = Math.min(end - first - pauses, d.toolArgumentMs ?? 0)
+    const current = active?.request
+    const first = Math.max(
+      d.sentAt,
+      Math.min(end, d.firstContentAt ?? current?.firstContentAt ?? end),
+    )
+    const since = Math.max(
+      d.sentAt,
+      Math.min(
+        first,
+        d.waitingSince ?? current?.waitingSince ?? d.headersAt ?? current?.headersAt ?? first,
+      ),
+    )
+    const spans = current ? contentTiming(current, end) : d
+    const pauses = Math.min(end - first, spans.contentWaitMs)
+    const args = Math.min(end - first - pauses, spans.toolArgumentMs)
     t.request += since - d.sentAt
     t.wait += first - since + pauses
     t.output += end - first - pauses - args

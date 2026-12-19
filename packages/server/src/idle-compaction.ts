@@ -44,6 +44,7 @@ interface CandidateRow {
   request_id: string
   completed_at: number
   anchored: number
+  inference_end: number | null
   provider_output_tokens: number | null
   provider_input_tokens: number | null
   provider_cached_tokens: number | null
@@ -55,6 +56,7 @@ interface CandidateRow {
 }
 
 function requestTokens(row: CandidateRow): number {
+  if (row.anchored && row.inference_end !== null) return row.inference_end
   const providerTotal =
     (row.provider_input_tokens ?? 0) +
     (row.provider_cached_tokens ?? 0) +
@@ -115,7 +117,8 @@ export function findIdleCompactionCandidate(
        )
        SELECT
          latest.conversation_id, latest.request_id, latest.completed_at,
-         p.anchored, p.provider_input_tokens, p.provider_output_tokens, p.provider_cached_tokens,
+         p.anchored, json_extract(p.diagnostic, '$.inference.endTokens') AS inference_end,
+         p.provider_input_tokens, p.provider_output_tokens, p.provider_cached_tokens,
          p.provider_cache_write_tokens, p.provider_cache_write_1h_tokens, p.occupancy_tokens,
          p.measured_input_tokens, c.compaction_manifest
        FROM latest

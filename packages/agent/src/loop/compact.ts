@@ -167,7 +167,7 @@ async function* compactOverSoftLimit(
     run.requestTurn += consumed
     run.turnIndex += consumed
     if (trace.merged) {
-      yield { type: 'usage', runId: input.runId, usage: structuredClone(run.usage) }
+      yield { type: 'usage', runId: input.runId, usage: run.usage }
     }
   }
   if (outcome.status === 'aborted') {
@@ -342,7 +342,7 @@ export async function* recoverFromOverflow(
     run.turnIndex += 1 + trace.opened
     attempt.ledger.sendIndex = 0
     if (trace.merged) {
-      yield { type: 'usage', runId: input.runId, usage: structuredClone(run.usage) }
+      yield { type: 'usage', runId: input.runId, usage: run.usage }
     }
   }
   if (outcome.status === 'aborted') {
@@ -456,7 +456,7 @@ export async function* recoverFromDroppedInput(
     run.requestTurn += trace.opened
     run.turnIndex += trace.opened
     if (trace.merged) {
-      yield { type: 'usage', runId: input.runId, usage: structuredClone(run.usage) }
+      yield { type: 'usage', runId: input.runId, usage: run.usage }
     }
   }
   if (outcome.status === 'aborted') {

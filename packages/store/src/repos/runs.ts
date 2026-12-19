@@ -184,7 +184,7 @@ export function touchRun(store: Store, id: RunId): void {
     .run(Date.now(), id)
 }
 
-/** 幂等：同一 (conversationId, clientRequestId) 已有 run 时直接返回该 run。 */
+/** 指令可发起独立轮次，也可在工具完成后作为用户步骤注入已有轮次。 */
 export function findRunByClientRequest(
   store: Store,
   conversationId: ConversationId,
@@ -192,7 +192,11 @@ export function findRunByClientRequest(
 ): Run | null {
   const row = store.db
     .query<RunRow, [string, string]>(
-      'SELECT * FROM runs WHERE conversation_id = ? AND client_request_id = ?',
+      `SELECT * FROM runs WHERE conversation_id = ?1 AND client_request_id = ?2
+       UNION ALL
+       SELECT r.* FROM runs r JOIN steps s ON s.run_id = r.id
+       WHERE r.conversation_id = ?1 AND s.kind = 'user' AND json_extract(s.payload, '$.followUpId') = ?2
+       LIMIT 1`,
     )
     .get(conversationId, clientRequestId)
   return row ? rowToRun(row) : null

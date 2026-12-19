@@ -120,11 +120,13 @@ export function settleResponse(run: RunState, turn: TurnState): boolean {
   const { adapter, input, persist, transcript } = run
   run.turnIndex++
 
-  const turnUsage = turn.turnUsage
+  const turnUsage = turn.turnUsage?.source === 'provider' ? turn.turnUsage : null
+  // 送达判定只比较首段输入，下一轮的占用以末段结束时的窗口为准。
   const prompt = turnUsage
-    ? turnUsage.inputTokens + (turnUsage.cachedTokens ?? 0) + (turnUsage.cacheWriteTokens ?? 0)
+    ? (turnUsage.inference?.firstInput ??
+      turnUsage.inputTokens + (turnUsage.cachedTokens ?? 0) + (turnUsage.cacheWriteTokens ?? 0))
     : 0
-  const total = prompt + (turnUsage?.outputTokens ?? 0)
+  const total = turnUsage?.inference?.endTokens ?? prompt + (turnUsage?.outputTokens ?? 0)
   // 0 不是可用的用量回执（部分第三方接口对所有请求回报 0），不据此判定。
   const media = mediaTokens(run, turn)
   const fromAnchor = anchorFloor(run, turn, media)
@@ -140,7 +142,7 @@ export function settleResponse(run: RunState, turn: TurnState): boolean {
   persist.settleRequest(
     turn.requestId,
     input.signal.aborted ? 'uncertain' : 'received',
-    turnUsage,
+    turn.turnUsage,
     null,
     turn.rawStop,
     null,

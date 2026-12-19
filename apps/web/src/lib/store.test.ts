@@ -3805,7 +3805,7 @@ describe('刷新按同一份请求账恢复当前请求', () => {
   let historyCalls = 0
   let otherCalls = 0
 
-  const stubHistory = (live: unknown) => {
+  const stubHistory = (live: unknown, runs: unknown[] = []) => {
     historyCalls = 0
     otherCalls = 0
     ;(client as unknown as { api: (p: string) => Promise<unknown> }).api = async (p: string) => {
@@ -3813,7 +3813,7 @@ describe('刷新按同一份请求账恢复当前请求', () => {
         historyCalls++
         return {
           messages: [],
-          runs: [],
+          runs,
           steps: [],
           todos: [],
           workflowStarts: [],
@@ -3841,6 +3841,9 @@ describe('刷新按同一份请求账恢复当前请求', () => {
     status: 'in_flight',
     sentAt: 1_000,
     headersAt: null,
+    waitingSince: null,
+    contentWaitMs: 0,
+    toolArgumentMs: 0,
     firstContentAt: null,
     lastContentAt: null,
     lastContentKind: null,
@@ -3854,6 +3857,49 @@ describe('刷新按同一份请求账恢复当前请求', () => {
     stubHistory(live)
     await reloadActiveConversation()
   }
+
+  test('中途打开首笔请求时不显示初始化的零用量，收到实报后刷新保留明确零命中', async () => {
+    setState({ activeConversation: 'cv_live', busyConversations: ['cv_live'] })
+    const run = { id: 'rn_live', createdAt: 1000, finishedAt: null, userMessageId: 'ms_live' }
+    const usage = {
+      inputTokens: 0,
+      outputTokens: 0,
+      cost: 0,
+      cachedTokens: null,
+      cacheWriteTokens: null,
+      turns: [],
+    }
+    const request = {
+      ...baseRequest,
+      firstContentAt: 2000,
+      lastContentAt: 3000,
+      lastContentKind: 'text',
+    }
+    freshView('cv_live')
+    stubHistory(snapshot(request), [{ ...run, usage }])
+    await reloadActiveConversation()
+    expect(viewOf('cv_live').usage).toBeNull()
+    const reported = {
+      ...usage,
+      inputTokens: 241,
+      outputTokens: 32,
+      cachedTokens: 0,
+      turns: [{ turnIndex: 0, cached: 0 }],
+    }
+    stubHistory(snapshot(request, 101), [{ ...run, usage: reported }])
+    await reloadActiveConversation()
+    const restored = viewOf('cv_live').usage
+    expect(restored?.inputTokens).toBe(241)
+    expect(restored?.outputTokens).toBe(32)
+    expect(restored?.cachedTokens).toBe(0)
+    expect(restored?.cost).toBe(0)
+    expect(restored?.turns).toHaveLength(1)
+    expect(restored?.turns[0]?.turnIndex).toBe(0)
+    expect(restored?.turns[0]?.cached).toBe(0)
+    expect(historyCalls).toBe(1)
+    // 辅助读取仅含上下文和队列，不另外查询用量。
+    expect(otherCalls).toBe(2)
+  })
 
   test('刷新恢复云端读数，过期请求号和过期序号不改变进度', async () => {
     const transfer = { stage: 'upload', waitingSince: null } as const
@@ -3965,7 +4011,12 @@ describe('刷新按同一份请求账恢复当前请求', () => {
       event: { type: 'text.delta', runId: 'rn_live', stepId: 'st_1', delta: '末段', at: 61_500 },
     } as never)
     const before = viewOf('cv_live').request
-    expect(before).toMatchObject({ phase: 'content', lastContentAt: 61_500 })
+    expect(before).toMatchObject({
+      phase: 'content',
+      firstContentAt: 1_500,
+      lastContentAt: 61_500,
+      contentWaitMs: 60_000,
+    })
 
     stubHistory(
       snapshot({
@@ -3973,6 +4024,7 @@ describe('刷新按同一份请求账恢复当前请求', () => {
         headersAt: 1_200,
         firstContentAt: 1_500,
         lastContentAt: 61_500,
+        contentWaitMs: 60_000,
         lastContentKind: 'text',
         lastVisibleAt: 61_500,
       }),
@@ -3982,7 +4034,9 @@ describe('刷新按同一份请求账恢复当前请求', () => {
       phase: 'content',
       attempt: 2,
       max: 5,
+      firstContentAt: 1_500,
       lastContentAt: 61_500,
+      contentWaitMs: 60_000,
       lastVisibleAt: 61_500,
     })
     // 刷新只调用一次历史接口，运行中快照随其一并返回，没有第二个接口。

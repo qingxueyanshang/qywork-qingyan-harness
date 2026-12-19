@@ -18,6 +18,7 @@ import type {
 } from '@qywork/core'
 import { isNoticeStep } from '@qywork/core'
 import { produce } from 'solid-js/store'
+import { hasModelUsage } from '../../step-view.ts'
 import { client } from '../client.ts'
 import { report } from '../client-log.ts'
 import { discardPace } from '../events/pace.ts'
@@ -88,6 +89,10 @@ function projectLive(live: ConversationLiveSnapshot): RequestProjection | null {
     backoffUntil: r.backoffUntil,
     sentAt: r.sentAt,
     headersAt: r.headersAt,
+    waitingSince: r.waitingSince,
+    firstContentAt: r.firstContentAt,
+    contentWaitMs: r.contentWaitMs,
+    toolArgumentMs: r.toolArgumentMs,
     lastContentAt: r.lastContentAt,
     lastContentKind: r.lastContentKind ?? null,
     lastVisibleAt: r.lastVisibleAt ?? null,
@@ -113,7 +118,16 @@ function restoreLive(
   const same = live.runId !== null && v.runId === live.runId
   if (live.seq >= v.liveSeq) {
     v.liveSeq = live.seq
-    v.usage = same ? v.usage : (row?.usage ?? null)
+    // 轮次初始化的空合计不是实报。重连时以已回报的请求数判断是否遗漏用量事件。
+    const usage = row?.usage
+    const current = same ? v.usage : null
+    v.usage =
+      usage &&
+      (current
+        ? usage.turns.length > current.turns.length
+        : hasModelUsage(usage) || usage.media?.length)
+        ? usage
+        : current
     v.request = live.runId ? projectLive(live) : null
     v.generatingToolCall = v.request?.lastContentKind === 'tool_arguments'
   }

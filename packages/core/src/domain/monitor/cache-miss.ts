@@ -77,7 +77,7 @@ export function attributeCacheMisses(
   let prev: CacheMissRequest | null = null
   return requests.map((n) => {
     const result = attribute(n, prev, rewrites, ttlOfLine)
-    if (n.providerInputTokens !== null) {
+    if (n.providerInputTokens !== null && !n.diagnostic?.usageEstimated) {
       prev = n
       if ((n.providerCacheWriteTokens ?? 0) > 0 && n.providerCacheWrite1hTokens !== null) {
         ttlOfLine.set(lineOf(n), n.providerCacheWrite1hTokens > 0 ? LONG_TTL_MS : SHORT_TTL_MS)
@@ -96,6 +96,7 @@ function attribute(
   if (
     n.providerInputTokens === null ||
     n.providerCachedTokens === null ||
+    n.diagnostic?.usageEstimated ||
     n.diagnostic?.cacheReadMissing
   )
     return null
@@ -142,8 +143,9 @@ function residualCause(
   return compacted ? 'compaction' : 'other'
 }
 
-/** 输入总量。调用方已确认 `providerInputTokens` 不为 null。 */
+/** 相邻请求比较末段输入的净增长，不将同一前缀的重复计量视为新增内容。 */
 function totalOf(r: CacheMissRequest): number {
+  if (r.diagnostic?.inference) return r.diagnostic.inference.lastInput
   return (
     (r.providerInputTokens ?? 0) + (r.providerCachedTokens ?? 0) + (r.providerCacheWriteTokens ?? 0)
   )

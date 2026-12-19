@@ -148,6 +148,10 @@ export interface LiveRequestSnapshot {
   status: ProviderRequestStatus
   sentAt: number | null
   headersAt: number | null
+  waitingSince: number | null
+  /** 已累计至最后一段内容，不含从该段到当前时刻的间隔。 */
+  contentWaitMs: number
+  toolArgumentMs: number
   firstContentAt: number | null
   lastContentAt: number | null
   lastContentKind: ProviderRequestContentKind | null

@@ -1,4 +1,5 @@
 import { For } from 'solid-js'
+import { NA } from './format.ts'
 
 /** 环形图的一段。`text` 是图例中的数值写法，`share` 由组件按 `value` 计算。 */
 export interface DonutPart {
@@ -74,7 +75,7 @@ export function Donut(props: {
               <i class="run-swatch" style={{ background: p.color }} />
               <span class="run-legend-name">{p.label}</span>
               <span class="run-legend-value">{p.text}</span>
-              <span class="run-legend-share">{share(p.value)}</span>
+              <span class="run-legend-share">{p.text === NA ? '' : share(p.value)}</span>
             </li>
           )}
         </For>

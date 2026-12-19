@@ -16,6 +16,7 @@ export const messageCommands = handlers({
        * 该段必须是同一个同步块（理由见该函数的注释与 `runs.ts` 的 `reserve`）。
        */
       if (rejectChildConversation(deps, cmd.type, cmd.conversationId, cmd.clientRequestId)) return
+      if (deps.runs.hasMessage(cmd.conversationId, cmd.clientRequestId)) return
       // 在接收消息时确定路径。排队、注入和查询期间切换页签均不改变这条消息的指向。
       const path =
         cmd.viewing === undefined ? viewingOf(deps.store, cmd.conversationId) : cmd.viewing?.path

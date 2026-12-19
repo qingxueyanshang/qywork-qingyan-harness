@@ -81,11 +81,14 @@ fn plan(prefs: Option<Preferences>, snapshot: &Snapshot, download_paused: bool, 
     let Some(prefs) = prefs else {
         return Plan::default();
     };
+    let check =
+        prefs.auto_check && now.saturating_sub(snapshot.checked_at.unwrap_or(0)) >= CHECK_INTERVAL;
     Plan {
-        check: prefs.auto_check
-            && !matches!(snapshot.stage, "available" | "ready")
-            && now.saturating_sub(snapshot.checked_at.unwrap_or(0)) >= CHECK_INTERVAL,
-        download: prefs.auto_download && !download_paused && snapshot.stage == "available",
+        check,
+        download: !check
+            && prefs.auto_download
+            && !download_paused
+            && snapshot.stage == "available",
         unpause: !prefs.auto_download,
     }
 }
@@ -218,7 +221,7 @@ fn begin(app: &AppHandle, owner: &UpdateOwner, action: &'static str) {
             _ => "waiting",
         };
         owner.cancelled.store(false, Ordering::SeqCst);
-        if matches!(action, "check" | "download") {
+        if action == "download" {
             owner.download_paused.store(false, Ordering::SeqCst);
         }
     }
@@ -255,83 +258,142 @@ fn platform_absent(error: &tauri_plugin_updater::Error) -> bool {
     )
 }
 
-async fn execute(app: &AppHandle, owner: &UpdateOwner, action: &str) -> Result<(), String> {
-    if action == "check" {
-        {
-            let mut inner = owner.inner.lock();
-            inner.snapshot.checked_at = Some(now());
+/// 版本说明可单独更新；只有版本和签名都未变时，已验签的字节才属于当前清单。
+fn select_package(
+    bytes: &mut Option<Vec<u8>>,
+    cached: Option<(&str, &str)>,
+    latest: (&str, &str),
+    action: &str,
+) -> &'static str {
+    if cached != Some(latest) {
+        *bytes = None;
+    }
+    if bytes.is_some() {
+        "ready"
+    } else if action == "check" {
+        "available"
+    } else {
+        "downloading"
+    }
+}
+
+async fn prepare(app: &AppHandle, owner: &UpdateOwner, action: &str) -> Result<(), String> {
+    let pending = {
+        let mut inner = owner.inner.lock();
+        if action != "check" && inner.update.is_none() {
+            return Err("请先检查更新".into());
+        }
+        if action == "install" && inner.bytes.is_none() {
+            return Err("请先下载更新".into());
+        }
+        inner.snapshot.checked_at = Some(now());
+        inner.snapshot.version.clone()
+    };
+    let update = app
+        .updater_builder()
+        .version_comparator(move |installed, release| {
+            release.version > installed
+                && pending.as_ref().map_or(true, |version| {
+                    version.parse().is_ok_and(|known| release.version >= known)
+                })
+        })
+        .pubkey(
+            option_env!("QYWORK_UPDATER_PUBLIC_KEY")
+                .unwrap_or_default()
+                .trim(),
+        )
+        .endpoints(vec![ENDPOINT.parse().map_err(|_| "更新地址无效")?])
+        .map_err(|e| e.to_string())?
+        // 不要改用 `.timeout`：它覆盖安装包下载的全过程，慢速网络下下载必然超时。
+        // `read_timeout` 是两次读取之间的间隔，数据仍在到达时不中止。
+        .configure_client(|client| {
+            client
+                .connect_timeout(Duration::from_secs(30))
+                .read_timeout(Duration::from_secs(60))
+        })
+        .build()
+        .map_err(|e| e.to_string())?
+        .check()
+        .await;
+    let update = match update {
+        Ok(update) => update,
+        Err(error) if platform_absent(&error) => None,
+        Err(error) => return Err(error.to_string()),
+    };
+    let update = {
+        let mut inner = owner.inner.lock();
+        let Some(update) = update else {
             inner.update = None;
             inner.bytes = None;
             inner.snapshot.version = None;
             inner.snapshot.notes.clear();
-        }
-        let update = app
-            .updater_builder()
-            .pubkey(
-                option_env!("QYWORK_UPDATER_PUBLIC_KEY")
-                    .unwrap_or_default()
-                    .trim(),
-            )
-            .endpoints(vec![ENDPOINT.parse().map_err(|_| "更新地址无效")?])
-            .map_err(|e| e.to_string())?
-            // 不要改用 `.timeout`：它覆盖安装包下载的全过程，慢速网络下下载必然超时。
-            // `read_timeout` 是两次读取之间的间隔，数据仍在到达时不中止。
-            .configure_client(|client| {
-                client
-                    .connect_timeout(Duration::from_secs(30))
-                    .read_timeout(Duration::from_secs(60))
-            })
-            .build()
-            .map_err(|e| e.to_string())?
-            .check()
-            .await;
-        let update = match update {
-            Ok(update) => update,
-            Err(error) if platform_absent(&error) => None,
-            Err(error) => return Err(error.to_string()),
-        };
-        let mut inner = owner.inner.lock();
-        if let Some(update) = update {
-            inner.snapshot.version = Some(update.version.clone());
-            inner.snapshot.notes = update.body.clone().unwrap_or_default();
-            inner.snapshot.stage = "available";
-            inner.update = Some(update);
-        } else {
             inner.snapshot.stage = "latest";
-        }
-    } else if action == "download" {
-        if let Some(error) = install_location_error() {
-            return Err(error.into());
-        }
-        let update = owner.inner.lock().update.clone().ok_or("请先检查更新")?;
-        let mut received: u64 = 0;
-        let downloaded = update.download(
-            |chunk, total| {
-                received += chunk as u64;
-                owner.inner.lock().snapshot.progress = total
-                    .filter(|t| *t > 0)
-                    .map(|t| (received as f64 / t as f64 * 100.0).min(100.0));
-            },
-            || {},
-        );
-        let bytes = tokio::select! {
-            result = downloaded => result.map_err(|e| e.to_string())?,
-            _ = async {
-                while !owner.cancelled.load(Ordering::SeqCst) {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                }
-            } => return Err("下载已取消".into()),
+            return Ok(());
         };
-        if owner.cancelled.load(Ordering::SeqCst) {
-            return Err("下载已取消".into());
+        let previous = inner.update.take();
+        let cached = previous
+            .as_ref()
+            .map(|old| (old.version.as_str(), old.signature.as_str()));
+        let stage = select_package(
+            &mut inner.bytes,
+            cached,
+            (&update.version, &update.signature),
+            action,
+        );
+        inner.snapshot.version = Some(update.version.clone());
+        inner.snapshot.notes = update.body.clone().unwrap_or_default();
+        inner.update = Some(update.clone());
+        inner.snapshot.stage = stage;
+        inner.snapshot.progress = inner.bytes.as_ref().map(|_| 100.0);
+        if stage != "downloading" {
+            return Ok(());
         }
-        let mut inner = owner.inner.lock();
-        inner.bytes = Some(bytes);
-        inner.snapshot.stage = "ready";
-        inner.snapshot.progress = Some(100.0);
-    } else {
+        inner.snapshot.retry = "download";
+        update
+    };
+    if let Some(error) = install_location_error() {
+        return Err(error.into());
+    }
+    let mut received: u64 = 0;
+    let downloaded = update.download(
+        |chunk, total| {
+            received += chunk as u64;
+            owner.inner.lock().snapshot.progress = total
+                .filter(|t| *t > 0)
+                .map(|t| (received as f64 / t as f64 * 100.0).min(100.0));
+        },
+        || {},
+    );
+    let bytes = downloaded.await.map_err(|e| e.to_string())?;
+    if owner.cancelled.load(Ordering::SeqCst) {
+        return Err("下载已取消".into());
+    }
+    let mut inner = owner.inner.lock();
+    inner.bytes = Some(bytes);
+    inner.snapshot.stage = "ready";
+    inner.snapshot.progress = Some(100.0);
+    Ok(())
+}
+
+async fn execute(app: &AppHandle, owner: &UpdateOwner, action: &str) -> Result<(), String> {
+    // 从首次发现版本到点击更新可能相隔数天。先复核清单和签名，下载期间不占用退出时机。
+    tokio::select! {
+        biased;
+        _ = async {
+            while !owner.cancelled.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        } => return Err("更新已取消".into()),
+        result = prepare(app, owner, action) => result?,
+    }
+    if action == "install" {
         let (update, bytes) = {
-            let inner = owner.inner.lock();
+            let mut inner = owner.inner.lock();
+            if inner.snapshot.stage == "latest" {
+                return Ok(());
+            }
+            inner.snapshot.retry = "install";
+            inner.snapshot.stage = "waiting";
             (
                 inner.update.clone().ok_or("请先检查更新")?,
                 inner.bytes.clone().ok_or("请先下载更新")?,
@@ -466,7 +528,9 @@ mod tests {
     #[test]
     fn missing_platform_in_manifest_is_not_an_error() {
         use tauri_plugin_updater::Error;
-        assert!(super::platform_absent(&Error::TargetNotFound("darwin-aarch64".into())));
+        assert!(super::platform_absent(&Error::TargetNotFound(
+            "darwin-aarch64".into()
+        )));
         assert!(super::platform_absent(&Error::TargetsNotFound(vec![
             "darwin-aarch64-app".into()
         ])));
@@ -484,7 +548,9 @@ mod tests {
         )));
         // 系统卷以只读方式挂载。
         assert!(super::read_only_volume(Path::new("/System")));
-        assert!(!super::replaceable(Path::new("/System/Applications/Calculator.app")));
+        assert!(!super::replaceable(Path::new(
+            "/System/Applications/Calculator.app"
+        )));
         assert!(super::replaceable(&std::env::temp_dir()));
     }
 
@@ -568,7 +634,7 @@ mod tests {
             }
         );
         assert_eq!(
-            plan(Some(prefs), &snapshot("available", Some(0)), false, due),
+            plan(Some(prefs), &snapshot("available", Some(0)), false, due - 1),
             Plan {
                 check: false,
                 download: true,
@@ -577,9 +643,52 @@ mod tests {
         );
         // 用户取消过下载：自动下载开启时不重新开始。
         assert_eq!(
-            plan(Some(prefs), &snapshot("available", Some(0)), true, due),
+            plan(Some(prefs), &snapshot("available", Some(0)), true, due - 1),
             Plan::default()
         );
+    }
+
+    #[test]
+    fn offered_and_downloaded_updates_are_checked_again_when_due() {
+        let prefs = Preferences {
+            auto_check: true,
+            auto_download: true,
+        };
+        for stage in ["available", "ready"] {
+            for paused in [true, false] {
+                let decision = plan(
+                    Some(prefs),
+                    &snapshot(stage, Some(0)),
+                    paused,
+                    CHECK_INTERVAL,
+                );
+                assert!(decision.check);
+                assert!(!decision.download);
+                assert!(!decision.unpause);
+            }
+        }
+    }
+
+    #[test]
+    fn downloaded_package_must_match_the_current_release_and_signature() {
+        let old = ("0.4.19", "signature1");
+        let mut bytes = Some(vec![19]);
+        assert_eq!(
+            select_package(&mut bytes, Some(old), old, "install"),
+            "ready"
+        );
+        assert_eq!(bytes, Some(vec![19]));
+        for latest in [("0.4.22", "signature2"), ("0.4.19", "signature2")] {
+            for (action, stage) in [
+                ("check", "available"),
+                ("install", "downloading"),
+                ("download", "downloading"),
+            ] {
+                let mut bytes = Some(vec![19]);
+                assert_eq!(select_package(&mut bytes, Some(old), latest, action), stage);
+                assert!(bytes.is_none());
+            }
+        }
     }
 
     #[test]

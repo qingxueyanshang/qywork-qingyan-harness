@@ -2854,8 +2854,12 @@ export function reasoningReplay(spec: ModelSpec): ReasoningReplay {
   return { opaque: false, text: spec.chatReasoningProtocol === 'standard' ? 'tool_turns' : 'all' }
 }
 
-/** 一次请求的用量。 */
-export interface CostUsage {
+/** 一次请求可能包含多次独立计价的推理。 */
+export interface CostUsage extends InferenceUsage {
+  inferenceSteps?: readonly InferenceUsage[]
+}
+
+interface InferenceUsage {
   inputTokens: number
   outputTokens: number
   cachedTokens?: number | null
@@ -2898,6 +2902,16 @@ export function costTerms(spec: ModelSpec, usage: CostUsage, now = Date.now()): 
  * DeepSeek 等按人民币标价。本函数只返回数值，币种由调用方一并记入账本。
  */
 export function computeCost(spec: ModelSpec, usage: CostUsage, now = Date.now()): number {
+  // 按每次推理选择阶梯价，合计后仅舍入一次。
+  if (usage.inferenceSteps?.length) {
+    return round(
+      usage.inferenceSteps.reduce((sum, step) => sum + inferenceCost(spec, step, now), 0),
+    )
+  }
+  return round(inferenceCost(spec, usage, now))
+}
+
+function inferenceCost(spec: ModelSpec, usage: InferenceUsage, now: number): number {
   const p = priceAt(spec, usageContext(usage, now))
   // 请求中的断点不带有效期，第三方接口可改写为 1 小时档，上游按实际档位计费。上游回报分档时按分档计价；
   // 未回报（`cacheWrite1hTokens` 为空）时全部写入按 5 分钟档计。
@@ -2915,5 +2929,5 @@ export function computeCost(spec: ModelSpec, usage: CostUsage, now = Date.now())
       writes5m * p.cacheWrite5m +
       writes1h * (p.cacheWrite1h ?? 0)) /
     1e6
-  return round(total)
+  return total
 }

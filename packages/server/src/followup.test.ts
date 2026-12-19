@@ -299,6 +299,88 @@ describe('会话运行中发送消息', () => {
     }
   }, 20_000)
 
+  test('断线后原指令重发：准备、执行和完成之后均不再次入队或启动', async () => {
+    const cv = conversation()
+    const held = gate(toolTurn('call_once'))
+    script = [held.turn, ok(textTurn('已完成。'))]
+    const command = {
+      type: 'message.send',
+      conversationId: cv,
+      clientRequestId: 'same-message',
+      content: '只列一次目录',
+    } as const
+    const send = () => handleCommand(command, { ...deps(), ws: socket().ws })
+    try {
+      await Promise.all([send(), send()])
+      await until(() => bodies.length === 1, '第一笔已送达')
+      await send()
+      expect(runs.queueOf(cv)).toEqual([])
+    } finally {
+      held.release()
+      await idle(cv)
+    }
+    await send()
+    await idle(cv)
+    expect(listRuns(store, cv)).toHaveLength(1)
+    expect(bodies).toHaveLength(2)
+    expect(events.filter((e) => e.event.type === 'tool.finished')).toHaveLength(1)
+    expect(events.filter((e) => e.event.type === 'run.error')).toEqual([])
+  })
+
+  test('调整方向的消息已注入后重发：不重复送入模型', async () => {
+    const cv = conversation()
+    const first = gate(toolTurn('call_once'))
+    const second = gate(textTurn('完成。'))
+    script = [first.turn, second.turn, ok(textTurn('重复。'))]
+    const command = {
+      type: 'message.send',
+      conversationId: cv,
+      clientRequestId: 'same-steer',
+      content: '只列一次',
+      steer: true,
+    } as const
+    const send = () => handleCommand(command, { ...deps(), ws: socket().ws })
+    try {
+      await startRun(cv, '看看目录', undefined, deps())
+      await until(() => bodies.length === 1, '第一笔已送达')
+      await send()
+      first.release()
+      await until(() => bodies.length === 2, '跟进已经送达')
+      await send()
+    } finally {
+      first.release()
+      second.release()
+      await idle(cv)
+    }
+    expect(bodies).toHaveLength(2)
+    await send()
+    await idle(cv)
+    expect(bodies).toHaveLength(2)
+    expect(listRuns(store, cv)).toHaveLength(1)
+    expect(events.filter((e) => e.event.type === 'message.injected')).toHaveLength(1)
+    expect(bodies[1]).not.toContain('same-steer')
+  })
+
+  test('相同正文使用新编号、不同会话使用相同编号均正常发起', async () => {
+    const cv = conversation()
+    const other = conversation()
+    script = [ok(textTurn('一')), ok(textTurn('二')), ok(textTurn('三'))]
+    for (const [conversationId, clientRequestId] of [
+      [cv, 'a'],
+      [cv, 'b'],
+      [other, 'a'],
+    ] as const) {
+      await handleCommand(
+        { type: 'message.send', conversationId, clientRequestId, content: '继续' },
+        { ...deps(), ws: socket().ws },
+      )
+      await idle(conversationId)
+    }
+    expect(bodies).toHaveLength(3)
+    expect(listRuns(store, cv)).toHaveLength(2)
+    expect(listRuns(store, other)).toHaveLength(1)
+  })
+
   test('同一个 clientRequestId 重发不会产生两条排队条目', async () => {
     const cv = conversation()
     const held = gate(textTurn('好了。'))
