@@ -16,6 +16,7 @@ import { readListSnapshot } from './conversation-list.ts'
 import { discardPace } from './events/pace.ts'
 import {
   addWorkspace,
+  explainApiError,
   loadServerConfig,
   loadWorkspace,
   type ModelOption,
@@ -297,20 +298,33 @@ export function resumeGoal(): void {
   client.send({ type: 'goal.resume', conversationId: id as never })
 }
 
-/**
- * 切换当前会话的模型。
- *
- * 只发送指令，不修改本地状态：等服务端广播 `conversation.updated` 后再更新。
- * 此处不能做乐观更新：切换可能失败（会话已删除），而模型显示错误会直接
- * 导致费用估算与能力预期都不一致。
- */
-export function setModel(provider: string, model: string): void {
+/** 保存期间不能向同一会话提交下一轮：消息与模型修改经不同连接发送。 */
+const [modelWrites, setModelWrites] = createSignal<string[]>([])
+
+export function savingModel(): boolean {
   const id = state.activeConversation
-  if (!id) return
-  client.send({ type: 'conversation.setModel', conversationId: id as never, provider, model })
+  return !!id && modelWrites().includes(id)
 }
 
-/** 切换当前会话的权限模式。与 `setModel` 相同，等服务端广播 `conversation.updated` 后再更新显示。 */
+/** 实时连接可能已经失效但尚未报告断开。用写入响应确认选择，与其他端收到的广播共用事件处理。 */
+export async function setModel(provider: string, model: string): Promise<void> {
+  const id = state.activeConversation
+  if (!id || savingModel()) return
+  setModelWrites((ids) => [...ids, id])
+  try {
+    await client.setConversationModel(id, provider, model)
+    if (state.notice?.reason === 'model_save_failed') setState('notice', null)
+  } catch (e) {
+    setState('notice', {
+      reason: 'model_save_failed',
+      message: `模型切换失败：${explainApiError(e, '请求失败')}`,
+    })
+  } finally {
+    setModelWrites((ids) => ids.filter((v) => v !== id))
+  }
+}
+
+/** 切换当前会话的权限模式，等服务端广播 `conversation.updated` 后再更新显示。 */
 export function setMode(mode: PermissionMode): void {
   const id = state.activeConversation
   if (!id) return

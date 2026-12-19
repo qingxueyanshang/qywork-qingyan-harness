@@ -222,32 +222,14 @@ async function newConversation(live: Live, title: string): Promise<string> {
   return created.conversation?.id ?? ''
 }
 
-/**
- * 将会话切换到指定模型。
- *
- * **接口与模型必须成对传入**：只传入模型名会被回执拒绝，而被拒绝后本轮仍运行默认模型，
- * 表面上与切换成功无异。
- */
+/** 确认会话已切换到指定接口和模型后才发送。 */
 async function setModel(live: Live, conversationId: string, ref: ModelRef): Promise<void> {
-  const ws = new WebSocket(
-    `ws://127.0.0.1:${new URL(live.base).port}/stream?token=${live.token}&origin=desktop`,
-  )
-  await new Promise<void>((res, rej) => {
-    ws.addEventListener('open', () => res(), { once: true })
-    ws.addEventListener('error', () => rej(new Error('ws 连接失败')), { once: true })
+  const res = await fetch(`${live.base}/api/conversations/${conversationId}`, {
+    method: 'PATCH',
+    headers: { authorization: `Bearer ${live.token}`, 'content-type': 'application/json' },
+    body: JSON.stringify(ref),
   })
-  ws.send(
-    JSON.stringify({
-      type: 'hello',
-      token: live.token,
-      origin: 'desktop',
-      subscribe: [conversationId],
-    }),
-  )
-  await Bun.sleep(200)
-  ws.send(JSON.stringify({ type: 'conversation.setModel', conversationId, ...ref }))
-  await Bun.sleep(400)
-  ws.close()
+  if (!res.ok) throw new Error(`模型切换失败：${await res.text()}`)
 }
 
 /** 一条会话中所有已取得回执的请求，按发送顺序排列。 */

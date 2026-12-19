@@ -11,6 +11,7 @@ import {
   modelCatalog,
   modelCatalogError,
   narrowScreen,
+  savingModel,
   setEffort,
   setModel,
   setState,
@@ -191,6 +192,7 @@ export function ModelPicker() {
             class="model-entry"
             classList={{ open: sub() === 'model' }}
             type="button"
+            disabled={savingModel()}
             aria-expanded={sub() === 'model'}
             onClick={() => flip('model')}
           >
@@ -205,6 +207,7 @@ export function ModelPicker() {
               class="model-entry"
               classList={{ open: sub() === 'effort' }}
               type="button"
+              disabled={savingModel()}
               aria-expanded={sub() === 'effort'}
               data-tip="修改的是该模型的档位，所有会话通用"
               onClick={() => flip('effort')}
@@ -236,7 +239,7 @@ export function ModelPicker() {
                           role="option"
                           aria-selected={isLive(p.name, m.id)}
                           onClick={() => {
-                            setModel(p.name, m.id)
+                            void setModel(p.name, m.id)
                             setSub(null)
                           }}
                         >

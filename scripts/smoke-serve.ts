@@ -230,41 +230,48 @@ async function main(): Promise<number> {
 
     // ── 会话级模型切换 ──
     process.stdout.write('\n会话级模型切换\n')
-    const before = await json<{ conversations: { id: string; model?: string }[] }>(
-      await fetch(`${base}/api/conversations`, { headers: auth }),
-    )
-    const originalModel = before.conversations.find((c) => c.id === conversationId)?.model
-
-    const models = await json(await fetch(`${base}/api/models`, { headers: auth }))
-    check('模型列表非空', Array.isArray(models.models) && models.models.length > 0)
-
-    ws.send(
-      JSON.stringify({ type: 'conversation.setModel', conversationId, model: 'deepseek-v4-pro' }),
-    )
+    const original = config.active
+    if (!original) throw new Error('未设置默认模型')
+    const { providers } = await json<{
+      providers: { name: string; models: { id: string; delisted?: boolean }[] }[]
+    }>(await fetch(`${base}/api/models`, { headers: auth }))
+    const target = providers
+      .flatMap((p) =>
+        p.models.filter((m) => !m.delisted).map((m) => ({ provider: p.name, model: m.id })),
+      )
+      .find((ref) => ref.model !== original.model || ref.provider !== original.provider)
+    if (!target) throw new Error('切换测试需要两个可用模型')
+    const change = (ref: typeof original) =>
+      fetch(`${base}/api/conversations/${conversationId}`, {
+        method: 'PATCH',
+        headers: { ...auth, 'content-type': 'application/json' },
+        body: JSON.stringify(ref),
+      })
+    const changed = await change(target)
+    check('确认切换', changed.ok, changed.status)
     await Bun.sleep(200)
 
     check(
       '切换后广播 conversation.updated',
       frames.some(
-        (f) => f.event.type === 'conversation.updated' && f.event.model === 'deepseek-v4-pro',
+        (f) =>
+          f.event.type === 'conversation.updated' &&
+          f.event.conversationId === conversationId &&
+          f.event.provider === target.provider &&
+          f.event.model === target.model,
       ),
       frames.filter((f) => f.event.type === 'conversation.updated').map((f) => f.event),
     )
 
-    const afterSwitch = await json<{ conversations: { id: string; model?: string }[] }>(
-      await fetch(`${base}/api/conversations`, { headers: auth }),
+    const { conversation } = await json<{ conversation: typeof target }>(
+      await fetch(`${base}/api/conversations/${conversationId}`, { headers: auth }),
     )
-    const newModel = afterSwitch.conversations.find((c) => c.id === conversationId)?.model
-    check('模型确实写入数据库（不是静默的虚假成功）', newModel === 'deepseek-v4-pro', {
-      originalModel,
-      newModel,
-    })
-
-    ws.send(JSON.stringify({ type: 'conversation.setModel', conversationId, model: 'nope' }))
-    await Bun.sleep(150)
-    // 切换回原模型，避免影响下方的真实调用。
-    ws.send(JSON.stringify({ type: 'conversation.setModel', conversationId, model: originalModel }))
-    await Bun.sleep(200)
+    check(
+      '保存接口和模型',
+      conversation.provider === target.provider && conversation.model === target.model,
+      conversation,
+    )
+    if (!(await change(original)).ok) throw new Error('无法恢复原模型')
 
     process.stdout.write('  … 正在运行一轮真实 agent（DeepSeek）\n')
     ws.send(

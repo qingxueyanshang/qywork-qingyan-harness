@@ -1443,11 +1443,19 @@ test('模型选择器只在标题显示分组，型号不附价格，切换同�
     activeConversation: 'cv',
     conversations: [{ id: 'cv', provider, model: a.id } as never],
   })
-  const send = store.client.send
-  const commands: unknown[] = []
-  store.client.send = (command) => {
-    commands.push(command)
-    return true
+  const api = store.client.api
+  const writes: unknown[] = []
+  store.client.api = async <T,>(path: string, init?: RequestInit) => {
+    if (path === '/api/conversations/cv' && init?.method === 'PATCH') {
+      const ref = JSON.parse(String(init.body))
+      writes.push(ref)
+      return {
+        seq: 1,
+        event: { type: 'conversation.updated', conversationId: 'cv', ...ref, updatedAt: 1 },
+      } as T
+    }
+    if (path === '/api/conversations/cv/context') return { context: { total: 0 } } as T
+    return api<T>(path, init)
   }
   const { ModelPicker } = await import('../ModelPicker.tsx')
   const view = await mount(() => <ModelPicker />)
@@ -1468,10 +1476,9 @@ test('模型选择器只在标题显示分组，型号不附价格，切换同�
     const items = list.querySelectorAll<HTMLButtonElement>('.model-item')
     expect(list.querySelector('[aria-selected=true]')).toBe(items[0]!)
     items[2]!.click()
-    expect(commands).toEqual([
-      { type: 'conversation.setModel', conversationId: 'cv', provider, model: b.id },
-    ])
-    store.setState('conversations', 0, 'model', b.id)
+    expect(writes).toEqual([{ provider, model: b.id }])
+    await until(() => !store.savingModel())
+    expect(store.activeModel()).toEqual({ provider, model: b.id })
     expect(entry.textContent).toBe(`模型${saver.shortName}`)
     entry.click()
     expect(view.host.querySelectorAll('.model-item.active')).toHaveLength(1)
@@ -1487,8 +1494,8 @@ test('模型选择器只在标题显示分组，型号不附价格，切换同�
     expect(calls).not.toContain('PUT /api/config')
   } finally {
     view.close()
-    store.client.send = send
-    store.setState({ activeConversation: null, conversations: [] })
+    store.client.api = api
+    store.setState({ activeConversation: null, conversations: [], context: null })
   }
 })
 

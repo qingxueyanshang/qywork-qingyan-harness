@@ -31,6 +31,7 @@ export {
   renameConversation,
   restoreWorkspaceSession,
   resumeGoal,
+  savingModel,
   selectConversation,
   sendMessage,
   setEffort,

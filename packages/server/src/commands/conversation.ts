@@ -1,6 +1,6 @@
-/** 会话的订阅、模型与权限模式。 */
+/** 会话订阅与权限模式。 */
 
-import { setConversationMode, setConversationModel } from '@qywork/store'
+import { setConversationMode } from '@qywork/store'
 import { handlers } from './handler.ts'
 import { reject } from './reject.ts'
 
@@ -8,38 +8,6 @@ export const conversationCommands = handlers({
   subscribe: {
     handle(cmd, deps) {
       deps.bus.setSubscription(deps.ws.data.id, cmd.conversationIds, cmd.canvas)
-    },
-  },
-
-  'conversation.setModel': {
-    handle(cmd, deps) {
-      // 接口必须在配置中实际存在。放行不存在的接口名会使会话指向
-      // 无法发送请求的接口，且报错要到下一轮才出现。
-      if (!deps.config.providers[cmd.provider]) {
-        reject(deps.ws, cmd.type, 'invalid_payload', `配置中没有名为 "${cmd.provider}" 的接口`)
-        return
-      }
-      const updated = setConversationModel(deps.store, cmd.conversationId, {
-        provider: cmd.provider,
-        model: cmd.model,
-      })
-      if (!updated) {
-        reject(deps.ws, cmd.type, 'invalid_payload', '会话不存在')
-        return
-      }
-      // 广播而不是只回复发起方：手机端与桌面端可能同时打开该会话。
-      deps.bus.publish(
-        {
-          type: 'conversation.updated',
-          conversationId: updated.id,
-          provider: updated.provider,
-          model: updated.model,
-          title: updated.title,
-          mode: updated.mode,
-          updatedAt: updated.updatedAt,
-        },
-        cmd.conversationId,
-      )
     },
   },
 

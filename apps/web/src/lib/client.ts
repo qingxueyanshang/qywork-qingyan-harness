@@ -444,11 +444,7 @@ export class QyClient {
   /**
    * 发送一条指令。
    *
-   * 连接不可用时必须有终态。写成 `if (OPEN) send()` 时，非 OPEN 状态下不抛错、
-   * 不排队、不回执。切换模型、切换思考强度、中断、重试、发送消息都经由此方法，
-   * 且 `setModel` 有意不做乐观更新（服务端广播后才更新显示）；两者叠加时，
-   * 切换模型后界面没有变化，与「服务端尚未响应」无法区分，
-   * 即 C1 第 2 款所指的静默 no-op。
+   * 连接不可用时必须报告失败，否则调用方无法区分指令未发送与服务端尚未响应。
    *
    * 发生连接错误时通过已有的拒绝回执通道报告；返回值仅表示本次是否已写入连接，不代表服务端已经受理。
    */
@@ -493,6 +489,18 @@ export class QyClient {
     this.closed = true
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
     this.ws?.close()
+  }
+
+  /**
+   * 模型更新的广播对所有订阅者可见。广播已收到时不重复应用迟到的响应，以免覆盖后续的会话属性。
+   * 响应先到时不能推进实时连接的序号：其间其他事件仍须完整接收。
+   */
+  async setConversationModel(id: string, provider: string, model: string): Promise<void> {
+    const frame = await this.api<EventEnvelope>(`/api/conversations/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ provider, model }),
+    })
+    if (frame.seq > this.lastSeq) this.opts.onEvent(frame)
   }
 
   /** REST 请求。令牌经由 Authorization 头传递，不放入 query（避免写入访问日志）。 */

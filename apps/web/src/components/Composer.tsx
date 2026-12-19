@@ -26,6 +26,7 @@ import {
   loadTools,
   panelMaximized,
   registerDropSink,
+  savingModel,
   sendMessage,
   setComposerSeed,
   setState,
@@ -108,6 +109,7 @@ export function Composer(props: { empty: boolean }) {
   const [targetLoadNote, setTargetLoadNote] = createSignal<string | null>(null)
   /** 输入框中是否有可发送的内容。主按钮的四种状态与 `submit()` 共用此判据。 */
   const hasInput = () => text().trim().length > 0 || pending().length > 0
+  const submitPending = () => awaitingForkMessage() || savingModel()
   /**
    * 面板放大时输入区默认收起，但不能收起正在编辑的草稿。
    * 上传中的附件也算作草稿：它尚未进入 `pending`，此时收起会使上传看起来已丢失。
@@ -325,7 +327,7 @@ export function Composer(props: { empty: boolean }) {
   const pendingCommands = new Set<string>()
   const executeSlash = async (cmd: Command, arg?: string) => {
     const source = state.activeConversation
-    if (!source || pendingCommands.has(source) || awaitingForkMessage()) return
+    if (!source || pendingCommands.has(source) || submitPending()) return
     const submitted = text()
     pendingCommands.add(source)
     try {
@@ -436,7 +438,7 @@ export function Composer(props: { empty: boolean }) {
    * **不因「正在运行」提前返回**：运行期间发送的消息进入队列，不被拒绝。
    */
   const submit = (flip = false) => {
-    if (awaitingForkMessage()) return
+    if (submitPending()) return
     const v = text().trim()
     const files = pending()
     // 只有附件没有文字时也可发送：「看这张图」这类意图不应要求用户再输入文字。
@@ -754,7 +756,7 @@ export function Composer(props: { empty: boolean }) {
                 <button
                   class="send-btn"
                   type="submit"
-                  disabled={!hasInput() || awaitingForkMessage()}
+                  disabled={!hasInput() || submitPending()}
                   aria-label="发送"
                 >
                   <IconSend size={16} />

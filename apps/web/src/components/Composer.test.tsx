@@ -164,6 +164,99 @@ test('切换会话与项目时草稿各自保留，发送只清空当前会话',
   }
 })
 
+test('模型选择直接等待保存回执，不依赖实时广播；确认前保留草稿，失败后可以重选', async () => {
+  const store = await import('../lib/store/index.ts')
+  const id = 'cv_pick'
+  const original = { id, provider: 'p', model: 'a', updatedAt: 1, title: '', mode: 'auto' }
+  store.setState({
+    activeConversation: id,
+    conversations: [original] as never,
+    busyConversations: [],
+  })
+  const { dispose, host, textarea } = await mountComposer(false)
+  const send = store.client.send
+  const commands: unknown[] = []
+  store.client.send = (command) => {
+    commands.push(command)
+    return true
+  }
+  const saved = Promise.withResolvers<void>()
+  const frame = {
+    seq: 2,
+    event: {
+      type: 'conversation.updated',
+      conversationId: id,
+      provider: 'p',
+      model: 'b',
+      updatedAt: 2,
+      title: '',
+      mode: 'auto',
+    },
+  } as const
+  let reads = 0
+  let fail = true
+  store.client.api = async <T,>(path: string, init?: RequestInit) => {
+    if (path === '/api/models') {
+      const models = ['a', 'b'].map((model) => ({
+        id: model,
+        label: model,
+        known: true,
+        effortLevels: ['high'],
+      }))
+      return { providers: [{ name: 'p', models }] } as T
+    }
+    if (path === `/api/conversations/${id}/context`) {
+      reads++
+      return { context: { total: 7 } } as T
+    }
+    if (path === `/api/conversations/${id}` && init?.method === 'PATCH') {
+      if (fail) throw new Error('会话不存在')
+      await saved.promise
+      return frame as T
+    }
+    throw new Error(`未替换的接口：${path}`)
+  }
+  try {
+    await store.reloadModelCatalog()
+    input(textarea, '保留草稿')
+    const chip = host.querySelector<HTMLButtonElement>('.model-picker .mode-chip')!
+    const button = host.querySelector<HTMLButtonElement>('.send-btn')!
+    const pick = () => {
+      click(host.querySelector<HTMLButtonElement>('.model-entry')!)
+      click(host.querySelectorAll<HTMLButtonElement>('.model-item')[1]!)
+    }
+    click(chip)
+    pick()
+    await until(() => !store.savingModel(), '保存未结束')
+    expect(store.state.notice?.message).toBe('模型切换失败：会话不存在')
+    expect(chip.textContent).toContain('a')
+    fail = false
+    pick()
+    expect(button.disabled).toBe(true)
+    expect(host.querySelectorAll('.model-entry:disabled')).toHaveLength(2)
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    expect(commands).toEqual([])
+    expect(textarea.value).toBe('保留草稿')
+    expect(store.activeModel()?.model).toBe('a')
+    saved.resolve()
+    await until(() => !store.savingModel(), '未收到切换结果')
+    expect(chip.textContent).toContain('b')
+    expect(button.disabled).toBe(false)
+    expect(store.activeModel()?.model).toBe('b')
+    expect(store.state.notice).toBeNull()
+    store.applyEvent(frame as never)
+    store.applyEvent({ seq: 1, event: { ...frame.event, model: 'a', updatedAt: 1 } } as never)
+    expect(store.activeModel()?.model).toBe('b')
+    expect(reads).toBe(1)
+    expect(store.state.context?.tokens).toBe(7)
+  } finally {
+    saved.resolve()
+    store.client.send = send
+    dispose()
+    store.setState({ activeConversation: null, conversations: [], notice: null })
+  }
+})
+
 test('触屏上回车不发送：手机键盘没有 Shift，回车用于换行，经发送按钮发送', async () => {
   const store = await import('../lib/store/index.ts')
   const conversationsBefore = [...store.state.conversations]

@@ -268,25 +268,54 @@ describe('正常断线仍然重连', () => {
   })
 })
 
+test('切换模型的响应先到不跳过实时事件，广播先到不以迟到响应覆盖后续权限', async () => {
+  const { c, sockets, frames } = client()
+  c.connect()
+  const ws = sockets[0]!
+  ws.fire('open')
+  ws.deliver({ type: 'hello.ok', streamId: 's', currentSeq: 10, resync: false })
+  const change = (seq: number, model: string, mode: 'auto' | 'full' = 'auto'): EventEnvelope => ({
+    seq,
+    at: seq,
+    event: {
+      type: 'conversation.updated',
+      conversationId: 'cv' as ConversationId,
+      provider: 'p',
+      model,
+      mode,
+      title: '',
+      updatedAt: seq,
+    },
+  })
+  const first = change(12, 'a')
+  c.api = async <T>() => first as T
+  await c.setConversationModel('cv', 'p', 'a')
+  const middle: EventEnvelope = {
+    seq: 11,
+    at: 11,
+    event: { type: 'conversation.busy', conversationId: 'other' as ConversationId, busy: true },
+  }
+  ws.deliver(middle)
+  expect(frames).toEqual([first, middle])
+
+  const second = change(13, 'b')
+  const mode = change(14, 'b', 'full')
+  c.api = async <T>() => second as T
+  const write = c.setConversationModel('cv', 'p', 'b')
+  ws.deliver(second)
+  ws.deliver(mode)
+  await write
+  expect(frames.slice(2)).toEqual([second, mode])
+  c.close()
+})
+
 describe('指令无法发送时返回回执', () => {
-  /**
-   * 原始失败形状：切换模型后界面没有任何反应。
-   *
-   * `send` 写成 `if (readyState === OPEN) send()` 时，连接不处于 OPEN 状态就静默不执行。
-   * 而 `setModel` 有意不做乐观更新（等待服务端广播后才更新显示），两者叠加后
-   * 点击没有任何反应，且与「服务端尚未响应」无法区分。
-   */
   test('连接尚未建立时发送指令，返回 not_ready 而不是静默丢弃', () => {
     const { c, rejected } = client()
-    c.send({
-      type: 'conversation.setModel',
-      conversationId: 'cv_1' as never,
-      provider: 'p',
-      model: 'm',
-    })
+    c.send({ type: 'conversation.setMode', conversationId: 'cv_1' as never, mode: 'auto' })
     expect(rejected).toHaveLength(1)
     expect(rejected[0]?.reason).toBe('not_ready')
-    expect(rejected[0]?.command).toBe('conversation.setModel')
+    expect(rejected[0]?.command).toBe('conversation.setMode')
     expect(rejected[0]?.message).toBe('重新连接中…')
     c.close()
     c.send({ type: 'conversation.interrupt', conversationId: 'cv_1' as never })

@@ -198,6 +198,14 @@ afterAll(async () => {
 const base = () => `http://127.0.0.1:${handle.port}`
 const auth = () => ({ authorization: `Bearer ${handle.token}` })
 
+function changeModel(id: string, ref: { provider?: string; model?: string }) {
+  return fetch(`${base()}/api/conversations/${id}`, {
+    method: 'PATCH',
+    headers: { ...auth(), 'content-type': 'application/json' },
+    body: JSON.stringify(ref),
+  })
+}
+
 /** 只有索引的最小 mp4（10 秒、640×360）：能读取时长与尺寸的视频才原生发送。`bytes` 为文件总长的下限。 */
 function indexedMp4(bytes = 4096): Buffer {
   const box = (type: string, ...payload: Buffer[]) => {
@@ -312,6 +320,42 @@ describe('HTTP 接口', () => {
       expect(conversations.find((c) => c.id === conversation.id)?.title).toBe('重命名后的会话')
     },
   )
+
+  test('切换模型不依赖实时连接，响应为落盘后广播的同一帧，拒绝无效选择且不修改会话', async () => {
+    const { conversation } = (await (
+      await fetch(`${base()}/api/conversations`, { method: 'POST', headers: auth() })
+    ).json()) as { conversation: ConversationSummary }
+    const frames: EventEnvelope[] = []
+    const id = conversation.id
+    const ref = { provider: 'fake-video', model: 'qwen3.7-plus' }
+    const unsubscribe = handle.bus.subscribe({
+      id: 'other',
+      origin: 'desktop',
+      conversations: new Set(),
+      send: (frame) => frames.push(frame),
+    })
+    try {
+      const changed = await changeModel(id, ref)
+      expect(changed.status).toBe(200)
+      const frame = (await changed.json()) as EventEnvelope
+      expect(frame.event).toMatchObject({
+        type: 'conversation.updated',
+        conversationId: id,
+        ...ref,
+      })
+      expect((await changeModel(id, { model: ref.model })).status).toBe(422)
+      expect((await changeModel(id, { provider: 'fake' })).status).toBe(422)
+      expect((await changeModel(id, { ...ref, provider: 'missing' })).status).toBe(422)
+      expect((await changeModel('cv_absent', ref)).status).toBe(404)
+      const read = await fetch(`${base()}/api/conversations/${id}`, { headers: auth() })
+      expect(await read.json()).toMatchObject({
+        conversation: { id, ...ref, title: conversation.title },
+      })
+      expect(frames.filter((item) => item.conversationId === id)).toEqual([frame])
+    } finally {
+      unsubscribe()
+    }
+  })
 
   /**
    * 附件上传的自定义头必须在预检的允许列表中。
@@ -809,7 +853,7 @@ describe('WebSocket 协议与一轮完整 run', () => {
   /**
    * 指令处理抛出异常时的回执。
    *
-   * 用 `PRAGMA query_only` 注入：`conversation.setModel` 的 UPDATE 因此抛出 SQLite
+   * 用 `PRAGMA query_only` 注入：`conversation.setMode` 的 UPDATE 因此抛出 SQLite
    * 错误。真实运行中，SQLite 写入会因并发写锁、磁盘已满、库文件只读而失败。
    *
    * 断言到「连接仍在、后一条指令正常得到答复」为止：没有回执时，问题不在于报错形式，
@@ -837,29 +881,28 @@ describe('WebSocket 协议与一轮完整 run', () => {
     ws.send(JSON.stringify({ type: 'hello', token: handle.token, origin: 'desktop' }))
     await helloReady.promise
 
-    const setModel = JSON.stringify({
-      type: 'conversation.setModel',
+    const setMode = JSON.stringify({
+      type: 'conversation.setMode',
       conversationId: created.conversation.id,
-      provider: 'fake',
-      model: 'deepseek-v4-flash',
+      mode: 'full',
     })
     store.db.run('PRAGMA query_only = true')
     try {
-      ws.send(setModel)
+      ws.send(setMode)
       await until(() => rejections.length > 0, '写入失败的回执')
     } finally {
       store.db.run('PRAGMA query_only = false')
     }
 
     expect(rejections).toHaveLength(1)
-    expect(rejections[0]?.command).toBe('conversation.setModel')
+    expect(rejections[0]?.command).toBe('conversation.setMode')
     expect(rejections[0]?.reason).toBe('internal_error')
     expect((rejections[0]?.message ?? '').length).toBeGreaterThan(0)
     expect(ws.readyState).toBe(WebSocket.OPEN)
 
     // 写入恢复后同一条指令正常处理：广播到达即表明该连接仍在分发指令。
-    ws.send(setModel)
-    await until(() => seen.some((e) => e.type === 'conversation.updated'), '修改模型的广播')
+    ws.send(setMode)
+    await until(() => seen.some((e) => e.type === 'conversation.updated'), '修改权限模式的广播')
     expect(rejections).toHaveLength(1)
     ws.close()
   })
@@ -974,22 +1017,14 @@ describe('图片附件', () => {
     const conversationId = conv.conversation?.id
     expect(conversationId).toBeTruthy()
 
+    const ref = { provider: 'fake', model: 'deepseek-v4-flash-vision-exp' }
+    expect((await changeModel(conversationId!, ref)).status).toBe(200)
     const before = seenBodies.length
     const ws = new WebSocket(`${base().replace('http', 'ws')}/stream?token=${handle.token}`)
     const settled = Promise.withResolvers<void>()
     ws.addEventListener('message', (e) => {
       const msg = JSON.parse(String(e.data)) as { type?: string; event?: { type?: string } }
       if (msg.type === 'hello.ok') {
-        // 默认模型不接受图片（目录中 `vision: false`），图像块会被替换为一句文字。
-        // 先切换到接受图片的模型：「发送图片必须选择接受图片的模型」正是该链路的前提。
-        ws.send(
-          JSON.stringify({
-            type: 'conversation.setModel',
-            conversationId,
-            provider: 'fake',
-            model: 'deepseek-v4-flash-vision-exp',
-          }),
-        )
         ws.send(
           JSON.stringify({
             type: 'message.send',
@@ -1028,6 +1063,7 @@ describe('图片附件', () => {
 
     const body = seenBodies.slice(before).join('')
     expect(body.length).toBeGreaterThan(0)
+    expect(JSON.parse(seenBodies[before]!).model).toBe(ref.model)
     // 图片以 base64 写入 image 块：原始字节编码后的前缀应出现在请求体中。
     expect(body).toContain(png.toString('base64').slice(0, 40))
   })
@@ -1042,6 +1078,8 @@ describe('图片附件', () => {
     const conversationId = conv.conversation?.id
     expect(conversationId).toBeTruthy()
 
+    const ref = { provider: 'fake-video', model: 'qwen3.7-plus' }
+    expect((await changeModel(conversationId!, ref)).status).toBe(200)
     const before = seenBodies.length
     const ws = new WebSocket(`${base().replace('http', 'ws')}/stream?token=${handle.token}`)
     const settled = Promise.withResolvers<void>()
@@ -1049,14 +1087,6 @@ describe('图片附件', () => {
     ws.addEventListener('message', (e) => {
       const msg = JSON.parse(String(e.data)) as { type?: string; event?: { type?: string } }
       if (msg.type === 'hello.ok') {
-        ws.send(
-          JSON.stringify({
-            type: 'conversation.setModel',
-            conversationId,
-            provider: 'fake-video',
-            model: 'qwen3.7-plus',
-          }),
-        )
         ws.send(
           JSON.stringify({
             type: 'message.send',

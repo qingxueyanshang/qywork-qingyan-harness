@@ -240,7 +240,6 @@ export type ClientCommand =
   | SendMessageCommand
   | InterruptConversationCommand
   | SubscribeCommand
-  | SetModelCommand
   | SetModeCommand
   | CompactCommand
   | GoalResumeCommand
@@ -290,14 +289,6 @@ export interface SubscribeCommand {
   conversationIds: ConversationId[]
   /** 当前可见的画布。null 不接收中间进度，未声明时接收全部。 */
   canvas?: { workspaceId: string; path: string } | null
-}
-
-export interface SetModelCommand {
-  type: 'conversation.setModel'
-  conversationId: ConversationId
-  /** 接口名。切换模型实质是同时切换接口与模型，两者必须一同发送，不得只发送其一。 */
-  provider: string
-  model: string
 }
 
 /** 切换会话的权限模式。运行中同样可以切换：之后的每次 `run_command` 裁决按新模式执行。 */

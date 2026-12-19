@@ -17,6 +17,7 @@ import {
 } from '@qywork/ai'
 import type {
   CanvasInputModel,
+  Conversation,
   ConversationBoardResponse,
   ConversationChangesPageResponse,
   ConversationHistoryPageResponse,
@@ -74,6 +75,7 @@ import {
   listProviderRequests,
   listRuns,
   requestWithPrevious,
+  setConversationModel,
   setConversationTitle,
   workspaceOf,
 } from '@qywork/store'
@@ -590,20 +592,32 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
   if (oneMatch) {
     const id = oneMatch[1] as ConversationId
 
-    /*
-     * 重命名。使用 PATCH 而不是 `POST /rename`：修改的是该行的一个字段，与项目行的
-     * 置顶形状相同。空标题返回 422 且不落盘：空标题在侧栏中回退显示为「新对话」，
-     * 界面上等同于改名未生效。
-     */
+    // 每次只修改标题或一对接口与型号。模型切换的响应直接携带广播帧，不依赖发起端的实时连接。
     if (req.method === 'PATCH') {
-      const body = (await req.json().catch(() => ({}))) as { title?: unknown }
-      const title = typeof body.title === 'string' ? body.title.trim() : ''
-      if (!title) return json({ error: '标题不能为空' }, 422)
-      const conv = setConversationTitle(d.store, id, title)
+      const { title, provider, model } = ((await req.json().catch(() => null)) ?? {}) as {
+        title?: unknown
+        provider?: unknown
+        model?: unknown
+      }
+      const changingModel = provider !== undefined || model !== undefined
+      let conv: Conversation | null
+      if (changingModel) {
+        if (
+          title !== undefined ||
+          typeof provider !== 'string' ||
+          typeof model !== 'string' ||
+          !model.trim()
+        )
+          return json({ error: '请同时指定接口与模型' }, 422)
+        if (!Object.hasOwn(d.config.providers, provider))
+          return json({ error: `配置中没有名为 "${provider}" 的接口` }, 422)
+        conv = setConversationModel(d.store, id, { provider, model })
+      } else {
+        if (typeof title !== 'string' || !title.trim()) return json({ error: '标题不能为空' }, 422)
+        conv = setConversationTitle(d.store, id, title.trim())
+      }
       if (!conv) return json({ error: 'conversation not found', message: '会话不存在' }, 404)
-      // 广播而不是只返回给发起方：手机与桌面可能同时打开该会话，
-      // 理由与 `conversation.setModel` 相同。
-      d.bus.publish(
+      const frame = d.bus.publish(
         {
           type: 'conversation.updated',
           conversationId: conv.id,
@@ -615,7 +629,7 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
         },
         id,
       )
-      return json({ conversation: conversationSummary(conv) })
+      return json(changingModel ? frame : { conversation: conversationSummary(conv) })
     }
 
     /*

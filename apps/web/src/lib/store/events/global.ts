@@ -73,8 +73,8 @@ export const globalEvents = handlers({
       noteListChange(seq, ev)
       flushText()
       const before = state.conversations.find((c) => c.id === ev.conversationId)
+      if (!before || before.updatedAt > ev.updatedAt) return
       const refresh =
-        before &&
         state.activeConversation === ev.conversationId &&
         (before.model !== ev.model || before.provider !== ev.provider)
       setState(produce((s) => applyListChange(s.conversations, workspace()?.id, ev)))
