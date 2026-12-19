@@ -54,7 +54,7 @@
  * 被整齐截断。这与本文件开头 `.composer-wrap` 的「上边距必须为 0」
  * 针对的是同一个问题。
  *
- * 悬浮后裁切边回到卡片上沿（实测 clipGap 0），chip 只遮挡正文最底部的一小段。
+ * 桌面端裁切边与卡片上沿重合，窄屏则从正文滚动区中扣除状态条所占的高度。
  * 整条不接收指针事件，否则输入框上方的 35px 会阻挡对正文的选择与点击。
  */
 .run-status {
@@ -322,7 +322,21 @@
   box-shadow: var(--shadow-md);
 }
 
-.composer-input {
+/* 同一网格单元按草稿的换行结果伸缩，不在输入事件中改写输入框高度或读取布局。
+   末尾空格使最后一个换行符之后的空行也参与排版。 */
+.composer-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.composer-field::after {
+  content: attr(data-text) " ";
+  visibility: hidden;
+  overflow: clip;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+.composer-input,
+.composer-field::after {
   display: block;
   width: 100%;
   padding: var(--s-3) var(--s-4) var(--s-1);
@@ -340,17 +354,24 @@
    * 它都恰好是两行文字加原有内边距，更换字号时无需修改该值。
    * `3.2em` = 2 × line-height 1.6。
    *
-   * 只控制初始高度，内容增加时仍由 autosize 增高至 200px 上限；min-height 作为
-   * autosize 写入的行内 height 的下限，两者不冲突。
+   * 文字超过上限时只滚动输入框。
    */
   min-height: calc(3.2em + var(--s-3) + var(--s-1));
   max-height: 200px;
+}
+.composer-input {
   overflow-y: auto;
 }
 @media (min-width: 821px) {
-  .composer-input {
+  .composer-input,
+  .composer-field::after {
     font-size: var(--fs-md);
   }
+}
+.composer-field > .composer-input,
+.composer-field::after {
+  grid-area: 1 / 1;
+  min-width: 0;
 }
 
 .composer-bar {

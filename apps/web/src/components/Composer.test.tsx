@@ -1,5 +1,5 @@
 /**
- * 覆盖右侧面板放大时的输入区停靠交互。
+ * 覆盖输入区自动伸缩、触屏提交与右侧面板放大时的输入区停靠交互。
  *
  * CSS 负责「隐藏位置与浮出方式」，本文件锁定状态边界：空输入默认收起、悬浮时展开并延迟
  * 收起；草稿属于用户未提交的数据，鼠标离开时也不得替用户隐藏。悬停或聚焦而展开的输入区按浮层计数，
@@ -92,27 +92,19 @@ function input(textarea: HTMLTextAreaElement, value: string) {
   textarea.dispatchEvent(new InputEvent('input', { bubbles: true, data: value }))
 }
 
-/**
- * 原始失败形状：输入框测量高度前先设为 auto，这次强制布局中输入区变矮、会话流变高，浏览器收紧会话流的
- * 滚动位置；测量后高度复原，会话流尺寸没有净变化，贴底的会话流停在距底部数行处。
- */
-test('输入框测量高度期间输入区外框高度不变，测量后解除', async () => {
+test('多行输入与删除不强制测量输入区，排版文字与输入框一致', async () => {
   const { dispose, host, textarea } = await mountComposer(false)
   try {
-    const body = host.querySelector<HTMLElement>('.composer-body')!
-    Object.defineProperty(body, 'offsetHeight', { configurable: true, get: () => 96 })
-    const measuredWith: string[] = []
-    Object.defineProperty(textarea, 'scrollHeight', {
-      configurable: true,
-      get: () => {
-        measuredWith.push(body.style.minHeight)
-        return 84
-      },
-    })
-    input(textarea, '第一行\n第二行\n第三行')
-    expect(measuredWith).toEqual(['96px'])
-    expect(body.style.minHeight).toBe('')
-    expect(textarea.style.height).toBe('84px')
+    const fail = () => {
+      throw new Error('输入事件不得同步读取布局')
+    }
+    Object.defineProperty(host.querySelector('.composer-body')!, 'offsetHeight', { get: fail })
+    Object.defineProperty(textarea, 'scrollHeight', { get: fail })
+    for (const value of ['第一行\n第二行\n第三行\n', '第一行', '']) {
+      input(textarea, value)
+      expect(textarea.parentElement?.dataset.text).toBe(textarea.value)
+      expect(textarea.style.height).toBe('')
+    }
   } finally {
     dispose()
   }
@@ -192,11 +184,18 @@ test('触屏上回车不发送：手机键盘没有 Shift，回车用于换行�
     return true
   }
   try {
+    textarea.focus()
     input(textarea, '第一行')
     const event = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
     textarea.dispatchEvent(event)
     expect(commands).toEqual([])
     expect(event.defaultPrevented).toBe(false)
+    expect(document.activeElement).toBe(textarea)
+    click(textarea.form!.querySelector('.send-btn') as HTMLButtonElement)
+    await Promise.resolve()
+    expect(commands).toHaveLength(1)
+    expect(textarea.value).toBe('')
+    expect(document.activeElement).not.toBe(textarea)
   } finally {
     globalThis.matchMedia = originalMatch
     store.client.send = beforeSend

@@ -105,6 +105,14 @@
     padding-right: calc(var(--s-3) + var(--composer-text-inset));
   }
 
+  /* 状态条显示时，将对应的底部留白移到滚动区之外。正文不经过按钮下方，贴底时末行的位置不变。 */
+  .main:has(.run-status) > .transcript {
+    margin-bottom: calc(var(--run-status-h) + var(--composer-stack-gap));
+  }
+  .main:has(.run-status) > .transcript > .transcript-inner {
+    padding-bottom: var(--composer-stack-gap);
+  }
+
   /* 窄屏无法容纳三栏：面板改为覆盖全屏，而不是把会话区压缩到极窄的宽度。
      覆盖全屏时面板位于顶层，需自行避让安全区。它浮在会话区之上，以不透明的外框色作底，
      理由同抽屉；页签条顶部的安全区也由这层底色填充。 */

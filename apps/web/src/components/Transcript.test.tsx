@@ -2933,7 +2933,10 @@ describe('定稿的正文不随会话流的增长重建', () => {
       const longBubble = bubbles[1] as HTMLElement
       const copy = longBubble.querySelector('.user-bubble-copy')!
       resize(bubbles[0]!.querySelector('.user-bubble-copy')!, 20)
+      const frame = () => new Promise((resolve) => requestAnimationFrame(resolve))
       resize(copy, 240)
+      expect(longBubble.querySelector('.user-bubble-toggle')).toBeNull()
+      await frame()
       const toggle = longBubble.querySelector('.user-bubble-toggle') as HTMLButtonElement
       expect(longBubble.classList.contains('collapsible')).toBe(true)
       expect(toggle.textContent).toContain('展开全部')
@@ -2952,9 +2955,15 @@ describe('定稿的正文不随会话流的增长重建', () => {
 
       toggle.click()
       resize(copy, 80)
+      resize(copy, 240)
+      await frame()
+      expect(longBubble.classList.contains('expanded')).toBe(true)
+      resize(copy, 80)
+      await frame()
       expect(longBubble.classList.contains('expanded')).toBe(false)
       expect(longBubble.querySelector('.user-bubble-toggle')).toBeNull()
       resize(copy, 240)
+      await frame()
       expect(longBubble.querySelector('.user-bubble-toggle')?.textContent).toContain('展开全部')
       expect(longBubble.querySelector('.user-bubble-copy')).toBe(copy)
       expect(copy.textContent).toBe('这是一条需要收敛的长消息。'.repeat(12))

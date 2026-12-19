@@ -1,5 +1,5 @@
 import { type Attachment, type FollowUp, skillReference } from '@qywork/core'
-import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from 'solid-js'
+import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from 'solid-js'
 import { buildCommands, type Command, matchSlash } from '../lib/commands.ts'
 import { matchesMention, mentionQuery, replaceMention } from '../lib/composer-suggestions.ts'
 import { composing } from '../lib/input/composing.ts'
@@ -122,7 +122,6 @@ export function Composer(props: { empty: boolean }) {
    */
   holdOverlay(() => panelMaximized() && (panelDockOpen() || panelDockFocused()))
   let ta!: HTMLTextAreaElement
-  let body!: HTMLDivElement
   let wrap: HTMLDivElement | undefined
   let stopVoiceForSubmit = () => {}
   let panelDockCloseTimer: ReturnType<typeof setTimeout> | undefined
@@ -343,42 +342,25 @@ export function Composer(props: { empty: boolean }) {
       })
     } finally {
       pendingCommands.delete(source)
-      queueMicrotask(autosize)
     }
   }
   const runSlash = (cmd: Command) => {
     // 接受参数的命令在面板中选中时只填入命令名，输入参数后再提交。
     if (cmd.arg) {
       setText(`/${cmd.slash} `)
-      queueMicrotask(() => {
-        autosize()
-        ta.focus()
-      })
+      queueMicrotask(() => ta.focus())
       return
     }
     executeSlash(cmd)
   }
 
-  /**
-   * 输入框按正文高度伸缩，上限 200px。
-   *
-   * 测量期间固定 `.composer-body` 的高度：测量前须把输入框高度设为 auto，这次强制布局中输入区变矮、
-   * 会话流变高，浏览器随之收紧会话流的滚动位置；测量后高度复原，会话流的尺寸没有净变化，
-   * ResizeObserver 不触发，贴底的会话流停在距底部数行处。
-   */
-  const autosize = () => {
-    body.style.minHeight = `${body.offsetHeight}px`
-    ta.style.height = 'auto'
-    ta.style.height = `${Math.min(ta.scrollHeight, 200)}px`
-    body.style.minHeight = ''
-  }
+  const displayText = createMemo(() => skillMentionText(text()))
   createEffect(
     on(
       () => state.activeConversation,
       () => {
         setMenuCursor(0)
         setDragOver(false)
-        autosize()
       },
     ),
   )
@@ -426,7 +408,6 @@ export function Composer(props: { empty: boolean }) {
     )
     setMenuCursor(0)
     queueMicrotask(() => {
-      autosize()
       ta.focus()
       ta.setSelectionRange(ta.value.length, ta.value.length)
     })
@@ -444,7 +425,6 @@ export function Composer(props: { empty: boolean }) {
     const attachments = followUp.attachments ?? []
     if (attachments.length) setPending((prev) => [...prev, ...attachments])
     queueMicrotask(() => {
-      autosize()
       ta.focus()
       ta.setSelectionRange(ta.value.length, ta.value.length)
     })
@@ -505,11 +485,9 @@ export function Composer(props: { empty: boolean }) {
     if (!sendMessage(v, files.length ? files : undefined, steer)) return
     setText('')
     setPending([])
-    queueMicrotask(() => {
-      ta.style.height = 'auto'
-      // 触屏上发送后不再聚焦：聚焦使键盘保持弹出，遮挡正在生成的回复。
-      if (!touchPrimary()) ta.focus()
-    })
+    // 触屏表单提交不保证焦点已离开输入框。仅在消息成功提交时收起键盘。
+    if (touchPrimary()) ta.blur()
+    else queueMicrotask(() => ta.focus())
   }
 
   return (
@@ -640,7 +618,7 @@ export function Composer(props: { empty: boolean }) {
           <FollowUpCards onEdit={editFollowUp} thumbProps={thumbProps} />
         </div>
 
-        <div class="composer-body" ref={body}>
+        <div class="composer-body">
           {/* 待发送附件属于本次输入，放在输入框内部，而不是另起一张外部卡片。
             图片显示可辨认的缩略图；普通文件保留文件名卡片。区域最多两行，超出后在内部滚动。 */}
           <PendingAttachments
@@ -650,81 +628,81 @@ export function Composer(props: { empty: boolean }) {
             setPending={setPending}
           />
 
-          <textarea
-            ref={ta}
-            class="composer-input"
-            rows={1}
-            placeholder="随心输入，可粘贴图片"
-            onPaste={(e) => {
-              const files = Array.from(e.clipboardData?.files ?? [])
-              if (files.length) {
-                // 仅在包含文件时拦截：拦截纯文本粘贴会导致无法正常粘贴代码。
-                e.preventDefault()
-                void takeFiles(files)
-              }
-            }}
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => {
-              const files = Array.from(e.dataTransfer?.files ?? [])
-              if (files.length) {
-                e.preventDefault()
-                void takeFiles(files)
-              }
-            }}
-            value={skillMentionText(text())}
-            onInput={(e) => {
-              setText(
-                editSkillMentionText(text(), e.currentTarget.value, e.currentTarget.selectionEnd),
-              )
-              setMenuCursor(0)
-              autosize()
-            }}
-            onKeyDown={(e) => {
-              const hits = pickerOptions()
-              const open = pickerOpen()
-              if (open && !composing(e)) {
-                if (e.key === 'ArrowDown') {
+          <div class="composer-field" data-text={displayText()}>
+            <textarea
+              ref={ta}
+              class="composer-input"
+              rows={1}
+              placeholder="随心输入，可粘贴图片"
+              onPaste={(e) => {
+                const files = Array.from(e.clipboardData?.files ?? [])
+                if (files.length) {
+                  // 仅在包含文件时拦截：拦截纯文本粘贴会导致无法正常粘贴代码。
                   e.preventDefault()
-                  if (hits.length) setMenuCursor((c) => Math.min(c + 1, hits.length - 1))
+                  void takeFiles(files)
+                }
+              }}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                const files = Array.from(e.dataTransfer?.files ?? [])
+                if (files.length) {
+                  e.preventDefault()
+                  void takeFiles(files)
+                }
+              }}
+              value={displayText()}
+              onInput={(e) => {
+                setText(
+                  editSkillMentionText(text(), e.currentTarget.value, e.currentTarget.selectionEnd),
+                )
+                setMenuCursor(0)
+              }}
+              onKeyDown={(e) => {
+                const hits = pickerOptions()
+                const open = pickerOpen()
+                if (open && !composing(e)) {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault()
+                    if (hits.length) setMenuCursor((c) => Math.min(c + 1, hits.length - 1))
+                    return
+                  }
+                  if (e.key === 'ArrowUp') {
+                    e.preventDefault()
+                    if (hits.length) setMenuCursor((c) => Math.max(c - 1, 0))
+                    return
+                  }
+                  if (e.key === 'Escape') {
+                    e.preventDefault()
+                    const mention = mentionQuery(text())
+                    setText(mention ? text().slice(0, mention.start) : '')
+                    setMenuCursor(0)
+                    return
+                  }
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault()
+                    const option = hits[menuCursor()]
+                    if (option) pickOption(option)
+                    return
+                  }
+                }
+                // 放大面板中的空输入区可用 Escape 立即收起；有草稿时不得替用户隐藏。
+                if (e.key === 'Escape' && panelMaximized() && !hasInput()) {
+                  e.preventDefault()
+                  clearPanelDockClose()
+                  setPanelDockOpen(false)
+                  ta.blur()
                   return
                 }
-                if (e.key === 'ArrowUp') {
+                // 输入法组合期间的回车用于选词，不能作为发送（`composing`）。
+                // Ctrl/Cmd+Enter 使用与默认档位相反的档位；会话空闲时两者等价。
+                // 触屏上回车换行，经发送按钮发送：手机键盘没有 Shift，回车发送时无法输入换行。
+                if (e.key === 'Enter' && !e.shiftKey && !composing(e) && !touchPrimary()) {
                   e.preventDefault()
-                  if (hits.length) setMenuCursor((c) => Math.max(c - 1, 0))
-                  return
+                  submit(e.ctrlKey || e.metaKey)
                 }
-                if (e.key === 'Escape') {
-                  e.preventDefault()
-                  const mention = mentionQuery(text())
-                  setText(mention ? text().slice(0, mention.start) : '')
-                  setMenuCursor(0)
-                  queueMicrotask(autosize)
-                  return
-                }
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault()
-                  const option = hits[menuCursor()]
-                  if (option) pickOption(option)
-                  return
-                }
-              }
-              // 放大面板中的空输入区可用 Escape 立即收起；有草稿时不得替用户隐藏。
-              if (e.key === 'Escape' && panelMaximized() && !hasInput()) {
-                e.preventDefault()
-                clearPanelDockClose()
-                setPanelDockOpen(false)
-                ta.blur()
-                return
-              }
-              // 输入法组合期间的回车用于选词，不能作为发送（`composing`）。
-              // Ctrl/Cmd+Enter 使用与默认档位相反的档位；会话空闲时两者等价。
-              // 触屏上回车换行，经发送按钮发送：手机键盘没有 Shift，回车发送时无法输入换行。
-              if (e.key === 'Enter' && !e.shiftKey && !composing(e) && !touchPrimary()) {
-                e.preventDefault()
-                submit(e.ctrlKey || e.metaKey)
-              }
-            }}
-          />
+              }}
+            />
+          </div>
 
           <div class="composer-bar">
             <AttachButton takePaths={takePaths} takeFiles={takeFiles} />
@@ -749,7 +727,6 @@ export function Composer(props: { empty: boolean }) {
                   }}
                   onText={(next) => {
                     updateDraft(conversationId, (draft) => ({ ...draft, text: next }))
-                    autosize()
                   }}
                 />
               )}

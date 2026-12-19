@@ -49,15 +49,23 @@ function UserBubble(props: { text: string }) {
   const [expanded, setExpanded] = createSignal(false)
 
   onMount(() => {
-    // 观察未裁剪正文的布局结果，避免挂载每条消息时同步读取高度并强制布局。
+    // 展开按钮会改变同一轮观察中已测量的会话流高度，下一帧再更新按钮。
+    let frame = 0
     const observer = new ResizeObserver(([entry]) => {
       if (!entry) return
+      cancelAnimationFrame(frame)
       const next = entry.contentRect.height > userMessagePreviewHeight() + 1
-      setCollapsible(next)
-      if (!next) setExpanded(false)
+      if (next === collapsible()) return
+      frame = requestAnimationFrame(() => {
+        setCollapsible(next)
+        if (!next) setExpanded(false)
+      })
     })
     observer.observe(copy)
-    onCleanup(() => observer.disconnect())
+    onCleanup(() => {
+      observer.disconnect()
+      cancelAnimationFrame(frame)
+    })
   })
 
   const size = () => Array.from(props.text).length
