@@ -391,8 +391,7 @@
   border-radius: var(--r-sm);
   color: var(--text-secondary);
   font-size: var(--fs-sm);
-  /* 必须 nowrap：390px 宽度下「自动审批」会折为「自动审 / 批」两行，
-     使整条工具栏高度加倍（截图实测）。 */
+  /* 避免文字换行增加工具栏高度。 */
   white-space: nowrap;
 }
 .mode-chip:hover {
@@ -970,17 +969,17 @@
   .composer-bar {
     gap: 0;
   }
-  .mode-chip.access.full {
+  .mode-chip.access {
     flex: none;
     align-items: center;
     justify-content: center;
     width: 28px;
     height: 28px;
   }
-  .mode-chip.access.full > svg {
+  .mode-chip.access > svg {
     top: 0;
   }
-  .mode-chip.access.full > span {
+  .mode-chip.access > span {
     display: none;
   }
   /* 模型选择器占用其余控件留下的宽度：固定上限在 360px 及更窄的屏幕上会使发送按钮超出输入框。

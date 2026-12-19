@@ -132,7 +132,7 @@ test('不支持时隐藏；支持时只显示并保存真实强度档位', async
   }
 })
 
-test('窄屏下分组型号与档位保持单行，完全访问只显示图标且仍可切换', async () => {
+test('窄屏下分组型号与档位保持单行，两种权限模式均只显示图标且可双向切换', async () => {
   const { render } = await import('solid-js/web')
   const store = await import('../lib/store/index.ts')
   const { ModeChip } = await import('./ModeChip.tsx')
@@ -178,7 +178,24 @@ test('窄屏下分组型号与档位保持单行，完全访问只显示图标�
     click(access)
     expect(commands).toEqual([{ type: 'conversation.setMode', conversationId: 'cv', mode: 'auto' }])
     store.setState('conversations', 0, 'mode', 'auto')
+    expect(access.getAttribute('aria-label')).toBe('自动审批')
+    expect(access.querySelector('svg')).not.toBeNull()
+    expect(getComputedStyle(text).display).toBe('none')
+    click(access)
+    expect(commands.at(-1)).toEqual({
+      type: 'conversation.setMode',
+      conversationId: 'cv',
+      mode: 'full',
+    })
+
+    // happy-dom 切换视口后需重新挂载样式表以更新媒体查询。
+    style.remove()
+    happyDOM.setViewport({ width: 821 })
+    document.head.append(style)
     expect(text.textContent).toBe('自动审批')
+    expect(getComputedStyle(text).display).not.toBe('none')
+    store.setState('conversations', 0, 'mode', 'full')
+    expect(text.textContent).toBe('完全访问')
     expect(getComputedStyle(text).display).not.toBe('none')
   } finally {
     dispose()
