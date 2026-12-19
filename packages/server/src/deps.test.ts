@@ -6,6 +6,7 @@ import { CloudSkillPort, LockedSkillsPort, OfficePort } from '@qywork/tools'
 import { builtinSkillPortOf, officePortsOf } from './deps.ts'
 
 const port: CloudSkillPort = {
+  scope: 'account',
   packages: [{ id: 'ppt', name: '演示文稿', description: '制作演示文稿' }],
   files: async () => ({ ok: true, value: [] }),
   read: async () => ({ ok: false, code: 'unavailable', message: '' }),
@@ -30,7 +31,10 @@ describe('内置技能端口', () => {
     }
   })
 
-  test('未登录、清单中没有内置技能或未配置云端时不提供', () => {
+  test('账号的技能清单为空时仍可识别历史标记，未登录或未配置云端时不提供端口', () => {
+    const empty = { ...port, packages: [] }
+    const ports = new Ports(builtinSkillPortOf({ builtinSkills: () => empty }, CLOUD_PROVIDER))
+    expect(ports.get(CloudSkillPort)).toBe(empty)
     expect(builtinSkillPortOf({ builtinSkills: () => null }, CLOUD_PROVIDER)).toEqual([])
     expect(builtinSkillPortOf({}, CLOUD_PROVIDER)).toEqual([])
   })

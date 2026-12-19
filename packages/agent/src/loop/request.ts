@@ -562,7 +562,13 @@ export function toolResultContent(
 }
 
 /** 声明了特征计数的文本块（`ContentBlock` 的 `features`）。 */
-export type DeclaredText = { type: 'text'; text: string; features: TextFeatureCounts }
+export type DeclaredText = {
+  type: 'text'
+  text: string
+  features: TextFeatureCounts
+  /** 本机回放技能标记的依据，适配器只发送 text。 */
+  skill?: { scope: string; version?: number }
+}
 
 /**
  * `outcome.data.texts` 中的附带文本块：`text` 是请求经过网关时被替换的标记，`features` 是替换后正文的
@@ -578,12 +584,13 @@ export function textsOf(data: Record<string, unknown> | undefined): DeclaredText
   const out: DeclaredText[] = []
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue
-    const { text, features } = item as { text?: unknown; features?: unknown }
+    const { text, features, skill } = item as Partial<DeclaredText>
     if (typeof text !== 'string' || !features || typeof features !== 'object') continue
     const counts = features as Record<string, unknown>
     out.push({
       type: 'text',
       text,
+      ...(typeof skill?.scope === 'string' ? { skill } : {}),
       features: Object.fromEntries(
         TEXT_FEATURES.map((k) => {
           const n = counts[k]

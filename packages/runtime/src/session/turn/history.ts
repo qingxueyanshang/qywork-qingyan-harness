@@ -1,6 +1,11 @@
 /** 历史阶段：对话循环的输入历史、上下文读数的基准与接口拒绝媒体的记录。 */
 
-import type { CompactionRunInput, ToolDefinitions } from '@qywork/agent'
+import type {
+  CompactionPort,
+  CompactionRunInput,
+  DeclaredText,
+  ToolDefinitions,
+} from '@qywork/agent'
 import { assembleMessages, mediaCapabilitiesOf, runDensity } from '@qywork/agent'
 import type { LlmAdapter, WireMessage } from '@qywork/ai'
 import { estimateMessages, reasoningReplay, wirePrefixRouteKey } from '@qywork/ai'
@@ -12,8 +17,10 @@ import {
   conversationRejectsVideos,
   getRun,
   latestSentProviderRequest,
+  replaceSkillMarker,
   type Store,
 } from '@qywork/store'
+import { CloudSkillPort, replaySkillText } from '@qywork/tools'
 import { anchorUsage, contextBasis } from '../../context-panel.ts'
 import { buildHistory } from '../../transcript.ts'
 import { withAttachments } from '../attachments.ts'
@@ -94,6 +101,50 @@ export async function nextRequestMeasure(
     definitions,
   }
   return (project) => estimateMessages(assembleMessages(history, project, rules).messages, density)
+}
+
+/**
+ * 仅处理投影中保留的技能正文。未收纳的工具结果沿用历史中的内容块，后续请求与压缩估算共用修改后的内容。
+ * 读取失败只影响本轮投影，保留原记录供恢复权限后使用。
+ */
+export async function restoreSkillHistory(
+  session: SessionState,
+  history: WireMessage[],
+  compaction: CompactionPort,
+): Promise<string> {
+  const port = session.ports.get(CloudSkillPort)
+  if (!port) return ''
+  const needsRead = history.some(
+    (m) =>
+      m.role === 'tool' &&
+      Array.isArray(m.content) &&
+      m.content.some(
+        (b) => b.type === 'text' && b.features && (b as DeclaredText).skill?.scope !== port.scope,
+      ),
+  )
+  if (!needsRead) return ''
+  const notices = new Set<string>()
+  const refreshed = new Map<string, DeclaredText | string>()
+  for (const msg of compaction.project(history)) {
+    if (msg.role !== 'tool' || !msg._record || !Array.isArray(msg.content)) continue
+    for (const [i, part] of msg.content.entries()) {
+      if (part.type !== 'text' || !part.features) continue
+      if (session.opts.signal.aborted) return ''
+      const block = part as DeclaredText
+      const next = refreshed.get(block.text) ?? (await replaySkillText(port, block))
+      if (next === block) continue
+      refreshed.set(block.text, next)
+      if (typeof next === 'string') {
+        notices.add(next)
+        msg.content[i] = { type: 'text', text: next }
+      } else {
+        // 首块为信封，附带文本从第二块起按原顺序排列。
+        replaceSkillMarker(session.opts.store, msg._record, i - 1, block.text, next)
+        msg.content[i] = next
+      }
+    }
+  }
+  return [...notices].join('；')
 }
 
 export async function buildRunHistory(session: SessionState, ask: AskState): Promise<RunHistory> {

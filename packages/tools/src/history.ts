@@ -22,6 +22,8 @@ import {
   recordBatchSpent,
   type ToolSpec,
 } from '@qywork/agent'
+import { CloudSkillPort } from './cloud-skills/port.ts'
+import { replaySkillText } from './cloud-skills/source.ts'
 import { HistoryPort } from './history/port.ts'
 import { deliverReadable } from './sink.ts'
 import { resolveSubagentRef } from './subagent.ts'
@@ -161,6 +163,14 @@ export const readHistoryTool: ToolSpec = {
           status: 'failure',
           message: `本会话中没有执行记录 ${stepId}`,
           errorKind: 'not_found',
+        }
+      }
+      const cloud = st.texts?.length ? ctx.port(CloudSkillPort) : null
+      if (cloud && st.texts) {
+        for (const [i, text] of st.texts.entries()) {
+          const next = await replaySkillText(cloud, text)
+          if (typeof next === 'string') return { status: 'failure', message: next }
+          st.texts[i] = next
         }
       }
       const images = st.images ?? []

@@ -433,6 +433,57 @@ test('开始事件改写发送消息的 id 后仍是同一行，刻度 id 随之
   }
 })
 
+test('历史技能无权限只在当前会话显示一条可关闭的通知，普通对话继续显示', async () => {
+  const store = await import('../lib/store/index.ts')
+  const { render } = await import('solid-js/web')
+  const { Transcript } = await import('./Transcript.tsx')
+  const workspaceBefore = store.workspace()
+  const id = 'cv_skill_notice'
+  const message = '当前账号无权使用内置技能「演示」'
+  store.setState({ activeConversation: id, views: {}, notice: null })
+  store.openView(id)
+  const host = document.createElement('div')
+  document.body.append(host)
+  const dispose = render(() => <Transcript />, host as unknown as HTMLElement)
+  const runId = 'rn_skill'
+  const at = Date.now()
+  const send = (seq: number, event: object, conversationId = id) =>
+    store.applyEvent({ seq, at, conversationId, event: { runId, ...event } } as never)
+  try {
+    send(1, {
+      type: 'run.started',
+      conversationId: id,
+      userMessageId: null,
+      model: 'm',
+      startedAt: at,
+    })
+    const request = {
+      type: 'run.request',
+      requestId: 'pr_skill',
+      phase: 'sent',
+      at,
+      attempt: 0,
+      max: 5,
+    }
+    send(2, { ...request, skillNotice: message }, 'cv_other')
+    expect(host.querySelector('.notice-card')).toBeNull()
+    send(3, { ...request, skillNotice: message })
+    send(4, { type: 'text.delta', stepId: 'st_skill', delta: '普通问题的回答', at })
+    await until(() => host.textContent?.includes('普通问题的回答') === true, '普通对话正文')
+    expect(host.querySelectorAll('.notice-card')).toHaveLength(1)
+    expect(host.querySelector('.notice-card span')?.textContent).toBe(message)
+    expect(host.querySelector('.error-card')).toBeNull()
+    host.querySelector<HTMLButtonElement>('.notice-card button')!.click()
+    expect(host.querySelector('.notice-card')).toBeNull()
+  } finally {
+    dispose()
+    host.remove()
+    store.setState('notice', null)
+    await resetStore()
+    store.setWorkspace(workspaceBefore)
+  }
+})
+
 /**
  * 原始失败形状：一轮运行期间写入待办后整轮状态条出现，`.transcript-inner` 的下内边距随之增加，
  * 待办全部完成后又减少，贴底的正文与读数条随之上下移动（逐帧实测 4px；输入框顶部有排队消息时 32px）。

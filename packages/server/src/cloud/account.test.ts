@@ -1361,6 +1361,7 @@ test('公告已读位置：云端读取失败时沿用上一次取得的值；�
   expect(await account.login('me@example.com', PASSWORD)).toMatchObject({
     announcementRead: readAt('7'),
   })
+  expect(account.skillAccount()).toBe('me@example.com')
   cloud.me = 'down'
   expect(await account.state()).toMatchObject({ credits: null, announcementRead: readAt('7') })
   cloud.me = 'ok'
@@ -1388,6 +1389,7 @@ test('公告已读位置：云端读取失败时沿用上一次取得的值；�
   const other = await account.login('other@example.com', PASSWORD)
   expect(other).toMatchObject({ state: 'signed_in', credits: null })
   expect(other).not.toHaveProperty('announcementRead')
+  expect(account.skillAccount()).toBeNull()
 })
 
 test('更换头像：以设备密钥写入云端，状态中带头像；格式不正确时给出云端的原因', async () => {

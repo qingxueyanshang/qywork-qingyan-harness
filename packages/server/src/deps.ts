@@ -60,7 +60,7 @@ export interface CommandDeps {
   renders?: RenderQueue
   /** 从云端读取当前的型号与倍率并写入配置。未配置云端地址时不传入。 */
   syncCloudPrices?: () => Promise<void>
-  /** 内置技能的读取端口；未登录或型号清单中没有内置技能时为 null。未配置云端地址时不传入。 */
+  /** 内置技能的读取端口；未登录时为 null，空清单仍需处理其他账号的历史标记。 */
   builtinSkills?: () => CloudSkillPort | null
   /** 工作区 `workspaceRoot` 的创作广场端口；未登录时为 null。未配置云端地址时不传入。 */
   squarePort?: (workspaceRoot: string) => SquarePort | null

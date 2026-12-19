@@ -14,6 +14,8 @@ import type { CloudSkill } from '@qywork/core'
  * 失败以结果返回，不抛出：每种失败都须以一句说明结束本次工具调用。
  */
 export interface CloudSkillPort {
+  /** 本轮标记的账号范围，只供历史回放比较，不代表使用权益。 */
+  readonly scope: string
   /** 本会话可用的技能包。其余技能包的路径被读取工具拒绝。 */
   readonly packages: readonly CloudSkill[]
   /** 技能包的全部文件，按路径排序。 */
@@ -24,6 +26,7 @@ export interface CloudSkillPort {
     path: string,
     start: number,
     end?: number,
+    version?: number,
   ): Promise<CloudSkillResult<CloudSkillSegment>>
   /** 按字面文本检索；`prefix` 限定路径前缀，空串为整个技能包。 */
   search(pkg: string, query: string, prefix: string): Promise<CloudSkillResult<CloudSkillMatches>>
@@ -63,6 +66,8 @@ export interface CloudSkillFile {
 }
 
 export interface CloudSkillSegment {
+  /** 读取时的技能包版本，切换账号后仍使用同一版本。 */
+  version?: number
   path: string
   /** 文件的总行数。 */
   lines: number

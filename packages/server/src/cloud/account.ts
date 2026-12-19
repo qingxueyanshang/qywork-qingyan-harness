@@ -536,6 +536,7 @@ export class CloudAccount {
    * 实测每次 4–15 秒。读取的同时把型号清单写入配置，账号窗口列出的型号与模型选择一致。
    */
   async overview(limit: number): Promise<CloudAccountOverview> {
+    const key = cloudProviderOf(this.live, this.origin)?.apiKey
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
     const query = new URLSearchParams({ tz, limit: String(limit) })
     const reply = await this.call<{
@@ -546,8 +547,7 @@ export class CloudAccount {
     }>(`/v1/account?${query}`, { headers: PROTOCOLS_DECLARED })
     await this.applyModels(reply.catalog)
     const me = meOf(reply.me)
-    const key = cloudProviderOf(this.live, this.origin)?.apiKey
-    if (key) this.remember(me, key)
+    if (key && key === cloudProviderOf(this.live, this.origin)?.apiKey) this.remember(me, key)
     return {
       state: this.signedIn(me),
       usage: reply.usage,
@@ -560,6 +560,12 @@ export class CloudAccount {
   /** 本机保存了账号的接口密钥（已登录）。密钥是否仍有效以云端的答复为准。 */
   hasKey(): boolean {
     return Boolean(cloudProviderOf(this.live, this.origin)?.apiKey)
+  }
+
+  /** 仅使用当前设备登录后由云端确认的账号，避免沿用其他账号的资料。 */
+  skillAccount(): string | null {
+    const key = cloudProviderOf(this.live, this.origin)?.apiKey
+    return key && this.seen?.key === key ? this.email : null
   }
 
   /** 内置技能（上一次取得的型号清单）；未登录或尚未取得清单时为空。 */

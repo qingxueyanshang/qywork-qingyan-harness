@@ -60,6 +60,7 @@ export {
   type CloudSkillScript,
   LockedSkillsPort,
 } from './cloud-skills/port.ts'
+export { replaySkillText } from './cloud-skills/source.ts'
 export { ConversationPort } from './conversation/port.ts'
 export {
   type DesktopActResult,

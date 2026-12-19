@@ -256,6 +256,34 @@ export function appendStepFileChanges(
   })
 }
 
+/** 仅替换仍指向原行段的标记。工具的参数、结果状态与其余数据不变。 */
+export function replaceSkillMarker(
+  store: Store,
+  record: string,
+  index: number,
+  previous: string,
+  next: { text: string; skill?: { scope: string; version?: number } },
+): void {
+  const [run, step] = record.split(':')
+  if (!run || !step || !next.skill) return
+  const path = `$.outcome.data.texts[${index}]`
+  store.db
+    .query(
+      `UPDATE steps SET payload = json_set(payload, ?, ?, ?, json(?))
+       WHERE run_id = ? AND id = ? AND json_extract(payload, ?) = ?`,
+    )
+    .run(
+      `${path}.text`,
+      next.text,
+      `${path}.skill`,
+      writeJson(next.skill),
+      run,
+      step,
+      `${path}.text`,
+      previous,
+    )
+}
+
 /**
  * 将一次尝试留下的思考 step 写为失败终态。
  *

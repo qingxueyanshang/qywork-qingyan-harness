@@ -11,12 +11,14 @@
 
 import {
   chargeBatchBudget,
+  type DeclaredText,
   outcomeTokens,
   recordCappedSpent,
   type ToolContext,
   type ToolOutcome,
   tokensToMaxBytes,
 } from '@qywork/agent'
+import { parseSkillMarker } from '@qywork/ai'
 import { badIntMessage, intArg } from '../args.ts'
 import { IGNORED_DIRS } from '../paths.ts'
 import { MIN_DELIVERY_BYTES } from '../sink.ts'
@@ -87,6 +89,39 @@ export function cloudFailure(
   return failure(text[error.code], error.code)
 }
 
+function skillText(port: CloudSkillPort, segment: CloudSkillSegment): DeclaredText {
+  const { marker, features, version } = segment
+  return {
+    type: 'text',
+    text: marker,
+    features,
+    skill: { scope: port.scope, ...(version === undefined ? {} : { version }) },
+  }
+}
+
+/** 只为其他账号或归属未知的历史行段重新读取标记。文件变更后不能以新内容替代旧记录。 */
+export async function replaySkillText(
+  port: CloudSkillPort,
+  block: DeclaredText,
+): Promise<DeclaredText | string> {
+  if (block.skill?.scope === port.scope) return block
+  const marker = parseSkillMarker(block.text)
+  if (!marker) return block
+  const { pkg, path, start, end, hash } = marker
+  const entry = port.packages.find((p) => p.id === pkg)
+  if (!entry) return `当前账号无法使用内置技能「${pkg}」`
+  const read = await port.read(pkg, path, start, end, block.skill?.version)
+  if (!read.ok) {
+    return read.code === 'skill_not_granted'
+      ? `当前账号无权使用内置技能「${entry.name}」`
+      : `未能恢复内置技能「${entry.name}」：${read.message}`
+  }
+  if (parseSkillMarker(read.value.marker)?.hash !== hash) {
+    return `内置技能「${entry.name}」的内容已更新，请重新读取`
+  }
+  return skillText(port, read.value)
+}
+
 /** `start`/`end` 行段投递后的回执；`complete` 为 false 时是部分投递。 */
 type Describe = (
   segment: CloudSkillSegment,
@@ -123,7 +158,7 @@ async function deliverCloudLines(
     const { message, data } = describe(segment, complete)
     return {
       message,
-      data: { ...data, texts: [{ text: segment.marker, features: segment.features }] },
+      data: { ...data, texts: [skillText(port, segment)] },
     }
   }
   const whole = outcome(read.value, true)

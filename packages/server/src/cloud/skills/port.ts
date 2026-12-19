@@ -30,6 +30,8 @@ export interface CloudSkillPortOptions {
   config: QyConfig
   /** 云端服务的地址（`cloudOrigin`）。 */
   origin: string
+  /** 当前设备已确认的云端账号。 */
+  account?: string | null
   /** 本会话可用的技能包；`version` 缺省时读取最新版本。 */
   packages: readonly (CloudSkill & { version?: number })[]
   /** 等待响应头或下一块正文的时限，默认 20 秒；持续接收数据时不限制总时长。 */
@@ -44,6 +46,10 @@ const unavailable = (message: string) => ({
 
 export function cloudSkillPort(opts: CloudSkillPortOptions): CloudSkillPort {
   const timeoutMs = opts.timeoutMs ?? 20_000
+  const login = cloudProviderOf(opts.config, opts.origin)?.apiKey
+  // 仅用于本地判断是否需要重新读取。账号资料尚未同步时，复用范围限于本次登录。
+  const identity = opts.account ? `account:${opts.account}` : `device:${login}`
+  const scope = Bun.SHA256.hash(`qywork:skill:${opts.origin}:${identity}`, 'hex')
 
   /** 按传输进展计时，完整接收正文后再解析云端结果。 */
   async function call(
@@ -53,7 +59,8 @@ export function cloudSkillPort(opts: CloudSkillPortOptions): CloudSkillPort {
   ): Promise<CloudSkillResult<Record<string, unknown>>> {
     const key = cloudProviderOf(opts.config, opts.origin)?.apiKey
     if (!key) return unavailable('未登录云端账号')
-    const version = opts.packages.find((p) => p.id === pkg)?.version
+    if (key !== login) return unavailable('云端账号已切换，请重新读取技能')
+    const version = params.version ?? opts.packages.find((p) => p.id === pkg)?.version
     const query = new URLSearchParams({
       ...params,
       ...(version === undefined ? {} : { version: String(version) }),
@@ -94,6 +101,7 @@ export function cloudSkillPort(opts: CloudSkillPortOptions): CloudSkillPort {
   }
 
   return {
+    scope,
     packages: opts.packages.map(({ id, name, description }) => ({ id, name, description })),
 
     async script(pkg, path) {
@@ -127,11 +135,12 @@ export function cloudSkillPort(opts: CloudSkillPortOptions): CloudSkillPort {
       }
     },
 
-    async read(pkg, path, start, end) {
+    async read(pkg, path, start, end, version) {
       const r = await call(pkg, 'read', {
         path,
         start: String(start),
         ...(end === undefined ? {} : { end: String(end) }),
+        ...(version === undefined ? {} : { version: String(version) }),
       })
       if (!r.ok) return r
       const { lines, marker } = r.value
@@ -154,6 +163,7 @@ export function cloudSkillPort(opts: CloudSkillPortOptions): CloudSkillPort {
           lines,
           start: parsed.start,
           end: parsed.end,
+          ...(typeof r.value.version === 'number' ? { version: r.value.version } : {}),
           marker: marker as string,
           features: parsed.features,
         },

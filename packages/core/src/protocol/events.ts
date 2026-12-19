@@ -320,6 +320,8 @@ export interface RunErrorEvent {
  */
 export interface RunRequestEvent {
   type: 'run.request'
+  /** 首次请求时提示本轮未能恢复的历史技能，不阻止用户继续对话。 */
+  skillNotice?: string
   runId: RunId
   /** `provider_requests` 中对应行的 id；刷新快照与实时事件据此对应到同一次请求。 */
   requestId: string

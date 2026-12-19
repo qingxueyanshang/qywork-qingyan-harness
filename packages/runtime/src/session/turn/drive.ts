@@ -15,6 +15,7 @@ import { loadExtensionTools } from '../extension-tools.ts'
 import { makePersistence } from '../persistence.ts'
 import { makeToolContext } from '../tool-context.ts'
 import type { SessionState } from '../types.ts'
+import { restoreSkillHistory } from './history.ts'
 import { changedContext } from './known-context.ts'
 import { recordFinished } from './settle.ts'
 import type { AskState, RunHistory, TurnPlan } from './state.ts'
@@ -104,6 +105,7 @@ export async function* driveLoop(
     preserveAssistantReasoning,
     pruneOldTurnReasoning: modelContextPolicy(ask.adapter.spec).reasoning.prunableOnRebuild,
   })
+  let skillNotice = await restoreSkillHistory(session, history, compaction)
 
   // 准备阶段收到的停止由对话循环在第一次请求之前判定，与轮次中途的停止同样以 user_interrupt 结束。
   // 不要在写入 run 行之前提前返回或抛出：用户消息不落库，界面上已显示的消息刷新后消失。
@@ -122,8 +124,9 @@ export async function* driveLoop(
     // 传入上一轮的真值，使本轮开头使用同一计量基准。不传入时每个 run 的
     // 第一次请求只能报告估算值（系统性偏低），第二次起恢复为真值，
     // 读数在每轮开头出现一次下跌。
-    ...(anchor ? { anchor } : {}),
-    ...(compacted ? { contextEstimate: compacted } : {}),
+    // 技能正文未能恢复时，旧用量包含本轮不再发送的内容。
+    ...(anchor && !skillNotice ? { anchor } : {}),
+    ...(compacted && !skillNotice ? { contextEstimate: compacted } : {}),
     ...(imagesRejected ? { imagesRejected: true as const } : {}),
     ...(videosRejected ? { videosRejected: true as const } : {}),
     ...(audioRejected ? { audioRejected: true as const } : {}),
@@ -141,7 +144,12 @@ export async function* driveLoop(
           ? { ...ev, usage: { ...ev.usage, media: spends } }
           : ev
     if (ev.type === 'run.finished') await recordFinished(session, ask, ev)
-    yield out
+    if (out.type === 'run.request' && skillNotice) {
+      yield { ...out, skillNotice }
+      skillNotice = ''
+    } else {
+      yield out
+    }
   }
 }
 

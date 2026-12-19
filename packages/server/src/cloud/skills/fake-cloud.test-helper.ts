@@ -1,6 +1,5 @@
 /**
- * 进程内的假云端：技能读取接口（`/v1/skills/<技能包>/files|read|search`）与 Chat Completions 网关
- * （`/v1/chat/completions`）的标记替换，行为按云端的实现编写：
+ * 进程内的假云端：技能读取接口与 Chat Completions、Responses 网关的标记替换。
  * - 读取接口以设备密钥认证，只返回路径、行号与标记；错误体为 `{ type: 'error', error: { type, code, message } }`。
  * - 网关在工具消息与系统消息中把整行等于标记的行替换为行段，系统消息另追加一段固定要求；签名无效返回 400
  *   `skill_marker_invalid`，无权益返回 403 `skill_not_granted`。工具消息被替换后改为字符串。
@@ -169,8 +168,20 @@ export function startFakeCloud(opts: {
       cloud.rejectNext = null
       return res
     }
-    const body = JSON.parse(raw) as { messages: { role: string; content: unknown }[] }
-    for (const m of body.messages) {
+    const body = JSON.parse(raw) as {
+      messages?: { role: string; content: unknown }[]
+      input?: { type: string; output?: { type: string; text: string }[] | string }[]
+    }
+    for (const item of body.input ?? []) {
+      if (item.type !== 'function_call_output' || !Array.isArray(item.output)) continue
+      for (const part of item.output) {
+        if (part.type !== 'input_text') continue
+        const next = substitute(part.text, false)
+        if (next instanceof Response) return next
+        part.text = next
+      }
+    }
+    for (const m of body.messages ?? []) {
       if (m.role !== 'tool' && m.role !== 'system') continue
       const system = m.role === 'system'
       if (typeof m.content === 'string') {
@@ -207,7 +218,8 @@ export function startFakeCloud(opts: {
         return gatewayError(401, 'invalid_key', '设备密钥无效')
       }
       if (url.pathname.startsWith('/v1/skills/')) return skills(url)
-      if (url.pathname === '/v1/chat/completions') return gateway(raw)
+      if (url.pathname === '/v1/chat/completions' || url.pathname === '/v1/responses')
+        return gateway(raw)
       return gatewayError(404, 'not_found', '接口不存在')
     },
   })
@@ -265,6 +277,27 @@ export function toolCallReply(
 }
 
 export function textReply(body: Record<string, unknown>, content: string): Response {
+  if (body.input) {
+    const input = estimateText(JSON.stringify(body), DEFAULT_DENSITY)
+    return sse([
+      { type: 'response.created', response: { id: 'resp_1', status: 'in_progress' } },
+      {
+        type: 'response.output_text.delta',
+        item_id: 'msg_1',
+        output_index: 0,
+        content_index: 0,
+        delta: content,
+      },
+      {
+        type: 'response.completed',
+        response: {
+          id: 'resp_1',
+          status: 'completed',
+          usage: { input_tokens: input, output_tokens: 10 },
+        },
+      },
+    ])
+  }
   return sse([
     { choices: [{ delta: { content }, finish_reason: null }] },
     { choices: [{ delta: {}, finish_reason: 'stop' }] },

@@ -114,6 +114,7 @@ export {
   markImagesUndelivered,
   markStepExecuting,
   recordCompactionStep,
+  replaceSkillMarker,
   setStepNodeState,
   settledToolEvents,
   settleRunningSteps,

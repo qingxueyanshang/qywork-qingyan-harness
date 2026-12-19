@@ -455,8 +455,13 @@ export function serve(opts: ServeOptions) {
           syncCloudPrices: () => cloud.syncModels(),
           builtinSkills: () => {
             const packages = cloud.builtinSkills()
-            return packages.length
-              ? cloudSkillPort({ config: opts.config, origin, packages })
+            return cloud.hasKey()
+              ? cloudSkillPort({
+                  config: opts.config,
+                  origin,
+                  packages,
+                  account: cloud.skillAccount(),
+                })
               : null
           },
           squarePort: (workspaceRoot: string) =>

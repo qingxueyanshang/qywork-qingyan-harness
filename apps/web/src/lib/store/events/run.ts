@@ -186,6 +186,10 @@ export const runEvents = handlers({
   },
 
   'run.request': {
+    active(ev) {
+      if (ev.skillNotice)
+        setState('notice', { reason: 'skill_unavailable', message: ev.skillNotice })
+    },
     conversation(ev, cid, seq) {
       writeRequest(
         cid,
