@@ -63,6 +63,13 @@ function detail(id: ProviderRequestId, toolMs: number | null = null): MonitorReq
   }
 }
 
+test('已接收的请求仍有待核对用量时，增量刷新从该请求开始', () => {
+  const first = req(1)
+  const pending = { ...req(2), usagePending: true as const }
+  expect(settledTail([first, pending, req(3), req(4)])).toBe(first)
+  expect(settledTail([pending, req(3)])).toBeNull()
+})
+
 function compaction(createdAt: number): MonitorCompaction {
   return {
     createdAt,

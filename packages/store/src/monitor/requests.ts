@@ -161,6 +161,7 @@ export function conversationRequests(
       retryIndex: r.retryIndex,
       status: r.status,
       createdAt: r.createdAt,
+      ...(r.diagnostic?.usagePending ? { usagePending: true as const } : {}),
       ...requestBreakdown(r),
       compactAt: r.configuration?.compactAt ?? null,
       cacheMiss: cacheMiss[start + i] ?? null,

@@ -265,7 +265,11 @@ export interface LoopPersistence {
      */
     durationMs: number,
   ): ToolOutcomeWire
-  saveUsage(runId: RunId, usage: RunUsage): void
+  saveUsage(
+    runId: RunId,
+    usage: RunUsage,
+    receipt?: { requestId: string; responseId: string; turn: RunUsage['turns'][number] },
+  ): void
   /**
    * 按同一个 seq 更新压缩 step；开始、进度与终态均写入会话账本。
    */

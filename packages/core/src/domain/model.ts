@@ -1781,6 +1781,9 @@ export interface ProviderPrefixDiagnostic {
  * 成功与失败的主请求均可记录 `prefix`（协议前缀诊断）；失败与重试字段仅在失败路径写入。
  */
 export interface ProviderRequestDiagnostic {
+  /** 支持回查的工具响应。只存原响应号，不存查询地址和认证信息。 */
+  usageResponseId?: string
+  usagePending?: boolean
   /** 上游未报告缓存命中量，与明确报告零命中分开记录。 */
   cacheReadMissing?: true
   provider?: {

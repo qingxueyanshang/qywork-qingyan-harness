@@ -35,6 +35,7 @@ import {
 import { type SummaryTrace, stepStamp } from '../compaction.ts'
 import { EventQueue } from '../event-queue.ts'
 import type { ToolContextBase, ToolRegistry } from '../registry.ts'
+import { DeferredUsage } from './deferred-usage.ts'
 import { type CompactThreshold, envelopeHashOf, measureRequest, runDensity } from './request.ts'
 import type { CompactionPort, LoopDeps, LoopPersistence, RunInput } from './types.ts'
 
@@ -89,6 +90,7 @@ export class RunState {
   /** 当前请求的触发线参数：窗口与比例。触发判定、投递额度与上下文事件都取这一份，每次装配请求前由 `refreshThreshold` 更新。 */
   threshold: CompactThreshold
   readonly usage: RunUsage
+  readonly deferred = new DeferredUsage()
   readonly fileChanges: FileChange[] = []
   /** transcript = 本 run 内新产生的对话，与传入的 history 拼接后发给模型。 */
   readonly transcript: WireMessage[] = []

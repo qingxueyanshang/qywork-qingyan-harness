@@ -174,7 +174,9 @@ export class AgentLoop {
             : yield* executeCalls(host, run, turn)
         if (next === 'stop') break
       }
+      yield* run.deferred.finish(run)
     } catch (err) {
+      yield* run.deferred.finish(run)
       // 先判断是否为用户停止。
       //
       // run 的绝大部分时间阻塞于等待 provider 事件的 await，在此处中止表现为底层请求

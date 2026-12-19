@@ -60,7 +60,7 @@ import {
 } from '../errors.ts'
 import { developerInstructionHint, estimateRequestForSpec, wireToolsForVariant } from '../policy.ts'
 import { readSse, SSE_DONE, sseJson } from '../sse.ts'
-import { newTrace, readTransport, traceFetch } from '../transport.ts'
+import { CLOUD_REQUEST_ID_HEADER, newTrace, readTransport, traceFetch } from '../transport.ts'
 import type {
   ChatRequest,
   LlmAdapter,
@@ -180,6 +180,7 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
       reasoningTokens: 0,
       source: 'estimated',
     }
+    let lookupId: string | undefined
     let stopReason: ProviderStopReason = 'end_turn'
     // provider 返回的原值，只记入账本，不参与判断。
     let rawFinish = ''
@@ -391,7 +392,17 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
               })
             }
           }
-          applyUsage(usage, response.usage as Record<string, unknown> | undefined)
+          const raw = response.usage as Record<string, unknown> | undefined
+          applyUsage(usage, raw)
+          // 响应头只声明查询能力。终态中的明确零命中和普通缺报都不触发查询。
+          if (
+            res.headers.get('x-usage-lookup') === 'responses-v1' &&
+            raw?.estimated === true &&
+            usage.cachedTokens === null &&
+            typeof response.id === 'string' &&
+            /^[A-Za-z0-9_-]{1,128}$/.test(response.id)
+          )
+            lookupId = response.id
           rawFinish = rawStatusOf(response)
           stopReason = normalizeStatus(response)
           settled = true
@@ -497,12 +508,74 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
       yield { type: 'tool_calls', calls, at: Date.now() }
     }
 
-    yield { type: 'usage', usage: settleUsage(usage) }
+    if (completed && lookupId && calls.length && stopReason === 'tool_use') {
+      const responseId = lookupId
+      const cloudId = trace.cloudRequestId
+      yield {
+        type: 'usage',
+        usage: { ...settleUsage(usage), source: 'estimated' },
+        lookup: {
+          responseId,
+          read: (signal) => this.readUsage(responseId, cloudId, signal),
+        },
+      }
+    } else yield { type: 'usage', usage: settleUsage(usage) }
     if (hasVideo && stopReason === 'end_turn' && !textReceived) {
       throw mediaError('视频请求未返回回答或有效的工具调用')
     }
     yield { type: 'done', stopReason, rawStopReason: rawFinish }
     return null
+  }
+
+  private async readUsage(id: string, cloudId: string | null, signal: AbortSignal) {
+    const headers = new Headers(this.headers)
+    if (cloudId) headers.set(CLOUD_REQUEST_ID_HEADER, cloudId)
+    const response = await fetch(`${this.baseUrl}/responses/${id}/usage`, {
+      method: 'GET',
+      headers,
+      signal,
+      redirect: 'manual',
+      cache: 'no-store',
+    })
+    if (response.status !== 200) {
+      await response.body?.cancel()
+      return response.status === 202 || response.status === 429 || response.status >= 500
+        ? ('pending' as const)
+        : null
+    }
+    const data = (await response.json()) as { id?: unknown; usage?: Record<string, unknown> }
+    const raw = data?.usage
+    const details = raw?.input_tokens_details as Record<string, unknown> | undefined
+    const output = raw?.output_tokens_details as Record<string, unknown> | undefined
+    const count = (n: unknown): n is number =>
+      typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
+    const written = details?.cache_write_tokens ?? 0
+    const reasoning = output?.reasoning_tokens ?? 0
+    if (
+      data?.id !== id ||
+      !raw ||
+      raw.estimated ||
+      !count(raw.input_tokens) ||
+      !count(raw.output_tokens) ||
+      !count(details?.cached_tokens) ||
+      !count(written) ||
+      !count(reasoning) ||
+      details.cached_tokens + written > raw.input_tokens ||
+      reasoning > raw.output_tokens ||
+      raw.input_tokens + raw.output_tokens === 0 ||
+      (raw.total_tokens != null && raw.total_tokens !== raw.input_tokens + raw.output_tokens)
+    )
+      return null
+    const usage: ProviderUsage = {
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedTokens: null,
+      cacheWriteTokens: null,
+      reasoningTokens: 0,
+      source: 'provider',
+    }
+    applyUsage(usage, raw)
+    return settleUsage(usage)
   }
 
   private buildBody(req: ChatRequest, media = this.requestMedia()) {

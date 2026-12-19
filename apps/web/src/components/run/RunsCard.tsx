@@ -209,7 +209,11 @@ function RequestLedger(props: {
                     <td
                       data-tip={q.diagnostic?.cacheReadMissing ? CACHE_READ_MISSING_TIP : undefined}
                     >
-                      {q.diagnostic?.cacheReadMissing ? '—' : num(q.providerCachedTokens)}
+                      {q.diagnostic?.usagePending
+                        ? ''
+                        : q.diagnostic?.cacheReadMissing
+                          ? '—'
+                          : num(q.providerCachedTokens)}
                     </td>
                     <td>{num(q.providerCacheWriteTokens)}</td>
                     <td>

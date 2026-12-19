@@ -168,6 +168,7 @@ export function mergeUsage(
   },
   adapter: LlmAdapter,
   turnIndex: number,
+  at = Date.now(),
 ): void {
   acc.inputTokens += turn.inputTokens
   acc.outputTokens += turn.outputTokens
@@ -177,7 +178,7 @@ export function mergeUsage(
   if (turn.cacheWriteTokens !== null) {
     acc.cacheWriteTokens = (acc.cacheWriteTokens ?? 0) + turn.cacheWriteTokens
   }
-  const turnCost = computeCost(adapter.spec, turn)
+  const turnCost = computeCost(adapter.spec, turn, at)
   acc.cost = Math.round((acc.cost + turnCost) * 1e6) / 1e6
   acc.turns.push({
     turnIndex,
@@ -190,7 +191,7 @@ export function mergeUsage(
     source: turn.source,
     usageStatus: turn.source === 'provider' ? 'ok' : 'missing',
     costUsd: turnCost,
-    at: Date.now(),
+    at,
   })
 }
 

@@ -30,12 +30,12 @@ export interface RequestSeries {
 
 type Api = <T>(path: string) => Promise<T>
 
-/** 已结束的请求：状态与用量不会再变化。 */
+/** 请求状态已结束时，待回报的用量仍须刷新。 */
 const FINAL: ReadonlySet<ProviderRequestStatus> = new Set(['received', 'uncertain', 'rejected'])
 
 /** 增量读取的起点：第一条未结束的请求之前的那一条。全部未结束或没有请求时为 null，即整段读取。 */
 export function settledTail(requests: readonly MonitorRequest[]): MonitorRequest | null {
-  const open = requests.findIndex((r) => !FINAL.has(r.status))
+  const open = requests.findIndex((r) => r.usagePending || !FINAL.has(r.status))
   return (open === -1 ? requests.at(-1) : requests[open - 1]) ?? null
 }
 

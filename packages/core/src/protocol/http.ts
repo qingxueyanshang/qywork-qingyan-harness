@@ -518,6 +518,8 @@ export interface MonitorRequest {
   turnIndex: number
   retryIndex: number
   status: ProviderRequestStatus
+  /** 已收到工具请求，用量尚未确定。 */
+  usagePending?: true
   /** 请求行的创建时刻。压缩记录位于创建时刻不早于它的第一条请求之前，与 `cacheMiss` 的判据相同。 */
   createdAt: number
   /**

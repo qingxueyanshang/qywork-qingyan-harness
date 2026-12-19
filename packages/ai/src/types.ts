@@ -398,7 +398,15 @@ export type ProviderEvent =
   /** 收到非空工具参数片段；只报告生成进度，完整调用仍由 tool_calls 交付。 */
   | { type: 'tool_call_progress'; at: number }
   | { type: 'tool_calls'; calls: WireToolCall[]; at: number }
-  | { type: 'usage'; usage: ProviderUsage }
+  | {
+      type: 'usage'
+      usage: ProviderUsage
+      /** 只读查询绑定原响应及原连接配置，不向持久层传递请求凭据。 */
+      lookup?: {
+        responseId: string
+        read(signal: AbortSignal): Promise<ProviderUsage | 'pending' | null>
+      }
+    }
   /**
    * `stopReason` 是归一化结论，`rawStopReason` 是 provider 返回的原始值。
    *

@@ -818,6 +818,7 @@ async function* consumeStream(
 ): AsyncGenerator<AgentEvent, void, unknown> {
   const { adapter, input, persist, usage } = run
   for await (const ev of stream) {
+    yield* run.deferred.collect(run)
     probe.lastEventAt = Date.now()
     // 非 2xx 不产生 `request_prepared` 之外的任何事件，收到其他事件即表示接口已接受本次请求。
     if (ev.type !== 'request_prepared') yield* settleRejectionNotices(host, run)
@@ -868,6 +869,7 @@ async function* consumeStream(
       case 'response_started':
         // 只作为传输遥测边界；不产生模型可见内容或 UI step。
         persist.markRequestHeaders(turn.requestId, ev.headersAt, ev.cloudRequestId ?? null)
+        run.deferred.resume(input.signal)
         yield {
           type: 'run.request',
           runId: input.runId,
@@ -950,6 +952,10 @@ async function* consumeStream(
         break
       }
       case 'usage': {
+        if (ev.lookup && turn.calls.length && !input.signal.aborted) {
+          run.deferred.add(run, turn.requestId, ev.usage, ev.lookup)
+          break
+        }
         turn.turnUsage = ev.usage
         mergeUsage(usage, ev.usage, adapter, run.requestTurn)
         persist.saveUsage(input.runId, usage)

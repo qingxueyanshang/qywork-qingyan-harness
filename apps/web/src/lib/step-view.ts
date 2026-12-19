@@ -79,9 +79,9 @@ export const CACHE_READ_MISSING_TIP = '上游未报告命中量，本次按 0% �
  */
 export function hitRate(usage: UsageLike): string {
   const last = usage.turns[usage.turns.length - 1]
-  // 本次调用没有返回 usage：命中量与输入量均未知，显示 0 是编造数据。
-  if (last && last.source !== 'provider') return 'N/A'
+  // 确认缺报时保留横杠；只有本地估算且未收到回报时没有可用的命中率。
   if (last?.cacheReadMissing) return '—'
+  if (last && last.source !== 'provider') return 'N/A'
   const cached = last ? last.cached : usage.cachedTokens
   if (cached === null) return 'N/A'
 

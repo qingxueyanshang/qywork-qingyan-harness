@@ -27,7 +27,32 @@ export function requestPersistence(store: Store, config: QyConfig) {
         if (envelopeItems) saveRequestEnvelope(store, input.cacheRouteFingerprint, envelopeItems)
         return id
       }),
-    saveUsage: (runId, usage) => updateRunUsage(store, runId, usage),
+    saveUsage: (runId, usage, receipt) => {
+      if (!receipt) return updateRunUsage(store, runId, usage)
+      // 回查只更新原请求的用量。耗时、完成状态和上下文锚点保持原值。
+      store.tx(() => {
+        const { requestId, responseId, turn } = receipt
+        const result = store.db
+          .query(`UPDATE provider_requests SET
+            provider_input_tokens = ?, provider_output_tokens = ?, provider_cached_tokens = ?,
+            provider_cache_write_tokens = ?, diagnostic = json_set(diagnostic, '$.usagePending', json('false'),
+              '$.cacheReadMissing', json(?))
+          WHERE id = ? AND run_id = ? AND turn_index = ? AND status IN ('received','uncertain')
+            AND json_extract(diagnostic, '$.usageResponseId') = ? AND json_extract(diagnostic, '$.usagePending') = 1`)
+          .run(
+            turn.input,
+            turn.output,
+            turn.cached,
+            turn.cacheWrite,
+            turn.cacheReadMissing ? 'true' : 'null',
+            requestId,
+            runId,
+            turn.turnIndex,
+            responseId,
+          )
+        if (result.changes) updateRunUsage(store, runId, usage)
+      })
+    },
     markRequestSent: (id) => markProviderRequestSent(store, id as never),
     markRequestHeaders: (id, at, cloudRequestId) =>
       markProviderRequestHeaders(store, id as never, at, cloudRequestId),
