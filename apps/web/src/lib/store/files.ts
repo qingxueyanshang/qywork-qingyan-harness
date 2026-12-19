@@ -1,9 +1,17 @@
 /** 文件打开入口与文件树定位。定位请求只传递一次操作，选中状态仍由文件树持有。 */
 import { sharedPanelTabId } from '@qywork/core'
 import { createSignal } from 'solid-js'
-import { openCanvasTab, openWorkbenchTab } from './panel-share.ts'
+import { forgetViewing, openCanvasTab, openWorkbenchTab } from './panel-share.ts'
 import { state } from './state.ts'
-import { closePanel, openPanel, setOpenFile, sidePanel, viewingFile, workspace } from './ui.ts'
+import {
+  closePanel,
+  openFile,
+  openPanel,
+  setOpenFile,
+  sidePanel,
+  viewingFile,
+  workspace,
+} from './ui.ts'
 
 /** 画布文件的后缀。文件树据此用画布页签打开文件。 */
 export const CANVAS_SUFFIX = '.canvas.json'
@@ -20,6 +28,7 @@ export function canvasTitle(path: string): string {
 export const [fileRevealRequest, setFileRevealRequest] = createSignal<{
   workspaceId: string
   conversationId: string | null
+  kind: 'dir' | 'file'
   path: string
 } | null>(null)
 
@@ -67,11 +76,16 @@ export function togglePanelTarget(data: Record<string, unknown> | undefined): vo
 /**
  * 聊天链接、文件树与画布附件共用的入口。HTML 与 Markdown 相同，在文件页中打开，由文件页提供预览与源码。
  */
-export function openFileInPanel(path: string): void {
+export function openFileInPanel(path: string, kind: 'dir' | 'file' = 'file'): void {
   const ws = workspace()
   if (!ws) return
-  setFileRevealRequest({ workspaceId: ws.id, conversationId: state.activeConversation, path })
-  if (path.toLowerCase().endsWith(CANVAS_SUFFIX)) {
+  setFileRevealRequest({ workspaceId: ws.id, conversationId: state.activeConversation, path, kind })
+  if (kind === 'dir') {
+    const previous = openFile()
+    setOpenFile(null)
+    if (previous) forgetViewing(previous)
+    openPanel('files')
+  } else if (path.toLowerCase().endsWith(CANVAS_SUFFIX)) {
     setOpenFile(null)
     openCanvasTab(path, canvasTitle(path))
   } else {

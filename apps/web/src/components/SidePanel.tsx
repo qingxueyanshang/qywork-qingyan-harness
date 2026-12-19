@@ -1,5 +1,15 @@
 import type { Component, JSX } from 'solid-js'
-import { createMemo, createSignal, For, lazy, onCleanup, Show, untrack } from 'solid-js'
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  lazy,
+  on,
+  onCleanup,
+  Show,
+  untrack,
+} from 'solid-js'
 import { Dynamic } from 'solid-js/web'
 import type { OfficeFormat } from '../lib/file-search.ts'
 import {
@@ -8,6 +18,7 @@ import {
   closePanel,
   closePanelTab,
   explainApiError,
+  fileRevealRequest,
   isDesktopShell,
   openBrowserTab,
   openFileTab,
@@ -220,6 +231,10 @@ export default function SidePanel() {
    * 收起面板再展开时应回到用户上次查看的视图，而不是新开预览看板。
    */
   const [board, setBoard] = createSignal(false)
+  // 正文链接不经过页签按钮。同一文件再次定位时当前页不变，也须撤下看板。
+  createEffect(
+    on([createMemo(sidePanel), fileRevealRequest], () => setBoard(false), { defer: true }),
+  )
 
   /*
    * 普通鼠标滚动一格时，Windows 通常只产生一个较大的离散 delta。直接写入 `scrollLeft`

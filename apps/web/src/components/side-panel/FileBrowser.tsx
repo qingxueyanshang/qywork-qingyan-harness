@@ -146,13 +146,14 @@ export function FileBrowser() {
         request.conversationId !== state.activeConversation
       )
         return
-      setSelected({ path: request.path, kind: 'file' })
+      setSelected({ path: request.path, kind: request.kind })
       setQuery('')
       setRootOpen(true)
       setExpanded((current) => {
         const next = new Set(current)
         const parts = request.path.split('/')
         for (let i = 1; i < parts.length; i++) next.add(parts.slice(0, i).join('/'))
+        if (request.kind === 'dir') next.add(request.path)
         return next
       })
       setFileRevealRequest(null)

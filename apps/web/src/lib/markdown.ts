@@ -34,7 +34,14 @@ import {
   getDefaultWhiteList,
   safeAttrValue,
 } from 'xss'
-import { absoluteFilePath, fileUrl, localHtmlUrl, localPath, workspaceFile } from './links.ts'
+import {
+  absoluteFilePath,
+  fileUrl,
+  localHtmlUrl,
+  localPath,
+  replyHref,
+  workspaceFile,
+} from './links.ts'
 
 type Hljs = typeof import('highlight.js/lib/common').default
 
@@ -238,7 +245,8 @@ const replyBlocks: NonNullable<MarkedOptions['extensions']> = {
 function makeRenderer(ready?: boolean, context?: MarkdownFile | 'reply'): Renderer {
   const file = context === 'reply' ? undefined : context
   const renderer = new Renderer()
-  const dir = file?.dir ?? ''
+  const resolve = (href: string) =>
+    context === 'reply' ? replyHref(href) : resolveHref(href, file?.dir ?? '')
 
   renderer.code = ({ text, lang }) => {
     const language = (lang ?? '').trim().toLowerCase()
@@ -269,19 +277,20 @@ function makeRenderer(ready?: boolean, context?: MarkdownFile | 'reply'): Render
   // 外部链接一律在新窗口打开并断开 opener：模型提供的链接不可信。
   renderer.link = ({ href, title, text }) => {
     const t = title ? ` title="${escapeHtml(title)}"` : ''
-    return `<a href="${escapeHtml(resolveHref(href ?? '', dir))}"${t} target="_blank" rel="noreferrer noopener">${text}</a>`
+    return `<a href="${escapeHtml(resolve(href))}"${t} target="_blank" rel="noreferrer noopener">${text}</a>`
   }
 
   // 本机图片只在提供文件上下文且位于工作区内时内嵌，地址取 `file.url` 的直链。其余显示为路径链接，点击后在右侧预览。
   // 不要直接以原地址写入 `<img>`：相对地址按应用页面的地址解析，无法取得文件，净化也会将其清空，显示为损坏的图片。
   const image = renderer.image.bind(renderer)
   renderer.image = (token) => {
-    const path = localPath(token.href)
+    const href = resolve(token.href)
+    const path = localPath(file ? token.href : href)
     if (!path) return image(token)
     const inside = file ? embeddedImage(token.href, file) : null
     if (file && inside)
       return `<img src="${escapeHtml(file.url(inside))}" alt="${escapeHtml(token.text)}">`
-    return `<a href="${escapeHtml(resolveHref(token.href, dir))}" target="_blank" rel="noreferrer noopener">${escapeHtml(path)}</a>`
+    return `<a href="${escapeHtml(href)}" target="_blank" rel="noreferrer noopener">${escapeHtml(path)}</a>`
   }
 
   return renderer

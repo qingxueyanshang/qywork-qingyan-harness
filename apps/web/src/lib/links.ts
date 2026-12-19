@@ -44,18 +44,31 @@ export function absoluteFilePath(path: string): boolean {
   return path.startsWith('/') || /^[a-z]:\//i.test(path)
 }
 
-/** 文件链接的规范路径；其他工作区的文件保留绝对路径。 */
-export function fileLinkPath(href: string, workspaceRoot: string): string | null {
+/** 链接末尾的斜杠表示目录。其他工作区的文件保留绝对路径。 */
+export function fileLinkTarget(href: string, workspaceRoot: string) {
   const raw = localPath(href)
-  const path = raw && normalizePath(raw)
+  if (!raw) return null
+  const path = normalizePath(raw)
   if (!path) return null
-  return relativeToWorkspace(path, workspaceRoot) ?? path
+  const kind = raw.endsWith('/') ? 'dir' : 'file'
+  return { path: relativeToWorkspace(path, workspaceRoot) ?? path, kind } as const
+}
+
+/** 模型回复中的虚拟工作目录只对应项目内的相对地址，不改变网址或本机绝对地址的解析。 */
+export function replyHref(href: string): string {
+  const prefix = 'sandbox:/mnt/data/'
+  if (!href.startsWith(prefix)) return href
+  const relative = href.slice(prefix.length)
+  const path = localPath(relative)
+  return path && !absoluteFilePath(path) && !path.includes(':') && normalizePath(path)
+    ? relative
+    : href
 }
 
 /** 本机文件地址 → 工作区相对路径；工作区外的图片不在文档中内嵌。 */
 export function workspaceFile(href: string, workspaceRoot: string): string | null {
-  const path = fileLinkPath(href, workspaceRoot)
-  return path && !absoluteFilePath(path) ? path : null
+  const target = fileLinkTarget(href, workspaceRoot)
+  return target?.kind === 'file' && !absoluteFilePath(target.path) ? target.path : null
 }
 
 function relativeToWorkspace(path: string, workspaceRoot: string): string | null {

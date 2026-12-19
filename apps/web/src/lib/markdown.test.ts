@@ -184,6 +184,28 @@ describe('外部链接', () => {
     )
   })
 
+  test('仅回复中的虚拟工作目录映射到项目相对路径，流式与定稿一致', () => {
+    const md = '[打开](sandbox:/mnt/data/输出/演示%20页面.html)'
+    for (const html of [createStreamRenderer().push(md).live, renderMarkdown(md, 'reply')]) {
+      expect(html).toContain('href="输出/演示%20页面.html"')
+    }
+    expect(renderMarkdown(md)).not.toContain('href="输出/')
+    expect(renderMarkdown('![图](sandbox:/mnt/data/输出/图.png)', 'reply')).toContain(
+      'href="输出/图.png"',
+    )
+    for (const invalid of [
+      '../a.html',
+      '%2e%2e/a.html',
+      '/a.html',
+      'D:/a.html',
+      'https://example.com/',
+    ]) {
+      expect(renderMarkdown(`[打开](sandbox:/mnt/data/${invalid})`, 'reply')).not.toContain(
+        'href="',
+      )
+    }
+  })
+
   test('渲染工作区文件时相对地址按文件所在目录解析，工作区内的图片内嵌，工作区外的仍为路径链接', () => {
     const file = { dir: '资料 100%', root: 'C:/ws', url: (p: string) => `/raw?p=${p}` }
     const html = renderMarkdown(

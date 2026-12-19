@@ -73,7 +73,7 @@ async function setup() {
               : []
       return { nodes } as T
     }
-    if (url.pathname === '/api/panel/tabs') return {} as T
+    if (url.pathname === '/api/panel/tabs' || url.pathname === '/api/panel/viewing') return {} as T
     if (url.pathname === '/api/files/preview') {
       return {
         path: url.searchParams.get('path'),
@@ -94,13 +94,15 @@ async function setup() {
   const { openLink } = await import('../App.tsx')
   host.addEventListener('click', openLink)
   const { renderMarkdown } = await import('../lib/markdown.ts')
-  const click = (href: string) => {
+  const link = (href: string) => {
     const message = document.createElement('div')
-    message.innerHTML = renderMarkdown(`[打开](<${href}>)`)
+    message.innerHTML = renderMarkdown(`[打开](<${href}>)`, 'reply')
     host.append(message)
+    return message.querySelector('a')!
+  }
+  const click = (href: string) => {
     const event = new MouseEvent('click', { bubbles: true, cancelable: true })
-    message.querySelector('a')!.dispatchEvent(event)
-    message.remove()
+    link(href).dispatchEvent(event)
     expect(event.defaultPrevented).toBe(true)
   }
   const mount = async () => {
@@ -110,8 +112,75 @@ async function setup() {
     host.append(panel)
     dispose = render(() => <SidePanel />, panel)
   }
-  return { store, host, click, mount, requests }
+  return { store, host, click, link, mount, requests }
 }
+
+test('关闭文件、收起面板或打开「新开预览」后，点击原链接均显示文件内容', async () => {
+  const page = await setup()
+  const link = page.link('output/final/成品.pptx')
+  const preview = () => page.host.querySelector('.side-stack:not(.hidden) .preview-head')
+  const close = () => page.host.querySelector<HTMLButtonElement>('.file-preview-close')!.click()
+  link.click()
+  await page.mount()
+  await waitFor(() => !!preview())
+  close()
+  expect(preview()).toBeNull()
+  link.click()
+  await waitFor(() => !!preview())
+  page.store.closePanel()
+  expect(preview()).toBeNull()
+  link.click()
+  await waitFor(() => !!preview())
+  close()
+  const board = page.host.querySelector<HTMLButtonElement>('[aria-label="新开预览"]')!
+  board.click()
+  expect(board.getAttribute('aria-pressed')).toBe('true')
+  link.click()
+  await waitFor(() => !!page.host.querySelector('.preview-head'))
+  expect(board.getAttribute('aria-pressed')).toBe('false')
+  expect(preview()?.textContent).toContain('成品.pptx')
+  board.click()
+  link.click()
+  expect(preview()?.textContent).toContain('成品.pptx')
+})
+
+test('回复中带虚拟目录的文件链接在关闭后仍能打开同一工作区文件', async () => {
+  const page = await setup()
+  const link = page.link('sandbox:/mnt/data/output/final/成品.pptx')
+  expect(link.getAttribute('href')).toBeTruthy()
+  link.click()
+  await page.mount()
+  await waitFor(() => !!page.host.querySelector('.preview-head'))
+  page.host.querySelector<HTMLButtonElement>('.file-preview-close')!.click()
+  link.click()
+  await waitFor(() => !!page.host.querySelector('.preview-head'))
+  expect(page.store.openFile()).toBe('output/final/成品.pptx')
+  expect(page.requests.filter((p) => p.startsWith('/api/files/preview'))).toEqual(
+    Array(2).fill(`/api/files/preview?path=${encodeURIComponent('output/final/成品.pptx')}`),
+  )
+})
+
+test('点击目录链接只展开并定位目录，预览文件后可再次定位', async () => {
+  const page = await setup()
+  const link = page.link('output/final/')
+  link.click()
+  await page.mount()
+  expect(page.store.openFile()).toBeNull()
+  const folder = () => page.host.querySelector<HTMLButtonElement>('[data-path="output/final"]')
+  const file = () =>
+    page.host.querySelector<HTMLButtonElement>('[data-path="output/final/成品.pptx"]')
+  await waitFor(() => !!file())
+  expect(folder()?.getAttribute('aria-current')).toBe('true')
+  file()!.click()
+  await waitFor(() => !!page.host.querySelector('.preview-head'))
+  folder()!.click()
+  expect(file()).toBeNull()
+  link.click()
+  await waitFor(() => !!file())
+  expect(page.host.querySelector('.file-preview-pane')).toBeNull()
+  expect(folder()?.getAttribute('aria-expanded')).toBe('true')
+  expect(page.requests.filter((p) => p.startsWith('/api/files/preview'))).toHaveLength(1)
+})
 
 test('其他工作区的文件在独立页签预览，同名文件区分、同一目标复用，不切换项目或替换文件页', async () => {
   const page = await setup()

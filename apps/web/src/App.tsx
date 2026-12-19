@@ -17,7 +17,7 @@ import { SquareNotices } from './components/square/SquareNotices.tsx'
 import { Tooltip } from './components/Tooltip.tsx'
 import { Transcript } from './components/Transcript.tsx'
 import { closeOnBack } from './lib/back-stack.ts'
-import { absoluteFilePath, fileLinkPath, localHtmlUrl } from './lib/links.ts'
+import { absoluteFilePath, fileLinkTarget, localHtmlUrl } from './lib/links.ts'
 import { appUpdate, observeAppUpdate } from './lib/store/app-update.ts'
 
 // 懒加载：该模块包含 CodeMirror 核心，约 300 kB。
@@ -103,10 +103,10 @@ export function openLink(e: MouseEvent): void {
   const link = (e.target as Element).closest('a')
   const href = link?.getAttribute('href') ?? ''
   if (!link || e.defaultPrevented) return
-  const file = fileLinkPath(href, workspace()?.root ?? '')
-  if (file && !absoluteFilePath(file)) {
+  const file = fileLinkTarget(href, workspace()?.root ?? '')
+  if (file && !absoluteFilePath(file.path)) {
     e.preventDefault()
-    openFileInPanel(file)
+    openFileInPanel(file.path, file.kind)
     return
   }
   if (/^https?:\/\//i.test(href) || localHtmlUrl(href, '/')) {
@@ -116,7 +116,7 @@ export function openLink(e: MouseEvent): void {
   }
   if (file) {
     e.preventDefault()
-    openFileTab(file)
+    openFileTab(file.path)
   }
 }
 
