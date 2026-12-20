@@ -2,6 +2,7 @@ import type { JSX } from 'solid-js'
 import { createEffect, createSignal, onCleanup, Show } from 'solid-js'
 import { sanitizeTarget } from '../../lib/step-view.ts'
 import { foldOpen, setAutoFold, setFoldOpen } from '../../lib/store/index.ts'
+import { followsBottom } from './conversation-scroll.ts'
 
 /** 运行结束后延迟自动收起：终态内容短暂露出，同组的下一个工具在这段时间内启动时不收起。 */
 const SETTLE_MS = 400
@@ -91,14 +92,16 @@ export function Fold(props: {
 
   /**
    * 未跟随底部时，过渡期间每帧把标题行固定在屏幕上的原位置：展开时下方内容下移，收起时上移。
-   * 跟随底部（距底 2px 内）不做补偿，底边由滚动跟随固定。
+   * 跟随底部时不做补偿（按 `conversation-scroll` 的 `pinned` 判定，不看距底的像素值：
+   * 自动展开使高度先于 `stickToBottom` 变大，当时读到的距底距离大于 2px，按它判定会把
+   * 读数条（运行状态）挤出视口下方）：底边由每帧的 `stickToBottom` 固定。
    */
   const holdHead = () => {
     const el = details
     const scroller = el?.closest<HTMLElement>('.conversation-scroll')
     const head = el?.querySelector('summary')
     if (!scroller || !head) return
-    if (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 2) return
+    if (followsBottom(scroller)) return
     cancelAnimationFrame(holdFrame)
     const start = head.getBoundingClientRect().top
     const until = performance.now() + FOLD_MS + 80
