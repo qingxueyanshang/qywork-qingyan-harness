@@ -4610,6 +4610,8 @@ describe('运行中的条目自动展开、结束后收起', () => {
     try {
       const group = () => host.querySelector<HTMLDetailsElement>('details.fold')!
       await until(() => group().open, '工具组自动展开')
+      // 运行中的组卡标题同样有流动高光。
+      expect(group().classList.contains('fold-flow')).toBe(true)
       // 两个工具都结束，但本轮仍在进行、组还是最后一行：不收。
       setItems([tool('st_auto_g1', 'success'), tool('st_auto_g2', 'success')])
       await new Promise((resolve) => setTimeout(resolve, 600))
@@ -4621,6 +4623,7 @@ describe('运行中的条目自动展开、结束后收起', () => {
         { id: 'st_auto_txt', kind: 'text', text: '完成' },
       ])
       await until(() => group().open === false, '后续内容出现后工具组收起')
+      expect(group().classList.contains('fold-flow')).toBe(false)
     } finally {
       dispose()
       host.remove()

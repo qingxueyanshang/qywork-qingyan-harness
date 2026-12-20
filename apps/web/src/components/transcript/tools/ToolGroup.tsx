@@ -42,6 +42,7 @@ export function ToolGroup(props: { id: string; members: TranscriptItem[] }) {
     <Fold
       id={foldKey('group', props.id)}
       live={live()}
+      flow={live()}
       label={
         <>
           {groupTitle(props.members)}
