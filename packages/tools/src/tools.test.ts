@@ -2060,6 +2060,7 @@ describe('搜索与命令', () => {
       expect(spec?.description).not.toContain('PATH 中的 bun.exe')
     }
     expect(spec?.description).toContain('rg 与 grep 退出码 1 表示无匹配')
+    expect(spec?.description).toContain('优先使用 read_file，避免通过命令输出文件的 Base64 编码')
     const descriptions = Object.fromEntries(
       registry()
         .list()
