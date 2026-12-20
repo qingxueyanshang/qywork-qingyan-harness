@@ -5,7 +5,7 @@ import { foldOpen, setAutoFold, setFoldOpen } from '../../lib/store/index.ts'
 
 /** 运行结束后延迟自动收起：终态内容短暂露出，同组的下一个工具在这段时间内启动时不收起。 */
 const SETTLE_MS = 400
-/** 展开与收起过渡的时长，与 CSS 中 `.fold-clip` 的过渡时长一致；收起过渡结束后才卸载正文。 */
+/** 收起过渡（CSS `.fold-clip.closing` 200ms）结束并留出余量后才卸载正文。 */
 const FOLD_MS = 260
 
 /** 折叠条目在 `foldOpen` 中的 key：分组卡片与其首个成员的 id 相同，以 kind 区分。 */
@@ -59,8 +59,10 @@ export function Fold(props: {
    * 结束后自动收起。
    *
    * 自动开合曾会使会话流跳动：一轮四步实测高度降低 5 次（58 / 82 / 122 / 146 / 191px）。那是高度
-   * 瞬时改变造成的。现在高度变化经 `.fold-clip` 的 grid 行高过渡完成，过渡的每一帧都参与布局：
-   * - 跟随底部时，`createConversationScroll` 的 ResizeObserver 每帧把底边固定（`stickToBottom`）；
+   * 瞬时改变造成的。现在：
+   * - 展开：高度一步到位，正文淡入下滑（CSS 合成层动画，不逐帧重排）；
+   * - 收起：`.fold-clip.closing` 的 grid 行高过渡（约 200ms），结束后卸载正文；
+   * - 跟随底部时，`createConversationScroll` 的 ResizeObserver 把底边固定（`stickToBottom`）；
    * - 未跟随底部（用户回看）时，由浏览器原生滚动锚定补偿高度变化（跟随状态切换 `overflow-anchor`）。
    *   不要逐帧读标题行位置再改 `scrollTop` 把它钉住：那需要每帧同步读取布局并写滚动位置，
    *   与浏览器的滚动锚定互相拉扯，展开反而卡。
@@ -189,7 +191,7 @@ export function Fold(props: {
         </span>
       </summary>
       <Show when={open() || closing()}>
-        <div class="fold-clip" classList={{ open: expanded() }}>
+        <div class="fold-clip" classList={{ open: expanded(), closing: closing() }}>
           <div class="fold-clip-inner">
             <div class="fold-body">{props.children}</div>
           </div>

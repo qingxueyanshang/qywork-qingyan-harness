@@ -930,24 +930,40 @@
   opacity: 0.8;
 }
 
-/* 展开与收起过渡：`.fold-clip` 是一个单行网格，行高 0fr ↔ 1fr 可以过渡（高度未知时
-   height / max-height 无法过渡）。内层 overflow: hidden 且 min-height: 0 把内容裁在行高以内；
-   `.fold-body` 的边距留在内层，收起时随内容一并裁掉，不留空隙。收起时正文在过渡结束后
-   才卸载（`Fold.tsx`）。 */
+/* 展开与收起：`.fold-clip` 是一个单行网格。
+
+   展开：行高一步切到 1fr（没有中间帧），内容用 opacity + translateY 的合成层动画淡入下滑。
+   不要像收起那样对 grid-template-rows 做过渡：每一帧行高变化都要把整列重新布局一次，
+   与流式输出叠在一起时帧率掉到一跳一跳的（Edge 159 实测：2.5 秒内十几帧超过 16.7ms，
+   合成层动画只有 0–3 帧）。
+   收起：仍用行高过渡（`.closing` 时才启用），过渡结束后才卸载正文（`Fold.tsx`）。
+   内层 overflow: hidden 且 min-height: 0 把内容裁在行高以内；`.fold-body` 的边距留在内层。 */
 .fold-clip {
   display: grid;
   grid-template-rows: 0fr;
-  /* 展开与收起用 260ms，比全局的 `--t-base`（180ms）慢一档：180ms 时高度在十几帧内走完，
-     看起来像瞬间撑开。时长与 `Fold.tsx` 的 FOLD_MS 一致。 */
-  transition: grid-template-rows 260ms var(--ease);
-}
-@media (prefers-reduced-motion: reduce) {
-  .fold-clip {
-    transition-duration: 0ms;
-  }
 }
 .fold-clip.open {
   grid-template-rows: 1fr;
+}
+.fold-clip.open > .fold-clip-inner {
+  animation: fold-in 240ms var(--ease);
+}
+@keyframes fold-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+.fold-clip.closing {
+  transition: grid-template-rows 200ms var(--ease);
+}
+@media (prefers-reduced-motion: reduce) {
+  .fold-clip.closing {
+    transition-duration: 0ms;
+  }
+  .fold-clip.open > .fold-clip-inner {
+    animation: none;
+  }
 }
 .fold-clip-inner {
   min-height: 0;
