@@ -6,8 +6,8 @@ import { followsBottom } from './conversation-scroll.ts'
 
 /** 运行结束后延迟自动收起：终态内容短暂露出，同组的下一个工具在这段时间内启动时不收起。 */
 const SETTLE_MS = 400
-/** 展开与收起过渡的时长，与 CSS 的 `--t-base` 一致；收起过渡结束后才卸载正文。 */
-const FOLD_MS = 180
+/** 展开与收起过渡的时长，与 CSS 中 `.fold-clip` 的过渡时长一致；收起过渡结束后才卸载正文。 */
+const FOLD_MS = 260
 
 /** 折叠条目在 `foldOpen` 中的 key：分组卡片与其首个成员的 id 相同，以 kind 区分。 */
 export function foldKey(kind: 'tool' | 'thinking' | 'group', id: string): string {

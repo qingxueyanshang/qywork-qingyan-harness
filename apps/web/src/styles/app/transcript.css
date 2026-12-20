@@ -934,7 +934,14 @@
 .fold-clip {
   display: grid;
   grid-template-rows: 0fr;
-  transition: grid-template-rows var(--t-base) var(--ease);
+  /* 展开与收起用 260ms，比全局的 `--t-base`（180ms）慢一档：180ms 时高度在十几帧内走完，
+     看起来像瞬间撑开。时长与 `Fold.tsx` 的 FOLD_MS 一致。 */
+  transition: grid-template-rows 260ms var(--ease);
+}
+@media (prefers-reduced-motion: reduce) {
+  .fold-clip {
+    transition-duration: 0ms;
+  }
 }
 .fold-clip.open {
   grid-template-rows: 1fr;
