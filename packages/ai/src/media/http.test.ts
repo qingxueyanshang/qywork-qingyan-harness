@@ -1527,12 +1527,13 @@ test('百炼临时上传被 OSS 以 403 拒绝后重新取凭证时写一行日�
 /**
  * 原始失败形状：本机直连时上游报告的状态只进入卡片的内存状态，事后无法核对卡片显示过什么。
  * 经 `buildMediaAdapter` 运行的百炼视频任务：状态变化时写一行，带运行的日志标识，同一状态不重复写；
- * 日志不含接口密钥与提示词。查询间隔（5 秒起乘以 1.5）由假计时器推进。
+ * 日志不含接口密钥与提示词。只缩短三次查询间隔，避免推进本机请求的静默计时器。
  */
 test('本机直连的任务查询：上游状态变化时写一行日志，带日志标识，不含接口密钥与提示词', async () => {
-  jest.useFakeTimers()
+  const original = globalThis.setTimeout
+  const timers = spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms: number) =>
+    original(fn, [5_000, 7_500, 11_250].includes(ms) ? 1 : ms)) as typeof setTimeout)
   const info = spyOn(log, 'info')
-  const turn = () => new Promise<void>((resolve) => setImmediate(resolve))
   const statusLines = () =>
     info.mock.calls.filter(([, message]) => String(message).startsWith('上游任务状态'))
   try {
@@ -1554,7 +1555,7 @@ test('本机直连的任务查询：上游状态变化时写一行日志，带�
       return new Response(MP4, { headers: { 'content-type': 'video/mp4' } })
     }
     const logFields = { canvas: 'board.canvas.json', node: 'n3', record: 'clips/b.task.json' }
-    const work = buildMediaAdapter({
+    const result = await buildMediaAdapter({
       kind: 'dashscope_videos',
       model: 'wan3.0-video',
       apiKey: KEY_MARK,
@@ -1563,17 +1564,7 @@ test('本机直连的任务查询：上游状态变化时写一行日志，带�
       { operation: 'text_to_video', prompt: PROMPT_MARK, inputs: [], params: {} },
       { signal: signal(), logFields },
     )
-    // 每让出一次事件循环只推进 25 毫秒，直到任务结束。不要按固定的让出次数判断「查询已答复、等待已开始」后一次推进整个间隔：
-    // 机器负载高时答复晚于推进，其后登记的等待不再到期。请求在途时的静默上限（60 秒）同样由假计时器计时，推进过快会先触发它。
-    let settled = false
-    const done = work.finally(() => {
-      settled = true
-    })
-    for (let i = 0; i < 20_000 && !settled; i++) {
-      jest.advanceTimersByTime(25)
-      await turn()
-    }
-    expect((await done).files).toHaveLength(1)
+    expect(result.files).toHaveLength(1)
     expect(statusLines()).toEqual([
       ['media', '上游任务状态：PENDING', logFields],
       ['media', '上游任务状态：RUNNING', logFields],
@@ -1582,7 +1573,7 @@ test('本机直连的任务查询：上游状态变化时写一行日志，带�
     expect(written).not.toContain(KEY_MARK)
     expect(written).not.toContain(PROMPT_MARK)
   } finally {
-    jest.useRealTimers()
+    timers.mockRestore()
     info.mockRestore()
   }
 })
