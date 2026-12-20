@@ -168,6 +168,7 @@ export function mergeUsage(
   },
   adapter: LlmAdapter,
   turnIndex: number,
+  cloudAttemptId: string | undefined,
   at = Date.now(),
 ): void {
   acc.inputTokens += turn.inputTokens
@@ -178,9 +179,11 @@ export function mergeUsage(
   if (turn.cacheWriteTokens !== null) {
     acc.cacheWriteTokens = (acc.cacheWriteTokens ?? 0) + turn.cacheWriteTokens
   }
-  const turnCost = computeCost(adapter.spec, turn, at)
-  acc.cost = Math.round((acc.cost + turnCost) * 1e6) / 1e6
+  // 平台用量与扣款分开送达。收尾时按请求核对实扣，未结算时不按暂估用量计价。
+  const turnCost = cloudAttemptId === undefined ? computeCost(adapter.spec, turn, at) : null
+  if (turnCost !== null) acc.cost = Math.round((acc.cost + turnCost) * 1e6) / 1e6
   acc.turns.push({
+    ...(cloudAttemptId !== undefined ? { cloudAttemptId } : {}),
     turnIndex,
     input: turn.inputTokens,
     output: turn.outputTokens,

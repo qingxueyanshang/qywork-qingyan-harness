@@ -27,6 +27,7 @@ import type {
   StopReason,
 } from '@qywork/core'
 import {
+  CLOUD_PROVIDER,
   envelopeHeadTokens,
   MAX_CYCLE_WIDTH,
   type ProgressEvidence,
@@ -89,6 +90,7 @@ export class RunState {
   density: TokenDensity
   /** 当前请求的触发线参数：窗口与比例。触发判定、投递额度与上下文事件都取这一份，每次装配请求前由 `refreshThreshold` 更新。 */
   threshold: CompactThreshold
+  readonly cloud: boolean
   readonly usage: RunUsage
   readonly deferred = new DeferredUsage()
   readonly fileChanges: FileChange[] = []
@@ -200,6 +202,7 @@ export class RunState {
   constructor(deps: LoopDeps, input: RunInput) {
     this.input = input
     this.adapter = deps.adapter
+    this.cloud = deps.providerName === CLOUD_PROVIDER
     this.registry = deps.registry
     this.persist = deps.persist
     this.videosRejected = input.videosRejected === true
@@ -220,7 +223,7 @@ export class RunState {
       reasoningTokens: 0,
       cost: 0,
       // 币种由模型决定；一个 run 只使用一个模型，因此整轮使用同一币种。
-      currency: deps.adapter.spec.pricing.currency ?? 'USD',
+      currency: this.cloud ? 'CREDIT' : (deps.adapter.spec.pricing.currency ?? 'USD'),
       turns: [],
     }
     const uncovered = input.anchor

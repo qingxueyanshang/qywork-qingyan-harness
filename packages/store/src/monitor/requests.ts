@@ -19,7 +19,12 @@ import type {
   RunUsage,
   StepPayload,
 } from '@qywork/core'
-import { attributeCacheMisses, contentTiming, reconcileBreakdown } from '@qywork/core'
+import {
+  attributeCacheMisses,
+  CLOUD_PROVIDER,
+  contentTiming,
+  reconcileBreakdown,
+} from '@qywork/core'
 import type { Store } from '../db.ts'
 import { readJson } from '../db.ts'
 import { rowToProviderRequest } from '../repos/provider-requests.ts'
@@ -252,13 +257,17 @@ function costOf(
   usage: Pick<RunUsage, 'currency' | 'turns'> | undefined,
 ): MonitorRequestDetail['cost'] {
   if (r.status !== 'received' || r.providerInputTokens === null || !usage) return null
+  if (r.providerName === CLOUD_PROVIDER) {
+    const amount = usage.turns.find((t) => t.cloudAttemptId === r.id)?.costUsd
+    return amount == null ? null : { amount, currency: 'CREDIT' }
+  }
   const turn = usage.turns.findLast(
     (t) =>
       t.turnIndex === r.turnIndex &&
       t.input === r.providerInputTokens &&
       t.output === r.providerOutputTokens,
   )
-  return turn ? { amount: turn.costUsd, currency: usage.currency } : null
+  return turn?.costUsd == null ? null : { amount: turn.costUsd, currency: usage.currency }
 }
 
 /** 本会话主请求的明细，行与 `conversationRequests` 的序列逐条对应，`after` 的含义相同。 */

@@ -658,6 +658,8 @@ export function runCosts(usage: RunUsage): Record<string, number> {
 }
 
 export interface UsageTurn {
+  /** 平台请求的本地尝试编号。重发共用 turnIndex，实扣只能按尝试编号关联。 */
+  cloudAttemptId?: string
   turnIndex: number
   input: number
   output: number
@@ -669,7 +671,8 @@ export interface UsageTurn {
   /** provider 表示模型实际回报；estimated 表示本地估算的后备值，二者不可混同。 */
   source: 'provider' | 'estimated'
   usageStatus: 'ok' | 'missing' | 'partial'
-  costUsd: number
+  /** 平台扣款尚未确认时为 null，明确未扣款为 0。 */
+  costUsd: number | null
   at: number
 }
 

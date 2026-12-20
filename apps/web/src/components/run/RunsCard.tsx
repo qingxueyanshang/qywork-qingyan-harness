@@ -1,5 +1,5 @@
-import type { Currency, ProviderRequest, Run, SpendOutput, UsageLedgerRow } from '@qywork/core'
-import { formatMoney, MEDIA_OUTPUT_UNIT, runCosts } from '@qywork/core'
+import type { ProviderRequest, Run, SpendOutput, UsageLedgerRow } from '@qywork/core'
+import { CLOUD_PROVIDER, formatMoney, MEDIA_OUTPUT_UNIT, runCosts } from '@qywork/core'
 import { createMemo, createResource, For, Show } from 'solid-js'
 import { loaded } from '../../lib/resource.ts'
 import { CACHE_READ_MISSING_TIP, requestOutcome, stopReasonLabel } from '../../lib/step-view.ts'
@@ -164,8 +164,6 @@ function RequestLedger(props: {
     () => client.api<{ requests: ProviderRequest[] }>(`/api/runs/${props.run.id}/requests`),
   )
   const requests = () => loaded(data)?.requests ?? []
-  const costOf = (turnIndex: number) =>
-    (props.run.usage?.turns ?? []).find((t) => t.turnIndex === turnIndex)?.costUsd ?? 0
   /** 该轮中的生成（图像、视频、语音）。每次生成一行，排在模型请求之后。 */
   const media = () => props.run.usage?.media ?? []
 
@@ -195,7 +193,6 @@ function RequestLedger(props: {
                   q.providerInputTokens === null
                     ? null
                     : q.providerInputTokens + (q.providerCachedTokens ?? 0)
-                const cost = costOf(q.turnIndex)
                 const outcome = requestOutcome(q)
                 return (
                   <tr>
@@ -216,14 +213,7 @@ function RequestLedger(props: {
                           : num(q.providerCachedTokens)}
                     </td>
                     <td>{num(q.providerCacheWriteTokens)}</td>
-                    <td>
-                      {requestAmount(
-                        q,
-                        cost,
-                        props.run.usage?.currency ?? 'USD',
-                        props.charges?.[q.id],
-                      )}
-                    </td>
+                    <td>{requestAmount(q, props.run.usage, props.charges?.[q.id])}</td>
                     <td class="run-req-out" data-tip={outcome}>
                       {outcome}
                     </td>
@@ -265,14 +255,15 @@ function RequestLedger(props: {
  * 没有用量回报的行显示 N/A：金额按请求编号取自用量记录，被拒绝后重发的两行编号相同，不判定时重发取得的金额会同时显示在被拒绝的那一行。
  * 接口回报的 token 全为 0 时金额为 0：任何单价乘以 0 都是 0。其余金额为 0 的情形是没有单价，金额不明，显示 N/A。
  */
-function requestAmount(
-  q: ProviderRequest,
-  cost: number,
-  currency: Currency,
-  credits?: number,
-): string {
+function requestAmount(q: ProviderRequest, usage: Run['usage'], credits?: number): string {
   if (credits !== undefined) return formatMoney(credits, 'CREDIT')
+  if (q.providerName === CLOUD_PROVIDER) {
+    const amount = usage?.turns.find((t) => t.cloudAttemptId === q.id)?.costUsd
+    return amount == null ? NA : formatMoney(amount, 'CREDIT')
+  }
   if (q.providerInputTokens === null) return NA
+  const cost = usage?.turns.find((t) => t.turnIndex === q.turnIndex)?.costUsd ?? 0
+  const currency = usage?.currency ?? 'USD'
   if (cost > 0) return formatMoney(cost, currency)
   const tokens = [q.providerOutputTokens, q.providerCachedTokens, q.providerCacheWriteTokens]
   return q.providerInputTokens === 0 && tokens.every((n) => (n ?? 0) === 0)

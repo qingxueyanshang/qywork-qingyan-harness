@@ -5,6 +5,7 @@ import type { ConversationId } from '@qywork/core'
 import { emptyBreakdown, emptyOmitted } from '@qywork/core'
 import {
   appendMessage,
+  appendRunMedia,
   appendStep,
   ContentStore,
   conversationRequestDetails,
@@ -194,6 +195,28 @@ describe('markdown：供人阅读', () => {
     expect(t).toContain('# 导出用会话')
     expect(t).toContain('deepseek-v4-flash')
     expect(t).toContain('$0.0012')
+  })
+
+  test('生成积分与自接模型费用按币种分列', () => {
+    const { store, conversationId } = fixture()
+    try {
+      const run = collect(store, conversationId).runs[0]!
+      appendRunMedia(store, run.id, {
+        kind: 'openai_responses',
+        provider: 'qywork',
+        model: 'm',
+        output: 'text',
+        quantity: 12,
+        cost: 0.33,
+        currency: 'CREDIT',
+        at: Date.now(),
+      })
+      expect(exportConversation(store, blobs, conversationId, 'markdown')).toContain(
+        '0.33 积分 + $0.0012',
+      )
+    } finally {
+      store.close()
+    }
   })
 
   test('包含用户消息与助手正文', () => {

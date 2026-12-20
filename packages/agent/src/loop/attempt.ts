@@ -960,7 +960,13 @@ async function* consumeStream(
           break
         }
         turn.turnUsage = ev.usage
-        mergeUsage(usage, ev.usage, adapter, run.requestTurn)
+        mergeUsage(
+          usage,
+          ev.usage,
+          adapter,
+          run.requestTurn,
+          run.cloud ? turn.requestId : undefined,
+        )
         persist.saveUsage(input.runId, usage)
         yield { type: 'usage', runId: input.runId, usage }
         break

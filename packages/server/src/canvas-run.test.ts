@@ -2146,6 +2146,32 @@ describe('画布运行：生成记录', () => {
     at: Date.now(),
   })
 
+  test('文本生成的多次视频读取按本次生成累计实扣', async () => {
+    const { ws, svc, ids } = await setup([
+      { op: 'add_generate', ref: '$t', output: 'text', prompt: '写画面' },
+    ])
+    const fake = fakePort()
+    const { done } = await svc.runs.run(ws, PATH, ids.$t!, { media: fake.port })
+    const p = await fake.next()
+    for (const cost of [0.1, 0.2]) {
+      p.call.onSpend?.({
+        ...spend(cost),
+        kind: 'openai_responses',
+        provider: 'qywork',
+        output: 'text',
+        currency: 'CREDIT',
+      })
+    }
+    p.finish({
+      ok: true,
+      provider: 'qywork',
+      model: 'm',
+      files: [{ bytes: new TextEncoder().encode('画面'), mime: 'text/markdown' }],
+    })
+    await done
+    expect((await onDisk(ws.root)).runs?.[0]).toMatchObject({ cost: 0.3, currency: 'CREDIT' })
+  })
+
   test('成功：一条 done，记录发出的提示词、参数、输入、接口、模型与花费', async () => {
     const { ws, svc, ids } = await setup(IMAGE_CARD)
     const fake = fakePort()

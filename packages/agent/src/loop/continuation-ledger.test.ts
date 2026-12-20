@@ -32,18 +32,18 @@ import { ToolRegistry } from '../registry.ts'
 import { videoMetaOf } from '../video-meta.ts'
 import { baseCtx, noopPersistence } from './fixtures.test-helper.ts'
 
-async function runVideo(failure?: 'http' | 'reader') {
+async function runVideo(failure?: 'http' | 'reader', provider: string = CLOUD_PROVIDER) {
   const dir = await mkdtemp(join(tmpdir(), 'qy-video-ledger-'))
   const path = join(dir, '样片.mp4')
   await writeFile(path, mp4Bytes(10, 640, 480))
   const model = 'gpt-6.3-astra'
   const store = new Store({ path: ':memory:' })
   const workspaceId = upsertWorkspace(store, dir, 'video').id
-  const conversationId = createConversation(store, { workspaceId, provider: 'test', model }).id
+  const conversationId = createConversation(store, { workspaceId, provider, model }).id
   const runId = createRun(store, {
     workspaceId,
     conversationId,
-    provider: 'test',
+    provider,
     model,
     clientRequestId: 'video-ledger',
     userMessageId: null,
@@ -110,7 +110,7 @@ async function runVideo(failure?: 'http' | 'reader') {
       },
     })
     const loop = new AgentLoop({
-      providerName: CLOUD_PROVIDER,
+      providerName: provider,
       adapter,
       registry: new ToolRegistry(),
       systemPrompt: '视频理解',
@@ -160,9 +160,18 @@ async function runVideo(failure?: 'http' | 'reader') {
     }))
       events.push(ev)
     const rows = listProviderRequests(store, runId)
-    expect(ids).toEqual(rows.map((r) => [r.id, r.id]))
+    if (provider === CLOUD_PROVIDER) {
+      expect(ids).toEqual(rows.map((r) => [r.id, r.id]))
+    } else expect(ids).toEqual(rows.map(() => [null, null]))
     const anchor = latestAnchoredProviderRequest(store, conversationId)
     const finished = events.find((ev) => ev.type === 'run.finished')
+    if (provider === CLOUD_PROVIDER) {
+      expect(finished?.usage.currency).toBe('CREDIT')
+      expect(finished?.usage.turns.map((t) => [t.cloudAttemptId, t.costUsd])).toEqual(
+        rows.filter((r) => r.providerInputTokens !== null).map((r) => [r.id, null]),
+      )
+      expect(finished?.usage.cost).toBe(0)
+    }
     return { requests, rows, events, finished, anchor, batches }
   } finally {
     await server.stop(true)
@@ -170,7 +179,7 @@ async function runVideo(failure?: 'http' | 'reader') {
   }
 }
 
-test('三次 HTTP 各自保留请求号、前缀、用量和费率，只有最终回执成为锚点', async () => {
+test('三次 HTTP 各自保留请求号、前缀、用量和结算归属，只有最终回执成为锚点', async () => {
   const { requests, rows, events, finished, anchor, batches } = await runVideo()
   expect(finished?.status).toBe('done')
   expect(requests).toHaveLength(3)
@@ -205,12 +214,6 @@ test('三次 HTTP 各自保留请求号、前缀、用量和费率，只有最�
     expect(row.payloadHash).toBe(createHash('sha256').update(requests[idx]!).digest('hex'))
     expect(row.requestBytes).toBe(Buffer.byteLength(requests[idx]!))
   }
-  expect(finished?.usage.turns.map((t) => [t.turnIndex, t.input, t.costUsd])).toEqual([
-    [0, 180000, 1.44004],
-    [1, 272000, 2.17608],
-    [2, 272001, 4.352196],
-  ])
-  expect(finished?.usage.cost).toBe(7.968316)
   expect(anchor?.id).toBe(rows[2]?.id)
   expect(events.findLast((e) => e.type === 'context')).toMatchObject({
     tokens: 272004,
@@ -228,7 +231,6 @@ test('第三次 HTTP 被拒绝时只在第三行记录错误，不沿用前一�
   ])
   expect(rows[2]?.firstEventAt).toBeNull()
   expect(rows[2]?.diagnostic?.providerEvents).toBe(0)
-  expect(finished?.usage.cost).toBe(3.61612)
   expect(anchor).toBeNull()
 })
 
@@ -236,5 +238,17 @@ test('解码失败时已返回的用量只计一次，不生成未发送的续�
   const { rows, finished } = await runVideo('reader')
   expect(finished?.status).toBe('failed')
   expect(rows.map((r) => r.providerInputTokens)).toEqual([180000, 272000])
-  expect(finished?.usage.cost).toBe(3.61612)
+})
+
+test('自接接口按每笔用量独立分档，拒绝和解码失败保留已产生的费用', async () => {
+  const { finished } = await runVideo(undefined, 'test')
+  expect(finished?.usage.turns.map((t) => [t.turnIndex, t.input, t.costUsd])).toEqual([
+    [0, 180000, 1.44004],
+    [1, 272000, 2.17608],
+    [2, 272001, 4.352196],
+  ])
+  expect(finished?.usage.cost).toBe(7.968316)
+  for (const failure of ['http', 'reader'] as const) {
+    expect((await runVideo(failure, 'test')).finished?.usage.cost).toBe(3.61612)
+  }
 })

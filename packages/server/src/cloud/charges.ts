@@ -1,5 +1,6 @@
 /** 会话费用只读投影。云端结算替换模型费用，不改写本机收到的用量、生成费用或自接接口的账目。 */
 import { CLOUD_PROVIDER, type ConversationId, type ConversationUsageResponse } from '@qywork/core'
+import { readCharges } from '@qywork/runtime'
 import { type Store, usageEntries, usageTotals } from '@qywork/store'
 import type { CloudAccount } from './account.ts'
 
@@ -11,12 +12,6 @@ interface Attempt {
   finished: number | null
   status: string
 }
-interface Charge {
-  id: string
-  attempt: string | null
-  conversation: string | null
-  micro: number
-}
 
 /** 收到响应头的请求按云端编号查询；在响应头之前断开的请求按发出时的本地编号查询。 */
 async function chargesOf(account: Pick<CloudAccount, 'call'>, attempts: Attempt[]) {
@@ -26,17 +21,7 @@ async function chargesOf(account: Pick<CloudAccount, 'call'>, attempts: Attempt[
     // 未登记本地编号的历史请求只能按相同会话的缓存键核对，不能按账号的消费时间推断。
     if (!p.cloudId && p.status === 'uncertain') keys.add(p.conversationId)
   }
-  const ids = [...keys]
-  const rows = new Map<string, Charge>()
-  for (let i = 0; i < ids.length; i += 500) {
-    const batch = await account.call<Charge[]>('/v1/requests/charges', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(ids.slice(i, i + 500)),
-    })
-    for (const row of batch) rows.set(row.id, row)
-  }
-  return rows
+  return readCharges(keys, (path, init) => account.call(path, init))
 }
 
 export async function conversationUsage(
@@ -60,7 +45,7 @@ export async function conversationUsage(
     )
     .all(conversationId, conversationId, CLOUD_PROVIDER)
   if (!attempts.length) return data
-  let rows: Map<string, Charge>
+  let rows: Awaited<ReturnType<typeof readCharges>>
   try {
     rows = await chargesOf(account, attempts)
   } catch {

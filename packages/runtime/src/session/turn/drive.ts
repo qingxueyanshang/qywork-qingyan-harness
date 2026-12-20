@@ -2,11 +2,12 @@
 
 import { AgentLoop, type CompactionPort } from '@qywork/agent'
 import { modelContextPolicy } from '@qywork/ai'
-import type { AgentEvent } from '@qywork/core'
+import { type AgentEvent, CLOUD_PROVIDER } from '@qywork/core'
 import { getConversation } from '@qywork/store'
 import { redactSecrets } from '@qywork/tools'
+import { settleRunCharges } from '../../billing/charges.ts'
 import { RuntimeCompaction } from '../../compaction.ts'
-import { collectSecrets, compactPercentFor, resolveModel } from '../../config.ts'
+import { collectSecrets, compactPercentFor } from '../../config.ts'
 import { buildSessionSystemPrompt } from '../../session.ts'
 import { RuntimeSink } from '../../sink.ts'
 import { makeSummarizer } from '../../summarizer.ts'
@@ -134,6 +135,9 @@ export async function* driveLoop(
   })) {
     if (ev.type === 'run.error') ask.failure = { message: ev.message, code: ev.code }
     if (ev.type === 'usage') session.modelUsage.set(run.id, ev.usage)
+    if (ev.type === 'run.finished' && ask.resolvedTarget?.provider === CLOUD_PROVIDER) {
+      await settleRunCharges(store, run.id, profile, ev.usage)
+    }
     // 本轮的生成花费附加到 usage：读数条与「运行」面板按 `runCosts` 将其与模型花费合并显示。
     // 下面记账使用的 `ev.usage` 仍只含模型调用部分。
     const spends = session.mediaSpends.get(run.id)
@@ -161,7 +165,7 @@ export async function* driveLoop(
  */
 export function makeLoop(
   session: SessionState,
-  { target, adapter, conversationId, known, assignmentTable }: TurnPlan,
+  { target, resolvedTarget, adapter, conversationId, known, assignmentTable }: TurnPlan,
   compaction?: CompactionPort,
 ): AgentLoop {
   // 能力段按已注册的工具名过滤：shell、任务派发、编排、外部工具都按通道注册。
@@ -170,7 +174,7 @@ export function makeLoop(
     adapter.spec,
     session.opts.extraSystem,
   )
-  const providerName = resolveModel(session.opts.config, target)?.provider
+  const providerName = resolvedTarget?.provider
   return new AgentLoop({
     adapter,
     ...(providerName ? { providerName } : {}),

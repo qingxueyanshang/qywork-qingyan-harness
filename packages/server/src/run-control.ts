@@ -56,6 +56,7 @@ import {
   requestPersistence,
   resolveModel,
   Session,
+  settleRunCharges,
 } from '@qywork/runtime'
 import {
   createGoal,
@@ -1005,11 +1006,13 @@ async function compactReserved(
    * 窗口与密度取自同一份 spec：两个数需要相互比较，取自两份 spec 会形成两份账。
    */
   let adapter: LlmAdapter
+  let profile: ProviderProfile
   let providerName: string
   let compactPercent: number
   let idleMinTokens: number | undefined
   try {
-    adapter = buildAdapter(summaryProfile(deps, conversationId))
+    profile = summaryProfile(deps, conversationId)
+    adapter = buildAdapter(profile)
     if (!conversation.provider) throw new Error('该会话未记录所属接口，请重新选择模型后继续')
     providerName = conversation.provider
     // 按当前设置解析：手动压缩在两轮之间执行，与下一轮使用同一比例。
@@ -1265,7 +1268,10 @@ async function compactReserved(
   } finally {
     clearInterval(heartbeat)
     // 与普通轮次一样只在结束时记录一次用量；请求明细与长期费用账各自保持原有职责。
-    if (usageProvider !== null && run.usage.turns.length > 0) {
+    if (usageProvider !== null && providerName === CLOUD_PROVIDER) {
+      await settleRunCharges(deps.store, runId, profile, run.usage)
+    }
+    if (usageProvider !== null && (run.usage.turns.length > 0 || run.usage.cost > 0)) {
       recordUsage(deps.store, {
         kind: 'run',
         runId,

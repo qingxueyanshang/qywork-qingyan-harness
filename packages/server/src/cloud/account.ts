@@ -143,8 +143,7 @@ function chatNames(m: CatalogModel) {
 
 /**
  * 云端型号在配置中的形状：带后台填写的显示名称，协议与默认协议不同时带 `kind`，价格记为积分，与账号余额同一单位。
- * 云端按官方价计价、且本机模型库有该型号单价时只写倍率：运行面板按模型库的长上下文分档计算，与云端扣费一致。
- * 其余写单价。
+ * 本机有官方价时只写倍率，其余写单价。价格用于展示报价，实际消费取自云端结算。
  */
 function storedModels(list: readonly CatalogModel[]): Record<string, StoredModel> {
   const models: Record<string, StoredModel> = {}

@@ -1,0 +1,175 @@
+/** 覆盖会话与画布的真实 HTTP 调用、工具迟报、实扣归属和自接接口计价。 */
+import { expect, test } from 'bun:test'
+import { mkdtemp, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { CLOUD_REQUEST_ID_HEADER } from '@qywork/ai'
+import { type AgentEvent, CLOUD_PROVIDER, type MediaSpend } from '@qywork/core'
+import { ContentStore, getRun, listProviderRequests, Store, usageTotals } from '@qywork/store'
+import type { QyConfig } from '../config.ts'
+import { makeMediaPort } from '../media.ts'
+import { Session } from '../session.ts'
+
+const model = 'gpt-5'
+function config(baseUrl: string, provider: string): QyConfig {
+  return {
+    active: { provider, model },
+    providers: {
+      [provider]: {
+        kind: 'openai_responses',
+        baseUrl,
+        apiKey: 'fixture',
+        models: {
+          [model]: {
+            price: { currency: 'CREDIT', input: 100, output: 100, cacheRead: 0, cacheWrite: 0 },
+          },
+        },
+      },
+    },
+  }
+}
+
+function response(id: string, call = false) {
+  const item = {
+    type: 'function_call',
+    id: 'fc_test',
+    name: 'read_file',
+    status: 'completed',
+    call_id: 'call_test',
+    arguments: '{"path":"a.txt"}',
+  }
+  const events = [
+    call
+      ? { type: 'response.output_item.done', item, output_index: 0 }
+      : {
+          type: 'response.output_text.delta',
+          delta: '<!doctype html><html><head></head><body>结果</body></html>',
+          output_index: 0,
+          item_id: 'msg_test',
+        },
+    {
+      type: 'response.completed',
+      response: {
+        id: 'resp_test',
+        status: 'completed',
+        output: call ? [item] : [],
+        usage: { input_tokens: 5000, output_tokens: 10, ...(call ? { estimated: true } : {}) },
+      },
+    },
+  ]
+  return new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(''), {
+    headers: {
+      'content-type': 'text/event-stream',
+      [CLOUD_REQUEST_ID_HEADER]: id,
+      'x-usage-lookup': 'responses-v1',
+    },
+  })
+}
+
+test('平台工具迟报与普通请求在收尾时批量核对，只复查未结算项，事件与账本金额相同', async () => {
+  const batches: string[][] = []
+  let posts = 0
+  const gateway = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    async fetch(req) {
+      const path = new URL(req.url).pathname
+      if (path === '/v1/requests/charges') {
+        if (req.headers.get('authorization') !== 'Bearer fixture')
+          return new Response(null, { status: 401 })
+        batches.push(((await req.json()) as string[]).sort())
+        return Response.json(
+          batches.length === 1
+            ? [
+                { id: 'rq_2', micro: 0 },
+                { id: 'rq_other', micro: 999999 },
+              ]
+            : [
+                { id: 'rq_1', micro: 10302 },
+                { id: 'rq_1', micro: 10302 },
+              ],
+        )
+      }
+      if (path === '/v1/responses/resp_test/usage') {
+        return Response.json({
+          id: 'resp_test',
+          usage: {
+            input_tokens: 5000,
+            output_tokens: 12,
+            input_tokens_details: { cached_tokens: 4500 },
+          },
+        })
+      }
+      return response(`rq_${++posts}`, posts === 1)
+    },
+  })
+  const store = new Store({ path: ':memory:' })
+  const root = await mkdtemp(join(tmpdir(), 'qywork-charge-'))
+  await writeFile(join(root, 'a.txt'), '完成')
+  const session = new Session({
+    content: new ContentStore(':memory:'),
+    store,
+    workspaceRoot: root,
+    config: config(gateway.url.origin, CLOUD_PROVIDER),
+    signal: new AbortController().signal,
+    allowedTools: ['read_file'],
+  })
+  try {
+    const events: AgentEvent[] = []
+    for await (const e of session.ask('读取 a.txt')) {
+      if (e.type === 'usage') expect(e.usage.cost).toBe(0)
+      events.push(e)
+    }
+    const end = events.find((e) => e.type === 'run.finished')
+    if (!end || end.status !== 'done')
+      throw new Error(JSON.stringify(events.filter((e) => e.type === 'run.error')))
+    expect(posts).toBe(2)
+    expect(batches).toEqual([['rq_1', 'rq_2'], ['rq_1']])
+    const rows = listProviderRequests(store, end.runId)
+    expect(end.usage.turns.map((t) => t.cloudAttemptId)).toEqual(rows.map((r) => r.id))
+    expect(end.usage.turns.map((t) => t.costUsd)).toEqual([0.010302, 0])
+    expect(end.usage.cachedTokens).toBe(4500)
+    expect(end.usage.cost).toBe(0.010302)
+    expect(getRun(store, end.runId)?.usage.cost).toBe(0.010302)
+    expect(usageTotals(store).cost).toEqual({ CREDIT: 0.010302 })
+  } finally {
+    await session.dispose()
+    store.close()
+    await gateway.stop(true)
+  }
+})
+
+test('文本和页面均以平台扣款为准，查询失败不重新生成，同币种的自接接口按配置价格计费', async () => {
+  let calls = 0
+  const batches: string[][] = []
+  const gateway = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    async fetch(req) {
+      if (new URL(req.url).pathname === '/v1/requests/charges') {
+        batches.push((await req.json()) as string[])
+        return calls === 3
+          ? new Response(null, { status: 503 })
+          : Response.json([{ id: `rq_${calls}`, micro: 10302 }])
+      }
+      return response(`rq_${++calls}`)
+    },
+  })
+  try {
+    const spends: MediaSpend[] = []
+    for (const type of ['text', 'art', 'text', 'text'] as const) {
+      const provider = calls === 3 ? 'self' : CLOUD_PROVIDER
+      const port = makeMediaPort(config(gateway.url.origin, provider), (s) => spends.push(s))
+      const result = await port.generate(
+        { type, prompt: '生成', inputs: [], params: {} },
+        new AbortController().signal,
+      )
+      if (!result.ok) throw new Error(result.message)
+    }
+    expect(calls).toBe(4)
+    expect(batches).toEqual([['rq_1'], ['rq_2'], ['rq_3']])
+    expect(spends.map((s) => s.cost)).toEqual([0.010302, 0.010302, 0, 0.501])
+  } finally {
+    await gateway.stop(true)
+  }
+})

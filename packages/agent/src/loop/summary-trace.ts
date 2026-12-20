@@ -93,7 +93,7 @@ export function createSummaryTrace(
       const settledTurn = requestTurns.get(requestId) ?? turnIndex
       requestTurns.delete(requestId)
       if (u) {
-        mergeUsage(usage, u, requestAdapter, settledTurn)
+        mergeUsage(usage, u, requestAdapter, settledTurn, trace.cloud ? requestId : undefined)
         persist.saveUsage(runId, usage)
         trace.merged = true
       }

@@ -86,7 +86,14 @@ export class DeferredUsage {
       if (item.result === undefined && !final) continue
       this.pending.delete(requestId)
       const { usage, input, adapter, persist } = run
-      mergeUsage(usage, item.result ?? item.fallback, adapter, item.index, item.at)
+      mergeUsage(
+        usage,
+        item.result ?? item.fallback,
+        adapter,
+        item.index,
+        run.cloud ? requestId : undefined,
+        item.at,
+      )
       const turn = usage.turns.at(-1)!
       // 迟报可晚于后续请求；状态栏始终取请求顺序中的最后一笔。
       if ((usage.turns.at(-2)?.turnIndex ?? -1) > item.index) {

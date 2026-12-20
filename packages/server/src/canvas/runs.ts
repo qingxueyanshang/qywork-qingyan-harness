@@ -599,7 +599,9 @@ export class CanvasRuns {
         onRetry: (retry) => this.retrying(entry, rel, nodeId, retry),
         onDownload: (received, total) => this.downloading(entry, rel, nodeId, received, total),
         onSpend: (spend) => {
-          facts.cost = spend.cost
+          // 视频读取可使同一次文本或页面生成产生多笔扣款。
+          const total = (facts.cost ?? 0) + spend.cost
+          facts.cost = spend.currency === 'CREDIT' ? Math.round(total * 1e6) / 1e6 : total
           facts.currency = spend.currency
         },
         logFields: { canvas: rel, node: nodeId },

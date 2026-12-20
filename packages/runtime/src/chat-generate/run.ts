@@ -35,6 +35,7 @@ import {
 import {
   CHAT_MENTION,
   type ChatOutput,
+  CLOUD_PROVIDER,
   log,
   type MediaSpend,
   modelMention,
@@ -49,6 +50,7 @@ import {
   releaseMediaRun,
   sampleVideoFrames,
 } from '@qywork/tools'
+import { generationCharge } from '../billing/charges.ts'
 import {
   collectSecrets,
   type ModelRef,
@@ -231,8 +233,10 @@ export async function runChatGeneration(
   if (!target.apiKey && !isLocalEndpoint(target.baseUrl)) {
     return { ok: false, message: `接口 ${target.provider} 未配置 API Key，请在设置 → 模型中填写` }
   }
+  const profile = resolvedProfile(target)
+  const cloud = target.provider === CLOUD_PROVIDER
   const adapter = buildAdapter({
-    ...resolvedProfile(target),
+    ...profile,
     ...videoReaderFor(deps.office, call.workspaceRoot, config, signal),
   })
   const videos = new Map<MediaInput, ContentBlock[]>()
@@ -279,10 +283,13 @@ export async function runChatGeneration(
     try {
       const granted = await sendLimiter.acquire(sendLane(adapter), signal)
       release = granted
+      let cloudId: string | undefined
       for await (const ev of adapter.stream(req)) {
-        if (ev.type === 'text_delta') text += ev.delta
+        if (ev.type === 'response_started') cloudId = ev.cloudRequestId
+        else if (ev.type === 'text_delta') text += ev.delta
         else if (ev.type === 'usage') {
-          // 视频读取可产生多次请求。每笔独立选取价格档位，后续中止不撤销已收到的用量。
+          // 视频读取可产生多次请求。每次只记录本次响应的消耗。
+          const at = Date.now()
           receivedUsage = true
           const spend: MediaSpend = {
             kind: adapter.kind,
@@ -290,9 +297,11 @@ export async function runChatGeneration(
             model: target.model,
             output,
             quantity: ev.usage.outputTokens,
-            cost: computeCost(adapter.spec, ev.usage),
-            currency: adapter.spec.pricing.currency ?? 'USD',
-            at: Date.now(),
+            cost: cloud
+              ? ((await generationCharge(profile, cloudId)) ?? 0)
+              : computeCost(adapter.spec, ev.usage, at),
+            currency: cloud ? 'CREDIT' : (adapter.spec.pricing.currency ?? 'USD'),
+            at,
           }
           onSpend?.(spend)
           call.onSpend?.(spend)

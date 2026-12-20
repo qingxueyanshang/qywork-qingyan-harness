@@ -21,7 +21,7 @@ import type {
   RunContextSegment,
   Step,
 } from '@qywork/core'
-import { isNoticeStep } from '@qywork/core'
+import { formatCosts, isNoticeStep, runCosts } from '@qywork/core'
 import {
   type ContentStore,
   currentGoal,
@@ -446,17 +446,18 @@ function toMarkdown(bundle: ArchiveBundle, opts: ArchiveOptions): string {
     `- 导出于 ${iso(bundle.exportedAt)}`,
   )
 
-  const totals = bundle.runs.reduce(
-    (a, r) => ({
-      cost: a.cost + r.usage.cost,
-      input: a.input + r.usage.inputTokens,
-      output: a.output + r.usage.outputTokens,
-    }),
-    { cost: 0, input: 0, output: 0 },
-  )
-  out.push(
-    `- ${bundle.runs.length} 轮 · 入 ${totals.input} 出 ${totals.output} · $${totals.cost.toFixed(4)}`,
-  )
+  const costs: Record<string, number> = {}
+  let input = 0
+  let output = 0
+  for (const { usage } of bundle.runs) {
+    input += usage.inputTokens
+    output += usage.outputTokens
+    for (const [currency, amount] of Object.entries(runCosts(usage))) {
+      costs[currency] = (costs[currency] ?? 0) + amount
+    }
+  }
+  const amount = Object.keys(costs).length ? ` · ${formatCosts(costs)}` : ''
+  out.push(`- ${bundle.runs.length} 轮 · 入 ${input} 出 ${output}${amount}`)
 
   // 压缩过的会话必须在开头注明：导出的历史与模型取得的历史不同，
   // 不注明时，模型遗忘前文的原因将无从查明。
