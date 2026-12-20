@@ -6,9 +6,9 @@
  * - 只有 assistant 正文（text）打断分组。连续的工具调用，无论 kind，
  *   也无论是否属于同一个 provider batch，都归并为一张工具组卡片。一轮执行数十个工具是常态，
  *   平铺时正文被大量工具行分隔，难以连续阅读。
- * - thinking 不拆分工具组：位于首尾工具之间的思考进入工具组（展开后按顺序穿插），
- *   工具组之前与之后的思考单独成条。末尾的思考尤其不得并入工具折叠：它是回答正文之前的思考，
- *   折叠后用户无法找到。
+ * - thinking 不属于工具组：思考条单独成行，并拆开两侧的工具（各自按连续工具段分组）。
+ *   组卡收起时组内内容不可见，思考并入组后用户看不到模型思考；
+ *   工具组之前与之后的思考同样单独成条。
  * - 少于 2 个工具时不生成工具组卡片：为单个工具添加折叠只会多一次点击。
  * - 派发任务的两个工具不进入工具组（见 `isDelegateCardItem`）。
  */
@@ -57,35 +57,24 @@ export function buildRenderItems(transcript: TranscriptItem[]): RenderItem[] {
 
   const flush = () => {
     if (segment.length === 0) return
-
-    const toolCount = segment.filter((m) => m.kind === 'tool').length
-    if (toolCount < 2) {
-      for (const m of segment) {
-        out.push({ kind: m.kind === 'tool' ? 'tool' : 'thinking', id: m.id, item: m })
+    /*
+     * 思考条单独成行，并拆开两侧的工具：各自按连续工具段分组。
+     * 连续工具段 2 个及以上生成组卡，1 个按单工具行显示（不为单个工具加折叠）。
+     */
+    let run: TranscriptItem[] = []
+    const flushRun = () => {
+      if (run.length === 1) out.push({ kind: 'tool', id: run[0]!.id, item: run[0]! })
+      else if (run.length > 1) out.push({ kind: 'group', id: run[0]!.id, members: run })
+      run = []
+    }
+    for (const m of segment) {
+      if (m.kind === 'tool') run.push(m)
+      else {
+        flushRun()
+        out.push({ kind: 'thinking', id: m.id, item: m })
       }
-      segment = []
-      return
     }
-
-    let first = -1
-    let last = -1
-    segment.forEach((m, i) => {
-      if (m.kind === 'tool') {
-        if (first < 0) first = i
-        last = i
-      }
-    })
-
-    // 工具组之前的思考单独成条。
-    for (let i = 0; i < first; i++) {
-      out.push({ kind: 'thinking', id: segment[i]!.id, item: segment[i]! })
-    }
-    const middle = segment.slice(first, last + 1)
-    out.push({ kind: 'group', id: middle[0]!.id, members: middle })
-    // 工具组之后的思考同样单独成条，不并入折叠。
-    for (let i = last + 1; i < segment.length; i++) {
-      out.push({ kind: 'thinking', id: segment[i]!.id, item: segment[i]! })
-    }
+    flushRun()
     segment = []
   }
 

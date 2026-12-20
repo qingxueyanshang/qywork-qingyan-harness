@@ -21,9 +21,22 @@ export function ThinkingFold(props: { item: TranscriptItem }) {
     return streaming() ? '思考中' : '已思考'
   }
   /*
+   * 思考条不并入工具组（`render-items.ts`），单独成行。流式输出时自动展开（跳出），
+   * 结束后自动收起（收敛）；本列最后一条思考不自动收起：它是回答正文之前的思考，
+   * 收起后要再展开才能看到。
+   */
+  const lastThinking = createMemo(() => {
+    const items = row.items()
+    for (let i = items.length - 1; i >= 0; i--) {
+      const it = items[i]!
+      if (it.kind === 'thinking') return it.id === props.item.id
+    }
+    return false
+  })
+
+  /*
    * 折叠状态的摘要。定稿后只取开头一段再合并空白：整段思考可达数万字，每帧扫描全文会使耗时随长度增长。
-   * 流式输出时取末尾一段：开头在输出期间不变，折叠的条目只有静态的「思考中」，
-   * 看不出文字仍在增长；末尾的片段随输出更新，能一直看到在流。
+   * 流式输出时取末尾一段：开头在输出期间不变，尾部片段随输出更新，能一直看到在流。
    */
   const preview = () =>
     streaming()
@@ -53,6 +66,7 @@ export function ThinkingFold(props: { item: TranscriptItem }) {
       id={foldKey('thinking', props.item.id)}
       dim
       flow={streaming()}
+      live={streaming() || lastThinking()}
       label={
         preview() ? (
           <>

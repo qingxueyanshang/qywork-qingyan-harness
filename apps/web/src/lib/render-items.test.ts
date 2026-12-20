@@ -149,11 +149,17 @@ describe('分组规则', () => {
     expect(kinds(buildRenderItems([tool('a.ts'), tool('b.ts')]))).toEqual(['group'])
   })
 
-  test('thinking 不拆分工具组：位于首尾工具之间的思考进入工具组', () => {
+  test('thinking 不属于工具组：单独成条，并拆开两侧的工具组', () => {
     const out = buildRenderItems([tool('a'), item('thinking', { text: '想' }), tool('b')])
-    expect(kinds(out)).toEqual(['group'])
-    expect(out[0]).toMatchObject({ kind: 'group' })
-    if (out[0]?.kind === 'group') expect(out[0].members).toHaveLength(3)
+    expect(kinds(out)).toEqual(['tool', 'thinking', 'tool'])
+    const split = buildRenderItems([
+      tool('a'),
+      tool('b'),
+      item('thinking', { text: '想' }),
+      tool('c'),
+      tool('d'),
+    ])
+    expect(kinds(split)).toEqual(['group', 'thinking', 'group'])
   })
 
   test('工具组之前的思考单独成条', () => {
