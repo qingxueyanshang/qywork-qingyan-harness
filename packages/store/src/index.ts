@@ -167,6 +167,7 @@ export { latestTodos } from './todos.ts'
 export { isStoredToolImage, loadToolImages, type StoredToolImage } from './tool-images.ts'
 // 花费账本
 export {
+  fillRunCharges,
   type GroupBy,
   mediaTaskUsage,
   recordMediaUsage,

@@ -18,7 +18,7 @@ import type {
 } from '@qywork/core'
 import { log, newUsageId } from '@qywork/core'
 import type { Store } from './db.ts'
-import { appendRunMedia } from './repos/runs.ts'
+import { appendRunMedia, getRun, updateRunUsage } from './repos/runs.ts'
 
 export interface UsageEntry {
   kind: UsageKind
@@ -92,6 +92,29 @@ export function recordUsage(store: Store, entry: UsageEntry, id = newUsageId()):
     }
     return false
   }
+}
+
+/** 仅补齐收尾时未收到的扣款。没有尝试编号的历史估价不据此改写，已清理的账目不重建。 */
+export function fillRunCharges(
+  store: Store,
+  id: string,
+  cost: number,
+  requests: Record<string, number>,
+): void {
+  const run = getRun(store, id as RunId)
+  if (!run?.finishedAt || run.usage.currency !== 'CREDIT') return
+  const pending = run.usage.turns.filter((t) => t.cloudAttemptId && t.costUsd === null)
+  if (!pending.length || pending.some((t) => requests[t.cloudAttemptId!] === undefined)) return
+  for (const t of pending) t.costUsd = requests[t.cloudAttemptId!]!
+  run.usage.cost = cost
+  store.tx(() => {
+    updateRunUsage(store, run.id, run.usage)
+    store.db
+      .query(
+        "UPDATE usage_ledger SET cost = ? WHERE kind = 'run' AND run_id = ? AND currency = 'CREDIT'",
+      )
+      .run(cost, id)
+  })
 }
 
 interface MediaOwner {

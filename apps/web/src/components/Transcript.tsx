@@ -1,6 +1,7 @@
 import type { JSX } from 'solid-js'
 import {
   createComputed,
+  createEffect,
   createMemo,
   createResource,
   createSignal,
@@ -8,7 +9,11 @@ import {
   onCleanup,
   Show,
 } from 'solid-js'
-import { readConversationUsage, SettledRuns } from '../lib/conversation-usage.ts'
+import {
+  onConversationUsage,
+  readConversationUsage,
+  SettledRuns,
+} from '../lib/conversation-usage.ts'
 import { delegationStatus } from '../lib/render-items.ts'
 import { createHeld, loaded } from '../lib/resource.ts'
 import {
@@ -48,7 +53,7 @@ export function ConversationStream(props: {
   const switching = () => main() && props.conversationId !== state.activeConversation
   // 慢请求才显示进度条，本机一两帧内完成的切换不闪动。
   const slow = createHeld(switching, () => !switching())
-  const [charges] = createResource(
+  const [charges, { mutate, refetch }] = createResource(
     () => {
       const id = props.conversationId
       if (!id) return false
@@ -67,6 +72,28 @@ export function ConversationStream(props: {
     },
     async (key) => (await readConversationUsage(key.split(':')[0]!)).cloud?.runs,
   )
+  onConversationUsage(
+    () => props.conversationId,
+    (data) => {
+      if (!charges.loading) mutate(data.cloud?.runs)
+    },
+  )
+  // 只在云端迟报窗口内复查当前会话尚无实扣的收尾条，不延长轮次的执行时间。
+  createEffect(() => {
+    if (charges.loading || switching()) return
+    const amounts = loaded(charges)
+    const pending = props.items.findLast(
+      ({ run }) =>
+        run?.endedAt != null &&
+        amounts?.[run.runId] === undefined &&
+        run.usage?.turns.some((t) => t.cloudAttemptId && t.costUsd === null),
+    )?.run
+    if (!pending?.endedAt) return
+    const elapsed = Math.max(0, Date.now() - pending.endedAt)
+    if (elapsed >= 180_000) return
+    const timer = setTimeout(() => void refetch(), Math.min(30_000, 3000 + elapsed / 2))
+    onCleanup(() => clearTimeout(timer))
+  })
   /*
    * 换为另一条会话的正文后，第一帧完整渲染全部条目（`.settling` 取消 `content-visibility`），绘制之后恢复。
    * 不要去掉：新条目尚无记住的高度，按 80px 占位参与布局，底部跟随在同一帧内把视口移到底部，

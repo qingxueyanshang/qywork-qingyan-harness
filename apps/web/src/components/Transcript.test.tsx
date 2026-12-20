@@ -99,6 +99,69 @@ async function resetStore() {
   })
 }
 
+test('运行面板取得迟报实扣时，已显示的对话收尾条同步更新，不必重新打开会话', async () => {
+  const store = await import('../lib/store/index.ts')
+  const { render } = await import('solid-js/web')
+  const { Transcript } = await import('./Transcript.tsx')
+  const { readConversationUsage } = await import('../lib/conversation-usage.ts')
+  const id = 'cv_late_charge'
+  const original = store.client.api
+  let amount: number | undefined
+  let reads = 0
+  ;(store.client as unknown as { api: () => Promise<unknown> }).api = async () => {
+    reads++
+    return {
+      totals: { cost: {} },
+      entries: [],
+      cloud: { runs: amount === undefined ? {} : { rn_late: amount }, requests: {} },
+    }
+  }
+  store.openView(id)
+  store.setState({ activeConversation: id })
+  store.setState('views', id, 'transcript', [
+    {
+      id: 'run_rn_late',
+      kind: 'run',
+      text: '',
+      run: {
+        runId: 'rn_late',
+        stopReason: 'completed',
+        startedAt: 1,
+        endedAt: 2,
+        errorMessage: null,
+        usage: {
+          currency: 'CREDIT',
+          cost: 0,
+          inputTokens: 100,
+          outputTokens: 10,
+          cachedTokens: 0,
+          cacheWriteTokens: 0,
+          reasoningTokens: 0,
+          turns: [],
+        },
+      },
+    },
+  ])
+  const host = document.createElement('div')
+  document.body.append(host)
+  const dispose = render(() => <Transcript />, host)
+  try {
+    await until(() => reads > 0 && !!host.querySelector('.run-strip'), '首次读取完成')
+    expect(host.querySelector('.run-cost')).toBeNull()
+    amount = 0.65
+    await readConversationUsage('cv_other')
+    expect(host.querySelector('.run-cost')).toBeNull()
+    await readConversationUsage(id)
+    expect(host.querySelector('.run-cost')?.textContent).toBe('0.65 积分')
+  } finally {
+    dispose()
+    host.remove()
+    store.client.api = original
+    store.dropView(id)
+    store.setState({ activeConversation: null })
+  }
+})
+
 function resize(target: Element, height = 0) {
   resizeCallbacks.get(target)?.(
     [{ target, contentRect: { height } } as ResizeObserverEntry],

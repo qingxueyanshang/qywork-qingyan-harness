@@ -1,7 +1,7 @@
-/** 会话费用只读投影。云端结算替换模型费用，不改写本机收到的用量、生成费用或自接接口的账目。 */
+/** 会话费用按云端结算核对。只回填尚未确认的模型扣款，不改写用量、生成费用或自接接口的账目。 */
 import { CLOUD_PROVIDER, type ConversationId, type ConversationUsageResponse } from '@qywork/core'
 import { readCharges } from '@qywork/runtime'
-import { type Store, usageEntries, usageTotals } from '@qywork/store'
+import { fillRunCharges, type Store, usageEntries, usageTotals } from '@qywork/store'
 import type { CloudAccount } from './account.ts'
 
 interface Attempt {
@@ -89,8 +89,14 @@ export async function conversationUsage(
   }
   for (const entry of data.entries) {
     if (entry.kind !== 'run' || !entry.runId || !micro.has(entry.runId)) continue
-    if (entry.currency === 'CREDIT') total -= Math.round(entry.cost * 1e6)
-    entry.cost = runs[entry.runId]!
+    const amount = runs[entry.runId]!
+    if (entry.currency === 'CREDIT') {
+      total -= Math.round(entry.cost * 1e6)
+      if (entry.cost === 0 && finished.has(entry.runId)) {
+        fillRunCharges(store, entry.runId, amount, requests)
+      }
+    }
+    entry.cost = amount
     entry.currency = 'CREDIT'
   }
   data.totals.cost.CREDIT = total / 1e6

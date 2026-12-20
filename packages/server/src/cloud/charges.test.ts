@@ -11,16 +11,99 @@ import {
   createConversation,
   createRun,
   finishRun,
+  getRun,
   markProviderRequestHeaders,
   markProviderRequestSent,
   openProviderRequest,
   recordUsage,
   Store,
   settleProviderRequest,
+  updateRunUsage,
   upsertWorkspace,
   usageTotals,
 } from '@qywork/store'
 import { conversationUsage } from './charges.ts'
+
+test('收尾后迟到的实扣在收齐时回填，离线读取和导出沿用同一金额', async () => {
+  const store = new Store({ path: ':memory:' })
+  try {
+    const workspaceId = upsertWorkspace(store, '/tmp/late', 'late').id
+    const model = { workspaceId, provider: CLOUD_PROVIDER, model: 'm' }
+    const conversationId = createConversation(store, model).id
+    const run = createRun(store, {
+      ...model,
+      conversationId,
+      userMessageId: null,
+      messageIdUpperBound: null,
+      clientRequestId: crypto.randomUUID(),
+      contextSnapshot: [],
+    })
+    for (const turnIndex of [0, 1]) {
+      const { id } = openProviderRequest(store, {
+        runId: run.id,
+        turnIndex,
+        retryIndex: 0,
+        model: 'm',
+        providerName: CLOUD_PROVIDER,
+        measuredInputTokens: 50,
+        sentCategories: emptyBreakdown(),
+        omittedCategories: emptyOmitted(),
+        payloadHash: 's',
+      })
+      markProviderRequestSent(store, id)
+      markProviderRequestHeaders(store, id, Date.now(), `rq_${turnIndex}`)
+      settleProviderRequest(store, id, 'received', null)
+      run.usage.turns.push({
+        cloudAttemptId: id,
+        turnIndex,
+        input: 50,
+        output: 1,
+        cached: 0,
+        cacheWrite: 0,
+        reasoning: 0,
+        source: 'provider',
+        usageStatus: 'ok',
+        costUsd: null,
+        at: Date.now(),
+      })
+    }
+    run.usage.currency = 'CREDIT'
+    run.usage.inputTokens = 100
+    updateRunUsage(store, run.id, run.usage)
+    finishRun(store, run.id, { status: 'done', stopReason: 'completed' })
+    const entry = {
+      ...model,
+      conversationId,
+      runId: run.id,
+      inputTokens: 100,
+      outputTokens: 2,
+      currency: 'CREDIT' as const,
+    }
+    recordUsage(store, { ...entry, kind: 'run', cost: 0 })
+    recordUsage(store, { ...entry, kind: 'media', cost: 0.1 })
+    const rows = [{ id: 'rq_0', micro: 650001 }]
+    const read = () =>
+      conversationUsage(store, conversationId, {
+        async call<T>() {
+          return rows as T
+        },
+      })
+    expect((await read()).cloud?.runs[run.id]).toBeUndefined()
+    expect(getRun(store, run.id)?.usage.cost).toBe(0)
+    rows.push({ id: 'rq_1', micro: 0 })
+    expect((await read()).cloud?.runs[run.id]).toBe(0.650001)
+    expect((await read()).totals.cost.CREDIT).toBe(0.750001)
+    const saved = getRun(store, run.id)!.usage
+    expect(saved.cost).toBe(0.650001)
+    expect(saved.turns.map((t) => t.costUsd)).toEqual([0.650001, 0])
+    expect(saved.inputTokens).toBe(100)
+    const offline = await conversationUsage(store, conversationId, null)
+    expect(offline.totals.cost.CREDIT).toBeCloseTo(0.750001, 6)
+    expect(offline.entries).toHaveLength(2)
+  } finally {
+    store.close()
+  }
+})
 
 test('会话金额只替换本会话与子会话的云端模型费用，断流重发分开结算', async () => {
   const store = new Store({ path: ':memory:' })

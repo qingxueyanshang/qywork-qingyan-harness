@@ -7,7 +7,11 @@ import type {
   UsageTotals,
 } from '@qywork/core'
 import { createMemo, createResource, Show } from 'solid-js'
-import { readConversationUsage, settledUsage } from '../lib/conversation-usage.ts'
+import {
+  onConversationUsage,
+  readConversationUsage,
+  settledUsage,
+} from '../lib/conversation-usage.ts'
 import { createRefreshKey, loaded, suspendUntil } from '../lib/resource.ts'
 import { sessionSignal } from '../lib/session.ts'
 import { client, ledgerRevision, state } from '../lib/store/index.ts'
@@ -45,12 +49,18 @@ export default function RunDetails() {
       ? { runs: [] as Run[], childRuns: [] as ConversationRunsResponse['childRuns'] }
       : await client.api<ConversationRunsResponse>(`/api/conversations/${k.scope}/runs`),
   )
-  const [ledger, { refetch: refetchLedger }] = createResource(
+  const [ledger, { refetch: refetchLedger, mutate }] = createResource(
     key,
     async (k): Promise<ConversationUsageResponse> =>
       k.scope === null
         ? { totals: emptyTotals(), entries: [] as UsageLedgerRow[] }
         : await readConversationUsage(k.scope),
+  )
+  onConversationUsage(
+    () => key().scope,
+    (data) => {
+      if (!ledger.loading) mutate(data)
+    },
   )
   suspendUntil(() => !runData.loading && !ledger.loading)
   const monitor = createRunMonitor(key)
