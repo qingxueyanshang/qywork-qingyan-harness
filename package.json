@@ -1,6 +1,6 @@
 {
   "name": "qywork",
-  "version": "0.4.24",
+  "version": "0.4.25",
   "private": true,
   "type": "module",
   "description": "QyWork：支持多模型接入与多 Agent 协作的轻量化 Agent Harness，源码公开",
