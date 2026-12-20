@@ -4627,7 +4627,7 @@ describe('运行中的条目自动展开、结束后收起', () => {
     }
   })
 
-  test('思考流式时自动展开，标签取末尾一段并带光标；最后一条思考不收起', async () => {
+  test('折叠的思考流式时标签取末尾一段并带光标，定稿后取开头一段；不自动展开', async () => {
     const { createSignal } = await import('solid-js')
     const { render } = await import('solid-js/web')
     const { TranscriptRows } = await import('./transcript/TranscriptRows.tsx')
@@ -4642,47 +4642,16 @@ describe('运行中的条目自动展开、结束后收起', () => {
     )
     try {
       const label = () => host.querySelector('.fold-label')!.textContent ?? ''
-      const details = () => host.querySelector<HTMLDetailsElement>('details.fold')!
       expect(label()).toContain('思考中')
       expect(label()).toContain('尾部的字')
       expect(label()).not.toContain('开头的字')
       expect(host.querySelector('.fold-caret')).not.toBeNull()
-      await until(
-        () => details().open && host.querySelector('.fold-clip.open') !== null,
-        '流式思考自动展开',
-      )
+      // 思考不自动展开（方案：思考只做流式效果）。
+      expect(host.querySelector<HTMLDetailsElement>('details.fold')!.open).toBe(false)
       setLive(false)
       await until(() => label().includes('已思考'), '定稿后的标签')
       expect(label()).toContain('开头的字')
       expect(host.querySelector('.fold-caret')).toBeNull()
-      // 本列最后一条思考不自动收起。
-      await new Promise((resolve) => setTimeout(resolve, 600))
-      expect(details().open).toBe(true)
-    } finally {
-      dispose()
-      host.remove()
-    }
-  })
-
-  test('非最后一条的思考结束后自动收起', async () => {
-    const { createSignal } = await import('solid-js')
-    const { render } = await import('solid-js/web')
-    const { TranscriptRows } = await import('./transcript/TranscriptRows.tsx')
-    const thinking = (id: string, text: string) => ({ id, kind: 'thinking', text })
-    const [items, setItems] = createSignal([thinking('st_think_one', '先想的一段')])
-    const host = document.createElement('div')
-    document.body.append(host)
-    const dispose = render(
-      () => <TranscriptRows items={items() as never} live={() => true} />,
-      host as unknown as HTMLElement,
-    )
-    try {
-      const folds = () => [...host.querySelectorAll<HTMLDetailsElement>('details.fold')]
-      await until(() => folds()[0]?.open === true, '首条思考流式展开')
-      // 第二条思考开始：第一条不再是最后一条思考，结束后收起。
-      setItems([thinking('st_think_one', '先想的一段'), thinking('st_think_two', '再想一段')])
-      await until(() => folds()[0]?.open === false, '非最后一条思考收起')
-      expect(folds()[1]?.open).toBe(true)
     } finally {
       dispose()
       host.remove()

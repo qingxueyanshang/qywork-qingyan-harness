@@ -832,10 +832,12 @@
   }
 }
 
-/* 运行中的标签：一道高光从左到右扫过文字（DeepSeek 的「思考中」同款流动效果）。
-   只作用于 `.fold-label` 的文字；`background-clip: text` 把文字颜色设为透明，由渐变作画。
-   动画停用（减弱动效）时恢复纯文字颜色，避免静态的半明半暗。 */
-.fold-flow .fold-label {
+/* 运行中的标题行：整行文字上有一道高光从左往右扫过（DeepSeek 的「思考中」同款流动效果）。
+   作用于整个 `.fold-head` 的文字（标签、目标、增删行数、状态词）：背景只画在 `.fold-head` 上，
+   `background-clip: text` 把它裁到文字；`-webkit-text-fill-color: transparent` 作用于整棵子树，
+   子元素自身的 color 不再显示。`background-position` 沿 x 轴由 200% 到 -200%，渐变向左移，
+   光带自左向右扫过整行。动画停用（减弱动效）时恢复纯文字颜色，避免静态的半明半暗。 */
+.fold-flow .fold-head {
   background-image: linear-gradient(
     90deg,
     var(--text-tertiary) 0%,
@@ -845,12 +847,12 @@
   background-size: 200% 100%;
   background-clip: text;
   -webkit-background-clip: text;
-  color: transparent;
+  -webkit-text-fill-color: transparent;
   animation: fold-flow 1.8s linear infinite;
 }
-/* 标签里的光标用 currentColor 绘制，父元素颜色透明后需单独给回颜色。 */
-.fold-flow .fold-label .fold-caret {
-  color: var(--text-tertiary);
+/* 箭头是伪元素上的文字，随 text-fill-color 一并透明；单独给回颜色。 */
+.fold-flow .fold-head::after {
+  -webkit-text-fill-color: var(--text-tertiary);
 }
 @keyframes fold-flow {
   from {
@@ -861,9 +863,9 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .fold-flow .fold-label {
+  .fold-flow .fold-head {
     background-image: none;
-    color: inherit;
+    -webkit-text-fill-color: revert;
     animation: none;
   }
 }
