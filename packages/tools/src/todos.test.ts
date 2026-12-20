@@ -438,12 +438,17 @@ describe('提交的清单与本轮结束', () => {
     ]).get
     const items = [{ ...checked, status: 'in_progress' }]
     expect((await run(items, c)).r.noEffect).toBeUndefined()
-    expect((await run(items, c)).r).toMatchObject({ status: 'success', noEffect: true })
+    const repeated = (await run(items, c)).r
+    expect(repeated).toMatchObject({
+      status: 'success',
+      message: expect.stringContaining('清单未变化'),
+    })
+    expect(repeated.noEffect).toBeUndefined()
     expect((await run([checked], c)).r.noEffect).toBeUndefined()
     expect(emitted.map((list) => list[0]?.status)).toEqual(['in_progress', 'completed'])
   })
 
-  test('清单未变的连续提交按无进展周期判定，首次创建不计入重复', async () => {
+  test('清单未变的连续提交只回复未变化，不计入无进展，随后的修改照常生效', async () => {
     const todo = () => [call('write_todos', { todos: [{ ...checked, status: 'in_progress' }] })]
     const { tails, finished } = await runLoop([
       todo(),
@@ -453,8 +458,10 @@ describe('提交的清单与本轮结束', () => {
       [call('write_todos', { todos: [checked] })],
       null,
     ])
-    expect(tails[3]).toContain('连续两轮重复')
-    expect(finished.stopReason).toBe('no_progress')
+    expect(tails).toHaveLength(6)
+    expect(tails[2]).toContain('清单未变化')
+    expect(tails.some((tail) => tail.includes('连续两轮重复'))).toBe(false)
+    expect(finished.stopReason).toBe('completed')
   })
 
   test('待办和图片参数混填后，下一轮模型请求分别收到可用的重试参数', async () => {

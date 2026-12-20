@@ -136,13 +136,13 @@ export const writeTodosTool: ToolSpec = {
 
     const todos = parsed.todos
     // 账本保存原始参数，按相同规则归一化后再比较本轮清单。
+    // 清单未变化时不广播，也不标记 noEffect：重复提交常与仍在推进的工作交替出现，计入无进展会中止任务。
     const prior = ctx.port(TodoPort)?.read(ctx.runId as RunId)
     if (prior) {
       const previous = parseTodos(prior)
       if (previous.ok && Bun.deepEquals(previous.todos, todos)) {
         return {
           status: 'success',
-          noEffect: true,
           message: `清单未变化，无需重复提交。${progressLine(todos)}`,
           data: { todos },
         }
