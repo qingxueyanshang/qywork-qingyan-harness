@@ -149,17 +149,24 @@ describe('分组规则', () => {
     expect(kinds(buildRenderItems([tool('a.ts'), tool('b.ts')]))).toEqual(['group'])
   })
 
-  test('thinking 不属于工具组：单独成条，并拆开两侧的工具组', () => {
+  test('thinking 不拆分工具组：位于首尾工具之间的思考进入工具组', () => {
     const out = buildRenderItems([tool('a'), item('thinking', { text: '想' }), tool('b')])
-    expect(kinds(out)).toEqual(['tool', 'thinking', 'tool'])
-    const split = buildRenderItems([
-      tool('a'),
-      tool('b'),
-      item('thinking', { text: '想' }),
-      tool('c'),
-      tool('d'),
-    ])
-    expect(kinds(split)).toEqual(['group', 'thinking', 'group'])
+    expect(kinds(out)).toEqual(['group'])
+    expect(out[0]).toMatchObject({ kind: 'group' })
+    if (out[0]?.kind === 'group') {
+      expect(out[0].members.map((m) => m.kind)).toEqual(['tool', 'thinking', 'tool'])
+    }
+  })
+
+  test('本轮进行中末尾的段不归组，逐条显示；结束后重新投影归为折叠组卡', () => {
+    const input = [tool('a'), item('thinking', { text: '想' }), tool('b')]
+    expect(kinds(buildRenderItems(input, true))).toEqual(['tool', 'thinking', 'tool'])
+    expect(kinds(buildRenderItems(input, false))).toEqual(['group'])
+  })
+
+  test('本轮进行中下一块正文之后的旧段仍照常归组', () => {
+    const out = buildRenderItems([tool('a'), tool('b'), item('text'), tool('c')], true)
+    expect(kinds(out)).toEqual(['group', 'text', 'tool'])
   })
 
   test('工具组之前的思考单独成条', () => {
@@ -485,8 +492,10 @@ describe('分组标题文案', () => {
     )
   })
 
-  test('思考条目不参与分组标题统计', () => {
-    expect(groupTitle([tool('a.ts'), item('thinking'), tool('b.ts')])).toBe('文件读写 2 次')
+  test('分组标题计入思考次数', () => {
+    expect(groupTitle([tool('a.ts'), item('thinking'), tool('b.ts')])).toBe(
+      '文件读写 2 次，思考 1 次',
+    )
   })
 })
 

@@ -85,7 +85,8 @@ export function TranscriptRows(props: {
   live?: () => boolean
   generatingToolCall?: () => boolean
 }) {
-  const rows = keyedRows(() => buildRenderItems(props.items))
+  const live = () => (props.live ?? isRunning)()
+  const rows = keyedRows(() => buildRenderItems(props.items, live()))
   return (
     <RowStream.Provider
       value={{

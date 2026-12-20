@@ -4602,28 +4602,26 @@ describe('运行中的条目自动展开、结束后收起', () => {
     }
   })
 
-  test('工具组有成员运行时展开；本轮未结束且组仍是尾行时保持展开，后续内容出现后收起', async () => {
-    const { host, setItems, dispose } = await mount([
+  test('本轮进行中工具逐条显示不归组，结束后自动归组为折叠组卡并统计思考次数', async () => {
+    const { host, setItems, setLive, dispose } = await mount([
       tool('st_auto_g1', 'running'),
+      { id: 'st_auto_th', kind: 'thinking', text: '想' },
       tool('st_auto_g2', 'running'),
     ])
     try {
-      const group = () => host.querySelector<HTMLDetailsElement>('details.fold')!
-      await until(() => group().open, '工具组自动展开')
-      // 运行中的组卡标题同样有流动高光。
-      expect(group().classList.contains('fold-flow')).toBe(true)
-      // 两个工具都结束，但本轮仍在进行、组还是最后一行：不收。
-      setItems([tool('st_auto_g1', 'success'), tool('st_auto_g2', 'success')])
-      await new Promise((resolve) => setTimeout(resolve, 600))
-      expect(group().open).toBe(true)
-      // 后续正文出现后组不再是尾行，自动收起。
+      const rows = () => host.querySelectorAll<HTMLDetailsElement>('details.fold')
+      // 进行中：工具与思考逐条显示，不归组。
+      await until(() => rows().length === 3, '进行中逐条显示，不归组')
+      // 工具都完成、本轮结束：重新投影，自动归入一张折叠的组卡。
       setItems([
         tool('st_auto_g1', 'success'),
+        { id: 'st_auto_th', kind: 'thinking', text: '想' },
         tool('st_auto_g2', 'success'),
-        { id: 'st_auto_txt', kind: 'text', text: '完成' },
       ])
-      await until(() => group().open === false, '后续内容出现后工具组收起')
-      expect(group().classList.contains('fold-flow')).toBe(false)
+      setLive(false)
+      await until(() => rows().length === 1, '本轮结束后归为组卡')
+      expect(rows()[0]!.open).toBe(false)
+      expect(rows()[0]!.querySelector('.fold-label')?.textContent).toBe('命令执行 2 次，思考 1 次')
     } finally {
       dispose()
       host.remove()

@@ -6,9 +6,10 @@
  * - 只有 assistant 正文（text）打断分组。连续的工具调用，无论 kind，
  *   也无论是否属于同一个 provider batch，都归并为一张工具组卡片。一轮执行数十个工具是常态，
  *   平铺时正文被大量工具行分隔，难以连续阅读。
- * - thinking 不属于工具组：思考条单独成行，并拆开两侧的工具（各自按连续工具段分组）。
- *   组卡收起时组内内容不可见，思考并入组后用户看不到模型思考；
- *   工具组之前与之后的思考同样单独成条。
+ * - 本轮仍在进行（`live`）时，末尾尚未被下一块内容截断的段不归组：工具与思考逐条显示，
+ *   运行中的工具自动展开；本轮结束或下一块内容出现后重新投影，自动归入折叠组卡。
+ * - thinking 不打断分组：位于首尾工具之间的思考进入工具组，折叠时一并收起；
+ *   工具组之前的思考单独成条，组后的思考（最后一条思考）不并入折叠。
  * - 少于 2 个工具时不生成工具组卡片：为单个工具添加折叠只会多一次点击。
  * - 派发任务的两个工具不进入工具组（见 `isDelegateCardItem`）。
  */
@@ -50,31 +51,56 @@ function carriesPresentedImages(item: TranscriptItem): boolean {
   )
 }
 
-export function buildRenderItems(transcript: TranscriptItem[]): RenderItem[] {
+export function buildRenderItems(transcript: TranscriptItem[], live = false): RenderItem[] {
   transcript = collapseWorkflowItems(transcript)
   const out: RenderItem[] = []
   let segment: TranscriptItem[] = []
 
-  const flush = () => {
+  const flush = (trailing = false) => {
     if (segment.length === 0) return
+
     /*
-     * 思考条单独成行，并拆开两侧的工具：各自按连续工具段分组。
-     * 连续工具段 2 个及以上生成组卡，1 个按单工具行显示（不为单个工具加折叠）。
+     * 本轮仍在进行时，末尾的段（尚未被下一块内容截断）不归组：工具与思考逐条显示。
+     * 本轮结束或下一块内容出现后重新投影，自动归入折叠组卡。
      */
-    let run: TranscriptItem[] = []
-    const flushRun = () => {
-      if (run.length === 1) out.push({ kind: 'tool', id: run[0]!.id, item: run[0]! })
-      else if (run.length > 1) out.push({ kind: 'group', id: run[0]!.id, members: run })
-      run = []
-    }
-    for (const m of segment) {
-      if (m.kind === 'tool') run.push(m)
-      else {
-        flushRun()
-        out.push({ kind: 'thinking', id: m.id, item: m })
+    if (trailing && live) {
+      for (const m of segment) {
+        out.push({ kind: m.kind === 'tool' ? 'tool' : 'thinking', id: m.id, item: m })
       }
+      segment = []
+      return
     }
-    flushRun()
+
+    const toolCount = segment.filter((m) => m.kind === 'tool').length
+    if (toolCount < 2) {
+      for (const m of segment) {
+        out.push({ kind: m.kind === 'tool' ? 'tool' : 'thinking', id: m.id, item: m })
+      }
+      segment = []
+      return
+    }
+
+    let first = -1
+    let last = -1
+    segment.forEach((m, i) => {
+      if (m.kind !== 'tool') return
+      if (first < 0) first = i
+      last = i
+    })
+
+    // 工具组之前的思考单独成条。
+    for (let i = 0; i < first; i++) {
+      const m = segment[i]!
+      out.push({ kind: 'thinking', id: m.id, item: m })
+    }
+    // 首尾工具之间的思考进组，折叠时一并收起。
+    const members = segment.slice(first, last + 1)
+    out.push({ kind: 'group', id: members[0]!.id, members })
+    // 组后的思考（最后一条思考）不并入折叠，单独成条。
+    for (let i = last + 1; i < segment.length; i++) {
+      const m = segment[i]!
+      out.push({ kind: 'thinking', id: m.id, item: m })
+    }
     segment = []
   }
 
@@ -114,7 +140,7 @@ export function buildRenderItems(transcript: TranscriptItem[]): RenderItem[] {
     }
     segment.push(item)
   }
-  flush()
+  flush(true)
   return out
 }
 
@@ -220,8 +246,8 @@ export function delegationStatus(transcript: TranscriptItem[]): string | null {
 export function groupTitle(members: TranscriptItem[]): string {
   const counts = new Map<string, number>()
   for (const m of members) {
-    const head = m.kind === 'tool' ? m.action?.head : undefined
-    if (head) counts.set(head, (counts.get(head) ?? 0) + 1)
+    const label = m.kind === 'thinking' ? '思考' : m.kind === 'tool' ? m.action?.head : undefined
+    if (label) counts.set(label, (counts.get(label) ?? 0) + 1)
   }
   return [...counts].map(([head, n]) => `${head} ${n} 次`).join('，')
 }

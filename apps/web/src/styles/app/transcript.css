@@ -833,37 +833,40 @@
 }
 
 /* 运行中的标题行：整行文字上有一道高光从左往右扫过（DeepSeek 的「思考中」同款流动效果）。
-   作用于整个 `.fold-head` 的文字（标签、目标、增删行数、状态词）：背景只画在 `.fold-head` 上，
-   `background-clip: text` 把它裁到文字；`-webkit-text-fill-color: transparent` 作用于整棵子树，
-   子元素自身的 color 不再显示。`background-position` 沿 x 轴由 200% 到 -200%，渐变向左移，
-   光带自左向右扫过整行。动画停用（减弱动效）时恢复纯文字颜色，避免静态的半明半暗。 */
-.fold-flow .fold-head {
+   作用于 `.fold-summary`（标签、目标、增删行数、状态词的全部文字）：背景只画在它上面，
+   `background-clip: text` 把它裁到文字；`-webkit-text-fill-color: transparent` 作用于整棵子树。
+   不要作用于 `.fold-head`：它包含旋转 90° 显示的 `::after` 箭头，Chromium 159 的 text 裁切
+   仍按未旋转的位置取箭头字形，箭头下方多出一个亮点。
+   渐变图宽 200%、两端都是基础色，只在中点（50%）为高光：`background-position` 在 100% ↔ 0% 之间
+   变化时可见区域始终落在这一张图内，文字始终有颜色（超出这个范围时渐变滑出可见区，文字会整行
+   变透明，只剩箭头）。`background-position` 从 100% 到 0% 时高光中心从左边缘移到右边缘，自左向右。
+   动画停用（减弱动效）时恢复纯文字颜色，避免静态的半明半暗。 */
+.fold-flow .fold-summary {
   background-image: linear-gradient(
     90deg,
     var(--text-tertiary) 0%,
+    var(--text-tertiary) 42%,
     var(--text-primary) 50%,
+    var(--text-tertiary) 58%,
     var(--text-tertiary) 100%
   );
   background-size: 200% 100%;
+  background-repeat: no-repeat;
   background-clip: text;
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
   animation: fold-flow 1.8s linear infinite;
 }
-/* 箭头是伪元素上的文字，随 text-fill-color 一并透明；单独给回颜色。 */
-.fold-flow .fold-head::after {
-  -webkit-text-fill-color: var(--text-tertiary);
-}
 @keyframes fold-flow {
   from {
-    background-position: 200% 0;
+    background-position: 100% 0;
   }
   to {
-    background-position: -200% 0;
+    background-position: 0% 0;
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .fold-flow .fold-head {
+  .fold-flow .fold-summary {
     background-image: none;
     -webkit-text-fill-color: revert;
     animation: none;
