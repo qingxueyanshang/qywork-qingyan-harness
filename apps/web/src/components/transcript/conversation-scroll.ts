@@ -25,17 +25,6 @@ const KEY_DIRECTION: Partial<Record<string, -1 | 1>> = {
 const scrollKey = (id: string) => `qywork.scroll:${id}`
 
 /**
- * 正在跟随底部的滚动容器。自动展开与收起的过渡在跟随底部时不做标题行补偿：
- * 底边由 `stickToBottom` 每帧固定，按标题行补偿会与它相反，把读数条（运行状态）挤出视口下方。
- */
-const followingBottom = new WeakSet<HTMLElement>()
-
-/** 该滚动容器当前是否跟随底部（`createConversationScroll` 的 `pinned`）。 */
-export function followsBottom(el: HTMLElement): boolean {
-  return followingBottom.has(el)
-}
-
-/**
  * 会话流的底部跟随。父会话与右侧子会话共用：正文追加、思考展开、工具卡片补充输出
  * 都会改变实际 DOM 高度，因此按高度变化判断，不按字段逐项列举可能增高的内容。
  */
@@ -43,12 +32,10 @@ export function createConversationScroll(conversationId: () => string | null) {
   let scroller!: HTMLDivElement
   let inner!: HTMLDivElement
   const [pinned, setPinned] = createSignal(true)
-  // 跟随底部时只经 `writeTop` 定位；回看时让浏览器补偿屏幕外条目完成布局后的高度变化。
+  // 跟随底部时只经 `writeTop` 定位；回看时让浏览器锚定补偿屏幕外条目的高度变化。
   createEffect(() => {
     if (!scroller) return
     scroller.style.overflowAnchor = pinned() ? 'none' : 'auto'
-    if (pinned()) followingBottom.add(scroller)
-    else followingBottom.delete(scroller)
   })
   /**
    * 最近一次滚轮或滚动键的方向：-1 向上，1 向下，0 表示没有待消耗的意图。

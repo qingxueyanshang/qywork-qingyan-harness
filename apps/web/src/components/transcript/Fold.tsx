@@ -2,7 +2,6 @@ import type { JSX } from 'solid-js'
 import { createEffect, createSignal, onCleanup, Show } from 'solid-js'
 import { sanitizeTarget } from '../../lib/step-view.ts'
 import { foldOpen, setAutoFold, setFoldOpen } from '../../lib/store/index.ts'
-import { followsBottom } from './conversation-scroll.ts'
 
 /** 运行结束后延迟自动收起：终态内容短暂露出，同组的下一个工具在这段时间内启动时不收起。 */
 const SETTLE_MS = 400
@@ -62,7 +61,9 @@ export function Fold(props: {
    * 自动开合曾会使会话流跳动：一轮四步实测高度降低 5 次（58 / 82 / 122 / 146 / 191px）。那是高度
    * 瞬时改变造成的。现在高度变化经 `.fold-clip` 的 grid 行高过渡完成，过渡的每一帧都参与布局：
    * - 跟随底部时，`createConversationScroll` 的 ResizeObserver 每帧把底边固定（`stickToBottom`）；
-   * - 未跟随底部（用户回看）时，`holdHead` 每帧把标题行固定在屏幕上的原位置，下方内容随高度变化移动。
+   * - 未跟随底部（用户回看）时，由浏览器原生滚动锚定补偿高度变化（跟随状态切换 `overflow-anchor`）。
+   *   不要逐帧读标题行位置再改 `scrollTop` 把它钉住：那需要每帧同步读取布局并写滚动位置，
+   *   与浏览器的滚动锚定互相拉扯，展开反而卡。
    * 自动状态记在 `autoFolds`（不落本机会话）：刷新或重新打开会话时历史条目不自动展开；
    * 用户对某个条目有过手动记录后，自动展开与收起对它不再生效。
    *
@@ -87,31 +88,7 @@ export function Fold(props: {
   let closeTimer: ReturnType<typeof setTimeout> | undefined
   let settleTimer: ReturnType<typeof setTimeout> | undefined
   let openFrame = 0
-  let holdFrame = 0
   let details: HTMLDetailsElement | undefined
-
-  /**
-   * 未跟随底部时，过渡期间每帧把标题行固定在屏幕上的原位置：展开时下方内容下移，收起时上移。
-   * 跟随底部时不做补偿（按 `conversation-scroll` 的 `pinned` 判定，不看距底的像素值：
-   * 自动展开使高度先于 `stickToBottom` 变大，当时读到的距底距离大于 2px，按它判定会把
-   * 读数条（运行状态）挤出视口下方）：底边由每帧的 `stickToBottom` 固定。
-   */
-  const holdHead = () => {
-    const el = details
-    const scroller = el?.closest<HTMLElement>('.conversation-scroll')
-    const head = el?.querySelector('summary')
-    if (!scroller || !head) return
-    if (followsBottom(scroller)) return
-    cancelAnimationFrame(holdFrame)
-    const start = head.getBoundingClientRect().top
-    const until = performance.now() + FOLD_MS + 80
-    const step = () => {
-      const dy = head.getBoundingClientRect().top - start
-      if (Math.abs(dy) > 0.5) scroller.scrollTop += dy
-      if (performance.now() < until) holdFrame = requestAnimationFrame(step)
-    }
-    holdFrame = requestAnimationFrame(step)
-  }
 
   createEffect(() => {
     if (open()) {
@@ -122,10 +99,7 @@ export function Fold(props: {
       setClosing(false)
       if (!expanded()) {
         cancelAnimationFrame(openFrame)
-        openFrame = requestAnimationFrame(() => {
-          setExpanded(true)
-          holdHead()
-        })
+        openFrame = requestAnimationFrame(() => setExpanded(true))
       }
       return
     }
@@ -133,7 +107,6 @@ export function Fold(props: {
     if (!expanded() && !closing()) return
     setExpanded(false)
     setClosing(true)
-    holdHead()
     if (closeTimer) clearTimeout(closeTimer)
     closeTimer = setTimeout(() => {
       closeTimer = undefined
@@ -163,7 +136,6 @@ export function Fold(props: {
     if (closeTimer) clearTimeout(closeTimer)
     if (settleTimer) clearTimeout(settleTimer)
     cancelAnimationFrame(openFrame)
-    cancelAnimationFrame(holdFrame)
     // 卸载后不保留自动展开状态：重新挂载时按运行状态重新判定，仍在运行的条目会重新展开。
     setAutoFold(id, false)
   })
