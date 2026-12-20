@@ -189,7 +189,7 @@ export const readHistoryTool: ToolSpec = {
         ...(audios.length ? { audios } : {}),
         ...(st.texts?.length ? { texts: st.texts } : {}),
       }
-      const result = deliverReadable(ctx, {
+      return deliverReadable(ctx, {
         toolName: 'read_history',
         sourceType: 'history:step',
         whole: {
@@ -203,9 +203,6 @@ export const readHistoryTool: ToolSpec = {
           data: { tool: st.tool, status: st.status, content: head, truncated: true, ...media },
         }),
       })
-      // 只读账本不改变执行状态；相同参数和结果参与连续无进展判定。
-      if (!st.texts?.length && !result.resources?.length) result.noEffect = true
-      return result
     }
 
     const hits = history.search(query, MAX_HITS)
