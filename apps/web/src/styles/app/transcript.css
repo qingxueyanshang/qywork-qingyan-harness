@@ -842,6 +842,9 @@
    变透明，只剩箭头）。`background-position` 从 100% 到 0% 时高光中心从左边缘移到右边缘，自左向右。
    动画停用（减弱动效）时恢复纯文字颜色，避免静态的半明半暗。 */
 .fold-flow .fold-summary {
+  /* 宽度收到文字本身（仍可收缩截断）：高光扫过的范围就是标题文字，不会在空白区域空转一段
+     再回到文字上，看起来变成一下一下地闪。 */
+  flex: 0 1 auto;
   background-image: linear-gradient(
     90deg,
     var(--text-tertiary) 0%,
