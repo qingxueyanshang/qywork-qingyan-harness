@@ -386,17 +386,30 @@ impl Engine {
         rx.recv_timeout(HOOK_WAIT).map_err(|_| "缩放页面未在期限内完成".to_owned())?
     }
 
-    /// 上报该页当前的缩放比例。页进入存活集合之后调用：此前触发的 `ZoomFactorChanged` 因表中尚无该页而被忽略，
-    /// 而页面打开时 WebView2 按站点恢复上次的缩放比例。
-    pub fn report_zoom(&self, page: &Page) {
+    /// 页面登记后在主线程读取初始状态。首个标题与站点缩放事件可能早于登记，此时宿主尚不能接收事件。
+    pub fn report_initial_state(&self, page: &Page) {
         let tab = page.webview.label().to_owned();
         let posted = page.webview.with_webview(move |platform| {
-            if let Err(e) = report_zoom(&tab, &platform.controller()) {
+            let controller = platform.controller();
+            if let Err(e) = report_zoom(&tab, &controller) {
                 log::warn!("读取 {tab} 的缩放比例失败：{e}");
+            }
+            let mut raw = PWSTR::null();
+            // SAFETY: 控制器属于当前线程，DocumentTitle 返回的字符串由 take_pwstr 释放。
+            unsafe {
+                match controller.CoreWebView2().and_then(|core| core.DocumentTitle(&mut raw)) {
+                    Ok(()) => {
+                        let title = take_pwstr(raw);
+                        if let Some(host) = super::host() {
+                            host.note_title(&tab, &title);
+                        }
+                    }
+                    Err(e) => log::warn!("读取 {tab} 的标题失败：{e}"),
+                }
             }
         });
         if let Err(e) = posted {
-            log::warn!("读取缩放比例失败：{e}");
+            log::warn!("读取页面初始状态失败：{e}");
         }
     }
 

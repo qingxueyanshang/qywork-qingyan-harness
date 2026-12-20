@@ -28,7 +28,10 @@ const browserTab = (id: string, url: string) => ({
   createdSeq: 1,
 })
 const SAVED = {
-  ws_many_a: { tabs: [browserTab('bt_1', 'http://a.test/')], page: null },
+  ws_many_a: {
+    tabs: [{ ...browserTab('bt_1', 'http://a.test/'), conversationId: 'cv_ws_many_a' }],
+    page: null,
+  },
   'ws_many_a/cv_ws_many_a': {
     tabs: [
       { id: 'preview-1', kind: 'preview', title: 'p', url: 'about:blank', createdSeq: 2 },
@@ -44,7 +47,10 @@ const SAVED = {
     ],
     page: { tab: 'bt_1' },
   },
-  ws_many_b: { tabs: [browserTab('bt_2', 'http://b.test/')], page: null },
+  ws_many_b: {
+    tabs: [{ ...browserTab('bt_2', 'http://b.test/'), conversationId: 'cv_ws_many_b' }],
+    page: null,
+  },
   'ws_many_b/cv_ws_many_b': {
     tabs: [
       {
@@ -93,6 +99,7 @@ async function asShell(invokes: Invoke[]) {
           url: args?.url,
           title: tabId,
           workspaceId: args?.workspaceId,
+          conversationId: args?.conversationId,
           createdSeq: 100 + hostTabs.length,
           zoom: 1,
           canGoBack: false,

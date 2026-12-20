@@ -56,6 +56,7 @@ export interface BrowserRequestParams {
   /** `create` 与 `bind` 必须携带。缺少时宿主直接拒绝，不回退到任何默认工作区。 */
   workspaceId?: string
   conversationId?: string
+  controlled?: boolean
   url?: string
   path?: string
   downloadId?: string
@@ -152,6 +153,7 @@ export class BrowserBridge {
       ...(params.tabId !== undefined ? { tabId: params.tabId } : {}),
       ...(params.workspaceId !== undefined ? { workspaceId: params.workspaceId } : {}),
       ...(params.conversationId !== undefined ? { conversationId: params.conversationId } : {}),
+      ...(params.controlled ? { controlled: true } : {}),
       ...(params.url !== undefined ? { url: params.url } : {}),
       ...(params.path !== undefined ? { path: params.path } : {}),
       ...(params.downloadId !== undefined ? { downloadId: params.downloadId } : {}),
@@ -279,14 +281,15 @@ export class BrowserBridge {
         marker: frame.marker ?? '',
         workspaceId: frame.workspaceId,
         conversationId: frame.conversationId ?? null,
+        controlled: frame.controlled === true,
         hidden: frame.hidden === true,
       })
     } else if (frame.kind === 'closed') this.#tabs.delete(frame.tabId)
     else if (tab) {
       if (frame.url !== undefined) tab.url = frame.url
       if (frame.title !== undefined) tab.title = frame.title
-      // `control` 事件（bind 接管后）携带新归属。
-      if (frame.conversationId !== undefined) tab.conversationId = frame.conversationId
+      if (frame.kind === 'control' && frame.conversationId === tab.conversationId)
+        tab.controlled = true
     }
     for (const listener of [...this.#events]) listener(frame)
   }

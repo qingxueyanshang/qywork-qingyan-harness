@@ -63,7 +63,8 @@ test('PDF 首段读取超过 200 毫秒仍保留旧正文；读取失败后显�
 
 test('远程 HTML 以文件路径打开隐藏页；等待超过 200 毫秒仍保留旧正文，打开失败后显示错误', async () => {
   const { default: RemoteHtmlPreview } = await import('../remote-browser/RemoteHtmlPreview.tsx')
-  const { client, setWorkspace } = await import('../../lib/store/index.ts')
+  const { client, setState, setWorkspace } = await import('../../lib/store/index.ts')
+  setState('activeConversation', 'cv_remote')
   const { SLOW_MS } = await import('../../lib/resource.ts')
   const opening = Promise.withResolvers<never>()
   setWorkspace({ id: 'ws', name: 'ws', root: '/sample#3' })
@@ -72,6 +73,7 @@ test('远程 HTML 以文件路径打开隐藏页；等待超过 200 毫秒仍保
   const host = await switchTo(() => <RemoteHtmlPreview path="a%23.html" mtime={1} />)
   expect(JSON.parse(String(api.mock.calls[0]?.[1]?.body))).toMatchObject({
     url: 'file:///sample%233/a%2523.html',
+    conversationId: 'cv_remote',
     hidden: true,
   })
   expect(host.textContent).toBe('上一个文件')
@@ -92,6 +94,7 @@ test('HTML 宿主首次连接前显示已报告的原因；连接后在同一预
   const bridge = await import('../../lib/browser.ts')
   const opening = Promise.withResolvers<never>()
   const open = spyOn(bridge, 'openBrowserPage').mockImplementation(() => opening.promise)
+  setState('activeConversation', 'cv_desktop')
   setWorkspace({ id: 'ws', name: 'ws', root: '/sample#3' })
   setState('capabilities', { browser: { connected: false, unavailable: 'not_found' } } as never)
   jest.useFakeTimers()
@@ -100,7 +103,7 @@ test('HTML 宿主首次连接前显示已报告的原因；连接后在同一预
   setState('capabilities', { browser: { connected: true, presentation: 'embedded' } } as never)
   jest.advanceTimersByTime(SLOW_MS)
   await flush()
-  expect(open).toHaveBeenCalledWith('file:///sample%233/a.html', 'ws', true)
+  expect(open).toHaveBeenCalledWith('file:///sample%233/a.html', 'ws', 'cv_desktop', true)
   expect(host.querySelector('.preview-loading')).not.toBeNull()
   opening.reject(new Error('无法打开页面'))
   await flush()

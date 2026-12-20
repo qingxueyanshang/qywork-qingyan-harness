@@ -103,8 +103,7 @@ function labelOf(tab: NativeTab): string {
 
 /** 指定页面的页签名，会话流中引用该页面时使用同一名称。无法识别的 id 返回 `undefined`。 */
 export function browserTabLabel(tabId: string): string | undefined {
-  const tab = browserTab(tabId)
-  return tab ? labelOf(tab) : undefined
+  return panelTabs().find((t) => t.kind === 'browser' && t.id === tabId)?.title
 }
 
 /**
@@ -178,9 +177,14 @@ export function projectRemoteTabs(list: readonly BrowserTabView[]): void {
 
 /** 经服务端在当前工作区新建页面。`hidden` 的页不列入页签条（文件页的 HTML 预览）。 */
 export function createRemotePage(url: string | undefined, hidden = false): Promise<BrowserTabView> {
+  const conversationId = state.activeConversation
   return client.api<BrowserTabView>('/api/browser/pages', {
     method: 'POST',
-    body: JSON.stringify({ ...(url ? { url } : {}), ...(hidden ? { hidden } : {}) }),
+    body: JSON.stringify({
+      ...(url ? { url } : {}),
+      ...(hidden ? { hidden } : {}),
+      ...(conversationId ? { conversationId } : {}),
+    }),
   })
 }
 
@@ -206,7 +210,7 @@ export async function openBrowserTab(url?: string): Promise<void> {
     else showWhenListed.set(tab.tabId, { workspaceId, conversationId })
     return
   }
-  const tab = await openBrowserPage(url, workspaceId)
+  const tab = await openBrowserPage(url, workspaceId, conversationId)
   const list = await listBrowserTabs()
   project(list, closeBrowserPage)
   if (list.some((t) => t.tabId === tab.tabId && t.workspaceId === workspaceId)) {
@@ -224,7 +228,7 @@ export async function openBrowserTab(url?: string): Promise<void> {
 export async function loadRestoredTab(workspaceId: string, id: string): Promise<void> {
   const entry = restoredBrowserTab(workspaceId, id)
   if (!entry) return
-  const tab = await openBrowserPage(entry.url, workspaceId)
+  const tab = await openBrowserPage(entry.url, workspaceId, entry.conversationId)
   if (!adoptBrowserTab(workspaceId, id, tab.tabId)) {
     void closeBrowserPage(tab.tabId).catch(() => {})
     return
@@ -251,7 +255,7 @@ function comparableUrl(url: string): string {
  * 其他客户端在宿主已连接时同样交给内置浏览器（远程查看），否则 HTTP 链接使用网页预览。宿主不可用或打开页面失败时
  * 投递已有的错误通知，不把 file URL 交给远端 iframe。
  *
- * 当前工作区已有页显示该地址时切换到该页，不新建第二页（同 `openPreviewTab`）。页面位于独立窗口中时
+ * 当前会话已有页显示该地址时切换到该页，不新建第二页（同 `openPreviewTab`）。页面位于独立窗口中时
  * 一并把该页所在的窗口置于前台：只切换页签时，浏览器窗口没有任何变化。应用启动时恢复、尚未加载的页
  * 不在宿主中，按其记录的地址比较，切换到该页后由该页自行加载。
  */
@@ -270,45 +274,18 @@ export function openLinkInPanel(url: string): void {
       failed(reason ? `${reason}。` : '内置浏览器尚未连接，请稍后重试。')
       return
     }
-    const target = local ?? url
-    const open = tabs().find(
-      (t) =>
-        !t.hidden &&
-        t.workspaceId === ws.id &&
-        (!t.conversationId || t.conversationId === state.activeConversation) &&
-        comparableUrl(t.url) === comparableUrl(target),
-    )
-    if (open) {
-      showPanelTab(ws.id, open.tabId)
-      if (browserPresentation() === 'window') {
-        void activateBrowserPage(open.tabId).catch((error: unknown) => {
-          failed(`无法显示窗口：${errorText(error)}`)
-        })
-      }
-      return
-    }
-    const restored = panelTabs().find(
-      (t) => t.kind === 'browser' && !t.live && comparableUrl(t.url) === comparableUrl(target),
-    )
-    if (restored) {
-      showPanelTab(ws.id, restored.id)
-      return
-    }
-    void openBrowserTab(target).catch((error: unknown) => {
-      failed(`无法打开预览：${errorText(error)}`)
-    })
-    return
   }
   if (ws && browserReady()) {
     const target = local ?? url
-    const open = tabs().find(
-      (t) =>
-        t.workspaceId === ws.id &&
-        (!t.conversationId || t.conversationId === state.activeConversation) &&
-        comparableUrl(t.url) === comparableUrl(target),
-    )
-    if (open) {
-      showPanelTab(ws.id, open.tabId)
+    const address = comparableUrl(target)
+    const open = panelTabs().find((t) => t.kind === 'browser' && comparableUrl(t.url) === address)
+    if (open?.kind === 'browser') {
+      showPanelTab(ws.id, open.id)
+      if (isDesktopShell() && open.live && browserPresentation() === 'window') {
+        void activateBrowserPage(open.id).catch((error: unknown) => {
+          failed(`无法显示窗口：${errorText(error)}`)
+        })
+      }
       return
     }
     void openBrowserTab(target).catch((error: unknown) => {

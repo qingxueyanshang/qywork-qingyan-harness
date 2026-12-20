@@ -108,14 +108,14 @@ async function until(check: () => boolean | Promise<boolean>, label: string): Pr
 
 /**
  * 等待宿主的页面事件进入服务端的存活快照。`conversationId` 只决定以哪条会话的视角列出：
- * 用户页对同一工作区的任何会话都可见，会话的页只对该会话可见。建端口不发送任何帧。
+ * 手动打开的页与受控页都只对所属会话可见。建端口不发送任何帧。
  */
 async function listed(
   handle: ReturnType<typeof serve>,
   tabId: string,
   present = true,
   workspaceId: string = WS,
-  conversationId = 'cv_probe',
+  conversationId = 'cv_1',
 ): Promise<void> {
   const probe = handle.browser?.portFor(conversationId, workspaceId)
   await until(
@@ -445,16 +445,14 @@ function fakeDevtools(marker: string): Devtools {
 /**
  * 自动应答的假宿主。记录收到的每一帧，供归属与格式断言。
  *
- * 它按真实宿主的准入规则应答 `bind`：用户页（归属为 `null`）可被点名接管到发起会话，
- * 已归属本会话时为幂等操作，已归属另一条会话时一律拒绝。归属只由会话 id 决定，页面内容与
- * 模型给出的 tabId 都无法改变它：这一层负责跨会话隔离。
+ * 只允许所属会话接管用户页，重复接管幂等。
  */
 class AutoHost {
   socket: WebSocket
   received: BrowserRequestFrame[] = []
   marker = 'marker-1'
-  /** tabId → 归属会话 id。`null` 表示用户手动打开的页，不属于任何会话。 */
   owners = new Map<string, string | null>()
+  controlled = new Set<string>()
   /** tabId → 所属工作区。建页时确定，此后不变；跨工作区的 `bind` 一律拒绝。 */
   workspaces = new Map<string, string>()
   /** tabId → 尚未消费的授权。按真实宿主的格式记录身份与目标路径。 */
@@ -487,6 +485,7 @@ class AutoHost {
         data.url = frame.url
         data.title = '夹具页'
         this.owners.set(tabId, frame.conversationId ?? null)
+        if (frame.controlled) this.controlled.add(tabId)
         this.workspaces.set(tabId, frame.workspaceId ?? '')
         // 真实宿主在返回结果之前先发送 `opened`，存活快照只来源于该事件。
         this.emit({
@@ -497,6 +496,8 @@ class AutoHost {
           marker: this.marker,
           workspaceId: frame.workspaceId ?? '',
           conversationId: frame.conversationId ?? null,
+          controlled: !!frame.controlled,
+          hidden: !!frame.hidden,
         })
       }
       if (frame.op === 'bind') {
@@ -506,10 +507,9 @@ class AutoHost {
           error = `无法识别的标签页 ${tabId}`
         } else if (this.workspaces.get(tabId) !== frame.workspaceId) {
           error = '该页属于另一个工作区，无法接管'
-        } else if (owner === null || owner === frame.conversationId) {
-          // 用户页归属发起会话；已归属本会话时为幂等操作。两种情况返回同一个 marker。
-          if (owner === null) {
-            this.owners.set(tabId, frame.conversationId ?? null)
+        } else if (owner === frame.conversationId) {
+          if (!this.controlled.has(tabId)) {
+            this.controlled.add(tabId)
             this.emit({ kind: 'control', tabId, conversationId: frame.conversationId ?? null })
           }
           data.marker = this.marker
@@ -578,18 +578,20 @@ class AutoHost {
     this.emit({ ...over, tabId, ...(arm ? { downloadId: arm.downloadId } : {}) })
   }
 
-  /** 用户在某个工作区新开一页：归属为 `null`，经由 `opened` 进入存活快照。 */
-  userOpen(tabId: string, workspaceId = WS, url = 'http://127.0.0.1:1/page'): void {
-    this.owners.set(tabId, null)
+  /** 用户在指定会话手动新建一页。 */
+  userOpen(tabId: string, workspaceId = WS, conversationId = 'cv_1'): void {
+    this.owners.set(tabId, conversationId)
     this.workspaces.set(tabId, workspaceId)
     this.emit({
       kind: 'opened',
       tabId,
-      url,
+      url: 'http://127.0.0.1:1/page',
       title: '用户开的页',
       marker: this.marker,
       workspaceId,
-      conversationId: null,
+      conversationId,
+      controlled: false,
+      hidden: false,
     })
   }
 
@@ -1363,20 +1365,47 @@ test('一条会话释放不影响另一条：B 的页、观察与连接均保留
   expect(acted?.element).toBe('dl')
 })
 
-test('两条会话同时接管同一个用户页，只有一条成功', async () => {
+test('手动页只在所属会话列出，另一会话先请求接管也不会取得控制权', async () => {
   const { handle, host } = await ready()
-  host.userOpen('bt_u')
-  await listed(handle, 'bt_u')
+  host.userOpen('bt_u', WS, 'cv_a')
+  await listed(handle, 'bt_u', true, WS, 'cv_a')
   const a = handle.browser?.portFor('cv_a', WS)
   const b = handle.browser?.portFor('cv_b', WS)
+  expect(await b?.tabs()).toEqual([])
+  const [other, own] = await Promise.allSettled([b?.bind('bt_u'), a?.bind('bt_u')])
+  expect(other.status).toBe('rejected')
+  expect(own.status).toBe('fulfilled')
+  expect(host.received.filter((f) => f.op === 'bind').map((f) => f.conversationId)).toEqual([
+    'cv_a',
+  ])
+  expect(await b?.tabs()).toEqual([])
+})
 
-  const settled = await Promise.allSettled([a?.bind('bt_u'), b?.bind('bt_u')])
-  const ok = settled.filter((r) => r.status === 'fulfilled')
-  expect(ok).toHaveLength(1)
-  // 页级占用先成立，后到的一方未发出 bind 帧；归属检查由宿主在下一次操作时拒绝。
-  const refused = settled.find((r) => r.status === 'rejected')
-  expect(String(refused?.reason)).toMatch(/正被另一个任务操作/)
-  expect(host.ops().filter((op) => op === 'bind')).toHaveLength(1)
+test('HTML 隐藏预览与无归属的页不列入会话，也不能按编号接管', async () => {
+  const { handle, host } = await ready()
+  host.emit({
+    kind: 'opened',
+    tabId: 'bt_html',
+    workspaceId: WS,
+    conversationId: 'cv_1',
+    hidden: true,
+    controlled: false,
+  })
+  host.emit({
+    kind: 'opened',
+    tabId: 'bt_none',
+    workspaceId: WS,
+    conversationId: null,
+    hidden: false,
+    controlled: false,
+  })
+  host.userOpen('bt_user')
+  await listed(handle, 'bt_user')
+  const port = handle.browser?.portFor('cv_1', WS)
+  expect((await port?.tabs())?.map((t) => t.tabId)).toEqual(['bt_user'])
+  expect((await failure(port?.bind('bt_html'))).message).toContain('无法识别')
+  expect((await failure(port?.bind('bt_none'))).message).toContain('无法接管')
+  expect(host.ops()).toEqual([])
 })
 
 test('停止之后同一会话立即重新启动，新执行不受上一次收尾的影响', async () => {
@@ -1788,10 +1817,10 @@ test('其他会话无法接管已归属其他会话的页', async () => {
 test('只列出本工作区中属于本会话或用户的页', async () => {
   const { handle, host } = await ready()
   const other = 'ws_b'
-  host.userOpen('bt_ua', WS)
-  host.userOpen('bt_ub', other)
-  await listed(handle, 'bt_ua')
-  await listed(handle, 'bt_ub', true, other)
+  host.userOpen('bt_ua', WS, 'cv_a')
+  host.userOpen('bt_ub', other, 'cv_b')
+  await listed(handle, 'bt_ua', true, WS, 'cv_a')
+  await listed(handle, 'bt_ub', true, other, 'cv_b')
 
   const inA = handle.browser?.portFor('cv_a', WS)
   const inB = handle.browser?.portFor('cv_b', other)
@@ -2684,6 +2713,7 @@ test('动作期间页面打开的本会话新页与未授权的被拦截下载�
       marker: 'marker-9',
       workspaceId: WS,
       conversationId: 'cv_1',
+      controlled: true,
     })
     host.emit({
       kind: 'download.blocked',
@@ -2700,6 +2730,7 @@ test('动作期间页面打开的本会话新页与未授权的被拦截下载�
       marker: 'm8',
       workspaceId: WS,
       conversationId: 'cv_2',
+      controlled: true,
     })
   }
   const r = await port?.act({ tabId: tab?.tabId ?? '', action: 'click', ref: firstRef(ob) })

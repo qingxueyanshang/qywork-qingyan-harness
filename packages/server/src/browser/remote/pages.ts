@@ -41,7 +41,12 @@ export function publishBrowserTabs(bridge: BrowserBridge, bus: EventBus): () => 
 /** 远程客户端的页面操作，供 `/api/browser/*` 使用。 */
 export interface BrowserPages {
   /** 新建页面；不给出地址时为空白页。`hidden` 的页不列入页签条（文件页的 HTML 预览）。 */
-  create(workspaceId: string, url: string | undefined, hidden: boolean): Promise<BrowserTabView>
+  create(
+    workspaceId: string,
+    url: string | undefined,
+    hidden: boolean,
+    conversationId: string | undefined,
+  ): Promise<BrowserTabView>
   close(tabId: string): Promise<void>
   navigate(
     tabId: string,
@@ -54,9 +59,10 @@ export interface BrowserPages {
 
 export function browserPages(bridge: BrowserBridge): BrowserPages {
   return {
-    async create(workspaceId, url, hidden) {
+    async create(workspaceId, url, hidden, conversationId) {
+      const scope = { workspaceId, ...(conversationId ? { conversationId } : {}) }
       const data = await bridge.request('create', {
-        workspaceId,
+        ...scope,
         url: url ?? 'about:blank',
         ...(hidden ? { hidden } : {}),
       })
@@ -64,7 +70,7 @@ export function browserPages(bridge: BrowserBridge): BrowserPages {
         tabId: data?.tabId ?? '',
         url: data?.url ?? '',
         title: data?.title ?? '',
-        workspaceId,
+        ...scope,
       }
     },
     async close(tabId) {

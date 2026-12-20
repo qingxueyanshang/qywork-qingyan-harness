@@ -352,12 +352,9 @@ test('断线使所有待决调用失败，能力随之下线', async () => {
 })
 
 /**
- * 用户新开的页同样进入服务端的存活快照，`control` 事件修改其归属。
- *
- * 缺少 opened 事件时，模型在 `browser_tabs` 中只能列出 AI 创建的页；
- * 用户在聊天中点名接管后，宿主发送 `control` 将归属改为该会话，快照随之更新。
+ * 用户新开的页同样进入所属会话的存活快照，`control` 事件只修改控制状态。
  */
-test('宿主的 opened 事件是新页进入存活快照的唯一途径，control 修改归属', async () => {
+test('手动打开的页只对所属会话可见，control 只授予该会话控制权', async () => {
   const handle = fresh()
   const host = await FakeHost.connect(handle.port)
   host.send({ ...(samples().hostReady as unknown as HostReadyFrame), tabs: [] })
@@ -374,32 +371,53 @@ test('宿主的 opened 事件是新页进入存活快照的唯一途径，contro
     title: '人工开的页',
     marker: 'm7',
     workspaceId: WS,
-    conversationId: null,
+    conversationId: 'cv_bridge',
+    controlled: false,
   })
   await until(async () => (await tabIds(handle)).includes('bt_7'), 'opened 进入快照')
-  // 用户页对任何会话都不可控。
-  expect(await handle.browser?.portFor('cv_bridge', WS).tabs()).toEqual([
-    { tabId: 'bt_7', url: 'http://127.0.0.1:1/page', title: '人工开的页', controlled: false },
-  ])
-
+  expect(await tabIds(handle, 'cv_other')).toEqual([])
   host.send({
     type: 'browser.event',
     connectionEpoch: 3,
     seq: 2,
     kind: 'control',
     tabId: 'bt_7',
+    conversationId: 'cv_other',
+  })
+  host.send({
+    type: 'browser.event',
+    connectionEpoch: 3,
+    seq: 3,
+    kind: 'title',
+    tabId: 'bt_7',
+    title: '网页',
+  })
+  await until(
+    async () => (await handle.browser?.portFor('cv_bridge', WS).tabs())?.[0]?.title === '网页',
+    '标题到达',
+  )
+  expect(await handle.browser?.portFor('cv_bridge', WS).tabs()).toEqual([
+    { tabId: 'bt_7', url: 'http://127.0.0.1:1/page', title: '网页', controlled: false },
+  ])
+
+  host.send({
+    type: 'browser.event',
+    connectionEpoch: 3,
+    seq: 4,
+    kind: 'control',
+    tabId: 'bt_7',
     conversationId: 'cv_bridge',
   })
   await until(
     async () => (await handle.browser?.portFor('cv_bridge', WS).tabs())?.[0]?.controlled === true,
-    'control 修改归属',
+    'control 修改控制状态',
   )
-  // 归属改为 cv_bridge 后，该页对它可控。
+  expect(await tabIds(handle, 'cv_other')).toEqual([])
   expect(await handle.browser?.portFor('cv_bridge', WS).tabs()).toEqual([
-    { tabId: 'bt_7', url: 'http://127.0.0.1:1/page', title: '人工开的页', controlled: true },
+    { tabId: 'bt_7', url: 'http://127.0.0.1:1/page', title: '网页', controlled: true },
   ])
 
-  host.send({ type: 'browser.event', connectionEpoch: 3, seq: 3, kind: 'closed', tabId: 'bt_7' })
+  host.send({ type: 'browser.event', connectionEpoch: 3, seq: 5, kind: 'closed', tabId: 'bt_7' })
   await until(async () => !(await tabIds(handle)).includes('bt_7'), 'closed 移出快照')
   expect(await handle.browser?.portFor('cv_bridge', WS).tabs()).toEqual([])
 })
@@ -410,7 +428,11 @@ test('重连后取得完整的存活页快照，旧快照不残留', async () =>
   first.ready()
   await until(() => handle.browser?.available() === true, '宿主完成注册')
   // 样例中 bt_1 归属 cv_a1，bt_2 是用户页；cv_a1 可见两页。
-  expect(await handle.browser?.portFor('cv_a1', WS).tabs()).toHaveLength(2)
+  expect(await handle.browser?.portFor('cv_a1', WS).tabs()).toMatchObject([
+    { tabId: 'bt_1', controlled: true },
+    { tabId: 'bt_2', controlled: false },
+  ])
+  expect(await tabIds(handle, 'cv_other')).toEqual([])
   first.socket.close()
   await until(() => handle.browser?.available() === false, '断开被处理')
 
@@ -426,7 +448,8 @@ test('重连后取得完整的存活页快照，旧快照不残留', async () =>
         title: 'X',
         marker: 'm9',
         workspaceId: WS,
-        conversationId: null,
+        conversationId: 'cv_a1',
+        controlled: false,
         hidden: false,
       },
     ],
@@ -465,6 +488,7 @@ test('请求帧的线上格式与 Rust 侧共用同一份样例', async () => {
   expect(create.connectionEpoch).toBe(3)
   expect(create.url).toBe('http://127.0.0.1:1/page')
   expect(create.conversationId).toBe('cv_bridge')
+  expect(create.controlled).toBe(true)
   expect(create.workspaceId).toBe(WS)
   expect(create.deadline).toBeGreaterThan(Date.now())
   expect('hidden' in create).toBe(false)
@@ -492,6 +516,7 @@ test('请求帧的线上格式与 Rust 侧共用同一份样例', async () => {
     [
       'connectionEpoch',
       'conversationId',
+      'controlled',
       'deadline',
       'op',
       'requestId',
@@ -537,7 +562,7 @@ test('host.ready 中有页缺少工作区时拒绝该连接，缺少工作区的
     url: 'http://127.0.0.1:1/y',
     title: 'Y',
     marker: 'm8',
-    conversationId: null,
+    conversationId: 'cv_bridge',
   })
   // 其后一条带工作区的 opened 进入快照时，前一条已被处理。
   host.send({
@@ -550,7 +575,7 @@ test('host.ready 中有页缺少工作区时拒绝该连接，缺少工作区的
     title: 'Z',
     marker: 'm9',
     workspaceId: WS,
-    conversationId: null,
+    conversationId: 'cv_bridge',
   })
   await until(async () => (await tabIds(handle)).includes('bt_9'), '后一条 opened 进入快照')
   expect(await tabIds(handle)).toEqual(['bt_9'])

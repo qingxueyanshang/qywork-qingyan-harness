@@ -15,6 +15,7 @@
         "marker": "9a3f",
         "workspaceId": "ws_a",
         "conversationId": "cv_a1",
+        "controlled": true,
         "hidden": false
       },
       {
@@ -23,7 +24,8 @@
         "title": "夹具页",
         "marker": "b1c4",
         "workspaceId": "ws_a",
-        "conversationId": null,
+        "conversationId": "cv_a1",
+        "controlled": false,
         "hidden": false
       }
     ]
@@ -41,6 +43,7 @@
     "op": "create",
     "workspaceId": "ws_a",
     "conversationId": "cv_a1",
+    "controlled": true,
     "url": "http://127.0.0.1:9000/page"
   },
   "renderRequest": {
@@ -51,6 +54,7 @@
     "op": "create",
     "workspaceId": "ws_a",
     "conversationId": "cv_a1",
+    "controlled": true,
     "url": "about:blank",
     "hidden": true
   },
@@ -88,6 +92,7 @@
     "marker": "9a3f",
     "workspaceId": "ws_a",
     "conversationId": "cv_a1",
+    "controlled": true,
     "hidden": false
   },
   "event": {

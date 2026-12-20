@@ -556,6 +556,7 @@ describe('面板宽度：按拖动结果原样保存', () => {
 
 describe('可多开的页：+ 新建，× 关闭', () => {
   const reset = () => {
+    setState('activeConversation', null)
     for (const ws of [WS_A, WS_B]) {
       setWorkspace(ws)
       for (const t of panelTabs()) closePanelTab(t.id)
@@ -812,6 +813,7 @@ describe('可多开的页：+ 新建，× 关闭', () => {
  */
 describe('外壳中仍在运行的终端按项目恢复页签', () => {
   const reset = () => {
+    setState('activeConversation', null)
     for (const ws of [WS_A, WS_B]) {
       setWorkspace(ws)
       for (const t of panelTabs()) closePanelTab(t.id)
@@ -904,6 +906,7 @@ async function refresh(): Promise<typeof import('./store/ui.ts')> {
 
 describe('整页刷新后恢复页面状态', () => {
   const reset = () => {
+    setState('activeConversation', null)
     for (const ws of [WS_A, WS_B]) {
       setWorkspace(ws)
       for (const t of panelTabs()) closePanelTab(t.id)
@@ -1033,6 +1036,7 @@ async function restart(opts: { shell?: boolean } = {}): Promise<typeof import('.
 
 describe('应用重启后恢复面板的页签', () => {
   const reset = () => {
+    setState('activeConversation', null)
     for (const ws of [WS_A, WS_B]) {
       setWorkspace(ws)
       for (const t of panelTabs()) closePanelTab(t.id)

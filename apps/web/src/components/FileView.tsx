@@ -40,7 +40,7 @@ import { HoldBoundary } from './HoldSwitch.tsx'
 import HtmlPreview from './preview/HtmlPreview.tsx'
 import { MediaView } from './preview/MediaView.tsx'
 import { type PreviewTools, PreviewToolsContext, type ToolsRender } from './preview/tools.ts'
-import { patchView, readView } from './preview/view-state.ts'
+import { fileViews } from './preview/view-state.ts'
 import ZoomControl from './preview/ZoomControl.tsx'
 import { bindZoomInputs, ZOOM_STEP } from './preview/zoom-input.ts'
 import RemoteHtmlPreview from './remote-browser/RemoteHtmlPreview.tsx'
@@ -88,6 +88,7 @@ interface PreviewResult {
  * 只使用聊天功能的用户不应为它承担首屏加载成本。
  */
 export default function FileView(props: { path: string; refresh?: number }) {
+  const { readView, patchView } = fileViews()
   // 路径与文件页的统一失效序号直接作为资源判据。失效序号不在 `run.started` 时清空，
   // 因此发起新一轮不会把「摘要从非空变为空」误判为一次磁盘改动。
   const [result] = createResource(
@@ -417,6 +418,7 @@ const TEXT_ZOOM_MAX = 3
 
 /** 只读代码视图。`wrap` 为假时长行横向滚动（表格文本）；`zoom` 变化后保持顶部的行不变。 */
 function CodeView(props: { content: string; path: string; wrap: boolean; zoom: number }) {
+  const { readView, patchView } = fileViews()
   let host!: HTMLDivElement
   let view: EditorView | null = null
   let mountedPath: string | null = null

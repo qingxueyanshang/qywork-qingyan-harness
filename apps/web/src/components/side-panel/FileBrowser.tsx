@@ -22,6 +22,7 @@ import {
   state,
   workspace,
 } from '../../lib/store/index.ts'
+import { panelScope } from '../../lib/store/ui.ts'
 import { ConfirmDialog } from '../ConfirmDialog.tsx'
 import { HoldSwitch } from '../HoldSwitch.tsx'
 import {
@@ -87,17 +88,18 @@ export function FileBrowser() {
    */
   const treeError = () => (tree.error ? explainApiError(tree.error, '读取失败') : null)
 
-  // 展开的目录、选中的行、搜索词与根目录展开按项目记录，刷新后恢复；展开的目录在挂载后按需重新获取。
+  // 文件树随会话恢复，展开的目录在挂载后按需重新获取。
   const ws = workspace()?.id ?? ''
+  const scope = panelScope()
   const [expanded, setExpanded] = sessionSignal<ReadonlySet<string>>(
-    `qywork.files.expanded:${ws}`,
+    `qywork.files.expanded:${scope}`,
     new Set(),
     SET_CODEC,
   )
   const [kids, setKids] = createSignal<ReadonlyMap<string, FileNode[]>>(new Map())
   /** 选中的行。它同时决定新建的位置，因此文件与目录都会记录。记录时不含子层。 */
   const [selected, setSelected] = sessionSignal<Pick<FileNode, 'path' | 'kind'> | null>(
-    `qywork.files.selected:${ws}`,
+    `qywork.files.selected:${scope}`,
     null,
     {
       save: (node) => (node ? { path: node.path, kind: node.kind } : null),
@@ -111,8 +113,8 @@ export function FileBrowser() {
   /** 文件树上一次操作（展开、删除、在资源管理器中显示）的失败原因，显示在文件树顶部。 */
   const [actionError, setActionError] = createSignal<string | null>(null)
   const [doomed, setDoomed] = createSignal<FileNode | null>(null)
-  const [query, setQuery] = sessionSignal(`qywork.files.query:${ws}`, '')
-  const [rootOpen, setRootOpen] = sessionSignal(`qywork.files.root:${ws}`, true)
+  const [query, setQuery] = sessionSignal(`qywork.files.query:${scope}`, '')
+  const [rootOpen, setRootOpen] = sessionSignal(`qywork.files.root:${scope}`, true)
   /**
    * 手动刷新作用于整个文件页，不只是左侧文件树。
    *
@@ -250,6 +252,7 @@ export function FileBrowser() {
               method: 'POST',
               body: JSON.stringify({ path: job.path, name }),
             })
+            if (panelScope() !== scope) return
             setRenaming(null)
             setNameError(null)
             invalidate(parentDir(node.path))
@@ -262,6 +265,7 @@ export function FileBrowser() {
               method: 'POST',
               body: JSON.stringify({ path, kind: make.kind }),
             })
+            if (panelScope() !== scope) return
             setCreating(null)
             setNameError(null)
             invalidate(make.dir)
@@ -292,8 +296,12 @@ export function FileBrowser() {
     void client
       .api('/api/files/delete', { method: 'POST', body: JSON.stringify({ path: node.path }) })
       .then(() => {
+        if (panelScope() !== scope) return
         invalidate(parentDir(node.path))
-        if (openFile() === node.path) setOpenFile(null)
+        if (openFile() === node.path) {
+          setOpenFile(null)
+          forgetViewing(node.path)
+        }
         if (selected()?.path === node.path) setSelected(null)
       })
       .catch((err) => setActionError(`无法删除 ${node.path}：${explainApiError(err, '删除失败')}`))

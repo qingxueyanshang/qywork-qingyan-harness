@@ -43,7 +43,7 @@ import {
 import type { ViewPosition } from '../office/viewport.ts'
 import { officeZoom } from '../office/zoom.tsx'
 import { pdfSource, rangeReader } from './pdf-source.ts'
-import { readView, writeView } from './view-state.ts'
+import { fileViews } from './view-state.ts'
 
 /** pdf.js 的字符映射表、标准字体与解码模块的目录（`vite.config.ts` 的 `pdfjsData`）。 */
 declare const __PDFJS_DATA__: string
@@ -86,6 +86,7 @@ function openFailure(err: unknown): string {
 }
 
 export default function PdfPages(props: { path: string; mtime: number }) {
+  const { readView, writeView } = fileViews()
   let scroller!: HTMLDivElement
   let extent!: HTMLDivElement
   let viewport: PageViewport | null = null

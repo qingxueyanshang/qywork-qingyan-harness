@@ -41,7 +41,7 @@ import {
 import { fallbackFont, type HostFamilies, type StyleMask } from '@qywork/ooxml/text'
 import { createEffect, createSignal, on, onCleanup, Show } from 'solid-js'
 import { suspendUntil } from '../../../lib/resource.ts'
-import { readView, writeView } from '../../preview/view-state.ts'
+import { fileViews } from '../../preview/view-state.ts'
 import { pptxBoundary } from '../boundary.ts'
 import {
   connectWorker,
@@ -207,6 +207,7 @@ async function loadDoc(
 }
 
 export default function SlideView(props: { path: string; mtime: number }) {
+  const { readView, writeView } = fileViews()
   const [doc, setDoc] = createSignal<Doc | null>(null)
 
   let scroller!: HTMLDivElement

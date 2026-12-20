@@ -13,7 +13,7 @@ import { scaledFileUrl } from '../lib/client.ts'
 import { suspendUntil } from '../lib/resource.ts'
 import { isDesktopShell } from '../lib/store/shell.ts'
 import { usePreviewTools } from './preview/tools.ts'
-import { readView, writeView } from './preview/view-state.ts'
+import { fileViews } from './preview/view-state.ts'
 import ZoomControl from './preview/ZoomControl.tsx'
 import { bindZoomInputs, ZOOM_STEP } from './preview/zoom-input.ts'
 
@@ -50,6 +50,7 @@ export default function FileImageView(props: {
   path: string
   pixels?: { w: number; h: number } | null
 }) {
+  const { readView, writeView } = fileViews()
   let viewport!: HTMLDivElement
   let image!: HTMLImageElement
   const [size, setSize] = createSignal({ width: 0, height: 0 })

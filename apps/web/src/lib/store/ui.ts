@@ -161,9 +161,13 @@ function panelKey(wsId: string, conversationId = state.activeConversation): stri
   return conversationId ? `${wsId}/${conversationId}` : wsId
 }
 
+/** 文件树及预览组件创建时使用与面板相同的项目和会话标识。 */
+export function panelScope(): string {
+  return panelKey(workspace()?.id ?? '')
+}
+
 function currentPanel(): WorkspacePanel {
-  const id = workspace()?.id
-  return id ? panelOf(panelKey(id)) : EMPTY_PANEL
+  return panelOf(panelScope())
 }
 
 /**
@@ -260,7 +264,7 @@ function restoredPanels(
       })
     next[key] = { ...panel, tabs, page: pageWithout({ tabs: visible, page: panel.page }, gone) }
   }
-  // 各会话对同一宿主页的选择均指向恢复后的页签。
+  // 浏览器页改用恢复后的编号，保留所属会话的选择。
   for (const [scope, panel] of Object.entries(next)) {
     for (const key of ['page', 'lastPage'] as const) {
       const page = panel[key]
@@ -279,11 +283,9 @@ function tabsFor(
   hostTabs: readonly PanelTab[],
 ): readonly PanelTab[] {
   const cv = key.split('/')[1]
-  if (!cv) return panel.tabs
+  if (!cv) return panel.tabs.filter((t) => t.kind !== 'browser' || !t.conversationId)
   const host = hostTabs.filter(
-    (t) =>
-      t.kind === 'terminal' ||
-      (t.kind === 'browser' && (!t.conversationId || t.conversationId === cv)),
+    (t) => t.kind === 'terminal' || (t.kind === 'browser' && t.conversationId === cv),
   )
   return host.length ? insertBySeq(panel.tabs, host) : panel.tabs
 }
@@ -301,7 +303,9 @@ function syncHost(
   tabs: readonly PanelTab[],
   gone: readonly PanelTab[],
 ): void {
-  const next = { ...panels(), [wsId]: { ...cur, tabs, page: pageWithout(cur, gone) } }
+  const visible = tabsFor(wsId, cur, cur.tabs)
+  const page = pageWithout({ ...cur, tabs: visible }, gone)
+  const next = { ...panels(), [wsId]: { ...cur, tabs, page } }
   if (gone.length)
     for (const [key, panel] of Object.entries(next)) {
       if (!key.startsWith(`${wsId}/`) || !gone.some((t) => t.id === activeTabOf(panel))) continue
@@ -595,7 +599,7 @@ function alignBrowserTabs(wsId: string, tabs: readonly HostTab[]): void {
   const shown = workspace()?.id === wsId ? activePanelTab() : null
   const popup = tabs.find((t) => !known.has(t.id) && shown !== null && t.opener === shown)
   syncHost(wsId, cur, list, gone)
-  if (popup) showPanelTab(wsId, popup.id)
+  if (popup) showPanelTab(wsId, popup.id, popup.conversationId ?? null)
 }
 
 /**
@@ -603,11 +607,12 @@ function alignBrowserTabs(wsId: string, tabs: readonly HostTab[]): void {
  * 都已移除时为文件页；当前页未被移除时不变。
  */
 function pageWithout(cur: WorkspacePanel, gone: readonly PanelTab[]): PanelPage | null {
-  const orphaned = gone.find((t) => t.id === activeTabOf(cur))
-  if (!orphaned) return cur.page
-  const i = cur.tabs.indexOf(orphaned)
-  const next = cur.tabs[i + 1] ?? cur.tabs[i - 1]
-  return next && !gone.includes(next) ? { tab: next.id } : 'files'
+  const i = cur.tabs.findIndex((t) => t.id === activeTabOf(cur))
+  if (i < 0 || !gone.includes(cur.tabs[i]!)) return cur.page
+  const next =
+    cur.tabs.slice(i + 1).find((t) => !gone.includes(t)) ??
+    cur.tabs.slice(0, i).findLast((t) => !gone.includes(t))
+  return next ? { tab: next.id } : 'files'
 }
 
 /** 应用启动时恢复、宿主中尚无对应页面的浏览器页（`live: false`）。其他页与不存在的页为 `undefined`。 */
@@ -631,26 +636,26 @@ export function adoptBrowserTab(wsId: string, id: string, tabId: string): boolea
   const cur = panelOf(wsId)
   const entry = restoredBrowserTab(wsId, id)
   if (!entry) return false
-  const shown = activeTabOf(cur)
-  updatePanel(wsId, () => ({
+  const key = panelKey(wsId, entry.conversationId ?? null)
+  const next = { ...panels() }
+  next[wsId] = {
     ...cur,
     tabs: cur.tabs
       .filter((t) => t.id !== tabId)
       .map((t) => (t === entry ? { ...entry, id: tabId, live: true } : t)),
-    page: shown === id || shown === tabId ? { tab: tabId } : cur.page,
-  }))
-  // 已恢复页的多个引用同步更名，不改变当前选中的其他页。
-  for (const [key, panel] of Object.entries(panels())) {
-    if (!key.startsWith(`${wsId}/`)) continue
-    const active = activeTabOf(panel) === id
-    const last = typeof panel.lastPage === 'object' && panel.lastPage.tab === id
-    if (active || last)
-      updatePanel(key, (cur) => ({
-        ...cur,
-        ...(active ? { page: { tab: tabId } } : {}),
-        ...(last ? { lastPage: { tab: tabId } } : {}),
-      }))
   }
+  const owner = next[key]
+  if (owner) {
+    next[key] = {
+      ...owner,
+      ...(activeTabOf(owner) === id ? { page: { tab: tabId } } : {}),
+      ...(typeof owner.lastPage === 'object' && owner.lastPage.tab === id
+        ? { lastPage: { tab: tabId } }
+        : {}),
+    }
+  }
+  setPanels(next)
+  savePanels(next)
   return true
 }
 
@@ -717,7 +722,7 @@ export function applySharedTab(change: PanelTabsEvent): void {
     updatePanel(key, () => ({
       ...cur,
       tabs: cur.tabs.filter((t) => t !== existing),
-      page: pageWithout(cur, [existing]),
+      page: pageWithout({ ...cur, tabs: tabsFor(key, cur, panelOf(workspaceId).tabs) }, [existing]),
     }))
   }
 }
@@ -753,7 +758,7 @@ export function syncSharedTabs(tabs: readonly SharedPanelTab[]): void {
     changed[key] = {
       ...cur,
       tabs: [...cur.tabs.filter((t) => !gone.includes(t)), ...added],
-      page: pageWithout(cur, gone),
+      page: pageWithout({ ...cur, tabs: tabsFor(key, cur, panelOf(key.split('/')[0]).tabs) }, gone),
     }
   }
   if (!Object.keys(changed).length) return

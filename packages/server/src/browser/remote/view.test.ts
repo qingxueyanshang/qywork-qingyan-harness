@@ -22,7 +22,13 @@ import {
 } from '@qywork/core'
 import { until } from '@qywork/core/until.test-helper'
 import type { QyConfig } from '@qywork/runtime'
-import { ContentStore, contentPathFor, Store, upsertWorkspace } from '@qywork/store'
+import {
+  ContentStore,
+  contentPathFor,
+  createConversation,
+  Store,
+  upsertWorkspace,
+} from '@qywork/store'
 import type { ServerWebSocket } from 'bun'
 import { serve } from '../../server.ts'
 import { uploadName } from './uploads.ts'
@@ -72,7 +78,7 @@ function fresh() {
       rmSync(dir, { recursive: true, force: true })
     } catch {}
   })
-  return { handle, workspaceId: ws.id }
+  return { handle, store, workspaceId: ws.id }
 }
 
 interface Command {
@@ -207,7 +213,8 @@ async function host(port: number, devtools: FakeDevtools, workspaceId: string) {
         title: 'A',
         marker: MARKER,
         workspaceId,
-        conversationId: null,
+        conversationId: 'cv_manual',
+        controlled: false,
         hidden: false,
       },
       {
@@ -216,7 +223,8 @@ async function host(port: number, devtools: FakeDevtools, workspaceId: string) {
         title: '',
         marker: 'mk_2',
         workspaceId,
-        conversationId: null,
+        conversationId: 'cv_manual',
+        controlled: false,
         hidden: true,
       },
     ],
@@ -264,7 +272,9 @@ test('页签清单只列入页签条的页，随页面新建、关闭与宿主�
   const devtools = new FakeDevtools()
   const h = await host(handle.port, devtools, workspaceId)
   await until(() => seen.at(-1)?.length === 1, '宿主连接后的清单')
-  expect(seen.at(-1)).toEqual([{ tabId: 'bt_1', url: 'http://a.test/', title: 'A', workspaceId }])
+  expect(seen.at(-1)).toEqual([
+    { tabId: 'bt_1', url: 'http://a.test/', title: 'A', workspaceId, conversationId: 'cv_manual' },
+  ])
 
   h.send({
     type: 'browser.event',
@@ -288,6 +298,25 @@ test('页签清单只列入页签条的页，随页面新建、关闭与宿主�
 
   h.socket.close()
   await until(() => seen.at(-1)?.length === 0, '宿主断开后清单为空')
+})
+
+test('远程手动建页传递会话归属，不授予控制权，拒绝其他项目的会话', async () => {
+  const { handle, workspaceId, store } = fresh()
+  const id = createConversation(store, { workspaceId, provider: 'fake', model: 'm' }).id
+  const other = upsertWorkspace(store, join(tmpdir(), 'other'), 'B').id
+  const h = await host(handle.port, new FakeDevtools(), workspaceId)
+  await until(() => handle.browser?.available() === true, '宿主完成注册')
+  const open = (ws: string) =>
+    fetch(`http://127.0.0.1:${handle.port}/api/browser/pages?ws=${ws}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${handle.token}` },
+      body: JSON.stringify({ conversationId: id, controlled: true }),
+    })
+  expect(await (await open(workspaceId)).json()).toMatchObject({ workspaceId, conversationId: id })
+  expect(h.requests.at(-1)).toMatchObject({ op: 'create', workspaceId, conversationId: id })
+  expect(h.requests.at(-1)).not.toHaveProperty('controlled')
+  expect((await open(other)).status).toBe(400)
+  expect(h.requests).toHaveLength(1)
 })
 
 test('新建、导航与关闭转为宿主操作；宿主拒绝的地址以宿主的说明返回', async () => {

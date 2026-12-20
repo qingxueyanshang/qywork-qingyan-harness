@@ -8,7 +8,7 @@ export interface BrowserTabInfo {
    * 该页是否归属本会话（即能否直接操作）。
    *
    * 归属本会话的页为 `true`：AI 在本会话中打开的页跨消息保持归属，可直接 observe/act。
-   * 用户手动打开的页为 `false`，须在用户于聊天中指明后经 `bind` 归属本会话。其他会话的页
+   * 用户手动打开的页为 `false`，须在用户于聊天中指明后经 `bind` 接管。其他会话的页
    * 不在此清单中。
    */
   controlled: boolean
@@ -349,7 +349,7 @@ export interface BrowserPort {
    *   （`credential_path`），重新加载该页即按裁决加载。
    */
   localFiles(check: LocalFileCheck): void
-  /** 宿主当前在本工作区中的存活页，包括用户手动打开的页。其他工作区的页不在其中。 */
+  /** 本工作区、本会话的可见页，包括用户手动打开的页。 */
   tabs(): Promise<BrowserTabInfo[]>
   /**
    * 新建一页。**建页不取得控制权**：该页归属本会话，首次 observe 或 act 时才占用它，
@@ -359,8 +359,8 @@ export interface BrowserPort {
   /**
    * 将一页接管到本会话。
    *
-   * 归属由宿主判定：用户手动打开的页 → 归属本会话（模型仅在用户于聊天中指明后执行）；
-   * 已归属本会话 → 幂等；已归属其他会话 → 失败，不抢占。**本会话自行打开的页无需
+   * 仅允许接管用户在本会话中手动打开并指定的页；已接管时幂等，其他会话的页拒绝接管。
+   * **本会话自行打开的页无需
    * `bind`**：后续 observe/act 按归属直接占用。接管的同时占用该页。
    */
   bind(tabId: string): Promise<BrowserTabInfo>

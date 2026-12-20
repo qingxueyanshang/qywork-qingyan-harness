@@ -305,6 +305,8 @@ interface Lease {
   conversationId: string
   /** 本次执行所在的工作区。列页、建页与接管均限定在该工作区内，跨工作区的 tabId 一律拒绝。 */
   workspaceId: string
+  /** 只有内部渲染任务可操作隐藏页。 */
+  hidden?: boolean
   released: boolean
   /**
    * 浏览器工具最近一次经 `localFiles` 设置的本机文件裁决，即最近一次调用的读取范围。`null` 表示从未设置，
@@ -379,8 +381,6 @@ export class BrowserCoordinator {
   #numbering = new Map<string, RefNumbering>()
   #nextOwner = 0
   #nextDownload = 0
-  /** 内部使用的隐藏页（`#withHiddenPage`）。不列入模型的页清单。 */
-  #internal = new Set<string>()
   #offHostChange: () => void
   #offClosed: () => void
   /** 见 `NETWORK_IDLE_MS`。只有回归测试传入其他值，以免按真实时间等待 5 秒。 */
@@ -540,6 +540,7 @@ export class BrowserCoordinator {
       workspaceId,
       released: false,
       files: null,
+      hidden: true,
     }
     let tabId: string | undefined
     try {
@@ -548,11 +549,11 @@ export class BrowserCoordinator {
         url: 'about:blank',
         workspaceId,
         conversationId,
+        controlled: true,
         hidden: true,
       })
       tabId = data?.tabId
       if (!tabId) throw new BrowserBridgeError('宿主未返回 tabId')
-      this.#internal.add(tabId)
       const { page } = await this.#pageOf(lease, tabId)
       return await fn(page)
     } finally {
@@ -560,7 +561,6 @@ export class BrowserCoordinator {
         await this.#close(lease, tabId).catch((err: unknown) => {
           log.warn('browser', `隐藏页关闭失败：${err instanceof Error ? err.message : String(err)}`)
         })
-        this.#internal.delete(tabId)
       }
       await this.#release(lease)
     }
@@ -579,11 +579,10 @@ export class BrowserCoordinator {
   }
 
   /**
-   * 存活页清单：本工作区中本会话的页与用户手动打开的页。
+   * 存活页清单：只列出本工作区、本会话的可见页。
    * 其他工作区与其他会话的页均不列出，也不提供它们的 tabId。
    *
-   * `controlled` 表示该页归本会话（可直接操作）。用户页为 `controlled:false`，
-   * 须由用户在聊天中点名、`bind` 之后才归本会话。
+   * 用户手动打开的页为 `controlled:false`，须由用户在聊天中点名、`bind` 之后才可操作。
    */
   #tabs(lease: Lease): BrowserTabInfo[] {
     return this.#bridge
@@ -591,14 +590,14 @@ export class BrowserCoordinator {
       .filter(
         (tab) =>
           tab.workspaceId === lease.workspaceId &&
-          (tab.conversationId === lease.conversationId || tab.conversationId === null) &&
-          !this.#internal.has(tab.tabId),
+          tab.conversationId === lease.conversationId &&
+          !tab.hidden,
       )
       .map((tab) => ({
         tabId: tab.tabId,
         url: tab.url,
         title: tab.title,
-        controlled: tab.conversationId === lease.conversationId,
+        controlled: tab.controlled,
       }))
   }
 
@@ -802,6 +801,7 @@ export class BrowserCoordinator {
       url,
       workspaceId: lease.workspaceId,
       conversationId: lease.conversationId,
+      controlled: true,
     })
     const tabId = data?.tabId
     if (!tabId) throw new BrowserBridgeError('宿主未返回 tabId')
@@ -811,7 +811,7 @@ export class BrowserCoordinator {
   /**
    * 将一页接管到本会话，并占用该页。
    *
-   * 归属由宿主判定：用户页 → 归本会话；已归本会话 → 幂等；已归另一条会话 → 拒绝。
+   * 宿主只允许接管本会话的页；重复接管为幂等操作。
    * `bind` 仅在用户点名其自行打开的页时使用；本会话打开的页由后续操作直接占用，
    * 无需显式 bind。
    *
@@ -1264,7 +1264,13 @@ export class BrowserCoordinator {
     const opened: BrowserTabInfo[] = []
     const blocked: { reason: string; suggestedName?: string }[] = []
     const offEvents = this.#bridge.onEvent((frame) => {
-      if (frame.kind === 'opened' && frame.conversationId === control.conversationId) {
+      if (
+        frame.kind === 'opened' &&
+        frame.workspaceId === lease.workspaceId &&
+        frame.conversationId === control.conversationId &&
+        frame.controlled &&
+        !frame.hidden
+      ) {
         opened.push({
           tabId: frame.tabId,
           url: frame.url ?? '',
@@ -1606,7 +1612,7 @@ export class BrowserCoordinator {
         throw new BrowserReleasedError('本次执行的浏览器控制已经结束，该页不附加')
       }
       const snap = this.#bridge.tab(tabId)
-      if (!snap) {
+      if (!snap || snap.hidden !== (lease.hidden === true)) {
         throw new BrowserNotOwnedError(
           mode === 'bind'
             ? `无法识别的标签页 ${tabId}`
@@ -1616,9 +1622,7 @@ export class BrowserCoordinator {
       if (snap.workspaceId !== lease.workspaceId) {
         throw new BrowserNotOwnedError(`标签页 ${tabId} 不在本工作区`)
       }
-      // bind 用于用户点名其自行打开的页，因此额外接受无归属的页；页面操作只接受本会话的页。
-      const mine = snap.conversationId === lease.conversationId
-      if (!mine && !(mode === 'bind' && snap.conversationId === null)) {
+      if (snap.conversationId !== lease.conversationId || (mode !== 'bind' && !snap.controlled)) {
         throw new BrowserNotOwnedError(
           mode === 'bind'
             ? `标签页 ${tabId} 属于另一条会话，无法接管`

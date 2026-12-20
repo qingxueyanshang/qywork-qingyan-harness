@@ -48,10 +48,12 @@ export function listBrowserTabs(): Promise<NativeTab[]> {
 export function openBrowserPage(
   url: string | undefined,
   workspaceId: string,
+  conversationId: string | null | undefined,
   hidden = false,
 ): Promise<NativeTab> {
   return tauriInvoke<NativeTab>('browser_open', {
     workspaceId,
+    ...(conversationId ? { conversationId } : {}),
     ...(url ? { url } : {}),
     ...(hidden ? { hidden } : {}),
   })

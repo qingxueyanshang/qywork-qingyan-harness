@@ -46,6 +46,7 @@ const RESTORED = [
   'ws_restore_closed',
   'ws_restore_fail',
   'ws_restore_link',
+  'ws_restore_owner',
 ]
 const { writePanelRecord } = await import('./panel-record.ts')
 await writePanelRecord(
@@ -64,6 +65,7 @@ await writePanelRecord(
           {
             id: 'bt_7',
             kind: 'browser',
+            ...(id === 'ws_restore_owner' ? { conversationId: 'cv_a' } : {}),
             title: '甲',
             url: 'http://a.test/',
             live: true,
@@ -315,6 +317,53 @@ describe('内置浏览器页面按工作区记录', () => {
     setWorkspace(WS_A)
     expect(panelTabs().map((t) => t.id)).toEqual(['bt_a9'])
     expect(sidePanel()).toEqual({ tab: 'bt_a9' })
+  })
+
+  test('手动建页期间切换会话，宿主回执只更新发起会话，另一会话打开相同网址另建一页', async () => {
+    reset()
+    const invokes: Invoke[] = []
+    const host: HostTab[] = []
+    const previous = state.capabilities
+    const url = 'https://example.com/same'
+    restore = asShell(invokes, async (cmd, args) => {
+      if (cmd === 'browser_open') {
+        const tab = {
+          ...hostTab(`bt_${host.length}`, WS_A.id),
+          url,
+          conversationId: args?.conversationId,
+        }
+        host.push(tab)
+        return tab
+      }
+      return cmd === 'browser_tabs' ? [...host] : undefined
+    })
+    setWorkspace(WS_A)
+    setState('capabilities', { browser: { connected: true, presentation: 'embedded' } } as never)
+    try {
+      setState('activeConversation', 'cv_a')
+      const opening = openBrowserTab(url)
+      setState('activeConversation', 'cv_b')
+      setSidePanel('runs')
+      await opening
+      expect(sidePanel()).toBe('runs')
+      expect(panelTabs()).toEqual([])
+      expect(browserTabLabel('bt_0')).toBeUndefined()
+      openLinkInPanel(url)
+      await flush()
+      expect(panelTabs().map((t) => t.id)).toEqual(['bt_1'])
+      expect(sidePanel()).toEqual({ tab: 'bt_1' })
+      setState('activeConversation', 'cv_a')
+      expect(panelTabs().map((t) => t.id)).toEqual(['bt_0'])
+      expect(sidePanel()).toEqual({ tab: 'bt_0' })
+      openLinkInPanel(url)
+      expect(
+        invokes.filter((i) => i.cmd === 'browser_open').map((i) => i.args?.conversationId),
+      ).toEqual(['cv_a', 'cv_b'])
+    } finally {
+      setState('activeConversation', null)
+      setState('capabilities', previous)
+      reset()
+    }
   })
 
   test('响应到达前页面已被关闭：不恢复也不选中', async () => {
@@ -590,6 +639,40 @@ describe('恢复的浏览器页', () => {
     expect(sidePanel()).toEqual({ tab: 'bt_1' })
   })
 
+  test('重启恢复时按记录传递会话编号，切换会话和后续标题推送都不改变归属', async () => {
+    const wsId = 'ws_restore_owner'
+    const invokes: Invoke[] = []
+    const opened = { ...hostTab('bt_owner', wsId), conversationId: 'cv_a' }
+    restore = asShell(invokes, (cmd) => {
+      if (cmd === 'browser_open') return Promise.resolve(opened)
+      if (cmd === 'browser_tabs') return Promise.resolve([opened])
+      return undefined
+    })
+    try {
+      setState('activeConversation', 'cv_a')
+      const { first } = restoredIn(wsId)
+      setSidePanel({ tab: first.id })
+      setState('activeConversation', 'cv_b')
+      setSidePanel('changes')
+      await loadRestoredTab(wsId, first.id)
+      expect(invokes.find((i) => i.cmd === 'browser_open')?.args).toEqual({
+        workspaceId: wsId,
+        conversationId: 'cv_a',
+        url: 'http://a.test/',
+      })
+      opened.title = '恢复的页面'
+      initBrowserProjection()
+      await flush()
+      expect(panelTabs()).toEqual([])
+      expect(sidePanel()).toBe('changes')
+      setState('activeConversation', 'cv_a')
+      expect(panelTabs()).toMatchObject([{ id: 'bt_owner', title: '恢复的页面', live: true }])
+      expect(sidePanel()).toEqual({ tab: 'bt_owner' })
+    } finally {
+      setState('activeConversation', null)
+    }
+  })
+
   test('新建期间该页被关闭：关闭新建的页面，不留下页签', async () => {
     const wsId = 'ws_restore_closed'
     const { first, second, tabs } = restoredIn(wsId)
@@ -754,6 +837,28 @@ describe('桌面外壳以外的客户端', () => {
     projectRemoteTabs([view('bt_late', WS_A.id), view('bt_early', WS_A.id)])
     await openBrowserTab()
     expect(sidePanel()).toEqual({ tab: 'bt_early' })
+  })
+
+  test('远程新建的网页仅在发起会话列出，迟到的清单不切换其他会话', async () => {
+    reset()
+    setWorkspace(WS_A)
+    const tab = { ...view('bt_remote', WS_A.id), conversationId: 'cv_remote' }
+    const calls = await stubApi(tab)
+    try {
+      setState('activeConversation', 'cv_remote')
+      await openBrowserTab(tab.url)
+      expect(calls[0]?.body).toEqual({ url: tab.url, conversationId: tab.conversationId })
+      setState('activeConversation', 'cv_other')
+      setSidePanel('files')
+      projectRemoteTabs([tab])
+      expect(panelTabs()).toEqual([])
+      expect(sidePanel()).toBe('files')
+      setState('activeConversation', 'cv_remote')
+      expect(sidePanel()).toEqual({ tab: tab.tabId })
+      expect(panelTabs().map((t) => t.id)).toEqual([tab.tabId])
+    } finally {
+      setState('activeConversation', null)
+    }
   })
 
   test('宿主已连接时正文链接交给远程浏览器，已打开的地址切换到该页', async () => {

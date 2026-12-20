@@ -21,7 +21,7 @@ import {
 } from '@qywork/ooxml/xlsx'
 import { createEffect, createSignal, For, on, onCleanup, Show } from 'solid-js'
 import { suspendUntil } from '../../lib/resource.ts'
-import { readView, writeView } from '../preview/view-state.ts'
+import { fileViews } from '../preview/view-state.ts'
 import { xlsxBoundary } from './boundary.ts'
 import { connectWorker, createDocumentLoader, failureText } from './document.ts'
 import { type FontDocument, type HostFace, loadClearType, loadHostFaces } from './fonts.ts'
@@ -111,6 +111,7 @@ async function parseInWorker(bytes: ArrayBuffer, signal: AbortSignal) {
 }
 
 export default function SheetView(props: { path: string; mtime: number }) {
+  const { readView, writeView } = fileViews()
   const [doc, setDoc] = createSignal<Doc | null>(null)
   /** 当前工作表在 `workbook.sheets` 中的下标；没有可见工作表时为 -1。 */
   const [sheetIndex, setSheetIndex] = createSignal(-1)

@@ -69,7 +69,7 @@ export default function HtmlPreview(props: { path: string; mtime: number }) {
       const target = url()
       if (presentation !== 'embedded' || opening || !ws) return
       opening = true
-      openBrowserPage(target, ws, true).then(
+      openBrowserPage(target, ws, state.activeConversation, true).then(
         (tab) => {
           if (unmounted) {
             void closeBrowserPage(tab.tabId).catch(() => {})

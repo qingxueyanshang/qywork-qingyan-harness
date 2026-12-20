@@ -12,8 +12,7 @@
 //! 2. **任何引擎调用都不得持有 `state` 锁。** WebView2 的 `add_child` 内部是
 //!    `run_on_main_thread` 加阻塞等待，Chromium 引擎的调用需要等待 CDP 响应，而两种引擎的
 //!    事件回调都需要获取同一把锁。
-//! 3. **归属的唯一判据是 `conversation_id`。** AI 页属于创建它的会话，跨消息保持不变；
-//!    用户页为 `None`。下载裁决按它分支，会话删除时关闭其名下的页。
+//! 3. **页面归属在创建时确定。** 手动打开的页只允许所属会话接管，接管只改变控制权。
 
 /// 前端调用的命令。所有平台都编译整个模块，移动端的每条命令都返回同一条不支持的错误：
 /// `tauri::generate_handler!` 的清单在所有平台上引用同一组路径。
@@ -120,6 +119,23 @@ pub struct Opened {
 }
 
 #[cfg(desktop)]
+#[derive(Clone)]
+struct TabOwner {
+    conversation_id: Option<String>,
+    controlled: bool,
+}
+
+#[cfg(desktop)]
+impl TabOwner {
+    fn bind(&mut self, conversation_id: &str) -> Result<bool, String> {
+        if self.conversation_id.as_deref() != Some(conversation_id) {
+            return Err("该页不属于本会话，无法接管".to_owned());
+        }
+        Ok(!std::mem::replace(&mut self.controlled, true))
+    }
+}
+
+#[cfg(desktop)]
 struct Tab {
     page: engine::Page,
     url: String,
@@ -129,8 +145,7 @@ struct Tab {
     workspace_id: String,
     /// 外壳进程中的创建序号，与终端会话共用一个计数器。界面按它排列页签条。
     created_seq: u64,
-    /// 拥有该页的会话 id；`None` 表示用户手动打开的页。归属由会话决定，跨消息保持不变。
-    conversation_id: Option<String>,
+    owner: TabOwner,
     /// 不列入界面页签条的页：服务端内部渲染用的页（设计稿按卡片尺寸截图）始终在可视区外；文件页的 HTML 预览由打开它的
     /// 文件页摆放与关闭。两者都不影响页签条上的页。
     hidden: bool,
@@ -152,7 +167,8 @@ impl Tab {
             title: self.title.clone(),
             marker: self.marker.clone(),
             workspace_id: self.workspace_id.clone(),
-            conversation_id: self.conversation_id.clone(),
+            conversation_id: self.owner.conversation_id.clone(),
+            controlled: self.owner.controlled,
             hidden: self.hidden,
         }
     }
@@ -344,7 +360,7 @@ impl BrowserHost {
                 url: tab.url.clone(),
                 title: tab.title.clone(),
                 workspace_id: tab.workspace_id.clone(),
-                conversation_id: tab.conversation_id.clone(),
+                conversation_id: tab.owner.conversation_id.clone(),
                 created_seq: tab.created_seq,
                 zoom: tab.zoom,
                 can_go_back: tab.can_go_back,
@@ -398,8 +414,11 @@ impl BrowserHost {
             "create" => {
                 let url = frame.url.clone().ok_or("create 缺少 url")?;
                 let workspace_id = workspace_of(frame, "create")?;
-                let conversation_id = frame.conversation_id.clone();
-                self.create(app, &url, workspace_id, conversation_id, frame.hidden, true)
+                let owner = TabOwner {
+                    conversation_id: frame.conversation_id.clone(),
+                    controlled: frame.controlled,
+                };
+                self.create(app, &url, workspace_id, owner, frame.hidden, true)
                     .map(|(data, _)| data)
             }
             "close" => self.close(frame.tab_id.as_deref().ok_or("close 缺少 tabId")?),
@@ -452,11 +471,11 @@ impl BrowserHost {
         app: &AppHandle,
         url: &str,
         workspace_id: String,
-        conversation_id: Option<String>,
+        owner: TabOwner,
         hidden: bool,
         background: bool,
     ) -> Result<(ResultData, u64), String> {
-        self.open_tab(url, workspace_id, conversation_id, hidden, background, None, |spec| {
+        self.open_tab(url, workspace_id, owner, hidden, background, None, |spec| {
             self.engine.open(app, spec)
         })
     }
@@ -468,7 +487,7 @@ impl BrowserHost {
         &self,
         url: &str,
         workspace_id: String,
-        conversation_id: Option<String>,
+        owner: TabOwner,
         hidden: bool,
         background: bool,
         opener: Option<String>,
@@ -482,14 +501,12 @@ impl BrowserHost {
             (format!("bt_{}", state.next_tab), crate::next_created_seq(), new_host_key())
         };
         // 在锁外创建页面：引擎需要等待主线程或 CDP 响应，而它们的回调需要获取同一把锁。
-        // 带会话的页由 AI 创建或由 AI 的页打开，不带会话的页由用户新建或由用户的页打开。
-        let by_ai = conversation_id.is_some();
         let opened = build(OpenSpec {
             tab_id: &tab_id,
             marker: &marker,
             url,
             background,
-            await_document: by_ai,
+            await_document: owner.controlled,
             await_load: hidden,
         })?;
         let tab = Tab {
@@ -499,7 +516,7 @@ impl BrowserHost {
             marker,
             workspace_id,
             created_seq,
-            conversation_id,
+            owner,
             hidden,
             zoom: 1.0,
             can_go_back: false,
@@ -524,11 +541,12 @@ impl BrowserHost {
             f.marker = Some(snapshot.marker.clone());
             f.workspace_id = Some(snapshot.workspace_id.clone());
             f.conversation_id = Some(snapshot.conversation_id.clone());
+            f.controlled = Some(snapshot.controlled);
             f.hidden = Some(snapshot.hidden);
         });
         self.changed();
         #[cfg(windows)]
-        self.engine.report_zoom(&page);
+        self.engine.report_initial_state(&page);
         ResultData {
             tab_id: Some(snapshot.tab_id),
             url: Some(snapshot.url),
@@ -551,11 +569,7 @@ impl BrowserHost {
         Ok(ResultData::default())
     }
 
-    /// 接管一个已存在的标签页，将其归属于指定会话。
-    ///
-    /// 先判定工作区：跨工作区的接管一律拒绝，页面不在工作区之间移动。
-    /// 归属规则：用户页（`None`）→ 归属本会话（模型只在用户于对话中指定该页后执行）；
-    /// 已属于本会话 → 幂等放行；已属于另一条会话 → 拒绝，不抢占。不存在交接标记。
+    /// 只允许接管同一工作区、同一会话的可见页。重复接管不重复发送控制事件。
     fn bind(
         &self,
         tab_id: &str,
@@ -571,24 +585,17 @@ impl BrowserHost {
             if tab.workspace_id != workspace_id {
                 return Err("该页属于另一个工作区，无法接管".to_owned());
             }
-            let adopted = match tab.conversation_id.as_deref() {
-                Some(owner) if owner != conversation_id => {
-                    return Err("该页属于另一条会话，无法接管".to_owned())
-                }
-                Some(_) => false,
-                None => {
-                    tab.conversation_id = Some(conversation_id.to_owned());
-                    true
-                }
-            };
+            if tab.hidden {
+                return Err("无法接管隐藏页".to_owned());
+            }
+            let adopted = tab.owner.bind(conversation_id)?;
             (tab.snapshot(tab_id), adopted)
         };
-        // 仅在归属变化时上报：服务端的快照按事件维护，不上报时服务端无法得知新的归属。
+        // 控制状态由服务端快照记录，界面页签的会话归属不变。
         if adopted {
             self.emit("control", tab_id.to_owned(), |f| {
                 f.conversation_id = Some(Some(conversation_id.to_owned()));
             });
-            self.changed();
         }
         Ok(ResultData {
             marker: Some(snapshot.marker),
@@ -605,7 +612,7 @@ impl BrowserHost {
             let ids: Vec<String> = state
                 .tabs
                 .iter()
-                .filter(|(_, t)| t.conversation_id.as_deref() == Some(conversation_id))
+                .filter(|(_, t)| t.owner.conversation_id.as_deref() == Some(conversation_id))
                 .map(|(id, _)| id.clone())
                 .collect();
             let mut closed = Vec::new();
@@ -641,7 +648,9 @@ impl BrowserHost {
                 .tabs
                 .get(tab_id)
                 .ok_or_else(|| format!("无法识别的标签页 {tab_id}"))?;
-            if tab.conversation_id.as_deref() != Some(conversation_id) {
+            if !tab.owner.controlled
+                || tab.owner.conversation_id.as_deref() != Some(conversation_id)
+            {
                 return Err("该标签页不属于本会话".to_owned());
             }
             state.arms.arm(
@@ -676,6 +685,9 @@ impl BrowserHost {
         {
             let mut state = self.state.lock().expect("宿主状态锁被污染");
             let Some(tab) = state.tabs.get_mut(tab_id) else { return };
+            if tab.title == title {
+                return;
+            }
             tab.title = title.to_owned();
         }
         self.emit("title", tab_id.to_owned(), |f| f.title = Some(title.to_owned()));
@@ -728,7 +740,7 @@ impl BrowserHost {
             let manual = state
                 .tabs
                 .get(tab_id)
-                .map(|t| t.conversation_id.is_none())
+                .map(|t| !t.owner.controlled)
                 .unwrap_or(true);
             state.arms.decide(tab_id, manual, now_ms())
         };
@@ -786,14 +798,18 @@ impl BrowserHost {
         url: &str,
         window: engine::WindowRequest,
     ) -> Result<(), String> {
-        let (workspace_id, conversation_id, hidden) = {
+        let (workspace_id, owner, hidden) = {
             let state = self.state.lock().expect("宿主状态锁被污染");
             let opener = state.tabs.get(opener_tab).ok_or("打开新窗口的页已关闭")?;
-            (opener.workspace_id.clone(), opener.conversation_id.clone(), opener.hidden)
+            (
+                opener.workspace_id.clone(),
+                opener.owner.clone(),
+                opener.hidden,
+            )
         };
         let opener = Some(opener_tab.to_owned());
         // 嵌入式引擎忽略 `background`。
-        self.open_tab(url, workspace_id, conversation_id, hidden, false, opener, |spec| {
+        self.open_tab(url, workspace_id, owner, hidden, false, opener, |spec| {
             self.engine.open_window(&self.app, spec, window)
         })
         .map(|_| ())
@@ -824,7 +840,7 @@ impl BrowserHost {
             let mut state = self.state.lock().expect("宿主状态锁被污染");
             let opener = state.tabs.get(opener_tab)?;
             let workspace_id = opener.workspace_id.clone();
-            let conversation_id = opener.conversation_id.clone();
+            let owner = opener.owner.clone();
             let hidden = opener.hidden;
             state.next_tab += 1;
             let tab_id = format!("bt_{}", state.next_tab);
@@ -835,7 +851,7 @@ impl BrowserHost {
                 marker,
                 workspace_id,
                 created_seq: crate::next_created_seq(),
-                conversation_id,
+                owner,
                 hidden,
                 zoom: 1.0,
                 can_go_back: false,
@@ -906,16 +922,13 @@ pub fn tab_views() -> Vec<TabView> {
     host().map(|h| h.views()).unwrap_or_default()
 }
 
-/// 用户新建一页。
-///
-/// 使用 AI 新建页面的同一个 `create`，只是不带会话归属：同一个宿主、同一份 profile、
-/// 同一套下载裁决。**不要另写用户专用的新建页面路径**：两条路径会在启动参数、
-/// 标记注入与首个文档等待上逐渐不一致。
+/// 界面新建或恢复的页保留会话归属，不凭界面记录授予模型控制权。
 #[cfg(desktop)]
 pub fn user_open(
     app: &AppHandle,
     url: Option<&str>,
     workspace_id: &str,
+    conversation_id: Option<String>,
     hidden: bool,
 ) -> Result<TabView, String> {
     let host = host().ok_or(NO_HOST)?;
@@ -924,14 +937,18 @@ pub fn user_open(
     }
     // 不提供地址时创建空白标签页，地址由用户在地址栏中输入。
     let target = url.unwrap_or(address::BLANK);
+    let owner = TabOwner {
+        conversation_id: conversation_id.clone(),
+        controlled: false,
+    };
     let (data, created_seq) =
-        host.create(app, target, workspace_id.to_owned(), None, hidden, false)?;
+        host.create(app, target, workspace_id.to_owned(), owner, hidden, false)?;
     Ok(TabView {
         tab_id: data.tab_id.unwrap_or_default(),
         url: data.url.unwrap_or_default(),
         title: data.title.unwrap_or_default(),
         workspace_id: workspace_id.to_owned(),
-        conversation_id: None,
+        conversation_id,
         created_seq,
         zoom: 1.0,
         can_go_back: false,
@@ -972,7 +989,26 @@ pub fn user_activate(tab_id: &str) -> Result<(), String> {
 
 #[cfg(all(test, desktop))]
 mod tests {
-    use super::marker_script;
+    use super::{marker_script, TabOwner};
+
+    #[test]
+    fn manual_page_can_only_be_bound_by_its_own_conversation() {
+        let mut owner = TabOwner {
+            conversation_id: Some("cv_a".into()),
+            controlled: false,
+        };
+        assert!(owner.bind("cv_b").is_err());
+        assert!(!owner.controlled);
+        assert_eq!(owner.bind("cv_a"), Ok(true));
+        assert_eq!(owner.bind("cv_a"), Ok(false));
+        assert!(owner.clone().bind("cv_b").is_err());
+        assert!(owner.controlled);
+        let mut unowned = TabOwner {
+            conversation_id: None,
+            controlled: false,
+        };
+        assert!(unowned.bind("cv_a").is_err());
+    }
 
     #[test]
     fn marker_script_defines_a_locked_property() {

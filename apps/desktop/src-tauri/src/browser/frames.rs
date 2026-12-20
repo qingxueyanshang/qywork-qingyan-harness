@@ -15,6 +15,7 @@ pub struct TabSnapshot {
     pub marker: String,
     pub workspace_id: String,
     pub conversation_id: Option<String>,
+    pub controlled: bool,
     /// 不列入界面页签条的页：文件页的 HTML 预览与服务端内部渲染用的页。
     pub hidden: bool,
 }
@@ -68,6 +69,8 @@ pub struct RequestFrame {
     pub workspace_id: Option<String>,
     #[serde(default)]
     pub conversation_id: Option<String>,
+    #[serde(default)]
+    pub controlled: bool,
     #[serde(default)]
     pub url: Option<String>,
     /// `navigate` 必须携带：`goto` / `back` / `forward` / `reload`，与界面地址栏的导航执行同一路径。
@@ -133,6 +136,8 @@ pub struct EventFrame {
     pub workspace_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conversation_id: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub controlled: Option<bool>,
     /// `opened` 必须携带：该页是否不列入界面的页签条。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hidden: Option<bool>,
@@ -165,6 +170,7 @@ impl EventFrame {
             marker: None,
             workspace_id: None,
             conversation_id: None,
+            controlled: None,
             hidden: None,
             path: None,
             success: None,
@@ -225,6 +231,7 @@ mod tests {
             tab_id: Some("t1".into()),
             workspace_id: None,
             conversation_id: None,
+            controlled: false,
             url: None,
             action: None,
             path: None,
@@ -262,6 +269,7 @@ mod tests {
         assert_eq!(parsed.workspace_id.as_deref(), Some("ws_a"));
         assert_eq!(parsed.conversation_id.as_deref(), Some("cv_a1"));
         assert_eq!(parsed.url.as_deref(), Some("http://127.0.0.1:9000/page"));
+        assert!(parsed.controlled);
         assert!(!parsed.hidden);
     }
 
@@ -292,6 +300,7 @@ mod tests {
                     marker: "9a3f".into(),
                     workspace_id: "ws_a".into(),
                     conversation_id: Some("cv_a1".into()),
+                    controlled: true,
                     hidden: false,
                 },
                 TabSnapshot {
@@ -300,7 +309,8 @@ mod tests {
                     title: "夹具页".into(),
                     marker: "b1c4".into(),
                     workspace_id: "ws_a".into(),
-                    conversation_id: None,
+                    conversation_id: Some("cv_a1".into()),
+                    controlled: false,
                     hidden: false,
                 },
             ],
@@ -349,6 +359,7 @@ mod tests {
         opened.marker = Some("9a3f".into());
         opened.workspace_id = Some("ws_a".into());
         opened.conversation_id = Some(Some("cv_a1".into()));
+        opened.controlled = Some(true);
         opened.hidden = Some(false);
         assert_eq!(serde_json::to_value(&opened).unwrap(), sample("opened"));
 

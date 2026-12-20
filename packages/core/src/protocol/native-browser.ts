@@ -62,19 +62,15 @@ export interface BrowserTabSnapshot {
   /**
    * 页面所属的工作区 id。创建页面时确定，此后不变：页面不在工作区之间移动。
    *
-   * 用户页也有该字段：没有会话归属不等于没有工作区归属。界面据此决定页面是否显示在
+   * 手动打开的页也有该字段。界面据此决定页面是否显示在
    * 当前标签栏上，协调器据此决定模型能否访问该页面。缺少该字段不是合法状态，
    * 不带该字段的页面一律拒绝，不以空串填充。
    */
   workspaceId: string
-  /**
-   * 拥有该页面的会话 id；`null` 表示用户手动打开的页面（不属于任何 AI 会话）。
-   *
-   * 归属随会话生命周期，跨消息稳定：AI 在某会话中 `create` 的页面归属该会话，之后该会话的每一条
-   * 消息都能直接操作，无需交接；删除会话时关闭其名下的页面，归档时不关闭。下载裁决也据此区分
-   * （AI 的页面需要授权，用户页使用默认目录）。不要添加 `manual` 字段，否则同一事项会出现独立的第二份状态。
-   */
+  /** 打开页面的会话。没有会话的页不属于任何会话，不在会话间共享。 */
   conversationId: string | null
+  /** 仅模型创建或用户指定后已接管的页可由该会话直接操作，下载须经授权。 */
+  controlled: boolean
   /** 不列入界面页签条的页：文件页的 HTML 预览与服务端内部渲染用的页。创建时确定，此后不变。 */
   hidden: boolean
 }
@@ -136,7 +132,7 @@ export interface HostUnavailableFrame {
  * 一次资源操作。
  *
  * `deadline` 是绝对毫秒时刻，宿主据此拒绝过期请求；
- * `conversationId` 是宿主核实归属的依据：`create` 的页面归属该会话、`bind` 将页面接管到该会话、
+ * `conversationId` 是宿主核实归属的依据：`create` 的页面归属该会话、`bind` 只接管本会话的页面、
  * `download.arm` 要求该页面已归属该会话、`close.conversation` 关闭该会话名下的全部页面。
  * 页面内容与模型给出的 tabId 都不能改变归属。
  */
@@ -155,6 +151,8 @@ export interface BrowserRequestFrame {
    */
   workspaceId?: string
   conversationId?: string
+  /** 只有模型创建的页和服务端内部渲染页在创建时受控。 */
+  controlled?: boolean
   /** `create` 与 `navigate`（`goto`）的目标地址，按宿主的地址规则解析（网址或本地文件路径）。 */
   url?: string
   /** `navigate` 必须携带：`goto` / `back` / `forward` / `reload`。与界面的地址栏执行同一条导航路径。 */
@@ -212,8 +210,10 @@ export interface BrowserEventFrame {
    * 拒绝，不推测当前工作区，也不填充空串。导航、标题与 `control` 事件不带该字段，工作区不变。
    */
   workspaceId?: string
-  /** `opened` 的初始归属与 `control`（`bind` 之后）的新归属。`null` 表示用户页。 */
+  /** `opened` 与 `control` 的会话归属；接管不改变归属。 */
   conversationId?: string | null
+  /** `opened` 的初始控制状态。 */
+  controlled?: boolean
   /** `opened` 必须携带：该页是否不列入界面的页签条（`BrowserTabSnapshot.hidden`）。 */
   hidden?: boolean
   path?: string

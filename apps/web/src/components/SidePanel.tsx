@@ -35,12 +35,12 @@ import {
   setSidePanel,
   setState,
   sidePanel,
-  state,
   togglePanelMax,
   workbenches,
   workbenchKey,
   workspace,
 } from '../lib/store/index.ts'
+import { panelScope } from '../lib/store/ui.ts'
 import { HoldBoundary, HoldSwitch } from './HoldSwitch.tsx'
 import {
   IconCanvas,
@@ -136,7 +136,11 @@ const TAB_VIEWS: {
   cli: (p) => <CliPanel id={p.tab.id} />,
   canvas: (p) => <CanvasPanel path={p.tab.path} active={activePanelTab() === p.tab.id} />,
   plugin: (p) => <WorkbenchPanel workbench={p.tab.workbench} />,
-  file: (p) => <FileTab path={p.tab.path} />,
+  file: (p) => (
+    <Show when={panelScope()} keyed>
+      <FileTab path={p.tab.path} />
+    </Show>
+  ),
 }
 
 /**
@@ -236,6 +240,17 @@ export default function SidePanel() {
     on([createMemo(sidePanel), fileRevealRequest], () => setBoard(false), { defer: true }),
   )
 
+  createEffect(
+    on(
+      panelScope,
+      () => {
+        setBoard(false)
+        setOfficePick(null)
+      },
+      { defer: true },
+    ),
+  )
+
   /*
    * 普通鼠标滚动一格时，Windows 通常只产生一个较大的离散 delta。直接写入 `scrollLeft`
    * 会使位置瞬间跳变；此处由一个 rAF 循环逐步接近同一个目标，连续滚轮只累加目标，不排队创建
@@ -328,12 +343,10 @@ export default function SidePanel() {
   /** 页签是否高亮。看板覆盖正文时所有页签均不高亮：此时正文不属于任何页签。 */
   const onView = (view: PanelView) => sidePanel() === view && !board()
   const onTab = (id: string) => activePanelTab() === id && !board()
-  /** 当前页的键，作为 `HoldSwitch` 的键：固定页签为 `<页签>:<项目 id>`，可多开的页为 `tab:<页 id>`。 */
-  const panelKey = (): string | undefined => {
+  /** 同一会话内切换页签时保留上一页，跨会话切换时不保留。 */
+  const panelKey = () => {
     const page = sidePanel()
-    if (page !== null && typeof page === 'object') return `tab:${page.tab}`
-    const ws = workspace()?.id
-    return page !== null && ws ? `${page}:${ws}:${state.activeConversation ?? ''}` : undefined
+    return page && typeof page === 'object' ? `tab:${page.tab}` : page
   }
   /** 正在显示的可多开的页，由 `HoldSwitch` 的显示项决定，最多比当前页晚 `SLOW_MS`。 */
   const [shownTab, setShownTab] = createSignal<string | null>(null)
@@ -480,8 +493,7 @@ export default function SidePanel() {
 
         <div class="side-body">
           {/*
-           * **切换项目时重新挂载整个区域**：固定页签按「页签 + 项目」为键（`HoldSwitch`），可多开的页与看板
-           * 按项目 id（`keyed` 的 Show）。
+           * 固定页签按项目与会话重新挂载。可多开的页按项目挂载，同一画布的交互状态由画布按会话切换。
            *
            * 面板中有多处按路径记录的状态：文件树展开的目录、子层缓存、选中的行、
            * 正在查看的 diff。它们都是局部状态，切换项目后每一项仍指向上一个项目：
@@ -502,16 +514,17 @@ export default function SidePanel() {
            * 浏览器页的 iframe 一旦移出 DOM 就会重新加载。看板只是选择新页面的清单，不应导致已打开的页被重建。
            */}
           <div class="side-stack" classList={{ hidden: board() }}>
-            <HoldSwitch
-              key={panelKey()}
-              onShow={(key) => setShownTab(key?.startsWith('tab:') ? key.slice(4) : null)}
-            >
-              {(key) => (
-                <Show when={key !== undefined && !key.startsWith('tab:') && key}>
-                  {(k) => <Dynamic component={VIEWS[k().split(':')[0] as PanelView].pane} />}
-                </Show>
-              )}
-            </HoldSwitch>
+            <Show when={panelScope()} keyed>
+              <HoldSwitch
+                key={panelKey()}
+                onShow={(key) => setShownTab(key?.startsWith('tab:') ? key.slice(4) : null)}
+              >
+                {(key) =>
+                  key &&
+                  !key.startsWith('tab:') && <Dynamic component={VIEWS[key as PanelView].pane} />
+                }
+              </HoldSwitch>
+            </Show>
             <Show when={workspace()?.id} keyed>
               <TabPanes visible={shownTab()} />
             </Show>

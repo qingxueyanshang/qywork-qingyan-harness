@@ -2,7 +2,7 @@
  * 覆盖范围：`App.tsx` 的 `openLink` 处理正文中的 Markdown 链接（`lib/markdown.ts` 生成），
  * `lib/store/files.ts` 的 `openFileInPanel` 与定位请求按文件类型进入画布页或文件页，`lib/store/ui.ts` 的画布页签复用，
  * `SidePanel.tsx`、`side-panel/FileBrowser.tsx` 与 `side-panel/FileTree.tsx` 的展开、选中、滚动与搜索清空，
- * `FileView.tsx` 的预览标题，以及无鼠标端画布文件的文本入口。
+ * `FileView.tsx` 的预览标题、`preview/view-state.ts` 的会话隔离，以及无鼠标端画布文件的文本入口。
  */
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
@@ -27,7 +27,7 @@ afterEach(async () => {
   store.setOpenFile(null)
   store.setSidePanel(null)
   store.setWorkspace(null)
-  store.setState({ connection: 'connecting', fileVersion: 0 })
+  store.setState({ activeConversation: null, connection: 'connecting', fileVersion: 0 })
   const { flushSession } = await import('../lib/session.ts')
   flushSession()
   sessionStorage.clear()
@@ -142,6 +142,42 @@ test('关闭文件、收起面板或打开「新开预览」后，点击原链�
   board.click()
   link.click()
   expect(preview()?.textContent).toContain('成品.pptx')
+})
+
+test('同项目切换会话时文件树搜索、预览选择页与阅读位置互不覆盖', async () => {
+  const page = await setup()
+  const { fileViews } = await import('./preview/view-state.ts')
+  const { setState, setSidePanel } = page.store
+  const search = () => page.host.querySelector<HTMLInputElement>('.tree-search')
+  const board = () => page.host.querySelector<HTMLButtonElement>('[aria-label="新开预览"]')!
+  const path = 'output/final/成品.pptx'
+  setState('activeConversation', 'cv_b')
+  setSidePanel('files')
+  setState('activeConversation', 'cv_a')
+  page.click(path)
+  await page.mount()
+  await waitFor(() => !!search() && !!page.host.querySelector('.preview-head'))
+  const a = fileViews()
+  a.writeView(path, { zoom: 2 })
+  search()!.value = '成品'
+  search()!.dispatchEvent(new Event('input', { bubbles: true }))
+  board().click()
+  expect(board().getAttribute('aria-pressed')).toBe('true')
+  setState('activeConversation', 'cv_b')
+  await waitFor(() => !!search())
+  expect(board().getAttribute('aria-pressed')).toBe('false')
+  expect(search()!.value).toBe('')
+  expect(page.host.querySelector('.preview-head')).toBeNull()
+  const b = fileViews()
+  expect(b.readView(path)).toBeUndefined()
+  b.writeView(path, { zoom: 1 })
+  a.patchView(path, { top: 35 })
+  expect(b.readView<{ zoom: number }>(path)).toEqual({ zoom: 1 })
+  setState('activeConversation', 'cv_a')
+  await waitFor(() => !!page.host.querySelector('.preview-head'))
+  expect(search()!.value).toBe('成品')
+  expect(fileViews().readView<{ zoom: number; top: number }>(path)).toEqual({ zoom: 2, top: 35 })
+  expect(page.store.openFile()).toBe(path)
 })
 
 test('回复中带虚拟目录的文件链接在关闭后仍能打开同一工作区文件', async () => {

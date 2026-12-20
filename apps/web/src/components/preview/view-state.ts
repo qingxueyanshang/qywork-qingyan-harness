@@ -1,11 +1,12 @@
 /**
- * 文件预览的视图状态（缩放与阅读位置），按文件路径记录。切换到其他文件再切回、文件被改写后重新加载、
+ * 文件预览的视图状态（缩放与阅读位置），按项目、会话与文件路径记录。切换到其他文件再切回、文件被改写后重新加载、
  * 整页刷新后，同一文件按记录恢复。各预览类型共用这一份记录，状态的结构由各类型自定。
  *
  * 只保留最近查看的 `LIMIT` 个文件：记录随刷新写入 sessionStorage，不限制时会随查看的文件数持续增长。
  */
 
 import { readSession, writeSession } from '../../lib/session.ts'
+import { panelScope } from '../../lib/store/ui.ts'
 
 const KEY = 'qywork.file.views'
 const LIMIT = 50
@@ -17,17 +18,26 @@ function views(): Views {
   return readSession<Views>(KEY) ?? []
 }
 
-export function readView<T>(path: string): T | undefined {
-  return views().find(([p]) => p === path)?.[1] as T | undefined
-}
+/** 在组件创建时确定归属。卸载或异步回调时当前会话可能已经改变。 */
+export function fileViews() {
+  const scope = panelScope()
+  const key = (path: string) => `${scope}:${path}`
 
-export function writeView(path: string, view: unknown): void {
-  const next = views().filter(([p]) => p !== path)
-  next.push([path, view])
-  writeSession(KEY, next.slice(-LIMIT))
-}
+  function readView<T>(path: string): T | undefined {
+    const id = key(path)
+    return views().find(([p]) => p === id)?.[1] as T | undefined
+  }
 
-/** 只改写记录中的部分字段，其余字段保留：同一文件的不同视图（渲染结果与源码）各自写入自己的字段。 */
-export function patchView(path: string, patch: object): void {
-  writeView(path, { ...readView<object>(path), ...patch })
+  function writeView(path: string, view: unknown): void {
+    const id = key(path)
+    const next = views().filter(([p]) => p !== id)
+    next.push([id, view])
+    writeSession(KEY, next.slice(-LIMIT))
+  }
+
+  function patchView(path: string, patch: object): void {
+    writeView(path, { ...readView<object>(path), ...patch })
+  }
+
+  return { readView, writeView, patchView }
 }

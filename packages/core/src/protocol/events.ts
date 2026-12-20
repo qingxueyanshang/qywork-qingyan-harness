@@ -805,7 +805,7 @@ export function sharedPanelTabId(
 
 /** `browser.tabs` 中的一个页面。 */
 export interface BrowserTabView {
-  /** 已由会话控制的页面只在所属会话中列出。 */
+  /** 手动打开和模型创建的页面均只在所属会话中列出。 */
   conversationId?: string
   tabId: string
   url: string

@@ -39,7 +39,7 @@ import {
 import { fallbackFont } from '@qywork/ooxml/text'
 import { createEffect, createSignal, on, onCleanup, Show } from 'solid-js'
 import { suspendUntil } from '../../../lib/resource.ts'
-import { readView, writeView } from '../../preview/view-state.ts'
+import { fileViews } from '../../preview/view-state.ts'
 import { docxBoundary } from '../boundary.ts'
 import { connectWorker, createDocumentLoader, failureText } from '../document.ts'
 import {
@@ -213,6 +213,7 @@ async function loadDoc(
 }
 
 export default function DocView(props: { path: string; mtime: number }) {
+  const { readView, writeView } = fileViews()
   const [doc, setDoc] = createSignal<Doc | null>(null)
 
   let scroller!: HTMLDivElement

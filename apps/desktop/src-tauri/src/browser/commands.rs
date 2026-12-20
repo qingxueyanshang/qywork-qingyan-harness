@@ -57,19 +57,26 @@ pub async fn browser_open(
     app: tauri::AppHandle,
     url: Option<String>,
     workspace_id: String,
+    conversation_id: Option<String>,
     hidden: Option<bool>,
 ) -> Result<TabView, String> {
     #[cfg(desktop)]
     {
         tauri::async_runtime::spawn_blocking(move || {
-            super::user_open(&app, url.as_deref(), &workspace_id, hidden.unwrap_or(false))
+            super::user_open(
+                &app,
+                url.as_deref(),
+                &workspace_id,
+                conversation_id,
+                hidden.unwrap_or(false),
+            )
         })
         .await
         .map_err(|e| format!("新建页面任务失败：{e}"))?
     }
     #[cfg(not(desktop))]
     {
-        let _ = (app, url, workspace_id, hidden);
+        let _ = (app, url, workspace_id, conversation_id, hidden);
         Err(UNSUPPORTED.to_owned())
     }
 }

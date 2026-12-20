@@ -163,7 +163,7 @@ test('同一工作区切换会话：各自恢复文件树、收起状态和页�
   setOpenFile(null)
 })
 
-test('同网址的受控网页按会话和页签编号显示，未接管网页仍可由用户选择', () => {
+test('同网址的网页按会话和页签编号显示，无归属的页不进入任何会话', () => {
   const page = { title: '网页', url: 'https://example.com', workspaceId: WS.id }
   syncBrowserTabs([
     { ...page, id: 'bt_a', createdSeq: 1, conversationId: 'cv_share' },
@@ -171,13 +171,37 @@ test('同网址的受控网页按会话和页签编号显示，未接管网页�
     { ...page, id: 'bt_manual', createdSeq: 3 },
   ])
   setSidePanel({ tab: 'bt_a' })
-  expect(panelTabs().map((t) => t.id)).toEqual(['bt_a', 'bt_manual'])
+  expect(panelTabs().map((t) => t.id)).toEqual(['bt_a'])
   setState('activeConversation', 'cv_web')
-  expect(panelTabs().map((t) => t.id)).toEqual(['bt_b', 'bt_manual'])
+  expect(panelTabs().map((t) => t.id)).toEqual(['bt_b'])
   setSidePanel({ tab: 'bt_b' })
   setState('activeConversation', 'cv_share')
   expect(sidePanel()).toEqual({ tab: 'bt_a' })
+  setState('activeConversation', null)
+  expect(panelTabs().map((t) => t.id)).toEqual(['bt_manual'])
   syncBrowserTabs([])
+})
+
+test('跨端关闭选中的文件预览，按所属会话的页签顺序显示相邻网页', () => {
+  const file = { ...tab('图.png'), id: 'file-图.png', kind: 'file' as const, path: '图.png' }
+  const page = { workspaceId: WS.id, title: '网页', url: 'https://example.com/' }
+  syncBrowserTabs([
+    { ...page, id: 'bt_owner', conversationId: 'cv_share', createdSeq: 1 },
+    { ...page, id: 'bt_other', conversationId: 'cv_another', createdSeq: 2 },
+  ])
+  try {
+    for (const mode of ['event', 'snapshot']) {
+      syncSharedTabs([file])
+      setSidePanel({ tab: file.id })
+      expect(viewingFile()).toBe('图.png')
+      if (mode === 'event') applySharedTab({ type: 'panel.tabs', closed: file })
+      else syncSharedTabs([])
+      expect(sidePanel()).toEqual({ tab: 'bt_owner' })
+      expect(viewingFile()).toBeUndefined()
+    }
+  } finally {
+    syncBrowserTabs([])
+  }
 })
 
 test('发送时采集当前会话页面，切换后不携带上一会话的选中项', async () => {
