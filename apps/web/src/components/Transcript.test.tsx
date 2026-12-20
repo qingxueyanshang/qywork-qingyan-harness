@@ -4472,7 +4472,7 @@ test('读数条不换行：状态文字在空间不足时以省略号截断', ()
   }
 })
 
-test('折叠条目收起后卸载正文，再次展开重新挂载', async () => {
+test('折叠条目收起经过收起过渡才卸载正文，再次展开重新挂载', async () => {
   const store = await import('../lib/store/index.ts')
   const { render } = await import('solid-js/web')
   const { Fold } = await import('./transcript/Fold.tsx')
@@ -4491,8 +4491,11 @@ test('折叠条目收起后卸载正文，再次展开重新挂载', async () =>
     expect(host.querySelector('.fold-probe')).toBeNull()
     store.setFoldOpen(key, true)
     expect(host.querySelector('.fold-probe')).not.toBeNull()
+    // 展开过渡完成后再收起：过渡期间正文仍在，过渡结束才卸载。
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
     store.setFoldOpen(key, false)
-    expect(host.querySelector('.fold-probe')).toBeNull()
+    expect(host.querySelector('.fold-probe')).not.toBeNull()
+    await until(() => host.querySelector('.fold-probe') === null, '收起过渡结束后卸载正文')
     store.setFoldOpen(key, true)
     expect(host.querySelector('.fold-probe')).not.toBeNull()
   } finally {
@@ -4500,4 +4503,157 @@ test('折叠条目收起后卸载正文，再次展开重新挂载', async () =>
     dispose()
     host.remove()
   }
+})
+
+/**
+ * 运行中的工具与工具组自动展开、结束后自动收起（状态在内存中，不落本机会话）。
+ * 手动记录优先：手动收起过的条目不再自动展开，手动展开过的条目不会被自动收起。
+ */
+describe('运行中的条目自动展开、结束后收起', () => {
+  const tool = (id: string, status: 'running' | 'success') => ({
+    id,
+    kind: 'tool',
+    text: '',
+    toolName: 'run_command',
+    action: { kind: 'run', head: '命令执行', verb: '运行', object: 'npm test', target: 'npm test' },
+    args: { command: 'npm test' },
+    status,
+    ...(status === 'running'
+      ? { stdout: 'running…' }
+      : {
+          outcome: {
+            status: 'success',
+            executed: true,
+            message: '命令执行完成',
+            data: { stdout: 'ok' },
+          },
+        }),
+  })
+  const mount = async (initial: unknown[]) => {
+    const { createSignal } = await import('solid-js')
+    const { render } = await import('solid-js/web')
+    const { TranscriptRows } = await import('./transcript/TranscriptRows.tsx')
+    const [items, setItems] = createSignal(initial)
+    const [live, setLive] = createSignal(true)
+    const host = document.createElement('div')
+    document.body.append(host)
+    const dispose = render(
+      () => <TranscriptRows items={items() as never} live={() => live()} />,
+      host as unknown as HTMLElement,
+    )
+    return { host, setItems, setLive, dispose }
+  }
+
+  test('运行中的工具自动展开，结束后延迟自动收起并卸载正文', async () => {
+    const { host, setItems, dispose } = await mount([tool('st_auto_a', 'running')])
+    try {
+      const details = () => host.querySelector<HTMLDetailsElement>('details.fold')!
+      await until(
+        () => details().open && host.querySelector('.fold-clip.open') !== null,
+        '运行中的工具自动展开',
+      )
+      expect(host.querySelector('.fold-body')).not.toBeNull()
+      setItems([tool('st_auto_a', 'success')])
+      // 刚结束不立即收起。
+      expect(details().open).toBe(true)
+      await until(() => host.querySelector('.fold-body') === null, '结束后自动收起并卸载正文')
+      expect(details().open).toBe(false)
+    } finally {
+      dispose()
+      host.remove()
+    }
+  })
+
+  test('手动收起运行中的条目后不再自动展开', async () => {
+    const { host, dispose } = await mount([tool('st_auto_b', 'running')])
+    try {
+      const details = () => host.querySelector<HTMLDetailsElement>('details.fold')!
+      await until(() => details().open, '运行中的工具自动展开')
+      // 用户手动收起：元素状态与期望不一致时写回用户记录。
+      details().open = false
+      details().dispatchEvent(new Event('toggle'))
+      expect(details().open).toBe(false)
+      await until(() => host.querySelector('.fold-body') === null, '手动收起后正文卸载')
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      expect(details().open).toBe(false)
+    } finally {
+      dispose()
+      host.remove()
+    }
+  })
+
+  test('用户手动展开的条目在运行结束后不自动收起', async () => {
+    const { host, setItems, dispose } = await mount([tool('st_auto_c', 'success')])
+    try {
+      const details = () => host.querySelector<HTMLDetailsElement>('details.fold')!
+      expect(details().open).toBe(false)
+      details().open = true
+      details().dispatchEvent(new Event('toggle'))
+      expect(details().open).toBe(true)
+      setItems([tool('st_auto_c', 'running')])
+      await until(() => host.querySelector('.fold-live') !== null, '运行中的实时输出')
+      setItems([tool('st_auto_c', 'success')])
+      await new Promise((resolve) => setTimeout(resolve, 600))
+      expect(details().open).toBe(true)
+      expect(host.querySelector('.fold-body')).not.toBeNull()
+    } finally {
+      dispose()
+      host.remove()
+    }
+  })
+
+  test('工具组有成员运行时展开；本轮未结束且组仍是尾行时保持展开，后续内容出现后收起', async () => {
+    const { host, setItems, dispose } = await mount([
+      tool('st_auto_g1', 'running'),
+      tool('st_auto_g2', 'running'),
+    ])
+    try {
+      const group = () => host.querySelector<HTMLDetailsElement>('details.fold')!
+      await until(() => group().open, '工具组自动展开')
+      // 两个工具都结束，但本轮仍在进行、组还是最后一行：不收。
+      setItems([tool('st_auto_g1', 'success'), tool('st_auto_g2', 'success')])
+      await new Promise((resolve) => setTimeout(resolve, 600))
+      expect(group().open).toBe(true)
+      // 后续正文出现后组不再是尾行，自动收起。
+      setItems([
+        tool('st_auto_g1', 'success'),
+        tool('st_auto_g2', 'success'),
+        { id: 'st_auto_txt', kind: 'text', text: '完成' },
+      ])
+      await until(() => group().open === false, '后续内容出现后工具组收起')
+    } finally {
+      dispose()
+      host.remove()
+    }
+  })
+
+  test('折叠的思考流式时标签取末尾一段并带光标，定稿后取开头一段；不自动展开', async () => {
+    const { createSignal } = await import('solid-js')
+    const { render } = await import('solid-js/web')
+    const { TranscriptRows } = await import('./transcript/TranscriptRows.tsx')
+    const text = `开头的字${'·'.repeat(300)}尾部的字`
+    const [items] = createSignal([{ id: 'st_think_live', kind: 'thinking', text }])
+    const [live, setLive] = createSignal(true)
+    const host = document.createElement('div')
+    document.body.append(host)
+    const dispose = render(
+      () => <TranscriptRows items={items() as never} live={() => live()} />,
+      host as unknown as HTMLElement,
+    )
+    try {
+      const label = () => host.querySelector('.fold-label')!.textContent ?? ''
+      expect(label()).toContain('思考中')
+      expect(label()).toContain('尾部的字')
+      expect(label()).not.toContain('开头的字')
+      expect(host.querySelector('.fold-caret')).not.toBeNull()
+      expect(host.querySelector<HTMLDetailsElement>('details.fold')!.open).toBe(false)
+      setLive(false)
+      await until(() => label().includes('已思考'), '定稿后的标签')
+      expect(label()).toContain('开头的字')
+      expect(host.querySelector('.fold-caret')).toBeNull()
+    } finally {
+      dispose()
+      host.remove()
+    }
+  })
 })

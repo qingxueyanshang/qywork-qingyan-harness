@@ -810,6 +810,63 @@
   flex: none;
   white-space: nowrap;
 }
+/* 流式思考标签末尾的光标：文字仍在追加。用元素绘制而不写入字符：「▍」在部分字体中缺字。 */
+.fold-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 3px;
+  vertical-align: -0.15em;
+  background: currentColor;
+  animation: fold-caret-blink 1.1s steps(1) infinite;
+}
+@keyframes fold-caret-blink {
+  50% {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fold-caret {
+    animation: none;
+    opacity: 0.6;
+  }
+}
+
+/* 运行中的标签：一道高光从左到右扫过文字（DeepSeek 的「思考中」同款流动效果）。
+   只作用于 `.fold-label` 的文字；`background-clip: text` 把文字颜色设为透明，由渐变作画。
+   动画停用（减弱动效）时恢复纯文字颜色，避免静态的半明半暗。 */
+.fold-flow .fold-label {
+  background-image: linear-gradient(
+    90deg,
+    var(--text-tertiary) 0%,
+    var(--text-primary) 50%,
+    var(--text-tertiary) 100%
+  );
+  background-size: 200% 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  animation: fold-flow 1.8s linear infinite;
+}
+/* 标签里的光标用 currentColor 绘制，父元素颜色透明后需单独给回颜色。 */
+.fold-flow .fold-label .fold-caret {
+  color: var(--text-tertiary);
+}
+@keyframes fold-flow {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fold-flow .fold-label {
+    background-image: none;
+    color: inherit;
+    animation: none;
+  }
+}
 /* 只有失败行的状态词标红，与分组标题只给失败计数着色一致；「部分完成」「图片未发送」不是失败。 */
 .fold-word {
   flex: none;
@@ -863,6 +920,23 @@
 }
 .fold-dim > .fold-head:hover {
   opacity: 0.8;
+}
+
+/* 展开与收起过渡：`.fold-clip` 是一个单行网格，行高 0fr ↔ 1fr 可以过渡（高度未知时
+   height / max-height 无法过渡）。内层 overflow: hidden 且 min-height: 0 把内容裁在行高以内；
+   `.fold-body` 的边距留在内层，收起时随内容一并裁掉，不留空隙。收起时正文在过渡结束后
+   才卸载（`Fold.tsx`）。 */
+.fold-clip {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--t-base) var(--ease);
+}
+.fold-clip.open {
+  grid-template-rows: 1fr;
+}
+.fold-clip-inner {
+  min-height: 0;
+  overflow: hidden;
 }
 
 .fold-body {

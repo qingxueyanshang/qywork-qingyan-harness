@@ -1,4 +1,4 @@
-import { createEffect, createMemo, useContext } from 'solid-js'
+import { createEffect, createMemo, Show, useContext } from 'solid-js'
 import type { TranscriptItem } from '../../lib/store/index.ts'
 import { Fold, foldKey } from './Fold.tsx'
 import { RowStream } from './row-stream.ts'
@@ -20,8 +20,15 @@ export function ThinkingFold(props: { item: TranscriptItem }) {
     if (props.item.interrupted) return '思考已中断'
     return streaming() ? '思考中' : '已思考'
   }
-  // 只取开头一段再合并空白：整段思考可达数万字，每帧扫描全文会使耗时随长度增长。
-  const preview = () => props.item.text.slice(0, 240).replace(/\s+/g, ' ').trim().slice(0, 80)
+  /*
+   * 折叠状态的摘要。定稿后只取开头一段再合并空白：整段思考可达数万字，每帧扫描全文会使耗时随长度增长。
+   * 流式输出时取末尾一段：开头在输出期间不变，折叠的条目只有静态的「思考中」，
+   * 看不出文字仍在增长；末尾的片段随输出更新，能一直看到在流。
+   */
+  const preview = () =>
+    streaming()
+      ? props.item.text.slice(-240).replace(/\s+/g, ' ').trim().slice(-80)
+      : props.item.text.slice(0, 240).replace(/\s+/g, ' ').trim().slice(0, 80)
 
   /*
    * 思考块自行滚动到底部。
@@ -45,7 +52,20 @@ export function ThinkingFold(props: { item: TranscriptItem }) {
     <Fold
       id={foldKey('thinking', props.item.id)}
       dim
-      label={preview() ? `${verb()} — ${preview()}` : verb()}
+      flow={streaming()}
+      label={
+        preview() ? (
+          <>
+            {verb()} — {preview()}
+            {/* 流式输出时末尾的闪烁光标：文字仍在追加。不参与朗读，摘要本身已带「思考中」。 */}
+            <Show when={streaming()}>
+              <span class="fold-caret" aria-hidden="true" />
+            </Show>
+          </>
+        ) : (
+          verb()
+        )
+      }
       onOpen={stickPreToBottom}
     >
       <pre class="fold-pre" ref={pre}>

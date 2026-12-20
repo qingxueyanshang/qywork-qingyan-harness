@@ -1,7 +1,12 @@
 import type { JSX } from 'solid-js'
-import { createEffect, Show } from 'solid-js'
+import { createEffect, createSignal, onCleanup, Show } from 'solid-js'
 import { sanitizeTarget } from '../../lib/step-view.ts'
-import { foldOpen, setFoldOpen } from '../../lib/store/index.ts'
+import { foldOpen, setAutoFold, setFoldOpen } from '../../lib/store/index.ts'
+
+/** 运行结束后延迟自动收起：终态内容短暂露出，同组的下一个工具在这段时间内启动时不收起。 */
+const SETTLE_MS = 400
+/** 展开与收起过渡的时长，与 CSS 的 `--t-base` 一致；收起过渡结束后才卸载正文。 */
+const FOLD_MS = 180
 
 /** 折叠条目在 `foldOpen` 中的 key：分组卡片与其首个成员的 id 相同，以 kind 区分。 */
 export function foldKey(kind: 'tool' | 'thinking' | 'group', id: string): string {
@@ -33,6 +38,13 @@ export function Fold(props: {
   /** 思考等背景信息降低一级亮度，hover 时恢复。 */
   dim?: boolean
   failed?: boolean
+  /**
+   * 是否正在进行（运行中的工具、含运行中成员的工具组）。为真时自动展开，变假后延迟自动收起；
+   * 不传时没有自动行为（思考不自动展开）。
+   */
+  live?: boolean
+  /** 标签上的流动高光：正在执行的工具与流式输出中的思考（不传时没有）。 */
+  flow?: boolean
   /** 首次或再次展开且 DOM 挂载完成后调用；用于把仍在增长的内层内容滚动到最新位置。 */
   onOpen?: () => void
   /**
@@ -43,37 +55,128 @@ export function Fold(props: {
   children: JSX.Element
 }) {
   /*
-   * 展开与收起只由用户操作，代码不得自动展开或收起。
+   * 展开与收起：用户的点击始终直接生效；`live` 的条目（正在运行的工具与工具组）运行时自动展开、
+   * 结束后自动收起。
    *
-   * 不要加 `autoOpen`（思考开始时自动展开、结束时自动收起，工具组同理）：它会使会话流
-   * 持续上下跳动。`.fold-pre` 一次展开或收起改变 200px 高度，而一轮中有多段思考与
-   * 多组命令，内容高度在执行过程中反复增减。实测一轮四步：会话流高度
-   * 降低 5 次，幅度为 58 / 82 / 122 / 146 / 191px。
-   * 在底部阅读时视口因此产生数百像素的往返位移，而用户没有进行任何操作。
+   * 自动开合曾会使会话流跳动：一轮四步实测高度降低 5 次（58 / 82 / 122 / 146 / 191px）。那是高度
+   * 瞬时改变造成的。现在高度变化经 `.fold-clip` 的 grid 行高过渡完成，过渡的每一帧都参与布局：
+   * - 跟随底部时，`createConversationScroll` 的 ResizeObserver 每帧把底边固定（`stickToBottom`）；
+   * - 未跟随底部（用户回看）时，`holdHead` 每帧把标题行固定在屏幕上的原位置，下方内容随高度变化移动。
+   * 自动状态记在 `autoFolds`（不落本机会话）：刷新或重新打开会话时历史条目不自动展开；
+   * 用户对某个条目有过手动记录后，自动展开与收起对它不再生效。
    *
-   * 收起状态并不缺少信息：思考条目的标签中含实时更新的正文摘要，工具组的标题列出
-   * 执行了哪些操作。需要查看全文时由用户展开，展开后不会被自动收起。
+   * 思考条目不自动展开：折叠状态的标签实时显示末尾一段正文（`ThinkingFold`），能看出仍在输出。
    *
    * 展开状态的权威是 `foldOpen(id)`：`open` 绑定它，`toggle` 写回它。不要改为不绑定、
    * 由 `<details>` 自行记录：节点的生命周期由渲染投影决定，单条工具合并进分组卡片时
-   * 节点被替换，记录在节点上的展开状态随之丢失。
+   * 节点被替换，记录在节点上的展开状态随之丢失。程序改写 `open` 同样会派发 `toggle`：
+   * 只有元素的实际状态与 `open || closing` 不一致时才写回用户记录。
    *
-   * 正文只在展开期间挂载，收起即卸载。不要改为「展开过一次就一直保留」：上千个成员的工具组展开后创建
-   * 数千个元素，收起后仍留在 DOM 中参与每次布局，用户收起也无法恢复流畅。内层条目的展开状态记在
-   * `foldOpen` 中，重新展开时按原状恢复。
+   * 正文只在展开期间与收起过渡期间挂载，过渡结束即卸载。不要改为「展开过一次就一直保留」：
+   * 上千个成员的工具组展开后创建数千个元素，收起后仍留在 DOM 中参与每次布局，用户收起也无法恢复流畅。
+   * 内层条目的展开状态记在 `foldOpen` 中，重新展开时按原状恢复。
    */
-  const open = () => foldOpen(props.id)
+  // 卸载时 props 已不可读（清理阶段），提前取出 id。
+  const id = props.id
+  const open = () => foldOpen(id)
+  // 展开过渡：挂载后下一帧再把行高切到 1fr，初始已是 1fr 时没有可过渡的起点。
+  const [expanded, setExpanded] = createSignal(false)
+  // 收起过渡进行中：`<details>` 仍保持 open、正文仍挂载，过渡结束才收起卸载。
+  const [closing, setClosing] = createSignal(false)
+  let closeTimer: ReturnType<typeof setTimeout> | undefined
+  let settleTimer: ReturnType<typeof setTimeout> | undefined
+  let openFrame = 0
+  let holdFrame = 0
+  let details: HTMLDetailsElement | undefined
+
+  /**
+   * 未跟随底部时，过渡期间每帧把标题行固定在屏幕上的原位置：展开时下方内容下移，收起时上移。
+   * 跟随底部（距底 2px 内）不做补偿，底边由滚动跟随固定。
+   */
+  const holdHead = () => {
+    const el = details
+    const scroller = el?.closest<HTMLElement>('.conversation-scroll')
+    const head = el?.querySelector('summary')
+    if (!scroller || !head) return
+    if (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 2) return
+    cancelAnimationFrame(holdFrame)
+    const start = head.getBoundingClientRect().top
+    const until = performance.now() + FOLD_MS + 80
+    const step = () => {
+      const dy = head.getBoundingClientRect().top - start
+      if (Math.abs(dy) > 0.5) scroller.scrollTop += dy
+      if (performance.now() < until) holdFrame = requestAnimationFrame(step)
+    }
+    holdFrame = requestAnimationFrame(step)
+  }
+
+  createEffect(() => {
+    if (open()) {
+      if (closeTimer) {
+        clearTimeout(closeTimer)
+        closeTimer = undefined
+      }
+      setClosing(false)
+      if (!expanded()) {
+        cancelAnimationFrame(openFrame)
+        openFrame = requestAnimationFrame(() => {
+          setExpanded(true)
+          holdHead()
+        })
+      }
+      return
+    }
+    cancelAnimationFrame(openFrame)
+    if (!expanded() && !closing()) return
+    setExpanded(false)
+    setClosing(true)
+    holdHead()
+    if (closeTimer) clearTimeout(closeTimer)
+    closeTimer = setTimeout(() => {
+      closeTimer = undefined
+      setClosing(false)
+    }, FOLD_MS)
+  })
+
+  // 自动展开与收起。只对没有手动记录的条目生效（`setAutoFold`）。
+  createEffect(() => {
+    const live = props.live
+    if (live === undefined) return
+    if (settleTimer) {
+      clearTimeout(settleTimer)
+      settleTimer = undefined
+    }
+    if (live) setAutoFold(id, true)
+    else settleTimer = setTimeout(() => setAutoFold(id, false), SETTLE_MS)
+  })
+
+  // 正文在本次更新中挂载；等待 Solid 完成 DOM 更新后再交给调用方定位。
   createEffect(() => {
     if (!open()) return
-    // 正文在本次更新中挂载；等待 Solid 完成 DOM 更新后再交给调用方定位。
     queueMicrotask(() => props.onOpen?.())
   })
+
+  onCleanup(() => {
+    if (closeTimer) clearTimeout(closeTimer)
+    if (settleTimer) clearTimeout(settleTimer)
+    cancelAnimationFrame(openFrame)
+    cancelAnimationFrame(holdFrame)
+    // 卸载后不保留自动展开状态：重新挂载时按运行状态重新判定，仍在运行的条目会重新展开。
+    setAutoFold(id, false)
+  })
+
   return (
     <details
+      ref={details}
       class="fold"
-      classList={{ 'fold-dim': props.dim, failed: props.failed }}
-      open={open()}
-      onToggle={(e) => setFoldOpen(props.id, e.currentTarget.open)}
+      classList={{ 'fold-dim': props.dim, failed: props.failed, 'fold-flow': props.flow }}
+      open={open() || closing()}
+      onToggle={(e) => {
+        // 程序改写 open 属性同样派发 toggle，那时的取值与期望一致，不记作按户操作。
+        if (e.currentTarget.open !== (open() || closing())) {
+          setFoldOpen(id, e.currentTarget.open)
+        }
+      }}
     >
       {/* 整行不换行：文本槽负责省略，右侧的标记不收缩。 */}
       {/* biome-ignore lint/a11y/noStaticElementInteractions: summary 是可聚焦、可由键盘操作的原生交互元素，该规则未将其识别为交互元素 */}
@@ -110,8 +213,12 @@ export function Fold(props: {
           </Show>
         </span>
       </summary>
-      <Show when={open()}>
-        <div class="fold-body">{props.children}</div>
+      <Show when={open() || closing()}>
+        <div class="fold-clip" classList={{ open: expanded() }}>
+          <div class="fold-clip-inner">
+            <div class="fold-body">{props.children}</div>
+          </div>
+        </div>
       </Show>
     </details>
   )

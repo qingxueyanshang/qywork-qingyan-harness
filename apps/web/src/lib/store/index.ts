@@ -288,6 +288,7 @@ export {
   type SettingsPage,
   seedFoldOpen,
   setAccountOpen,
+  setAutoFold,
   setComposerSeed,
   setFoldOpen,
   setOpenFile,
@@ -305,6 +306,7 @@ export {
   togglePanel,
   togglePanelMax,
   toggleSidebar,
+  userFoldOpen,
   workspace,
 } from './ui.ts'
 export {

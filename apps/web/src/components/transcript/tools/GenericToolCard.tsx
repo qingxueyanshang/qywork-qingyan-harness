@@ -24,6 +24,8 @@ export function GenericToolCard(props: { item: TranscriptItem; onHeadDblClick?: 
       <Fold
         id={foldKey('tool', props.item.id)}
         failed={status().failed}
+        live={props.item.status === 'running'}
+        flow={props.item.status === 'running'}
         label={props.item.action?.head ?? ''}
         statusWord={status().word}
         statusTip={status().tip}
