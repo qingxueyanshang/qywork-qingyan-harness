@@ -9,7 +9,15 @@
 
 import { afterAll, beforeAll, expect, spyOn, test } from 'bun:test'
 import { REQUEST_GROUP_HEADER, REQUEST_PROGRESS_HEADER } from '@qywork/core'
-import { ERROR_BODY_TIMEOUT_MS, newTrace, readTransport, traceFetch } from './transport.ts'
+import { ENCODING, PACKET } from './transfer/packet.ts'
+import { PacketReceiver, requestPacket } from './transfer/receive.ts'
+import {
+  ERROR_BODY_TIMEOUT_MS,
+  newTrace,
+  readTransport,
+  setCloudEncoding,
+  traceFetch,
+} from './transport.ts'
 
 const enc = new TextEncoder()
 const SSE = { 'content-type': 'text/event-stream' }
@@ -101,6 +109,59 @@ beforeAll(() => {
 })
 
 afterAll(() => server.stop(true))
+
+test('清单必须与设备及站点一致；换型号、换分支、撤销和重新协商不沿用回执', async () => {
+  const receiver = new PacketReceiver(4 << 20, 2 << 20)
+  const text = JSON.stringify({ memory: '测试记忆', input: '历史'.repeat(23000) })
+  const send = async (branch: string, token = 'device', url = base, platform = true) => {
+    let kind = 'plain'
+    const attempt = () => ({ requestId: 'pr_item', groupId: 'pr_group', branch })
+    const res = await traceFetch(
+      newTrace(),
+      async (_, init) => {
+        const h = new Headers(init?.headers)
+        if (!h.has(PACKET)) {
+          expect(init?.body).toBe(text)
+          return new Response(null)
+        }
+        const buf = Buffer.from(init?.body as Uint8Array)
+        h.set('content-length', String(buf.length))
+        const packet = requestPacket(h)
+        if (!packet || packet instanceof Response) throw Error('编码元数据缺失')
+        const bytes = await receiver.restore(packet, 'user', 'device', buf)
+        if (bytes instanceof Response) return bytes
+        expect(bytes.toString()).toBe(text)
+        kind = buf.readUInt32LE(48) ? 'delta' : 'full'
+        const r = new Response(null)
+        receiver.remember(packet, 'user', 'device', bytes, r)
+        return r
+      },
+      platform ? attempt : undefined,
+    )(`${url}/v1/responses`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}` },
+      body: text,
+    })
+    expect(res.ok).toBe(true)
+    return kind
+  }
+  try {
+    expect(await send('a')).toBe('plain')
+    setCloudEncoding(base, 'device', ENCODING)
+    expect(await send('a')).toBe('full')
+    expect(await send('a')).toBe('delta')
+    expect(await send('b')).toBe('full')
+    expect(await send('a', 'other')).toBe('plain')
+    expect(await send('a', 'device', 'https://api.example.com')).toBe('plain')
+    expect(await send('a', 'device', base, false)).toBe('plain')
+    setCloudEncoding(base, 'device', null)
+    expect(await send('a')).toBe('plain')
+    setCloudEncoding(base, 'device', ENCODING)
+    expect(await send('a')).toBe('full')
+  } finally {
+    setCloudEncoding(base, '', null)
+  }
+})
 
 test('云端请求号和重发组号只写入本次请求头，不更改模型输入和共用请求头', async () => {
   const headers = new Headers({ 'content-type': 'application/json' })

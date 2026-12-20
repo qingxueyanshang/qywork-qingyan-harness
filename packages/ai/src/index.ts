@@ -262,7 +262,10 @@ export {
   TransferStalled,
   UPLOAD_IDLE_MS,
 } from './transfer/idle.ts'
-export { CLOUD_MAX_REQUEST_BYTES, CLOUD_REQUEST_ID_HEADER } from './transport.ts'
+export { ENCODING as REQUEST_ENCODING, PACKET as REQUEST_PACKET_HEADER } from './transfer/packet.ts'
+export { PacketReceiver, requestPacket } from './transfer/receive.ts'
+export { PacketSender } from './transfer/send.ts'
+export { CLOUD_MAX_REQUEST_BYTES, CLOUD_REQUEST_ID_HEADER, setCloudEncoding } from './transport.ts'
 // 协议无关的请求与事件形状
 export type {
   AudioMeta,

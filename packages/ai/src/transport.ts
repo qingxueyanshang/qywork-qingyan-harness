@@ -18,7 +18,23 @@ import {
   REQUEST_GROUP_HEADER,
   REQUEST_PROGRESS_HEADER,
 } from '@qywork/core'
+import { ENCODING } from './transfer/packet.ts'
+import { PacketSender } from './transfer/send.ts'
 import type { ChatRequest } from './types.ts'
+
+let cloud: { origin: string; device: string; sender: PacketSender } | undefined
+
+/** 接收能力由当前设备的已认证清单声明，不写入配置。换设备或退出后废弃旧回执。 */
+export function setCloudEncoding(origin: string, key: string, encoding: string | null) {
+  if (encoding !== ENCODING || !key) {
+    cloud = undefined
+    return
+  }
+  const device = Bun.CryptoHasher.hash('sha256', key, 'hex')
+  if (cloud?.origin !== origin || cloud.device !== device) {
+    cloud = { origin, device, sender: new PacketSender() }
+  }
+}
 
 /**
  * 云端模型网关在响应头中返回的请求号，即云端请求记录（`request_log`）的 id。成功、失败与网关自身的拒绝都返回。
@@ -193,7 +209,7 @@ async function boundedErrorBody(
  * 包装 `fetch`：记录响应头与正文字节，并在响应头到达后接管响应体的生命周期。
  * 响应对象须重建：`body` 是一次性的流，接入监督后只能返回新建的响应。
  *
- * 一次调用只发出一份请求。不要在响应头之前补发第二份：原请求仍在处理时两份都会计费。
+ * 每次调用只提交一份模型请求。仅在接收端明确拒绝本次增量且未进入业务时，按同一尝试补齐。
  * 响应头之前的期限由调用方的信号执行（`PROVIDER_HTTP.timeout`）。
  *
  * **释放连接依靠中止请求，而非取消 body。** 实测（Bun 1.3.14）：读取方调用 `cancel()` 之后
@@ -209,8 +225,10 @@ export function traceFetch(
   return async (input, init) => {
     const closing = new AbortController()
     const caller = init?.signal
+    const signal = caller ? AbortSignal.any([caller, closing.signal]) : closing.signal
+    let pending: Promise<Response> | undefined
     if (cloudAttempt && typeof init?.body === 'string') {
-      const { requestId, groupId } = cloudAttempt(
+      const { requestId, groupId, branch } = cloudAttempt(
         Bun.hash.wyhash(init.body),
         Buffer.byteLength(init.body),
       )
@@ -220,11 +238,28 @@ export function traceFetch(
       headers.set(REQUEST_PROGRESS_HEADER, requestId)
       headers.set(REQUEST_GROUP_HEADER, groupId)
       init = { ...init, headers }
+      if (cloud && init.method?.toUpperCase() === 'POST' && !headers.has('content-encoding')) {
+        const url = new URL(input instanceof Request ? input.url : input)
+        const key =
+          headers.get('authorization')?.replace(/^Bearer /i, '') ??
+          headers.get('x-api-key') ??
+          headers.get('x-goog-api-key')
+        if (
+          url.origin === cloud.origin &&
+          key &&
+          Bun.CryptoHasher.hash('sha256', key, 'hex') === cloud.device
+        ) {
+          const scope = branch ? JSON.stringify([url.pathname, branch]) : null
+          pending = cloud.sender.send(init.body as string, scope, true, signal, (body, extra) => {
+            const fields = new Headers(headers)
+            fields.delete('content-length')
+            for (const [k, v] of Object.entries(extra)) fields.set(k, v)
+            return base(input, { ...init, headers: fields, body, signal, redirect: 'error' })
+          })
+        }
+      }
     }
-    const res = await base(input, {
-      ...init,
-      signal: caller ? AbortSignal.any([caller, closing.signal]) : closing.signal,
-    })
+    const res = await (pending ?? base(input, { ...init, signal }))
     const release = () => {
       closing.abort()
     }

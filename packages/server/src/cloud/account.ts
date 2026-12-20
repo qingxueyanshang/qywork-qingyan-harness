@@ -22,6 +22,8 @@ import {
   fetchWithIdle,
   httpStatusName,
   lookupModel,
+  REQUEST_PACKET_HEADER,
+  setCloudEncoding,
   TransferStalled,
   transportFailureKind,
 } from '@qywork/ai'
@@ -867,7 +869,9 @@ export class CloudAccount {
       signal,
     })
     if (!res.ok) throw new Error(`读取型号清单失败：${res.status} ${httpStatusName(res.status)}`)
-    return (await res.json()) as Catalog
+    const list = (await res.json()) as Catalog
+    setCloudEncoding(this.origin, key, res.headers.get(REQUEST_PACKET_HEADER))
+    return list
   }
 
   /**
@@ -1042,6 +1046,7 @@ export class CloudAccount {
    * 模型库覆盖层中由云端同步写入的字段按空清单清除（`withSpecs`），否则退出后模型库仍列出云端型号。
    */
   private async remove(): Promise<void> {
+    setCloudEncoding(this.origin, '', null)
     this.builtin = []
     const result = await writeConfig(this.live, (current) => {
       if (!(CLOUD_PROVIDER in current.providers)) return current

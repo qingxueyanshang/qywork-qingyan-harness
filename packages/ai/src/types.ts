@@ -118,7 +118,10 @@ export interface ProviderProfile {
 
 export interface ChatRequest {
   /** 仅内置网关使用。按实际请求体字节数检查上限，按指纹取得本次与原样重发的首个请求号。 */
-  cloudAttempt?: (bodyHash: bigint, bytes: number) => { requestId: string; groupId: string }
+  cloudAttempt?: (
+    bodyHash: bigint,
+    bytes: number,
+  ) => { requestId: string; groupId: string; branch?: string }
   model: string
   /** 冻结前缀：跨 run 逐字节稳定。日期、技能、记忆一律不放入此处。 */
   system: SystemBlock[]

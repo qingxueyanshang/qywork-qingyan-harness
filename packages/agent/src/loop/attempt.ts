@@ -313,7 +313,11 @@ export async function* sendTurn(
     if (group?.turn !== run.requestTurn || group.hash !== hash) {
       group = { turn: run.requestTurn, hash, id: turn.requestId }
     }
-    return { requestId: turn.requestId, groupId: group.id }
+    return {
+      requestId: turn.requestId,
+      groupId: group.id,
+      branch: JSON.stringify([input.cacheKey ?? input.runId, adapter.kind, turn.req.model]),
+    }
   }
   /**
    * 本轮自动重发的次数。上限为 `limit`；携带上下文继续发送的一轮沿用上一轮的计数。
