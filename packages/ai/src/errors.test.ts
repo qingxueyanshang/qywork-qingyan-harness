@@ -516,6 +516,34 @@ describe('按用户的下一步动作分类', () => {
   })
 
   /**
+   * ChatGPT（Codex）的账号用量限额用尽（5 小时 / 周窗口）以 429 `rate_limit_exceeded` 报告，原文
+   * 「You've hit your usage limit. Upgrade to Pro or try again at 7:49 PM.」。原始失败形状：此前按错误码归为限流，
+   * 后台说明显示「上游请求过多」，电脑端按限流重发。
+   */
+  test('OpenAI 错误码 rate_limit_exceeded 的账号用量限额用尽按原文归为额度用尽，其余仍为限流', () => {
+    const err = http(429, '429 status code (no body)')
+    const limited = JSON.stringify({
+      error: {
+        code: 'rate_limit_exceeded',
+        message: 'Rate limit reached for gpt-5 on requests per min (RPM): Limit 500, Used 500.',
+      },
+    })
+    const used = JSON.stringify({
+      error: {
+        code: 'rate_limit_exceeded',
+        message: "You've hit your usage limit. Upgrade to Pro or try again at 7:49 PM.",
+      },
+    })
+    expect(classifyProviderError(P, err, null, limited, null).code).toBe('rate_limited')
+    expect(classifyProviderError(P, err, null, used, null).code).toBe('insufficient_quota')
+    // 流内错误事件不带错误码时也按原文归为额度用尽，不归为暂时不可用。
+    expect(
+      classifyStreamError(P, { message: "You've hit your usage limit. Try again at 7:49 PM." })
+        .code,
+    ).toBe('insufficient_quota')
+  })
+
+  /**
    * Gemini API 的 OpenAI 兼容接口以只含一个元素的数组返回错误正文（开发者论坛中的实际答复；官方 SDK `google-genai` 的 `APIError`
    * 同样先取出唯一的元素）。原始失败形状：数组中的 `RESOURCE_EXHAUSTED` 无法读取，限流按原文「You exceeded your current quota」
    * 归为额度用尽、不重发，说明显示整段 JSON。预付费额度用尽同为 429 `RESOURCE_EXHAUSTED`，原文为「Your prepayment credits are depleted」。

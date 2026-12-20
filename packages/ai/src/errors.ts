@@ -273,10 +273,11 @@ function providerErrorField(err: unknown, key: string): string | null {
  * （`You exceeded your current quota`）报告 TPM 限流，只有错误码能区分。
  *
  * `outstanding balance`：Gemini API 以 403 `PERMISSION_DENIED` 报告账单未结清；
- * `reached your specified … API usage limits`：Anthropic 以 400 报告达到用户自设的支出上限。
+ * `reached your specified … API usage limits`：Anthropic 以 400 报告达到用户自设的支出上限；
+ * `hit your usage limit`：ChatGPT（Codex）的账号用量限额用尽（5 小时 / 周窗口，原文后接 `try again at …`）。
  */
 export function quotaExhausted(message: string): boolean {
-  return /exceeded your current quota|insufficient (?:quota|credit|balance)|credit balance|billing hard limit|not enough credits|free allocated quota exceeded|voice-clone voice limit exceeded|bill is overdue|budget configured in budget management has been exhausted|account is in good standing|outstanding balance|reached your specified (?:workspace )?api usage limits|额度不足|余额不足|余额耗尽|余额已用完|欠费|需要充值/i.test(
+  return /exceeded your current quota|hit your usage limit|insufficient (?:quota|credit|balance)|credit balance|billing hard limit|not enough credits|free allocated quota exceeded|voice-clone voice limit exceeded|bill is overdue|budget configured in budget management has been exhausted|account is in good standing|outstanding balance|reached your specified (?:workspace )?api usage limits|额度不足|余额不足|余额耗尽|余额已用完|欠费|需要充值/i.test(
     message,
   )
 }
@@ -367,9 +368,14 @@ const UPSTREAM_CODES: Readonly<{ any: Codes } & Partial<Record<ChannelVendor, Co
     'Throttling.ResourceExhausted': 'rate_limited', // 网络资源目前处于饱和状态
     'Throttling.AllocationQuota': ALLOCATION_QUOTA,
     // Gemini API（`error.status`；Interactions 为 `error.code`）。`RESOURCE_EXHAUSTED` 是 gRPC 的通用状态名，
-    // Google 的接口都用于配额与速率限制；`rate_limit_exceeded` 在 OpenAI 的接口中同为速率限制。
+    // Google 的接口都用于配额与速率限制。
     RESOURCE_EXHAUSTED,
-    rate_limit_exceeded: 'rate_limited', // 429：超过每分钟或每秒的请求数或 token 数限制
+    // OpenAI：429 超过每分钟或每秒的请求数或 token 数限制；ChatGPT（Codex）的账号用量限额用尽（5 小时 / 周窗口）
+    // 也用同一错误码，原文为「You've hit your usage limit. … try again at …」，按原文区分。
+    rate_limit_exceeded: [
+      [/hit your usage limit/i, 'insufficient_quota'],
+      [/^/, 'rate_limited'],
+    ],
     too_many_requests: 'rate_limited', // 429：短时间内请求过多
   },
   // 阿里云百炼的兼容接口以 `insufficient_quota` 报告限流（见 `ALLOCATION_QUOTA`）。
