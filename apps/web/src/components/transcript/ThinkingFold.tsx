@@ -1,4 +1,4 @@
-import { createEffect, createMemo, Show, useContext } from 'solid-js'
+import { createEffect, createMemo, useContext } from 'solid-js'
 import type { TranscriptItem } from '../../lib/store/index.ts'
 import { Fold, foldKey } from './Fold.tsx'
 import { RowStream } from './row-stream.ts'
@@ -22,7 +22,7 @@ export function ThinkingFold(props: { item: TranscriptItem }) {
   }
   /*
    * 思考条不并入工具组（`render-items.ts`），单独成行。不做自动展开：折叠状态由用户决定，
-   * 仍在输出由标签的流式摘要（尾部片段 + 光标 + 流动高光）表示。
+   * 仍在输出由标签的流式摘要（尾部片段 + 流动高光）表示。
    */
 
   /*
@@ -57,19 +57,7 @@ export function ThinkingFold(props: { item: TranscriptItem }) {
       id={foldKey('thinking', props.item.id)}
       dim
       flow={streaming()}
-      label={
-        preview() ? (
-          <>
-            {verb()} — {preview()}
-            {/* 流式输出时末尾的闪烁光标：文字仍在追加。不参与朗读，摘要本身已带「思考中」。 */}
-            <Show when={streaming()}>
-              <span class="fold-caret" aria-hidden="true" />
-            </Show>
-          </>
-        ) : (
-          verb()
-        )
-      }
+      label={preview() ? `${verb()} — ${preview()}` : verb()}
       onOpen={stickPreToBottom}
     >
       <pre class="fold-pre" ref={pre}>

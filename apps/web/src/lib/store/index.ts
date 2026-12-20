@@ -288,7 +288,6 @@ export {
   type SettingsPage,
   seedFoldOpen,
   setAccountOpen,
-  setAutoFold,
   setComposerSeed,
   setFoldOpen,
   setOpenFile,

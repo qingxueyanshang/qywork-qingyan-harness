@@ -4506,10 +4506,10 @@ test('折叠条目收起经过收起过渡才卸载正文，再次展开重新�
 })
 
 /**
- * 运行中的工具与工具组自动展开、结束后自动收起（状态在内存中，不落本机会话）。
- * 手动记录优先：手动收起过的条目不再自动展开，手动展开过的条目不会被自动收起。
+ * 运行中的条目与思考一样不自动展开：开合始终由用户决定。
+ * 仍在输出由标题行的流式摘要表示（运行中工具的末尾输出段 + 流动高光）。
  */
-describe('运行中的条目自动展开、结束后收起', () => {
+describe('运行中的条目不自动展开、标题行做流式摘要', () => {
   const tool = (id: string, status: 'running' | 'success') => ({
     id,
     kind: 'tool',
@@ -4544,37 +4544,18 @@ describe('运行中的条目自动展开、结束后收起', () => {
     return { host, setItems, setLive, dispose }
   }
 
-  test('运行中的工具自动展开，结束后延迟自动收起并卸载正文', async () => {
+  test('运行中的工具不自动展开，标题行显示中途输出的末尾一段，结束后摘要消失', async () => {
     const { host, setItems, dispose } = await mount([tool('st_auto_a', 'running')])
     try {
       const details = () => host.querySelector<HTMLDetailsElement>('details.fold')!
-      await until(
-        () => details().open && host.querySelector('.fold-clip.open') !== null,
-        '运行中的工具自动展开',
-      )
-      expect(host.querySelector('.fold-body')).not.toBeNull()
+      await until(() => details().classList.contains('fold-flow'), '运行中的流动高光')
+      expect(details().open).toBe(false)
+      expect(host.querySelector('.fold-body')).toBeNull()
+      expect(host.querySelector('.fold-tail')?.textContent).toContain('running…')
+      // 不加闪烁光标：运行状态已由流动高光表示。
+      expect(host.querySelector('.fold-caret')).toBeNull()
       setItems([tool('st_auto_a', 'success')])
-      // 刚结束不立即收起。
-      expect(details().open).toBe(true)
-      await until(() => host.querySelector('.fold-body') === null, '结束后自动收起并卸载正文')
-      expect(details().open).toBe(false)
-    } finally {
-      dispose()
-      host.remove()
-    }
-  })
-
-  test('手动收起运行中的条目后不再自动展开', async () => {
-    const { host, dispose } = await mount([tool('st_auto_b', 'running')])
-    try {
-      const details = () => host.querySelector<HTMLDetailsElement>('details.fold')!
-      await until(() => details().open, '运行中的工具自动展开')
-      // 用户手动收起：元素状态与期望不一致时写回用户记录。
-      details().open = false
-      details().dispatchEvent(new Event('toggle'))
-      expect(details().open).toBe(false)
-      await until(() => host.querySelector('.fold-body') === null, '手动收起后正文卸载')
-      await new Promise((resolve) => setTimeout(resolve, 30))
+      await until(() => host.querySelector('.fold-tail') === null, '结束后摘要消失')
       expect(details().open).toBe(false)
     } finally {
       dispose()
@@ -4628,7 +4609,7 @@ describe('运行中的条目自动展开、结束后收起', () => {
     }
   })
 
-  test('折叠的思考流式时标签取末尾一段并带光标，定稿后取开头一段；不自动展开', async () => {
+  test('折叠的思考流式时标签取末尾一段，定稿后取开头一段；不自动展开', async () => {
     const { createSignal } = await import('solid-js')
     const { render } = await import('solid-js/web')
     const { TranscriptRows } = await import('./transcript/TranscriptRows.tsx')
@@ -4646,13 +4627,11 @@ describe('运行中的条目自动展开、结束后收起', () => {
       expect(label()).toContain('思考中')
       expect(label()).toContain('尾部的字')
       expect(label()).not.toContain('开头的字')
-      expect(host.querySelector('.fold-caret')).not.toBeNull()
       // 思考不自动展开（方案：思考只做流式效果）。
       expect(host.querySelector<HTMLDetailsElement>('details.fold')!.open).toBe(false)
       setLive(false)
       await until(() => label().includes('已思考'), '定稿后的标签')
       expect(label()).toContain('开头的字')
-      expect(host.querySelector('.fold-caret')).toBeNull()
     } finally {
       dispose()
       host.remove()

@@ -810,31 +810,10 @@
   flex: none;
   white-space: nowrap;
 }
-/* 流式思考标签末尾的光标：文字仍在追加。用元素绘制而不写入字符：「▍」在部分字体中缺字。 */
-.fold-caret {
-  display: inline-block;
-  width: 2px;
-  height: 1em;
-  margin-left: 3px;
-  vertical-align: -0.15em;
-  background: currentColor;
-  animation: fold-caret-blink 1.1s steps(1) infinite;
-}
-@keyframes fold-caret-blink {
-  50% {
-    opacity: 0;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .fold-caret {
-    animation: none;
-    opacity: 0.6;
-  }
-}
 
-/* 运行中的标题行：整行文字上有一道高光从左往右扫过（DeepSeek 的「思考中」同款流动效果）。
-   作用于 `.fold-summary`（标签、目标、增删行数、状态词的全部文字）：背景只画在它上面，
-   `background-clip: text` 把它裁到文字；`-webkit-text-fill-color: transparent` 作用于整棵子树。
+/* 运行中的标题行：高光沿标题文字从左向右移动。
+   渐变背景仅绘制于 `.fold-summary`（标签、目标、增删行数和状态词），
+   `background-clip: text` 将背景裁剪至文字轮廓；`-webkit-text-fill-color: transparent` 作用于整棵子树。
    不要作用于 `.fold-head`：它包含旋转 90° 显示的 `::after` 箭头，Chromium 159 的 text 裁切
    仍按未旋转的位置取箭头字形，箭头下方多出一个亮点。
    渐变图宽 200%、两端都是基础色，只在中点（50%）为高光：`background-position` 在 100% ↔ 0% 之间
@@ -842,8 +821,7 @@
    变透明，只剩箭头）。`background-position` 从 100% 到 0% 时高光中心从左边缘移到右边缘，自左向右。
    动画停用（减弱动效）时恢复纯文字颜色，避免静态的半明半暗。 */
 .fold-flow .fold-summary {
-  /* 宽度收到文字本身（仍可收缩截断）：高光扫过的范围就是标题文字，不会在空白区域空转一段
-     再回到文字上，看起来变成一下一下地闪。 */
+  /* 宽度随文字收缩，允许截断，避免高光经过空白区域时标题闪烁。 */
   flex: 0 1 auto;
   background-image: linear-gradient(
     90deg,
@@ -892,8 +870,16 @@
 }
 /* 不加 opacity：半透明会使失败行中的「执行命令失败」与其后的命令预览同为 --danger
    却呈现两种深浅。需要更浅的颜色时修改 token，不要在个别元素上叠加透明度。
-   目标是文本容器中唯一会被截断的项，路径与命令都可能很长。 */
+   目标与运行中的流式摘要都会被截断：路径与命令都可能很长，中途输出更长。 */
 .fold-target {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 运行中工具的流式摘要：中途输出的末尾一段。与目标同样可收缩截断。 */
+.fold-tail {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -934,7 +920,7 @@
 
    展开：行高一步切到 1fr（没有中间帧），内容用 opacity + translateY 的合成层动画淡入下滑。
    不要像收起那样对 grid-template-rows 做过渡：每一帧行高变化都要把整列重新布局一次，
-   与流式输出叠在一起时帧率掉到一跳一跳的（Edge 159 实测：2.5 秒内十几帧超过 16.7ms，
+   与流式输出同时进行时会出现卡顿（Edge 159 实测：2.5 秒内十余帧超过 16.7ms，
    合成层动画只有 0–3 帧）。
    收起：仍用行高过渡（`.closing` 时才启用），过渡结束后才卸载正文（`Fold.tsx`）。
    内层 overflow: hidden 且 min-height: 0 把内容裁在行高以内；`.fold-body` 的边距留在内层。 */

@@ -1,10 +1,8 @@
 import type { JSX } from 'solid-js'
 import { createEffect, createSignal, onCleanup, Show } from 'solid-js'
 import { sanitizeTarget } from '../../lib/step-view.ts'
-import { foldOpen, setAutoFold, setFoldOpen } from '../../lib/store/index.ts'
+import { foldOpen, setFoldOpen } from '../../lib/store/index.ts'
 
-/** 运行结束后延迟自动收起：终态内容短暂露出，同组的下一个工具在这段时间内启动时不收起。 */
-const SETTLE_MS = 400
 /** 收起过渡（CSS `.fold-clip.closing` 200ms）结束并留出余量后才卸载正文。 */
 const FOLD_MS = 260
 
@@ -39,10 +37,10 @@ export function Fold(props: {
   dim?: boolean
   failed?: boolean
   /**
-   * 是否正在进行（运行中的工具、含运行中成员的工具组）。为真时自动展开，变假后延迟自动收起；
-   * 不传时没有自动行为（思考不自动展开）。
+   * 运行中的流式摘要：中途输出的末尾一段，显示在目标之后。只改变这一行的文字，
+   * 不展开正文（自动展开会让正文区在流式阶段空着、结束后又整块出现）。
    */
-  live?: boolean
+  tail?: JSX.Element
   /** 标签上的流动高光：正在执行的工具与流式输出中的思考（不传时没有）。 */
   flow?: boolean
   /** 首次或再次展开且 DOM 挂载完成后调用；用于把仍在增长的内层内容滚动到最新位置。 */
@@ -55,21 +53,17 @@ export function Fold(props: {
   children: JSX.Element
 }) {
   /*
-   * 展开与收起：用户的点击始终直接生效；`live` 的条目（正在运行的工具与工具组）运行时自动展开、
-   * 结束后自动收起。
+   * 展开与收起完全由用户决定：运行中的工具、工具组与思考都不自动展开（自动开合会让会话流
+   * 跳动并挤出底部状态，展开区在流式阶段还可能空着）。仍在输出由标题行的流式摘要表示：
+   * 运行中的工具显示中途输出的末尾一段（`GenericToolCard`），思考显示正文末尾一段
+   * （`ThinkingFold`），两者都带流动高光。
    *
-   * 自动开合曾会使会话流跳动：一轮四步实测高度降低 5 次（58 / 82 / 122 / 146 / 191px）。那是高度
-   * 瞬时改变造成的。现在：
    * - 展开：高度一步到位，正文淡入下滑（CSS 合成层动画，不逐帧重排）；
    * - 收起：`.fold-clip.closing` 的 grid 行高过渡（约 200ms），结束后卸载正文；
    * - 跟随底部时，`createConversationScroll` 的 ResizeObserver 把底边固定（`stickToBottom`）；
    * - 未跟随底部（用户回看）时，由浏览器原生滚动锚定补偿高度变化（跟随状态切换 `overflow-anchor`）。
    *   不要逐帧读标题行位置再改 `scrollTop` 把它钉住：那需要每帧同步读取布局并写滚动位置，
    *   与浏览器的滚动锚定互相拉扯，展开反而卡。
-   * 自动状态记在 `autoFolds`（不落本机会话）：刷新或重新打开会话时历史条目不自动展开；
-   * 用户对某个条目有过手动记录后，自动展开与收起对它不再生效。
-   *
-   * 思考条目不自动展开：折叠状态的标签实时显示末尾一段正文（`ThinkingFold`），能看出仍在输出。
    *
    * 展开状态的权威是 `foldOpen(id)`：`open` 绑定它，`toggle` 写回它。不要改为不绑定、
    * 由 `<details>` 自行记录：节点的生命周期由渲染投影决定，单条工具合并进分组卡片时
@@ -88,7 +82,6 @@ export function Fold(props: {
   // 收起过渡进行中：`<details>` 仍保持 open、正文仍挂载，过渡结束才收起卸载。
   const [closing, setClosing] = createSignal(false)
   let closeTimer: ReturnType<typeof setTimeout> | undefined
-  let settleTimer: ReturnType<typeof setTimeout> | undefined
   let openFrame = 0
   let details: HTMLDetailsElement | undefined
 
@@ -116,18 +109,6 @@ export function Fold(props: {
     }, FOLD_MS)
   })
 
-  // 自动展开与收起。只对没有手动记录的条目生效（`setAutoFold`）。
-  createEffect(() => {
-    const live = props.live
-    if (live === undefined) return
-    if (settleTimer) {
-      clearTimeout(settleTimer)
-      settleTimer = undefined
-    }
-    if (live) setAutoFold(id, true)
-    else settleTimer = setTimeout(() => setAutoFold(id, false), SETTLE_MS)
-  })
-
   // 正文在本次更新中挂载；等待 Solid 完成 DOM 更新后再交给调用方定位。
   createEffect(() => {
     if (!open()) return
@@ -136,10 +117,7 @@ export function Fold(props: {
 
   onCleanup(() => {
     if (closeTimer) clearTimeout(closeTimer)
-    if (settleTimer) clearTimeout(settleTimer)
     cancelAnimationFrame(openFrame)
-    // 卸载后不保留自动展开状态：重新挂载时按运行状态重新判定，仍在运行的条目会重新展开。
-    setAutoFold(id, false)
   })
 
   return (
@@ -170,6 +148,10 @@ export function Fold(props: {
             <span class="fold-target" data-tip={props.target}>
               · {sanitizeTarget(props.target!)}
             </span>
+          </Show>
+          {/* 运行中的流式摘要紧跟在目标之后：它是这次调用正在产生的输出，与目标一起说明当前在做什么。 */}
+          <Show when={props.tail}>
+            <span class="fold-tail"> — {props.tail}</span>
           </Show>
           {/* 增删行数紧跟在文件名之后，不固定在行尾：它描述的是该文件，
               隔着半行空白放在最右侧时，需要横向扫视才能把两者对应起来。

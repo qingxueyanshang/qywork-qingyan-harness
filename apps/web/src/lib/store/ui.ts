@@ -1228,41 +1228,20 @@ export function applyFollowUpMode(next: FollowUpMode): void {
  * 会话流中折叠条目的展开状态，按条目 key 记录。展开状态的权威在此，不在 `<details>` 节点上：
  * 节点的生命周期由渲染投影决定，组卡增加成员或单条工具并入组卡时节点会重建，
  * 记录在节点上的展开状态随之丢失。用户切换展开状态、或为新条目设初始状态时写入（落本机会话）；
- * 未记录的条目以 `autoFolds` 为准，两者都未命中时视为折叠。
+ * 未记录的条目视为折叠。运行中的条目也不自动展开，因此没有内存态的自动记录。
  */
 const FOLDS_KEY = 'qywork.folds'
 const [folds, setFolds] = createStore<Record<string, boolean>>(
   readSession<Record<string, boolean>>(FOLDS_KEY) ?? {},
 )
 
-/**
- * 自动展开的条目（本轮正在运行的工具与工具组），只存在内存中，不写入本机会话：
- * 刷新或重新打开会话时历史条目不自动展开；仍在运行的条目在挂载后按运行状态重新展开。
- */
-const [autoFolds, setAutoFoldsSignal] = createSignal<ReadonlySet<string>>(new Set())
-
 export function foldOpen(key: string): boolean {
-  const user = folds[key]
-  return user === undefined ? autoFolds().has(key) : user
+  return folds[key] ?? false
 }
 
-/** 用户手动记录的状态；未记录时为 undefined，此时自动展开的状态生效。 */
+/** 用户手动记录的状态；未记录时为 undefined。 */
 export function userFoldOpen(key: string): boolean | undefined {
   return folds[key]
-}
-
-/**
- * 自动展开或收起。用户对该条目有过手动记录时忽略：手动收起正在运行的条目后不再自动展开，
- * 手动展开过的条目在运行结束后也不自动收起。
- */
-export function setAutoFold(key: string, open: boolean): void {
-  if (folds[key] !== undefined) return
-  const current = autoFolds()
-  if (current.has(key) === open) return
-  const next = new Set(current)
-  if (open) next.add(key)
-  else next.delete(key)
-  setAutoFoldsSignal(next)
 }
 
 export function setFoldOpen(key: string, open: boolean): void {

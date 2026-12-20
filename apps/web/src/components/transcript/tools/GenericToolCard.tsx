@@ -15,6 +15,17 @@ export function GenericToolCard(props: { item: TranscriptItem; onHeadDblClick?: 
   const status = createMemo(() => toolStatus(props.item))
   const changes = () => fileDelta(props.item.outcome?.fileChanges)
   const detail = () => actionDetail(props.item)
+  const running = () => props.item.status === 'running'
+  /*
+   * 运行中不自动展开：展开区在流式阶段往往是空的（输出还没到），结束后又整块出现。
+   * 与思考条一致，仍在输出由标题行的流式摘要表示：中途输出的末尾一段，配合流动高光。
+   * 中途输出可达数万字符，只取尾部一段再合并空白，每帧的耗时与总长度无关。
+   */
+  const tail = () => {
+    if (!running()) return undefined
+    const text = (props.item.stdout ?? '').slice(-240).replace(/\s+/g, ' ').trim().slice(-80)
+    return text
+  }
   const images = () =>
     props.item.outcome?.presentation?.images === 'inline'
       ? resultImages(props.item.outcome.data)
@@ -24,8 +35,8 @@ export function GenericToolCard(props: { item: TranscriptItem; onHeadDblClick?: 
       <Fold
         id={foldKey('tool', props.item.id)}
         failed={status().failed}
-        live={props.item.status === 'running'}
-        flow={props.item.status === 'running'}
+        flow={running()}
+        tail={tail()}
         label={props.item.action?.head ?? ''}
         statusWord={status().word}
         statusTip={status().tip}

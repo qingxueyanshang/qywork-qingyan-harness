@@ -16,8 +16,8 @@ export function ToolGroup(props: { id: string; members: TranscriptItem[] }) {
    * 分组卡片创建时的展开状态取决于其成员在创建时是否由用户展开。用户正在查看一个展开的单条
    * 工具时，下一个工具启动会把它合并进分组卡片；分组卡片以收起状态创建会隐藏正在查看的
    * 内容。该值只写入一次，此后分组卡片与成员的展开状态均由用户控制。
-   * 只看用户的手动记录：成员因运行中自动展开时，组卡本身按运行状态自动展开（`live`），
-   * 不写成用户记录；没有用户展开的成员时也不写「收起」记录，否则自动展开会被它挡住。
+   * 只看用户的手动记录（运行中的条目不再自动展开，这里无须避开自动状态）；
+   * 没有用户展开的成员时也不写「展开」记录。
    */
   const seeded = props.members.some(
     (m) =>
@@ -26,11 +26,11 @@ export function ToolGroup(props: { id: string; members: TranscriptItem[] }) {
   if (seeded) seedFoldOpen(foldKey('group', props.id), true)
 
   /*
-   * 自动展开条件：有成员在运行，或本轮仍在进行且本组还是流尾的一行（下一条还没到）。
-   * 本轮结束或后续内容出现后条件变假，延迟自动收起。不按「最后一个成员已结束」判定：
-   * 同组的下一个工具启动前有一个空档，按它判定会在空档里收起再展开。
+   * 标题行流动高光的条件：有成员在运行，或本轮仍在进行且本组还是流尾的一行（下一条还没到）。
+   * 本轮结束或后续内容出现后条件变假。不按「最后一个成员已结束」判定：
+   * 同组相邻工具的执行间隔内，按此条件判定会使高光短暂消失。
    */
-  const live = () => {
+  const active = () => {
     if (props.members.some((m) => m.kind === 'tool' && m.status === 'running')) return true
     if (!row.live()) return false
     const last = row.items().at(-1)
@@ -41,8 +41,7 @@ export function ToolGroup(props: { id: string; members: TranscriptItem[] }) {
   return (
     <Fold
       id={foldKey('group', props.id)}
-      live={live()}
-      flow={live()}
+      flow={active()}
       label={
         <>
           {groupTitle(props.members)}
