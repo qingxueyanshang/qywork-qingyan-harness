@@ -1,7 +1,10 @@
 import { randomBytes } from 'node:crypto'
 import { BLOCK, digest, EMPTY, ENCODING, HEADER, LITERAL, PACKET, RETENTION_MS } from './packet.ts'
 
-type Index = Map<string, number>
+interface Index {
+  first: Map<string, number>
+  hashes: Map<number, string>
+}
 interface Receipt {
   id: string
   index: Index
@@ -12,7 +15,7 @@ type Send = (body: string | Buffer, headers: Record<string, string>) => Promise<
 
 /** 优先在 JSON 字符串边界分块，长字符串内部定长分块。图像前的字段变化不应改变整幅图像的分块。 */
 function blocks(bytes: Buffer, base?: Index) {
-  const index: Index = new Map()
+  const index: Index = { first: new Map(), hashes: new Map() }
   const parts: { start: number; size: number }[] = []
   const literals: Buffer[] = []
   let reused = 0
@@ -22,11 +25,14 @@ function blocks(bytes: Buffer, base?: Index) {
     const size = quote >= 0 && window.length === BLOCK ? quote + 1 : window.length
     const block = window.subarray(0, size)
     const hash = digest(block).toString('hex')
-    index.set(hash, pos)
-    const start = base?.get(hash) ?? LITERAL
+    index.hashes.set(pos, hash)
+    if (!index.first.has(hash)) index.first.set(hash, pos)
+    const last = parts.at(-1)
+    // 重复块优先接续前一区间；基准中相同的块可能出现在多个位置。
+    const next = last && last.start !== LITERAL ? last.start + last.size : pos
+    const start = base?.hashes.get(next) === hash ? next : (base?.first.get(hash) ?? LITERAL)
     if (start === LITERAL) literals.push(block)
     else reused += size
-    const last = parts.at(-1)
     if (last && (start === LITERAL ? last.start === LITERAL : last.start + last.size === start)) {
       last.size += size
     } else parts.push({ start, size })
@@ -64,7 +70,7 @@ export class PacketSender {
 
   private forget(key: string) {
     const receipt = this.receipts.get(key)
-    if (receipt) this.entries -= receipt.index.size
+    if (receipt) this.entries -= receipt.index.hashes.size
     this.receipts.delete(key)
   }
 
@@ -75,6 +81,7 @@ export class PacketSender {
     signal: AbortSignal | null | undefined,
     send: Send,
   ): Promise<Response> {
+    signal?.throwIfAborted()
     const bytes = Buffer.from(text)
     const key =
       scope && bytes.length >= BLOCK
@@ -87,8 +94,10 @@ export class PacketSender {
       this.forget(k)
     }
     const base = this.receipts.get(key)
-    const plan = key === EMPTY ? undefined : blocks(bytes, base?.index)
+    // 没有基准时只发全量，接收端确认保留后才建立索引。
+    const plan = base ? blocks(bytes, base.index) : undefined
     const transmit = async (prior?: Receipt) => {
+      signal?.throwIfAborted()
       const nonce = randomBytes(16).toString('hex')
       const packed =
         supported || prior ? await encode(bytes, prior ? plan : undefined, prior) : null
@@ -98,10 +107,12 @@ export class PacketSender {
         ...(packed ? { 'content-encoding': ENCODING } : {}),
       })
       const ack = response.headers.get(PACKET)
-      if (response.ok && plan && ack === nonce) {
+      if (response.ok && key !== EMPTY && ack === nonce && !signal?.aborted) {
+        const expires = Date.now() + RETENTION_MS
+        const index = plan?.index ?? blocks(bytes).index
         this.forget(key)
-        this.receipts.set(key, { id: nonce, index: plan.index, expires: Date.now() + RETENTION_MS })
-        this.entries += plan.index.size
+        this.receipts.set(key, { id: nonce, index, expires })
+        this.entries += index.hashes.size
         for (const k of this.receipts.keys()) {
           if (this.entries <= 65536 && this.receipts.size <= 1024) break
           this.forget(k)

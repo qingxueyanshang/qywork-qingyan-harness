@@ -50,6 +50,44 @@ test('正文前部改变后复用图片，重复请求可不传新增正文，�
   expect(c.delivered).toHaveLength(3)
 })
 
+test('长文本内相同块按原顺序连续复用，不因重复块拆成大量区间', async () => {
+  const c = channel(new PacketReceiver(16 << 20, 8 << 20))
+  const body = JSON.stringify({ input: 'a'.repeat(4 << 20), tail: 'v1' })
+  await c.send(body)
+  await c.send(body)
+  await c.send(body.replace('v1', 'v2'))
+  const [full, same, changed] = c.sent
+  expect(same?.bytes.length).toBe(HEADER + 8)
+  expect(same?.bytes.readUInt32LE(48)).toBe(1)
+  expect(changed?.bytes.length).toBeLessThan(full!.bytes.length)
+  expect(changed?.bytes.readUInt32LE(48)).toBe(2)
+})
+
+test('已取消的请求不进入压缩或发送', async () => {
+  const compress = Bun.zstdCompress
+  let calls = 0
+  try {
+    Bun.zstdCompress = (...args) => {
+      calls++
+      return compress(...args)
+    }
+    await expect(
+      new PacketSender().send(
+        payload('停止'),
+        'desk',
+        true,
+        AbortSignal.abort(Error('停止')),
+        async () => {
+          throw Error('不应发送')
+        },
+      ),
+    ).rejects.toThrow('停止')
+    expect(calls).toBe(0)
+  } finally {
+    Bun.zstdCompress = compress
+  }
+})
+
 test('同一基准派生的 32 笔并发各自还原；不同账号、设备、分支不能借用回执', async () => {
   const c = channel()
   await c.send(payload('原始'))
