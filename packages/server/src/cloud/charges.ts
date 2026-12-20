@@ -78,9 +78,11 @@ export async function conversationUsage(
     }
   }
   const runs: Record<string, number> = {}
-  // 结算按请求异步写入。未收齐已回报用量的请求时，不用部分金额覆盖整轮。
+  // 运行中显示已结算小计。轮次结束后须收齐所有成功请求，才能覆盖整轮账目。
   for (const p of attempts) {
-    if (p.status === 'received' && requests[p.id] === undefined) micro.delete(p.runId)
+    if (p.finished !== null && p.status === 'received' && requests[p.id] === undefined) {
+      micro.delete(p.runId)
+    }
   }
   let total = Math.round((data.totals.cost.CREDIT ?? 0) * 1e6) + unassigned
   for (const [id, amount] of micro) {

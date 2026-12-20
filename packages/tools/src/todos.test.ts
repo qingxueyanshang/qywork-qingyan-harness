@@ -427,6 +427,36 @@ describe('提交的清单与本轮结束', () => {
     expect(finished).toMatchObject({ stopReason: 'no_progress' })
   })
 
+  test('重复提交同一清单不重复广播，状态变化后正常推进', async () => {
+    const emitted: TodoItem[][] = []
+    const c = ctx()
+    c.port = new Ports([
+      provide(TodoPort, {
+        read: () => emitted.at(-1)?.map(({ id: _, ...item }) => item as TodoItem) ?? null,
+      }),
+      provide(TodoBroadcast, (items) => emitted.push(items)),
+    ]).get
+    const items = [{ ...checked, status: 'in_progress' }]
+    expect((await run(items, c)).r.noEffect).toBeUndefined()
+    expect((await run(items, c)).r).toMatchObject({ status: 'success', noEffect: true })
+    expect((await run([checked], c)).r.noEffect).toBeUndefined()
+    expect(emitted.map((list) => list[0]?.status)).toEqual(['in_progress', 'completed'])
+  })
+
+  test('清单未变的连续提交按无进展周期判定，首次创建不计入重复', async () => {
+    const todo = () => [call('write_todos', { todos: [{ ...checked, status: 'in_progress' }] })]
+    const { tails, finished } = await runLoop([
+      todo(),
+      todo(),
+      todo(),
+      todo(),
+      [call('write_todos', { todos: [checked] })],
+      null,
+    ])
+    expect(tails[3]).toContain('连续两轮重复')
+    expect(finished.stopReason).toBe('no_progress')
+  })
+
   test('待办和图片参数混填后，下一轮模型请求分别收到可用的重试参数', async () => {
     const todos = [
       { content: '核对页面', status: 'in_progress' },

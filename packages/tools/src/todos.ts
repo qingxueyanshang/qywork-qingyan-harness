@@ -24,6 +24,7 @@
 
 import { TodoPort, type ToolSpec } from '@qywork/agent'
 import {
+  type RunId,
   TODO_BLOCKERS,
   TODO_FAILURES,
   TODO_STATUSES,
@@ -134,6 +135,19 @@ export const writeTodosTool: ToolSpec = {
     }
 
     const todos = parsed.todos
+    // 账本保存原始参数，按相同规则归一化后再比较本轮清单。
+    const prior = ctx.port(TodoPort)?.read(ctx.runId as RunId)
+    if (prior) {
+      const previous = parseTodos(prior)
+      if (previous.ok && Bun.deepEquals(previous.todos, todos)) {
+        return {
+          status: 'success',
+          noEffect: true,
+          message: `清单未变化，无需重复提交。${progressLine(todos)}`,
+          data: { todos },
+        }
+      }
+    }
 
     // 事件由工具发出，而不是由 loop 推测：只有此处掌握清单的确切内容。
     ctx.port(TodoBroadcast)?.(todos)

@@ -194,6 +194,7 @@ describe('取回原文', () => {
   test('带图片的执行记录把图片作为图像块返回，outcome 文本中不含字节', async () => {
     const r = await run({ step_id: 'rn_1:9' })
     expect(r.status).toBe('success')
+    expect(r.noEffect).toBe(true)
     const d = r.data as { outcome: string; images: { data: string; mime: string }[] }
     expect(d.images).toEqual([{ data: 'QUJD', mime: 'image/png' }])
     expect(d.outcome).not.toContain('QUJD')
