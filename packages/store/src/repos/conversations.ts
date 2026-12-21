@@ -168,16 +168,19 @@ export function countConversations(store: Store, id: WorkspaceId): number {
  * 只归档用户会话（`source IS NULL`）：机器会话不在列表中，
  * 为其写入标记等于向没有读取方的字段写值。
  *
- * 返回归档的条数。已归档的会话不重复计数（由 `archived_at IS NULL` 限定），
- * 界面据此显示「归档了 N 条」而不是「操作成功」。
+ * 返回本次实际归档的标识，保证通知和归档条数来自同一次写入。
  */
-export function archiveWorkspaceConversations(store: Store, workspaceId: WorkspaceId): number {
+export function archiveWorkspaceConversations(
+  store: Store,
+  workspaceId: WorkspaceId,
+): ConversationId[] {
   return store.db
-    .query(
+    .query<{ id: ConversationId }, [number, string]>(
       `UPDATE conversations SET archived_at = ?
-       WHERE workspace_id = ? AND source IS NULL AND archived_at IS NULL`,
+       WHERE workspace_id = ? AND source IS NULL AND archived_at IS NULL RETURNING id`,
     )
-    .run(Date.now(), workspaceId).changes
+    .all(Date.now(), workspaceId)
+    .map((row) => row.id)
 }
 
 /**

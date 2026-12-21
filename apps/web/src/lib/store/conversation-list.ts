@@ -1,7 +1,10 @@
 /** 会话列表请求期间收到的事件，按服务端快照序号合并；不保留已结束请求的记录。 */
 import type { AgentEvent, ConversationSummary } from '@qywork/core'
 
-type ListEvent = Extract<AgentEvent, { type: 'conversation.created' | 'conversation.updated' }>
+type ListEvent = Extract<
+  AgentEvent,
+  { type: 'conversation.created' | 'conversation.updated' | 'conversation.archived' }
+>
 type Change = { seq: number; event: ListEvent }
 const pending = new Set<Change[]>()
 
@@ -17,6 +20,12 @@ export function applyListChange(
   if (ev.type === 'conversation.created') {
     const c = ev.conversation
     if (c.workspaceId === ws && !list.some((v) => v.id === c.id)) list.unshift(c)
+    return
+  }
+  if (ev.type === 'conversation.archived') {
+    if (ws !== ev.workspaceId) return
+    const removed = new Set(ev.conversationIds)
+    for (let i = list.length - 1; i >= 0; i--) if (removed.has(list[i]!.id)) list.splice(i, 1)
     return
   }
   const c = list.find((v) => v.id === ev.conversationId)

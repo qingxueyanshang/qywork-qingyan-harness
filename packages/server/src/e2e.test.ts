@@ -607,7 +607,7 @@ describe('WebSocket 协议与一轮完整 run', () => {
     ])
   })
 
-  test('未订阅新会话的页面仍收到创建通知与标题更新', async () => {
+  test('未订阅新会话的页面仍收到创建、改名和归档通知', async () => {
     const peer = new WebSocket(`ws://127.0.0.1:${handle.port}/stream?origin=mobile`)
     const ready = Promise.withResolvers<void>()
     const events: AgentEvent[] = []
@@ -651,6 +651,26 @@ describe('WebSocket 协议与一轮完整 run', () => {
           (ev) => ev.type === 'conversation.created' && ev.conversation.id === conversation.id,
         ),
       ).toHaveLength(1)
+      const archive = () =>
+        fetch(`${base()}/api/conversations/${conversation.id}/archive`, {
+          method: 'POST',
+          headers: auth(),
+        })
+      expect((await archive()).ok).toBe(true)
+      expect((await archive()).ok).toBe(true)
+      const archived = () =>
+        events.filter(
+          (ev) =>
+            ev.type === 'conversation.archived' && ev.conversationIds.includes(conversation.id),
+        )
+      await until(() => archived().length > 0, '其他页面已收到归档通知')
+      expect(archived()).toEqual([
+        {
+          type: 'conversation.archived',
+          workspaceId: conversation.workspaceId,
+          conversationIds: [conversation.id],
+        },
+      ])
     } finally {
       peer.close()
     }

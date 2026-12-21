@@ -5,6 +5,7 @@
  */
 
 import { produce } from 'solid-js/store'
+import { dropConversations } from '../actions.ts'
 import { loadAnnouncements } from '../announcements.ts'
 import { setPersonalizationChange } from '../appearance/personalization.ts'
 import { setPetsChange } from '../appearance/pet.ts'
@@ -60,6 +61,19 @@ export const globalEvents = handlers({
     process(ev, seq) {
       noteListChange(seq, ev)
       setState(produce((s) => applyListChange(s.conversations, workspace()?.id, ev)))
+    },
+  },
+
+  'conversation.archived': {
+    process(ev, seq) {
+      noteListChange(seq, ev)
+      if (ev.workspaceId !== workspace()?.id) return
+      void dropConversations(ev.conversationIds).catch((e: unknown) => {
+        setState('notice', {
+          reason: 'restore_failed',
+          message: `归档后无法读取会话列表：${e instanceof Error ? e.message : String(e)}`,
+        })
+      })
     },
   },
 

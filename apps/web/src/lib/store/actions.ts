@@ -53,13 +53,13 @@ export async function loadConversations(): Promise<void> {
   )
   if (request !== listRequest || activation !== project || workspace()?.id !== ws) return
   setState('conversations', res.conversations)
-  if (state.activeConversation) return
+  if (res.conversations.some((c) => c.id === state.activeConversation)) return
   const pick = rememberedOr(res.conversations)
   if (pick) {
     await selectConversation(pick.id)
     return
   }
-  await newConversation()
+  await newConversation(true)
 }
 
 /** 当前会话的记录键，按项目区分：会话 id 只在所属项目的列表中有效。 */
@@ -179,7 +179,11 @@ function openSnapshot({ workspace: ws, conversations }: WorkspaceSnapshot) {
   const info = { id: ws.id, root: ws.rootPath, name: ws.name }
   // 记录键按响应中的项目读取：新建项目在此之前没有 id。
   const pick = rememberedOr(conversations, ws.id)
-  if (!pick) throw new Error('项目没有可用会话')
+  // 快照生成后，最后一条会话可能已被其他页面归档。
+  if (!pick) {
+    void switchTo(info, conversations, null)
+    return loadConversations()
+  }
   return switchTo(info, conversations, pick.id)
 }
 
@@ -479,7 +483,7 @@ export async function renameConversation(id: string, title: string): Promise<voi
 /** 归档：只从列表中移除，服务端不删除任何数据。 */
 export async function archiveConversation(id: string): Promise<void> {
   await client.api(`/api/conversations/${encodeURIComponent(id)}/archive`, { method: 'POST' })
-  await dropConversation(id)
+  await dropConversations([id])
 }
 
 /**
@@ -532,41 +536,30 @@ export async function deleteConversation(id: string): Promise<string | null> {
     `/api/conversations/${encodeURIComponent(id)}`,
     { method: 'DELETE' },
   )
-  await dropConversation(id)
+  await dropConversations([id])
   return res.reclaimError ?? null
 }
 
-/**
- * 从列表中移除一条会话，并保证仍有一条活动会话。
- *
- * 移除的正是当前会话时，必须先把 `activeConversation` 置空再重新获取：
- * `loadConversations` 发现存在活动会话时直接返回，不置空会使界面停留在
- * 已不存在的会话上，之后每个请求都返回 404。
- */
-async function dropConversation(id: string): Promise<void> {
-  const wasActive = state.activeConversation === id
-  setState('conversations', (list) => list.filter((c) => c.id !== id))
-  if (!wasActive) return
-  setState({
-    activeConversation: null,
-    followUps: [],
-    backgroundCommands: [],
-    fileChanges: [],
-    todos: [],
-    todosSeq: 0,
-  })
-  syncViews()
+/** 归档通知与发起页的响应共用移除操作。只有移除当前会话时才重新选择。 */
+export async function dropConversations(ids: readonly string[]): Promise<void> {
+  const removed = new Set(ids)
+  const remaining = state.conversations.filter((c) => !removed.has(c.id))
+  if (!state.activeConversation || !removed.has(state.activeConversation)) {
+    if (remaining.length !== state.conversations.length) setState('conversations', remaining)
+    return
+  }
+  void switchTo(workspace(), remaining, null)
   await loadConversations()
 }
 
-export async function newConversation(): Promise<void> {
+export async function newConversation(ifEmpty = false): Promise<void> {
   const project = activation
   const from = selection
   const { conversation } = await client.api<{ conversation: ConversationSummary }>(
     '/api/conversations',
     {
       method: 'POST',
-      body: JSON.stringify({}),
+      body: JSON.stringify(ifEmpty ? { ifEmpty: true } : {}),
     },
   )
   if (project !== activation || workspace()?.id !== conversation.workspaceId) return

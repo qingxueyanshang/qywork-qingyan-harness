@@ -280,7 +280,10 @@ export const handleWorkspaceApi: ApiHandler = async (url, req, d) => {
   const archive = /^\/api\/workspaces\/([^/]+)\/archive$/.exec(p)
   if (archive && req.method === 'POST') {
     const id = decodeURIComponent(archive[1] as string)
-    return json({ archived: archiveWorkspaceConversations(d.store, id as never) })
+    const conversationIds = archiveWorkspaceConversations(d.store, id as WorkspaceId)
+    if (conversationIds.length)
+      d.bus.publish({ type: 'conversation.archived', workspaceId: id, conversationIds })
+    return json({ archived: conversationIds.length })
   }
 
   // 本次请求所指的项目（`?ws=` 的解析结果，见 api/index.ts）。

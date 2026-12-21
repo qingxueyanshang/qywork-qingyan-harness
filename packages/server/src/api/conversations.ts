@@ -531,6 +531,12 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
         title?: string
         provider?: string
         model?: string
+        ifEmpty?: boolean
+      }
+      // 多个页面同时发现最后一条会话已归档时，后到的请求复用第一条新会话。
+      if (body.ifEmpty === true) {
+        const first = listConversations(d.store, d.workspaceId as never)[0]
+        if (first) return json({ conversation: conversationSummary(first) })
       }
       // 接口与模型成对使用：只给出模型而未给出接口时回退到整对默认值，
       // 不把新模型关联到默认接口下，因为用户从未配置过该组合。
@@ -584,10 +590,15 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
   const archiveMatch = /^\/api\/conversations\/([^/]+)\/archive$/.exec(p)
   if (archiveMatch && req.method === 'POST') {
     const id = archiveMatch[1] as ConversationId
-    if (!getConversation(d.store, id))
-      return json({ error: 'conversation not found', message: '会话不存在' }, 404)
-    // 已归档的会话返回 false。此处按成功处理：用户要求的终态（不在列表中）已经成立。
-    archiveConversation(d.store, id)
+    const conversation = getConversation(d.store, id)
+    if (!conversation) return json({ error: 'conversation not found', message: '会话不存在' }, 404)
+    if (archiveConversation(d.store, id)) {
+      d.bus.publish({
+        type: 'conversation.archived',
+        workspaceId: conversation.workspaceId,
+        conversationIds: [id],
+      })
+    }
     return json({ ok: true })
   }
 

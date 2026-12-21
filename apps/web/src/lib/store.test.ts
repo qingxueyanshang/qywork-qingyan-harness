@@ -1238,6 +1238,73 @@ describe('整页刷新后回到刷新前的会话', () => {
     }
   })
 
+  test('其他页面归档后台会话后，旧快照不会将它放回列表或切换当前会话', async () => {
+    const current = conv('cv_current')
+    const archived = conv('cv_archived')
+    const before = client.api
+    const page = Promise.withResolvers<{ conversations: (typeof current)[]; seq: number }>()
+    ;(client as unknown as { api: () => Promise<unknown> }).api = () => page.promise
+    try {
+      setWorkspace(WS_A)
+      setState({ conversations: [current, archived] as never, activeConversation: current.id })
+      const loading = loadConversations()
+      const notify = (workspaceId: string, seq: number) =>
+        applyEvent({
+          seq,
+          at: 0,
+          event: { type: 'conversation.archived', workspaceId, conversationIds: [archived.id] },
+        } as never)
+      notify(WS_B.id, 11)
+      expect(state.conversations).toHaveLength(2)
+      notify(WS_A.id, 12)
+      expect(state.conversations.map((c) => String(c.id))).toEqual([current.id])
+      page.resolve({ conversations: [current, archived], seq: 10 })
+      await loading
+      expect(state.conversations.map((c) => String(c.id))).toEqual([current.id])
+      expect(state.activeConversation).toBe(current.id)
+    } finally {
+      ;(client as unknown as { api: typeof client.api }).api = before
+      setState({ activeConversation: null, conversations: [] })
+    }
+  })
+
+  test('其他页面归档当前会话后，无需刷新即可转到剩余会话', async () => {
+    const current = conv('cv_active_old')
+    const keep = conv('cv_keep')
+    const before = client.api
+    ;(client as unknown as { api: (p: string) => Promise<unknown> }).api = async (p) => {
+      if (p === '/api/conversations') return { conversations: [keep], seq: 11 }
+      if (p.includes('/queue')) return { commands: [], goal: null, queue: [] }
+      return {
+        messages: [],
+        runs: [],
+        steps: [],
+        todos: [],
+        workflowStarts: [],
+        earlierTurns: [],
+        nextCursor: null,
+      }
+    }
+    try {
+      setWorkspace(WS_A)
+      setState({ conversations: [current, keep] as never, activeConversation: current.id })
+      applyEvent({
+        seq: 11,
+        at: 0,
+        event: {
+          type: 'conversation.archived',
+          workspaceId: WS_A.id,
+          conversationIds: [current.id],
+        },
+      } as never)
+      await until(() => state.activeConversation === keep.id, '已切换到未归档的会话')
+      expect(state.conversations.map((c) => String(c.id))).toEqual([keep.id])
+    } finally {
+      ;(client as unknown as { api: typeof client.api }).api = before
+      setState({ activeConversation: null, conversations: [] })
+    }
+  })
+
   test('新建会话响应不能写入已切换的项目', async () => {
     const { newConversation } = await import('./store/actions.ts')
     const before = client.api

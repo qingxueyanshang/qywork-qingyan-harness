@@ -2555,6 +2555,18 @@ describe('会话的重命名 / 归档 / 删除', () => {
     expect(res?.status).toBe(404)
   })
 
+  test('两端同时为归档后的空列表补建会话时只生成一条，手动新建仍然独立', async () => {
+    const d = deps()
+    const ensure = () =>
+      call('/api/conversations', { method: 'POST', body: JSON.stringify({ ifEmpty: true }) }, d)
+    const [a, b] = await Promise.all([ensure(), ensure()])
+    expect(a?.ok).toBe(true)
+    expect(await b?.json()).toEqual(await a?.json())
+    expect(listConversations(d.store, d.wsId as never)).toHaveLength(1)
+    await call('/api/conversations', { method: 'POST', body: '{}' }, d)
+    expect(listConversations(d.store, d.wsId as never)).toHaveLength(2)
+  })
+
   /* 归档只写入标记：会话从列表中移除，按 id 仍可读取。 */
   test('归档后不出现在列表中，数据保留', async () => {
     const d = deps()
