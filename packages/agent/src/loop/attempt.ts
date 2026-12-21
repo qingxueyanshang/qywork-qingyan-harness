@@ -27,7 +27,7 @@ import { COMPACTION_HARD_CAP_TOKENS } from '../delivery.ts'
 import { concurrencyRejected, type SendOutcome, sendLane, sendLimiter } from '../send-limit.ts'
 import { compactBeforeSend, recoverFromOverflow } from './compact.ts'
 import { contextEvent } from './context.ts'
-import { deferInputs } from './oversized.ts'
+import { deferInputs, deferLatestInputs } from './oversized.ts'
 import {
   breakdownOf,
   envelopeHashOf,
@@ -266,8 +266,16 @@ export function exceedsCloudLimit(host: LoopHost, run: RunState, turn: TurnState
 }
 
 /** 新的读取结果仍可投递；被替换的内容不再用于输入量锚点。 */
-function deferOversized(host: LoopHost, run: RunState, turn: TurnState): boolean {
-  if (!deferInputs(turn.req.messages, run.deferredInputs)) return false
+function deferOversized(
+  host: LoopHost,
+  run: RunState,
+  turn: TurnState,
+  latestOnly = false,
+): boolean {
+  const changed = latestOnly
+    ? deferLatestInputs(turn.req.messages, run.deferredInputs)
+    : deferInputs(turn.req.messages, run.deferredInputs)
+  if (!changed) return false
   run.anchor = null
   turn.req = host.buildRequest(run)
   turn.breakdown = breakdownOf(turn.req, run.density, run.adapter.spec)
@@ -467,6 +475,15 @@ export async function* sendTurn(
         !turn.calls.length
       ) {
         bodyOverflow = true
+        const providerParam = pe?.detail?.providerParam
+        if (
+          typeof providerParam === 'string' &&
+          /^input\[\d+\]/.test(providerParam) &&
+          deferOversized(host, run, turn, true)
+        ) {
+          recordDecision('resend')
+          continue
+        }
         const previousTurn = run.requestTurn
         const result = yield* compactBeforeSend(host, run, turn, 'rejected')
         if (result === 'interrupted') {

@@ -2,6 +2,7 @@
  * 工具图片与附件图片在后续请求中的保留范围。
  *
  * 覆盖范围：`loop/index.ts` 的 `buildRequest` 媒体去留（`loop/request.ts` 的 `evictedMedia`），
+ * `loop/oversized.ts` 的 `deferLatestInputs` 与 `loop/attempt.ts` 中带 `input[N]` 的 413 分支，
  * 以及它与 `materialize` 能力过滤、`compaction.ts` 收纳的先后关系；正文库引用形态的工具图片只在发送前读取保留的那些，
  * 轮内的工具消息由 `settleTool` 返回的记录生成（`loop/tool-wave.ts`）。
  *
@@ -145,7 +146,10 @@ async function askOnce(
   persist: LoopPersistence,
   history: WireMessage[],
   runId: string,
-  compaction?: { project: (m: WireMessage[]) => WireMessage[] },
+  compaction?: {
+    project: (m: WireMessage[]) => WireMessage[]
+    run?: () => Promise<{ status: 'skipped'; reasonCode: 'nothing_to_fold' }>
+  },
   sink: SinkPort | null = null,
   registry = new ToolRegistry(),
 ): Promise<void> {
@@ -159,7 +163,9 @@ async function askOnce(
       ? {
           compaction: {
             project: compaction.project,
-            run: async () => ({ status: 'skipped' as const, reasonCode: 'nothing_to_fold' }),
+            run:
+              compaction.run ??
+              (async () => ({ status: 'skipped' as const, reasonCode: 'nothing_to_fold' })),
           },
         }
       : {}),
@@ -497,4 +503,154 @@ test('轮内的工具图片写入账本后以引用进入上下文，下一次�
   expect(base.seen).toHaveLength(2)
   expect(sink.reads).toEqual(['rs_live_0'])
   expect(imagesIn(base.seen[1])).toEqual([shotBytes.toString('base64')])
+})
+
+function rejecting(param: string | undefined) {
+  return new ProviderError({
+    provider: 'anthropic_messages',
+    status: 413,
+    code: 'invalid_request',
+    message: 'request too large',
+    ...(param === undefined ? {} : { detail: { providerParam: param } }),
+  })
+}
+
+test('带 input[N] 的 413 只替换最新未回答输入，不压缩且历史媒体保留', async () => {
+  const adapter = capturingAdapter()
+  const next = adapter.stream.bind(adapter)
+  let attempts = 0
+  let summaries = 0
+  adapter.stream = async function* (req) {
+    attempts++
+    if (attempts === 1) {
+      adapter.seen.push(req)
+      throw rejecting('input[7]')
+    }
+    yield* next(req)
+  }
+  await askOnce(
+    adapter,
+    persistence(),
+    [USER, ...wave('pr_old', 'first'), ...wave('pr_new', 'second')],
+    'rn_param_image',
+    {
+      project: (messages) => messages,
+      run: async () => {
+        summaries++
+        return { status: 'skipped', reasonCode: 'nothing_to_fold' }
+      },
+    },
+  )
+  expect(summaries).toBe(0)
+  expect(attempts).toBe(2)
+  expect(imagesIn(adapter.seen[0])).toEqual(['FIRSTA', 'FIRSTB', 'SECONDA', 'SECONDB'])
+  expect(imagesIn(adapter.seen[1])).toEqual(['FIRSTA', 'FIRSTB'])
+  expect(JSON.stringify(adapter.seen[1]?.messages)).toContain('请求体过大')
+})
+
+test('带 input[N] 的 413 也替换最新的读取类工具结果', async () => {
+  const adapter = capturingAdapter()
+  const next = adapter.stream.bind(adapter)
+  let attempts = 0
+  adapter.stream = async function* (req) {
+    attempts++
+    if (attempts === 1) {
+      adapter.seen.push(req)
+      throw rejecting('input[8]')
+    }
+    yield* next(req)
+  }
+  const read: WireMessage = {
+    role: 'tool',
+    toolCallId: 'read_new',
+    content: JSON.stringify({
+      call_id: 'read_new',
+      tool: 'read_file',
+      status: 'success',
+      executed: true,
+      result: { content: '很长的读取结果' },
+    }),
+    _record: 'st_read_new',
+    _group: 'executionRecords',
+    _batch: 'pr_new',
+  }
+  await askOnce(
+    adapter,
+    persistence(),
+    [USER, ...wave('pr_old', 'first'), callsMessage('pr_new', ['read_new']), read],
+    'rn_param_read',
+    {
+      project: (messages) => messages,
+      run: async () => ({ status: 'skipped', reasonCode: 'nothing_to_fold' }),
+    },
+  )
+  expect(attempts).toBe(2)
+  expect(imagesIn(adapter.seen[1])).toEqual(['FIRSTA', 'FIRSTB'])
+  const latest = adapter.seen[1]?.messages.at(-1)
+  expect(String(latest?.content)).toContain('请求体过大，读取结果未送达')
+})
+
+test('不带 param 的 413 仍然先压缩', async () => {
+  const adapter = capturingAdapter()
+  const next = adapter.stream.bind(adapter)
+  let attempts = 0
+  let summaries = 0
+  adapter.stream = async function* (req) {
+    attempts++
+    if (attempts === 1) {
+      adapter.seen.push(req)
+      throw rejecting(undefined)
+    }
+    yield* next(req)
+  }
+  await askOnce(
+    adapter,
+    persistence(),
+    [USER, ...wave('pr_old', 'first'), ...wave('pr_new', 'second')],
+    'rn_no_param',
+    {
+      project: (messages) => messages,
+      run: async () => {
+        summaries++
+        return { status: 'skipped', reasonCode: 'nothing_to_fold' }
+      },
+    },
+  )
+  expect(summaries).toBe(1)
+  expect(attempts).toBeGreaterThan(1)
+})
+
+test('带 param 但最新输入没有可替换内容时回到原有顺序', async () => {
+  const adapter = capturingAdapter()
+  const next = adapter.stream.bind(adapter)
+  let attempts = 0
+  let summaries = 0
+  adapter.stream = async function* (req) {
+    attempts++
+    if (attempts === 1) {
+      adapter.seen.push(req)
+      throw rejecting('input[6]')
+    }
+    yield* next(req)
+  }
+  await askOnce(
+    adapter,
+    persistence(),
+    [
+      USER,
+      ...wave('pr_old', 'first'),
+      { role: 'assistant', content: '已完成', _group: 'executionRecords' },
+      { role: 'user', content: '继续', _group: 'historyMessages' },
+    ],
+    'rn_param_nothing',
+    {
+      project: (messages) => messages,
+      run: async () => {
+        summaries++
+        return { status: 'skipped', reasonCode: 'nothing_to_fold' }
+      },
+    },
+  )
+  expect(summaries).toBe(1)
+  expect(attempts).toBeGreaterThan(1)
 })

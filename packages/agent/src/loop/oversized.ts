@@ -40,6 +40,30 @@ export function deferInputs(messages: WireMessage[], deferred: Set<MediaSource |
   return deferred.size > before
 }
 
+/** 只替换最后一条 assistant 消息之后尚未被接受的输入：其中的媒体与读取类工具结果。 */
+export function deferLatestInputs(
+  messages: WireMessage[],
+  deferred: Set<MediaSource | string>,
+): boolean {
+  const before = deferred.size
+  const answered = messages.findLastIndex((m) => m.role === 'assistant')
+  for (let i = answered + 1; i < messages.length; i++) {
+    const m = messages[i]!
+    if ((m.role !== 'tool' && m.role !== 'user') || !Array.isArray(m.content)) continue
+    for (const b of m.content) {
+      if (b.type === 'text') continue
+      deferred.add(b.source)
+      if (m._record) deferred.add(m._record)
+    }
+  }
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]!
+    if (m.role === 'assistant') break
+    if (m._record && readResult(m)) deferred.add(m._record)
+  }
+  return deferred.size > before
+}
+
 function mediaNote(b: Exclude<ContentBlock, { type: 'text' }>): string {
   const type = b.type === 'image' ? '图片' : b.type === 'audio' ? '音频' : '视频'
   const path = b.source.kind === 'path' ? ` ${b.source.path}` : ''
