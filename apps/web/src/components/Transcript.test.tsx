@@ -5043,28 +5043,37 @@ test('收尾读数条的金额包含本轮的生成费用', async () => {
   }
 })
 
-test('手机运行状态排在变长读数前，桌面仍按原顺序显示', () => {
+test('手机与桌面的运行状态均排在读数右侧', async () => {
+  const { render } = await import('solid-js/web')
+  const { RunStatusBar } = await import('./transcript/status/RunStatusBar.tsx')
   const { happyDOM } = window as unknown as import('happy-dom').Window
   const width = window.innerWidth
   const style = document.createElement('style')
   style.textContent = readFileSync(new URL('../styles/app/transcript.css', import.meta.url), 'utf8')
-  const row = document.createElement('span')
-  row.className = 'run-readout'
-  row.innerHTML =
-    '<span class="run-metric run-elapsed">1000.0s</span><span class="run-metric">命中 100.00%</span><span class="run-live">正在执行…</span>'
+  const row = document.createElement('div')
   document.body.append(row)
+  const dispose = render(
+    () => (
+      <RunStatusBar running elapsed={1000} usage={null} stopReason={null} liveNote="正在执行…" />
+    ),
+    row,
+  )
   try {
-    for (const size of [390, 821]) {
+    for (const size of [390, 820, 821]) {
       style.remove()
       happyDOM.setViewport({ width: size })
       document.head.append(style)
       const order = (el: Element) => Number(getComputedStyle(el).order || 0)
       const live = row.querySelector('.run-live')!
-      for (const metric of row.querySelectorAll('.run-metric')) {
-        expect(order(live) < order(metric)).toBe(size === 390)
+      const values = row.querySelector('.run-values')!
+      expect(values.nextElementSibling).toBe(live)
+      expect(order(live)).toBeGreaterThanOrEqual(order(values))
+      for (const metric of values.querySelectorAll('.run-metric')) {
+        expect(order(live)).toBeGreaterThanOrEqual(order(metric))
       }
     }
   } finally {
+    dispose()
     style.remove()
     row.remove()
     happyDOM.setViewport({ width })

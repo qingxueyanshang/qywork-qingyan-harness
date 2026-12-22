@@ -103,37 +103,39 @@ export function RunStatusBar(props: {
       </span>
 
       <span class="run-readout">
-        {/* 本轮开始的确认到达前保留耗时列，避免确认到达时后续读数发生位移。 */}
-        <Show when={props.running || props.elapsed !== null}>
-          <span
-            class="run-metric run-elapsed"
-            data-tip={props.elapsed === null ? undefined : '本轮耗时'}
-            aria-hidden={props.elapsed === null}
-          >
-            {props.elapsed === null ? '' : `${props.elapsed.toFixed(1)}s`}
-          </span>
-        </Show>
-        <Show when={props.usage}>
-          {(usage) => (
-            <>
-              <span class="run-metric" data-tip="输入 / 输出 token">
-                ↓{compact(usage().inputTokens)} ↑{compact(usage().outputTokens)}
-              </span>
-              <Show when={amount()}>
-                {(amount) => <span class="run-metric run-cost">{amount()}</span>}
-              </Show>
-            </>
-          )}
-        </Show>
-        {/* 模型在 usage 生成前报错时，同样必须明确显示为未知。
-            口径（取最后一次调用、区分 null 与 0）只由 `hitRate` 维护。 */}
-        <Show when={hit()}>
-          {(rate) => (
-            <span class="run-metric" data-tip={hitDescription()}>
-              命中 {rate()}
+        <span class="run-values">
+          {/* 本轮开始的确认到达前保留耗时列，避免确认到达时后续读数发生位移。 */}
+          <Show when={props.running || props.elapsed !== null}>
+            <span
+              class="run-metric run-elapsed"
+              data-tip={props.elapsed === null ? undefined : '本轮耗时'}
+              aria-hidden={props.elapsed === null}
+            >
+              {props.elapsed === null ? '' : `${props.elapsed.toFixed(1)}s`}
             </span>
-          )}
-        </Show>
+          </Show>
+          <Show when={props.usage}>
+            {(usage) => (
+              <>
+                <span class="run-metric" data-tip="输入 / 输出 token">
+                  ↓{compact(usage().inputTokens)} ↑{compact(usage().outputTokens)}
+                </span>
+                <Show when={amount()}>
+                  {(amount) => <span class="run-metric run-cost">{amount()}</span>}
+                </Show>
+              </>
+            )}
+          </Show>
+          {/* 模型在 usage 生成前报错时，同样必须明确显示为未知。
+            口径（取最后一次调用、区分 null 与 0）只由 `hitRate` 维护。 */}
+          <Show when={hit()}>
+            {(rate) => (
+              <span class="run-metric" data-tip={hitDescription()}>
+                命中 {rate()}
+              </span>
+            )}
+          </Show>
+        </span>
         {/*
          * 「正在思考…」等运行状态位于金额之后，与停止原因占用同一字段。
          *

@@ -11,6 +11,42 @@ const css = ['tokens', 'base', 'app/shell', 'app/transcript', 'app/composer', 'a
   .join('\n')
 
 for (const engine of [webkit, chromium]) {
+  test(`${engine.name()}：发送长消息时展开按钮出现前后气泡高度不变`, async (t) => {
+    const browser = await engine.launch()
+    t.after(() => browser.close())
+    const page = await browser.newPage()
+    await page.setContent(`<style>${css}</style>
+      <div class="row user"><div class="user-col">
+        <div class="bubble"><div class="user-bubble-viewport"><div class="user-bubble-copy"></div></div></div>
+      </div></div>`)
+    for (const width of [390, 1440]) {
+      await page.setViewportSize({ width, height: 780 })
+      for (const lines of [1, 6, 7, 12]) {
+        const [first, settled] = await page.locator('.bubble').evaluate((bubble, count) => {
+          bubble.style.setProperty('--user-message-preview-height', '126px')
+          bubble.querySelector('.user-bubble-copy').textContent = Array(count)
+            .fill('测试消息')
+            .join('\n')
+          const height = () => bubble.getBoundingClientRect().height
+          const initial = height()
+          if (count > 6) {
+            bubble.classList.add('collapsible')
+            bubble.insertAdjacentHTML(
+              'beforeend',
+              '<button class="user-bubble-toggle">展开全部</button>',
+            )
+          }
+          const result = height()
+          bubble.querySelector('button')?.remove()
+          bubble.classList.remove('collapsible')
+          return [initial, result]
+        }, lines)
+        assert.equal(first, settled, `${width}px，${lines} 行`)
+        if (lines <= 6) assert(first < 143)
+      }
+    }
+  })
+
   test(`${engine.name()}：手机端输入框随换行伸缩，进度条不遮挡滚动正文`, async (t) => {
     const browser = await engine.launch()
     t.after(() => browser.close())

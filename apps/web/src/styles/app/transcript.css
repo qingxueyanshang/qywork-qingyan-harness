@@ -271,6 +271,7 @@
  * 宽度上限只由 .user-col 设置，气泡宽度随内容。
  */
 .bubble {
+  --user-toggle-height: 18px;
   padding: 8px var(--s-3);
   border-radius: var(--r-xl);
   background: var(--content-inset);
@@ -284,6 +285,11 @@
   max-height: var(--user-message-preview-height);
   overflow: hidden;
 }
+/* 首次测量前由第七行预留按钮高度，只绘制前六行。短消息沿用正文自然高度。 */
+.bubble:not(.collapsible) .user-bubble-viewport {
+  max-height: calc(var(--user-message-preview-height) + var(--user-toggle-height));
+  clip-path: inset(0 0 max(0px, 100% - var(--user-message-preview-height)));
+}
 .bubble.expanded .user-bubble-viewport {
   max-height: none;
 }
@@ -292,7 +298,7 @@
   align-items: center;
   gap: 2px;
   width: max-content;
-  height: 18px;
+  height: var(--user-toggle-height);
   margin: 0 0 0 auto;
   padding: 0;
   border: 0;
@@ -1431,6 +1437,9 @@
   max-width: 100%;
   overflow: hidden;
 }
+.run-values {
+  display: contents;
+}
 .run-metric {
   flex: 0 0 auto;
   max-width: 100%;
@@ -1456,16 +1465,18 @@
   white-space: nowrap;
   color: var(--text-tertiary);
 }
-/* 手机上把当前动作放在所有变长读数之前。至少留出「正在执行…」的宽度，
-   数值过长时可横向查看，不把状态挤出这一行。 */
+/* 状态始终排在读数右侧。窄屏只滚动超宽的数值，保留短状态的完整宽度。 */
 @media (max-width: 820px) {
   .run-readout:has(.run-live) {
     gap: 4px;
+  }
+  .run-values:has(+ .run-live) {
+    display: flex;
+    gap: inherit;
     overflow-x: auto;
     scrollbar-width: none;
   }
   .run-live {
-    order: -1;
     min-width: 5em;
   }
 }
