@@ -20,6 +20,7 @@ import {
   transportFailureKind,
 } from './errors.ts'
 import { drainAdapter, FAULT_PROTOCOLS, withFault } from './providers/fault-server.test-helper.ts'
+import { asError } from './providers/openai-responses.ts'
 
 const P = 'openai_responses' as const
 
@@ -860,6 +861,65 @@ describe('按用户的下一步动作分类', () => {
     const e = classifyProviderError(P, http(413, 'Request Entity Too Large'))
     expect(e.code).toBe('invalid_request')
     expect(e.message).toBe('HTTP 413 请求内容过大：Request Entity Too Large')
+  })
+
+  test('云端网关按状态名称补出的说明与状态名称相同：只显示一次状态名称', () => {
+    const body =
+      '{"type":"error","error":{"type":"request_too_large","code":"request_too_large","message":"请求内容过大"}}'
+    expect(Buffer.byteLength(body)).toBe(111)
+    const headers = new Headers({
+      'content-type': 'application/json;charset=utf-8',
+      'x-qywork-request-id': 'example-413-status',
+    })
+    const e = classifyProviderError(P, asError(413, body, headers), null, body)
+    expect(e.code).toBe('invalid_request')
+    expect(e.message).toBe('HTTP 413 请求内容过大')
+  })
+
+  test('云端返回的说明与状态名称不同：保持现有格式并附加说明', () => {
+    const body =
+      '{"type":"error","error":{"type":"request_too_large","code":"request_too_large","message":"Request body exceeds 64 MiB"}}'
+    expect(Buffer.byteLength(body)).toBe(120)
+    const headers = new Headers({
+      'content-type': 'application/json;charset=utf-8',
+      'x-qywork-request-id': 'example-413-detail',
+    })
+    const e = classifyProviderError(P, asError(413, body, headers), null, body)
+    expect(e.code).toBe('invalid_request')
+    expect(e.message).toBe('HTTP 413 请求内容过大：Request body exceeds 64 MiB')
+  })
+
+  test('修复前真实答复（108 字节 JSON）的说明不是状态名称：不改写说明', () => {
+    const body =
+      '{"type":"error","error":{"type":"request_too_large","code":"request_too_large","message":"[object Object]"}}'
+    expect(Buffer.byteLength(body)).toBe(108)
+    const headers = new Headers({
+      'content-type': 'application/json;charset=utf-8',
+      'x-qywork-request-id': 'example-413-literal',
+    })
+    const e = classifyProviderError(P, asError(413, body, headers), null, body)
+    expect(e.code).toBe('invalid_request')
+    expect(e.message).toBe('HTTP 413 请求内容过大：[object Object]')
+  })
+
+  test('非 Error 的错误对象取出其中的 message 文字，不显示 [object Object]', () => {
+    const plain = { status: 413, body: null, message: 'Request body exceeds 64 MiB', headers: {} }
+    const withText = classifyProviderError(P, plain, null, 'Request body exceeds 64 MiB')
+    expect(withText.code).toBe('invalid_request')
+    expect(withText.message).toBe('HTTP 413 请求内容过大：Request body exceeds 64 MiB')
+    expect(withText.message).not.toContain('[object Object]')
+    const empty = classifyProviderError(P, { ...plain, message: '' }, null, '')
+    expect(empty.message).toBe('HTTP 413 请求内容过大：')
+    expect(empty.message).not.toContain('[object Object]')
+  })
+
+  test('错误体的 message 不是字符串时回退到正文原文，不显示 [object Object]', () => {
+    const body = JSON.stringify({
+      error: { type: 'request_too_large', code: 'request_too_large', message: { detail: '过大' } },
+    })
+    const e = classifyProviderError(P, asError(413, body), null, body)
+    expect(e.code).toBe('invalid_request')
+    expect(e.message).not.toContain('[object Object]')
   })
 })
 

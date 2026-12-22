@@ -142,6 +142,11 @@ function statusOf(err: unknown): number | undefined {
 
 function messageOf(err: unknown): string {
   if (err instanceof Error) return err.message
+  if (typeof err === 'object' && err !== null) {
+    const message = (err as { message?: unknown }).message
+    if (typeof message === 'string') return message
+    return ''
+  }
   return String(err)
 }
 
@@ -705,9 +710,14 @@ function classify(
 
   const status = statusOf(err)
   const message = providerText(err, status, errorBody)
-  // 正文写成状态码名称加原文，与生成一侧（`media/http.ts`）相同；原文不翻译。
+  // 正文写成状态码名称加原文，与生成一侧（`media/http.ts`）相同；说明与状态名称相同时只写状态名称，原文不翻译。
+  const statusName = status === undefined ? null : httpStatusName(status)
   const text =
-    status === undefined ? message : `HTTP ${status} ${httpStatusName(status)}：${message}`
+    statusName === null
+      ? message
+      : message === statusName
+        ? `HTTP ${status} ${statusName}`
+        : `HTTP ${status} ${statusName}：${message}`
   const body = parsedBody(errorBody)
   // 520 只能在网关明确允许重试时重发。等待时间优先使用 HTTP 头，正文中的单位为秒。
   const gateway =
