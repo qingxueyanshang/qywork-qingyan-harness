@@ -32,7 +32,6 @@ import {
   breakdownOf,
   envelopeHashOf,
   envelopeItemsOf,
-  evictedMedia,
   inlineBytesExceed,
   measureRequest,
   mediaBytes,
@@ -41,6 +40,7 @@ import {
   payloadSnapshotOf,
   reasoningPrefix,
   requestConfiguration,
+  shrinkImages,
   softLimit,
 } from './request.ts'
 import type { LoopHost, RunState, TurnState } from './run-state.ts'
@@ -230,6 +230,7 @@ function openRequest(
     configuration: {
       ...requestConfiguration(turn.req, adapter),
       compactAt: softLimit(run.threshold),
+      ...(run.mediaRecovery ? { mediaRecovery: run.mediaRecovery } : {}),
     },
     sentCategories: turn.breakdown,
     omittedCategories: host.lastOmitted(),
@@ -366,7 +367,11 @@ export async function* sendTurn(
           : `上下文压缩的摘要未完成${shortfall ? `（${shortfall}）` : ''}，${over}。`,
       )
     }
-    const payload = payloadSnapshotOf(turn.req, run.density.video)
+    const payload = payloadSnapshotOf(
+      turn.req,
+      run.density.video,
+      mediaCapabilitiesOf(run.adapter, run),
+    )
     openRequest(
       host,
       run,
@@ -484,6 +489,47 @@ export async function* sendTurn(
           recordDecision('resend')
           continue
         }
+        /*
+         * 请求体超限的恢复顺序：先按原尺寸重新压缩全部图片，再按预算将已答复图片缩小为缩略图，最后压缩历史。
+         * 重新压缩不改变图片尺寸与消息结构，请求前缀得以跨请求复用；每步仅在预计节省字节大于 0 时执行并重发，
+         * 仍被拒绝时才进入下一步。重新压缩不改变图片尺寸，token 数不变；缩略图只减小图片尺寸，token 数不高于原请求，
+         * 沿用锚点只会偏高。两步不清除 `run.anchor`：已有 provider 锚点仍然有效，回退到本地估算在图片较多的请求上
+         * 会明显偏低（2026-12 图片样本 的 479 张图请求估算 236,860，云端计入 479,051）。
+         */
+        const recompressCaps = mediaCapabilitiesOf(run.adapter, {
+          density: run.density,
+          imagesRejected: run.imagesRejected,
+          videosRejected: run.videosRejected,
+          audioRejected: run.audioRejected,
+          mediaRecovery: { level: 'recompress' },
+          deferredInputs: run.deferredInputs,
+        })
+        if (!run.mediaRecovery) {
+          const baseCaps = mediaCapabilitiesOf(run.adapter, run)
+          const saved = turn.req.messages.reduce(
+            (n, m) => n + mediaBytes(m, baseCaps) - mediaBytes(m, recompressCaps),
+            0,
+          )
+          if (saved > 0) {
+            run.mediaRecovery = { level: 'recompress' }
+            turn.req = host.buildRequest(run)
+            turn.breakdown = breakdownOf(turn.req, run.density, adapter.spec)
+            recordDecision('resend')
+            continue
+          }
+        }
+        if (run.mediaRecovery?.level !== 'thumbnail') {
+          const total = turn.req.messages.reduce((n, m) => n + mediaBytes(m, recompressCaps), 0)
+          const budget = Math.floor(total / 2)
+          const { saved } = shrinkImages(turn.req.messages, recompressCaps, budget)
+          if (saved > 0) {
+            run.mediaRecovery = { level: 'thumbnail', budget }
+            turn.req = host.buildRequest(run)
+            turn.breakdown = breakdownOf(turn.req, run.density, adapter.spec)
+            recordDecision('resend')
+            continue
+          }
+        }
         const previousTurn = run.requestTurn
         const result = yield* compactBeforeSend(host, run, turn, 'rejected')
         if (result === 'interrupted') {
@@ -493,29 +539,11 @@ export async function* sendTurn(
         if (previousTurn !== run.requestTurn) ledger.sendIndex = 0
         if (
           result === 'compacted' &&
-          payloadSnapshotOf(turn.req, run.density.video).bytes < payload.bytes
+          payloadSnapshotOf(turn.req, run.density.video, mediaCapabilitiesOf(run.adapter, run))
+            .bytes < payload.bytes
         ) {
           recordDecision('context_compaction')
           continue
-        }
-        // 仅在已有回答的历史图片可缩减时重建一次，保留最新一批原图。
-        if (run.recoveryBytes === undefined && turn.req.messages.some(hasImage)) {
-          const caps = mediaCapabilitiesOf(run.adapter, run)
-          const bytes = turn.req.messages.reduce((n, m) => n + mediaBytes(m, caps), 0)
-          const budget = Math.floor(bytes / 2)
-          if (
-            budget > 0 &&
-            [...evictedMedia(turn.req.messages, caps, budget)].some(([i]) =>
-              hasImage(turn.req.messages[i]!),
-            )
-          ) {
-            run.recoveryBytes = budget
-            run.anchor = null
-            turn.req = host.buildRequest(run)
-            turn.breakdown = breakdownOf(turn.req, run.density, adapter.spec)
-            recordDecision('resend')
-            continue
-          }
         }
         if (deferOversized(host, run, turn)) {
           recordDecision('resend')

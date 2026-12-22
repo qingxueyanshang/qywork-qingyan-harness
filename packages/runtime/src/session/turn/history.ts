@@ -8,7 +8,12 @@ import type {
 } from '@qywork/agent'
 import { assembleMessages, mediaCapabilitiesOf, runDensity } from '@qywork/agent'
 import type { LlmAdapter, WireMessage } from '@qywork/ai'
-import { estimateMessages, reasoningReplay, wirePrefixRouteKey } from '@qywork/ai'
+import {
+  diagnosticEndpoint,
+  estimateMessages,
+  reasoningReplay,
+  wirePrefixRouteKey,
+} from '@qywork/ai'
 import type { Attachment, ConversationId, MessageId } from '@qywork/core'
 import { envelopeHeadTokens } from '@qywork/core'
 import {
@@ -16,6 +21,7 @@ import {
   conversationRejectsImages,
   conversationRejectsVideos,
   getRun,
+  latestMediaRecovery,
   latestSentProviderRequest,
   replaceSkillMarker,
   type Store,
@@ -50,6 +56,7 @@ async function requestHistory(
   imagesRejected: boolean
   videosRejected: boolean
   audioRejected: boolean
+  mediaRecovery: RunHistory['mediaRecovery']
 }> {
   const preserveAssistantReasoning = adapter.spec.chatReasoningProtocol !== 'standard'
   const history = await buildHistory(
@@ -62,6 +69,12 @@ async function requestHistory(
   return {
     preserveAssistantReasoning,
     history,
+    mediaRecovery: latestMediaRecovery(store, conversationId, {
+      providerName: provider,
+      providerKind: adapter.kind,
+      model: adapter.spec.id,
+      endpoint: diagnosticEndpoint(adapter.endpoint),
+    }),
     imagesRejected: conversationRejectsImages(store, conversationId, provider, adapter.spec.id),
     videosRejected: conversationRejectsVideos(store, conversationId, provider, adapter.spec.id),
     audioRejected:
@@ -85,17 +98,17 @@ export async function nextRequestMeasure(
   provider: string,
   definitions: ToolDefinitions,
 ): Promise<CompactionRunInput['measure']> {
-  const { history, imagesRejected, videosRejected, audioRejected } = await requestHistory(
-    store,
-    workspaceRoot,
-    conversationId,
-    null,
-    adapter,
-    provider,
-  )
+  const { history, imagesRejected, videosRejected, audioRejected, mediaRecovery } =
+    await requestHistory(store, workspaceRoot, conversationId, null, adapter, provider)
   const density = runDensity(adapter, videosRejected, audioRejected)
   const rules = {
-    caps: mediaCapabilitiesOf(adapter, { density, imagesRejected, videosRejected, audioRejected }),
+    caps: mediaCapabilitiesOf(adapter, {
+      density,
+      imagesRejected,
+      videosRejected,
+      audioRejected,
+      mediaRecovery,
+    }),
     replay: reasoningReplay(adapter.spec),
     envelope: latestSentProviderRequest(store, conversationId)?.cacheRouteFingerprint ?? '',
     definitions,
@@ -150,15 +163,14 @@ export async function restoreSkillHistory(
 export async function buildRunHistory(session: SessionState, ask: AskState): Promise<RunHistory> {
   const { store } = session.opts
   const { adapter, conversationId, resolvedTarget, run } = ask
-  const { preserveAssistantReasoning, history, imagesRejected, videosRejected, audioRejected } =
-    await requestHistory(
-      store,
-      session.opts.workspaceRoot,
-      conversationId,
-      run.messageIdUpperBound,
-      adapter,
-      resolvedTarget?.provider ?? '',
-    )
+  const inputs = await requestHistory(
+    store,
+    session.opts.workspaceRoot,
+    conversationId,
+    run.messageIdUpperBound,
+    adapter,
+    resolvedTarget?.provider ?? '',
+  )
 
   /*
    * 与面板共用账本基准：当前投影的真值回执，或压缩后的派生估算。
@@ -203,13 +215,9 @@ export async function buildRunHistory(session: SessionState, ask: AskState): Pro
       }
     : null
   return {
-    preserveAssistantReasoning,
-    history,
+    ...inputs,
     compacted,
     anchor,
-    imagesRejected,
-    videosRejected,
-    audioRejected,
     previousWirePrefix,
   }
 }

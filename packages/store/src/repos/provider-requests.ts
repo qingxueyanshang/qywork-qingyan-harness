@@ -309,6 +309,38 @@ export function latestSentProviderRequest(
   return row ? rowToProviderRequest(row) : null
 }
 
+/** 同一路线内跳过未被接受的尝试。遇到其他路线即停止，切回时不恢复旧级别。 */
+export function latestMediaRecovery(
+  store: Store,
+  conversationId: ConversationId,
+  route: {
+    providerName: string
+    providerKind: ProviderKind
+    model: string
+    endpoint: string | null
+  },
+): ProviderRequestConfiguration['mediaRecovery'] {
+  const row = store.db
+    .query<{ configuration: string | null }, [string, string, string, string | null, string]>(
+      `SELECT CASE WHEN same_route THEN configuration END AS configuration FROM (
+         SELECT pr.configuration, pr.status, pr.sent_at, pr.id,
+                (pr.provider_name IS ? AND pr.provider_kind IS ? AND pr.model IS ?
+                 AND json_extract(pr.configuration, '$.endpoint') IS ?) AS same_route
+         FROM provider_requests pr JOIN runs r ON r.id = pr.run_id
+         WHERE r.conversation_id = ? AND pr.purpose = 'turn' AND pr.sent_at IS NOT NULL
+       ) WHERE status = 'received' OR NOT same_route
+       ORDER BY sent_at DESC, id DESC LIMIT 1`,
+    )
+    .get(route.providerName, route.providerKind, route.model, route.endpoint, conversationId)
+  return row?.configuration
+    ? readJson<ProviderRequestConfiguration | null>(
+        row.configuration,
+        null,
+        'provider_requests.configuration',
+      )?.mediaRecovery
+    : undefined
+}
+
 /**
  * 本会话最近一次作为占用锚点的请求。
  *

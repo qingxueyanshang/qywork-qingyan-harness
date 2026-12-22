@@ -1,8 +1,8 @@
 /**
  * 工具返回的图片在下一次请求被拒绝之后能否重新发送给模型。
  *
- * 覆盖范围：`agent/loop/index.ts` 的媒体保留与换出（`loop/request.ts` 的 `evictedMedia`：
- * 最后一条 assistant 之后的媒体不换出）、`runtime/transcript.ts` 将执行记录投影为 history；
+ * 覆盖范围：`agent/loop/index.ts` 的媒体保留（请求装配不按体积移出媒体，媒体只在历史压缩的收纳中移出）、
+ * `runtime/transcript.ts` 将执行记录投影为 history；
  * 经 `@qywork/ai` 的三协议故障端点发送真实 HTTP 请求，使用真实 `Store`。
  *
  * 原始失败形状：工具成功之后的请求因 503 耗尽重试预算，在新 run 中携带 history 继续执行时，
@@ -251,7 +251,7 @@ for (const { kind, model } of FAULT_PROTOCOLS) {
         expect(resumedRows).toHaveLength(1)
         expect(resumedRows[0]!.status).toBe('received')
 
-        // 图片在保留上限以内：之后的 run 仍携带该图片，前缀不变。
+        // 图片保留在请求中：之后的 run 仍携带该图片，前缀不变。
         const after = newRun(h, 'images-after')
         await drainRun({ h, runId: after, baseUrl, profile: { kind, model }, history, registry })
         const afterRows = turnRows(h, after)

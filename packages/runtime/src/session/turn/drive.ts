@@ -131,6 +131,7 @@ export async function* driveLoop(
     ...(imagesRejected ? { imagesRejected: true as const } : {}),
     ...(videosRejected ? { videosRejected: true as const } : {}),
     ...(audioRejected ? { audioRejected: true as const } : {}),
+    mediaRecovery: input.mediaRecovery,
     ...(previousWirePrefix ? { previousWirePrefix } : {}),
   })) {
     if (ev.type === 'run.error') ask.failure = { message: ev.message, code: ev.code }

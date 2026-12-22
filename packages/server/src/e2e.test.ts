@@ -1088,8 +1088,8 @@ describe('图片附件', () => {
     expect(body).toContain(png.toString('base64').slice(0, 40))
   })
 
-  /** 媒体按字节预算移出（`agent` 的 `evictedMedia`）：小视频在上限内，下一轮仍保留在请求中。 */
-  test('当前轮视频写入 video_url，下一轮在保留上限内仍包含该视频', async () => {
+  /** 媒体保留：小视频未被移出，下一轮仍保留在请求中。 */
+  test('当前轮视频写入 video_url，下一轮仍包含该视频', async () => {
     const video = indexedMp4()
     await writeFile(join(ws_dir, 'clip.mp4'), video)
     const conv = (await (

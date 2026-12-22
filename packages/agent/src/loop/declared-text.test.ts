@@ -67,7 +67,7 @@ describe('附带文本块的形状', () => {
     ])
   })
 
-  test('图片换出为说明时附带文本块保留在信封之后', () => {
+  test('媒体移出为说明时附带文本块保留在信封之后', () => {
     const m: WireMessage = {
       role: 'tool',
       toolCallId: 'c_1',

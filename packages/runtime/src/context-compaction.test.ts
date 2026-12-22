@@ -196,10 +196,10 @@ test('压缩后的首次发送、失败重发、无 usage 与会话重建均沿�
 /**
  * 压缩后的读数必须等于下一次请求的估算。
  *
- * 截图较多的会话中，较早的截图在压缩之前已被换出为缩略图（`evictedMedia`），请求中计入的是缩略图。
- * 回收量按账本原样（原尺寸截图）估算时偏高，压缩后读数低于下一次请求的估算，发出一条短消息后读数随即升高。
+ * 截图较多的会话中，截图以正文库引用进入装配；读数与下一次请求用同一套装配与估算口径，
+ * 旧口径按原尺寸截图估算回收量时，压缩后读数低于下一次请求的估算，发出一条短消息后读数随即升高。
  */
-test('手动压缩后的读数与下一次请求的估算一致：被折叠的截图在压缩前已缩小为缩略图', async () => {
+test('手动压缩后的读数与下一次请求的估算一致', async () => {
   const provider = Bun.serve({
     port: 0,
     fetch: async (req) => {
@@ -250,7 +250,7 @@ test('手动压缩后的读数与下一次请求的估算一致：被折叠的�
     await ask('打开页面逐个截图')
     const conversationId = listRecentConversations(store, 1)[0]!.id
     const { workspaceId } = getConversation(store, conversationId)!
-    // 一轮浏览器操作：24 批截图，每张约 0.9 MB，合计远超请求中常驻媒体的上限，较早的截图在下一次请求中缩小为缩略图。
+    // 一轮浏览器操作：24 批截图，每张约 0.9 MB，合计超过 8 MB。
     const message = appendMessage(store, { conversationId, role: 'user', content: '逐页检查' })
     const run = createRun(store, {
       conversationId,

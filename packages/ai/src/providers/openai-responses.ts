@@ -888,7 +888,7 @@ export function asError(
     const nested = parsed.error
     detail =
       typeof nested === 'object' && nested !== null ? (nested as Record<string, unknown>) : parsed
-    message = String(detail.message ?? body)
+    message = typeof detail.message === 'string' ? detail.message : body
   } catch {
     // 非 JSON 错误体（如网关返回的 HTML 页面）原样作为错误信息。
   }

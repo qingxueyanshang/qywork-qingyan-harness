@@ -5,7 +5,7 @@
  * 账本中的形态是 `data.images: [{ resourceId, mime, bytes, size }]`，字节以原始二进制存入正文库，按内容哈希去重，
  * `intermediate_resources` 登记引用（`step_id` 指向该 step）。写入账本时由 `storeToolImages` 转换。
  *
- * 请求历史直接使用引用（`agent` 的 `imagesOf` 按 `isStoredToolImage` 识别），发出前只读取未被换出的那些；
+ * 请求历史直接使用引用（`agent` 的 `imagesOf` 按 `isStoredToolImage` 识别），发出前只读取请求中保留的那些；
  * 界面、导出与 `read_history` 需要字节，经 `loadToolImages` 还原。
  *
  * 不要把字节写回 payload：同一张图被读取、经 `read_history` 取回时各保存一份 base64，

@@ -24,6 +24,7 @@ import {
 } from './repos/messages.ts'
 import {
   latestAnchoredProviderRequest,
+  latestMediaRecovery,
   latestSentProviderRequest,
   listProviderRequests,
   markProviderRequestContent,
@@ -1348,6 +1349,79 @@ describe('摘要请求与主请求分开统计', () => {
     expect(listProviderRequests(store, run.id).map((r) => r.purpose)).toEqual(['turn', 'summary'])
     expect(latestSentProviderRequest(store, cv.id)?.id).toBe(main.id)
     expect(latestAnchoredProviderRequest(store, cv.id)?.id).toBe(main.id)
+    store.close()
+  })
+
+  test('媒体级别仅沿用同一路线最后被接受的主请求，换线后切回也不恢复', () => {
+    const { store, ws } = fresh()
+    const cv = createConversation(store, { workspaceId: ws.id, provider: 'p', model: 'm' })
+    const run = createRun(store, {
+      conversationId: cv.id,
+      workspaceId: ws.id,
+      provider: 'p',
+      model: 'm',
+      clientRequestId: 'media',
+      userMessageId: null,
+      messageIdUpperBound: null,
+      contextSnapshot: [],
+    })
+    const route = {
+      providerName: 'p',
+      providerKind: 'openai_responses' as const,
+      model: 'm',
+      endpoint: 'https://api.example.com',
+    }
+    const thumb = { level: 'thumbnail' as const, budget: 1024 }
+    const send = (
+      turnIndex: number,
+      status: 'received' | 'rejected' | 'uncertain',
+      purpose: 'turn' | 'summary',
+      model = 'm',
+    ) => {
+      const row = openProviderRequest(store, {
+        ...route,
+        model,
+        runId: run.id,
+        turnIndex,
+        retryIndex: 0,
+        purpose,
+        measuredInputTokens: 100,
+        sentCategories: {} as never,
+        omittedCategories: {} as never,
+        payloadHash: `h${turnIndex}`,
+        configuration: {
+          contextWindow: 100_000,
+          modelMaxOutputTokens: null,
+          maxOutputTokens: null,
+          effort: null,
+          toolCount: 0,
+          messageCount: 2,
+          endpoint: route.endpoint,
+          ...(purpose === 'turn'
+            ? { mediaRecovery: turnIndex === 0 ? { level: 'recompress' as const } : thumb }
+            : {}),
+        },
+      })
+      markProviderRequestSent(store, row.id)
+      settleProviderRequest(store, row.id, status, null)
+    }
+    send(0, 'received', 'turn')
+    send(1, 'rejected', 'turn')
+    send(2, 'uncertain', 'turn')
+    send(3, 'received', 'summary')
+    expect(latestMediaRecovery(store, cv.id, route)).toEqual({ level: 'recompress' })
+    send(4, 'received', 'turn')
+    expect(latestMediaRecovery(store, cv.id, route)).toEqual(thumb)
+    for (const change of [
+      { providerName: 'q' },
+      { providerKind: 'openai_chat_completions' as const },
+      { model: 'other' },
+      { endpoint: 'https://other.example.com' },
+    ]) {
+      expect(latestMediaRecovery(store, cv.id, { ...route, ...change })).toBeUndefined()
+    }
+    send(5, 'rejected', 'turn', 'other')
+    expect(latestMediaRecovery(store, cv.id, route)).toBeUndefined()
     store.close()
   })
 

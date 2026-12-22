@@ -520,7 +520,7 @@ describe('百炼媒体上传', () => {
     })
   })
 
-  /** 3 MB 在端点 7 MB 的内联上限以内，仍须上传：内联的视频按字节计入常驻媒体，下一步即被换出。 */
+  /** 3 MB 在端点 7 MB 的内联上限以内，仍须上传：内联的视频每次请求都完整重发，请求体随视频大小增长。 */
   test('小文件内联，超过 2 MB 的文件经临时 URL 上传', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'qywork-dashscope-media-'))
     const small = join(dir, 'small.mp4')

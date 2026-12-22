@@ -370,12 +370,40 @@ test('明确拒绝图片后复核返回其他错误，不移图重发', async ()
   }
 }, 20_000)
 
+test('新会话实例的首笔请求沿用同一会话上次被接受的图片压缩级别', async () => {
+  let n = 0
+  const h = await harness(() => {
+    if (n++ === 0) return new Response('too large', { status: 413 })
+    return text('完成')
+  })
+  try {
+    const events = await h.ask('检查图片', [
+      {
+        name: 'shot.png',
+        path: 'shot.png',
+        type: 'image',
+        size: PNG_1X1.length,
+        mime: 'image/png',
+      },
+    ])
+    expect(finished(events)?.status).toBe('done')
+    expect(finished(await h.ask('继续'))?.status).toBe('done')
+    const rows = h.runs().map((run) => listProviderRequests(h.store, run.id))
+    expect(rows.map((requests) => requests.map((r) => r.configuration?.mediaRecovery))).toEqual([
+      [undefined, { level: 'recompress' }],
+      [{ level: 'recompress' }],
+    ])
+    expect(h.bodies.map(hasImage)).toEqual([true, true, true])
+  } finally {
+    await h.close()
+  }
+}, 20_000)
+
 test('附件超限后仅传路径和大小，模型可再次读取同一文件且不重复投递旧附件', async () => {
   let n = 0
   const h = await harness(() => {
-    if (n++ === 0)
-      return Response.json({ error: { message: 'request too large' } }, { status: 413 })
-    if (n === 2) return toolCall('reopen')
+    if (n++ < 2) return Response.json({ error: { message: 'request too large' } }, { status: 413 })
+    if (n === 3) return toolCall('reopen')
     return text('完成')
   })
   try {
@@ -389,12 +417,12 @@ test('附件超限后仅传路径和大小，模型可再次读取同一文件�
       },
     ])
     expect(finished(events)?.status).toBe('done')
-    expect(h.bodies.map(hasImage)).toEqual([true, false, true])
-    expect(h.bodies[1]).toContain('请按原要求检查')
-    expect(h.bodies[1]).toContain('shot.png')
-    expect(h.bodies[1]).toContain(`${PNG_1X1.length} 字节`)
-    expect(h.bodies[1]).toContain('请求体过大')
-    expect(h.bodies[2]?.split(PNG_1X1.toString('base64'))).toHaveLength(2)
+    expect(h.bodies.map(hasImage)).toEqual([true, true, false, true])
+    expect(h.bodies[2]).toContain('请按原要求检查')
+    expect(h.bodies[2]).toContain('shot.png')
+    expect(h.bodies[2]).toContain(`${PNG_1X1.length} 字节`)
+    expect(h.bodies[2]).toContain('请求体过大')
+    expect(h.bodies[3]?.split(PNG_1X1.toString('base64'))).toHaveLength(2)
     expect(events.filter((e) => e.type === 'compaction' && e.phase !== 'started')).toHaveLength(1)
   } finally {
     await h.close()
@@ -426,6 +454,7 @@ test('流内请求体超限后按原调用编号报告读取未送达，后续�
   const script = [
     () => toolCall('one'),
     () => sse([{ error: { code: 'request_too_large', message: 'image payload too large' } }]),
+    () => Response.json({ error: { message: 'request too large' } }, { status: 413 }),
     () => Response.json({ error: { message: 'summary too large' } }, { status: 413 }),
     () => toolCall('two'),
     () => text('完成'),
@@ -434,13 +463,13 @@ test('流内请求体超限后按原调用编号报告读取未送达，后续�
   try {
     const events = await h.ask('检查')
     expect(finished(events)?.status).toBe('done')
-    expect(h.bodies.map(hasImage)).toEqual([false, true, false, false, true])
-    expect(h.bodies[2]).toContain('交接摘要')
-    expect(h.bodies[3]).toContain('one')
-    expect(h.bodies[3]).toContain('delivery_error')
-    expect(h.bodies[3]).toContain('请求体过大')
-    expect(h.bodies[3]).not.toContain('此前已随请求发送')
-    expect(h.bodies[4]).toContain('two')
+    expect(h.bodies.map(hasImage)).toEqual([false, true, true, false, false, true])
+    expect(h.bodies[3]).toContain('交接摘要')
+    expect(h.bodies[4]).toContain('one')
+    expect(h.bodies[4]).toContain('delivery_error')
+    expect(h.bodies[4]).toContain('请求体过大')
+    expect(h.bodies[4]).not.toContain('此前已随请求发送')
+    expect(h.bodies[5]).toContain('two')
   } finally {
     await h.close()
   }
@@ -459,13 +488,13 @@ test('带图片的请求被 413 拒绝时不按接口拒绝图片处理', async 
   try {
     const events = await h.ask('看图')
     expect(finished(events)?.status).toBe('failed')
-    expect(h.bodies.map(hasImage)).toEqual([false, true, false, false])
-    expect(h.bodies[2]).toContain('交接摘要')
-    expect(h.bodies[3]).toContain('请求体过大')
+    expect(h.bodies.map(hasImage)).toEqual([false, true, true, false, false])
+    expect(h.bodies[3]).toContain('交接摘要')
+    expect(h.bodies[4]).toContain('请求体过大')
     const decisions = listProviderRequests(h.store, h.runs()[0]!.id)
       .filter((r) => r.status === 'rejected' && r.purpose === 'turn')
       .map((r) => r.diagnostic?.retry?.decision)
-    expect(decisions).toEqual(['resend', 'not_retryable'])
+    expect(decisions).toEqual(['resend', 'resend', 'not_retryable'])
     expect(
       conversationRejectsImages(h.store, h.runs()[0]!.conversationId, 'relay', 'claude-opus-5-5'),
     ).toBe(false)

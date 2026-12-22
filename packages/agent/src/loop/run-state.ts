@@ -37,7 +37,13 @@ import { type SummaryTrace, stepStamp } from '../compaction.ts'
 import { EventQueue } from '../event-queue.ts'
 import type { ToolContextBase, ToolRegistry } from '../registry.ts'
 import { DeferredUsage } from './deferred-usage.ts'
-import { type CompactThreshold, envelopeHashOf, measureRequest, runDensity } from './request.ts'
+import {
+  type CompactThreshold,
+  envelopeHashOf,
+  type MediaRecovery,
+  measureRequest,
+  runDensity,
+} from './request.ts'
 import type { CompactionPort, LoopDeps, LoopPersistence, RunInput } from './types.ts'
 
 /** 相同轮次第二次出现时提供给模型的事实，文本陈述的是第三次即停止的规则。 */
@@ -170,8 +176,8 @@ export class RunState {
    * 之后不复位。请求物化（`mediaCapabilitiesOf`）与工具上下文（`tool-wave.ts` 的 `withStep`）都读取它。
    */
   imagesRejected: boolean
-  /** 仅在本轮请求体超限且确有可缩减的历史媒体时设置，不作为模型能力保存。 */
-  recoveryBytes?: number
+  /** 同一会话沿用已接受的媒体缩减级别。历史压缩不重置，切换路线后从原图开始。 */
+  mediaRecovery: MediaRecovery | undefined
   /** 仅本轮超限的媒体引用和读取记录。再次读取产生新的引用，不改变接口能力。 */
   readonly deferredInputs = new Set<MediaSource | string>()
   /**
@@ -214,6 +220,7 @@ export class RunState {
     }
     this.contextEstimate = input.contextEstimate
     this.lastWirePrefix = input.previousWirePrefix ?? null
+    this.mediaRecovery = input.mediaRecovery
     this.imagesRejected = input.imagesRejected === true
     this.usage = {
       inputTokens: 0,

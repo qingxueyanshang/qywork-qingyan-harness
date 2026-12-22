@@ -179,17 +179,13 @@ export function condenseMessage(m: WireMessage, pruneReasoning = false): WireMes
 }
 
 /**
- * 媒体块被移出后信封中 `images_omitted` 的值，由装配阶段的换出（`loop/request.ts` 的
- * `evictedMedia` 与 `omitImages`）与收纳共用。
+ * 收纳移出媒体块后信封中 `images_omitted` 的值，只由收纳（`condenseToolResult`）使用。
  *
- * 该值陈述「此前已发送给你、现已移出」这一传输事实：装配阶段只换出最后一条 assistant 之前的
- * 媒体，它们已随得到回应的请求发出；收纳只作用于收纳线之前的较早轮次。
+ * 该值陈述「此前已发送给你、现已移出」这一传输事实：收纳只作用于收纳线之前的较早轮次。
  * 不要写为「你已看过」：端点收到请求不等于模型读取了图像，部分端点会丢弃媒体块而不报错。
  * 也不要只写 `true` 或「已提供」：移除图像会使其后的原生推理失效，模型会判断自己从未收到
  * 该图像，向用户否认之前的检查并反复重新读取。系统提示词「工作方式」一节有同一条规则。
  * 必须逐字稳定：每次构造请求时投影都会重新生成这段文字。
- * 其中的「约 8 MB」「约 5 MB」即 `loop/request.ts` 的 `MEDIA_RETAIN_HIGH_BYTES` 与 `THUMBNAIL_RETAIN_BYTES`，
- * 修改上限时一并修改（有测试核对）。写明「取回的画面计入同一上限」：模型在读取本说明时决定是否取回。
  */
 export const IMAGES_OMITTED =
   '此图像或视频此前已随请求发送给你，现已从请求中移出。已记录的观察结论仍可沿用；需要核实画面时，用 read_history 按 step_id 取回。'
@@ -266,7 +262,7 @@ function condenseToolResult(
    * 块数组：丢弃媒体块与信封之后的附带文本块（`loop/request.ts` 的 `textsOf`），只收纳文本信封，
    * 丢弃媒体时在信封中标记 `images_omitted`，丢弃附带文本块时标记 `result_omitted`。
    *
-   * 装配时仍保留的媒体（`loop/request.ts` 的 `evictedMedia` 未换出的部分）位于收纳线之前时同样丢弃：
+   * 装配时仍保留的媒体（请求装配不按体积移出媒体）位于收纳线之前时同样丢弃：
    * 触发压缩说明上下文空间已紧张，较早轮次的媒体最先移出。标记不可省略：收纳后的信封与新生成的
    * 成功信封形状相同，缺少该字段时模型会认为图像仍然可见。需要再次查看时按原路径重新 `read_file`，
    * 或用 `step_id` 经 `read_history` 取回。附带文本块是结果正文，只有它时信封中没有 `result`，

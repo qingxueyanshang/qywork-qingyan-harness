@@ -133,7 +133,7 @@ export interface CompactionRunInput {
    */
   estimatedOccupancy: number
   /**
-   * 按发送请求的同一装配（`assembleMessages`：媒体换出 → `project` → 推理裁剪）估算消息部分，密度与
+   * 按发送请求的同一装配（`assembleMessages`：媒体缩小 → `project` → 推理裁剪）估算消息部分，密度与
    * `estimatedOccupancy` 相同。端口以压缩前后两份 manifest 的投影各调用一次，两者之差即回收量，
    * 压缩后的读数（`contextAfter`）由此得出。
    *
@@ -478,6 +478,8 @@ export interface RunInput {
    * 因此 run 内新增的内容无法被压缩，而占用增长的正是这部分内容。
    */
   userMessageId?: string
+  /** 同一路线最近一次被接受的主请求所用的媒体缩减级别。 */
+  mediaRecovery?: ProviderRequestConfiguration['mediaRecovery']
   /** 本会话上一笔已发送主请求的协议前缀指纹，供跨 run 缓存诊断比对。 */
   previousWirePrefix?: PreviousWirePrefix
 }

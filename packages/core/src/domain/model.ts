@@ -1567,6 +1567,8 @@ export interface ProviderRequestConfiguration {
    * 上下文面板优先取最近一次主请求的该值，运行中修改设置不改变本轮已显示的刻度。
    */
   compactAt?: number
+  /** 请求体超限后的图片发送方式。缩略图预算以字节计，随已接受的主请求跨轮沿用。 */
+  mediaRecovery?: { level: 'recompress' } | { level: 'thumbnail'; budget: number }
 }
 
 /**

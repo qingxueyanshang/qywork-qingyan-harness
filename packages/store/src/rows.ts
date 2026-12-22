@@ -176,7 +176,7 @@ export interface ProviderRequestRow {
   payload_hash: string
   request_bytes: number | null
   cache_route_fingerprint: string | null
-  /** 已停止写入：媒体的保留与移除改为按字节预算换出后，不再记录批次送达凭证。存量行保留原值，不删除该列。 */
+  /** 已停止写入：媒体移出改由历史压缩与 413 恢复处理，不再记录批次送达凭证。存量行保留原值，不删除该列。 */
   input_image_batch_id: string | null
   sent_at: number | null
   headers_at: number | null

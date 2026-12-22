@@ -66,6 +66,7 @@ export {
 // 逐请求账本
 export {
   latestAnchoredProviderRequest,
+  latestMediaRecovery,
   latestSentProviderRequest,
   listProviderRequests,
   type ModelFinishRate,

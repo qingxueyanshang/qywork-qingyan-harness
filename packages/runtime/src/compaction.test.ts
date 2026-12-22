@@ -132,7 +132,7 @@ function port(store: Store, conversationId: string, summarize: Summarizer = summ
   })
 }
 
-/** 端口计量回收量的装配（`CompactionRunInput.measure`）。夹具没有媒体换出与推理裁剪，结果即投影的估算。 */
+/** 端口计量回收量的装配（`CompactionRunInput.measure`）。夹具没有媒体缩小与推理裁剪，结果即投影的估算。 */
 function measureOf(history: WireMessage[]): CompactionRunInput['measure'] {
   return (project) => estimateMessages(project(history), DEFAULT_DENSITY)
 }
@@ -450,7 +450,7 @@ describe('投影三区', () => {
     }
   })
 
-  test('折叠区的附件不参与后续媒体换出，未读工具批次也不改写已保存的用户正文', () => {
+  test('折叠区的附件保留在已有前缀中，后续工具批次不改变该前缀，未读工具批次也不改写已保存的用户正文', () => {
     const { store, conv, ids } = fresh(2)
     try {
       const id = ids[0]!

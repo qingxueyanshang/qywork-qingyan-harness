@@ -2,7 +2,7 @@
  * 图像块的两种形态。
  *
  * 覆盖范围：`loop/request.ts` 的 `toolResultContent` / `materialize` / `breakdownOf` 的
- * tool 分支、`mediaBytes` / `thumbnailBytes` / `evictedMedia` / `omitImages` 的按字节预算换出与缩略图、
+ * tool 分支、`mediaBytes` / `thumbnailBytes` / `omitImages` 的媒体字节估算与缩略图、
  * `thumbnail.ts` 的 `thumbnailOf`、`payloadSnapshotOf` 的请求体字节数，以及
  * `compaction.ts` 的 `condenseMessage` 对块数组的处置。
  *
@@ -15,8 +15,11 @@ import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  type AudioRule,
   type ContentBlock,
   DEFAULT_DENSITY,
+  lookupModel,
+  reasoningReplay,
   THUMBNAIL_EDGE,
   type VideoRule,
   type WireMessage,
@@ -26,19 +29,16 @@ import { mp4Bytes } from '../mp4.test-helper.ts'
 import {
   ATTACHMENT_IMAGES_REDUCED,
   ATTACHMENT_MEDIA_OMITTED,
+  assembleMessages,
   envelopeResult,
-  evictedMedia,
   IMAGES_REDUCED,
   type InputMediaCapabilities,
   MEDIA_RETAIN_HIGH_BYTES,
-  MEDIA_RETAIN_LOW_BYTES,
-  type MediaLevel,
   materialize,
   mediaBytes,
   omitImages,
   payloadSnapshotOf,
-  THUMBNAIL_RETAIN_BYTES,
-  THUMBNAIL_RETAIN_LOW_BYTES,
+  shrinkImages,
   thumbnailBytes,
   toolResultContent,
   videoDelivery,
@@ -67,7 +67,7 @@ const envelope = JSON.stringify({
 })
 
 const req = (messages: WireMessage[]) => ({ model: 'm', system: [], messages, tools: [] }) as never
-/** 本轮原生视频的规则（同 `runDensity`）：不能上传时以常驻媒体上限为界，能上传时不限字节。 */
+/** 本轮原生视频的规则（同 `runDensity`）：不能上传时以内联上限为界，能上传时不限字节。 */
 const NATIVE: VideoRule = {
   ...DEFAULT_DENSITY.video!,
   accepts: {
@@ -285,8 +285,8 @@ describe('materialize', () => {
     })
   })
 
-  /** 常驻上限以内的视频完整内联到请求副本，首尾字节不变。 */
-  test('常驻上限以内的本地视频整份进入请求副本', async () => {
+  /** 内联上限以内的视频完整内联到请求副本，首尾字节不变。 */
+  test('内联上限以内的本地视频整份进入请求副本', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'qywork-video-large-'))
     const path = join(dir, 'clip.mp4').replaceAll('\\', '/')
     const bytes = Buffer.from(mp4Bytes(10, 640, 360, MEDIA_RETAIN_HIGH_BYTES))
@@ -338,8 +338,8 @@ describe('materialize', () => {
   })
 
   /** 用户附件中的视频是路径块：对不接受原生视频但接受图片的模型，由说明指向 read_file 抽帧，不另设实现。 */
-  /** 模型接受原生视频但不能上传时：超过常驻上限的视频若内联，下一步即被换出，因此替换为指向 read_file 抽帧的说明。 */
-  test('接受原生视频、超过常驻上限且不能上传时替换为说明；能上传时传递路径', async () => {
+  /** 模型接受原生视频但不能上传时：超过内联上限的视频改为指向 read_file 抽帧的说明。 */
+  test('接受原生视频、超过内联上限且不能上传时替换为说明；能上传时传递路径', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'qywork-video-big-'))
     const path = join(dir, 'big.mp4').replaceAll('\\', '/')
     await writeFile(path, mp4Bytes(10, 640, 360, 9 * 1024 * 1024))
@@ -465,7 +465,7 @@ describe('收纳', () => {
   })
 })
 
-describe('换出的媒体替换为说明', () => {
+describe('媒体移出后的替换说明', () => {
   const withImage = (): WireMessage => ({
     role: 'tool',
     toolCallId: 'c1',
@@ -529,7 +529,7 @@ describe('换出的媒体替换为说明', () => {
     )
   })
 
-  /** 换出后的信封再次收纳后仍带标记，两条路径的产物结构相同。 */
+  /** 移出后的信封再次收纳后仍带标记，两条路径的产物结构相同。 */
   test('省略后的信封经收纳仍标 images_omitted', () => {
     const env = JSON.parse(
       condenseMessage(omitImages(withImage(), 'omitted')).content as string,
@@ -538,7 +538,7 @@ describe('换出的媒体替换为说明', () => {
   })
 })
 
-describe('媒体按字节预算换出', () => {
+describe('媒体字节与视频发送方式估算', () => {
   /** 解码后恰为 `bytes` 字节的 base64 图片。 */
   const shot = (bytes: number): ContentBlock => ({
     type: 'image',
@@ -548,19 +548,11 @@ describe('媒体按字节预算换出', () => {
   const MB = 1024 * 1024
   /** 接受图片与原生视频、适配器只支持内联：大多数原生视频接口的发送方式。 */
   const CAPS: InputMediaCapabilities = { image: true, video: NATIVE }
-  const call = (id: string): WireMessage => ({
-    role: 'assistant',
-    content: '',
-    toolCalls: [{ id, name: 'read_file', arguments: {} }],
-  })
   const result = (id: string, bytes: number): WireMessage => ({
     role: 'tool',
     toolCallId: id,
     content: [{ type: 'text', text: envelope }, shot(bytes)],
   })
-  /** 每步一张图：assistant 调用 + 结果，共 n 步。 */
-  const steps = (sizes: number[]): WireMessage[] =>
-    sizes.flatMap((size, i) => [call(`c${i}`), result(`c${i}`, size)])
 
   test('base64 按解码后的字节计，内联的路径视频按文件大小计，无法读取时记 0', async () => {
     expect(mediaBytes(result('c', MB), CAPS)).toBeGreaterThanOrEqual(MB)
@@ -589,8 +581,8 @@ describe('媒体按字节预算换出', () => {
   })
 
   /**
-   * 路径视频按本轮的发送方式计算：上传为地址的、超过常驻上限且不能上传的（改用抽帧）、模型不接受的均不进入请求体，记为 0。
-   * 若一律按文件大小计算，上传为地址的 18 MB 视频在下一步即被换出，模型只能读取一次（Qwen3.8 Flash 实测）。
+   * 路径视频按本轮的发送方式计算：上传为地址的、超过内联上限且不能上传的（改用抽帧）、模型不接受的均不进入请求体，记为 0。
+   * 若一律按文件大小计算，上传为地址的大视频会被计为数十 MB，使估算虚高。
    */
   test('路径视频按发送方式计字节：上传、抽帧、不接受均记 0', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'qywork-media-'))
@@ -617,209 +609,14 @@ describe('媒体按字节预算换出', () => {
     expect(videoDelivery(meta(MB), NATIVE, undefined)).toBe('inline')
     expect(videoDelivery(meta(MB), null, undefined)).toBe('frames')
     // 上传为地址的视频不计字节，因此始终保留在请求中，模型在此后每一步都能读取。
-    const messages = [video, call('c0'), result('c0', MB), call('c1'), result('c1', MB)]
-    expect(evictedMedia(messages, upload).has(0)).toBe(false)
   })
 
   test('模型不接受图片时图片不计字节', () => {
     expect(mediaBytes(result('c', MB), { image: false, video: null })).toBe(0)
   })
-
-  test('总量在上限内时不换出任何图片', () => {
-    expect(evictedMedia(steps([MB, MB, MB]), CAPS).size).toBe(0)
-  })
-
-  /** 已发送媒体在请求中的字节：原图按 `mediaBytes`，缩略图按 `thumbnailBytes`，替换为说明的记 0。 */
-  const retained = (messages: WireMessage[], levels: Map<number, MediaLevel>): number =>
-    messages.reduce((n, m, i) => {
-      const level = levels.get(i)
-      if (level === 'omitted') return n
-      return n + (level === 'thumbnail' ? thumbnailBytes(m, CAPS) : mediaBytes(m, CAPS))
-    }, 0)
-
-  /** 超过上限时从最早的消息起整条缩小，直到不超过下限：一次换出较多内容可减少前缀变化的次数。 */
-  test('超过上限时从最早的整批缩小为缩略图，降到下限以内', () => {
-    const messages = steps(Array(9).fill(MB))
-    const evicted = evictedMedia(messages, CAPS)
-    // 第 9 张使总量达到 9 MB（> 8 MB），最早的八张缩小为各 64 KB 的缩略图，第 9 张在保护区内。
-    expect([...evicted]).toEqual([1, 3, 5, 7, 9, 11, 13, 15].map((i) => [i, 'thumbnail']))
-    expect(retained(messages, evicted)).toBeLessThanOrEqual(MEDIA_RETAIN_LOW_BYTES)
-  })
-
-  /** 最后一条 assistant 之后的媒体尚未随任何已得到响应的请求发出，单张超过上限也不换出。 */
-  test('最后一条 assistant 之后的媒体不换出', () => {
-    const messages = [...steps([MB, MB]), call('big'), result('big', 9 * MB)]
-    const evicted = evictedMedia(messages, CAPS)
-    expect(evicted.has(messages.length - 1)).toBe(false)
-    expect([...evicted]).toEqual([
-      [1, 'thumbnail'],
-      [3, 'thumbnail'],
-    ])
-  })
-
-  /** 用户消息携带的附件同样计入，第一次请求（没有 assistant）时全部保留。 */
-  test('附件计入同一预算；尚无 assistant 时不换出任何图片', () => {
-    const user: WireMessage = { role: 'user', content: [shot(8 * MB), { type: 'text', text: 'x' }] }
-    expect(evictedMedia([user], CAPS).size).toBe(0)
-    expect([...evictedMedia([user, call('c0'), result('c0', MB)], CAPS)]).toEqual([
-      [0, 'thumbnail'],
-    ])
-  })
-
-  /** 视频没有缩略图：含视频的消息整条替换为说明。 */
-  test('含视频的消息换出时替换为说明', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'qywork-media-'))
-    const path = join(dir, 'clip.mp4')
-    await writeFile(path, mp4Bytes(10, 640, 360, 4 * MB))
-    const video: WireMessage = {
-      role: 'user',
-      content: [
-        { type: 'video', mimeType: 'video/mp4', source: { kind: 'path', path }, meta: null },
-        shot(MB / 2),
-      ],
-    }
-    expect(thumbnailBytes(video, CAPS)).toBe(0)
-    expect([...evictedMedia([video, call('c0'), result('c0', 4 * MB)], CAPS)]).toEqual([
-      [0, 'omitted'],
-    ])
-  })
-
-  /** 缩略图只在其合计超过上限时从最早的一批起替换为说明；剩余缩略图合计不超过上限。 */
-  test('缩略图合计超过上限时从最早的起移出', () => {
-    const messages = steps(Array(100).fill(300 * 1024))
-    const evicted = evictedMedia(messages, CAPS)
-    const omitted = [...evicted].filter(([, level]) => level === 'omitted').map(([i]) => i)
-    const reduced = [...evicted].filter(([, level]) => level === 'thumbnail').map(([i]) => i)
-    expect(omitted.length).toBeGreaterThan(0)
-    expect(Math.max(...omitted)).toBeLessThan(Math.min(...reduced))
-    expect(reduced.length * THUMBNAIL_BYTES).toBeLessThanOrEqual(THUMBNAIL_RETAIN_BYTES)
-  })
-
-  /**
-   * 复现的失败形状：3 张样图与 20 页渲染图（约 4.6 MB）同时在请求中，随后取回一张约 1 MB 的局部放大图。
-   * 按整张移出换出时这 23 张全部移出，模型只能逐张取回原图，取回的原图又使其余画面被移出。
-   * 缩小为缩略图之后，任何一步都没有画面被移出。
-   */
-  test('样图与 20 页之后取回局部放大图，较早的画面全部保留为缩略图', () => {
-    const KB = 1024
-    const batch = (id: string, sizes: number[]): WireMessage => ({
-      role: 'tool',
-      toolCallId: id,
-      content: [{ type: 'text', text: envelope }, ...sizes.map(shot)],
-    })
-    const pages = Array.from({ length: 5 }, () => 200 * KB)
-    const messages: WireMessage[] = []
-    for (let i = 0; i < 3; i++) messages.push(call(`s${i}`), batch(`s${i}`, [240 * KB]))
-    for (let i = 0; i < 4; i++) messages.push(call(`p${i}`), batch(`p${i}`, pages))
-    messages.push(call('zoom'), batch('zoom', [MB]))
-    for (let i = 0; i < 3; i++) messages.push(call(`r${i}`), batch(`r${i}`, [MB]))
-    for (let n = 1; n <= messages.length; n++) {
-      const evicted = evictedMedia(messages.slice(0, n), CAPS)
-      expect([...evicted.values()]).not.toContain('omitted')
-    }
-    const evicted = evictedMedia(messages, CAPS)
-    for (let i = 1; i < 14; i += 2) expect(evicted.get(i)).toBe('thumbnail')
-  })
-
-  /** 追加消息只会使媒体继续缩小或移出，不会恢复：前缀只在换出时变化。 */
-  test('同一历史结果相同，追加消息不会恢复已换出的媒体', () => {
-    const rank = { thumbnail: 1, omitted: 2 } as const
-    const sizes = [MB, 2 * MB, MB, 3 * MB, MB, MB, 2 * MB, MB, ...Array(40).fill(MB)]
-    // 消息只构造一次，各步取前缀（每步两条）：逐步重新构造时共分配约 1.8 GB 的字符串，较慢的机器上超过用例期限。
-    const all = steps(sizes)
-    let previous = new Map<number, MediaLevel>()
-    for (let n = 1; n <= sizes.length; n++) {
-      const messages = all.slice(0, 2 * n)
-      const evicted = evictedMedia(messages, CAPS)
-      expect([...evictedMedia(messages, CAPS)]).toEqual([...evicted])
-      for (const [i, level] of previous) {
-        expect(rank[evicted.get(i)!]).toBeGreaterThanOrEqual(rank[level])
-      }
-      previous = evicted
-    }
-  })
-
-  /**
-   * 每步一次调用、一张约 300 KB 的截图。换出之后要再累计到超过上限才再次换出，相邻两次换出之间至少相隔
-   * 上限与缩略图上限之差所能容纳的张数；其余各步装配出的消息逐条是下一步的前缀。
-   * 保护区按整个序列的末尾划定时，上一步受保护的那张在下一步被缩小，每次换出之后紧跟一次换出。
-   */
-  test('逐步追加截图：相邻两次换出的间隔不小于余量所能容纳的张数', () => {
-    const SHOT = 300 * 1024
-    const n = 120
-    const all = steps(Array(n).fill(SHOT))
-    /** 图片正文按长度比较：各步之间正文不变，逐字序列化会使用例变慢。 */
-    const wire = (m: WireMessage) =>
-      JSON.stringify(m, (k, v) => (k === 'data' && typeof v === 'string' ? v.length : v))
-    const assemble = (messages: WireMessage[]): string[] => {
-      const levels = evictedMedia(messages, CAPS)
-      return messages.map((m, i) => {
-        const level = levels.get(i)
-        return wire(level ? omitImages(m, level) : m)
-      })
-    }
-    const evictions: number[] = []
-    let previous = assemble(all.slice(0, 2))
-    for (let k = 2; k <= n; k++) {
-      const current = assemble(all.slice(0, 2 * k))
-      if (previous.some((m, i) => m !== current[i])) evictions.push(k)
-      previous = current
-    }
-    const room = Math.floor((MEDIA_RETAIN_HIGH_BYTES - THUMBNAIL_RETAIN_BYTES) / SHOT)
-    const gaps = evictions.slice(1).map((k, i) => k - evictions[i]!)
-    // 缩略图合计在第 49 步超过下限，之后的换出都发生在余量为 3–5 MB 的阶段。
-    expect(evictions.length).toBeGreaterThan(5)
-    expect(Math.min(...gaps)).toBeGreaterThanOrEqual(room)
-    expect(evictions.length).toBeLessThanOrEqual(Math.ceil(n / room))
-  })
-
-  /**
-   * 每步一张约 300 KB 的截图，缩略图按 `THUMBNAIL_BYTES`（64 KB）计。缩略图合计超过上限时一次移出到目标值，
-   * 下一次移出之前须再缩小超过「上限 − 目标值」的图片，相邻两次移出至少相隔 ⌊(5 MB − 4 MB) / 64 KB⌋ + 1 = 17 张。
-   * 只移出到不超过上限时，缩略图填满之后每次缩小原图都同时移出，相邻两次移出只相隔
-   * (8 MB − 5 MB) / 300 KB 约 10 张。
-   */
-  test('逐步追加截图：缩略图一次移出到目标值，相邻两次移出至少相隔 17 张，结果稳定且不恢复', () => {
-    const SHOT = 300 * 1024
-    const n = 160
-    const all = steps(Array(n).fill(SHOT))
-    const rank = { thumbnail: 1, omitted: 2 } as const
-    const omittedCount = (levels: Map<number, MediaLevel>): number =>
-      [...levels.values()].filter((level) => level === 'omitted').length
-    const removals: number[] = []
-    let previous = new Map<number, MediaLevel>()
-    for (let k = 1; k <= n; k++) {
-      const messages = all.slice(0, 2 * k)
-      const levels = evictedMedia(messages, CAPS)
-      expect([...evictedMedia(messages, CAPS)]).toEqual([...levels])
-      for (const [i, level] of previous) {
-        expect(rank[levels.get(i)!]).toBeGreaterThanOrEqual(rank[level])
-      }
-      expect(retained(messages, levels)).toBeLessThanOrEqual(MEDIA_RETAIN_HIGH_BYTES)
-      if (omittedCount(levels) > omittedCount(previous)) removals.push(k)
-      previous = levels
-    }
-    const least =
-      Math.floor((THUMBNAIL_RETAIN_BYTES - THUMBNAIL_RETAIN_LOW_BYTES) / THUMBNAIL_BYTES) + 1
-    const gaps = removals.slice(1).map((k, i) => k - removals[i]!)
-    expect(least).toBe(17)
-    expect(removals.length).toBeGreaterThan(2)
-    expect(Math.min(...gaps)).toBeGreaterThanOrEqual(least)
-  })
-
-  /** 受保护的一批本身使总量超过上限时，下一次请求（其后出现 assistant 消息）即缩小，媒体不持续超过上限。 */
-  test('受保护时超过上限的一批在下一次请求中缩小', () => {
-    const batch: WireMessage[] = [call('big'), result('big', 9 * MB)]
-    const sent = [...steps([2 * MB]), ...batch]
-    expect(evictedMedia(sent, CAPS).has(3)).toBe(false)
-    const next = [...sent, call('c1')]
-    const evicted = evictedMedia(next, CAPS)
-    expect(evicted.get(3)).toBe('thumbnail')
-    expect(retained(next, evicted)).toBeLessThanOrEqual(MEDIA_RETAIN_LOW_BYTES)
-  })
 })
 
-describe('换出的图片缩小为缩略图', () => {
+describe('缩略图级的图片标记', () => {
   const withImage = (): WireMessage => ({
     role: 'tool',
     toolCallId: 'c1',
@@ -939,8 +736,223 @@ describe('换出的图片缩小为缩略图', () => {
   })
 })
 
+describe('缩略图级恢复', () => {
+  const MB = 1024 * 1024
+  const AUDIO: AudioRule = {
+    tokensPerSecond: 20,
+    maxSeconds: 1200,
+    maxDataUrlBytes: 50 * MB,
+    maxDecodedBytes: 64 * MB,
+  }
+  const CAPS: InputMediaCapabilities = { image: true, video: NATIVE, audio: AUDIO }
+  const rules = (caps: InputMediaCapabilities) => ({
+    caps,
+    replay: reasoningReplay(lookupModel('claude-opus-5', 'anthropic_messages')),
+    envelope: '',
+    definitions: null,
+  })
+  const call = (id: string): WireMessage => ({
+    role: 'assistant',
+    content: '',
+    toolCalls: [{ id, name: 'read_file', arguments: {} }],
+  })
+  const imageMessage = (id: string, bytes = 300 * 1024): WireMessage => ({
+    role: 'tool',
+    toolCallId: id,
+    content: [
+      {
+        type: 'text',
+        text: JSON.stringify({ call_id: id, tool: 'read_file', status: 'success', executed: true }),
+      },
+      {
+        type: 'image',
+        mimeType: 'image/jpeg',
+        source: { kind: 'resource', resourceId: `rs_${id}`, bytes, size: null },
+      },
+    ],
+  })
+  const imageSteps = (count: number): WireMessage[] =>
+    Array.from({ length: count }, (_, i) => [call(`c${i}`), imageMessage(`c${i}`)]).flat()
+  const audioVideo = (audioBytes: number): WireMessage => ({
+    role: 'user',
+    content: [
+      { type: 'text', text: '看音频与视频' },
+      {
+        type: 'audio',
+        mimeType: 'audio/wav',
+        source: { kind: 'resource', resourceId: 'rs_audio', bytes: audioBytes, size: null },
+        meta: { seconds: 10, bytes: audioBytes },
+      },
+      {
+        type: 'video',
+        mimeType: 'video/mp4',
+        source: { kind: 'resource', resourceId: 'rs_video', bytes: 2048, size: null },
+        meta: null,
+      },
+    ],
+  })
+
+  test('缩略图级只缩小已答复图片：缩略图合计超过上限也不产生 images_omitted，音频与视频保留', () => {
+    const raw: WireMessage[] = [
+      audioVideo(1024),
+      ...imageSteps(84),
+      { role: 'assistant', content: '完成' },
+    ]
+    const caps: InputMediaCapabilities = {
+      ...CAPS,
+      mediaRecovery: { level: 'thumbnail', budget: 2 * MB },
+    }
+    const plan = shrinkImages(raw, caps, 2 * MB)
+    expect(plan.levels.size).toBe(84)
+    expect(plan.levels.size * THUMBNAIL_BYTES).toBeGreaterThan(5 * MB)
+    expect(plan.saved).toBeGreaterThan(0)
+    const { messages } = assembleMessages(raw, (m) => m, rules(caps))
+    const json = JSON.stringify(messages)
+    expect(json).not.toContain('images_omitted')
+    expect(json).not.toContain('已移出')
+    const reduced = messages.filter((m) => {
+      if (m.role !== 'tool' || !Array.isArray(m.content)) return false
+      const text = m.content.find((b) => b.type === 'text')
+      if (!text || text.type !== 'text') return false
+      return (JSON.parse(text.text) as Record<string, unknown>).images_reduced !== undefined
+    })
+    expect(reduced).toHaveLength(84)
+    const blocks = messages[0]!.content as ContentBlock[]
+    expect(blocks.some((b) => b.type === 'audio')).toBe(true)
+    expect(blocks.some((b) => b.type === 'video')).toBe(true)
+    const images = messages.flatMap((m) =>
+      Array.isArray(m.content) ? m.content.filter((b) => b.type === 'image') : [],
+    )
+    expect(images).toHaveLength(84)
+    for (const img of images) expect(img.type === 'image' && img.thumbnail).toBe(true)
+  })
+
+  test('缩略图级与未设置恢复级别时，音频、视频均保留且处理结果相同', () => {
+    const raw: WireMessage[] = [
+      audioVideo(9 * MB),
+      { role: 'assistant', content: '收到' },
+      { role: 'user', content: '继续' },
+    ]
+    const plain = assembleMessages(raw, (m) => m, rules(CAPS)).messages
+    const throttled = assembleMessages(
+      raw,
+      (m) => m,
+      rules({ ...CAPS, mediaRecovery: { level: 'thumbnail', budget: MB } }),
+    ).messages
+    expect(throttled).toEqual(plain)
+    const blocks = plain[0]?.content as ContentBlock[]
+    expect(blocks.filter((b) => b.type === 'audio')).toHaveLength(1)
+    expect(blocks.filter((b) => b.type === 'video')).toHaveLength(1)
+    expect(JSON.stringify(plain)).not.toContain('已移出')
+  })
+
+  test('音视频合计超过 8 MB、未压缩时全部保留', () => {
+    const audios: ContentBlock[] = Array.from({ length: 10 }, (_, i) => ({
+      type: 'audio',
+      mimeType: 'audio/wav',
+      source: { kind: 'resource', resourceId: `rs_audio_${i}`, bytes: MB, size: null },
+      meta: { seconds: 10, bytes: MB },
+    }))
+    const video: ContentBlock = {
+      type: 'video',
+      mimeType: 'video/mp4',
+      source: { kind: 'resource', resourceId: 'rs_video_big', bytes: 3 * MB, size: null },
+      meta: { seconds: 10, bytes: 3 * MB, size: { width: 640, height: 360 }, audio: false },
+    }
+    const raw: WireMessage[] = [
+      { role: 'user', content: [{ type: 'text', text: '看音视频' }, ...audios, video] },
+      { role: 'assistant', content: '收到' },
+      { role: 'user', content: '继续' },
+    ]
+    const out = assembleMessages(raw, (m) => m, rules(CAPS)).messages
+    const blocks = out[0]!.content as ContentBlock[]
+    expect(blocks.filter((b) => b.type === 'audio')).toHaveLength(10)
+    expect(blocks.filter((b) => b.type === 'video')).toHaveLength(1)
+    expect(JSON.stringify(out)).not.toContain('已移出')
+  })
+
+  test('压缩后收纳轮次的音视频被移出，请求体变小', () => {
+    const audio: ContentBlock = {
+      type: 'audio',
+      mimeType: 'audio/wav',
+      source: { kind: 'resource', resourceId: 'rs_audio_condense', bytes: MB, size: null },
+      meta: { seconds: 10, bytes: MB },
+    }
+    const video: ContentBlock = {
+      type: 'video',
+      mimeType: 'video/mp4',
+      source: { kind: 'resource', resourceId: 'rs_video_condense', bytes: 3 * MB, size: null },
+      meta: { seconds: 10, bytes: 3 * MB, size: { width: 640, height: 360 }, audio: false },
+    }
+    const tool = (id: string, block: ContentBlock): WireMessage => ({
+      role: 'tool',
+      toolCallId: id,
+      content: [{ type: 'text', text: envelope }, block],
+      _record: `r:${id}`,
+    })
+    const raw: WireMessage[] = [
+      { role: 'user', content: '读取媒体' },
+      {
+        role: 'assistant',
+        content: '',
+        toolCalls: [{ id: 'c0', name: 'read_file', arguments: {} }],
+      },
+      tool('c0', audio),
+      {
+        role: 'assistant',
+        content: '',
+        toolCalls: [{ id: 'c1', name: 'read_file', arguments: {} }],
+      },
+      tool('c1', video),
+      { role: 'assistant', content: '已读取' },
+      { role: 'user', content: '继续' },
+    ]
+    const before = assembleMessages(raw, (m) => m, rules(CAPS)).messages
+    const condensed = assembleMessages(
+      raw,
+      (messages) => messages.map((m) => condenseMessage(m)),
+      rules(CAPS),
+    ).messages
+    const json = JSON.stringify(condensed)
+    expect(json).not.toContain('"type":"audio"')
+    expect(json).not.toContain('"type":"video"')
+    expect(json).toContain('audio_omitted')
+    expect(json).toContain('images_omitted')
+    expect(payloadSnapshotOf(req(condensed), undefined, CAPS).bytes).toBeLessThan(
+      payloadSnapshotOf(req(before), undefined, CAPS).bytes,
+    )
+  })
+
+  test('缩略图级的节省估算只计图片缩小，与装配结果一致', () => {
+    const raw: WireMessage[] = [
+      audioVideo(1024),
+      ...imageSteps(20),
+      { role: 'assistant', content: '完成' },
+    ]
+    const caps: InputMediaCapabilities = {
+      ...CAPS,
+      mediaRecovery: { level: 'thumbnail', budget: 2 * MB },
+    }
+    const plan = shrinkImages(raw, caps, 2 * MB)
+    expect(plan.levels.size).toBeGreaterThan(0)
+    expect(plan.saved).toBeGreaterThan(0)
+    const { messages } = assembleMessages(raw, (m) => m, rules(caps))
+    const marked = messages.flatMap((m, i) =>
+      Array.isArray(m.content) && m.content.some((b) => b.type === 'image' && b.thumbnail)
+        ? [i]
+        : [],
+    )
+    expect(marked).toEqual([...plan.levels.keys()])
+    const saved = [...plan.levels.keys()].reduce(
+      (n, i) => n + mediaBytes(raw[i]!, caps) - thumbnailBytes(raw[i]!, caps),
+      0,
+    )
+    expect(plan.saved).toBe(saved)
+  })
+})
+
 /**
- * 正文库引用与它物化后的 base64 计入同样的字节：换出预算与请求账的 `requestBytes` 都不随形态变化。
+ * 正文库引用与它物化后的 base64 计入同样的字节：媒体字节估算与请求账的 `requestBytes` 都不随形态变化。
  * 引用按自身长度计时，带图请求的 `requestBytes` 只有数十字节，与响应头时间、413 拒绝的对照失效。
  */
 test('正文库引用与等价的 base64 计入相同的媒体字节与请求体字节', () => {
@@ -961,6 +973,7 @@ test('正文库引用与等价的 base64 计入相同的媒体字节与请求体
   expect(mediaBytes(stored, caps)).toBe(bytes)
   expect(mediaBytes(inline, caps)).toBe(bytes)
   expect(payloadSnapshotOf(req([stored])).bytes).toBe(payloadSnapshotOf(req([inline])).bytes)
+  expect(payloadSnapshotOf(req([stored]), null, caps)).toEqual(payloadSnapshotOf(req([stored])))
 })
 
 test('移出说明提供历史回查地址，不将固定字节数表述为普通请求的图片限制', () => {

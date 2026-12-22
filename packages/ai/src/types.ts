@@ -254,11 +254,11 @@ export type MediaSource =
   | { kind: 'base64'; data: string }
   /**
    * 已写入正文库的工具图片：字节在观察时固定，按内容寻址，不随工作区文件变化。
-   * `bytes` 是解码后的字节数，换出预算据此计算而不读取正文；`size` 是像素宽高，估算据此计算，
+   * `bytes` 是解码后的字节数，媒体字节估算据此计算而不读取正文；`size` 是像素宽高，估算据此计算，
    * `null` 表示尺寸未知（文件头无法识别，或入库记录尚未由迁移补齐尺寸）。
    *
-   * 不要在装配历史时把它解码为 base64：请求只携带约 8 MB 的媒体，长任务的历史中有数百 MB 图像，
-   * 全部解码后在整个 run 期间常驻内存。
+   * 不要在装配历史时把它解码为 base64：长任务的历史中有数百 MB 图像，
+   * 全部解码后在整个 run 期间常驻内存；发送前由 `materialize` 按需读取。
    */
   | {
       kind: 'resource'
@@ -304,7 +304,7 @@ export type ContentBlock =
    */
   | { type: 'text'; text: string; features?: TextFeatureCounts }
   /**
-   * `thumbnail` 只在请求装配中出现：换出把较早的图片标记为缩略图（`agent` 的 `omitImages`），
+   * `thumbnail` 只在请求装配中出现：缩略图级恢复把较早的图片标记为缩略图（`agent` 的 `omitImages`），
    * `materialize` 据此生成缩略图字节并去除该字段，适配器不会收到它。
    */
   | {

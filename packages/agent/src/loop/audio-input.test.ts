@@ -158,11 +158,7 @@ test('客户端引用的视频不受内联上限影响，音频换出保留同�
     replay: reasoningReplay(spec),
     envelope: '',
   })
-  expect(messages[0]!.content).toEqual([
-    { type: 'text', text: expect.stringContaining('read_file') },
-    video,
-    image,
-  ])
+  expect(messages[0]!.content).toEqual([audio, video, image])
   const version = mediaFileVersion(await stat(song))
   const data = { audios: [{ path: song, mime: 'audio/mp4', meta: audio.meta, version }] }
   const outcome = { status: 'success', message: '读取音频', data }

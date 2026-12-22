@@ -2,13 +2,11 @@
  * 消息级缓存断点的位置与每一步的缓存命中。
  *
  * 覆盖范围：`loop/index.ts` 的 `buildRequest` 设置在 history 末条、最后一批工具调用所属的
- * assistant 消息与末尾消息上的三个断点，末尾断点按 `delivery.ts` 的 `foldsBeforeNextDecision` 省略，
- * 以及它们与 `loop/request.ts` 的 `evictedMedia` 换出的配合。
+ * assistant 消息与末尾消息上的三个断点，末尾断点按 `delivery.ts` 的 `foldsBeforeNextDecision` 省略。
  * 断言针对适配器收到的请求，按 Anthropic 的缓存规则计算每一步命中到哪一条消息。
  *
- * 检查三项：图片保留在请求中时，每一步命中上一步的全部内容；媒体超过保留上限时，只有换出的那一步
- * 改写一次前缀，之后恢复整段命中：缩略图每次物化的字节相同；逐步追加截图时，改写前缀的步之间至少相隔
- * 余量所能容纳的张数。
+ * 检查：图片保留在请求中时，每一步命中上一步的全部内容；逐步追加内容时每一步只追加上一步，
+ * 不改写已有前缀。
  */
 
 import { expect, test } from 'bun:test'
@@ -214,14 +212,13 @@ test('普通请求累积多张大图时保持原图和缓存前缀', async () =>
   const rewrites = changes.filter((at, k) => at < seen[k]!.length)
   expect(rewrites).toHaveLength(0)
   expect(cachedPrefixes(seen).slice(1)).toEqual(changes)
-  // 每一步都构造超过保留上限的媒体内容，全部是计算，没有按真实时间的等待；较慢的构建机上超过默认的 5 秒上限。
+  // 每一步都构造大图，合计超过 8 MB；全部是计算，没有按真实时间的等待；较慢的构建机上超过默认的 5 秒上限。
 }, 60_000)
 
 /**
- * 工具结果中的图片是正文库引用，字节数按记录计入换出预算；测试不提供正文库，发出的请求中图片替换为说明，
- * 换出只体现在信封的 `images_reduced` 与 `images_omitted` 上。
+ * 工具结果中的图片是正文库引用，测试不提供正文库，发出的请求中图片替换为说明；每一步只追加，不改写已有前缀。
  */
-test('逐步追加约 300 KB 的截图：改写前缀的步之间至少相隔余量所能容纳的张数，其余各步只追加', async () => {
+test('逐步追加约 300 KB 的截图：每一步只追加上一步，不改写前缀', async () => {
   const SHOT = 300 * 1024
   const seen = await shootSteps(80, (n) => ({
     mime: 'image/jpeg',

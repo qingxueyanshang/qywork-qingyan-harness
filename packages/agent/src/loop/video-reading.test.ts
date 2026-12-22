@@ -163,7 +163,7 @@ describe('视频估算', () => {
     expect(estimateVideo({ ...meta, audio: true }, flash)).toBe(estimateVideo(meta, flash))
   })
 
-  test('本轮密度与发送方式同一判定：不接受视频时不计，不能上传时超过常驻上限不计，能上传时不限', () => {
+  test('本轮密度与发送方式同一判定：不接受视频时不计，不能上传时超过内联上限不计，能上传时不限', () => {
     const spec = { ...lookupModel('glm-5.3-flashx', 'openai_chat_completions'), video: true }
     const inline = { spec, transmits: { effort: true, video: true } }
     const upload = {

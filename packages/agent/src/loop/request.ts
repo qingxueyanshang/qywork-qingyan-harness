@@ -36,6 +36,7 @@ import {
   estimateSchemas,
   estimateSchemasForSpec,
   estimateSystemTokens,
+  imageSizeOfBase64,
   TEXT_FEATURES,
   THUMBNAIL_EDGE,
   videoOutOfRange,
@@ -48,7 +49,7 @@ import { type MediaPathPort, mediaFileVersion } from '../ports/media-path.ts'
 import type { SinkPort, ToolRegistry } from '../registry.ts'
 import { videoMetaOf } from '../video-meta.ts'
 import { projectDeferred } from './oversized.ts'
-import { THUMBNAIL_BYTES, thumbnailOf } from './thumbnail.ts'
+import { recompressedOf, THUMBNAIL_BYTES, thumbnailOf } from './thumbnail.ts'
 import { projectVisibleReads } from './visible-reads.ts'
 
 /** 与装配的请求一同写入请求账；之后修改模型设置不会改写本次申报。 */
@@ -198,16 +199,33 @@ export function mergeUsage(
   })
 }
 
-/** 指纹只需区分媒体内容。不要在装配时把全部 base64 与正文拼成一个字符串，超限检查之前即可能耗尽序列化缓冲区。 */
+const BASE64_SOURCE_FRAME = JSON.stringify({ kind: 'base64', data: '' }).length
+
+/** 解码后字节数按 base64 编码后的长度。 */
+function base64BytesOf(decoded: number): number {
+  return Math.ceil(decoded / 3) * 4
+}
+
+/**
+ * 指纹只需区分媒体内容。不要在装配时把全部 base64 与正文拼成一个字符串，超限检查之前即可能耗尽序列化缓冲区。
+ * 媒体恢复已设置时，图片块按发送形态的估算长度计入 `size.extra`。
+ */
 function fingerprintContent(
   content: WireMessage['content'],
   size?: { extra: number },
+  caps?: InputMediaCapabilities,
 ): WireMessage['content'] {
   if (!Array.isArray(content)) return content
   return content.map((b) => {
     if (b.type === 'text' || b.source.kind !== 'base64') return b
     const data = Bun.hash(b.source.data).toString(36)
-    if (size) size.extra += b.source.data.length - data.length
+    if (size) {
+      const length =
+        b.type === 'image' && caps?.mediaRecovery !== undefined
+          ? base64BytesOf(imageBlockBytes(b, caps.mediaRecovery))
+          : b.source.data.length
+      size.extra += length - data.length
+    }
     return { ...b, source: { ...b.source, data } }
   })
 }
@@ -217,48 +235,58 @@ function fingerprintContent(
  *
  * 非加密哈希已足够：它只判定两行是否为同一请求的重复，不承担安全语义。
  * 加密哈希会使每次装配多耗费数毫秒。
+ *
+ * `caps.mediaRecovery` 已设置时，媒体字节按发送形态估算，恢复级别一并参与哈希；
+ * 未设置时序列化内容与字节数保持不变。
  */
 export function payloadSnapshotOf(
   req: ChatRequest,
   video?: VideoRule | null,
+  caps?: InputMediaCapabilities,
 ): { hash: string; bytes: number } {
   const size = { extra: 0 }
   const messages = req.messages.map((m) =>
-    Array.isArray(m.content) ? { ...m, content: fingerprintContent(m.content, size) } : m,
+    Array.isArray(m.content) ? { ...m, content: fingerprintContent(m.content, size, caps) } : m,
   )
-  const serialized = JSON.stringify([req.system, messages, req.tools])
+  const base = [req.system, messages, req.tools] as const
+  const serialized = JSON.stringify(base)
+  const recovery = caps?.mediaRecovery?.level ?? null
+  const hashInput = recovery === null ? serialized : JSON.stringify([...base, recovery])
   return {
-    hash: Bun.hash(serialized).toString(36),
-    bytes: Buffer.byteLength(serialized) + size.extra + referenceExpansion(req, video),
+    hash: Bun.hash(hashInput).toString(36),
+    bytes: Buffer.byteLength(serialized) + size.extra + referenceExpansion(req, video, caps),
   }
 }
-
-const BASE64_SOURCE_FRAME = JSON.stringify({ kind: 'base64', data: '' }).length
 
 /**
  * 引用块（正文库资源、本地路径）物化为 base64 之后，序列化长度增加的字节数。
  *
  * `requestBytes` 记录的是模型可见请求主体的大小，引用块按引用本身计时，带图请求只记录数十字节，
  * 请求体大小与响应头时间、413 拒绝之间的对照因此失效。
+ * 媒体恢复已设置时图片按发送形态估算：重新压缩按 `recompressBlockBytes`，缩略图按 `thumbnailBlockBytes` 估算。
  * 客户端视频只计引用，其余路径按文件编码后的大小计；上传为地址或改为抽帧时该值是上界。
  */
-function referenceExpansion(req: ChatRequest, video?: VideoRule | null): number {
+function referenceExpansion(
+  req: ChatRequest,
+  video?: VideoRule | null,
+  caps?: InputMediaCapabilities,
+): number {
   let extra = 0
   for (const m of req.messages) {
     if (typeof m.content === 'string' || !m.content) continue
     for (const b of m.content) {
       if (b.type === 'text') continue
       if (b.type === 'video' && video && 'referenceTokens' in video) continue
-      const bytes =
-        b.source.kind === 'resource'
-          ? b.source.bytes
-          : b.source.kind === 'path'
-            ? b.type === 'image'
-              ? Bun.file(b.source.path).size
-              : (b.meta?.bytes ?? null)
-            : null
-      if (bytes === null) continue
-      extra += BASE64_SOURCE_FRAME + Math.ceil(bytes / 3) * 4 - JSON.stringify(b.source).length
+      if (b.source.kind !== 'resource' && b.source.kind !== 'path') continue
+      const original =
+        b.type === 'image'
+          ? imageOriginalBytes(b)
+          : b.source.kind === 'resource'
+            ? b.source.bytes
+            : (b.meta?.bytes ?? null)
+      if (original === null) continue
+      const bytes = b.type === 'image' ? imageBlockBytes(b, caps?.mediaRecovery) : original
+      extra += BASE64_SOURCE_FRAME + base64BytesOf(bytes) - JSON.stringify(b.source).length
     }
   }
   return extra
@@ -631,35 +659,17 @@ function mediaPathsOf<T>(raw: unknown): MediaRecord<T>[] {
 }
 
 /**
- * 请求中携带的媒体（工具结果与用户消息中的图像、视频块）的字节上限，以及超限后换出的目标值。
+ * 原生视频不能上传时的内联字节上限（`runDensity` 的视频 `accepts.maxBytes`）；超过时视频改为抽帧说明。
  *
- * 媒体保留在请求中前缀才不变：换出一次图片，`replayReasoning` 就会剥离其后的全部原生推理。
- * 全部常驻又会使长任务的请求体超过端点上限（实测 98 张图、50 MB 被 413 拒绝），第三方接口的响应头时间也随请求体增长
- * （实测小于 1 MB 约 3–5 秒，3–6 MB 约 11–15 秒）。
- * 超限时整批换出至下限，不要改为每次只换出最早的一张：换出会改变前缀，逐张换出会使前缀每一步都变化。
- * 上限在 2–8 MB 之间实测识别质量无差别：越小换出越频繁，每次换出都使缓存重新计算一次；越大则长任务后段请求越慢。
- * 取 8 MB（缩略图上限 5 MB、目标值 4 MB）时，重放本机账本，换出改写的前缀 token 比取 5 MB（缩略图上限 3 MB）时少约一半；
- * 超过 8 MB 的识别质量未经实测，不要再调高。
+ * 取 8 MB：上限在 2–8 MB 之间实测识别质量无差别；越大则长任务后段请求体越大、响应越慢。
  */
 export const MEDIA_RETAIN_HIGH_BYTES = 8 * 1024 * 1024
+
+/**
+ * 缩略图级缩小图片的目标总量下限：`shrinkImages` 取它与本次 `highBytes / 2` 的较小值。
+ * 只用于选择缩小哪些图片，不使任何媒体被移出。
+ */
 export const MEDIA_RETAIN_LOW_BYTES = 2 * 1024 * 1024
-
-/**
- * 缩略图合计的上限，按 `thumbnailBytes` 的估算值计（`evictedMedia` 第 2 步）；超过时移出到 `THUMBNAIL_RETAIN_LOW_BYTES`。
- *
- * 请求中最多约 80 张缩略图。实测一次逐页审阅 20 页幻灯片的任务共有 40 张不同的图片，按估算值合计约 2.5 MB；
- * 上限取 2 MB 时最早的样图与第一组页面被移出。缩略图合计不超过本值，换出之后请求中的媒体不超过本值加保护区；
- * 媒体上限减去本值是缩略图填满之后两次换出之间至少可容纳的原图字节，不要单独调高本值：余量越小换出越频繁。
- */
-export const THUMBNAIL_RETAIN_BYTES = 5 * 1024 * 1024
-
-/**
- * 缩略图合计超过 `THUMBNAIL_RETAIN_BYTES` 后移出的目标值，约 64 张。
- *
- * 不要改为只移出到不超过上限：缩略图合计会停在上限附近，此后每次缩小原图都同时移出最早的缩略图，
- * 每次换出都从最早的缩略图起改写前缀。目标值越低，移出越少发生，请求中可见的缩略图也越少。
- */
-export const THUMBNAIL_RETAIN_LOW_BYTES = 4 * 1024 * 1024
 
 /** 路径视频在本轮的发送方式：内联字节、上传后发送地址，或不直接发送、替换为指向 `read_file` 抽帧的说明。 */
 export type VideoDelivery = 'inline' | 'upload' | 'frames'
@@ -667,7 +677,7 @@ export type VideoDelivery = 'inline' | 'upload' | 'frames'
 /**
  * 本轮的估算密度：模型的计数规则按本轮的视频发送能力收窄（`video.accepts`）。模型不接受视频、适配器没有实现视频
  * 传输或接口拒绝过包含视频的请求（`videosRejected`）时 `video` 为 null；时长范围取模型规格（`ModelSpec.videoSeconds`）；
- * 不能上传时字节上限为请求中常驻媒体的上限：内联视频按字节计入常驻预算，超过上限的在下一步即被整批换出，模型只能读取一次。
+ * 不能上传时字节上限为 `MEDIA_RETAIN_HIGH_BYTES`：超过上限的视频改为抽帧说明，不进入内联发送，模型只能读取一次。
  *
  * 本函数是原生视频范围的唯一来源：发送（`videoDelivery`）、`read_file`（`ToolContext.density`）与估算都读取它的结果。
  * 不要直接使用 `spec.density` 估算请求：不接受视频的模型使用默认档时，会把发送时已替换为说明的视频按默认档计入。
@@ -709,9 +719,9 @@ export function runDensity(
 
 /**
  * 路径视频的发送方式。`rule` 是本轮密度的视频规则（`runDensity`），null 表示不原生发送。
- * 换出预算（`mediaBytes`）、发送前物化（`materialize`）与 `read_file` 读取视频共用本函数，三处判定因此一致。
+ * 字节估算（`mediaBytes`）、发送前物化（`materialize`）与 `read_file` 读取视频共用本函数，三处判定因此一致。
  *
- * 超出原生发送范围时使用抽帧：超出时长的视频必然被接口拒绝；超过常驻上限又不能上传的视频只能被模型读取一次。
+ * 超出原生发送范围时使用抽帧：超出时长的视频必然被接口拒绝；超过内联上限又不能上传的视频只能被模型读取一次。
  */
 export function videoDelivery(
   meta: VideoMeta,
@@ -740,11 +750,110 @@ export function videoRangeCause(meta: VideoMeta, range: VideoRange): string | nu
 /** 视频不直接发送时写给模型的下一步。 */
 const VIDEO_FRAMES_HINT = '需要画面时用 read_file 读取此路径，将按时间抽取若干帧'
 
+type ImageBlock = Extract<ContentBlock, { type: 'image' }>
+
+/**
+ * 图片块的原图解码字节数；无法读取的文件与非内联来源记 0。
+ */
+function imageOriginalBytes(b: ImageBlock): number {
+  if (b.source.kind === 'base64') return Math.floor((b.source.data.length * 3) / 4)
+  if (b.source.kind === 'resource') return b.source.bytes
+  if (b.source.kind !== 'path') return 0
+  try {
+    return statSync(b.source.path).size
+  } catch {
+    return 0
+  }
+}
+
+/** 图片块的像素尺寸：资源引用取记录的尺寸，base64 从文件头读取，其余返回 null。 */
+function imageBlockSizeOf(b: ImageBlock): { width: number; height: number } | null {
+  if (b.source.kind === 'resource') return b.source.size
+  if (b.source.kind === 'base64') return imageSizeOfBase64(b.source.data)
+  return null
+}
+
+/**
+ * 缩略图估算的两个系数：相对原图字节的比例与缩略图每像素字节数。
+ *
+ * 2026-12 对第 17–35 轮回放的视频帧拼图（原图 0.7–1.3 MB、长边 1470–1568）实测：
+ * 768 长边的 JPEG(75) 缩略图为 111–195 KB，原图字节的 0.13–0.26 倍，每像素 0.23–0.49 字节。
+ * 两项取较大值，使各轮账本字节不低于实际且不超过实际的 1.15 倍。
+ */
+const THUMBNAIL_ORIGINAL_RATIO = 0.165
+const THUMBNAIL_BYTES_PER_PIXEL = 0.37
+
+/**
+ * 单个图片块缩小为缩略图后的估算解码字节数，预算、请求账本与 413 分级共用这一口径。
+ *
+ * 按 `thumbnailOf` 的缩放算式取缩略图像素尺寸，取原图字节比例与缩略图像素两项估算的较大值；
+ * 只读块内容与元数据，不读缩略图缓存，同一块每次得到同一字节数。尺寸未知时退回
+ * `THUMBNAIL_BYTES`；`thumbnailOf` 在编码结果不小于原图时发送原图，估算不超过原图。
+ * 未缩小（长边不超过 `THUMBNAIL_EDGE`）时只重新编码，结果不超过原图，按原图计。
+ */
+function thumbnailBlockBytes(b: ImageBlock, image: boolean | null = true): number {
+  if (image === false) return 0
+  const original = imageOriginalBytes(b)
+  if (original === 0) return 0
+  const size = imageBlockSizeOf(b)
+  if (!size) return Math.min(original, THUMBNAIL_BYTES)
+  const scale = Math.min(1, THUMBNAIL_EDGE / Math.max(size.width, size.height))
+  if (scale === 1) return original
+  const width = Math.max(1, Math.round(size.width * scale))
+  const height = Math.max(1, Math.round(size.height * scale))
+  const estimate = Math.max(
+    Math.ceil(original * THUMBNAIL_ORIGINAL_RATIO),
+    Math.ceil(width * height * THUMBNAIL_BYTES_PER_PIXEL),
+  )
+  return Math.min(original, estimate)
+}
+
+/**
+ * 重新压缩估算的两个系数：相对原图字节的比例与原尺寸每像素字节数。
+ *
+ * 2026-12 实测 JPEG(85) 原尺寸重新压缩：视频帧拼图 54 张（长边 1456–1771）实际为原图的 0.495–0.590 倍、
+ * 每像素 0.216–0.512 字节；E 轨迹 500×279 小帧 1522 张为原图的 0.826–1.0 倍、每像素 0.059–0.489 字节；
+ * 网页截图 8 张、照片 8 张。两项取较大值后以原图字节为上限，四类合计估算/实际为 1.11、1.00、1.06、1.03。
+ */
+const RECOMPRESS_ORIGINAL_RATIO = 0.6
+const RECOMPRESS_BYTES_PER_PIXEL = 0.336
+
+/**
+ * 单个图片块按原尺寸重新压缩后的估算解码字节数，预算、请求账本与 413 分级共用这一口径。
+ *
+ * 取原图字节比例与原尺寸像素两项估算的较大值；只读块内容与元数据，不读重新压缩缓存，
+ * 同一块每次得到同一字节数。尺寸未知时取原图字节：编码结果不小于原图时发送原图，这是不低估的上限。
+ */
+function recompressBlockBytes(b: ImageBlock): number {
+  const original = imageOriginalBytes(b)
+  if (original === 0) return 0
+  const size = imageBlockSizeOf(b)
+  if (!size) return original
+  const estimate = Math.max(
+    Math.ceil(original * RECOMPRESS_ORIGINAL_RATIO),
+    Math.ceil(size.width * size.height * RECOMPRESS_BYTES_PER_PIXEL),
+  )
+  return Math.min(original, estimate)
+}
+
+/**
+ * 单个图片块按发送形态估算的解码字节数，`blockBytes` 与请求账本共用。
+ * 媒体恢复已设置时：标记 `thumbnail` 的按 `thumbnailBlockBytes` 估算，
+ * 未标记的按 `recompressBlockBytes` 估算重新压缩后的字节。
+ */
+function imageBlockBytes(b: ImageBlock, mediaRecovery: MediaRecovery | undefined): number {
+  const original = imageOriginalBytes(b)
+  if (mediaRecovery === undefined) return original
+  if (b.thumbnail) return thumbnailBlockBytes(b)
+  return recompressBlockBytes(b)
+}
+
 /**
  * 一个媒体块实际写入请求体的字节数。base64 按解码后的长度计，正文库引用按记录的字节数计；路径视频按 `videoDelivery`：
  * 内联的按文件大小计，上传后发送地址的与不直接发送的记 0。不发送的图片（模型不接受图片）记 0，无法读取的文件记 0。
+ * 图片块按 `imageBlockBytes` 估算发送形态的字节。
  *
- * 不要改为一律按文件大小计：上传后发送地址的大视频会被计为数十 MB，在下一步即被换出，模型只能读取一次。
+ * 不要改为一律按文件大小计：上传后发送地址的大视频会被计为数十 MB，使估算与请求体虚高。
  */
 function blockBytes(b: ContentBlock, caps: InputMediaCapabilities): number {
   if (b.type === 'text') return 0
@@ -753,26 +862,19 @@ function blockBytes(b: ContentBlock, caps: InputMediaCapabilities): number {
     const meta = audioMetadata(b)
     return meta && !audioCause(meta, b.mimeType, caps.audio) ? meta.bytes : 0
   }
-  if (b.type === 'image' && caps.image === false) return 0
+  if (b.type === 'image') return caps.image === false ? 0 : imageBlockBytes(b, caps.mediaRecovery)
   if (b.type === 'video' && !caps.video) return 0
   if (b.source.kind === 'base64') return Math.floor((b.source.data.length * 3) / 4)
   if (b.source.kind === 'resource') return b.source.bytes
   if (b.source.kind !== 'path') return 0
   // 文件已不存在：`materialize` 会将其替换为一行说明，不计媒体字节。
-  if (b.type === 'video') {
-    const meta = b.meta ?? videoMetaOf(b.source.path)
-    return meta && videoDelivery(meta, caps.video, caps.mediaUploadAbove) === 'inline'
-      ? meta.bytes
-      : 0
-  }
-  try {
-    return statSync(b.source.path).size
-  } catch {
-    return 0
-  }
+  const meta = b.meta ?? videoMetaOf(b.source.path)
+  return meta && videoDelivery(meta, caps.video, caps.mediaUploadAbove) === 'inline'
+    ? meta.bytes
+    : 0
 }
 
-/** 未物化时仅计确定内联的媒体。缩略图须等协议序列化后才能计入。 */
+/** 未物化时按发送形态估算内联媒体：缩略图与重新压缩的图片都按估算的解码字节折算为 base64 长度。 */
 export function inlineBytesExceed(
   messages: WireMessage[],
   caps: InputMediaCapabilities,
@@ -787,10 +889,13 @@ export function inlineBytesExceed(
         if (bytes > limit) return true
         continue
       }
-      if (b.type === 'image' && b.thumbnail) continue
       const size = blockBytes(b, caps)
       if (!size) continue
-      bytes += b.source.kind === 'base64' ? b.source.data.length : 4 * Math.ceil(size / 3)
+      if (b.source.kind === 'base64' && !(b.type === 'image' && caps.mediaRecovery)) {
+        bytes += b.source.data.length
+      } else {
+        bytes += base64BytesOf(size)
+      }
       if (bytes > limit) return true
     }
   }
@@ -806,80 +911,77 @@ export function mediaBytes(m: WireMessage, caps: InputMediaCapabilities): number
 }
 
 /**
- * 一条消息的图片缩小为缩略图后在换出预算中计入的字节数：每张按 `THUMBNAIL_BYTES` 估算，原图更小时按原图计。
- * 消息含视频时为 0：视频没有缩略图，这条消息整体替换为说明。
+ * 一条消息的图片缩小为缩略图后在预算中计入的字节数：每张按 `thumbnailBlockBytes` 估算。
+ * 消息含视频时为 0：视频没有缩略图。
  */
 export function thumbnailBytes(m: WireMessage, caps: InputMediaCapabilities): number {
   if (typeof m.content === 'string' || !m.content) return 0
   if (m.content.some((b) => b.type === 'video' && blockBytes(b, caps) > 0)) return 0
   let total = 0
-  for (const b of m.content)
-    if (b.type === 'image') total += Math.min(blockBytes(b, caps), THUMBNAIL_BYTES)
+  for (const b of m.content) if (b.type === 'image') total += thumbnailBlockBytes(b, caps.image)
   return total
 }
 
-/** 换出后一条消息的媒体形态：图片缩小为缩略图，或媒体整体替换为说明。 */
+/** 一条消息中图片块按当前能力计入的字节数，不含音频与视频。 */
+function imageOnlyBytes(m: WireMessage, caps: InputMediaCapabilities): number {
+  if (typeof m.content === 'string' || !m.content) return 0
+  let total = 0
+  for (const b of m.content) if (b.type === 'image') total += blockBytes(b, caps)
+  return total
+}
+
+/** 一条消息中图片块缩小为缩略图后的估算字节数，不含音频与视频。 */
+function imageThumbnailBytes(m: WireMessage, caps: InputMediaCapabilities): number {
+  if (typeof m.content === 'string' || !m.content) return 0
+  let total = 0
+  for (const b of m.content) if (b.type === 'image') total += thumbnailBlockBytes(b, caps.image)
+  return total
+}
+
+/** 媒体缩减后一条消息的媒体形态：图片缩小为缩略图，或媒体整体替换为说明。 */
 export type MediaLevel = 'thumbnail' | 'omitted'
 
+/** 缩略图级的图片缩小结果。 */
+export interface ThumbnailPlan {
+  /** 被缩小为缩略图的消息下标；值恒为 `thumbnail`。 */
+  levels: Map<number, MediaLevel>
+  /** 图片缩小为缩略图后节省的字节合计，不含音频与视频。 */
+  saved: number
+}
+
 /**
- * 计算本次请求中哪些消息的媒体缩小为缩略图、哪些替换为说明，返回下标到形态的映射，提供给 `omitImages`。
+ * 缩略图级的图片缩小选择，供 `assembleMessages` 与 413 分支的节省估算共用。
  *
- * 按消息顺序累计媒体字节，缩略图按 `thumbnailBytes` 计入。判定点是每条带媒体的消息与每条 assistant 消息，
- * 判定点处累计超过上限时：
- * 1. 从最早仍为原图的消息起整条缩小为缩略图，直到总量降至下限以下；`thumbnailBytes` 为 0 的消息替换为说明。
- * 2. 缩略图合计超过 `THUMBNAIL_RETAIN_BYTES` 时，从最早的缩略图起替换为说明，直到不超过 `THUMBNAIL_RETAIN_LOW_BYTES`。
- *
- * 第 2 步只按缩略图合计判断，不要改为按总量判断：刚取回的原图位于保护区内无法换出，按总量判断时
- * 一次 1 MB 的局部放大图即可使较早的缩略图被移出，模型无法取得这些画面，只能逐张取回原图，
- * 取回的原图又使其余画面被缩小或移出。
- *
- * 每个判定点只换出它之前最后一条 assistant 消息之前的媒体：其后的媒体尚未随任何一次得到响应的请求发出。
- * 工具成功后的请求被拒绝、在新的 run 中继续执行时，这批图片仍在该区段内，因此无需另行记录送达凭证。
- * 不要改为按整个序列的最后一条 assistant 划定保护区：上一次请求中受保护的一批在本次不再受保护，同一判定点会把它也缩小，
- * 每次换出之后紧跟一次改写前缀的换出（重放本机账本，相邻两次换出的间隔中位为 1 次请求）。
- * assistant 消息作为判定点，使受保护时已超过上限的一批在下一次请求中缩小，请求中的媒体不持续超过上限。
- *
- * 每个判定点的结果只依赖它之前的消息：追加消息只在新的判定点使媒体继续缩小或移出，不改变已有判定点的结果，
- * 没有新的超限时相邻两次请求的媒体形态相同。同一历史、同一模型每次得到相同结果；
- * 更换模型会改变发送方式，换出结果随之重新计算，前缀在该次请求中改变。
+ * 只把最后一条 assistant 之前的已答复消息中的图片缩小为缩略图：按消息顺序累计图片字节，
+ * 缩略图按 `thumbnailBlockBytes` 估算计入；累计超过 `highBytes` 时从最早的已答复图片起缩小，
+ * 直到不超过 `MEDIA_RETAIN_LOW_BYTES` 与 `highBytes / 2` 的较小值。
+ * 不产生 `omitted`，不统计也不改动音频与视频；缩略图合计不设上限，也不移出。
  */
-export function evictedMedia(
+export function shrinkImages(
   messages: readonly WireMessage[],
   caps: InputMediaCapabilities,
-  highBytes = MEDIA_RETAIN_HIGH_BYTES,
-): Map<number, MediaLevel> {
+  highBytes: number,
+): ThumbnailPlan {
   const levels = new Map<number, MediaLevel>()
   const originals: { index: number; bytes: number }[] = []
-  const thumbnails: { index: number; bytes: number }[] = []
   let total = 0
-  let reduced = 0
-  /** 当前判定点之前最后一条 assistant 消息的下标；下标更小的媒体已随得到响应的请求发出。 */
+  let saved = 0
+  /** 当前判定点之前最后一条 assistant 消息的下标；下标更小的图片已随得到响应的请求发出。 */
   let answered = 0
   const settle = (): void => {
     if (total <= highBytes) return
     const target = Math.min(MEDIA_RETAIN_LOW_BYTES, Math.floor(highBytes / 2))
     while (total > target && originals.length && originals[0]!.index < answered) {
       const out = originals.shift()!
-      const thumb = thumbnailBytes(messages[out.index]!, caps)
+      const thumb = imageThumbnailBytes(messages[out.index]!, caps)
       total -= out.bytes - thumb
-      if (!thumb) {
-        levels.set(out.index, 'omitted')
-        continue
-      }
+      if (thumb >= out.bytes) continue
       levels.set(out.index, 'thumbnail')
-      thumbnails.push({ index: out.index, bytes: thumb })
-      reduced += thumb
-    }
-    if (reduced <= THUMBNAIL_RETAIN_BYTES) return
-    while (reduced > THUMBNAIL_RETAIN_LOW_BYTES) {
-      const out = thumbnails.shift()!
-      levels.set(out.index, 'omitted')
-      reduced -= out.bytes
-      total -= out.bytes
+      saved += out.bytes - thumb
     }
   }
   messages.forEach((m, index) => {
-    const bytes = mediaBytes(m, caps)
+    const bytes = imageOnlyBytes(m, caps)
     if (bytes) {
       originals.push({ index, bytes })
       total += bytes
@@ -888,10 +990,10 @@ export function evictedMedia(
     else if (!bytes) return
     settle()
   })
-  return levels
+  return { levels, saved }
 }
 
-/** 用户消息的附件媒体被换出后的替换说明。路径位于同一条消息的附件说明中。 */
+/** 用户消息的附件媒体被移出后的替换说明。路径位于同一条消息的附件说明中。 */
 export const ATTACHMENT_MEDIA_OMITTED =
   '（本条消息附带的图片或视频此前已随请求发送给你，现已从请求中移出；需要时按本条消息附件说明中的路径读取。）'
 
@@ -906,7 +1008,7 @@ export const ATTACHMENT_IMAGES_REDUCED = `（本条消息附带的图片此前�
 export const IMAGES_REDUCED = `此图像此前已按原尺寸随请求发送给你。请求体被接口拒绝后，本次提供长边 ${THUMBNAIL_EDGE} 像素的缩略图。需要原尺寸细节时，用 read_file 的 range.region 截取局部，或用 read_history 按 step_id 取回原图。`
 
 /**
- * 按 `evictedMedia` 的结果改写一条消息的媒体。
+ * 按 `shrinkImages` 或移出结果改写一条消息的媒体。
  *
  * - `thumbnail`：图片块标记 `thumbnail`，由 `materialize` 生成缩略图字节。工具结果的信封中加入
  *   `images_reduced`（`IMAGES_REDUCED`），用户消息在正文前加一行 `ATTACHMENT_IMAGES_REDUCED`。
@@ -1071,7 +1173,7 @@ export interface AssemblyRules {
 }
 
 /**
- * 待发序列依次经过压缩投影、媒体换出、重复工具定义处理、加载回执附带完整定义与推理回放裁剪。返回投影结果（省略量按它计算）与最终消息。
+ * 待发序列依次经过压缩投影、媒体缩小、重复工具定义处理、加载回执附带完整定义与推理回放裁剪。返回投影结果（省略量按它计算）与最终消息。
  *
  * 发送的请求（`AgentLoop.buildRequest`）与压缩后的读数（`CompactionRunInput.measure`）都经由本函数。
  * 不要在压缩一侧另行估算投影：已缩小为缩略图的图片与不发送的推理会按原样计入，回收量偏高，
@@ -1083,31 +1185,20 @@ export function assembleMessages(
   rules: AssemblyRules,
 ): { projected: WireMessage[]; messages: WireMessage[] } {
   /*
-   * 媒体去留：工具结果与附件中的图像、视频保留在之后的请求中，保留的总字节超过上限时，
-   * 从最早的一批起整批缩小为缩略图，缩略图合计超过其上限时再替换为说明（`evictedMedia`）。
-   * 不要改为「每一步只保留最后一批」：每换出一次图片，请求前缀就会变化，`replayReasoning` 随之剥离其后全部
-   * 原生推理，模型失去查看图片时得出的判断，只能反复取回，实测因连续无进展而停止。
+   * 媒体去留：请求装配不按体积移出任何媒体。缩略图级只把已答复消息中的图片缩小为缩略图（`shrinkImages`），
+   * 不把图片替换为说明，不移出音频与视频；未设置恢复级别与 `recompress` 级保持原样。
+   * 图片、音频与视频只在历史压缩的收纳（`compaction.ts`）中移出，不压缩就不移出。
    */
   const deferred = rules.caps.deferredInputs
   const visible = project(deferred?.size ? raw.map((m) => projectDeferred(m, deferred)) : raw)
-  const mediaCaps =
-    rules.caps.recoveryBytes === undefined ? { ...rules.caps, image: false } : rules.caps
-  const evicted = evictedMedia(visible, mediaCaps, rules.caps.recoveryBytes)
-  const retained = evicted.size
+  const thumbnails =
+    rules.caps.mediaRecovery?.level === 'thumbnail'
+      ? shrinkImages(visible, rules.caps, rules.caps.mediaRecovery.budget)
+      : null
+  const retained = thumbnails?.levels.size
     ? visible.map((m, i) => {
-        const level = evicted.get(i)
-        if (!level || !Array.isArray(m.content)) return m
-        // 只换出计入本次预算的音视频。客户端视频引用与同条消息中的未超限图片不受影响。
-        const content = m.content.map((b): ContentBlock => {
-          if ((b.type !== 'audio' && b.type !== 'video') || !blockBytes(b, mediaCaps)) return b
-          const path = b.source.kind === 'path' ? ` ${b.source.path}` : ''
-          return {
-            type: 'text',
-            text: `历史${b.type === 'audio' ? '音频' : '视频'}${path} 已移出，需要时用 read_file 按原路径重新读取。`,
-          }
-        })
-        if (rules.caps.recoveryBytes === undefined) return { ...m, content }
-        return omitImages({ ...m, content }, level, mediaCaps)
+        if (!thumbnails.levels.has(i) || !Array.isArray(m.content)) return m
+        return omitImages(m, 'thumbnail', rules.caps)
       })
     : visible
   const scoped = projectAudio(retained, rules.caps)
@@ -1174,13 +1265,19 @@ export function envelopeResult(
 }
 
 /**
+ * 本轮请求体超限后的媒体缩减级别。
+ * `recompress`：全部未标记缩略图的图片按原尺寸重新压缩；`thumbnail`：已答复的图片缩小为缩略图，上限为 `budget` 字节。
+ */
+export type MediaRecovery = NonNullable<ProviderRequestConfiguration['mediaRecovery']>
+
+/**
  * 本轮请求的媒体发送能力：模型是否接受图片与原生视频，适配器是否接受本地路径、能否将大文件上传后
- * 以地址发送。由 `AgentLoop` 按当前适配器计算一次，换出预算与发送前物化使用同一份结果。
+ * 以地址发送。由 `AgentLoop` 按当前适配器计算一次，媒体字节估算与发送前物化使用同一份结果。
  */
 export interface InputMediaCapabilities {
   deferredInputs?: ReadonlySet<MediaSource | string>
-  /** 仅本轮实际收到请求体超限后用于缩小历史媒体；普通请求不按累计字节数缩小图片。 */
-  recoveryBytes?: number
+  /** 本轮超限后设置或沿用同一会话、同一路线已接受的级别。 */
+  mediaRecovery?: MediaRecovery
   image: boolean | null
   /** 接口拒绝了包含图片的请求（`RunState.imagesRejected`）。为 true 时 `image` 同为 false，替换说明不同。 */
   imageRejected?: true
@@ -1196,7 +1293,7 @@ export interface InputMediaCapabilities {
 }
 
 /**
- * 本轮的媒体发送方式。换出预算与发送前物化必须使用同一份，否则两处对同一段视频算出不同的字节数。
+ * 本轮的媒体发送方式。媒体字节估算与发送前物化必须使用同一份，否则两处对同一段视频算出不同的字节数。
  *
  * 接口拒绝过包含图片的请求时（`imagesRejected`）不发送任何图片，包括此前已送达的：
  * 合约变化之前送达的图片仍在保留区内，同样会使请求被拒。视频同理（`videosRejected`），
@@ -1209,7 +1306,7 @@ export function mediaCapabilitiesOf(
     imagesRejected: boolean
     videosRejected: boolean
     audioRejected?: boolean
-    recoveryBytes?: number | undefined
+    mediaRecovery?: MediaRecovery | undefined
     deferredInputs?: ReadonlySet<MediaSource | string>
   },
 ): InputMediaCapabilities {
@@ -1217,7 +1314,7 @@ export function mediaCapabilitiesOf(
   return {
     image: run.imagesRejected ? false : adapter.spec.vision,
     ...(run.deferredInputs?.size ? { deferredInputs: run.deferredInputs } : {}),
-    ...(run.recoveryBytes !== undefined ? { recoveryBytes: run.recoveryBytes } : {}),
+    ...(run.mediaRecovery !== undefined ? { mediaRecovery: run.mediaRecovery } : {}),
     ...(run.imagesRejected ? { imageRejected: true as const } : {}),
     video: run.density.video,
     audio:
@@ -1309,7 +1406,7 @@ function projectAudio(messages: WireMessage[], caps: InputMediaCapabilities): Wi
  * 图片按模型能力裁决；视频按本轮的原生发送范围（`runDensity`），发送方式按 `videoDelivery`。
  *
  * 文件不存在或能力不支持时替换为文本说明，不使整轮静默丢失媒体。超出原生发送范围的视频（时长超出模型规格，
- * 或不能上传又超过常驻上限）替换为写明原因、指向 `read_file` 抽帧的说明。其余上限由实际 Provider 协议裁决。
+ * 或不能上传又超过内联上限）替换为写明原因、指向 `read_file` 抽帧的说明。其余上限由实际 Provider 协议裁决。
  */
 export async function materialize(
   req: ChatRequest,
@@ -1322,12 +1419,35 @@ export async function materialize(
     projectAudio(req.messages, capabilities).map(async (m) => {
       if (typeof m.content === 'string') return m
       const blocks = await Promise.all(
-        m.content.map((b) => loadBlock(b, capabilities, sink, resolveMedia)),
+        m.content.map(async (b) => {
+          const loaded = await loadBlock(b, capabilities, sink, resolveMedia)
+          return capabilities.mediaRecovery !== undefined ? recompressLoaded(b, loaded) : loaded
+        }),
       )
       return { ...m, content: blocks }
     }),
   )
   return { ...req, messages }
+}
+
+/**
+ * 媒体恢复已设置（任一级）时，未标记缩略图的图片按原尺寸重新压缩后发送，包括最新一批未答复的图片与用户附件。
+ * 所有图片从首次发送起字节一致：上一批图片的编码不在后续请求中改变，请求前缀不随之变化。
+ * 无法解码或加载结果不是 base64 图片块时保留加载结果，不丢图；缩略图块不重新压缩。
+ */
+async function recompressLoaded(
+  original: ContentBlock,
+  loaded: ContentBlock,
+): Promise<ContentBlock> {
+  if (original.type !== 'image' || original.thumbnail) return loaded
+  if (loaded.type !== 'image' || loaded.source.kind !== 'base64') return loaded
+  const reduced = await recompressedOf(Buffer.from(loaded.source.data, 'base64'), loaded.mimeType)
+  if (!reduced) return loaded
+  return {
+    type: 'image',
+    mimeType: reduced.mime,
+    source: { kind: 'base64', data: reduced.data },
+  }
 }
 
 async function loadBlock(
@@ -1377,7 +1497,7 @@ async function loadBlock(
     )
   }
 
-  // 换出时标记为缩略图的图片（`omitImages`）：读取原图字节后缩小，标记不传给适配器。
+  // 缩略图级（`omitImages`）标记的图片：读取原图字节后缩小，标记不传给适配器。
   if (b.type === 'image' && b.thumbnail) {
     const original = await sourceBytes(b.source, sink)
     if (!original) return note('已不存在')

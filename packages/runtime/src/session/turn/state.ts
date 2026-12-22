@@ -61,5 +61,6 @@ export interface RunHistory {
   readonly imagesRejected: boolean
   readonly videosRejected: boolean
   readonly audioRejected: boolean
+  readonly mediaRecovery: Parameters<AgentLoop['run']>[0]['mediaRecovery']
   readonly previousWirePrefix: PreviousWirePrefix | null
 }
