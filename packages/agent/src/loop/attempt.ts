@@ -2,7 +2,7 @@
  * 一轮请求的发送、事件消费与自动重发。重发策略（可重发的码、次数上限、退避、用尽后等待服务恢复）同样定义在本文件。
  */
 
-import type { ProviderEvent, WireMessage } from '@qywork/ai'
+import type { ChatRequest, ProviderEvent, WireMessage } from '@qywork/ai'
 import {
   CLOUD_MAX_REQUEST_BYTES,
   compareWirePrefix,
@@ -14,7 +14,6 @@ import {
 } from '@qywork/ai'
 import type { AgentEvent, ProviderRequestId, ProviderRetryDecision, StepId } from '@qywork/core'
 import {
-  CLOUD_PROVIDER,
   log,
   RECOVERY_WAITS_MS,
   RESEND_LIMIT,
@@ -24,20 +23,22 @@ import {
 } from '@qywork/core'
 import { MEDIA_REJECTION_NOTICE } from '@qywork/store'
 import { COMPACTION_HARD_CAP_TOKENS } from '../delivery.ts'
+import { MediaPathPort } from '../ports/media-path.ts'
 import { concurrencyRejected, type SendOutcome, sendLane, sendLimiter } from '../send-limit.ts'
 import { compactBeforeSend, recoverFromOverflow } from './compact.ts'
 import { contextEvent } from './context.ts'
-import { deferInputs, deferLatestInputs } from './oversized.ts'
+import { deferRead } from './oversized.ts'
 import {
   breakdownOf,
   envelopeHashOf,
   envelopeItemsOf,
+  imageOnlyBytes,
   inlineBytesExceed,
   measureRequest,
-  mediaBytes,
   mediaCapabilitiesOf,
   mergeUsage,
   payloadSnapshotOf,
+  prepareImages,
   reasoningPrefix,
   requestConfiguration,
   shrinkImages,
@@ -254,33 +255,87 @@ function markSent(run: RunState, turn: TurnState, resends: number): AgentEvent {
   }
 }
 
-/** 仅按确定内联的媒体计算下界，避免先展开超限的正文库引用。完整字节数在协议序列化后校验。 */
-export function exceedsCloudLimit(host: LoopHost, run: RunState, turn: TurnState): boolean {
-  return (
-    host.deps.providerName === CLOUD_PROVIDER &&
-    inlineBytesExceed(
-      turn.req.messages,
-      mediaCapabilitiesOf(run.adapter, run),
-      CLOUD_MAX_REQUEST_BYTES,
-    )
-  )
+/** 仅在超限恢复时预先编码图片。预检、请求账和适配器复用同一份结果，原始投影仍用于压缩。 */
+async function prepareRequest(run: RunState, req: ChatRequest) {
+  const request = run.mediaRecovery
+    ? await prepareImages(
+        req,
+        mediaCapabilitiesOf(run.adapter, run),
+        run.ctx.sink,
+        run.ctx.port(MediaPathPort),
+      )
+    : req
+  return { request, payload: payloadSnapshotOf(request, run.density.video) }
 }
 
-/** 新的读取结果仍可投递；被替换的内容不再用于输入量锚点。 */
-function deferOversized(
+type PreparedRequest = Awaited<ReturnType<typeof prepareRequest>>
+
+/** 本地内联超限与接口拒绝共用恢复顺序。图片只改变编码与尺寸，媒体移出由历史压缩决定。 */
+async function* recoverSize(
   host: LoopHost,
   run: RunState,
   turn: TurnState,
-  latestOnly = false,
-): boolean {
-  const changed = latestOnly
-    ? deferLatestInputs(turn.req.messages, run.deferredInputs)
-    : deferInputs(turn.req.messages, run.deferredInputs)
-  if (!changed) return false
-  run.anchor = null
-  turn.req = host.buildRequest(run)
-  turn.breakdown = breakdownOf(turn.req, run.density, run.adapter.spec)
-  return true
+  before: PreparedRequest,
+  rejection?: { detail: ProviderError['detail'] },
+): AsyncGenerator<
+  AgentEvent,
+  { prepared: PreparedRequest; decision: 'resend' | 'context_compaction' } | null,
+  unknown
+> {
+  const { adapter } = run
+  const rebuild = () => {
+    turn.req = host.buildRequest(run)
+    turn.breakdown = breakdownOf(turn.req, run.density, adapter.spec)
+    return prepareRequest(run, turn.req)
+  }
+  const record = rejection?.detail?.rejectedToolRecord
+  if (
+    typeof record === 'string' &&
+    record &&
+    deferRead(turn.req.messages, run.deferredInputs, record)
+  ) {
+    run.anchor = null
+    return { prepared: await rebuild(), decision: 'resend' }
+  }
+
+  // 保留用量锚点。只有编码后的请求确实变小时才重发，避免透明图片与不可解码图片原样重试。
+  const previous = run.mediaRecovery
+  if (adapter.spec.vision !== false && !run.imagesRejected && turn.req.messages.some(hasImage)) {
+    if (!previous) {
+      run.mediaRecovery = { level: 'recompress' }
+      const prepared = await rebuild()
+      if (prepared.payload.bytes < before.payload.bytes) return { prepared, decision: 'resend' }
+    }
+    if (previous?.level !== 'thumbnail') {
+      const caps = mediaCapabilitiesOf(adapter, run)
+      const total = turn.req.messages.reduce((n, m) => n + imageOnlyBytes(m, caps), 0)
+      const budget = Math.floor(total / 2)
+      if (shrinkImages(turn.req.messages, caps, budget).levels.size) {
+        run.mediaRecovery = { level: 'thumbnail', budget }
+        const prepared = await rebuild()
+        if (prepared.payload.bytes < before.payload.bytes) return { prepared, decision: 'resend' }
+      }
+      run.mediaRecovery = previous
+      turn.req = host.buildRequest(run)
+      turn.breakdown = breakdownOf(turn.req, run.density, adapter.spec)
+    }
+  }
+  const result = yield* compactBeforeSend(host, run, turn, rejection ? 'rejected' : 'local')
+  if (result === 'interrupted') return null
+  if (result === 'compacted') {
+    const prepared = await prepareRequest(run, turn.req)
+    if (prepared.payload.bytes < before.payload.bytes)
+      return { prepared, decision: 'context_compaction' }
+  }
+  if (
+    rejection &&
+    !rejection.detail?.providerParam &&
+    deferRead(turn.req.messages, run.deferredInputs)
+  ) {
+    run.anchor = null
+    return { prepared: await rebuild(), decision: 'resend' }
+  }
+  return null
 }
 
 /**
@@ -305,7 +360,6 @@ export async function* sendTurn(
   host: LoopHost,
   run: RunState,
   turn: TurnState,
-  bodyOverflow: boolean,
 ): AsyncGenerator<AgentEvent, 'received' | 'continued', unknown> {
   const { adapter, input, persist, transcript } = run
   /** 本轮已开的请求记录行数。`uq_provider_run_turn` 的第三列取该值。 */
@@ -343,14 +397,29 @@ export async function* sendTurn(
   run.carriedCauses = []
   /** 原样复核时只接受连续两次针对同一类媒体的拒绝。 */
   let rechecked: ReturnType<typeof mediaRejectionOf> = null
+  let retry: PreparedRequest | undefined
   for (;;) {
     turn.attemptThinking = []
 
-    // 账本行在**发出之前**写入。此时发送内容已经确定（分组与指纹均可计算），
-    // provider 是否接收仍未知；两件事分开记录，「已发出但未返回」
-    // 与「未发出」在账本上才可区分。
-    if (bodyOverflow && exceedsCloudLimit(host, run, turn) && deferOversized(host, run, turn))
+    const prepared = retry ?? (await prepareRequest(run, turn.req))
+    retry = undefined
+    if (
+      run.cloud &&
+      inlineBytesExceed(
+        prepared.request.messages,
+        mediaCapabilitiesOf(adapter, run),
+        CLOUD_MAX_REQUEST_BYTES,
+      )
+    ) {
+      const recovered = yield* recoverSize(host, run, turn, prepared)
+      if (!recovered)
+        throw ProviderError.oversized(
+          adapter.kind,
+          `请求体超过 ${CLOUD_MAX_REQUEST_BYTES / 1024 / 1024} MB，未发送`,
+        )
+      retry = recovered.prepared
       continue
+    }
     // 读取 `run.density` 而不是循环外的副本：接口拒绝视频后本轮密度随之改变（`removeVideos`）。
     const measured = measureRequest(turn.req, adapter.spec, run.density)
     turn.measured = measured
@@ -358,7 +427,6 @@ export async function* sendTurn(
     // 摘要未完成时报错写明端口给出的原因；其余情形超出的是必须保留的内容。
     const occupancy = run.meter(measured).tokens
     if (run.firstAfterCompaction() && occupancy > COMPACTION_HARD_CAP_TOKENS) {
-      if (bodyOverflow && deferOversized(host, run, turn)) continue
       const over = `压后首个请求预计 ${occupancy.toLocaleString('en-US')} token，超过 150,000 token，未发送`
       const shortfall = run.summaryShortfall
       throw new Error(
@@ -367,11 +435,7 @@ export async function* sendTurn(
           : `上下文压缩的摘要未完成${shortfall ? `（${shortfall}）` : ''}，${over}。`,
       )
     }
-    const payload = payloadSnapshotOf(
-      turn.req,
-      run.density.video,
-      mediaCapabilitiesOf(run.adapter, run),
-    )
+    const { payload } = prepared
     openRequest(
       host,
       run,
@@ -396,8 +460,7 @@ export async function* sendTurn(
     try {
       release = await sendLimiter.acquire(sendLane(adapter), input.signal)
       // 同一次适配器调用可续接多个 HTTP 请求，发送时读取对应的新请求号。
-      const request =
-        host.deps.providerName === CLOUD_PROVIDER ? { ...turn.req, cloudAttempt } : turn.req
+      const request = run.cloud ? { ...prepared.request, cloudAttempt } : prepared.request
       const opened = await host.openStream(run, request)
       sent = opened.media
       yield markSent(run, turn, resends)
@@ -479,76 +542,19 @@ export async function* sendTurn(
         !turn.assistantText &&
         !turn.calls.length
       ) {
-        bodyOverflow = true
-        const providerParam = pe?.detail?.providerParam
-        if (
-          typeof providerParam === 'string' &&
-          /^input\[\d+\]/.test(providerParam) &&
-          deferOversized(host, run, turn, true)
-        ) {
-          recordDecision('resend')
-          continue
-        }
-        /*
-         * 请求体超限的恢复顺序：先按原尺寸重新压缩全部图片，再按预算将已答复图片缩小为缩略图，最后压缩历史。
-         * 重新压缩不改变图片尺寸与消息结构，请求前缀得以跨请求复用；每步仅在预计节省字节大于 0 时执行并重发，
-         * 仍被拒绝时才进入下一步。重新压缩不改变图片尺寸，token 数不变；缩略图只减小图片尺寸，token 数不高于原请求，
-         * 沿用锚点只会偏高。两步不清除 `run.anchor`：已有 provider 锚点仍然有效，回退到本地估算在图片较多的请求上
-         * 会明显偏低（2026-12 图片样本 的 479 张图请求估算 236,860，云端计入 479,051）。
-         */
-        const recompressCaps = mediaCapabilitiesOf(run.adapter, {
-          density: run.density,
-          imagesRejected: run.imagesRejected,
-          videosRejected: run.videosRejected,
-          audioRejected: run.audioRejected,
-          mediaRecovery: { level: 'recompress' },
-          deferredInputs: run.deferredInputs,
-        })
-        if (!run.mediaRecovery) {
-          const baseCaps = mediaCapabilitiesOf(run.adapter, run)
-          const saved = turn.req.messages.reduce(
-            (n, m) => n + mediaBytes(m, baseCaps) - mediaBytes(m, recompressCaps),
-            0,
-          )
-          if (saved > 0) {
-            run.mediaRecovery = { level: 'recompress' }
-            turn.req = host.buildRequest(run)
-            turn.breakdown = breakdownOf(turn.req, run.density, adapter.spec)
-            recordDecision('resend')
-            continue
-          }
-        }
-        if (run.mediaRecovery?.level !== 'thumbnail') {
-          const total = turn.req.messages.reduce((n, m) => n + mediaBytes(m, recompressCaps), 0)
-          const budget = Math.floor(total / 2)
-          const { saved } = shrinkImages(turn.req.messages, recompressCaps, budget)
-          if (saved > 0) {
-            run.mediaRecovery = { level: 'thumbnail', budget }
-            turn.req = host.buildRequest(run)
-            turn.breakdown = breakdownOf(turn.req, run.density, adapter.spec)
-            recordDecision('resend')
-            continue
-          }
-        }
         const previousTurn = run.requestTurn
-        const result = yield* compactBeforeSend(host, run, turn, 'rejected')
-        if (result === 'interrupted') {
-          recordDecision('interrupted')
-          throw err
-        }
+        const recovered = yield* recoverSize(host, run, turn, prepared, { detail: pe?.detail })
         if (previousTurn !== run.requestTurn) ledger.sendIndex = 0
-        if (
-          result === 'compacted' &&
-          payloadSnapshotOf(turn.req, run.density.video, mediaCapabilitiesOf(run.adapter, run))
-            .bytes < payload.bytes
-        ) {
-          recordDecision('context_compaction')
+        if (recovered) {
+          recordDecision(recovered.decision)
+          retry = recovered.prepared
           continue
         }
-        if (deferOversized(host, run, turn)) {
-          recordDecision('resend')
-          continue
-        }
+        recordDecision(input.signal.aborted ? 'interrupted' : 'not_retryable')
+        yield* abandonThinking(run, turn)
+        if (serializationOverflow)
+          throw ProviderError.oversized(adapter.kind, '请求体过大，无法序列化，未发送')
+        throw err
       }
 
       if (code === 'context_overflow' && pe?.capacity && !run.overflowRecovered) {

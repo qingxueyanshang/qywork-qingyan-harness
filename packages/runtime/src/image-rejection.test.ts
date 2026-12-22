@@ -14,6 +14,7 @@ import { expect, test } from 'bun:test'
 import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { deflateSync } from 'node:zlib'
 import type { AgentEvent, Attachment, ConversationId } from '@qywork/core'
 import {
   ContentStore,
@@ -169,7 +170,7 @@ async function harness(respond: (body: string) => Response, relay: Relay = OPENA
     store.close()
     await provider.stop(true)
   }
-  return { bodies, store, ask, runs, close }
+  return { bodies, store, ask, runs, close, workspaceRoot }
 }
 
 function finished(events: AgentEvent[]) {
@@ -377,12 +378,28 @@ test('新会话实例的首笔请求沿用同一会话上次被接受的图片�
     return text('完成')
   })
   try {
+    // 无压缩存储的 64 × 64 RGB 图片，转为 JPEG 后体积更小。
+    const chunk = (type: string, data: Buffer) => {
+      const body = Buffer.concat([Buffer.from(type), data])
+      const out = Buffer.alloc(body.length + 8)
+      out.writeUInt32BE(data.length)
+      body.copy(out, 4)
+      out.writeUInt32BE(Bun.hash.crc32(body) >>> 0, body.length + 4)
+      return out
+    }
+    const png = Buffer.concat([
+      Buffer.from('89504e470d0a1a0a', 'hex'),
+      chunk('IHDR', Buffer.from('00000040000000400802000000', 'hex')),
+      chunk('IDAT', deflateSync(Buffer.alloc(64 * (1 + 64 * 3)), { level: 0 })),
+      chunk('IEND', Buffer.alloc(0)),
+    ])
+    await writeFile(join(h.workspaceRoot, 'shot.png'), png)
     const events = await h.ask('检查图片', [
       {
         name: 'shot.png',
         path: 'shot.png',
         type: 'image',
-        size: PNG_1X1.length,
+        size: png.length,
         mime: 'image/png',
       },
     ])
@@ -394,16 +411,19 @@ test('新会话实例的首笔请求沿用同一会话上次被接受的图片�
       [{ level: 'recompress' }],
     ])
     expect(h.bodies.map(hasImage)).toEqual([true, true, true])
+    expect(h.bodies[0]).toContain(png.toString('base64'))
+    expect(h.bodies[1]).toContain('data:image/jpeg;base64,')
+    expect(h.bodies[1]!.length).toBeLessThan(h.bodies[0]!.length)
   } finally {
     await h.close()
   }
 }, 20_000)
 
-test('附件超限后仅传路径和大小，模型可再次读取同一文件且不重复投递旧附件', async () => {
+test('不能缩小的附件超限时明确失败，下一轮仍发送原附件', async () => {
   let n = 0
   const h = await harness(() => {
-    if (n++ < 2) return Response.json({ error: { message: 'request too large' } }, { status: 413 })
-    if (n === 3) return toolCall('reopen')
+    if (n++ === 0)
+      return Response.json({ error: { message: 'request too large' } }, { status: 413 })
     return text('完成')
   })
   try {
@@ -416,13 +436,12 @@ test('附件超限后仅传路径和大小，模型可再次读取同一文件�
         mime: 'image/png',
       },
     ])
-    expect(finished(events)?.status).toBe('done')
-    expect(h.bodies.map(hasImage)).toEqual([true, true, false, true])
-    expect(h.bodies[2]).toContain('请按原要求检查')
-    expect(h.bodies[2]).toContain('shot.png')
-    expect(h.bodies[2]).toContain(`${PNG_1X1.length} 字节`)
-    expect(h.bodies[2]).toContain('请求体过大')
-    expect(h.bodies[3]?.split(PNG_1X1.toString('base64'))).toHaveLength(2)
+    expect(finished(events)?.status).toBe('failed')
+    expect(h.runs()[0]!.errorMessage).toContain('413')
+    expect(h.bodies.map(hasImage)).toEqual([true])
+    expect(finished(await h.ask('继续'))?.status).toBe('done')
+    expect(h.bodies[1]).toContain('请按原要求检查')
+    expect(h.bodies[1]?.split(PNG_1X1.toString('base64'))).toHaveLength(2)
     expect(events.filter((e) => e.type === 'compaction' && e.phase !== 'started')).toHaveLength(1)
   } finally {
     await h.close()
@@ -450,26 +469,20 @@ test('读取文本超限后返回读取范围指引，保留用户指令和工�
   }
 }, 20_000)
 
-test('流内请求体超限后按原调用编号报告读取未送达，后续读取仍可发送图片', async () => {
+test('流内请求体超限与摘要失败后不移除图片，保留接口原文', async () => {
   const script = [
     () => toolCall('one'),
     () => sse([{ error: { code: 'request_too_large', message: 'image payload too large' } }]),
-    () => Response.json({ error: { message: 'request too large' } }, { status: 413 }),
     () => Response.json({ error: { message: 'summary too large' } }, { status: 413 }),
-    () => toolCall('two'),
-    () => text('完成'),
   ]
   const h = await harness(() => script.shift()?.() ?? text('结束'))
   try {
     const events = await h.ask('检查')
-    expect(finished(events)?.status).toBe('done')
-    expect(h.bodies.map(hasImage)).toEqual([false, true, true, false, false, true])
-    expect(h.bodies[3]).toContain('交接摘要')
-    expect(h.bodies[4]).toContain('one')
-    expect(h.bodies[4]).toContain('delivery_error')
-    expect(h.bodies[4]).toContain('请求体过大')
-    expect(h.bodies[4]).not.toContain('此前已随请求发送')
-    expect(h.bodies[5]).toContain('two')
+    expect(finished(events)?.status).toBe('failed')
+    expect(h.runs()[0]!.errorMessage).toContain('image payload too large')
+    expect(h.bodies.map(hasImage)).toEqual([false, true, false])
+    expect(h.bodies[2]).toContain('交接摘要')
+    expect(h.bodies.join('')).not.toContain('delivery_error')
   } finally {
     await h.close()
   }
@@ -488,13 +501,13 @@ test('带图片的请求被 413 拒绝时不按接口拒绝图片处理', async 
   try {
     const events = await h.ask('看图')
     expect(finished(events)?.status).toBe('failed')
-    expect(h.bodies.map(hasImage)).toEqual([false, true, true, false, false])
-    expect(h.bodies[3]).toContain('交接摘要')
-    expect(h.bodies[4]).toContain('请求体过大')
+    expect(h.bodies.map(hasImage)).toEqual([false, true, false])
+    expect(h.bodies[2]).toContain('交接摘要')
+    expect(h.runs()[0]!.errorMessage).toContain('413')
     const decisions = listProviderRequests(h.store, h.runs()[0]!.id)
       .filter((r) => r.status === 'rejected' && r.purpose === 'turn')
       .map((r) => r.diagnostic?.retry?.decision)
-    expect(decisions).toEqual(['resend', 'resend', 'not_retryable'])
+    expect(decisions).toEqual(['not_retryable'])
     expect(
       conversationRejectsImages(h.store, h.runs()[0]!.conversationId, 'relay', 'claude-opus-5-5'),
     ).toBe(false)

@@ -1,15 +1,15 @@
 /**
- * 覆盖范围：`loop/request.ts` 的 `thumbnailBlockBytes` 与 `recompressBlockBytes` 估算，
- * 以及 `payloadSnapshotOf`、`inlineBytesExceed`、`mediaBytes`、`thumbnailBytes`、`shrinkImages` 对它的共用。
+ * 覆盖范围：`loop/request.ts` 的缩略图预算、实际编码后的内联预检与请求账读数。
  */
 import { describe, expect, test } from 'bun:test'
 import type { ChatRequest, ContentBlock, WireMessage } from '@qywork/ai'
-import { THUMBNAIL_EDGE } from '@qywork/ai'
+import { CLOUD_MAX_REQUEST_BYTES, THUMBNAIL_EDGE } from '@qywork/ai'
 import {
   type InputMediaCapabilities,
   inlineBytesExceed,
   mediaBytes,
   payloadSnapshotOf,
+  prepareImages,
   shrinkImages,
   thumbnailBytes,
 } from './request.ts'
@@ -79,11 +79,9 @@ describe('缩略图单块估算', () => {
 
   test('同一输入重复估算结果相同，与缩略图缓存无关', () => {
     const message = imageMessage(1_000_000, { width: 1470, height: 1088 }, true)
-    const first = payloadSnapshotOf(req([message]), null, THUMBNAIL)
-    const second = payloadSnapshotOf(req([message]), null, THUMBNAIL)
-    expect(second).toEqual(first)
-    expect(thumbnailBytes(message, THUMBNAIL)).toBe(165_000)
-    expect(payloadSnapshotOf(req([message]), null, THUMBNAIL)).toEqual(first)
+    const first = thumbnailBytes(message, THUMBNAIL)
+    expect(first).toBe(165_000)
+    expect(thumbnailBytes(message, THUMBNAIL)).toBe(first)
   })
 
   test('base64 图片按文件头尺寸估算，未设置恢复级别时字节数与指纹不变', () => {
@@ -95,20 +93,18 @@ describe('缩略图单块估算', () => {
       thumbnail: true,
     }
     const message: WireMessage = { role: 'tool', toolCallId: 'c1', content: [block] }
-    const plain = payloadSnapshotOf(req([message]), null, PLAIN)
-    expect(plain).toEqual(payloadSnapshotOf(req([message])))
+    const plain = payloadSnapshotOf(req([message]))
+    expect(plain.bytes).toBeGreaterThan(data.length)
     expect(mediaBytes(message, PLAIN)).toBe(300_000)
-    const thumbnail = payloadSnapshotOf(req([message]), null, THUMBNAIL)
-    const estimate = Math.ceil(768 * Math.round((1088 * 768) / 1470) * 0.37)
-    expect(thumbnail.bytes - plain.bytes).toBe(b64(estimate) - data.length)
-    expect(payloadSnapshotOf(req([message]), null, THUMBNAIL)).toEqual(thumbnail)
+    expect(mediaBytes(message, THUMBNAIL)).toBe(
+      Math.ceil(768 * Math.round((1088 * 768) / 1470) * 0.37),
+    )
   })
 
-  test('inlineBytesExceed 计入缩略图的估算字节，不再跳过缩略图', () => {
+  test('资源引用按实际内联字节预检，不以缩略图估算值代替', () => {
     const message = imageMessage(1_000_000, { width: 1470, height: 1088 }, true)
-    const estimated = b64(165_000)
-    expect(inlineBytesExceed([message], THUMBNAIL, estimated - 1)).toBe(true)
-    expect(inlineBytesExceed([message], THUMBNAIL, estimated)).toBe(false)
+    expect(inlineBytesExceed([message], THUMBNAIL, b64(1_000_000) - 1)).toBe(true)
+    expect(inlineBytesExceed([message], THUMBNAIL, b64(1_000_000))).toBe(false)
   })
 
   test('shrinkImages 的 saved 与预算判断使用同一缩略图估算', () => {
@@ -141,33 +137,48 @@ describe('缩略图单块估算', () => {
     )
     // 尺寸未知时取原图，不低于重新压缩后的发送字节。
     expect(mediaBytes(imageMessage(300_000, null), RECOMPRESS)).toBe(300_000)
-    // 同一输入多次估算与指纹相同。
-    const first = payloadSnapshotOf(req([large]), null, RECOMPRESS)
-    expect(payloadSnapshotOf(req([large]), null, RECOMPRESS)).toEqual(first)
-    // 未设置恢复级别时普通请求的字节数与指纹不变。
     expect(mediaBytes(large, PLAIN)).toBe(1_000_000)
-    expect(payloadSnapshotOf(req([large]), null, PLAIN)).toEqual(payloadSnapshotOf(req([large])))
     expect(mediaBytes(large, PLAIN)).toBe(
       mediaBytes(imageMessage(1_000_000, { width: 1470, height: 1088 }), PLAIN),
     )
   })
 
-  test('inlineBytesExceed 与 base64 指纹计入重新压缩估算', () => {
-    const large = imageMessage(1_000_000, { width: 1470, height: 1088 })
-    const estimated = b64(600_000)
-    expect(inlineBytesExceed([large], RECOMPRESS, estimated - 1)).toBe(true)
-    expect(inlineBytesExceed([large], RECOMPRESS, estimated)).toBe(false)
-    const data = pngBase64(1470, 1088, 1_000_000)
-    const block: ContentBlock = {
-      type: 'image',
-      mimeType: 'image/png',
-      source: { kind: 'base64', data },
+  test('256 MiB 预检和请求账使用实际编码结果，覆盖估算偏高与透明图偏低', async () => {
+    const { PhotonImage } = await import('@silvia-odwyer/photon-node')
+    const pixels = new Uint8Array(1200 * 900 * 4)
+    let seed = 1234
+    for (let i = 0; i < pixels.length; i++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+      pixels[i] = i % 4 === 3 ? 255 : seed >>> 24
     }
-    const message: WireMessage = { role: 'tool', toolCallId: 'c1', content: [block] }
-    const plain = payloadSnapshotOf(req([message]), null, PLAIN)
-    const recompress = payloadSnapshotOf(req([message]), null, RECOMPRESS)
-    const original = Math.floor((data.length * 3) / 4)
-    const estimate = Math.max(Math.ceil(original * 0.6), Math.ceil(1470 * 1088 * 0.336))
-    expect(recompress.bytes - plain.bytes).toBe(b64(Math.min(original, estimate)) - data.length)
+    for (const transparent of [false, true]) {
+      pixels[3] = transparent ? 0 : 255
+      const image = new PhotonImage(pixels, 1200, 900)
+      const data = Buffer.from(image.get_bytes()).toString('base64')
+      image.free()
+      const message: WireMessage = {
+        role: 'user',
+        content: [{ type: 'image', mimeType: 'image/png', source: { kind: 'base64', data } }],
+      }
+      const count = transparent ? 60 : 100
+      expect(b64(mediaBytes(message, RECOMPRESS)) * count > CLOUD_MAX_REQUEST_BYTES).toBe(
+        !transparent,
+      )
+      const prepared = await prepareImages(req([message]), RECOMPRESS, null, null)
+      const sent = prepared.messages[0]!
+      const block = Array.isArray(sent.content) && sent.content[0]
+      if (!block || block.type !== 'image' || block.source.kind !== 'base64')
+        throw new Error('缺少图片')
+      const encoded = block.source.data.length
+      expect(encoded * count > CLOUD_MAX_REQUEST_BYTES).toBe(transparent)
+      expect(inlineBytesExceed(Array(count).fill(sent), RECOMPRESS, CLOUD_MAX_REQUEST_BYTES)).toBe(
+        transparent,
+      )
+      expect(payloadSnapshotOf(prepared).bytes).toBe(
+        Buffer.byteLength(JSON.stringify([[], [sent], []])),
+      )
+      expect(inlineBytesExceed([sent], RECOMPRESS, encoded)).toBe(false)
+      expect(inlineBytesExceed([sent], RECOMPRESS, encoded - 1)).toBe(true)
+    }
   })
 })

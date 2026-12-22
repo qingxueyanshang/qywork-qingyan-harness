@@ -79,6 +79,12 @@ import { isVideoCall, mediaError, ResponsesMedia } from './openai-responses-medi
 import { fingerprintWireBody } from './prefix-fingerprint.ts'
 import { collectToolCalls } from './tool-calls.ts'
 
+interface VideoContinuation {
+  output: Record<string, unknown>[]
+  calls: Record<string, unknown>[]
+  remainingBytes: number
+}
+
 export class OpenAIResponsesAdapter implements LlmAdapter {
   readonly kind = 'openai_responses' as const
   // Responses 协议有原生的 reasoning 字段（含 effort），但是否发送按该模型的参数格式判定：
@@ -126,7 +132,31 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
     const body = this.buildBody(req, media)
     let continuation = false
     for (;;) {
-      const next = yield* this.streamResponse(req, body, continuation, media.hasVideo)
+      let next: VideoContinuation | null
+      try {
+        next = yield* this.streamResponse(req, body, continuation, media.hasVideo)
+      } catch (err) {
+        // input 包含开发者指令、推理和工具条目，不能按消息下标定位。续接时前一笔已接受原输入。
+        if (!continuation && err instanceof ProviderError && err.requestTooLarge && err.detail) {
+          const param = err.detail.providerParam
+          const index = typeof param === 'string' && /^input\[(\d+)\](?:\.output)?$/.exec(param)
+          const item = index && body.input[Number(index[1])]
+          if (
+            item &&
+            item.type === 'function_call_output' &&
+            typeof item.output === 'string' &&
+            typeof item.call_id === 'string'
+          ) {
+            const matches = req.messages.filter(
+              (m) => m.role === 'tool' && m.toolCallId === item.call_id,
+            )
+            const result = matches[0]
+            if (matches.length === 1 && result?._record && result.content === item.output)
+              err.detail.rejectedToolRecord = result._record
+          }
+        }
+        throw err
+      }
       if (!next) return
       await media.appendResults(
         body.input,
@@ -145,15 +175,7 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
     body: Record<string, unknown>,
     continuation: boolean,
     hasVideo: boolean,
-  ): AsyncGenerator<
-    ProviderEvent,
-    {
-      output: Record<string, unknown>[]
-      calls: Record<string, unknown>[]
-      remainingBytes: number
-    } | null,
-    unknown
-  > {
+  ): AsyncGenerator<ProviderEvent, VideoContinuation | null, unknown> {
     const payload = JSON.stringify({ ...body, stream: true })
     const requestBytes = hasVideo ? Buffer.byteLength(payload) : 0
     if (requestBytes > this.maxRequestBytes)

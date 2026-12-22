@@ -714,7 +714,7 @@ describe('缩略图级的图片标记', () => {
     expect(await send()).toEqual(first)
   })
 
-  test('原图无法解码时替换为说明', async () => {
+  test('缩略图无法解码时仍保留原图', async () => {
     const message: WireMessage = {
       role: 'tool',
       toolCallId: 'c1',
@@ -730,8 +730,9 @@ describe('缩略图级的图片标记', () => {
     }
     const out = await materialize(req([message]), media(true), null)
     expect((out.messages[0]!.content as ContentBlock[])[1]).toEqual({
-      type: 'text',
-      text: '［图片：无法生成缩略图，此图片未发送］',
+      type: 'image',
+      mimeType: 'image/png',
+      source: { kind: 'base64', data: 'QUJD' },
     })
   })
 })
@@ -918,8 +919,8 @@ describe('缩略图级恢复', () => {
     expect(json).not.toContain('"type":"video"')
     expect(json).toContain('audio_omitted')
     expect(json).toContain('images_omitted')
-    expect(payloadSnapshotOf(req(condensed), undefined, CAPS).bytes).toBeLessThan(
-      payloadSnapshotOf(req(before), undefined, CAPS).bytes,
+    expect(payloadSnapshotOf(req(condensed)).bytes).toBeLessThan(
+      payloadSnapshotOf(req(before)).bytes,
     )
   })
 
@@ -973,7 +974,6 @@ test('正文库引用与等价的 base64 计入相同的媒体字节与请求体
   expect(mediaBytes(stored, caps)).toBe(bytes)
   expect(mediaBytes(inline, caps)).toBe(bytes)
   expect(payloadSnapshotOf(req([stored])).bytes).toBe(payloadSnapshotOf(req([inline])).bytes)
-  expect(payloadSnapshotOf(req([stored]), null, caps)).toEqual(payloadSnapshotOf(req([stored])))
 })
 
 test('移出说明提供历史回查地址，不将固定字节数表述为普通请求的图片限制', () => {

@@ -98,7 +98,7 @@ test('音频单段时长、含前缀的 data URL 与累计解码字节分别限�
   expect(content[2]).toBe(audio)
 })
 
-test('客户端引用的视频不受内联上限影响，音频换出保留同条图片、视频与读取指引', async () => {
+test('客户端引用的视频不受内联上限影响，超限恢复保留同条音频、图片与视频', async () => {
   const root = await mkdtemp(join(tmpdir(), 'qywork-mixed-'))
   const path = join(root, 'v.mp4')
   const pic = join(root, 'pic.png')
@@ -147,11 +147,7 @@ test('客户端引用的视频不受内联上限影响，音频换出保留同�
     replay: reasoningReplay(spec),
     envelope: '',
   })
-  expect(tooLarge.messages[0]!.content).toEqual([
-    { type: 'text', text: expect.stringContaining('请求体过大') },
-    video,
-    image,
-  ])
+  expect(tooLarge.messages[0]!.content).toEqual([audio, video, image])
   const { messages } = assembleMessages([user, { role: 'assistant', content: '完成' }], (m) => m, {
     caps,
     definitions: null,

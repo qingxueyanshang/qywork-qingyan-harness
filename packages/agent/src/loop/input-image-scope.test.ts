@@ -2,7 +2,7 @@
  * 工具图片与附件图片在后续请求中的保留范围。
  *
  * 覆盖范围：`loop/index.ts` 的 `buildRequest` 媒体去留（媒体只在历史压缩的收纳中移出），
- * `loop/oversized.ts` 的 `deferLatestInputs` 与 `loop/attempt.ts` 中带 `input[N]` 的 413 分支，
+ * `loop/oversized.ts` 的 `deferRead` 与 Responses 协议中带 `input[N]` 的 413 分支，
  * 以及它与 `materialize` 能力过滤、`compaction.ts` 收纳的先后关系；正文库引用形态的工具图片只在发送前读取保留的那些，
  * 轮内的工具消息由 `settleTool` 返回的记录生成（`loop/tool-wave.ts`）。
  *
@@ -21,13 +21,14 @@ import type {
   WireToolCall,
 } from '@qywork/ai'
 import {
+  buildAdapter,
   CLOUD_MAX_REQUEST_BYTES,
   DEFAULT_DENSITY,
   estimateRequest,
   lookupModel,
   ProviderError,
 } from '@qywork/ai'
-import { CLOUD_PROVIDER } from '@qywork/core'
+import { type AgentEvent, CLOUD_PROVIDER } from '@qywork/core'
 import { type CompactionOutcome, condenseMessage, IMAGES_OMITTED } from '../compaction.ts'
 import { AgentLoop } from '../index.ts'
 import type { SinkPort, ToolContextBase } from '../registry.ts'
@@ -205,7 +206,7 @@ async function askOnce(
   registry = new ToolRegistry(),
   anchor?: RunInput['anchor'],
   mediaRecovery?: RunInput['mediaRecovery'],
-): Promise<void> {
+): Promise<AgentEvent[]> {
   const loop = new AgentLoop({
     adapter,
     registry,
@@ -223,7 +224,8 @@ async function askOnce(
         }
       : {}),
   })
-  for await (const _ of loop.run({
+  const events: AgentEvent[] = []
+  for await (const event of loop.run({
     compactPercent: 80,
     runId: runId as never,
     history,
@@ -231,8 +233,9 @@ async function askOnce(
     ...(anchor ? { anchor } : {}),
     mediaRecovery,
   })) {
-    // 断言针对适配器收到的请求。
+    events.push(event)
   }
+  return events
 }
 
 function imagesIn(req: ChatRequest | undefined): string[] {
@@ -370,39 +373,25 @@ test('没有请求体拒绝时，四批共十一兆字节的图片全部按原�
   expect(imagesIn(adapter.seen[0]).map(tagOf)).toEqual(['one', 'two', 'three', 'four'])
 })
 
-test('实际 413 后先重新压缩全部图片；连续拒绝时不再无限重发', async () => {
-  for (const alwaysReject of [false, true]) {
-    const adapter = capturingAdapter()
-    const next = adapter.stream.bind(adapter)
-    let attempts = 0
-    adapter.stream = async function* (req) {
-      attempts++
-      if (attempts === 1 || alwaysReject) {
-        adapter.seen.push(req)
-        throw new ProviderError({
-          provider: 'anthropic_messages',
-          status: 413,
-          code: 'invalid_request',
-          message: 'Request Entity Too Large',
-        })
-      }
-      yield* next(req)
+test('图片无法解码时不以空图或相同请求重试，保留 413 失败', async () => {
+  const adapter = capturingAdapter()
+  adapter.stream = async function* (req) {
+    adapter.seen.push(req)
+    yield {
+      type: 'request_prepared',
+      measuredInputTokens: estimateRequest(req, adapter.spec.density),
     }
-    await askOnce(
-      adapter,
-      persistence(),
-      [USER, ...bigWave('pr_one', 'one', 1.2), ...bigWave('pr_two', 'two', 1.2)],
-      'rn_recovery',
-    )
-    expect(attempts).toBe(alwaysReject ? 4 : 2)
-    if (alwaysReject) {
-      expect(imagesIn(adapter.seen[3])).toEqual([])
-      expect(JSON.stringify(adapter.seen[3]?.messages)).toContain('请求体过大')
-    }
-    expect(imagesIn(adapter.seen[0]).map(tagOf)).toEqual(['one', 'two'])
-    expect(imagesIn(adapter.seen[1]).map(tagOf)).toEqual(['one', 'two'])
-    expect(JSON.stringify(adapter.seen[1]?.messages)).not.toContain('images_reduced')
+    throw rejecting(undefined)
   }
+  const events = await askOnce(
+    adapter,
+    persistence(),
+    [USER, ...bigWave('pr_one', 'one', 1.2), ...bigWave('pr_two', 'two', 1.2)],
+    'rn_recovery',
+  )
+  expect(events.at(-1)).toMatchObject({ type: 'run.finished', status: 'failed' })
+  expect(adapter.seen).toHaveLength(1)
+  expect(imagesIn(adapter.seen[0]).map(tagOf)).toEqual(['one', 'two'])
 })
 
 /** 附件图片与工具图片共用同一预算：在上限内时历史轮次的附件仍保留在请求中。 */
@@ -521,7 +510,7 @@ test('正文库中的工具图片：发送前只读取请求中保留的图片',
   expect(sent.some((b) => b.type !== 'text' && b.source.kind === 'resource')).toBe(false)
 })
 
-test('内置请求按编码后大小预检；压缩未完成时，超限引用不展开且工具状态与地址保留', async () => {
+test('内置请求压缩未完成时，超限引用不替换为成功说明，不发送主请求', async () => {
   expect(CLOUD_MAX_REQUEST_BYTES).toBe(256 * 1024 * 1024)
   const id = 'rn_over'
   const sink = blobSink(new Map())
@@ -550,15 +539,12 @@ test('内置请求按编码后大小预检；压缩未完成时，超限引用�
     signal: new AbortController().signal,
   }))
     events.push(event)
-  expect(events.at(-1)).toMatchObject({ type: 'run.finished', status: 'done' })
+  expect(events.at(-1)).toMatchObject({ type: 'run.finished', status: 'failed' })
   expect(events.filter((e) => e.type === 'compaction' && e.phase === 'failed')).toHaveLength(1)
-  expect(sink.reads).toEqual([])
-  expect(adapter.seen).toHaveLength(1)
-  const tool = adapter.seen[0]!.messages.at(-1)!
-  expect(tool.toolCallId).toBe('file')
-  expect(JSON.stringify(tool.content)).toContain('请求体过大')
-  expect(JSON.stringify(tool.content)).toContain('success')
-  expect(JSON.stringify(tool.content)).toContain('r:s')
+  expect(events).toContainEqual(
+    expect.objectContaining({ type: 'run.error', message: expect.stringContaining('256 MB') }),
+  )
+  expect(adapter.seen).toHaveLength(0)
   expect(JSON.stringify(result.content)).toContain('rs_large')
 })
 
@@ -727,7 +713,7 @@ function rejecting(param: string | undefined) {
   })
 }
 
-test('带 input[N] 的 413 只替换最新未回答输入，不压缩且历史媒体保留', async () => {
+test('其他协议没有可验证的 input 下标，不能替换最新一批图片', async () => {
   const adapter = capturingAdapter()
   const next = adapter.stream.bind(adapter)
   let attempts = 0
@@ -753,53 +739,161 @@ test('带 input[N] 的 413 只替换最新未回答输入，不压缩且历史�
       },
     },
   )
-  expect(summaries).toBe(0)
-  expect(attempts).toBe(2)
+  expect(summaries).toBe(1)
+  expect(attempts).toBe(1)
   expect(imagesIn(adapter.seen[0])).toEqual(['FIRSTA', 'FIRSTB', 'SECONDA', 'SECONDB'])
-  expect(imagesIn(adapter.seen[1])).toEqual(['FIRSTA', 'FIRSTB'])
-  expect(JSON.stringify(adapter.seen[1]?.messages)).toContain('请求体过大')
 })
 
-test('带 input[N] 的 413 也替换最新的读取类工具结果', async () => {
-  const adapter = capturingAdapter()
-  const next = adapter.stream.bind(adapter)
-  let attempts = 0
-  adapter.stream = async function* (req) {
-    attempts++
-    if (attempts === 1) {
-      adapter.seen.push(req)
-      throw rejecting('input[8]')
-    }
-    yield* next(req)
-  }
-  const read: WireMessage = {
+test('Responses 按实际 input 条目定位本批大文本，保留同批图片和其他读取结果', async () => {
+  const text = (id: string, content: string): WireMessage => ({
     role: 'tool',
-    toolCallId: 'read_new',
+    toolCallId: id,
+    _record: `r:${id}`,
     content: JSON.stringify({
-      call_id: 'read_new',
       tool: 'read_file',
       status: 'success',
       executed: true,
-      result: { content: '很长的读取结果' },
+      result: { content },
     }),
-    _record: 'st_read_new',
-    _group: 'executionRecords',
-    _batch: 'pr_new',
+  })
+  const calls = (ids: string[]): WireMessage => ({
+    role: 'assistant',
+    content: '读取文件',
+    toolCalls: ids.map((id) => ({ id, name: 'read_file', arguments: { path: id } })),
+  })
+  const history = [
+    USER,
+    calls(['old']),
+    text('old', '历史'.repeat(500)),
+    calls(['a', 'b', 'short', 'pic']),
+    text('a', '第一份'.repeat(800)),
+    text('b', '第二份'.repeat(500)),
+    text('short', '短文本'),
+    shot('pic', 'pr_new', (await photoSet())[0]!, 'image/jpeg'),
+  ]
+  for (const target of ['b', 'short', 'old', 'pic', 'missing']) {
+    const bodies: { call_id?: string; type: string; output?: unknown }[][] = []
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(request) {
+        const { input } = (await request.json()) as { input: (typeof bodies)[number] }
+        bodies.push(input)
+        if (bodies.length === 1) {
+          const index =
+            target === 'missing'
+              ? 99
+              : input.findIndex((i) => i.type === 'function_call_output' && i.call_id === target)
+          return Response.json(
+            { error: { message: 'request too large', param: `input[${index}]` } },
+            { status: 413 },
+          )
+        }
+        const events = [
+          { type: 'response.output_text.delta', delta: '完成' },
+          { type: 'response.completed', response: { status: 'completed', output: [] } },
+        ]
+        return new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(''), {
+          headers: { 'content-type': 'text/event-stream' },
+        })
+      },
+    })
+    try {
+      const adapter = buildAdapter({
+        kind: 'openai_responses',
+        model: 'gpt-6.3-astra',
+        apiKey: '',
+        baseUrl: `http://127.0.0.1:${server.port}/v1`,
+      })
+      const events = await askOnce(adapter, persistence(), history, `rn_param_${target}`)
+      expect(events.at(-1)).toMatchObject({ type: 'run.finished', status: 'done' })
+      expect(bodies).toHaveLength(2)
+      const outputs = bodies.map((items) =>
+        Object.fromEntries(
+          items.filter((i) => i.type === 'function_call_output').map((i) => [i.call_id, i.output]),
+        ),
+      )
+      for (const id of ['old', 'a', 'short']) expect(outputs[1]![id]).toBe(outputs[0]![id])
+      if (target === 'b') {
+        expect(outputs[1]!.b).toContain('读取结果未送达')
+        expect(outputs[1]!.pic).toEqual(outputs[0]!.pic)
+      } else {
+        expect(outputs[1]!.b).toBe(outputs[0]!.b)
+        expect(JSON.stringify(outputs[1]!.pic)).toContain('input_image')
+        expect(JSON.stringify(outputs[1]!.pic).length).toBeLessThan(
+          JSON.stringify(outputs[0]!.pic).length,
+        )
+      }
+    } finally {
+      await server.stop(true)
+    }
   }
-  await askOnce(
+}, 20_000)
+
+test('音视频不占缩略图预算，连续 413 且压缩跳过时保留三类媒体并失败', async () => {
+  const photo = (await photoSet())[0]!
+  const audio = Buffer.alloc(3 * 1024 * 1024, 1).toString('base64')
+  const video = Buffer.alloc(1024 * 1024, 2).toString('base64')
+  const mixed: WireMessage = {
+    role: 'user',
+    content: [
+      { type: 'image', mimeType: 'image/jpeg', source: { kind: 'base64', data: photo } },
+      {
+        type: 'audio',
+        mimeType: 'audio/wav',
+        source: { kind: 'base64', data: audio },
+        meta: { seconds: 30, bytes: 3 * 1024 * 1024 },
+      },
+      { type: 'video', mimeType: 'video/mp4', source: { kind: 'base64', data: video }, meta: null },
+    ],
+  }
+  const spec = lookupModel('glm-5.3-flashx', 'openai_chat_completions')
+  const seen: ChatRequest[] = []
+  const adapter: LlmAdapter = {
+    kind: 'openai_chat_completions',
+    transmits: { effort: false, audio: true, video: true },
+    spec: {
+      ...spec,
+      vision: true,
+      video: true,
+      audio: true,
+      density: {
+        ...spec.density,
+        audio: lookupModel('gpt-6.3-astra', 'openai_responses').density.audio!,
+      },
+    },
+    async *stream(req) {
+      seen.push(req)
+      yield { type: 'request_prepared', measuredInputTokens: estimateRequest(req, spec.density) }
+      throw rejecting(undefined)
+    },
+  }
+  const events = await askOnce(
     adapter,
     persistence(),
-    [USER, ...wave('pr_old', 'first'), callsMessage('pr_new', ['read_new']), read],
-    'rn_param_read',
-    {
-      project: (messages) => messages,
-      run: async () => ({ status: 'skipped', reasonCode: 'nothing_to_fold' }),
-    },
+    [mixed, { role: 'assistant', content: '已收到' }, USER],
+    'rn_mixed',
   )
-  expect(attempts).toBe(2)
-  expect(imagesIn(adapter.seen[1])).toEqual(['FIRSTA', 'FIRSTB'])
-  const latest = adapter.seen[1]?.messages.at(-1)
-  expect(String(latest?.content)).toContain('请求体过大，读取结果未送达')
+  expect(events.at(-1)).toMatchObject({ type: 'run.finished', status: 'failed' })
+  expect(seen).toHaveLength(3)
+  expect(await dimensionsOf(imagesIn(seen[2])[0]!)).toEqual([768, THUMB_HEIGHT])
+  for (const req of seen) {
+    const content = req.messages[0]!.content
+    if (!Array.isArray(content)) throw new Error('缺少媒体')
+    expect(content.filter((b) => b.type === 'image')).toHaveLength(1)
+    for (const [type, data] of [
+      ['audio', audio],
+      ['video', video],
+    ] as const) {
+      const block = content.find((b) => b.type === type)
+      expect(
+        block &&
+          block.type !== 'text' &&
+          block.source.kind === 'base64' &&
+          block.source.data === data,
+      ).toBe(true)
+    }
+  }
 })
 
 test('不带 param 的 413 在请求没有图片时直接进入历史压缩', async () => {
@@ -971,7 +1065,7 @@ test('缩略图后再次 413 进入历史压缩；两级媒体恢复沿用已有
     headTokens: 0,
     envelopeFingerprint: null,
   }
-  await askOnce(
+  const events = await askOnce(
     adapter,
     persist,
     photoHistory(photos),
@@ -989,9 +1083,13 @@ test('缩略图后再次 413 进入历史压缩；两级媒体恢复沿用已有
   )
   expect(summaries).toBe(1)
   expect(records()).toBe(1)
-  expect(attempts).toBeGreaterThan(3)
-  expect(JSON.stringify(adapter.seen[3]?.messages)).toContain('请求体过大')
-  expect(rows.length).toBeGreaterThanOrEqual(3)
+  expect(attempts).toBe(3)
+  expect(adapter.seen.map((r) => imagesIn(r).length)).toEqual([4, 4, 4])
+  expect(events.at(-1)).toMatchObject({ type: 'run.finished', status: 'failed' })
+  expect(events).toContainEqual(
+    expect.objectContaining({ type: 'run.error', message: 'request too large' }),
+  )
+  expect(rows).toHaveLength(3)
   expect(rows[1]!.occupancyTokens).toBe(rows[0]!.occupancyTokens)
   expect(rows[2]!.occupancyTokens).toBe(rows[0]!.occupancyTokens)
   expect(compactionOccupancies).toEqual([rows[0]!.occupancyTokens!])
@@ -1052,7 +1150,7 @@ test('没有传入恢复记录的新运行从原图开始，不受其他运行�
   expect(imageBlocks(fresh.seen[0]).map((b) => b.data)).toEqual(photos)
 })
 
-test('带 param 但最新输入没有可替换内容时回到后续恢复顺序', async () => {
+test('无法定位的 input 下标按顺序重压与缩小图片，保留全部图片', async () => {
   const photos = await photoSet()
   const adapter = capturingAdapter()
   const next = adapter.stream.bind(adapter)
@@ -1074,5 +1172,7 @@ test('带 param 但最新输入没有可替换内容时回到后续恢复顺序'
     },
   })
   expect(summaries).toBe(0)
-  expect(attempts).toBeGreaterThan(2)
+  expect(attempts).toBe(3)
+  expect(adapter.seen.map((r) => imagesIn(r).length)).toEqual([4, 4, 4])
+  expect(toolImage(adapter.seen[2], 'old_0')?.envelope.images_reduced).toBeDefined()
 })

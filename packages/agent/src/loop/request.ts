@@ -208,24 +208,16 @@ function base64BytesOf(decoded: number): number {
 
 /**
  * 指纹只需区分媒体内容。不要在装配时把全部 base64 与正文拼成一个字符串，超限检查之前即可能耗尽序列化缓冲区。
- * 媒体恢复已设置时，图片块按发送形态的估算长度计入 `size.extra`。
  */
 function fingerprintContent(
   content: WireMessage['content'],
   size?: { extra: number },
-  caps?: InputMediaCapabilities,
 ): WireMessage['content'] {
   if (!Array.isArray(content)) return content
   return content.map((b) => {
     if (b.type === 'text' || b.source.kind !== 'base64') return b
     const data = Bun.hash(b.source.data).toString(36)
-    if (size) {
-      const length =
-        b.type === 'image' && caps?.mediaRecovery !== undefined
-          ? base64BytesOf(imageBlockBytes(b, caps.mediaRecovery))
-          : b.source.data.length
-      size.extra += length - data.length
-    }
+    if (size) size.extra += b.source.data.length - data.length
     return { ...b, source: { ...b.source, data } }
   })
 }
@@ -236,25 +228,20 @@ function fingerprintContent(
  * 非加密哈希已足够：它只判定两行是否为同一请求的重复，不承担安全语义。
  * 加密哈希会使每次装配多耗费数毫秒。
  *
- * `caps.mediaRecovery` 已设置时，媒体字节按发送形态估算，恢复级别一并参与哈希；
- * 未设置时序列化内容与字节数保持不变。
+ * 超限恢复传入编码后的图片，按实际字节计算，不把估算值或恢复级别写入指纹。
  */
 export function payloadSnapshotOf(
   req: ChatRequest,
   video?: VideoRule | null,
-  caps?: InputMediaCapabilities,
 ): { hash: string; bytes: number } {
   const size = { extra: 0 }
   const messages = req.messages.map((m) =>
-    Array.isArray(m.content) ? { ...m, content: fingerprintContent(m.content, size, caps) } : m,
+    Array.isArray(m.content) ? { ...m, content: fingerprintContent(m.content, size) } : m,
   )
-  const base = [req.system, messages, req.tools] as const
-  const serialized = JSON.stringify(base)
-  const recovery = caps?.mediaRecovery?.level ?? null
-  const hashInput = recovery === null ? serialized : JSON.stringify([...base, recovery])
+  const serialized = JSON.stringify([req.system, messages, req.tools])
   return {
-    hash: Bun.hash(hashInput).toString(36),
-    bytes: Buffer.byteLength(serialized) + size.extra + referenceExpansion(req, video, caps),
+    hash: Bun.hash(serialized).toString(36),
+    bytes: Buffer.byteLength(serialized) + size.extra + referenceExpansion(req, video),
   }
 }
 
@@ -263,14 +250,9 @@ export function payloadSnapshotOf(
  *
  * `requestBytes` 记录的是模型可见请求主体的大小，引用块按引用本身计时，带图请求只记录数十字节，
  * 请求体大小与响应头时间、413 拒绝之间的对照因此失效。
- * 媒体恢复已设置时图片按发送形态估算：重新压缩按 `recompressBlockBytes`，缩略图按 `thumbnailBlockBytes` 估算。
  * 客户端视频只计引用，其余路径按文件编码后的大小计；上传为地址或改为抽帧时该值是上界。
  */
-function referenceExpansion(
-  req: ChatRequest,
-  video?: VideoRule | null,
-  caps?: InputMediaCapabilities,
-): number {
+function referenceExpansion(req: ChatRequest, video?: VideoRule | null): number {
   let extra = 0
   for (const m of req.messages) {
     if (typeof m.content === 'string' || !m.content) continue
@@ -285,8 +267,7 @@ function referenceExpansion(
             ? b.source.bytes
             : (b.meta?.bytes ?? null)
       if (original === null) continue
-      const bytes = b.type === 'image' ? imageBlockBytes(b, caps?.mediaRecovery) : original
-      extra += BASE64_SOURCE_FRAME + base64BytesOf(bytes) - JSON.stringify(b.source).length
+      extra += BASE64_SOURCE_FRAME + base64BytesOf(original) - JSON.stringify(b.source).length
     }
   }
   return extra
@@ -756,7 +737,12 @@ type ImageBlock = Extract<ContentBlock, { type: 'image' }>
  * 图片块的原图解码字节数；无法读取的文件与非内联来源记 0。
  */
 function imageOriginalBytes(b: ImageBlock): number {
-  if (b.source.kind === 'base64') return Math.floor((b.source.data.length * 3) / 4)
+  if (b.source.kind === 'base64') {
+    const { data } = b.source
+    return (
+      Math.floor((data.length * 3) / 4) - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0)
+    )
+  }
   if (b.source.kind === 'resource') return b.source.bytes
   if (b.source.kind !== 'path') return 0
   try {
@@ -774,17 +760,13 @@ function imageBlockSizeOf(b: ImageBlock): { width: number; height: number } | nu
 }
 
 /**
- * 缩略图估算的两个系数：相对原图字节的比例与缩略图每像素字节数。
- *
- * 2026-12 对第 17–35 轮回放的视频帧拼图（原图 0.7–1.3 MB、长边 1470–1568）实测：
- * 768 长边的 JPEG(75) 缩略图为 111–195 KB，原图字节的 0.13–0.26 倍，每像素 0.23–0.49 字节。
- * 两项取较大值，使各轮账本字节不低于实际且不超过实际的 1.15 倍。
+ * 原图字节比例与缩略图像素密度仅用于选择缩略图，不用于发送限制或请求账。
  */
 const THUMBNAIL_ORIGINAL_RATIO = 0.165
 const THUMBNAIL_BYTES_PER_PIXEL = 0.37
 
 /**
- * 单个图片块缩小为缩略图后的估算解码字节数，预算、请求账本与 413 分级共用这一口径。
+ * 单个图片块缩小为缩略图后的估算解码字节数。
  *
  * 按 `thumbnailOf` 的缩放算式取缩略图像素尺寸，取原图字节比例与缩略图像素两项估算的较大值；
  * 只读块内容与元数据，不读缩略图缓存，同一块每次得到同一字节数。尺寸未知时退回
@@ -809,17 +791,13 @@ function thumbnailBlockBytes(b: ImageBlock, image: boolean | null = true): numbe
 }
 
 /**
- * 重新压缩估算的两个系数：相对原图字节的比例与原尺寸每像素字节数。
- *
- * 2026-12 实测 JPEG(85) 原尺寸重新压缩：视频帧拼图 54 张（长边 1456–1771）实际为原图的 0.495–0.590 倍、
- * 每像素 0.216–0.512 字节；E 轨迹 500×279 小帧 1522 张为原图的 0.826–1.0 倍、每像素 0.059–0.489 字节；
- * 网页截图 8 张、照片 8 张。两项取较大值后以原图字节为上限，四类合计估算/实际为 1.11、1.00、1.06、1.03。
+ * 原尺寸重新压缩的预算估算取原图字节比例与原尺寸像素密度的较大值。
  */
 const RECOMPRESS_ORIGINAL_RATIO = 0.6
 const RECOMPRESS_BYTES_PER_PIXEL = 0.336
 
 /**
- * 单个图片块按原尺寸重新压缩后的估算解码字节数，预算、请求账本与 413 分级共用这一口径。
+ * 单个图片块按原尺寸重新压缩后的估算解码字节数。
  *
  * 取原图字节比例与原尺寸像素两项估算的较大值；只读块内容与元数据，不读重新压缩缓存，
  * 同一块每次得到同一字节数。尺寸未知时取原图字节：编码结果不小于原图时发送原图，这是不低估的上限。
@@ -837,7 +815,7 @@ function recompressBlockBytes(b: ImageBlock): number {
 }
 
 /**
- * 单个图片块按发送形态估算的解码字节数，`blockBytes` 与请求账本共用。
+ * 图片预算按发送形态估算的解码字节数。
  * 媒体恢复已设置时：标记 `thumbnail` 的按 `thumbnailBlockBytes` 估算，
  * 未标记的按 `recompressBlockBytes` 估算重新压缩后的字节。
  */
@@ -874,7 +852,7 @@ function blockBytes(b: ContentBlock, caps: InputMediaCapabilities): number {
     : 0
 }
 
-/** 未物化时按发送形态估算内联媒体：缩略图与重新压缩的图片都按估算的解码字节折算为 base64 长度。 */
+/** 仅统计确定内联的字节。恢复时传入准备好的图片，协议序列化后另行验证完整请求体。 */
 export function inlineBytesExceed(
   messages: WireMessage[],
   caps: InputMediaCapabilities,
@@ -889,13 +867,10 @@ export function inlineBytesExceed(
         if (bytes > limit) return true
         continue
       }
-      const size = blockBytes(b, caps)
+      if (b.type === 'image' && caps.image === false) continue
+      const size = b.type === 'image' ? imageOriginalBytes(b) : blockBytes(b, caps)
       if (!size) continue
-      if (b.source.kind === 'base64' && !(b.type === 'image' && caps.mediaRecovery)) {
-        bytes += b.source.data.length
-      } else {
-        bytes += base64BytesOf(size)
-      }
+      bytes += b.source.kind === 'base64' ? b.source.data.length : base64BytesOf(size)
       if (bytes > limit) return true
     }
   }
@@ -923,7 +898,7 @@ export function thumbnailBytes(m: WireMessage, caps: InputMediaCapabilities): nu
 }
 
 /** 一条消息中图片块按当前能力计入的字节数，不含音频与视频。 */
-function imageOnlyBytes(m: WireMessage, caps: InputMediaCapabilities): number {
+export function imageOnlyBytes(m: WireMessage, caps: InputMediaCapabilities): number {
   if (typeof m.content === 'string' || !m.content) return 0
   let total = 0
   for (const b of m.content) if (b.type === 'image') total += blockBytes(b, caps)
@@ -974,8 +949,8 @@ export function shrinkImages(
     while (total > target && originals.length && originals[0]!.index < answered) {
       const out = originals.shift()!
       const thumb = imageThumbnailBytes(messages[out.index]!, caps)
-      total -= out.bytes - thumb
       if (thumb >= out.bytes) continue
+      total -= out.bytes - thumb
       levels.set(out.index, 'thumbnail')
       saved += out.bytes - thumb
     }
@@ -1430,11 +1405,37 @@ export async function materialize(
   return { ...req, messages }
 }
 
-/**
- * 媒体恢复已设置（任一级）时，未标记缩略图的图片按原尺寸重新压缩后发送，包括最新一批未答复的图片与用户附件。
- * 所有图片从首次发送起字节一致：上一批图片的编码不在后续请求中改变，请求前缀不随之变化。
- * 无法解码或加载结果不是 base64 图片块时保留加载结果，不丢图；缩略图块不重新压缩。
- */
+/** 仅准备恢复请求中的图片，音视频仍在发送时读取。逐张处理，避免同时展开全部原图。 */
+export async function prepareImages(
+  req: ChatRequest,
+  caps: InputMediaCapabilities,
+  sink: SinkPort | null,
+  resolveMedia: MediaPathPort | null,
+): Promise<ChatRequest> {
+  if (caps.image === false) return req
+  const messages: WireMessage[] = []
+  for (const m of req.messages) {
+    if (!Array.isArray(m.content) || !m.content.some((b) => b.type === 'image')) {
+      messages.push(m)
+      continue
+    }
+    const content: ContentBlock[] = []
+    for (const b of m.content) {
+      if (b.type !== 'image') {
+        content.push(b)
+        continue
+      }
+      req.signal?.throwIfAborted()
+      const loaded = await loadBlock(b, caps, sink, resolveMedia)
+      // 缺失的资源不计为压缩节省，交由原有发送路径报告。
+      content.push(loaded.type === 'image' ? await recompressLoaded(b, loaded) : b)
+    }
+    messages.push({ ...m, content })
+  }
+  return { ...req, messages }
+}
+
+/** 恢复时未标记缩略图的图片按原尺寸重新压缩，无法解码时保留原图。 */
 async function recompressLoaded(
   original: ContentBlock,
   loaded: ContentBlock,
@@ -1442,7 +1443,7 @@ async function recompressLoaded(
   if (original.type !== 'image' || original.thumbnail) return loaded
   if (loaded.type !== 'image' || loaded.source.kind !== 'base64') return loaded
   const reduced = await recompressedOf(Buffer.from(loaded.source.data, 'base64'), loaded.mimeType)
-  if (!reduced) return loaded
+  if (!reduced || reduced.data.length >= loaded.source.data.length) return loaded
   return {
     type: 'image',
     mimeType: reduced.mime,
@@ -1502,7 +1503,12 @@ async function loadBlock(
     const original = await sourceBytes(b.source, sink)
     if (!original) return note('已不存在')
     const thumb = await thumbnailOf(original, b.mimeType)
-    if (!thumb) return note('无法生成缩略图，此图片未发送')
+    if (!thumb)
+      return {
+        type: 'image',
+        mimeType: b.mimeType,
+        source: { kind: 'base64', data: Buffer.from(original).toString('base64') },
+      }
     return { type: 'image', mimeType: thumb.mime, source: { kind: 'base64', data: thumb.data } }
   }
   if (b.source.kind === 'resource') {
