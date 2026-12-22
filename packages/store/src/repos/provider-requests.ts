@@ -288,7 +288,7 @@ export function recordProviderRequestDiagnostic(
 }
 
 /**
- * 本会话最近一次已发送的主请求。面板的分组明细取自本函数。
+ * 本会话最近一次已发送的主请求。指定 received 时只取已完成响应的主请求，不要求用量回执。
  *
  * 只取主请求，`latestAnchoredProviderRequest` 相同：摘要请求发送的是摘要提示词，
  * 其输入量与会话占用无关，用作依据会使面板读数变为摘要请求的大小。
@@ -296,12 +296,14 @@ export function recordProviderRequestDiagnostic(
 export function latestSentProviderRequest(
   store: Store,
   conversationId: ConversationId,
+  status?: 'received',
 ): ProviderRequest | null {
   const row = store.db
     .query<ProviderRequestRow, [string]>(
       `SELECT pr.* FROM provider_requests pr
        JOIN runs r ON r.id = pr.run_id
        WHERE r.conversation_id = ? AND pr.purpose = 'turn' AND pr.sent_at IS NOT NULL
+         ${status === 'received' ? "AND pr.status = 'received' AND pr.completed_at IS NOT NULL" : ''}
        ORDER BY pr.sent_at DESC, pr.id DESC
        LIMIT 1`,
     )

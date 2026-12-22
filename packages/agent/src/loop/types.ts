@@ -415,6 +415,8 @@ export interface RunInput {
   currentCompactPercent?: () => number
   /** 压缩后的派生估算。首个有效 usage 到达前，用同口径的请求估算差额推进读数。 */
   contextEstimate?: CompactionManifest['contextAfter']
+  /** 恢复压缩投影时由主请求账判定首笔是否尚未完成，与用量是否已到达无关。 */
+  pendingFirstAfterCompaction?: boolean
   /**
    * 上一次 provider 真值回执，从账本读取，决定本轮开头的读数是否沿用同一计量方式。
    *

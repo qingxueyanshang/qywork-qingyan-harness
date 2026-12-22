@@ -184,7 +184,12 @@ export async function buildRunHistory(session: SessionState, ask: AskState): Pro
    * 只有完整路线匹配的数据才可复用。迁移前缺少接口或协议的旧行仍保留用于诊断，
    * 但不能参与当前上下文的裁决。
    */
-  const { anchored, compacted } = contextBasis(store, conversationId, {
+  const {
+    sent: latestSent,
+    anchored,
+    compacted,
+    pendingFirstAfterCompaction,
+  } = contextBasis(store, conversationId, {
     id: adapter.spec.id,
     contextWindow: adapter.spec.contextWindow,
     providerName: resolvedTarget?.provider ?? '',
@@ -202,7 +207,6 @@ export async function buildRunHistory(session: SessionState, ask: AskState): Pro
         measured: anchored.measuredInputTokens,
       }
     : null
-  const latestSent = latestSentProviderRequest(store, conversationId)
   const previousWirePrefix = latestSent?.diagnostic?.prefix
     ? {
         requestId: latestSent.id,
@@ -217,6 +221,7 @@ export async function buildRunHistory(session: SessionState, ask: AskState): Pro
   return {
     ...inputs,
     compacted,
+    pendingFirstAfterCompaction,
     anchor,
     previousWirePrefix,
   }

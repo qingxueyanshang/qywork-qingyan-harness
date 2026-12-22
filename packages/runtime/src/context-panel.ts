@@ -161,16 +161,14 @@ export function contextBasis(store: Store, conversationId: ConversationId, model
     (!snapshot.providerName || snapshot.providerName === model.providerName) &&
     (!snapshot.providerKind || snapshot.providerKind === model.providerKind) &&
     (!snapshot.contextWindow || snapshot.contextWindow === model.contextWindow)
-  const anchored =
-    latest &&
-    (!sent || onRoute(sent, model)) &&
-    onRoute(latest, model) &&
+  const currentProjection = (request: ProviderRequest) =>
+    onRoute(request, model) &&
     (!manifest ||
-      ((!snapshot?.basedOnProviderRequestId || latest.id > snapshot.basedOnProviderRequestId) &&
-        latest.sentAt !== null &&
-        latest.sentAt >= manifest.createdAt))
-      ? latest
-      : null
+      ((!snapshot?.basedOnProviderRequestId || request.id > snapshot.basedOnProviderRequestId) &&
+        request.sentAt !== null &&
+        request.sentAt >= manifest.createdAt))
+  const anchored =
+    latest && (!sent || onRoute(sent, model)) && currentProjection(latest) ? latest : null
   const compacted =
     !anchored &&
     sameSnapshot &&
@@ -181,7 +179,16 @@ export function contextBasis(store: Store, conversationId: ConversationId, model
       : null
   const staleProjection =
     snapshot && !compacted && !anchored && snapshot.basedOnProviderRequestId === (sent?.id ?? null)
-  return { sent, anchored, compacted, staleProjection }
+  // 无用量的完整响应也结束首笔限制。后续失败不覆盖先前的完成记录。
+  let pendingFirstAfterCompaction = compacted !== null
+  if (compacted && sent && currentProjection(sent)) {
+    const received =
+      sent.status === 'received' && sent.completedAt !== null
+        ? sent
+        : latestSentProviderRequest(store, conversationId, 'received')
+    pendingFirstAfterCompaction = !received || !currentProjection(received)
+  }
+  return { sent, anchored, compacted, staleProjection, pendingFirstAfterCompaction }
 }
 
 type PanelModel = ContextModel & {

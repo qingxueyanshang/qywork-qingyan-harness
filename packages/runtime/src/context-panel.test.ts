@@ -93,6 +93,7 @@ function send(
   runId: ReturnType<typeof createRun>['id'],
   opts: {
     measured: number
+    purpose?: 'turn' | 'summary'
     /** 发出时的运行中读数；未提供时表示迁移前的旧行或摘要请求。 */
     occupancy?: number
     categories?: Partial<ReturnType<typeof emptyBreakdown>>
@@ -107,6 +108,7 @@ function send(
     runId,
     turnIndex: turn++,
     retryIndex: 0,
+    purpose: opts.purpose ?? 'turn',
     providerName: opts.providerName ?? 'p',
     providerKind: opts.providerKind ?? 'openai_chat_completions',
     model: 'm',
@@ -225,8 +227,12 @@ describe('上下文面板', () => {
       percent: 18.4,
       source: 'estimated',
     })
+    // 已完成的摘要不是主请求，在途和被拒的主请求均不解除首笔限制。
+    const summary = send(store, runId, { measured: 100, purpose: 'summary' })
+    settleProviderRequest(store, summary, 'received', null)
     for (const status of ['rejected', 'received'] as const) {
       const next = send(store, runId, { measured: 253_561, occupancy: 184_766 })
+      expect(contextBasis(store, conversationId, model).pendingFirstAfterCompaction).toBe(true)
       expect(contextPanel(store, conversationId, model, 80)).toMatchObject({
         total: 184_766,
         source: 'estimated',
@@ -238,8 +244,10 @@ describe('上下文面板', () => {
         null,
         status === 'rejected' ? 'invalid_request' : null,
       )
-      expect(contextBasis(store, conversationId, model).anchored).toBeNull()
-      expect(contextBasis(store, conversationId, model).compacted).toEqual(snapshot)
+      const basis = contextBasis(store, conversationId, model)
+      expect(basis.anchored).toBeNull()
+      expect(basis.compacted).toEqual(snapshot)
+      expect(basis.pendingFirstAfterCompaction).toBe(status !== 'received')
       expect(contextPanel(store, conversationId, model, 80)).toMatchObject({
         total: 184_766,
         source: 'estimated',

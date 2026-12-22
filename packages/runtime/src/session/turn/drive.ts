@@ -127,7 +127,12 @@ export async function* driveLoop(
     // 读数在每轮开头出现一次下跌。
     // 技能正文未能恢复时，旧用量包含本轮不再发送的内容。
     ...(anchor && !skillNotice ? { anchor } : {}),
-    ...(compacted && !skillNotice ? { contextEstimate: compacted } : {}),
+    ...(compacted && !skillNotice
+      ? {
+          contextEstimate: compacted,
+          pendingFirstAfterCompaction: input.pendingFirstAfterCompaction,
+        }
+      : {}),
     ...(imagesRejected ? { imagesRejected: true as const } : {}),
     ...(videosRejected ? { videosRejected: true as const } : {}),
     ...(audioRejected ? { audioRejected: true as const } : {}),

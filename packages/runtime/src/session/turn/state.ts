@@ -57,6 +57,7 @@ export interface RunHistory {
   readonly preserveAssistantReasoning: boolean
   readonly history: WireMessage[]
   readonly compacted: ReturnType<typeof contextBasis>['compacted']
+  readonly pendingFirstAfterCompaction: boolean
   readonly anchor: NonNullable<Parameters<AgentLoop['run']>[0]['anchor']> | null
   readonly imagesRejected: boolean
   readonly videosRejected: boolean

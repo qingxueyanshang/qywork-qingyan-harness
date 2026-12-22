@@ -258,8 +258,11 @@ export class RunState {
           transcriptIndex: 0,
         }
       : null
-    // 新 run 沿用上一轮压缩的 manifest 估算时，本轮首个请求同样属于压后首个请求。
-    this.pendingFirstAfterCompaction = this.anchor === null && input.contextEstimate !== undefined
+    // 估算可延续多轮，首笔限制只持续到压缩后的主请求首次完成。
+    this.pendingFirstAfterCompaction =
+      this.anchor === null &&
+      input.contextEstimate !== undefined &&
+      input.pendingFirstAfterCompaction !== false
     this.ctx = deps.makeToolContext(input.runId, (e) => this.emitQueue.push(e))
   }
 
