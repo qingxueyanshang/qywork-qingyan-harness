@@ -1,7 +1,7 @@
-import type { RunUsage, StopReason } from '@qywork/core'
+import { formatCosts, type RunUsage, runCosts, type StopReason } from '@qywork/core'
 import { Show } from 'solid-js'
 import { createRunAmount } from '../../../lib/conversation-usage.ts'
-import { compact, hitRate, hitTip, runAmount, stopReasonLabel } from '../../../lib/step-view.ts'
+import { cacheTip, compact, hitRate, hitTip, stopReasonLabel } from '../../../lib/step-view.ts'
 import { failureSummary } from './run-failure.ts'
 
 /**
@@ -18,7 +18,7 @@ import { failureSummary } from './run-failure.ts'
  * - 正常完成不另外显示「已完成」；只有异常停止与错误正文占用该字段。
  * - 缓存命中未知（该次调用没有用量回报）时显示 `N/A`，不显示 0。
  *   只取最后一次调用，不以上一轮的数值填补当前缺失。
- * - 未知计价不显示为免费；平台确认未扣款时显示零积分。
+ * - 执行中只显示非零小计；收尾时平台确认未扣款则显示零积分。
  */
 export function RunStatusBar(props: {
   usage: RunUsage | null
@@ -41,13 +41,10 @@ export function RunStatusBar(props: {
   // 后台始终跟进未结算请求，只有收尾条显示核对状态。
   const trackedAmount = createRunAmount(() => props.usage)
   const amount = () => {
-    const u = props.usage
-    if (!props.running || !u?.turns.some((t) => t.cloudAttemptId)) return trackedAmount()
-    // 账本已提供本轮小计，零扣费和估算标记只看已结算的请求。
-    return runAmount({
-      ...u,
-      turns: u.turns.filter((t) => !t.cloudAttemptId || t.costUsd !== null),
-    })
+    if (!props.running) return trackedAmount()
+    if (!props.usage) return null
+    const costs = runCosts(props.usage)
+    return Object.keys(costs).length ? formatCosts(costs) : null
   }
   const hit = () => {
     const u = props.usage
@@ -58,6 +55,11 @@ export function RunStatusBar(props: {
     )
       return null
     return u ? hitRate(u) : 'N/A'
+  }
+  const hitDescription = () => {
+    const tip = props.usage && hitTip(props.usage)
+    if (tip && (!props.running || tip !== cacheTip(true, false))) return tip
+    return '最后一次模型调用的缓存命中占输入总量的比例'
   }
   const live = () => {
     const note = props.liveNote
@@ -127,12 +129,7 @@ export function RunStatusBar(props: {
             口径（取最后一次调用、区分 null 与 0）只由 `hitRate` 维护。 */}
         <Show when={hit()}>
           {(rate) => (
-            <span
-              class="run-metric"
-              data-tip={
-                (props.usage && hitTip(props.usage)) ?? '最后一次模型调用的缓存命中占输入总量的比例'
-              }
-            >
+            <span class="run-metric" data-tip={hitDescription()}>
               命中 {rate()}
             </span>
           )}

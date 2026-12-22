@@ -224,7 +224,12 @@ describe('会话流自动核对', () => {
         return { totals, entries: [], cloud }
       }
       if (path.startsWith('/api/usage?')) return { totals: { cost: {} } }
-      if (path.endsWith('/runs')) return { runs: page(store.viewOf(id).usage!).runs, childRuns: [] }
+      if (path.endsWith('/runs')) {
+        const view = store.viewOf(id)
+        const current =
+          view.usage ?? view.transcript.findLast((item) => item.run?.runId === rid)?.run?.usage
+        return { runs: current ? page(current, !view.usage).runs : [], childRuns: [] }
+      }
       if (path.endsWith('/requests')) {
         return { requests: [], tools: [], compactions: [], compactionMs: 0 }
       }
@@ -382,11 +387,70 @@ describe('会话流自动核对', () => {
       }
       await tick(5000)
       expect(amount()).toBe('0.05 积分（估算）')
+      expect(fee()).toBe('0.05 积分')
       data.cloud = undefined
       send(usage(70, 10))
       await tick(500)
       expect(amount()).toBe('0.05 积分（估算）')
-      expect(fee()).toBe(amount())
+      expect(fee()).toBe('0.05 积分')
+    } finally {
+      dispose?.()
+      close()
+    }
+  })
+
+  test('同一笔估算执行中只显示已扣积分，收尾条和运行面板保留估算标记与说明', async () => {
+    const { render } = await import('solid-js/web')
+    const { default: RunDetails } = await import('./RunDetails.tsx')
+    const { data, send, event, host, live, close } = await mount()
+    const panel = document.createElement('div')
+    let dispose: (() => void) | undefined
+    const read = (bar: Element | null | undefined) => ({
+      amount: bar?.querySelector('.run-cost')?.textContent,
+      hit: Array.from(bar?.querySelectorAll('.run-metric') ?? [])
+        .find((n) => n.textContent?.startsWith('命中 '))
+        ?.getAttribute('data-tip'),
+      panel: panel.querySelector('.run-money')?.textContent,
+    })
+    try {
+      send(usage(null))
+      dispose = render(RunDetails, panel)
+      await tick()
+      expect(live()?.textContent).not.toContain('正在核对')
+      expect(read(live())).toEqual({ amount: undefined, hit: undefined, panel: '正在核对' })
+      const billed = usage(0)
+      Object.assign(billed.turns[0]!, {
+        source: 'estimated',
+        usageStatus: 'missing',
+        cacheReadMissing: true,
+      })
+      data.cloud = { ...first, estimated: { [rid]: { p1: true } } }
+      send(billed)
+      await tick(500)
+      const running = read(live())
+      event({
+        type: 'run.finished',
+        runId: rid,
+        usage: billed,
+        status: 'done',
+        stopReason: 'completed',
+        fileChanges: [],
+      })
+      await tick(500)
+      expect(live()).toBeNull()
+      const done = read(host.querySelector('.run-strip.done'))
+      expect({ running, done }).toEqual({
+        running: {
+          amount: '0.03 积分',
+          hit: '最后一次模型调用的缓存命中占输入总量的比例',
+          panel: '0.03 积分（估算）',
+        },
+        done: {
+          amount: '0.03 积分（估算）',
+          hit: '未取得实际用量，按估算扣费',
+          panel: '0.03 积分（估算）',
+        },
+      })
     } finally {
       dispose?.()
       close()
@@ -476,7 +540,7 @@ describe('会话流自动核对', () => {
     }
   })
 
-  test('暂时无账本只保留同会话确认的金额和估算标记，不使用本机旧金额', async () => {
+  test('暂时无账本时流动条只保留同会话确认的金额，不使用本机旧金额', async () => {
     const { store, data, start, send, fee, close } = await mount()
     try {
       const local = usage(70)
@@ -488,11 +552,11 @@ describe('会话流自动核对', () => {
       data.cloud = { ...first, estimated: { [rid]: { p1: true } } }
       send(usage(70, null))
       await tick()
-      expect(fee()).toBe('0.03 积分（估算）')
+      expect(fee()).toBe('0.03 积分')
       data.cloud = undefined
       send(usage(70, null, 90))
       await tick()
-      expect(fee()).toBe('0.03 积分（估算）')
+      expect(fee()).toBe('0.03 积分')
       const other = 'cv_other_charges'
       start(rid, other)
       send(local, rid, false, other)
@@ -3714,7 +3778,7 @@ describe('定稿的正文不随会话流的增长重建', () => {
       check('0.06 积分', '命中 90.00%')
       refresh({ ...total, estimated: { rn_live: { pr_2: true } } })
       change([...turns(), turn(4, null)])
-      check('0.06 积分（估算）', '命中 90.00%')
+      check('0.06 积分', '命中 90.00%')
       refresh({ ...total, estimated: { rn_live: { pr_2: false } } })
       check('0.06 积分', '命中 90.00%')
     } finally {
@@ -3796,13 +3860,13 @@ describe('定稿的正文不随会话流的增长重建', () => {
       expect(hit()?.getAttribute('data-tip')).toBe('上游未报告命中量，本次按 0% 计费')
       change([{ ...real, source: 'estimated', chargeEstimated: true }, zero])
       expect(hit()?.textContent).toBe('命中 —')
-      expect(hit()?.getAttribute('data-tip')).toBe('未取得实际用量，按估算扣费')
+      expect(hit()?.getAttribute('data-tip')).toBe('最后一次模型调用的缓存命中占输入总量的比例')
       change([real, pending, zero, { ...zero, cloudAttemptId: 'next', input: 10, turnIndex: 3 }])
       expect(hit()?.textContent).toBe('命中 0.00%')
       expect(hit()?.getAttribute('data-tip')).toBe('最后一次模型调用的缓存命中占输入总量的比例')
       change([zero])
       expect(hit()).toBeUndefined()
-      expect(host.querySelector('.run-cost')?.textContent).toBe('0 积分')
+      expect(host.querySelector('.run-cost')).toBeNull()
       const { cloudAttemptId: _, ...self } = zero
       change([self])
       expect(hit()?.textContent).toBe('命中 0.00%')

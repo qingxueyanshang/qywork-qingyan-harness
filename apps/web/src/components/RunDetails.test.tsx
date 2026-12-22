@@ -845,7 +845,7 @@ describe('运行页', () => {
     }
     settle(true)
     expect(cells(1)).toEqual(['0', '0', '0', '0', '0 积分', '已完成'])
-    expect(host.querySelector('.run-cost')?.textContent).toBe('0 积分')
+    expect(host.querySelector('.run-cost')).toBeNull()
     expect(host.querySelector('.run-money')?.textContent).toBe('0 积分')
     await waitFor(
       () => cells(3)[0] === '正在核对',
