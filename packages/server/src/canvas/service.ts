@@ -58,7 +58,7 @@ export class CanvasService {
     const notify = (workspace: string, file: string, node: string) => {
       if (workspace !== ws.id || !nodes.includes(node) || keyOf(ws.root, file) !== key) return
       const run = this.states.running.get(`${key}#${node}`)
-      if (run && (run.phase || run.retry || run.download || run.requestSent))
+      if (run && (run.phase || run.retry || run.download || run.requestSent !== undefined))
         progress(node, runningState(run))
     }
     for (const id of nodes) notify(ws.id, path, id)

@@ -1,5 +1,6 @@
 /**
- * 覆盖 `canvas/runs.ts` 的运行、取回与取消（`run` / `retrieve` / `cancel`），以及 `canvas.run` 与 `file.changed` 的时序。
+ * 覆盖 `canvas/runs.ts` 的运行、取回与取消、`canvas.run` 与 `file.changed` 的时序，
+ * 以及 `canvas/port.ts` 经 `canvas/service.ts` 转发的工具进度。
  *
  * 生成端口为模拟实现：每次调用返回一个可从外部推进的句柄（任务号回调、完成、失败），
  * 测试据此控制「生成进行到一半」的时刻。中止信号到达时调用以中止原因拒绝，与真实端口一致。
@@ -24,6 +25,7 @@ import {
 } from '@qywork/core'
 import type { MediaCall, MediaCallResult, MediaPort } from '@qywork/tools'
 import { CanvasFailure, type CanvasWorkspace } from './canvas/docs.ts'
+import { canvasPort } from './canvas/port.ts'
 import { CanvasService } from './canvas/service.ts'
 
 const PATH = 'board.canvas.json'
@@ -2066,7 +2068,14 @@ describe('画布运行：排队中与生成中', () => {
     const { ws, svc, events, ids } = await setup(VIDEO_CARD)
     const fake = fakePort()
     const id = ids.$v!
-    const { done } = await svc.runs.run(ws, PATH, id, { media: fake.port })
+    const toolLabels: string[] = []
+    const done = canvasPort(svc, ws).run(
+      PATH,
+      id,
+      fake.port,
+      new AbortController().signal,
+      (_, s) => toolLabels.push(canvasRunLabel('video', s)),
+    )
     const p = await fake.next()
     p.call.onStatus?.('uploading')
     p.finish({ ok: false, message: '上传失败' })
@@ -2077,6 +2086,7 @@ describe('画布运行：排队中与生成中', () => {
         : [],
     )
     expect(labels).toEqual(['准备中', '提交中', '上传中'])
+    expect(toolLabels).toEqual(labels)
   })
 
   test('平台报告的状态写入卡片状态，变化时才发送 canvas.run；无法识别的状态词不修改状态', async () => {
