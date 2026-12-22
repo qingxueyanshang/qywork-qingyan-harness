@@ -24,6 +24,7 @@ import {
 } from '../../lib/pet-protocol.ts'
 import { tauriEmitTo, tauriInvoke, tauriListen } from '../../lib/store/shell.ts'
 import { PetSprite } from './PetSprite.tsx'
+import { perchBadge } from './pet-badge.ts'
 import { MAIN_WINDOW, petView } from './pet-view.ts'
 
 /** 指针移动超过该距离即视为拖动，否则视为点击。 */
@@ -32,6 +33,7 @@ const DRAG_THRESHOLD = 4
 export function PetWindow() {
   const view = petView()
   const [perched, setPerched] = createSignal(false)
+  const placeBadge = perchBadge(view, perched)
   const needsDrop = () => view()?.pinned || !!view()?.pack.states.perch
   let down: { id: number; start: PetPoint; grab: PetPoint; dragging: boolean } | null = null
 
@@ -143,7 +145,13 @@ export function PetWindow() {
             perched={perched()}
             frameUrl={(n) => v().frames[n] ?? ''}
           />
-          <Show when={v().badge}>{(t) => <span class="petw-badge">{t()}</span>}</Show>
+          <Show when={v().badge}>
+            {(t) => (
+              <span ref={placeBadge} class="petw-badge">
+                {t()}
+              </span>
+            )}
+          </Show>
         </div>
       )}
     </Show>
