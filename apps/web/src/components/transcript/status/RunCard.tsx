@@ -1,32 +1,40 @@
 import { Show } from 'solid-js'
 import { useSettledUsage } from '../../../lib/conversation-usage.ts'
-import type { TranscriptItem } from '../../../lib/store/index.ts'
+import type { ConversationView, TranscriptItem } from '../../../lib/store/index.ts'
 import { RunStatusBar } from './RunStatusBar.tsx'
 
-/** 执行完毕的轮次条目。耗时按落库的起止时刻计算，与实时条目的含义相同。 */
-export function RunCard(props: { item: TranscriptItem }) {
-  const run = () => props.item.run
+/** 末轮与历史共用同一读数条。收到终态后只取该轮的字段，不借用下一轮的实时数据。 */
+export function RunCard(props: {
+  item: TranscriptItem | undefined
+  view?: ConversationView
+  elapsed?: number | null
+  running?: boolean
+  platform?: boolean
+  liveNote?: string | { text: string; tip: string }
+}) {
+  const run = () => props.item?.run
   const usage = useSettledUsage(
-    () => run()?.runId ?? null,
-    () => run()?.usage ?? null,
+    () => run()?.runId ?? props.view?.runId ?? null,
+    () => (run() ?? props.view)?.usage ?? null,
   )
   const elapsed = () => {
     const r = run()
-    return r?.endedAt == null ? null : (r.endedAt - r.startedAt) / 1000
+    if (!r) return props.elapsed ?? null
+    return r.endedAt == null ? null : (r.endedAt - r.startedAt) / 1000
   }
 
   return (
-    <Show when={run()}>
-      {(r) => (
-        <RunStatusBar
-          usage={usage()}
-          stopReason={r().stopReason}
-          elapsed={elapsed()}
-          running={false}
-          errorCode={r().errorCode ?? null}
-          errorMessage={r().errorMessage}
-        />
-      )}
+    <Show when={run() || props.view}>
+      <RunStatusBar
+        usage={usage()}
+        stopReason={run()?.stopReason ?? null}
+        elapsed={elapsed()}
+        running={props.running ?? false}
+        platform={props.platform ?? false}
+        liveNote={props.liveNote ?? ''}
+        errorCode={run()?.errorCode ?? null}
+        errorMessage={run()?.errorMessage ?? null}
+      />
     </Show>
   )
 }

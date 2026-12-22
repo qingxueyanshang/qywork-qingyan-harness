@@ -116,6 +116,20 @@ export function ConversationStream(props: {
   const background = createMemo(() =>
     props.live() && props.closed() ? delegationStatus(props.items) : null,
   )
+  // 末轮在同一位置由实时读数转为收尾读数。追加下一条消息后才进入历史行。
+  const finished = createMemo(() => {
+    const last = props.items.at(-1)
+    return last?.run && props.closed() ? last : undefined
+  })
+  const rows = createMemo(() => (finished() ? props.items.slice(0, -1) : props.items))
+  const showBar = () => {
+    const id = props.conversationId
+    if (!id) return false
+    if (finished() || props.live()) return true
+    // 重连的空闲快照可能早于末轮收尾事件。保留该轮读数，不再显示执行状态。
+    const view = viewOf(id)
+    return view.runId !== null && view.runStartedAt !== null && !view.error
+  }
 
   return (
     <>
@@ -151,19 +165,20 @@ export function ConversationStream(props: {
             <ChargeState.Provider value={() => charges.state}>
               <SettledRuns.Provider value={confirmed}>
                 <TranscriptRows
-                  items={props.items}
-                  live={props.live}
+                  items={rows()}
+                  live={() => !finished() && props.live()}
                   generatingToolCall={() =>
                     props.conversationId ? viewOf(props.conversationId).generatingToolCall : false
                   }
                 />
-                {props.trailing}
+                <Show when={!finished()}>{props.trailing}</Show>
+                <Show when={showBar()}>
+                  <LiveRunBar conversationId={props.conversationId!} finished={finished()} />
+                </Show>
+                <Show when={finished()}>{props.trailing}</Show>
                 {/* 本轮用量显示在收尾条中，后台任务只显示节点进度。 */}
                 <Show when={background()}>
                   {(status) => <output class="delegation-status">{status()}</output>}
-                </Show>
-                <Show when={props.live() && !props.closed() && props.conversationId}>
-                  <LiveRunBar conversationId={props.conversationId!} />
                 </Show>
               </SettledRuns.Provider>
             </ChargeState.Provider>

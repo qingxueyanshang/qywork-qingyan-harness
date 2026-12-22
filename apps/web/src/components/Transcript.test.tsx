@@ -300,6 +300,41 @@ describe('会话流自动核对', () => {
     return { store, data, start, send, event, page, host, live, fee, close }
   }
 
+  test('最后一段回复交接收尾读数时保留同一条，重连先收到空闲快照也不留空', async () => {
+    for (const reconnect of [false, true]) {
+      const { store, event, host, live, send, start, close } = await mount()
+      try {
+        const u = usage(70)
+        const bar = live()!
+        const blocks = bar.querySelector('.run-galaxy')
+        event({ type: 'text.delta', stepId: 'last', delta: '最后一条回复', at: Date.now() })
+        send(u)
+        expect(host.querySelector('.prose')?.textContent).toContain('最后一条回复')
+        expect(live() === bar).toBe(true)
+        if (reconnect) {
+          store.setState('busyConversations', [])
+          await tick(100)
+          expect(host.querySelector('.run-strip') === bar).toBe(true)
+          expect(host.querySelector('.run-live')).toBeNull()
+        }
+        event({ type: 'run.finished', runId: rid, usage: u, stopReason: 'completed' })
+        expect(host.querySelectorAll('.run-strip')).toHaveLength(1)
+        expect(host.querySelector('.run-strip.done') === bar).toBe(true)
+        expect(host.querySelector('.run-galaxy') === blocks).toBe(true)
+        expect(bar.querySelector('.run-live')).toBeNull()
+        expect(bar.textContent).toContain('命中 70.00%')
+        event({ type: 'conversation.busy', conversationId: id, busy: false })
+        expect(host.querySelector('.run-strip.done') === bar).toBe(true)
+        store.setState('busyConversations', [id])
+        start('rn_next')
+        expect(host.querySelectorAll('.run-strip.done')).toHaveLength(1)
+        expect(live()?.textContent).not.toContain('70.00%')
+      } finally {
+        close()
+      }
+    }
+  })
+
   test('前一笔待回时独立取得后一笔扣款，迟报只补一次且不覆盖最新命中率', async () => {
     const { data, send, live, fee, close } = await mount()
     try {

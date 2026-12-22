@@ -5,9 +5,13 @@ import {
   type TransferReading,
 } from '@qywork/core'
 import { createEffect, createSignal, on, onCleanup, Show } from 'solid-js'
-import { useSettledUsage } from '../../../lib/conversation-usage.ts'
-import { isConversationRunning, state, viewOf } from '../../../lib/store/index.ts'
-import { RunStatusBar } from './RunStatusBar.tsx'
+import {
+  isConversationRunning,
+  state,
+  type TranscriptItem,
+  viewOf,
+} from '../../../lib/store/index.ts'
+import { RunCard } from './RunCard.tsx'
 
 /** 只在悬停时说明等待位置。响应头与模型输出是两个不同的信号。 */
 const waitTip: Record<TransferReading['stage'], string> = {
@@ -119,34 +123,26 @@ function liveStatus(now: number, conversationId: string): string | { text: strin
 }
 
 /**
- * 运行中的轮次。
+ * 会话末轮的读数。
  *
  * 只有它需要每 100ms 更新一次的计时器，因此单独成一层：执行完毕的条目不应
  * 各自持有定时器，数十轮的会话会产生数十个持续触发的 interval，
  * 每次触发都使整个会话流重新计算。
- *
- * 停止原因恒为 null：本轮尚未停止。
  */
-export function LiveRunBar(props: { conversationId: string }) {
+export function LiveRunBar(props: {
+  conversationId: string
+  finished?: TranscriptItem | undefined
+}) {
   const [now, setNow] = createSignal(Date.now())
-  const usage = useSettledUsage(
-    () => viewOf(props.conversationId).runId,
-    () => viewOf(props.conversationId).usage,
-  )
+  const running = () => !props.finished && isConversationRunning(props.conversationId)
   // 开始时刻到达时同步时钟，避免上一帧的 now 早于新的开始时刻。
   createEffect(
-    on(
-      [
-        () => isConversationRunning(props.conversationId),
-        () => viewOf(props.conversationId).runStartedAt,
-      ],
-      ([running]) => {
-        setNow(Date.now())
-        if (!running) return
-        const t = setInterval(() => setNow(Date.now()), 100)
-        onCleanup(() => clearInterval(t))
-      },
-    ),
+    on([running, () => viewOf(props.conversationId).runStartedAt], ([running]) => {
+      if (!running) return
+      setNow(Date.now())
+      const t = setInterval(() => setNow(Date.now()), 100)
+      onCleanup(() => clearInterval(t))
+    }),
   )
 
   const elapsed = () => {
@@ -158,17 +154,17 @@ export function LiveRunBar(props: { conversationId: string }) {
    * 此时只显示压缩卡片。轮次中的自动压缩照常显示读数条：耗时与用量属于本轮。
    */
   return (
-    <Show when={!(compacting(props.conversationId) && elapsed() === null)}>
-      <RunStatusBar
-        usage={usage()}
-        stopReason={null}
+    <Show when={props.finished || !(compacting(props.conversationId) && elapsed() === null)}>
+      <RunCard
+        item={props.finished}
+        view={viewOf(props.conversationId)}
         elapsed={elapsed()}
-        running={true}
+        running={running()}
         platform={
           state.conversations.find((c) => c.id === props.conversationId)?.provider ===
           CLOUD_PROVIDER
         }
-        liveNote={liveStatus(now(), props.conversationId)}
+        liveNote={running() ? liveStatus(now(), props.conversationId) : ''}
       />
     </Show>
   )
