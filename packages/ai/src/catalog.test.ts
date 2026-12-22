@@ -611,6 +611,7 @@ describe('视频输入', () => {
         'openai_chat_completions:kimi-k3',
         'openai_chat_completions:kimi-k3.1-pro',
         'openai_chat_completions:kimi-k3.1-pro-highspeed',
+        'openai_chat_completions:kimi-k3.2-flash',
         'openai_chat_completions:qwen3-vl-flash',
         'openai_chat_completions:qwen3-vl-plus',
         'openai_chat_completions:qwen3.7-flash',
@@ -1264,6 +1265,7 @@ describe('目录中的价格与档位', () => {
 
   test('Kimi K3 系列三档，Qwen3.8 Max 与 Omni Flash 已收录', () => {
     const kimi = {
+      'kimi-k3.2-flash': { displayName: 'Kimi K3.2 Flash', prices: [2, 8, 0.04, 2, 4] },
       'kimi-k3.1-pro': {
         displayName: 'Kimi K3.1 Pro',
         prices: [13, 68, 1.3, 13, 26],
@@ -1280,8 +1282,10 @@ describe('目录中的价格与档位', () => {
         displayName,
         vendor: 'moonshot',
         contextWindow: 1_048_576,
-        maxOutputTokens: 1_048_576,
+        maxOutputTokens: id === 'kimi-k3.2-flash' ? null : 1_048_576,
         vision: true,
+        video: true,
+        thinking: 'reasoning_effort',
         thinksByDefault: true,
         effortLevels: ['low', 'high', 'max'],
         pricing: { input, output, cacheRead, cacheWrite5m, cacheWrite1h, currency: 'CNY' },
@@ -1328,7 +1332,7 @@ describe('目录中的价格与档位', () => {
     }
   })
 
-  test('官方可确认的输出上限已收录；Grok 与型号页未写明上限的 Muse 不推测上限', () => {
+  test('只申报已确认的输出上限，不以窗口大小代替未公布的上限', () => {
     expect(spec('MiniMax-M3').maxOutputTokens).toBe(524_288)
     expect(spec('glm-4.6v').maxOutputTokens).toBe(32_768)
     expect(spec('kimi-k3').maxOutputTokens).toBe(1_048_576)
@@ -1340,6 +1344,7 @@ describe('目录中的价格与档位', () => {
       'grok-4.6',
       'grok-4.5',
       'grok-4.5',
+      'kimi-k3.2-flash',
     ])
     expect([...new Set(undeclared.filter((m) => m.vendor === 'meta').map((m) => m.id))]).toEqual([
       'muse-wonder-1.0',
@@ -1512,8 +1517,14 @@ test('思考回放规则与厂商文档的要求一致', () => {
   ]) {
     expect(chat(id).signatures).toBe('google_chat_signature')
   }
-  // Kimi 保留式思考始终开启；MiniMax M3 须把完整的模型返回加入历史：每条 assistant 消息都带思考原文。
-  for (const id of ['kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed', 'kimi-k3', 'MiniMax-M3']) {
+  // Kimi K3 系列与 MiniMax M3 在每条 assistant 消息中回传思考原文。
+  for (const id of [
+    'kimi-k3.2-flash',
+    'kimi-k3.1-pro',
+    'kimi-k3.1-pro-highspeed',
+    'kimi-k3',
+    'MiniMax-M3',
+  ]) {
     expect(chat(id)).toEqual({ opaque: false, text: 'all' })
   }
   // GLM 的保留式思考在标准端点默认关闭，由 `clear_thinking: false` 开启。

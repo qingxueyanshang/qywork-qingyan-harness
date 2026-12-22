@@ -240,6 +240,19 @@ describe('MiniMax 与 Step 5 协议映射', () => {
   )
 })
 
+test('Kimi K3.2 Flash 在 Chat 上发送所选思考档位，不申报未知的输出上限', async () => {
+  const frames = [{ choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }] }]
+  for (const effort of ['low', 'high', 'max'] as const) {
+    const { body } = await exchange('kimi-k3.2-flash', 'openai_chat_completions', frames, {
+      effort,
+    })
+    expect(body.reasoning_effort).toBe(effort)
+    expect(body.thinking).toBeUndefined()
+    expect(body.max_tokens).toBeUndefined()
+    expect(body.max_completion_tokens).toBeUndefined()
+  }
+})
+
 describe('GLM 5.3 与 Grok 4.7 官方协议映射', () => {
   test('FlashX 精确收录两协议；Responses 不借用 Chat 档位与视频能力', () => {
     expect(builtinCatalog().filter((s) => s.id === 'glm-5.3-flashx')).toHaveLength(2)
@@ -479,6 +492,7 @@ describe('GLM 5.3 与 Grok 4.7 官方协议映射', () => {
     for (const model of [
       'gemini-3.8-flash',
       'gemini-3.1-pro-preview',
+      'kimi-k3.2-flash',
       'kimi-k3.1-pro',
       'glm-5.2',
       'MiniMax-M3',
