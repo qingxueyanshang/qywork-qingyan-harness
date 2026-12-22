@@ -93,8 +93,8 @@ test('历史推理发送规则按协议与目录声明', () => {
   })
 })
 
-test('Claude Opus 5.5 的官方价格、缓存与恒开思考规格', () => {
-  const opus = lookupModel('claude-opus-5-5', 'anthropic_messages')
+test.each(['claude-opus-5-6', 'claude-opus-5-5'])('%s 的官方价格、缓存与恒开思考规格', (id) => {
+  const opus = lookupModel(id, 'anthropic_messages')
   expect(opus).toMatchObject({
     provider: 'anthropic_messages',
     contextWindow: 1_000_000,
@@ -106,12 +106,17 @@ test('Claude Opus 5.5 的官方价格、缓存与恒开思考规格', () => {
     minCacheablePrefix: 512,
     pricing: { input: 4, output: 20, cacheRead: 0.2, cacheWrite5m: 5, cacheWrite1h: 8 },
   })
+  expect(opus.longContext).toBeUndefined()
+  expect(reasoningReplay(opus)).toEqual({ opaque: true, text: 'none' })
 })
 
-test('Claude Sonnet 5.5 使用官方规格与缓存价格，长上下文不加价', () => {
-  const sonnet = lookupModel('claude-sonnet-5-5', 'anthropic_messages')
+test.each([
+  ['claude-sonnet-5-6', 'Claude Sonnet 5.6'],
+  ['claude-sonnet-5-5', 'Claude Sonnet 5.5'],
+])('%s 使用官方规格与缓存价格，长上下文不加价', (id, displayName) => {
+  const sonnet = lookupModel(id, 'anthropic_messages')
   expect(sonnet).toMatchObject({
-    displayName: 'Claude Sonnet 5.5',
+    displayName,
     provider: 'anthropic_messages',
     vendor: 'anthropic',
     contextWindow: 1_000_000,
@@ -1538,10 +1543,15 @@ describe('全目录密度、工具 schema 与缓存路由契约', () => {
       expect(lookupModel('grok-4.5', kind).density).toEqual(grok4Density)
     }
 
-    // 同一批请求三款实报逐笔相同：计数档与换模首笔校正一并共用。
+    // 5.5 三款实报逐笔相同，5.6 沿用其计数档与换模首笔校正。
     const opus = lookupModel('claude-opus-5-5', 'anthropic_messages')
     expect(opus.density).not.toBe(DEFAULT_DENSITY)
-    for (const id of ['claude-sonnet-5-5', 'claude-haiku-5-5']) {
+    for (const id of [
+      'claude-opus-5-6',
+      'claude-sonnet-5-6',
+      'claude-sonnet-5-5',
+      'claude-haiku-5-5',
+    ]) {
       const spec = lookupModel(id, 'anthropic_messages')
       expect(spec.density).toEqual(opus.density)
       expect(spec.cloudSwitchInput).toEqual(opus.cloudSwitchInput)

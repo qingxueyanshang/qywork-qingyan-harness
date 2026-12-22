@@ -48,6 +48,24 @@ tokenizer 密度未单独实测，沿用 GPT-6 Astra 与 GPT-6.1 Sol 实测的�
 [缓存规则](https://developers.openai.com/api/docs/guides/prompt-caching)、
 [价格](https://developers.openai.com/api/docs/pricing)。
 
+## Claude Opus 5.6 与 Claude Sonnet 5.6
+
+选择 Anthropic Messages，官方 Base URL 为 `https://api.anthropic.com`。两款均支持文本与图片输入、文本输出和工具调用。
+上下文窗口为 1,000,000 token，思考与正文共用 128,000 token 输出上限。自适应思考始终开启，
+可选 `low / medium / high / xhigh / max`，未指定时官方默认为 `medium`。每段思考结束后才返回该段摘要。
+
+标准价格为美元 / 百万 token，最小可缓存前缀为 512 token：
+
+| 模型 ID | 输入 | 输出 | 缓存读取 | 5 分钟缓存写入 | 1 小时缓存写入 |
+|---|---:|---:|---:|---:|---:|
+| `claude-opus-5-6` | 4 | 20 | 0.20 | 5 | 8 |
+| `claude-sonnet-5-6` | 2 | 10 | 0.10 | 2.50 | 4 |
+
+使用官方 API 时，Opus 5.6 要求保留数据 30 天，符合零数据保留条件的组织除外。
+本地 token 估算沿用 5.5 系列系数，未单独标定。2026-12-21 核对：
+[Opus 5.6](https://platform.claude.com/docs/en/models/opus-5-6/overview)、
+[Sonnet 5.6](https://platform.claude.com/docs/en/models/sonnet-5-6/overview)。
+
 ## Claude Sonnet 5.5
 
 模型 ID 为 `claude-sonnet-5-5`，选择 Anthropic Messages；官方 Base URL 为

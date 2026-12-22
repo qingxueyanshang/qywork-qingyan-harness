@@ -1206,6 +1206,8 @@ describe('模型目录', () => {
 
   test('Claude、GPT-6 与 Qwen 新型号进入模型库和已配置列表', async () => {
     for (const [kind, id, vendor, label] of [
+      ['anthropic_messages', 'claude-opus-5-6', 'anthropic', 'Claude Opus 5.6'],
+      ['anthropic_messages', 'claude-sonnet-5-6', 'anthropic', 'Claude Sonnet 5.6'],
       ['anthropic_messages', 'claude-opus-5-5', 'anthropic', 'Claude Opus 5.5'],
       ['openai_responses', 'gpt-6.3-astra', 'openai', 'GPT-6.3 Astra'],
       ['openai_responses', 'gpt-6.2-astra', 'openai', 'GPT-6.2 Astra'],

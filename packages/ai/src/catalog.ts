@@ -1109,7 +1109,7 @@ const CLAUDE_BASE = {
 }
 
 /**
- * Claude 5.5 三款共用的换模首笔校正，与 `CLAUDE_5_5_DENSITY` 配套。工具表与历史调用按 Opus 隔离换模实测；
+ * Claude 5.5 的换模首笔校正，与 `CLAUDE_5_5_DENSITY` 配套，5.6 沿用该估算。工具表与历史调用按 Opus 隔离换模实测；
  * 参数与结果正文系数按另一 Opus 会话的相邻请求增量拟合，未用验收样本。
  */
 const CLAUDE_5_5_SWITCH_INPUT: NonNullable<ModelSpec['cloudSwitchInput']> = {
@@ -1120,28 +1120,23 @@ const CLAUDE_5_5_SWITCH_INPUT: NonNullable<ModelSpec['cloudSwitchInput']> = {
 }
 
 export function claudeCatalog(): ModelSpec[] {
+  const opusAndSonnet = [
+    ['claude-opus-5-6', 'Claude Opus 5.6', 4, 20, 0.2],
+    ['claude-sonnet-5-6', 'Claude Sonnet 5.6', 2, 10, 0.1],
+    ['claude-opus-5-5', 'Claude Opus 5.5', 4, 20, 0.2],
+    ['claude-sonnet-5-5', 'Claude Sonnet 5.5', 2, 10, 0.1],
+  ] as const
   return [
-    {
+    ...opusAndSonnet.map(([id, displayName, input, output, cacheRead]) => ({
       ...CLAUDE_BASE,
-      id: 'claude-opus-5-5',
-      displayName: 'Claude Opus 5.5',
+      id,
+      displayName,
       cloudSwitchInput: CLAUDE_5_5_SWITCH_INPUT,
       density: CLAUDE_5_5_DENSITY,
-      pricing: { ...anthropicPricing(4, 20), cacheRead: 0.2 },
+      pricing: { ...anthropicPricing(input, output), cacheRead },
       thinksByDefault: true,
       minCacheablePrefix: 512,
-    },
-    {
-      ...CLAUDE_BASE,
-      id: 'claude-sonnet-5-5',
-      displayName: 'Claude Sonnet 5.5',
-      cloudSwitchInput: CLAUDE_5_5_SWITCH_INPUT,
-      density: CLAUDE_5_5_DENSITY,
-      // 2026-10-20 核对：https://platform.claude.com/docs/en/models/sonnet-5-5/overview
-      pricing: { ...anthropicPricing(2, 10), cacheRead: 0.1 },
-      thinksByDefault: true,
-      minCacheablePrefix: 512,
-    },
+    })),
     {
       ...CLAUDE_BASE,
       id: 'claude-haiku-5-5',
