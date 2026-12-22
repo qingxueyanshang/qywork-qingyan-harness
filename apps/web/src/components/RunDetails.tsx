@@ -4,7 +4,6 @@ import {
   type ConversationRunsResponse,
   type ConversationUsageResponse,
   type Run,
-  type UsageLedgerRow,
   type UsageTotals,
 } from '@qywork/core'
 import { createMemo, createResource, Show } from 'solid-js'
@@ -52,25 +51,33 @@ export default function RunDetails() {
       ? { runs: [] as Run[], childRuns: [] as ConversationRunsResponse['childRuns'] }
       : await client.api<ConversationRunsResponse>(`/api/conversations/${k.scope}/runs`),
   )
+  type Ledger = ConversationUsageResponse & { scope: string | null }
   const [ledger, { refetch: refetchLedger, mutate }] = createResource(
     key,
-    async (k): Promise<ConversationUsageResponse> =>
-      k.scope === null
-        ? { totals: emptyTotals(), entries: [] as UsageLedgerRow[] }
-        : await readConversationUsage(k.scope),
+    async ({ scope }, { value }): Promise<Ledger> => {
+      if (scope === null) return { scope, totals: emptyTotals(), entries: [] }
+      const data = await readConversationUsage(scope)
+      if (!data.cloud && scope === value?.scope && value.cloud)
+        return { scope, ...data, cloud: value.cloud }
+      return { scope, ...data }
+    },
   )
   onConversationUsage(
     () => key().scope,
     (data) => {
-      if (!ledger.loading) mutate(data)
+      if (!ledger.loading) mutate({ ...data, scope: key().scope })
     },
   )
   suspendUntil(() => !runData.loading && !ledger.loading)
   const monitor = createRunMonitor(key)
 
   // 使用 `loaded()` 而不是 `data()`：后者出错时 `throw`，而本应用没有 `ErrorBoundary`。
+  const confirmed = () => {
+    const current = loaded(ledger)
+    return current?.scope === key().scope ? current.cloud : undefined
+  }
   const settled = (run: Run): Run => {
-    const usage = settledUsage(run.id, run.usage, loaded(ledger)?.cloud)
+    const usage = settledUsage(run.id, run.usage, confirmed())
     return usage && usage !== run.usage ? { ...run, usage } : run
   }
   const runs = createMemo(() => (loaded(runData)?.runs ?? []).map(settled).reverse())
@@ -141,7 +148,7 @@ export default function RunDetails() {
                 <ChargeState.Provider value={() => ledger.state}>
                   <RunsCard
                     rows={rows()}
-                    charges={loaded(ledger)?.cloud?.requests}
+                    charges={confirmed()?.requests}
                     revision={key().revision}
                     picked={picked()}
                     onPick={(id) => setPicked((cur) => (cur === id ? null : id))}

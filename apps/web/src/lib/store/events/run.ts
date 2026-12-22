@@ -20,7 +20,7 @@ import {
   viewOf,
 } from '../state.ts'
 import { refreshLatestChangeTurn } from '../views/changes.ts'
-import { latestCompaction } from '../views/history.ts'
+import { latestCompaction, recordPageSettlement } from '../views/history.ts'
 import { handlers } from './handler.ts'
 import { flushText, flushThinking, pushText, pushThinking } from './pace.ts'
 
@@ -318,6 +318,7 @@ export const runEvents = handlers({
 
   usage: {
     conversation(ev, cid, seq) {
+      if (ev.settlement) recordPageSettlement(cid, ev.runId, seq, ev.usage)
       setState(
         produce((s) => {
           const v = s.views[cid]

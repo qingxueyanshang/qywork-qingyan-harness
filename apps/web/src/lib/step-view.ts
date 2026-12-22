@@ -110,7 +110,7 @@ export function runAmount(usage: RunUsage): string | null {
       (t) =>
         usage.chargeEstimates?.[t.cloudAttemptId!] ??
         t.chargeEstimated ??
-        (t.source === 'estimated' && t.usageStatus !== 'partial'),
+        (t.source === 'estimated' && t.usageStatus !== 'partial' && t.usageStatus !== 'pending'),
     )
   return amount && estimated ? `${amount}（估算）` : amount
 }

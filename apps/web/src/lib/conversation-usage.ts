@@ -1,6 +1,7 @@
 import { type ConversationUsageResponse, type RunUsage, USAGE_LOOKUP_MS } from '@qywork/core'
 import {
   type Accessor,
+  createComputed,
   createContext,
   createMemo,
   createSignal,
@@ -90,10 +91,18 @@ function followAmount(id: string, at: number) {
     checks.set(id, check)
   }
   check.users++
-  onCleanup(() => {
+  let active = true
+  const release = () => {
+    if (!active) return
+    active = false
     if (--check.users) return
     clearTimeout(check.timer)
     checks.delete(id)
+  }
+  const expiry = setTimeout(release, at + USAGE_LOOKUP_MS - Date.now())
+  onCleanup(() => {
+    clearTimeout(expiry)
+    release()
   })
 }
 
@@ -121,12 +130,22 @@ export function createChargeWait(
   scope: Accessor<string | null>,
   pendingUsage: Accessor<boolean>,
   attemptId: Accessor<string | undefined>,
+  latestEnd = ended,
 ) {
   const completed = createMemo(ended)
   const grace = createChargeGrace(completed)
   const ledger = useContext(ChargeState)
   const attempt = createMemo(attemptId)
   const awaitingUsage = createMemo(pendingUsage)
+  // 等待文案按首笔缺款判断；整条会话的查账期限以最后一笔未结算请求为准。
+  const latest = createMemo(latestEnd)
+  createComputed(() => {
+    const id = scope()
+    const end = latest()
+    if (!id || end === undefined) return
+    const at = client.localTime(end)
+    if (at + USAGE_LOOKUP_MS > Date.now()) followAmount(id, at)
+  })
   // 截止时即使仍在等用量也要查账。用量转为终态后，旧查询不能证明该次尝试没有扣款。
   const verified = createMemo(() => {
     const end = completed()
@@ -137,7 +156,6 @@ export function createChargeWait(
     const left = at + USAGE_LOOKUP_MS - Date.now()
     const waiting = awaitingUsage()
     const [done, setDone] = createSignal(!id && left <= 0)
-    if (id && !waiting && left > 0) followAmount(id, at)
     let current = true
     const timer = setTimeout(
       async () => {
@@ -172,12 +190,14 @@ export const UsageScope = createContext<Accessor<string | null>>(() => null)
 
 /** 旧的小计不代表新请求已结算；按尝试编号检查本轮是否仍缺金额。 */
 export function createRunAmount(usage: Accessor<RunUsage | null>, scope = useContext(UsageScope)) {
-  const missing = () => usage()?.turns.find((t) => t.cloudAttemptId && t.costUsd === null)
+  const unpaid = (t: RunUsage['turns'][number]) => t.cloudAttemptId && t.costUsd === null
+  const missing = () => usage()?.turns.find(unpaid)
   const waiting = createChargeWait(
     () => missing()?.at,
     scope,
     () => missing()?.usageStatus === 'pending',
     () => missing()?.cloudAttemptId,
+    () => usage()?.turns.findLast(unpaid)?.at,
   )
   return createMemo<string | null>((previous) => {
     const u = usage()

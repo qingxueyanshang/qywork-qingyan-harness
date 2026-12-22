@@ -1,3 +1,4 @@
+import type { ConversationUsageResponse } from '@qywork/core'
 import type { JSX } from 'solid-js'
 import {
   createComputed,
@@ -71,14 +72,25 @@ export function ConversationStream(props: {
         return false
       return `${id}:${last?.runId ?? ''}:${usage?.turns.length ?? 0}:${viewOf(id).usageSeq ?? 0}`
     },
-    async (key) => (await readConversationUsage(key.split(':')[0]!)).cloud,
+    async (key, { value }): Promise<{ id: string; cloud: ConversationUsageResponse['cloud'] }> => {
+      const id = key.split(':')[0]!
+      // 临时无法取得账本时，仅沿用同一会话上次确认的金额与结算方式。
+      const prior = value?.id === id ? value.cloud : undefined
+      const data = await readConversationUsage(id).catch(() => undefined)
+      return { id, cloud: data?.cloud ?? prior }
+    },
   )
   onConversationUsage(
     () => props.conversationId,
     (data) => {
-      if (!charges.loading) mutate(data.cloud)
+      const id = props.conversationId
+      if (id && !charges.loading && data.cloud) mutate({ id, cloud: data.cloud })
     },
   )
+  const confirmed = () => {
+    const current = loaded(charges)
+    return current?.id === props.conversationId ? current.cloud : undefined
+  }
   /*
    * 换为另一条会话的正文后，第一帧完整渲染全部条目（`.settling` 取消 `content-visibility`），绘制之后恢复。
    * 不要去掉：新条目尚无记住的高度，按 80px 占位参与布局，底部跟随在同一帧内把视口移到底部，
@@ -137,7 +149,7 @@ export function ConversationStream(props: {
           </Show>
           <UsageScope.Provider value={() => props.conversationId}>
             <ChargeState.Provider value={() => charges.state}>
-              <SettledRuns.Provider value={() => loaded(charges)}>
+              <SettledRuns.Provider value={confirmed}>
                 <TranscriptRows
                   items={props.items}
                   live={props.live}

@@ -14,6 +14,7 @@ import type {
   Goal,
   Message,
   Run,
+  RunUsage,
   Step,
 } from '@qywork/core'
 import { isNoticeStep } from '@qywork/core'
@@ -116,6 +117,8 @@ function restoreLive(
 ): boolean {
   const row = live.runId ? (runs.find((r) => r.id === live.runId) ?? null) : null
   const same = live.runId !== null && v.runId === live.runId
+  // 重新连接期间可能遗漏迟报事件，即使请求数量未变也要同步账本。
+  if (live.seq > (v.usageSeq ?? 0)) v.usageSeq = live.seq
   if (live.seq >= v.liveSeq) {
     v.liveSeq = live.seq
     // 轮次初始化的空合计不是实报。重连时以已回报的请求数判断是否遗漏用量事件。
@@ -161,9 +164,9 @@ function liveFileChanges(page: HistoryPage): FileChange[] {
 function foldPage(page: HistoryPage, lease: HistoryLease): TranscriptItem[] {
   const items = [...page.workflowStarts.flatMap(stepToItems), ...foldTranscript(page)]
   for (const item of items) {
-    if (item.kind !== 'tool') continue
-    item.toolSnapshotSeq = page.live.seq
-    for (const change of lease.toolUpdates.get(item.id) ?? []) {
+    if (item.kind === 'tool') item.toolSnapshotSeq = page.live.seq
+    else if (!item.run) continue
+    for (const change of lease.itemUpdates.get(item.id) ?? []) {
       if (change.seq > page.live.seq) change.write(item)
     }
   }
@@ -200,13 +203,33 @@ interface HistoryLease {
   controller: AbortController
   timer: ReturnType<typeof setTimeout> | null
   timedOut: boolean
-  /** 只保留加载期间的工具结果与成员更新，供尚未发布的历史页按快照序号合并。 */
-  toolUpdates: Map<string, { seq: number; write: (item: TranscriptItem) => void }[]>
+  /** 只保留加载期间的条目更新，供尚未发布的历史页按快照序号合并。 */
+  itemUpdates: Map<string, { seq: number; write: (item: TranscriptItem) => void }[]>
 }
 
 /** 同一会话同一时刻只允许一个分页请求进行中；新请求会取消旧请求。 */
 const historyLoads = new Map<string, HistoryLease>()
 let activeHistoryLease: HistoryLease | null = null
+
+function recordPageUpdate(
+  id: string,
+  itemId: string,
+  seq: number,
+  write: (item: TranscriptItem) => void,
+): void {
+  const lease = historyLoads.get(id)
+  if (!lease) return
+  const updates = lease.itemUpdates.get(itemId) ?? []
+  updates.push({ seq, write })
+  lease.itemUpdates.set(itemId, updates)
+}
+
+/** 结算可能先于首次加载、重连或翻页的历史快照到达。 */
+export function recordPageSettlement(id: string, runId: string, seq: number, usage: RunUsage) {
+  recordPageUpdate(id, `run_${runId}`, seq, (item) => {
+    if (item.run) item.run.usage = usage
+  })
+}
 
 /** 更新已显示的卡片；历史页在途时，同一更新还须作用于该页中的旧卡片。write 只修改传入的条目。 */
 export function updateToolCard(
@@ -215,12 +238,7 @@ export function updateToolCard(
   seq: number,
   write: (item: TranscriptItem) => void,
 ): void {
-  const lease = historyLoads.get(id)
-  if (lease) {
-    const updates = lease.toolUpdates.get(stepId) ?? []
-    updates.push({ seq, write })
-    lease.toolUpdates.set(stepId, updates)
-  }
+  recordPageUpdate(id, stepId, seq, write)
   setState(
     produce((s) => {
       const item = s.views[id]?.transcript.find((t) => t.id === stepId)
@@ -235,7 +253,7 @@ function beginHistoryLoad(id: string): HistoryLease {
     controller: new AbortController(),
     timer: null,
     timedOut: false,
-    toolUpdates: new Map(),
+    itemUpdates: new Map(),
   }
   lease.timer = setTimeout(() => {
     lease.timedOut = true

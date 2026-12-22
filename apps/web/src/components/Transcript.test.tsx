@@ -18,7 +18,7 @@
  *
  * DOM 在本文件中注册、用后注销，使用动态 import 的原因同 `settings/LoadState.test.tsx`。
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, jest, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { until } from '@qywork/core/until.test-helper'
@@ -160,6 +160,350 @@ test('运行面板取得迟报实扣时，已显示的对话收尾条同步更�
     store.dropView(id)
     store.setState({ activeConversation: null })
   }
+})
+
+describe('会话流自动核对', () => {
+  type Usage = import('@qywork/core').RunUsage
+  type Cloud = import('@qywork/core').ConversationUsageResponse['cloud']
+  const id = 'cv_charges'
+  const rid = 'rn_live'
+  const tick = async (ms = 0) => {
+    jest.advanceTimersByTime(ms)
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  const usage = (...hits: (number | null)[]): Usage => ({
+    currency: 'CREDIT',
+    cost: 0,
+    inputTokens: hits.reduce<number>((n, k) => n + (k === null ? 0 : 100 - k), 0),
+    outputTokens: hits.filter((k) => k !== null).length * 4,
+    cachedTokens: hits.reduce<number>((n, k) => n + (k ?? 0), 0),
+    cacheWriteTokens: 0,
+    reasoningTokens: 0,
+    turns: hits.map((cached, i) => ({
+      cloudAttemptId: `p${i + 1}`,
+      turnIndex: i,
+      at: Date.now() - 1000 + i,
+      input: 100 - (cached ?? 0),
+      output: 4,
+      cached,
+      cacheWrite: 0,
+      reasoning: 0,
+      source: cached === null ? 'estimated' : 'provider',
+      usageStatus: cached === null ? 'pending' : 'ok',
+      costUsd: null,
+    })),
+  })
+  const first = { runs: { [rid]: 0.03 }, requests: { p1: 0.03 } }
+  async function mount() {
+    const store = await import('../lib/store/index.ts')
+    const { CLOUD_PROVIDER } = await import('@qywork/core')
+    const { render } = await import('solid-js/web')
+    const { Transcript } = await import('./Transcript.tsx')
+    const api = store.client.api
+    const previous = {
+      activeConversation: store.state.activeConversation,
+      busyConversations: store.state.busyConversations,
+      conversations: store.state.conversations,
+      connection: store.state.connection,
+      lastRunId: store.state.lastRunId,
+    }
+    const data = {
+      cloud: undefined as Cloud,
+      page: null as unknown,
+      reads: 0,
+      hold: null as Promise<void> | null,
+    }
+    ;(store.client as unknown as { api: (path: string) => Promise<unknown> }).api = async (
+      path,
+    ) => {
+      if (path.endsWith('/usage')) {
+        data.reads++
+        const cloud = data.cloud
+        if (data.hold) await data.hold
+        const totals = { ...usage(), entries: 0, cost: {} }
+        return { totals, entries: [], cloud }
+      }
+      if (path.startsWith('/api/usage?')) return { totals: { cost: {} } }
+      if (path.endsWith('/runs')) return { runs: page(store.viewOf(id).usage!).runs, childRuns: [] }
+      if (path.endsWith('/requests')) {
+        return { requests: [], tools: [], compactions: [], compactionMs: 0 }
+      }
+      if (path.includes('/history')) return data.page
+      if (path.includes('/queue')) return { commands: [], goal: null, queue: [] }
+      return { context: null, turns: [] }
+    }
+    jest.useFakeTimers()
+    const ids = [id, 'cv_other_charges']
+    for (const cid of ids) store.openView(cid)
+    store.setState({
+      activeConversation: id,
+      busyConversations: ids,
+      connection: 'ready',
+      conversations: ids.map((id) => ({ id, provider: CLOUD_PROVIDER })) as never,
+    })
+    let seq = 0
+    const event = (event: unknown, conversationId = id) =>
+      store.applyEvent({ seq: ++seq, at: Date.now(), conversationId, event } as never)
+    const start = (runId: string, cid = id) =>
+      event(
+        {
+          type: 'run.started',
+          runId,
+          startedAt: Date.now(),
+          userMessageId: 'ms_a',
+          userMessage: { content: '测试', attachments: [] },
+        },
+        cid,
+      )
+    const send = (usage: Usage, runId = rid, settlement = false, cid = id) =>
+      event({ type: 'usage', runId, usage, settlement }, cid)
+    const page = (usage: Usage, finished = false) => ({
+      messages: [{ id: 'ms_a', role: 'user', content: '测试', attachments: [], createdAt: 1 }],
+      runs: [
+        {
+          id: rid,
+          usage,
+          provider: CLOUD_PROVIDER,
+          userMessageId: 'ms_a',
+          createdAt: 1,
+          finishedAt: finished ? 2 : null,
+          stopReason: finished ? 'completed' : null,
+          errorMessage: null,
+        },
+      ],
+      live: { runId: finished ? null : rid, seq: ++seq, request: null },
+      steps: [],
+      todos: [],
+      workflowStarts: [],
+      earlierTurns: [],
+      nextCursor: null,
+    })
+    start(rid)
+    const host = document.createElement('div')
+    document.body.append(host)
+    const dispose = render(() => <Transcript />, host)
+    const live = () => host.querySelector('.run-strip:not(.done)')
+    const fee = () => live()?.querySelector('.run-cost')?.textContent
+    const close = () => {
+      dispose()
+      host.remove()
+      jest.useRealTimers()
+      store.client.api = api
+      for (const cid of ids) store.dropView(cid)
+      store.setState(previous)
+    }
+    return { store, data, start, send, event, page, host, live, fee, close }
+  }
+
+  test('前一笔待回时独立取得后一笔扣款，迟报只补一次且不覆盖最新命中率', async () => {
+    const { data, send, live, fee, close } = await mount()
+    try {
+      send(usage(null))
+      await tick()
+      expect(fee()).toBeUndefined()
+      expect(live()?.textContent).not.toContain('正在核对')
+      data.cloud = first
+      send(usage(70))
+      await tick()
+      expect(fee()).toBe('0.03 积分')
+      send(usage(70, null))
+      await tick()
+      send(usage(70, null, 90))
+      await tick()
+      const check = (amount: string) => {
+        expect(fee()).toBe(amount)
+        expect(live()?.textContent).toContain('命中 90.00%')
+        expect(live()?.textContent).not.toContain('正在核对')
+        expect(live()?.querySelector('.run-live')?.textContent).toBe('正在请求…')
+      }
+      check('0.03 积分')
+      const before = data.reads
+      data.cloud = { runs: { [rid]: 0.04 }, requests: { p1: 0.03, p3: 0.01 } }
+      await tick(5000)
+      check('0.04 积分')
+      expect(data.reads).toBe(before + 1)
+      data.cloud = { runs: { [rid]: 0.06 }, requests: { ...data.cloud.requests, p2: 0.02 } }
+      await tick(10000)
+      check('0.06 积分')
+      const paid = data.reads
+      await tick(30000)
+      expect(data.reads).toBe(paid)
+      send(usage(70, 10, 90))
+      await tick()
+      check('0.06 积分')
+      expect(live()?.textContent).toContain('↓130 ↑12')
+    } finally {
+      close()
+    }
+  })
+
+  test('先前请求已过核对期限，后续扣款仍自动更新，到期停止查询', async () => {
+    const { USAGE_LOOKUP_MS } = await import('@qywork/core')
+    const { data, send, fee, close } = await mount()
+    try {
+      data.cloud = first
+      const u = usage(70, null, 90)
+      u.turns[1]!.at -= USAGE_LOOKUP_MS
+      u.turns[1]!.usageStatus = 'partial'
+      send(u)
+      await tick()
+      await tick()
+      data.cloud = { runs: { [rid]: 0.04 }, requests: { p1: 0.03, p3: 0.01 } }
+      await tick(5000)
+      expect(fee()).toBe('0.04 积分')
+      send(usage(70, 10, 90, null))
+      await tick(USAGE_LOOKUP_MS + 1)
+      const reads = data.reads
+      await tick(60000)
+      expect(data.reads).toBe(reads)
+    } finally {
+      close()
+    }
+  })
+
+  test('运行面板缺金额时核对，已确认金额不因用量待报或账本暂缺而消失', async () => {
+    const { render } = await import('solid-js/web')
+    const { default: RunDetails } = await import('./RunDetails.tsx')
+    const { data, send, fee, close } = await mount()
+    const panel = document.createElement('div')
+    let dispose: (() => void) | undefined
+    try {
+      data.cloud = first
+      send(usage(70, null))
+      dispose = render(RunDetails, panel)
+      await tick()
+      const amount = () => panel.querySelector('.run-money')?.textContent
+      expect(amount()).toBe('正在核对')
+      expect(fee()).toBe('0.03 积分')
+      data.cloud = {
+        runs: { [rid]: 0.05 },
+        requests: { p1: 0.03, p2: 0.02 },
+        estimated: { [rid]: { p2: true } },
+      }
+      await tick(5000)
+      expect(amount()).toBe('0.05 积分（估算）')
+      data.cloud = undefined
+      send(usage(70, 10))
+      await tick(500)
+      expect(amount()).toBe('0.05 积分（估算）')
+      expect(fee()).toBe(amount())
+    } finally {
+      dispose?.()
+      close()
+    }
+  })
+
+  test('在途查账不阻塞下一笔用量，较早的查询不覆盖新小计', async () => {
+    const { data, send, fee, live, close } = await mount()
+    const request = Promise.withResolvers<void>()
+    try {
+      data.cloud = first
+      data.hold = request.promise
+      send(usage(70))
+      await tick()
+      expect(data.reads).toBe(1)
+      data.hold = null
+      data.cloud = { runs: { [rid]: 0.05 }, requests: { p1: 0.03, p2: 0.02 } }
+      send(usage(70, 90))
+      await tick()
+      expect(fee()).toBe('0.05 积分')
+      expect(live()?.textContent).toContain('命中 90.00%')
+      request.resolve()
+      await tick()
+      expect(fee()).toBe('0.05 积分')
+    } finally {
+      request.resolve()
+      close()
+    }
+  })
+
+  test('重连时请求数不变，历史恢复迟报后立即读取本轮新小计', async () => {
+    const { store, data, page, send, live, fee, close } = await mount()
+    try {
+      data.cloud = first
+      send(usage(70, null))
+      await tick()
+      expect(fee()).toBe('0.03 积分')
+      data.cloud = { runs: { [rid]: 0.05 }, requests: { p1: 0.03, p2: 0.02 } }
+      data.page = page(usage(70, 60))
+      await store.reloadActiveConversation()
+      await tick()
+      expect(live()?.textContent).toContain('命中 60.00%')
+      expect(fee()).toBe('0.05 积分')
+    } finally {
+      close()
+    }
+  })
+
+  test('旧轮结算先于在途历史返回，旧快照不撤销迟报也不改变新轮', async () => {
+    const { store, data, event, page, start, send, host, live, fee, close } = await mount()
+    try {
+      const prior = usage(70, null)
+      event({
+        type: 'run.finished',
+        runId: rid,
+        usage: prior,
+        status: 'done',
+        stopReason: 'completed',
+        fileChanges: [],
+      })
+      const stale = page(prior, true)
+      const response = Promise.withResolvers<unknown>()
+      data.page = response.promise
+      const loading = store.reloadActiveConversation()
+      start('rn_next')
+      data.cloud = {
+        runs: { [rid]: 0.05, rn_next: 0.01 },
+        requests: { p1: 0.03, p2: 0.02, p3: 0.01 },
+      }
+      const next = usage(85)
+      next.turns[0]!.cloudAttemptId = 'p3'
+      send(next, 'rn_next')
+      send(usage(70, 10), rid, true)
+      await tick()
+      const done = () => host.querySelector('.run-strip.done')?.textContent
+      expect(done()).toContain('命中 10.00%')
+      response.resolve(stale)
+      await loading
+      await tick()
+      expect(done()).toContain('命中 10.00%')
+      expect(done()).toContain('↓120 ↑8')
+      expect(done()).toContain('0.05 积分')
+      expect(live()?.textContent).toContain('命中 85.00%')
+      expect(fee()).toBe('0.01 积分')
+    } finally {
+      close()
+    }
+  })
+
+  test('暂时无账本只保留同会话确认的金额和估算标记，不使用本机旧金额', async () => {
+    const { store, data, start, send, fee, close } = await mount()
+    try {
+      const local = usage(70)
+      local.cost = 9
+      local.turns[0]!.costUsd = 9
+      send(local)
+      await tick()
+      expect(fee()).toBeUndefined()
+      data.cloud = { ...first, estimated: { [rid]: { p1: true } } }
+      send(usage(70, null))
+      await tick()
+      expect(fee()).toBe('0.03 积分（估算）')
+      data.cloud = undefined
+      send(usage(70, null, 90))
+      await tick()
+      expect(fee()).toBe('0.03 积分（估算）')
+      const other = 'cv_other_charges'
+      start(rid, other)
+      send(local, rid, false, other)
+      store.setState('activeConversation', other)
+      expect(fee()).toBeUndefined()
+      await tick()
+      expect(fee()).toBeUndefined()
+    } finally {
+      close()
+    }
+  })
 })
 
 function resize(target: Element, height = 0) {

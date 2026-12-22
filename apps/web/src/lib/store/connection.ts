@@ -75,6 +75,7 @@ wireClient({
         for (const v of Object.values(s.views)) {
           v.liveSeq = 0
           v.runSeq = 0
+          delete v.usageSeq
           for (const item of v.transcript) {
             if (item.toolSnapshotSeq !== undefined) delete item.toolSnapshotSeq
           }
