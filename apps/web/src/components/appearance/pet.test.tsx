@@ -347,6 +347,7 @@ describe('宠物组件', () => {
       invoke: async (cmd: string, args?: Record<string, unknown>) => {
         calls.push({ cmd, ...(args ? { args } : {}) })
         if (cmd === 'plugin:event|listen') listeners.set(String(args?.event), Number(args?.handler))
+        if (cmd === 'plugin:window|scale_factor' && args?.label === 'pet') return link?.drop.scale
         if (link && cmd === 'plugin:event|emit_to' && args?.event !== 'pet://state') {
           emit(String(args?.event), args?.payload)
         }
@@ -467,6 +468,76 @@ describe('宠物组件', () => {
     }
   })
 
+  test('主窗口和宠物独立缩放：松手、切屏和恢复停靠均对齐同一接触点', async () => {
+    const { render } = await import('solid-js/web')
+    const { observePetWindow } = await import('../../lib/store/appearance/pet-window.ts')
+    const { PetWindow } = await import('./PetWindow.tsx')
+    const { DEFAULT_PET } = await import('./pet-default.ts')
+    const pack = {
+      ...DEFAULT_PET,
+      size: 144,
+      states: { ...DEFAULT_PET.states, perch: { frames: ['p.png'], fps: 1 } },
+    }
+    const ratio = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio')
+    const mainScale = (value: number) =>
+      Object.defineProperty(window, 'devicePixelRatio', { value, configurable: true })
+    const host = document.createElement('div')
+    host.innerHTML =
+      '<main class="main"><form id="conversation-composer"><div class="composer-body" style="visibility:visible"></div></form></main>'
+    host.querySelector('.composer-body')!.getBoundingClientRect = () =>
+      new DOMRect(360, 500, 720, 100)
+    document.body.append(host)
+    const drop = { left: 0, bottom: 0, relative: { x: 1232, y: 476 }, scale: 1 }
+    const shell = mockShell({ drop })
+    const active = () => ({ pack, frameUrl: (name: string) => `/f/${name}` })
+    let stop = observePetWindow(active)
+    const pet = document.createElement('div')
+    document.body.append(pet)
+    const dispose = render(() => <PetWindow />, pet)
+    try {
+      await until(() => shell.emitted('pet://ready').length > 0)
+      shell.emit('pet://state', shell.emitted('pet://state').at(-1)?.payload)
+      const placed = () =>
+        shell.calls.findLast((c) => c.cmd === 'pet_window_resize')?.args?.placement
+      mainScale(1.25)
+      shell.emit('pet://action', { type: 'drop', drop })
+      expect(placed()).toEqual({ kind: 'perch', ...drop.relative })
+      expect(
+        shell.calls.find((c) => c.args?.event === 'tauri://scale-change')?.args?.target,
+      ).toEqual({
+        kind: 'Window',
+        label: 'pet',
+      })
+      shell.emit('tauri://scale-change', { scaleFactor: 1.25 })
+      expect(placed()).toEqual({ kind: 'perch', x: 1203, y: 438 })
+      mainScale(1)
+      window.dispatchEvent(new Event('resize'))
+      expect(placed()).toEqual({ kind: 'perch', x: 933, y: 313 })
+      shell.emit('pet://ready', null)
+      expect(placed()).toEqual({ kind: 'perch', x: 933, y: 313 })
+      shell.emit('tauri://scale-change', { scaleFactor: 1 })
+      expect(placed()).toEqual({ kind: 'perch', x: 962, y: 351 })
+      stop()
+      drop.scale = 1.25
+      stop = observePetWindow(active)
+      await until(() => (placed() as { x: number }).x === 933)
+      expect(placed()).toEqual({ kind: 'perch', x: 933, y: 313 })
+      shell.emit('pet://action', { type: 'drop', drop: { ...drop, relative: null } })
+      const count = shell.emitted('pet://perch').length
+      shell.emit('tauri://scale-change', { scaleFactor: 1 })
+      expect(shell.emitted('pet://perch')).toHaveLength(count)
+    } finally {
+      dispose()
+      stop()
+      shell.restore()
+      if (ratio) Object.defineProperty(window, 'devicePixelRatio', ratio)
+      else Reflect.deleteProperty(window, 'devicePixelRatio')
+      localStorage.removeItem('qywork.pet.position')
+      pet.remove()
+      host.remove()
+    }
+  })
+
   test('停靠仅在松手时触发，随正文边框移动，保留任务角标和单击，拖离恢复当前动作', async () => {
     const { render } = await import('solid-js/web')
     const { observePetWindow } = await import('../../lib/store/appearance/pet-window.ts')
@@ -579,6 +650,7 @@ describe('宠物组件', () => {
       stop()
       stop = observePetWindow(active)
       shell.emit('pet://ready', null)
+      await until(() => last() !== null)
       expect(last()).toEqual({ x: 834, y: 372 })
       link.drop.relative.x = 200
       pointer('pointerdown', 80)

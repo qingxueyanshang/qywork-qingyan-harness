@@ -115,13 +115,24 @@ export function observePetWindow(
         void tauriEmitTo(label, PET_STATE_EVENT, s).catch(() => undefined)
     }
 
+    // 主窗口刷新时宠物窗口可能已存在，恢复停靠时按该窗口的实际缩放比例定位。
+    let petScale: number | null = null
     createEffect(
       on(shown, (on) => {
+        petScale = null
         if (on) {
           const at = position()
-          void tauriInvoke('pet_window_show', at ? { left: at.left, bottom: at.bottom } : {}).catch(
-            () => undefined,
-          )
+          void tauriInvoke('pet_window_show', at ? { left: at.left, bottom: at.bottom } : {})
+            .then(async () => {
+              if (!at?.perched) return
+              const scale = await tauriInvoke<number>('plugin:window|scale_factor', {
+                label: PET_WINDOW_LABEL,
+              })
+              if (petScale !== null || !shown()) return
+              petScale = scale
+              follow()
+            })
+            .catch(() => undefined)
         } else {
           void tauriInvoke('pet_window_hide').catch(() => undefined)
         }
@@ -132,7 +143,9 @@ export function observePetWindow(
       push()
     })
 
+    // 输入框按主窗口像素比换算，宠物尺寸与接触点按宠物所在屏幕换算。
     const drop = ({ left, bottom, relative, scale }: PetDrop) => {
+      petScale = scale
       const { pack } = active()
       const at = pack.states.perch && perchTarget(pack.size, scale)
       const radius = (pack.size / 2 + PET_PAD) * scale
@@ -148,8 +161,8 @@ export function observePetWindow(
     const follow = (force = false) => {
       const { pack } = active()
       const at =
-        !inTray && shown() && position()?.perched && pack.states.perch
-          ? perchTarget(pack.size, window.devicePixelRatio)
+        !inTray && shown() && position()?.perched && pack.states.perch && petScale !== null
+          ? perchTarget(pack.size, petScale)
           : null
       if (!force && at?.x === last?.x && at?.y === last?.y) return
       last = at
@@ -207,6 +220,15 @@ export function observePetWindow(
         if (pinned()) follow(true)
       },
       'main',
+    ).catch(() => undefined)
+
+    void tauriListen<{ scaleFactor: number }>(
+      'tauri://scale-change',
+      ({ scaleFactor }) => {
+        petScale = scaleFactor
+        if (pinned()) follow()
+      },
+      PET_WINDOW_LABEL,
     ).catch(() => undefined)
 
     // 两个窗口加载完成时各请求一次完整状态：它们在主窗口首次推送之后才创建。
