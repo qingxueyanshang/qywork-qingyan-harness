@@ -1825,6 +1825,109 @@ describe('画布：生成卡与生成面板', () => {
     expect(live.children).toHaveLength(3)
   })
 
+  test.each(['首次', '再次'])('%s生成视频：新版本进度先于文档到达时加载动画连续', async (run) => {
+    const core = await import('@qywork/core')
+    const store = await import('../../lib/store/index.ts')
+    const original = store.workspace()
+    const workspaceId = 'ws_video'
+    store.setWorkspace({ id: workspaceId, root: 'C:/w', name: '视频' })
+    try {
+      const { host, server, refs } = await mount(
+        [...CARD, { op: 'update', id: '$v', prompt: '视频' }],
+        { n2: { state: 'empty' } },
+      )
+      const id = refs.$v!
+      const card = node(host, id)
+      await select(host, id)
+      const made = {
+        prompt: '视频',
+        provider: 'qwen',
+        model: 'wan3.0-video',
+        params: {},
+        inputs: [],
+        at: '2026-10-13T08:00:00Z',
+      }
+      if (run === '再次') {
+        const previous = core.addVersions(server.doc(), id, [{ id: 'old', path: 'old.mp4', made }])
+        if (!previous.ok) throw new Error(previous.error)
+        server.setView({ doc: previous.doc, states: { [id]: { state: 'normal' } } })
+        store.setState('fileVersion', (v) => v + 1)
+        await waitFor(
+          () => !!card.querySelector('video'),
+          () => card.innerHTML,
+        )
+      }
+      const send = host.querySelector<HTMLButtonElement>('.canvas-panel .send-btn')!
+      await waitFor(
+        () => !send.disabled,
+        () => send.outerHTML,
+      )
+      const path = 'board.canvas.json'
+      const preparing = {
+        state: 'running',
+        action: 'run',
+        startedAt: Date.now(),
+        stage: 'preparing',
+      } as const
+      const submitting = { ...preparing, version: 'task', stage: 'submitting' } as const
+      const uploading = { ...submitting, phase: 'uploading' } as const
+      const base = { type: 'canvas.run', workspaceId, path, nodeId: id, state: 'running' } as const
+      const push = (
+        seq: number,
+        progress: typeof preparing | typeof submitting | typeof uploading,
+      ) => store.applyEvent({ seq, at: 0, event: { ...base, progress } })
+      server.setView({ states: { [id]: preparing } })
+      send.click()
+      push(1, preparing)
+      await nextTurn()
+      expect(server.runs).toHaveLength(1)
+      const live = card.querySelector('.canvas-live')!
+      const snake = live.querySelector('.canvas-snake')!
+      const block = snake.firstElementChild
+      const check = (label: string) => {
+        expect(card.querySelector('.phase')?.textContent).toBe(label)
+        expect(card.querySelector('.canvas-live')).toBe(live)
+        expect(card.querySelector('.canvas-snake')).toBe(snake)
+        expect(snake.firstElementChild).toBe(block)
+      }
+      check('准备中')
+      const added = core.addVersions(server.doc(), id, [
+        { id: 'task', path: 'generated/task.task.json', made },
+      ])
+      if (!added.ok) throw new Error(added.error)
+      server.setView({ doc: added.doc, states: { [id]: uploading } })
+      const reads = server.reads
+      store.applyEvent({
+        seq: 2,
+        at: 0,
+        event: { type: 'file.changed', runId: null, changes: [], canvas: { workspaceId, path } },
+      })
+      push(3, submitting)
+      check('提交中')
+      push(4, uploading)
+      check('上传中')
+      expect(server.reads).toBe(reads)
+      await waitFor(
+        () => server.reads > reads,
+        () => card.innerHTML,
+      )
+      await nextTurn()
+      check('上传中')
+      if (run === '再次') {
+        card.querySelector<HTMLButtonElement>('.canvas-badge.version')!.click()
+        document.querySelector<HTMLButtonElement>('[role="menuitemradio"]')!.click()
+        await waitFor(
+          () => !!card.querySelector('video'),
+          () => card.innerHTML,
+        )
+        expect(card.querySelector('video')?.src).toContain('old.mp4')
+        expect(card.querySelector('.canvas-live')).toBeNull()
+      }
+    } finally {
+      store.setWorkspace(original)
+    }
+  })
+
   test('已有视频再次发送时立即显示准备与提交进度，失败后恢复原视频', async () => {
     const { host, server, refs } = await mount(CARD)
     const core = await import('@qywork/core')

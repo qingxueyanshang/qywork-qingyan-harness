@@ -2062,6 +2062,23 @@ describe('画布运行：取消', () => {
 })
 
 describe('画布运行：排队中与生成中', () => {
+  test('视频首条进度为准备中，提交后随素材上传更新阶段', async () => {
+    const { ws, svc, events, ids } = await setup(VIDEO_CARD)
+    const fake = fakePort()
+    const id = ids.$v!
+    const { done } = await svc.runs.run(ws, PATH, id, { media: fake.port })
+    const p = await fake.next()
+    p.call.onStatus?.('uploading')
+    p.finish({ ok: false, message: '上传失败' })
+    await done
+    const labels = events.flatMap((e) =>
+      e.type === 'canvas.run' && e.nodeId === id && e.progress
+        ? [canvasRunLabel('video', e.progress)]
+        : [],
+    )
+    expect(labels).toEqual(['准备中', '提交中', '上传中'])
+  })
+
   test('平台报告的状态写入卡片状态，变化时才发送 canvas.run；无法识别的状态词不修改状态', async () => {
     const { ws, svc, events, ids } = await setup(VIDEO_CARD)
     const fake = fakePort()

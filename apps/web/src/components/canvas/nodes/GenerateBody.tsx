@@ -33,7 +33,10 @@ export function GenerateBody(p: { node: CanvasGenerateNode; selected: boolean })
   const st = () => canvas.view()?.states[p.node.id]
   const running = () => {
     const s = st()
-    return s?.state === 'running' && (!s.version || s.version === p.node.current) ? s : null
+    if (s?.state !== 'running') return null
+    if (!s.version || s.version === p.node.current) return s
+    // 新生成的进度可能先于占位版本到达；版本已在列表中时以用户选择为准。
+    return s.action === 'run' && !p.node.versions.some((v) => v.id === s.version) ? s : null
   }
   const pending = () => {
     const s = st()

@@ -583,8 +583,7 @@ export class CanvasRuns {
       inputs,
     }
     opts.signal?.throwIfAborted()
-    const entry = this.begin(key, ws, rel, nodeId)
-    if (node.output === 'video') entry.requestSent = false
+    const entry = this.begin(key, ws, rel, node)
     const done = this.settleRun(key, ws, rel, nodeId, facts, async () => {
       const written: { result?: CanvasRunResult } = {}
       const outcome = await generateMedia({
@@ -773,7 +772,7 @@ export class CanvasRuns {
       key,
       owner ? { ...ws, ownerConversationId: owner } : ws,
       rel,
-      nodeId,
+      node,
       'retrieve',
     )
     entry.version = version.id
@@ -917,7 +916,7 @@ export class CanvasRuns {
     key: string,
     ws: CanvasWorkspace,
     rel: string,
-    nodeId: string,
+    node: CanvasGenerateNode,
     action: 'run' | 'retrieve' = 'run',
   ): RunEntry {
     if (this.shutdown.aborted || this.deps.updating?.())
@@ -930,9 +929,10 @@ export class CanvasRuns {
       action,
       stop: new AbortController(),
     }
+    if (action === 'run' && node.output === 'video') entry.requestSent = false
     this.states.running.set(key, entry)
     this.states.failures.delete(key)
-    this.progress(entry, rel, nodeId)
+    this.progress(entry, rel, node.id)
     return entry
   }
 
