@@ -1305,6 +1305,62 @@ describe('整页刷新后回到刷新前的会话', () => {
     }
   })
 
+  test.each(['补建', '手动新建'])('%s响应迟于归档通知时不恢复已归档会话', async (mode) => {
+    const { newConversation } = await import('./store/actions.ts')
+    const archived = conv('cv_late')
+    const keep = conv('cv_remaining')
+    const before = client.api
+    const page = Promise.withResolvers<{ conversation: typeof archived }>()
+    const started = Promise.withResolvers<string>()
+    let reads = 0
+    ;(client as unknown as { api: (p: string, o?: RequestInit) => Promise<unknown> }).api = async (
+      p,
+      o,
+    ) => {
+      if (p === '/api/conversations') {
+        if (o?.method === 'POST') {
+          started.resolve(String(o.body))
+          return page.promise
+        }
+        return ++reads === 1 ? { conversations: [], seq: 10 } : { conversations: [keep], seq: 13 }
+      }
+      if (p.includes('/queue')) return { commands: [], goal: null, queue: [] }
+      return { messages: [], runs: [], steps: [], todos: [], workflowStarts: [], earlierTurns: [] }
+    }
+    try {
+      setWorkspace(WS_A)
+      const auto = mode === '补建'
+      setState({
+        conversations: (auto ? [] : [keep]) as never,
+        activeConversation: auto ? null : keep.id,
+      })
+      const creating = auto ? loadConversations() : newConversation()
+      expect(JSON.parse(await started.promise)).toEqual(auto ? { ifEmpty: true } : {})
+      applyEvent({
+        seq: 11,
+        at: 0,
+        event: { type: 'conversation.created', conversation: archived },
+      } as never)
+      applyEvent({
+        seq: 12,
+        at: 0,
+        event: {
+          type: 'conversation.archived',
+          workspaceId: WS_A.id,
+          conversationIds: [archived.id],
+        },
+      } as never)
+      page.resolve({ conversation: archived })
+      await creating
+      expect(state.conversations.map((c) => String(c.id))).toEqual([keep.id])
+      expect(state.activeConversation).toBe(keep.id)
+      expect(reads).toBe(auto ? 2 : 0)
+    } finally {
+      ;(client as unknown as { api: typeof client.api }).api = before
+      setState({ activeConversation: null, conversations: [] })
+    }
+  })
+
   test('新建会话响应不能写入已切换的项目', async () => {
     const { newConversation } = await import('./store/actions.ts')
     const before = client.api

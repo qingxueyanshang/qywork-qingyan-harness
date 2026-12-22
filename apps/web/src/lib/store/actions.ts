@@ -555,14 +555,25 @@ export async function dropConversations(ids: readonly string[]): Promise<void> {
 export async function newConversation(ifEmpty = false): Promise<void> {
   const project = activation
   const from = selection
-  const { conversation } = await client.api<{ conversation: ConversationSummary }>(
-    '/api/conversations',
-    {
-      method: 'POST',
-      body: JSON.stringify(ifEmpty ? { ifEmpty: true } : {}),
+  // 创建响应没有快照序号，须合并请求期间的全部通知；会话标识不会复用。
+  const { conversation, conversations } = await readListSnapshot(
+    async () => {
+      const { conversation } = await client.api<{ conversation: ConversationSummary }>(
+        '/api/conversations',
+        {
+          method: 'POST',
+          body: JSON.stringify(ifEmpty ? { ifEmpty: true } : {}),
+        },
+      )
+      return { conversation, conversations: [conversation], seq: 0 }
     },
+    (r) => r.conversation.workspaceId,
   )
   if (project !== activation || workspace()?.id !== conversation.workspaceId) return
+  if (!conversations.some((c) => c.id === conversation.id)) {
+    if (!state.activeConversation) await loadConversations()
+    return
+  }
   if (!state.conversations.some((c) => c.id === conversation.id)) {
     setState('conversations', (list) => [conversation, ...list])
   }
