@@ -1,17 +1,10 @@
 /**
  * 渲染投影：把线性的 transcript 归并为可读的分组。
  *
- * 分组规则共四条，修改前须评估代价：
- *
- * - 只有 assistant 正文（text）打断分组。连续的工具调用，无论 kind，
- *   也无论是否属于同一个 provider batch，都归并为一张工具组卡片。一轮执行数十个工具是常态，
- *   平铺时正文被大量工具行分隔，难以连续阅读。
- * - 本轮仍在进行（`live`）时，末尾尚未被下一块内容截断的段不归组：工具与思考逐条显示，
- *   本轮结束或下一块内容出现后重新投影，自动归入折叠组卡。
- * - thinking 不打断分组：位于首尾工具之间的思考进入工具组，折叠时一并收起；
- *   工具组之前的思考单独成条，组后的思考（最后一条思考）不并入折叠。
- * - 少于 2 个工具时不生成工具组卡片：为单个工具添加折叠只会多一次点击。
- * - 派发任务的两个工具不进入工具组（见 `isDelegateCardItem`）。
+ * - 本轮进行中，最后一条用户消息、回复正文或轮次结算之后的记录逐条显示。
+ * - 独立卡片分隔已结束的记录，但不触发执行期间的提前归组。
+ * - 归组时仅段首思考独立成条，其余思考随工具收起。只剩单个工具时沿用其自身的折叠行。
+ * - 派发图独立显示，不含节点图的审查操作按普通工具归组。
  */
 
 import { foldWorkflow, type NodeState, workflowGroupId, workflowTransitionOf } from '@qywork/core'
@@ -30,11 +23,11 @@ export type RenderItem =
 /**
  * 是否渲染为派发任务图卡片并独立成条。
  *
- * `workflow` 的图与 `subagent` 的任务派发各自是子会话入口，并入工具组的折叠后不可见；
+ * 工作流与子任务的派发图是子会话入口，审查操作只显示操作行；
  * `subagent` 携带 `command` 时是对已有子会话的控制操作（如上下文压缩），不启动新派发，按普通工具行归组。
  */
 export function isDelegateCardItem(item: Pick<TranscriptItem, 'toolName' | 'args'>): boolean {
-  if (item.toolName === 'workflow') return true
+  if (item.toolName === 'workflow') return !isWorkflowReviewCall(item)
   if (item.toolName === 'subagent') return item.args?.command == null
   return false
 }
@@ -56,91 +49,42 @@ export function buildRenderItems(transcript: TranscriptItem[], live = false): Re
   const out: RenderItem[] = []
   let segment: TranscriptItem[] = []
 
-  const flush = (trailing = false) => {
+  const lastBoundary = live
+    ? transcript.findLastIndex((m) => m.kind === 'user' || m.kind === 'text' || m.kind === 'run')
+    : transcript.length
+
+  const flush = () => {
     if (segment.length === 0) return
 
-    /*
-     * 本轮仍在进行时，末尾的段（尚未被下一块内容截断）不归组：工具与思考逐条显示。
-     * 本轮结束或下一块内容出现后重新投影，自动归入折叠组卡。
-     */
-    if (trailing && live) {
-      for (const m of segment) {
-        out.push({ kind: m.kind === 'tool' ? 'tool' : 'thinking', id: m.id, item: m })
-      }
-      segment = []
-      return
+    const first = segment[0]!
+    if (first.kind === 'thinking') {
+      out.push({ kind: 'thinking', id: first.id, item: first })
+      segment.shift()
     }
-
-    const toolCount = segment.filter((m) => m.kind === 'tool').length
-    if (toolCount < 2) {
-      for (const m of segment) {
-        out.push({ kind: m.kind === 'tool' ? 'tool' : 'thinking', id: m.id, item: m })
-      }
-      segment = []
-      return
-    }
-
-    let first = -1
-    let last = -1
-    segment.forEach((m, i) => {
-      if (m.kind !== 'tool') return
-      if (first < 0) first = i
-      last = i
-    })
-
-    // 工具组之前的思考单独成条。
-    for (let i = 0; i < first; i++) {
-      const m = segment[i]!
-      out.push({ kind: 'thinking', id: m.id, item: m })
-    }
-    // 首尾工具之间的思考进组，折叠时一并收起。
-    const members = segment.slice(first, last + 1)
-    out.push({ kind: 'group', id: members[0]!.id, members })
-    // 组后的思考（最后一条思考）不并入折叠，单独成条。
-    for (let i = last + 1; i < segment.length; i++) {
-      const m = segment[i]!
-      out.push({ kind: 'thinking', id: m.id, item: m })
+    const head = segment[0]
+    if (head?.kind === 'tool' && segment.length === 1) {
+      out.push({ kind: 'tool', id: head.id, item: head })
+    } else if (head) {
+      out.push({ kind: 'group', id: head.id, members: segment })
     }
     segment = []
   }
 
-  for (const item of transcript) {
-    if (item.kind === 'user') {
-      flush()
-      out.push({ kind: 'user', id: item.id, item })
+  for (const [index, item] of transcript.entries()) {
+    // 回执只供模型使用，不打断相邻记录的分组。
+    if (item.kind === 'receipt') continue
+    if (
+      index <= lastBoundary &&
+      (item.kind === 'thinking' ||
+        (item.kind === 'tool' && !isDelegateCardItem(item) && !carriesPresentedImages(item)))
+    ) {
+      segment.push(item)
       continue
     }
-    if (item.kind === 'receipt') {
-      // 回执是发给模型的输入，不渲染：结果显示在卡片的对应节点中。
-      continue
-    }
-    if (item.kind === 'text') {
-      // 只有正文打断分组。
-      flush()
-      out.push({ kind: 'text', id: item.id, item })
-      continue
-    }
-    if (item.kind === 'compaction') {
-      // 压缩是会话级事件，不属于任何工具组，独立成条。
-      flush()
-      out.push({ kind: 'compaction', id: item.id, item })
-      continue
-    }
-    if (item.kind === 'run') {
-      // 收尾读数是本轮的结束标记：必须先 flush，否则它会并入末尾的工具组卡片，
-      // 折叠后不可见，而它需要直接可见。
-      flush()
-      out.push({ kind: 'run', id: item.id, item })
-      continue
-    }
-    if (item.kind === 'tool' && (isDelegateCardItem(item) || carriesPresentedImages(item))) {
-      flush()
-      out.push({ kind: 'tool', id: item.id, item })
-      continue
-    }
-    segment.push(item)
+    flush()
+    out.push({ kind: item.kind, id: item.id, item })
   }
-  flush(true)
+  flush()
   return out
 }
 

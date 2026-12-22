@@ -3,14 +3,13 @@ import { toolStatus } from '../../../lib/command/status.ts'
 import { firstString } from '../../../lib/step-view.ts'
 import type { TranscriptItem } from '../../../lib/store/index.ts'
 import { Fold, foldKey } from '../Fold.tsx'
-import { RowStream } from '../row-stream.ts'
+import { RowStream, toolFlow } from '../row-stream.ts'
 import { StepBody } from './StepBody.tsx'
 
 /**
  * workflow 审查调用的折叠行。
  *
- * 审查调用不含节点图，不渲染为派发卡片；它留在发生的位置，使审批前后的两条思考之间
- * 有一条独立的条目。派发卡片仍锚定在最后一次派发节点的位置，不随审查调用移动。
+ * 审查调用不含节点图，保留操作顺序并参与普通分组。派发图仍位于最后一次派发节点的位置。
  */
 export function WorkflowReviewCard(props: { item: TranscriptItem }) {
   const stream = useContext(RowStream)
@@ -37,6 +36,7 @@ export function WorkflowReviewCard(props: { item: TranscriptItem }) {
     <Fold
       id={foldKey('tool', props.item.id)}
       failed={status().failed}
+      flow={toolFlow(stream, props.item)}
       label="任务派发"
       statusWord={status().word}
       statusTip={status().tip}

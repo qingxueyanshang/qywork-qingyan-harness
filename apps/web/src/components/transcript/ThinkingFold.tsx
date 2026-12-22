@@ -21,8 +21,7 @@ export function ThinkingFold(props: { item: TranscriptItem }) {
     return streaming() ? '思考中' : '已思考'
   }
   /*
-   * 思考条不并入工具组（`render-items.ts`），单独成行。不做自动展开：折叠状态由用户决定，
-   * 仍在输出由标签的流式摘要（尾部片段 + 流动高光）表示。
+   * 段首和组内思考均由用户决定是否展开。流式摘要与高光表示仍在输出。
    */
 
   /*

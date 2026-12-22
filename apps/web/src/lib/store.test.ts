@@ -2871,6 +2871,31 @@ describe('重新获取会话：账本中的内容必须出现在界面上', () =
     expect(transcript()[1]?.text).toBe('先看看这台机器的显卡')
   })
 
+  test('历史回放只保留段首思考，连续短思考和工具后的思考按原序归组', async () => {
+    setState({ activeConversation: 'cv_1', busyConversations: [] })
+    freshView('cv_1')
+    const thought = (seq: number, content: string) => ({
+      id: `thought_${seq}`,
+      seq,
+      kind: 'thinking',
+      content,
+      payload: null,
+      status: 'done',
+      createdAt: seq + 1,
+    })
+    stub(
+      [thought(0, '分析'), thought(1, '核对'), { ...toolStep(), seq: 2 }, thought(3, '总结')],
+      [interruptedRun],
+    )
+    await reloadActiveConversation()
+    const { buildRenderItems } = await import('./render-items.ts')
+    const rows = buildRenderItems(transcript())
+    expect(rows.map((row) => row.kind)).toEqual(['user', 'thinking', 'group', 'run'])
+    expect(rows[1]?.id).toBe('thought_0')
+    if (rows[2]?.kind !== 'group') throw new Error('缺少历史记录分组')
+    expect(rows[2].members.map((m) => m.id)).toEqual(['thought_1', 'st_1', 'thought_3'])
+  })
+
   test('失败重发留下的部分思考刷新后照常显示，并标注已中断', async () => {
     setState({ activeConversation: 'cv_1', busyConversations: ['cv_1'] })
     freshView('cv_1')

@@ -1,13 +1,11 @@
-import { createMemo, For, Show, useContext } from 'solid-js'
+import { createMemo, For, Show } from 'solid-js'
 import { groupTitle } from '../../../lib/render-items.ts'
 import { seedFoldOpen, type TranscriptItem, userFoldOpen } from '../../../lib/store/index.ts'
 import { Fold, foldKey } from '../Fold.tsx'
-import { RowStream } from '../row-stream.ts'
 import { ThinkingFold } from '../ThinkingFold.tsx'
 import { ToolCard } from './ToolCard.tsx'
 
 export function ToolGroup(props: { id: string; members: TranscriptItem[] }) {
-  const row = useContext(RowStream)
   // 标题按工具执行记录统计失败总数，具体结果只在展开后的调用行显示。
   const failures = createMemo(() =>
     props.members.reduce((n, m) => n + Number(m.kind === 'tool' && m.status === 'failure'), 0),
@@ -25,23 +23,10 @@ export function ToolGroup(props: { id: string; members: TranscriptItem[] }) {
   )
   if (seeded) seedFoldOpen(foldKey('group', props.id), true)
 
-  /*
-   * 标题行流动高光的条件：有成员在运行，或本轮仍在进行且本组还是流尾的一行（下一条还没到）。
-   * 本轮结束或后续内容出现后条件变假。不按「最后一个成员已结束」判定：
-   * 同组相邻工具的执行间隔内，按此条件判定会使高光短暂消失。
-   */
-  const active = () => {
-    if (props.members.some((m) => m.kind === 'tool' && m.status === 'running')) return true
-    if (!row.live()) return false
-    const last = row.items().at(-1)
-    return last !== undefined && props.members.some((m) => m.id === last.id)
-  }
-
   // 标题行不显示组内合计的增删行数：增删行数只在展开后的各文件行显示。
   return (
     <Fold
       id={foldKey('group', props.id)}
-      flow={active()}
       label={
         <>
           {groupTitle(props.members)}

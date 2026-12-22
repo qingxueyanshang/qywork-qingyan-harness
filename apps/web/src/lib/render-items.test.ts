@@ -1,9 +1,5 @@
 /**
- * 渲染投影的回归测试。
- *
- * 分组规则是该界面中最容易在优化时被错误修改的部分：改动看似只影响外观，
- * 实际会使用户无法找到内容，例如末尾的思考被折叠进工具组后不再显示。
- * 此处逐条锁定 `render-items.ts` 文件头列出的四条规则。
+ * 覆盖 `render-items.ts` 的段首思考、组内顺序与计数、独立卡片、工作流归并及行身份。
  */
 
 import { describe, expect, test } from 'bun:test'
@@ -125,7 +121,7 @@ describe('分组规则', () => {
     expect(kinds(out)).toEqual(['tool', 'tool', 'tool'])
   })
 
-  test('只有 assistant 正文打断分组', () => {
+  test('回复正文分隔前后两组', () => {
     const out = buildRenderItems([
       tool('a.ts'),
       tool('b.ts'),
@@ -144,8 +140,9 @@ describe('分组规则', () => {
     ])
   })
 
-  test('少于 2 个工具时不生成工具组卡片，单个工具无需折叠', () => {
+  test('单个工具沿用自身的折叠行，不增加外层分组', () => {
     expect(kinds(buildRenderItems([tool('a.ts')]))).toEqual(['tool'])
+    expect(kinds(buildRenderItems([item('thinking'), tool('a.ts')]))).toEqual(['thinking', 'tool'])
     expect(kinds(buildRenderItems([tool('a.ts'), tool('b.ts')]))).toEqual(['group'])
   })
 
@@ -164,29 +161,85 @@ describe('分组规则', () => {
     expect(kinds(buildRenderItems(input, false))).toEqual(['group'])
   })
 
+  test('执行中出现派发图、压缩记录或内联图片不提前归组，回复后不跨卡片合并', () => {
+    const cards = [
+      tool('图', 'run', { toolName: 'subagent' }),
+      item('compaction'),
+      tool('图片', 'run', {
+        outcome: {
+          status: 'success',
+          executed: true,
+          message: '生成图片',
+          data: { images: [{ data: 'aGVsbG8=', mime: 'image/png' }] },
+          presentation: { images: 'inline' },
+        },
+      }),
+    ]
+    for (const card of cards) {
+      const input = [tool('a'), tool('b'), card, tool('c'), tool('d')]
+      expect(buildRenderItems(input, true).map((r) => r.id)).toEqual(input.map((m) => m.id))
+      expect(kinds(buildRenderItems([...input, item('text')], true))).toEqual([
+        'group',
+        card.kind === 'compaction' ? 'compaction' : 'tool',
+        'group',
+        'text',
+      ])
+    }
+  })
+
   test('本轮进行中下一块正文之后的旧段仍照常归组', () => {
     const out = buildRenderItems([tool('a'), tool('b'), item('text'), tool('c')], true)
     expect(kinds(out)).toEqual(['group', 'text', 'tool'])
   })
 
-  test('工具组之前的思考单独成条', () => {
-    const out = buildRenderItems([item('thinking'), tool('a'), tool('b')])
-    expect(kinds(out)).toEqual(['thinking', 'group'])
-  })
-
-  test('工具组之后的思考单独成条，末尾的思考不得并入折叠', () => {
-    const out = buildRenderItems([tool('a'), tool('b'), item('thinking', { text: '想完了' })])
-    expect(kinds(out)).toEqual(['group', 'thinking'])
-    if (out[0]?.kind === 'group') {
-      expect(out[0].members.every((m) => m.kind === 'tool')).toBe(true)
-    }
-  })
-
-  test('只有思考没有工具时，不丢失任何条目', () => {
-    expect(kinds(buildRenderItems([item('thinking'), item('thinking')]))).toEqual([
+  test('段首连续两次思考时，短思考与后续调用及末尾思考同组，计数不含首条', () => {
+    const first = item('thinking', { text: '分析问题' })
+    const short = item('thinking', { text: '核对' })
+    const rest = [short, tool('a'), item('thinking'), tool('b', 'run'), item('thinking')]
+    expect(kinds(buildRenderItems([first, ...rest], true))).toEqual([
       'thinking',
+      'thinking',
+      'tool',
+      'thinking',
+      'tool',
       'thinking',
     ])
+    const out = buildRenderItems([first, ...rest])
+    expect(out).toEqual([
+      { kind: 'thinking', id: first.id, item: first },
+      { kind: 'group', id: short.id, members: rest },
+    ])
+    if (out[1]?.kind !== 'group') throw new Error('缺少折叠组')
+    expect(groupTitle(out[1].members)).toBe('思考 3 次，文件读写 1 次，命令执行 1 次')
+  })
+
+  test('普通工具开头时，后续首次思考与末尾思考均不独立显示', () => {
+    const a = tool('a')
+    const input = [a, item('thinking'), item('thinking')]
+    expect(buildRenderItems(input)).toEqual([{ kind: 'group', id: a.id, members: input }])
+  })
+
+  test('只有思考时不生成空组，从第二条开始归组', () => {
+    const a = item('thinking')
+    const b = item('thinking')
+    expect(kinds(buildRenderItems([a]))).toEqual(['thinking'])
+    expect(buildRenderItems([a, b])).toEqual([
+      { kind: 'thinking', id: a.id, item: a },
+      { kind: 'group', id: b.id, members: [b] },
+    ])
+  })
+
+  test.each(['user', 'text'] as const)('%s 之后按新段首分组，隐藏的回执不分段', (kind) => {
+    const input = [item('thinking'), tool('a'), item('receipt'), item('thinking')]
+    const before = buildRenderItems(input)
+    const items = [...input, item(kind), item('thinking'), tool('b'), item('thinking')]
+    const live = buildRenderItems(items, true)
+    expect(kinds(live)).toEqual(['thinking', 'group', kind, 'thinking', 'tool', 'thinking'])
+    expect(live.slice(0, 2)).toEqual(before)
+    const out = buildRenderItems(items)
+    expect(kinds(out)).toEqual(['thinking', 'group', kind, 'thinking', 'group'])
+    expect(out.slice(0, 2)).toEqual(before)
+    expect(out[1]).toMatchObject({ members: [input[1], input[3]] })
   })
 
   test('空 transcript 返回空数组', () => {
@@ -379,14 +432,17 @@ describe('workflow 始终是一张卡片', () => {
         },
       ),
     ])
-    expect(out.map((row) => row.kind)).toEqual(['tool', 'group', 'thinking', 'tool'])
+    expect(out.map((row) => row.kind)).toEqual(['tool', 'group'])
+    const actions = out[1]
+    if (actions?.kind !== 'group') throw new Error('未找到操作组')
+    expect(actions.members.map((m) => m.kind)).toEqual(['tool', 'tool', 'thinking', 'tool'])
     const card = out[0]
     if (card?.kind !== 'tool') throw new Error('未找到 workflow 卡片')
     expect(card.id).toBe('st_root')
     expect(card.item.workflow?.phase).toBe('completed')
-    // 收尾批准留在原位置显示为折叠行，不作为第二张派发卡片。
-    expect(out[3]?.id).toBe('st_close')
-    expect(out[3]?.kind === 'tool' ? out[3].item.workflow : undefined).toBeUndefined()
+    // 收尾批准在组内保留原顺序，不作为第二张派发卡片。
+    expect(actions.members.at(-1)?.id).toBe('st_close')
+    expect(actions.members.at(-1)?.workflow).toBeUndefined()
   })
 
   test('派发下一批节点的中间批准将卡片移到新执行位置', () => {

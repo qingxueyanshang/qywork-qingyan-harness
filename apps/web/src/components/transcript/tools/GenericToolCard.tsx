@@ -1,9 +1,10 @@
-import { createMemo, For, Show } from 'solid-js'
+import { createMemo, For, Show, useContext } from 'solid-js'
 import { toolStatus } from '../../../lib/command/status.ts'
 import { actionDetail } from '../../../lib/render-items.ts'
 import { fileDelta, resultImages } from '../../../lib/step-view.ts'
 import type { TranscriptItem } from '../../../lib/store/index.ts'
 import { Fold, foldKey } from '../Fold.tsx'
+import { RowStream, toolFlow } from '../row-stream.ts'
 import { StepBody } from './StepBody.tsx'
 
 /**
@@ -12,6 +13,7 @@ import { StepBody } from './StepBody.tsx'
  * `onHeadDblClick` 由专用卡片传入。
  */
 export function GenericToolCard(props: { item: TranscriptItem; onHeadDblClick?: () => void }) {
+  const stream = useContext(RowStream)
   const status = createMemo(() => toolStatus(props.item))
   const changes = () => fileDelta(props.item.outcome?.fileChanges)
   const detail = () => actionDetail(props.item)
@@ -35,7 +37,7 @@ export function GenericToolCard(props: { item: TranscriptItem; onHeadDblClick?: 
       <Fold
         id={foldKey('tool', props.item.id)}
         failed={status().failed}
-        flow={running()}
+        flow={toolFlow(stream, props.item)}
         tail={tail()}
         label={props.item.action?.head ?? ''}
         statusWord={status().word}

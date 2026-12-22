@@ -4699,6 +4699,103 @@ describe('运行中的条目不自动展开、标题行做流式摘要', () => {
     }
   })
 
+  test('并行工具仅末项高光，完成后不回退，回复后组内无高光', async () => {
+    const a = tool('parallel_a', 'running')
+    const b = tool('parallel_b', 'running')
+    const { host, setItems, dispose } = await mount([a, b])
+    try {
+      const rows = host.querySelectorAll<HTMLDetailsElement>('details.fold')
+      expect(rows).toHaveLength(2)
+      expect([...rows].map((row) => row.open)).toEqual([false, false])
+      expect(host.querySelectorAll('.fold-tail')).toHaveLength(2)
+      expect([...host.querySelectorAll('.fold-flow')]).toEqual([rows[1]!])
+      setItems([a, tool('parallel_b', 'success')])
+      expect(host.querySelector('.fold-flow')).toBeNull()
+      setItems([a, b, { kind: 'text', id: 'parallel_reply', text: '已回复' }])
+      const group = host.querySelector<HTMLDetailsElement>('details.fold')!
+      expect(group.textContent).toBe('命令执行 2 次')
+      group.open = true
+      group.dispatchEvent(new Event('toggle'))
+      expect(host.querySelectorAll('.fold-group > details')).toHaveLength(2)
+      expect(host.querySelector('.fold-flow')).toBeNull()
+    } finally {
+      dispose()
+      host.remove()
+    }
+  })
+
+  test('相邻批准和等待在执行中分列，收到插话后合并，展开仍可核对两项操作', async () => {
+    const review = {
+      ...tool('review_action', 'success'),
+      toolName: 'workflow',
+      args: { workflowId: 'wf_test', checkpointId: '验收', decision: 'approve' },
+      action: { kind: 'run', head: '任务派发', verb: '运行', object: '工作流', target: null },
+    }
+    const wait = {
+      ...tool('wait_action', 'running'),
+      toolName: 'wait_subagents',
+      action: { kind: 'run', head: '任务派发', verb: '等待', object: '回执', target: null },
+    }
+    const { host, setItems, dispose } = await mount([review, wait])
+    try {
+      expect(host.querySelectorAll('details.fold')).toHaveLength(2)
+      expect(host.querySelector('.fold-flow')?.textContent).toContain('等待 回执')
+      setItems([review, { ...wait, status: 'success' }, { id: 'ask', kind: 'user', text: '进度' }])
+      const group = host.querySelector<HTMLDetailsElement>('details.fold')!
+      expect(group.open).toBe(false)
+      expect(group.textContent).toBe('任务派发 2 次')
+      group.open = true
+      group.dispatchEvent(new Event('toggle'))
+      const calls = group.querySelectorAll('.fold-group > details')
+      expect(calls).toHaveLength(2)
+      expect(calls[0]!.textContent).toContain('批准 验收')
+      expect(calls[1]!.textContent).toContain('等待 回执')
+    } finally {
+      dispose()
+      host.remove()
+    }
+  })
+
+  test('回复前逐条显示，只有运行项高光；回复后只收起前段，后段继续逐条显示', async () => {
+    const first = { id: 'th_head', kind: 'thinking', text: '开始分析' }
+    const short = { id: 'th_short', kind: 'thinking', text: '核对' }
+    const done = tool('cmd_done', 'success')
+    const active = tool('cmd_active', 'running')
+    const { host, setItems, setLive, dispose } = await mount([first, short, done, active])
+    try {
+      const rows = () => [...host.querySelectorAll<HTMLDetailsElement>('details.fold')]
+      const flow = () => rows().map((row) => row.classList.contains('fold-flow'))
+      expect(flow()).toEqual([false, false, false, true])
+      expect(rows()[3]!.querySelector('.fold-tail')?.textContent).toContain('running…')
+      const tail = { id: 'th_tail', kind: 'thinking', text: '总结' }
+      const completed = [first, short, done, tool('cmd_active', 'success'), tail]
+      setItems(completed)
+      expect(flow()).toEqual([false, false, false, false, true])
+      const reply = { id: 'txt_reply', kind: 'text', text: '核对完成' }
+      setItems([...completed, reply, tool('cmd_next', 'success'), tool('cmd_last', 'running')])
+      expect(flow()).toEqual([false, false, false, true])
+      expect(rows()[0]!.textContent).toContain('已思考 — 开始分析')
+      const group = rows()[1]!
+      expect(group.textContent).toBe('思考 2 次，命令执行 2 次')
+      expect(group.open).toBe(false)
+      setItems([...completed, reply, tool('cmd_next', 'success'), tool('cmd_last', 'success')])
+      setLive(false)
+      expect(flow()).toEqual([false, false, false])
+      expect(rows()[1]).toBe(group)
+      expect(rows()[2]!.textContent).toBe('命令执行 2 次')
+      group.open = true
+      group.dispatchEvent(new Event('toggle'))
+      const labels = [...group.querySelectorAll('.fold-group .fold-label')].map(
+        (el) => el.textContent,
+      )
+      expect(labels).toEqual(['已思考 — 核对', '命令执行', '命令执行', '已思考 — 总结'])
+      expect(host.querySelector('.fold-flow')).toBeNull()
+    } finally {
+      dispose()
+      host.remove()
+    }
+  })
+
   test('本轮进行中工具逐条显示不归组，结束后自动归组为折叠组卡并统计思考次数', async () => {
     const { host, setItems, setLive, dispose } = await mount([
       tool('st_auto_g1', 'running'),
