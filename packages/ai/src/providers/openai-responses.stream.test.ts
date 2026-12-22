@@ -371,6 +371,50 @@ describe('完整工具参数快照', () => {
   })
 })
 
+test('DeepSeek 兼容接口只回传真实思考，不为缺失内容和旧占位生成条目', async () => {
+  const legacy = '(上一轮的思考内容未能保留)'
+  const call = (id: string) => ({ id, name: 'read_file', arguments: { path: id } })
+  await run(TEXT_RUN, {
+    messages: [
+      { role: 'user', content: '继续核对' },
+      { role: 'assistant', content: '我将读取文件。' },
+      {
+        role: 'assistant',
+        content: '',
+        reasoningContent: ' 读取两份文件。\n',
+        toolCalls: [call('a'), call('b')],
+      },
+      { role: 'tool', toolCallId: 'a', content: '甲' },
+      { role: 'tool', toolCallId: 'b', content: '乙' },
+      { role: 'assistant', content: '', reasoningContent: legacy, toolCalls: [call('c')] },
+      { role: 'tool', toolCallId: 'c', content: '丙' },
+      { role: 'assistant', content: '', toolCalls: [call('d')] },
+      { role: 'tool', toolCallId: 'd', content: '丁' },
+    ],
+  })
+  const reasoning = (text: string) => ({
+    type: 'reasoning',
+    content: [{ type: 'reasoning_text', text }],
+  })
+  expect(lastBody.input?.filter((i) => i.type === 'reasoning')).toEqual([
+    reasoning(' 读取两份文件。\n'),
+  ])
+  expect(lastBody.input?.map((i) => i.type)).toEqual([
+    'message',
+    'message',
+    'reasoning',
+    'function_call',
+    'function_call',
+    'function_call_output',
+    'function_call_output',
+    'function_call',
+    'function_call_output',
+    'function_call',
+    'function_call_output',
+  ])
+  expect(lastBody).not.toHaveProperty('parallel_tool_calls')
+})
+
 test('MiMo Responses 回传完整历史思考、标准工具 JSON 及官方输出上限', async () => {
   script = {
     status: 200,

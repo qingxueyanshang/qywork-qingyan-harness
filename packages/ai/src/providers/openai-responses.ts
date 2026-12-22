@@ -46,12 +46,11 @@
  * - `reasoning` 条目必须排在其对应的 `function_call` 之前；插在
  *   `function_call` 与 `function_call_output` 之间会得到「未找到工具输出」。
  * - `id` 与 `summary` 可以省略。
- * - 文本为空串等同于未发送，同样返回 400，因此占位文本不能为空。
- * - 只有最后一轮工具调用会被检查；但每一轮都附带，不依赖该实现细节。
+ * - DeepSeek 官方端点校验最后一条用户消息之后的思考，包含工具调用前单独保留的助手正文。
  */
 
 import { type ChannelVendor, channelVendorOf, type ReasoningEcho } from '@qywork/core'
-import { effortIsTransmittable, type ModelSpec } from '../catalog.ts'
+import { effortIsTransmittable, isDeepSeekOfficial, type ModelSpec } from '../catalog.ts'
 import {
   classifyProviderError,
   classifyStreamError,
@@ -608,7 +607,15 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
       .join('\n\n')
 
     const cap = outputCap(req.maxOutputTokens, this.spec.maxOutputTokens)
-    const input = buildInput(req.messages, this.spec.reasoningEcho, this.spec.chatToolSchema, media)
+    const input = buildInput(
+      req.messages,
+      this.spec.reasoningEcho,
+      this.spec.chatToolSchema,
+      media,
+      this.spec.chatReasoningProtocol === 'deepseek_preserved'
+        ? { official: isDeepSeekOfficial(this.baseUrl), hasTools: req.tools.length > 0 }
+        : undefined,
+    )
     // 仅调整本次请求的协议条目。会话历史与上下文估算仍将系统指令单独计入一次。
     const hint = developerInstructionHint(req.system, this.spec)
     if (hint) {
@@ -678,13 +685,7 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
 
 // ───────────────────────── 请求装配 ─────────────────────────
 
-/**
- * 思考内容丢失时的占位。
- *
- * 不能是空串：DeepSeek 对空 `reasoning_text` 的处理与「未传」完全相同，
- * 同样返回 400。同时占位文本必须是一句说明，不得虚构看似真实的思考：
- * 虚构的思考等于向模型的历史中写入其未生成过的内容。
- */
+/** 其他原文型接口的工具轮占位。DeepSeek 回放时也须识别历史中原样返回的占位。 */
 const LOST_REASONING = '(上一轮的思考内容未能保留)'
 
 function reasoningItem(text: string, echo: ReasoningEcho): Record<string, unknown> {
@@ -710,6 +711,7 @@ export function buildInput(
   echo: ReasoningEcho,
   schema: ModelSpec['chatToolSchema'],
   media = new ResponsesMedia(),
+  deepseek?: { official: boolean; hasTools: boolean },
 ): Record<string, unknown>[] {
   const items: Record<string, unknown>[] = []
   const echoesReasoning = echo === 'reasoning_text' || echo === 'reasoning_text_object'
@@ -721,7 +723,9 @@ export function buildInput(
     declared = []
   }
 
-  for (const m of mergeContextIntoUsers(messages)) {
+  const merged = mergeContextIntoUsers(messages)
+  const lastUser = deepseek?.official ? merged.findLastIndex((m) => m.role === 'user') : -1
+  for (const [index, m] of merged.entries()) {
     if (m.role !== 'tool') finishBatch()
     if (m.role === 'assistant' && echo === 'encrypted_content' && m.responseReasoning) {
       items.push(...m.responseReasoning.items)
@@ -742,12 +746,29 @@ export function buildInput(
       continue
     }
 
+    // 思考条目须位于同一批的正文与全部工具调用之前，不得隔开调用与结果。
+    if (m.role === 'assistant' && echoesReasoning) {
+      const original = m.reasoningContent
+      const trimmed = original?.trim()
+      if (deepseek) {
+        if (original && trimmed && trimmed !== LOST_REASONING) {
+          items.push(reasoningItem(original, echo))
+        } else if (deepseek.official && index > lastUser) {
+          // 官方返回的空思考批次带 ET 标记，可直接回传原调用。其余缺失处仅在本轮校验时补空格。
+          const needsReasoning = m.toolCalls?.length
+            ? !m.toolCalls.every((call) => /^call_\d+_ET_/.test(call.id))
+            : deepseek.hasTools
+          if (needsReasoning) items.push(reasoningItem(' ', echo))
+        }
+      } else if (m.toolCalls?.length) {
+        items.push(reasoningItem(trimmed || LOST_REASONING, echo))
+      } else if (original) {
+        items.push(reasoningItem(original, echo))
+      }
+    }
+
     if (m.role === 'assistant' && m.toolCalls?.length) {
       const text = typeof m.content === 'string' ? m.content : ''
-      // reasoning 必须排在 function_call 之前。插在 function_call 与 function_call_output 之间时，
-      // 端点报告「未找到工具输出」，错误信息指向的位置与实际原因无关。
-      const reasoning = m.reasoningContent?.trim()
-      if (echoesReasoning) items.push(reasoningItem(reasoning || LOST_REASONING, echo))
       if (text) {
         items.push({
           type: 'message',
@@ -770,9 +791,6 @@ export function buildInput(
     // 而错误信息只报告「content 无效」，不指明是哪一个条目。
     const role = m.role
     const isAssistant = role === 'assistant'
-    if (isAssistant && echoesReasoning && m.reasoningContent) {
-      items.push(reasoningItem(m.reasoningContent, echo))
-    }
     if (typeof m.content === 'string') {
       items.push({
         type: 'message',

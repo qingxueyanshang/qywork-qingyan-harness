@@ -12,6 +12,58 @@ import { lookupModel } from '../catalog.ts'
 import { type ProviderUsage, settleUsage, type WireMessage } from '../types.ts'
 import { applyUsage, buildInput, buildTools } from './openai-responses.ts'
 
+describe('DeepSeek 官方 Responses 的缺失思考校验', () => {
+  const user: WireMessage = { role: 'user', content: '继续' }
+  const assistant: WireMessage = { role: 'assistant', content: '我来核对。' }
+  const batch = (id: string, reasoningContent?: string): WireMessage[] => [
+    {
+      role: 'assistant',
+      content: '',
+      ...(reasoningContent ? { reasoningContent } : {}),
+      toolCalls: [{ id, name: 'lookup', arguments: {} }],
+    },
+    { role: 'tool', toolCallId: id, content: 'A' },
+  ]
+  const input = (messages: WireMessage[], hasTools = true) =>
+    buildInput(messages, 'reasoning_text', 'native', undefined, { official: true, hasTools })
+  const space = { type: 'reasoning', content: [{ type: 'reasoning_text', text: ' ' }] }
+
+  test('旧轮缺失和旧占位均省略，真实思考原样保留', () => {
+    const items = input([
+      user,
+      ...batch('old', ' 思考\n'),
+      ...batch('legacy', '(上一轮的思考内容未能保留)'),
+      assistant,
+      { role: 'context', content: '当前环境' },
+      user,
+    ])
+    expect(items.filter((i) => i.type === 'reasoning')).toEqual([
+      { type: 'reasoning', content: [{ type: 'reasoning_text', text: ' 思考\n' }] },
+    ])
+  })
+
+  test('压缩后只补本轮单独保留的助手正文，不改动紧接的工具思考', () => {
+    const items = input([user, assistant, ...batch('new', '核对')])
+    expect(items[1]).toEqual(space)
+    expect(items[2]?.role).toBe('assistant')
+    expect(items[3]).toEqual({
+      type: 'reasoning',
+      content: [{ type: 'reasoning_text', text: '核对' }],
+    })
+    expect(items.slice(4).map((i) => i.type)).toEqual(['function_call', 'function_call_output'])
+    expect(input([user, assistant], false).map((i) => i.type)).toEqual(['message', 'message'])
+  })
+
+  test('官方空思考调用直接续接，其他缺少思考的工具批次仍受校验', () => {
+    const id = 'call_00_ET_example'
+    const items = input([user, ...batch(id), ...batch('other', '  ')])
+    expect(items[1]).toMatchObject({ type: 'function_call', call_id: id })
+    expect(items[2]).toMatchObject({ type: 'function_call_output', call_id: id })
+    expect(items[3]).toEqual(space)
+    expect(items.filter((i) => i.type === 'reasoning')).toHaveLength(1)
+  })
+})
+
 describe('input 是条目序列，不是消息序列', () => {
   test('普通用户消息使用 input_text', () => {
     const items = buildInput([{ role: 'user', content: '你好' }], 'none', 'native')
