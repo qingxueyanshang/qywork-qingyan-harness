@@ -3279,6 +3279,105 @@ describe('定稿的正文不随会话流的增长重建', () => {
     dispose()
   })
 
+  test('执行中按本轮已结算小计显示，乱序结算和重复查询不改变最新命中率或重复计费', async () => {
+    const { render } = await import('solid-js/web')
+    const { createSignal } = await import('solid-js')
+    const { RunStatusBar } = await import('./transcript/status/RunStatusBar.tsx')
+    const { settledUsage } = await import('../lib/conversation-usage.ts')
+    type Usage = import('@qywork/core').RunUsage
+    const at = Date.now() - 2000
+    const turn = (n: number, cached: number | null): Usage['turns'][number] => ({
+      cloudAttemptId: `pr_${n}`,
+      turnIndex: n,
+      at: at + n,
+      costUsd: null,
+      source: cached === null ? 'estimated' : 'provider',
+      usageStatus: cached === null ? 'pending' : 'ok',
+      input: 100 - (cached ?? 0),
+      output: 4,
+      cached,
+      cacheWrite: 0,
+      reasoning: 0,
+    })
+    const [turns, change] = createSignal([turn(1, null)])
+    const [cloud, refresh] =
+      createSignal<import('@qywork/core').ConversationUsageResponse['cloud']>()
+    const usage = () =>
+      settledUsage(
+        'rn_live',
+        {
+          inputTokens: 100,
+          outputTokens: 4,
+          cachedTokens: null,
+          cacheWriteTokens: 0,
+          reasoningTokens: 0,
+          currency: 'CREDIT',
+          cost: 0,
+          turns: turns(),
+        },
+        cloud(),
+      )
+    const host = document.createElement('div')
+    const dispose = render(
+      () => (
+        <RunStatusBar
+          usage={usage()}
+          running
+          platform
+          elapsed={3.5}
+          liveNote="正在执行…"
+          stopReason={null}
+        />
+      ),
+      host,
+    )
+    const check = (fee: string | undefined, rate: string | undefined) => {
+      expect(host.querySelector('.run-cost')?.textContent).toBe(fee)
+      expect(host.textContent).not.toContain('正在核对')
+      expect(host.querySelector('.run-live')?.textContent).toBe('正在执行…')
+      expect(host.querySelector('.run-elapsed')?.textContent).toBe('3.5s')
+      expect(host.textContent).toContain('↓100 ↑4')
+      expect(
+        Array.from(host.querySelectorAll('.run-metric')).find((n) =>
+          n.textContent?.startsWith('命中 '),
+        )?.textContent,
+      ).toBe(rate)
+    }
+    try {
+      check(undefined, undefined)
+      const first = turn(1, 70)
+      const second = turn(2, null)
+      const third = turn(3, 90)
+      change([first])
+      check(undefined, '命中 70.00%')
+      refresh({ runs: { rn_live: 0.03 }, requests: { pr_1: 0.03 } })
+      check('0.03 积分', '命中 70.00%')
+      change([first, second])
+      check('0.03 积分', '命中 70.00%')
+      change([first, second, third])
+      check('0.03 积分', '命中 90.00%')
+      const subtotal = { runs: { rn_live: 0.04 }, requests: { pr_1: 0.03, pr_3: 0.01 } }
+      refresh(subtotal)
+      check('0.04 积分', '命中 90.00%')
+      refresh(structuredClone(subtotal))
+      check('0.04 积分', '命中 90.00%')
+      change([first, turn(2, 10), third])
+      check('0.04 积分', '命中 90.00%')
+      const total = { runs: { rn_live: 0.06 }, requests: { ...subtotal.requests, pr_2: 0.02 } }
+      refresh(total)
+      check('0.06 积分', '命中 90.00%')
+      refresh(structuredClone(total))
+      check('0.06 积分', '命中 90.00%')
+      refresh({ ...total, estimated: { rn_live: { pr_2: true } } })
+      change([...turns(), turn(4, null)])
+      check('0.06 积分（估算）', '命中 90.00%')
+      refresh({ ...total, estimated: { rn_live: { pr_2: false } } })
+      check('0.06 积分', '命中 90.00%')
+    } finally {
+      dispose()
+    }
+  })
+
   test('平台读数条跳过待回报和仅交付工具的记录，命中率与说明始终取本轮同一笔', async () => {
     const { render } = await import('solid-js/web')
     const { createSignal } = await import('solid-js')
@@ -3341,7 +3440,8 @@ describe('定稿的正文不随会话流的增长重建', () => {
         n.textContent?.startsWith('命中 '),
       )
     try {
-      expect(host.textContent?.match(/正在核对/g)).toHaveLength(1)
+      expect(host.textContent).not.toContain('正在核对')
+      expect(host.querySelector('.run-cost')).toBeNull()
       expect(hit()).toBeUndefined()
       change([pending, zero])
       expect(hit()).toBeUndefined()

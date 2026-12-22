@@ -1,7 +1,7 @@
 import type { RunUsage, StopReason } from '@qywork/core'
 import { Show } from 'solid-js'
 import { createRunAmount } from '../../../lib/conversation-usage.ts'
-import { compact, hitRate, hitTip, stopReasonLabel } from '../../../lib/step-view.ts'
+import { compact, hitRate, hitTip, runAmount, stopReasonLabel } from '../../../lib/step-view.ts'
 import { failureSummary } from './run-failure.ts'
 
 /**
@@ -38,10 +38,25 @@ export function RunStatusBar(props: {
   errorMessage?: string | null
   errorCode?: string | null
 }) {
-  const amount = createRunAmount(() => props.usage)
+  // 后台始终跟进未结算请求，只有收尾条显示核对状态。
+  const trackedAmount = createRunAmount(() => props.usage)
+  const amount = () => {
+    const u = props.usage
+    if (!props.running || !u?.turns.some((t) => t.cloudAttemptId)) return trackedAmount()
+    // 账本已提供本轮小计，零扣费和估算标记只看已结算的请求。
+    return runAmount({
+      ...u,
+      turns: u.turns.filter((t) => !t.cloudAttemptId || t.costUsd !== null),
+    })
+  }
   const hit = () => {
     const u = props.usage
-    if (props.running && props.platform && !u?.turns.length) return null
+    if (
+      props.running &&
+      props.platform &&
+      (!u || u.turns.every((t) => t.usageStatus === 'pending'))
+    )
+      return null
     return u ? hitRate(u) : 'N/A'
   }
   const live = () => {
