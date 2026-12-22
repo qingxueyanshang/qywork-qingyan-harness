@@ -154,6 +154,8 @@ export function settleResponse(run: RunState, turn: TurnState): boolean {
     run.stopReason = 'user_interrupt'
     return false
   }
+  // provider 已接受并完成本次响应：压后首个请求结束。用量迟报或缺失时同样解除硬顶约束。
+  run.pendingFirstAfterCompaction = false
 
   /*
    * `max_tokens` 终止时，本批工具调用一律无效。

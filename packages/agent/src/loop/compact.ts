@@ -212,6 +212,7 @@ async function* compactOverSoftLimit(
      */
     run.anchor = null
     run.contextEstimate = outcome.manifest.contextAfter
+    run.pendingFirstAfterCompaction = true
     // 压缩修改的是投影，必须重新装配：发送旧请求会使本次压缩无效。
     turn.req = host.buildRequest(run)
     turn.breakdown = breakdownOf(turn.req, density, adapter.spec)
@@ -377,6 +378,7 @@ export async function* recoverFromOverflow(
       run.compactedAt = transcript.length
       run.anchor = null
       run.contextEstimate = outcome.manifest.contextAfter
+      run.pendingFirstAfterCompaction = true
       run.summaryShortfall = shortfallOf(outcome)
       // 用压缩后的计量基准重新计算输出上限，避免沿用被拒请求的占用。
       turn.req = host.buildRequest(run)
@@ -490,6 +492,7 @@ export async function* recoverFromDroppedInput(
       run.compactedAt = transcript.length
       run.anchor = null
       run.contextEstimate = outcome.manifest.contextAfter
+      run.pendingFirstAfterCompaction = true
       run.summaryShortfall = shortfallOf(outcome)
       return 'recovered'
     }
