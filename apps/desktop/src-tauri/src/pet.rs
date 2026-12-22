@@ -3,7 +3,7 @@
 //! 只承载宠物页面（`pet.html`、`pet.html#box`），不连接 `qy serve`：显示的状态由主窗口推送（`pet://state`），
 //! 点击由本模块唤起主窗口后转交（`pet://open`）。未查看结果因此只在主窗口记录一份。
 //!
-//! 宠物窗口只容纳宠物，尺寸只随宠物包改变，以宠物的左下角为基准调整。气泡与列表在任务框窗口中，
+//! 宠物窗口只容纳宠物，停靠时去除下方留白。气泡与列表在任务框窗口中，
 //! 位置由本模块按宠物窗口计算：展开与收起只改变任务框窗口，宠物窗口的位置与尺寸不变。
 //! 不要把两者合并为一个窗口：窗口位置改变的那一帧中 WebView 仍以左上角为基准显示上一帧画面，宠物会跳动一次。
 
@@ -145,9 +145,45 @@ pub fn pet_window_hide(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// 按逻辑尺寸调整宠物窗口，保持左下角不动。只接受宠物窗口自身的调用；只在宠物包的尺寸改变时调用。
+/// 拖动使用指针事件发生时的屏幕逻辑坐标，停靠使用主窗口客户区的物理坐标。
+#[derive(serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Placement {
+    Drag { x: f64, y: f64, release: bool },
+    Perch { x: i32, y: i32 },
+}
+
+#[derive(serde::Serialize)]
+pub struct PetDrop {
+    left: f64,
+    bottom: f64,
+    relative: Option<PhysicalPosition<i32>>,
+    scale: f64,
+}
+
+fn main_origin(app: &AppHandle) -> Option<PhysicalPosition<i32>> {
+    let main = app.get_window(MAIN)?;
+    if !main.is_visible().ok()? || main.is_minimized().ok()? {
+        return None;
+    }
+    main.inner_position().ok()
+}
+
+/// 隐藏到托盘不会触发网页的 visibilitychange。由外壳报告窗口实际可见性。
+pub fn main_visibility(app: &AppHandle) {
+    if let Err(e) = app.emit_to(MAIN, "pet://main-visible", main_origin(app).is_some()) {
+        log::warn!("主窗口可见性通知失败：{e}");
+    }
+}
+
+/// 仅允许宠物窗口调整自身。只改变尺寸时固定左下角；松手时返回相对主窗口的落点。
 #[tauri::command]
-pub fn pet_window_resize(window: WebviewWindow, width: f64, height: f64) -> Result<(), String> {
+pub fn pet_window_resize(
+    window: WebviewWindow,
+    width: f64,
+    height: f64,
+    placement: Option<Placement>,
+) -> Result<Option<PetDrop>, String> {
     if window.label() != LABEL {
         return Err("只用于宠物窗口".into());
     }
@@ -161,16 +197,37 @@ pub fn pet_window_resize(window: WebviewWindow, width: f64, height: f64) -> Resu
         (width * scale).round() as u32,
         (height * scale).round() as u32,
     );
-    if next == size {
-        return Ok(());
+    let mut dropped = None;
+    let at = match placement {
+        Some(Placement::Drag { x, y, release }) => {
+            let at: PhysicalPosition<i32> = LogicalPosition::new(x, y).to_physical(scale);
+            if release {
+                dropped = Some(PetDrop {
+                    left: x,
+                    bottom: y + height,
+                    relative: main_origin(window.app_handle())
+                        .map(|origin| PhysicalPosition::new(at.x - origin.x, at.y - origin.y)),
+                    scale,
+                });
+            }
+            at
+        }
+        Some(Placement::Perch { x, y }) => {
+            let origin = main_origin(window.app_handle()).ok_or("主窗口不可见")?;
+            PhysicalPosition::new(origin.x + x, origin.y + y)
+        }
+        None => PhysicalPosition::new(pos.x, pos.y + size.height as i32 - next.height as i32),
+    };
+    if next != size {
+        set_size(&window, next)?;
     }
-    let bottom = pos.y + size.height as i32;
-    set_size(&window, next)?;
-    window
-        .set_position(PhysicalPosition::new(pos.x, bottom - next.height as i32))
-        .map_err(|e| e.to_string())?;
-    follow_box(window.app_handle());
-    Ok(())
+    if at != pos {
+        window.set_position(at).map_err(|e| e.to_string())?;
+    }
+    if next != size {
+        follow_box(window.app_handle());
+    }
+    Ok(dropped)
 }
 
 /// 设置任务框窗口的逻辑尺寸并按宠物窗口放置；尺寸为 0 时缩为 1 × 1。只接受任务框窗口自身的调用。
@@ -316,6 +373,7 @@ pub fn pet_open_main(app: AppHandle, conversation_id: Option<String>) -> Result<
         }
         None => log::warn!("主窗口不存在"),
     }
+    main_visibility(&app);
     let Some(conversation_id) = conversation_id else {
         return Ok(());
     };

@@ -2,7 +2,7 @@
  * 宠物包的格式与校验。宠物库接口、`pet` 工具与界面共用同一份规则。
  *
  * 不变量：
- * - 五个状态全部必填。缺少某个状态时宠物在该状态下无图可显示，校验时拒绝而不是回退到其他状态。
+ * - 五个任务状态全部必填。只有提供 perch 动画的宠物可停靠在输入框上。
  * - 帧只记录文件名，文件位于该宠物包自己的目录中；同一文件名可在帧序列中重复出现，用于控制各帧的停留时长。
  * - 宠物包只含图片与对应关系，不含代码。
  */
@@ -23,7 +23,7 @@ export interface PetPack {
   name: string
   /** 显示尺寸，CSS 像素（正方形）。 */
   size: number
-  states: Record<PetState, PetAnimation>
+  states: Record<PetState, PetAnimation> & { perch?: PetAnimation }
 }
 
 export interface PetEntry {
@@ -77,12 +77,14 @@ export function parsePetPack(raw: unknown): Parsed<PetPack> {
     return fail('states 必须是对象')
   }
   const src = o.states as Record<string, unknown>
+  const animations = [...PET_STATES, 'perch'] as const
   for (const key of Object.keys(src)) {
-    if (!(PET_STATES as readonly string[]).includes(key))
+    if (!(animations as readonly string[]).includes(key))
       return fail(`states 中有无法识别的状态：${key}`)
   }
-  const states = {} as Record<PetState, PetAnimation>
-  for (const state of PET_STATES) {
+  const states = {} as PetPack['states']
+  for (const state of animations) {
+    if (state === 'perch' && !Object.hasOwn(src, state)) continue
     const a = src[state] as Record<string, unknown> | undefined
     if (typeof a !== 'object' || a === null) return fail(`缺少状态 ${state}`)
     for (const key of Object.keys(a)) {
@@ -112,5 +114,5 @@ export function parsePetPack(raw: unknown): Parsed<PetPack> {
 
 /** 宠物包引用的全部文件名，去重。 */
 export function petFrameFiles(pack: PetPack): string[] {
-  return [...new Set(PET_STATES.flatMap((s) => pack.states[s].frames))]
+  return [...new Set(Object.values(pack.states).flatMap((a) => a.frames))]
 }

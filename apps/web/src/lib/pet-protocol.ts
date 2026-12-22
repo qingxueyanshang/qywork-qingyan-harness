@@ -11,6 +11,8 @@ import type { PetEntry, PetResult } from './store/appearance/pet.ts'
 /** 推送给宠物窗口与任务框窗口的完整状态。每次整体替换，两个窗口都不保留增量。 */
 export interface PetWindowState {
   mood: PetState
+  /** 有停靠意图时，即使当前宠物无停靠帧，也由松手位置决定是否解除。 */
+  pinned: boolean
   badge: string | null
   bubble: Pick<PetResult, 'conversationId' | 'title' | 'outcome'> | null
   entries: PetEntry[]
@@ -24,15 +26,25 @@ export interface PetWindowState {
 }
 
 /**
- * 任务框窗口回传的操作。打开会话经外壳命令 `pet_open_main` 先唤起主窗口，不在此列。
+ * 任务框与宠物窗口回传的操作。打开会话经外壳命令 `pet_open_main` 先唤起主窗口，不在此列。
  * 关闭宠物只经设置页的开关，两个窗口都不回传关闭操作。
  */
-export type PetWindowAction = { type: 'stop'; id: string }
+export type PetWindowAction = { type: 'stop'; id: string } | { type: 'drop'; drop: PetDrop | null }
+
+export type PetPoint = { x: number; y: number }
+/** 松手时的屏幕位置，及相对主窗口客户区的左上角（物理像素）。主窗口不可见时后者为空。 */
+export type PetDrop = PetAnchor & { relative: PetPoint | null; scale: number }
+/** 宠物四周容纳角标与动画的留白（逻辑像素）。 */
+export const PET_PAD = 14
+/** 主窗口向宠物窗口发送的停靠位置（PetPoint），null 表示取消停靠。 */
+export const PET_PERCH_EVENT = 'pet://perch'
 
 /** 宠物在屏幕上的左下角（逻辑像素），即保存与恢复的位置。更换宠物包时窗口尺寸改变，左下角不变。 */
 export interface PetAnchor {
   left: number
   bottom: number
+  /** 只由手动拖动松手修改。输入框暂时不可见时仍保留。 */
+  perched?: true
 }
 
 export const PET_WINDOW_LABEL = 'pet'

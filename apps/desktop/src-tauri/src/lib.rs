@@ -483,6 +483,7 @@ fn show_main_window(app: &AppHandle, how: &str) {
     if let Err(e) = shown {
         log::error!("主窗口显示失败：{e}");
     }
+    pet::main_visibility(app);
 }
 
 /// 再次启动 QyWork 时显示已在运行的窗口（`single_instance`）。主窗口尚未创建（仍在启动）时显示启动窗口。
@@ -851,6 +852,7 @@ pub fn run() {
                 if let Err(e) = window.hide() {
                     log::error!("主窗口隐藏失败：{e}");
                 }
+                pet::main_visibility(window.app_handle());
             }
         })
         // 插件初始化、上下文生成等失败经由 build() 的 Result 返回；不能使用 `.expect(...)`，

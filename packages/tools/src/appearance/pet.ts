@@ -31,7 +31,7 @@ export const petTool: ToolSpec = {
   name: 'pet',
   deferred: { brief: '查看、新建或切换 QyWork 界面上的宠物形象与动画' },
   description:
-    '读取、创建与切换 QyWork 的宠物。宠物显示在侧栏底部，用五个状态表现任务进度：' +
+    '读取、创建与切换 QyWork 的宠物。宠物显示在桌面上，用五个状态表现任务进度：' +
     'desktop（AI 正在操作电脑）、failed（任务出错）、working（任务运行中）、done（任务完成）、idle（空闲）。' +
     '每个状态是一组循环播放的帧图片，只有一帧时界面自动加上呼吸、跳动等基础动作。' +
     'action=list 列出宠物；read 读取一只宠物的完整参数；' +
@@ -52,6 +52,7 @@ export const petTool: ToolSpec = {
         description:
           '宠物包，JSON 对象，save 时使用：{"name":名称,"size":显示尺寸 48–160,' +
           '"states":{"desktop"|"failed"|"working"|"done"|"idle":{"frames":[文件名，1–24 个，可重复],"fps":每秒帧数 1–24}}}，五个状态都必填。' +
+          '可选 states.perch 使用相同格式，供宠物趴在输入框右上沿。使用透明正方形帧，手臂接触线位于距帧顶 94% 处。' +
           '文件名为 png、webp、gif、svg、jpg，不含路径',
       },
       dir: { type: 'string', description: '工作区中存放帧图片的目录，save 时使用' },

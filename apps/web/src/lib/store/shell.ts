@@ -55,13 +55,17 @@ export function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Pro
  * 不提供退订：现有调用方都是订阅一次并持续到进程结束的常驻订阅，
  * 提供无人调用的退订接口等于声明它应配对使用。需要时再添加。
  */
-export function tauriListen<T>(event: string, handler: (payload: T) => void): Promise<void> {
+export function tauriListen<T>(
+  event: string,
+  handler: (payload: T) => void,
+  windowLabel?: string,
+): Promise<void> {
   const api = internals()
   if (!api || !isDesktopShell()) return Promise.reject(new Error('该功能仅在桌面端可用'))
   const id = api.transformCallback((raw) => handler((raw as { payload: T }).payload))
   return api.invoke('plugin:event|listen', {
     event,
-    target: { kind: 'Any' },
+    target: windowLabel ? { kind: 'Window', label: windowLabel } : { kind: 'Any' },
     handler: id,
   }) as Promise<void>
 }

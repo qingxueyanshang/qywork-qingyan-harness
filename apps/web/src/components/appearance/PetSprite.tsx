@@ -11,6 +11,7 @@ import { createEffect, createSignal, onCleanup } from 'solid-js'
 export function PetSprite(props: {
   pack: PetPack
   state: PetState
+  perched?: boolean
   /** 帧文件名 → 图片地址。 */
   frameUrl: (name: string) => string
 }) {
@@ -20,7 +21,8 @@ export function PetSprite(props: {
   document.addEventListener('visibilitychange', sync)
   onCleanup(() => document.removeEventListener('visibilitychange', sync))
 
-  const anim = () => props.pack.states[props.state]
+  const perch = () => props.perched && props.pack.states.perch
+  const anim = () => perch() || props.pack.states[props.state]
 
   createEffect(() => {
     const a = anim()
@@ -38,7 +40,10 @@ export function PetSprite(props: {
   return (
     <img
       class="pet-sprite"
-      classList={{ [`pet-motion-${props.state}`]: anim().frames.length === 1, paused: !visible() }}
+      classList={{
+        [`pet-motion-${props.state}`]: !perch() && anim().frames.length === 1,
+        paused: !visible(),
+      }}
       src={src()}
       width={props.pack.size}
       height={props.pack.size}

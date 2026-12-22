@@ -47,6 +47,23 @@ describe('宠物库', () => {
     expect((await readPet(r.entry.id))?.pack.name).toBe('改名')
   })
 
+  test('停靠帧缺失时保留原包；补齐后可读取，移除状态后清理专用帧', async () => {
+    const pack = packOf('a.png')
+    const r = await savePet(null, pack, [{ name: 'a.png', bytes: png }])
+    if (!r.ok) throw new Error(r.error)
+    const { id } = r.entry
+    const next = { ...pack, states: { ...pack.states, perch: all('p.png') } }
+    expect(await savePet(id, next)).toMatchObject({ status: 422, error: '帧图片不存在：p.png' })
+    expect((await readPet(id))?.pack).toEqual(pack)
+    expect((await savePet(id, next, [{ name: 'p.png', bytes: png }])).ok).toBe(true)
+    expect((await readPet(id))?.pack).toEqual(next)
+    expect((await listPets()).failures).toEqual([])
+    expect(await petImagePath(id, 'p.png')).not.toBeNull()
+    expect((await savePet(id, pack)).ok).toBe(true)
+    expect(await petImagePath(id, 'p.png')).toBeNull()
+    expect(await petImagePath(id, 'a.png')).not.toBeNull()
+  })
+
   test('引用的帧不存在、内容不合法时拒绝且不创建目录', async () => {
     expect(await savePet(null, packOf('a.png'))).toMatchObject({
       ok: false,

@@ -21,7 +21,25 @@ describe('parsePetPack', () => {
     expect(parsePetPack(pack)).toEqual({ ok: true, value: pack })
   })
 
-  test('缺少任一状态时拒绝', () => {
+  test('可选停靠帧沿用帧序列与帧率校验，不能替代任务状态', () => {
+    const perch = { frames: ['p.png', 'idle.png', 'p.png'], fps: 6 }
+    const next = { ...pack, states: { ...pack.states, perch } }
+    expect(parsePetPack(next)).toEqual({ ok: true, value: next })
+    expect(petFrameFiles(next)).toEqual([...petFrameFiles(pack), 'p.png'])
+    for (const invalid of [
+      null,
+      {},
+      one('../p.png'),
+      { ...perch, fps: 25 },
+      { ...perch, frames: [] },
+    ]) {
+      expect(parsePetPack({ ...pack, states: { ...pack.states, perch: invalid } }).ok).toBe(false)
+    }
+    const { idle: _, ...rest } = next.states
+    expect(parsePetPack({ ...pack, states: rest }).ok).toBe(false)
+  })
+
+  test('缺少任一任务状态时拒绝', () => {
     const { idle: _, ...rest } = pack.states
     expect(parsePetPack({ ...pack, states: rest })).toEqual({ ok: false, error: '缺少状态 idle' })
   })
