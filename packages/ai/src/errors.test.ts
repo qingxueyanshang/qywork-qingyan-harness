@@ -889,7 +889,7 @@ describe('按用户的下一步动作分类', () => {
     expect(e.message).toBe('HTTP 413 请求内容过大：Request body exceeds 64 MiB')
   })
 
-  test('修复前真实答复（108 字节 JSON）的说明不是状态名称：不改写说明', () => {
+  test('服务明确返回 [object Object] 时保留原文', () => {
     const body =
       '{"type":"error","error":{"type":"request_too_large","code":"request_too_large","message":"[object Object]"}}'
     expect(Buffer.byteLength(body)).toBe(108)
@@ -904,13 +904,22 @@ describe('按用户的下一步动作分类', () => {
 
   test('非 Error 的错误对象取出其中的 message 文字，不显示 [object Object]', () => {
     const plain = { status: 413, body: null, message: 'Request body exceeds 64 MiB', headers: {} }
-    const withText = classifyProviderError(P, plain, null, 'Request body exceeds 64 MiB')
+    const withText = classifyProviderError(P, plain)
     expect(withText.code).toBe('invalid_request')
     expect(withText.message).toBe('HTTP 413 请求内容过大：Request body exceeds 64 MiB')
     expect(withText.message).not.toContain('[object Object]')
-    const empty = classifyProviderError(P, { ...plain, message: '' }, null, '')
-    expect(empty.message).toBe('HTTP 413 请求内容过大：')
-    expect(empty.message).not.toContain('[object Object]')
+  })
+
+  test('413 没有错误说明时只显示状态码和名称', () => {
+    for (const err of [
+      { status: 413 },
+      { status: 413, message: '' },
+      { status: 413, message: '  ' },
+    ]) {
+      const e = classifyProviderError(P, err)
+      expect(e.code).toBe('invalid_request')
+      expect(e.message).toBe('HTTP 413 请求内容过大')
+    }
   })
 
   test('错误体的 message 不是字符串时回退到正文原文，不显示 [object Object]', () => {
@@ -919,7 +928,7 @@ describe('按用户的下一步动作分类', () => {
     })
     const e = classifyProviderError(P, asError(413, body), null, body)
     expect(e.code).toBe('invalid_request')
-    expect(e.message).not.toContain('[object Object]')
+    expect(e.message).toBe(`HTTP 413 请求内容过大：${body}`)
   })
 })
 

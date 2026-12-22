@@ -715,7 +715,7 @@ function classify(
   const text =
     statusName === null
       ? message
-      : message === statusName
+      : message === statusName || (status === 413 && !message.trim())
         ? `HTTP ${status} ${statusName}`
         : `HTTP ${status} ${statusName}：${message}`
   const body = parsedBody(errorBody)
