@@ -1,6 +1,6 @@
 /**
  * 覆盖 `lib/store/appearance/pet.ts`（心情推导、未查看结果、气泡、显示的消息与偏好）、`PetSprite.tsx`、
- * `lib/store/appearance/pet-window.ts`、`PetWindow.tsx`、`PetBox.tsx`、`pet-view.ts` 与 `pet-default.ts`。
+ * `lib/store/appearance/pet-window.ts`、`PetWindow.tsx`、`PetBox.tsx`、`pet-badge.ts`、`pet-view.ts` 与 `pet-default.ts`。
  *
  * 测试 DOM 在本文件内注册，结束后注销，理由同 `settings/LoadState.test.tsx`。
  * 账本以桩代替：会话行与轮次列表由 `fetch` 返回，键为会话 id。
@@ -108,6 +108,23 @@ describe('宠物状态推导', () => {
     } finally {
       stop()
     }
+  })
+
+  test('单个会话运行时始终显示角标，仅在当前会话有待办时显示进度', async () => {
+    const store = await import('../../lib/store/index.ts')
+    store.setState({ activeConversation: 'cv_one', busyConversations: ['cv_one'], todos: [] })
+    expect(store.petBadge()).toBe('1')
+    store.setState('todos', [
+      { id: 'a', content: '读取', status: 'completed' },
+      { id: 'b', content: '检查', status: 'in_progress' },
+    ])
+    expect(store.petBadge()).toBe('1/2')
+    store.setState('activeConversation', 'cv_other')
+    expect(store.petBadge()).toBe('1')
+    store.setState('busyConversations', ['cv_one', 'cv_other'])
+    expect(store.petBadge()).toBe('2')
+    store.setState({ busyConversations: [], todos: [] })
+    expect(store.petBadge()).toBeNull()
   })
 
   test('连接前已在运行、观察期间结束的轮次按其结果记录', async () => {
@@ -465,6 +482,94 @@ describe('宠物组件', () => {
       shell.restore()
       dispose()
       host.remove()
+    }
+  })
+
+  test('窗口顶部随动作与角标收放，缩放后停靠点和松手坐标仍以完整画布为准', async () => {
+    const { render } = await import('solid-js/web')
+    const { PetWindow } = await import('./PetWindow.tsx')
+    const { DEFAULT_PET } = await import('./pet-default.ts')
+    const pack = {
+      ...DEFAULT_PET,
+      size: 144,
+      states: { ...DEFAULT_PET.states, perch: { frames: ['p.png'], fps: 1 } },
+    }
+    const shell = mockShell({
+      drop: { left: 80, bottom: 200, relative: { x: 100, y: 90 }, scale: 1.25 },
+    })
+    const host = document.createElement('div')
+    document.body.append(host)
+    const dispose = render(() => <PetWindow />, host)
+    const ratio = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio')
+    const getContext = HTMLCanvasElement.prototype.getContext
+    const ImageClass = globalThis.Image
+    let src = ''
+    try {
+      Object.defineProperty(window, 'devicePixelRatio', { value: 1.25, configurable: true })
+      globalThis.Image = class {
+        async decode() {}
+      } as unknown as typeof Image
+      HTMLCanvasElement.prototype.getContext = (() => ({
+        clearRect() {},
+        drawImage(img: HTMLImageElement) {
+          src = img.src
+        },
+        getImageData() {
+          const data = new Uint8ClampedArray(144 * 144 * 4)
+          data.fill(255, (src === '/p.png' ? 60 : 8) * 144 * 4)
+          return { data }
+        },
+      })) as unknown as typeof getContext
+      await until(() => shell.emitted('pet://ready').length > 0)
+      const state = await petState(running, {
+        pack,
+        frames: { 'p.png': '/p.png', 'working-1.svg': '/w.png' },
+      })
+      shell.emit('pet://state', state)
+      const badge = host.querySelector('.petw-badge') as HTMLElement
+      Object.defineProperties(badge, { offsetWidth: { value: 18 }, offsetHeight: { value: 18 } })
+      const resize = () => shell.calls.findLast((c) => c.cmd === 'pet_window_resize')?.args
+      await until(() => badge.style.top === '-8px')
+      expect(resize()?.height).toBe(183)
+      shell.emit('pet://perch', { x: 100, y: 200 })
+      await until(() => badge.style.top === '44px')
+      expect(badge.style.left).toBe('98px')
+      expect(resize()).toEqual({
+        width: 172,
+        height: 117,
+        placement: { kind: 'perch', x: 100, y: 251 },
+      })
+      shell.emit('pet://state', { ...state, badge: null })
+      expect(resize()).toEqual({
+        width: 172,
+        height: 87,
+        placement: { kind: 'perch', x: 100, y: 289 },
+      })
+      const pet = host.querySelector('.petw-pet') as HTMLElement
+      for (const type of ['pointerdown', 'pointermove', 'pointerup']) {
+        if (type === 'pointerup') await until(() => resize()?.height === 153)
+        pet.dispatchEvent(
+          new PointerEvent(type, {
+            bubbles: true,
+            pointerId: 1,
+            clientY: 20,
+            screenY: type === 'pointerdown' ? 200 : 100,
+          }),
+        )
+      }
+      await until(() => shell.emitted('pet://action').length > 0)
+      expect(resize()?.placement).toMatchObject({ kind: 'drag', y: 28, release: true })
+      expect(shell.emitted('pet://action').at(-1)?.payload).toMatchObject({
+        drop: { relative: { x: 100, y: 66 } },
+      })
+    } finally {
+      dispose()
+      shell.restore()
+      host.remove()
+      globalThis.Image = ImageClass
+      HTMLCanvasElement.prototype.getContext = getContext
+      if (ratio) Object.defineProperty(window, 'devicePixelRatio', ratio)
+      else Reflect.deleteProperty(window, 'devicePixelRatio')
     }
   })
 

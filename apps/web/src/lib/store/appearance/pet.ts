@@ -228,18 +228,15 @@ export function petMood(): PetState {
   return 'idle'
 }
 
-/**
- * 宠物旁的数字。多个会话同时运行时为会话数；只有当前会话在运行时为它的待办进度。
- * 其他会话的待办不会到达客户端（只订阅当前会话），因此不显示。
- */
+/** 显示运行中的会话数。只有当前会话在运行且有待办时，改为显示它的进度。 */
 export function petBadge(): string | null {
   const running = runningIds()
-  if (running.length >= 2) return String(running.length)
+  if (!running.length) return null
   if (running.length === 1 && running[0] === state.activeConversation && state.todos.length) {
     const p = todoProgress(state.todos)
     return `${p.done}/${p.total}`
   }
-  return null
+  return String(running.length)
 }
 
 /** 列表：运行中的在前，其后是出错与完成的结果（新的在前）。 */

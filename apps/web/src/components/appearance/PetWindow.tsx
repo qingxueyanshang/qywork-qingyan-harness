@@ -8,7 +8,7 @@
  * 窗口位置改变的那一帧 WebView 仍按左上角显示上一帧画面，放在同一个窗口中展开时宠物会跳动一次。
  */
 
-import { createEffect, createSignal, onMount, Show } from 'solid-js'
+import { createEffect, createMemo, createSignal, onMount, Show } from 'solid-js'
 import {
   PET_ACTION_EVENT,
   PET_BOX_LABEL,
@@ -24,7 +24,7 @@ import {
 } from '../../lib/pet-protocol.ts'
 import { tauriEmitTo, tauriInvoke, tauriListen } from '../../lib/store/shell.ts'
 import { PetSprite } from './PetSprite.tsx'
-import { perchBadge } from './pet-badge.ts'
+import { petBadgeLayout } from './pet-badge.ts'
 import { MAIN_WINDOW, petView } from './pet-view.ts'
 
 /** 指针移动超过该距离即视为拖动，否则视为点击。 */
@@ -32,56 +32,60 @@ const DRAG_THRESHOLD = 4
 
 export function PetWindow() {
   const view = petView()
-  const [perched, setPerched] = createSignal(false)
-  const placeBadge = perchBadge(view, perched)
+  const [perch, setPerch] = createSignal<PetPoint | null>(null)
+  const perched = () => !!perch()
+  const { placeBadge, trim } = petBadgeLayout(view, perched)
   const needsDrop = () => view()?.pinned || !!view()?.pack.states.perch
   let down: { id: number; start: PetPoint; grab: PetPoint; dragging: boolean } | null = null
 
-  /** 最近一次请求的边长。第一次请求之前窗口位置来自保存值或缺省位置，不需要上报。 */
-  let side = 0
-  createEffect(() => {
+  // 图片固定在窗口底部。仅收放顶部透明区域，外壳据此放置任务框，不改变停靠点与保存的左下角。
+  const side = createMemo(() => {
     const v = view()
-    if (!v) return
-    const next = v.pack.size + PET_PAD * 2
-    if (next === side) return
-    side = next
-    setPerched(false)
-    void tauriInvoke('pet_window_resize', { width: next, height: next }).catch(() => undefined)
+    return v ? v.pack.size + PET_PAD * 2 : 0
+  })
+  const height = () => side() - trim() - (perched() ? PET_PAD : 0)
+  const stand = () => setPerch(null)
+  createEffect(() => {
+    if (side()) stand()
+  })
+  createEffect(() => {
+    if (!side()) return
+    const at = perch()
+    const placement = at
+      ? { kind: 'perch', x: at.x, y: at.y + Math.round(trim() * window.devicePixelRatio) }
+      : undefined
+    void tauriInvoke('pet_window_resize', { width: side(), height: height(), placement }).catch(
+      stand,
+    )
   })
 
   onMount(() => {
     void tauriListen<PetPoint | null>(PET_PERCH_EVENT, (at) => {
-      if (down || !side) return
-      if (at && view()?.pack.states.perch) {
-        setPerched(true)
-        void tauriInvoke('pet_window_resize', {
-          width: side,
-          height: side - PET_PAD,
-          placement: { kind: 'perch', ...at },
-        }).catch(stand)
-      } else if (perched()) stand()
+      if (down || !side()) return
+      setPerch(view()?.pack.states.perch ? at : null)
     }).catch(() => undefined)
     void tauriListen<PetPoint>(PET_WINDOW_MOVED_EVENT, (at) => {
-      if (!side) return
-      const anchor: PetAnchor = { left: at.x, bottom: at.y + side }
+      if (!side()) return
+      const anchor: PetAnchor = { left: at.x, bottom: at.y + height() }
       void tauriEmitTo(MAIN_WINDOW, PET_MOVED_EVENT, anchor).catch(() => undefined)
     }).catch(() => undefined)
   })
 
-  const stand = () => {
-    setPerched(false)
-    void tauriInvoke('pet_window_resize', { width: side, height: side }).catch(() => undefined)
-  }
   const report = (drop: PetDrop | null) => {
     const action: PetWindowAction = { type: 'drop', drop }
     void tauriEmitTo(MAIN_WINDOW, PET_ACTION_EVENT, action).catch(() => undefined)
   }
-  const drag = (e: PointerEvent, grab: PetPoint, release: boolean) =>
-    tauriInvoke<PetDrop | null>('pet_window_resize', {
-      width: side,
-      height: side,
-      placement: { kind: 'drag', x: e.screenX - grab.x, y: e.screenY - grab.y, release },
+  const drag = async (e: PointerEvent, grab: PetPoint, release: boolean) => {
+    // 按下点与主窗口的吸附判定均相对完整画布，拖动途中动作与角标尺寸可能改变。
+    const offset = trim()
+    const drop = await tauriInvoke<PetDrop | null>('pet_window_resize', {
+      width: side(),
+      height: side() - offset,
+      placement: { kind: 'drag', x: e.screenX - grab.x, y: e.screenY - grab.y + offset, release },
     }).catch(() => null)
+    if (drop?.relative) drop.relative.y -= Math.round(offset * drop.scale)
+    return drop
+  }
 
   const onDown = (e: PointerEvent) => {
     if (e.button !== 0) return
@@ -92,7 +96,7 @@ export function PetWindow() {
     down = {
       id: e.pointerId,
       start: { x: e.screenX, y: e.screenY },
-      grab: { x: e.clientX, y: e.clientY },
+      grab: { x: e.clientX, y: e.clientY + trim() },
       dragging: false,
     }
   }
@@ -107,7 +111,7 @@ export function PetWindow() {
         return
       }
       down.dragging = true
-      setPerched(false)
+      stand()
     }
     void drag(e, down.grab, false)
   }
