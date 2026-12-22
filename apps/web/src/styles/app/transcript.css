@@ -1456,6 +1456,19 @@
   white-space: nowrap;
   color: var(--text-tertiary);
 }
+/* 手机上把当前动作放在所有变长读数之前。至少留出「正在执行…」的宽度，
+   数值过长时可横向查看，不把状态挤出这一行。 */
+@media (max-width: 820px) {
+  .run-readout:has(.run-live) {
+    gap: 4px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .run-live {
+    order: -1;
+    min-width: 5em;
+  }
+}
 /* 非正常停止的原因使用警告色。它比其他读数重要，但排在末位（见 RunStatusBar）：
    排在最前会使后续读数整体右移，出错轮次与正常轮次的读数不再对齐。
    不加粗：读数条其余各项为常规字重，单独加粗会被识别为标题；突出效果由颜色提供。 */

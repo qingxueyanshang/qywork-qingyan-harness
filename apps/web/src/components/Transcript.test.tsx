@@ -4447,6 +4447,34 @@ test('收尾读数条的金额包含本轮的生成费用', async () => {
   }
 })
 
+test('手机运行状态排在变长读数前，桌面仍按原顺序显示', () => {
+  const { happyDOM } = window as unknown as import('happy-dom').Window
+  const width = window.innerWidth
+  const style = document.createElement('style')
+  style.textContent = readFileSync(new URL('../styles/app/transcript.css', import.meta.url), 'utf8')
+  const row = document.createElement('span')
+  row.className = 'run-readout'
+  row.innerHTML =
+    '<span class="run-metric run-elapsed">1000.0s</span><span class="run-metric">命中 100.00%</span><span class="run-live">正在执行…</span>'
+  document.body.append(row)
+  try {
+    for (const size of [390, 821]) {
+      style.remove()
+      happyDOM.setViewport({ width: size })
+      document.head.append(style)
+      const order = (el: Element) => Number(getComputedStyle(el).order || 0)
+      const live = row.querySelector('.run-live')!
+      for (const metric of row.querySelectorAll('.run-metric')) {
+        expect(order(live) < order(metric)).toBe(size === 390)
+      }
+    }
+  } finally {
+    style.remove()
+    row.remove()
+    happyDOM.setViewport({ width })
+  }
+})
+
 /** 原始失败形状：上千个成员的工具组展开后再收起，数千个元素仍留在 DOM 中参与布局。 */
 /** 原始失败形状：窄屏上「等待响应 · 268 秒」等状态在读数条内换行，读数条变成两行。 */
 test('读数条不换行：状态文字在空间不足时以省略号截断', () => {
