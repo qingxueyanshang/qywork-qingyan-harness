@@ -353,8 +353,8 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
     if (path === '/v1/requests' && authed) {
       cloud.requestsQuery = url.search
       return Response.json([
-        { id: 'r1', credits: 0.5, status: 200, errorCode: null },
-        { id: 'r2', credits: 0, status: 429, errorCode: 'upstream_429' },
+        { id: 'r1', credits: 0.5, status: 200, errorCode: null, estimated: true },
+        { id: 'r2', credits: 0, status: 429, errorCode: 'upstream_429', estimated: false },
         { id: 'r3', credits: 0.1, status: 200, errorCode: 'stream_interrupted' },
         { id: 'r4', credits: 0, status: 0, errorCode: 'service_interrupted' },
         { id: 'r5', credits: 0, status: 0, errorCode: 'media_failed' },
@@ -716,8 +716,8 @@ test('账号概览以设备密钥一次读取账号、用量、型号与第一�
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
   expect(Object.fromEntries(new URLSearchParams(cloud.accountQuery))).toEqual({ tz, limit: '50' })
   expect(await account.requests('2026-11-01T00:00:00.000Z', 50)).toEqual([
-    { id: 'r1', credits: 0.5, failure: null },
-    { id: 'r2', credits: 0, failure: '429 请求过多' },
+    { id: 'r1', credits: 0.5, failure: null, estimated: true },
+    { id: 'r2', credits: 0, failure: '429 请求过多', estimated: false },
     { id: 'r3', credits: 0.1, failure: '输出中断' },
     { id: 'r4', credits: 0, failure: '云端服务中断' },
     { id: 'r5', credits: 0, failure: '生成失败' },
@@ -734,6 +734,39 @@ test('账号概览以设备密钥一次读取账号、用量、型号与第一�
     limit: '50',
     before: '2026-11-01T00:00:00.000Z',
   })
+})
+
+test('账号首页与续页均保留其他设备的估算标记，仅在缺字段时查询本机', async () => {
+  await account.login('me@example.com', PASSWORD)
+  const keys: string[][] = []
+  const deps = {
+    cloud: account,
+    store: {
+      db: {
+        query: () => ({
+          all: (_provider: string, ids: string) => {
+            keys.push(JSON.parse(ids))
+            return [{ id: 'r2' }, { id: 'r3' }]
+          },
+        }),
+      },
+    },
+  } as unknown as ApiRequestDeps
+  for (const path of ['account', 'requests?before=2026-11-01']) {
+    const url = new URL(`http://x/api/cloud/${path}`)
+    const response = await handleCloudApi(url, new Request(url.href), deps)
+    const data = (await response!.json()) as
+      | { requests: { estimated?: boolean }[] }
+      | { estimated?: boolean }[]
+    const rows = Array.isArray(data) ? data : data.requests
+    expect(rows.slice(0, 4).map((r) => r.estimated)).toEqual([true, false, true, undefined])
+  }
+  expect(keys).toHaveLength(2)
+  for (const ids of keys) {
+    expect(ids).not.toContain('r1')
+    expect(ids).not.toContain('r2')
+    expect(ids).toContain('r3')
+  }
 })
 
 test('读取账号概览时设备已被移除：删除本地接口，接口以 400 返回原因', async () => {

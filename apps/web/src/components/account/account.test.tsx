@@ -498,6 +498,33 @@ test('登录表单：密码错误时显示原因；登录成功后弹窗显示�
   view.close()
 })
 
+test('使用记录按实扣显示估算标记，估算命中与明确零命中分开呈现', async () => {
+  cloud = SIGNED_IN
+  await cloudStore.refreshCloudState()
+  pages = [
+    [
+      { ...record('3'), estimated: true, cacheReadMissing: true, cacheReadTokens: 3619 },
+      { ...record('2'), estimated: false },
+      { ...record('1'), estimated: false, cacheReadMissing: true },
+    ],
+  ]
+  const view = await dialog()
+  await until(() => view.text().includes('0.25（估算）'))
+  const rows = [...view.host.querySelectorAll('.lib-table')].at(-1)!.querySelectorAll('tbody tr')
+  expect(rows[0]?.querySelectorAll('td')[4]?.textContent).toBe('—')
+  expect(rows[1]?.querySelectorAll('td')[4]?.textContent).toBe('0')
+  expect(rows[1]?.textContent).not.toContain('（估算）')
+  expect(rows[0]?.querySelectorAll('td')[4]?.getAttribute('data-tip')).toBe(
+    '未取得实际用量，按估算扣费',
+  )
+  expect(rows[1]?.querySelectorAll('td')[4]?.hasAttribute('data-tip')).toBe(false)
+  expect(rows[2]?.querySelectorAll('td')[4]?.textContent).toBe('—')
+  expect(rows[2]?.querySelectorAll('td')[4]?.getAttribute('data-tip')).toBe(
+    '上游未报告命中量，本次按 0% 计费',
+  )
+  view.close()
+})
+
 test('使用记录满一页时可继续加载，下一页从上一页最后一条的时间开始', async () => {
   cloud = SIGNED_IN
   await cloudStore.refreshCloudState()

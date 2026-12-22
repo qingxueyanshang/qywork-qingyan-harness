@@ -620,6 +620,8 @@ export function formatCosts(cost: Record<string, number>): string {
 }
 
 export interface RunUsage {
+  /** 当前账本按尝试编号返回的结算方式，含没有用量回执的扣款。 */
+  chargeEstimates?: Record<string, boolean>
   inputTokens: number
   outputTokens: number
   /** 计费用的缓存读取合计。逐次回报是否缺少命中量见 UsageTurn.cacheReadMissing。 */
@@ -657,9 +659,14 @@ export function runCosts(usage: RunUsage): Record<string, number> {
   return costs
 }
 
+/** 云端从单次响应结束起等待用量的上限。 */
+export const USAGE_LOOKUP_MS = 180_000
+
 export interface UsageTurn {
   /** 平台请求的本地尝试编号。重发共用 turnIndex，实扣只能按尝试编号关联。 */
   cloudAttemptId?: string
+  /** 实扣是否按估算结算，独立于用量来源。 */
+  chargeEstimated?: boolean
   turnIndex: number
   input: number
   output: number
@@ -670,7 +677,8 @@ export interface UsageTurn {
   reasoning: number
   /** provider 表示模型实际回报；estimated 表示本地估算的后备值，二者不可混同。 */
   source: 'provider' | 'estimated'
-  usageStatus: 'ok' | 'missing' | 'partial'
+  /** pending 仅保存回查所需的原始估量，不计入轮次合计。 */
+  usageStatus: 'ok' | 'missing' | 'partial' | 'pending'
   /** 平台扣款尚未确认时为 null，明确未扣款为 0。 */
   costUsd: number | null
   at: number

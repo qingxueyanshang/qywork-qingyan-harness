@@ -1,5 +1,6 @@
 import { For, Show } from 'solid-js'
-import { CACHE_READ_MISSING_TIP, compact } from '../../lib/step-view.ts'
+import { createChargeGrace } from '../../lib/conversation-usage.ts'
+import { cacheTip, compact } from '../../lib/step-view.ts'
 import { IconTarget } from '../Icons.tsx'
 import { LoadState } from '../settings/LoadState.tsx'
 import { AXIS, BOTTOM, createBoxSize, createColumns, TOP } from './chart.ts'
@@ -26,7 +27,11 @@ const WRITE = 'var(--data-neutral-1)'
  * 每列是百分比堆叠，自下而上为命中、未命中、写入：命中下降的请求显示为深色部分升高。
  * 原因列表的行集与行序固定，零值也显示。
  */
-export function CacheCard(props: { monitor: RunMonitor }) {
+export function CacheCard(props: {
+  monitor: RunMonitor
+  platform: boolean
+  estimated?: boolean | null
+}) {
   const m = props.monitor
   const box = createBoxSize()
   const selected = () => {
@@ -35,12 +40,19 @@ export function CacheCard(props: { monitor: RunMonitor }) {
   }
   const rate = () => {
     const detail = selected()
-    if (detail?.usage?.cacheReadMissing) return '—'
-    const v = hitRateOf(detail)
+    if (props.estimated || detail?.usage?.cacheReadMissing) return '—'
+    const v = hitRateOf(detail, props.platform)
     return v === null ? null : `${(v * 100).toFixed(1)}%`
   }
+  const firstPending = () => m.requests().find((r) => r.usagePending)
+  const grace = createChargeGrace(() => {
+    const row = firstPending()
+    return row ? (m.series()?.details.get(row.id)?.completedAt ?? undefined) : undefined
+  })
+  const checking = () => !!firstPending() && !grace()
   const pending = () =>
-    m.requests().some((r) => liveRequest(r) || r.usagePending) &&
+    !checking() &&
+    m.requests().some((r) => liveRequest(r)) &&
     !m.requests().some((r) => r.cacheMiss)
   const misses = () => missTotals(m.requests())
   const missSum = () => MISS_CAUSES.reduce((n, c) => n + misses()[c], 0)
@@ -53,9 +65,15 @@ export function CacheCard(props: { monitor: RunMonitor }) {
         <Show when={m.selected()}>
           <span
             class="run-card-note"
-            data-tip={selected()?.usage?.cacheReadMissing ? CACHE_READ_MISSING_TIP : undefined}
+            data-tip={
+              checking() || props.estimated === null
+                ? undefined
+                : cacheTip(props.estimated, selected()?.usage?.cacheReadMissing)
+            }
           >
-            第 {m.index() + 1} 次请求{rate() ? ` · 命中 ${rate()}` : ''}
+            {checking()
+              ? '正在核对'
+              : `第 ${m.index() + 1} 次请求${rate() ? ` · 命中 ${rate()}` : ''}`}
           </span>
         </Show>
       </header>
@@ -99,7 +117,7 @@ export function CacheCard(props: { monitor: RunMonitor }) {
               </span>
               <span class="run-cause-value">{pending() ? NA : compact(misses()[c])}</span>
               <span class="run-cause-share">
-                {pending() ? '' : percent(misses()[c], missSum())}
+                {pending() ? '' : checking() && !missSum() ? '0%' : percent(misses()[c], missSum())}
               </span>
             </li>
           )}

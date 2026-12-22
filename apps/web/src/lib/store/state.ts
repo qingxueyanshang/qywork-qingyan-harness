@@ -263,6 +263,8 @@ export interface ConversationView {
    * 执行完毕或会话置闲时清空，执行完毕后耗时由条目记录。
    */
   runStartedAt: number | null
+  /** 迟报会原位替换用量，条目数不变。 */
+  usageSeq?: number
   /** 运行中这一轮的实时用量；收尾后转入 run 条目并清空。 */
   usage: RunUsage | null
   /**
@@ -634,9 +636,9 @@ export function hasRun(): boolean {
  * `runs.step_count` 加一，provider 每次回报 usage 都会更新金额并新增一行逐请求记录。
  * 重新获取的判据只包含会话与忙闲时，该轮执行完毕之前面板停留在开始执行时的快照。
  *
- * 四个分量各对应一类落库：`lastRunId` 与忙闲对 `runs` 行的起止，
+ * 各分量对应不同类型的落库：`lastRunId` 与忙闲对 `runs` 行的起止，
  * `transcript.length` 对 `steps` 行（一条 step 一个条目），
- * `usage.turns.length` 对 provider 的每次 usage 回报。
+ * `usage.turns.length` 与 `usageSeq` 对应用量回报及迟报。
  * 不要改用当前请求投影的内容时刻：它每到达一帧就变化一次，会使重新获取的频率升至 token 级别。
  */
 export function ledgerRevision(): string {
@@ -645,6 +647,7 @@ export function ledgerRevision(): string {
     isRunning() ? '1' : '0',
     transcript().length,
     view().usage?.turns.length ?? 0,
+    view().usageSeq ?? 0,
   ]
   return marks.join(':')
 }

@@ -382,6 +382,7 @@ export {
   todoProgress,
   todoReason,
   toPosixPath,
+  USAGE_LOOKUP_MS,
   type UsageBucket,
   type UsageKind,
   type UsageLedgerRow,

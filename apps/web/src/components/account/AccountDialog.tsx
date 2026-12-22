@@ -11,7 +11,7 @@ import {
   type UnitPrice,
 } from '@qywork/core'
 import { createEffect, createSignal, For, Match, onCleanup, Show, Switch } from 'solid-js'
-import { CACHE_READ_MISSING_TIP, compact } from '../../lib/step-view.ts'
+import { cacheTip, compact } from '../../lib/step-view.ts'
 import {
   announcements,
   announcementsUnread,
@@ -748,11 +748,8 @@ function RequestTable(props: { pages: ReturnType<typeof createRequestPages>; pen
                               {compact(r.inputTokens + r.cacheReadTokens + r.cacheWriteTokens)}
                             </td>
                             <td class="num">{compact(r.outputTokens)}</td>
-                            <td
-                              class="num"
-                              data-tip={r.cacheReadMissing ? CACHE_READ_MISSING_TIP : undefined}
-                            >
-                              {r.cacheReadMissing ? '—' : compact(r.cacheReadTokens)}
+                            <td class="num" data-tip={cacheTip(r.estimated, r.cacheReadMissing)}>
+                              {r.cacheReadMissing || r.estimated ? '—' : compact(r.cacheReadTokens)}
                             </td>
                           </>
                         }
@@ -761,6 +758,7 @@ function RequestTable(props: { pages: ReturnType<typeof createRequestPages>; pen
                       </Show>
                       <td class="num">
                         {formatCredits(r.credits)}
+                        {r.estimated ? '（估算）' : ''}
                         <For each={priceTerms(r)}>
                           {(t) => <span class="account-term">{t}</span>}
                         </For>

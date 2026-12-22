@@ -378,6 +378,8 @@ export interface CloudRequest {
   cacheReadTokens: number
   /** 本次请求已计费的读取量为零，但上游没有报告该字段。 */
   cacheReadMissing?: boolean
+  /** 云端已按估算用量结算。 */
+  estimated?: boolean
   cacheWriteTokens: number
   /** 缓存写入中按 1 小时档计价的部分。 */
   cacheWrite1hTokens: number
@@ -470,7 +472,12 @@ export interface ConversationUsageResponse {
   totals: UsageTotals
   entries: UsageLedgerRow[]
   /** 云端模型已结算的积分。按本地请求号区分同一步的多次发送，不含生成与搜索。 */
-  cloud?: { runs: Record<string, number>; requests: Record<string, number> }
+  cloud?: {
+    runs: Record<string, number>
+    requests: Record<string, number>
+    /** 按轮次和尝试编号保留云端明确给出的结算方式。 */
+    estimated?: Record<string, Record<string, boolean>>
+  }
 }
 
 /**

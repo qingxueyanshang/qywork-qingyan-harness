@@ -491,6 +491,973 @@ describe('运行页', () => {
     expect((await active).totals.cost).toEqual({})
   })
 
+  for (const estimated of [false, true]) {
+    test(`轮末等待直接切换到${estimated ? '估算' : '实报'}，旧轮迟报只更新原行和对应读数条`, async () => {
+      const store = await import('../lib/store/index.ts')
+      const { CLOUD_PROVIDER, emptyBreakdown } = await import('@qywork/core')
+      const { render } = await import('solid-js/web')
+      const { default: RunDetails } = await import('./RunDetails.tsx')
+      const { RunCard } = await import('./transcript/status/RunCard.tsx')
+      const { RunStatusBar } = await import('./transcript/status/RunStatusBar.tsx')
+      const id = 'cv_parent'
+      const rid = estimated ? 'rn_est' : 'rn_actual'
+      const amount = estimated ? 0.153 : 0
+      const fee = estimated ? '0.15 积分（估算）' : '0 积分'
+      let pending = true
+      const usage = () => ({
+        inputTokens: pending ? 0 : 100,
+        outputTokens: pending ? 0 : 5,
+        cachedTokens: pending ? null : 0,
+        cacheWriteTokens: pending ? null : 0,
+        reasoningTokens: 0,
+        cost: pending ? 0 : amount,
+        currency: 'CREDIT' as const,
+        turns: [
+          {
+            cloudAttemptId: 'pr_wait',
+            turnIndex: 0,
+            at: 1,
+            input: 100,
+            output: 5,
+            cached: pending ? null : 0,
+            cacheWrite: 0,
+            reasoning: 0,
+            source: pending || estimated ? ('estimated' as const) : ('provider' as const),
+            usageStatus: pending
+              ? ('pending' as const)
+              : estimated
+                ? ('missing' as const)
+                : ('ok' as const),
+            costUsd: pending ? null : amount,
+          },
+        ],
+      })
+      const live = {
+        ...usage(),
+        turns: [
+          {
+            ...usage().turns[0]!,
+            cloudAttemptId: 'pr_live',
+            cached: 90,
+            input: 10,
+            source: 'provider' as const,
+            usageStatus: 'ok' as const,
+          },
+          ...usage().turns,
+        ],
+      }
+      const original = store.client.api
+      let detailReads = 0
+      ;(store.client as unknown as { api: (path: string) => Promise<unknown> }).api = async (
+        path,
+      ) => {
+        if (path.endsWith('/runs'))
+          return {
+            runs: [{ ...run(rid, 0, 'USD'), provider: CLOUD_PROVIDER, usage: usage() }],
+            childRuns: [],
+          }
+        if (path.endsWith('/usage'))
+          return {
+            totals: { ...usage(), entries: 1, cost: {} },
+            entries: [],
+            cloud: {
+              runs: pending ? {} : { [rid]: amount },
+              requests: { pr_old: 0, ...(!pending ? { pr_wait: amount } : {}) },
+            },
+          }
+        if (path.startsWith('/api/usage')) return { totals: { cost: {} } }
+        const row = {
+          id: 'pr_wait',
+          turnIndex: 0,
+          retryIndex: 1,
+          runId: rid,
+          createdAt: 1,
+          status: 'received',
+          providerName: CLOUD_PROVIDER,
+          finishReason: 'end_turn',
+          breakdown: emptyBreakdown(),
+          cacheMiss: null,
+          compactAt: null,
+          usagePending: pending,
+        }
+        if (path.startsWith('/api/runs/')) {
+          detailReads++
+          return {
+            requests: [
+              {
+                ...row,
+                id: 'pr_old',
+                retryIndex: 0,
+                status: 'rejected',
+                providerInputTokens: null,
+                providerOutputTokens: null,
+                providerCachedTokens: null,
+                providerCacheWriteTokens: null,
+              },
+              {
+                ...row,
+                diagnostic: { usagePending: pending, usageEstimated: !pending && estimated },
+                providerInputTokens: pending ? null : 100,
+                providerOutputTokens: pending ? null : 5,
+                providerCachedTokens: pending ? null : 0,
+                providerCacheWriteTokens: pending ? null : 0,
+              },
+            ],
+          }
+        }
+        if (path.includes('/request-details'))
+          return {
+            details: [
+              {
+                id: 'pr_wait',
+                sentAt: null,
+                usage: pending
+                  ? null
+                  : { input: 100, cached: 0, cacheWrite: 0, cacheReadMissing: estimated },
+              },
+            ],
+          }
+        if (path.includes('/requests'))
+          return { requests: [row], tools: [], compactions: [], compactionMs: 0 }
+        return {}
+      }
+      restoreApi = () => {
+        store.client.api = original
+      }
+      store.openView(id)
+      store.setState({ activeConversation: id, connection: 'ready' })
+      store.setState('views', id, 'transcript', [
+        {
+          id: `run_${rid}`,
+          kind: 'run',
+          text: '',
+          run: {
+            runId: rid,
+            stopReason: 'completed',
+            startedAt: 1,
+            endedAt: 2,
+            errorMessage: null,
+            usage: usage(),
+          },
+        },
+      ])
+      store.setState('views', id, 'runId', 'rn_live')
+      store.setState('views', id, 'usage', live)
+      const host = document.createElement('div')
+      document.body.append(host)
+      dispose = render(
+        () => (
+          <>
+            <RunDetails />
+            <RunCard item={store.viewOf(id).transcript[0]!} />
+            <RunStatusBar
+              usage={store.viewOf(id).usage}
+              running={true}
+              stopReason={null}
+              elapsed={1}
+            />
+          </>
+        ),
+        host,
+      )
+      const text = (selector: string) => host.querySelector(selector)?.textContent
+      const detail = () => host.textContent ?? ''
+      await waitFor(() => !!host.querySelector('.run-row'), detail)
+      const button = host.querySelector<HTMLButtonElement>('.run-row')!
+      if (button.getAttribute('aria-expanded') !== 'true') button.click()
+      await waitFor(() => !!host.querySelector('.run-req td[colspan]'), detail)
+      expect(text('.run-money')).toBe('正在核对')
+      expect(text('.run-strip.done .run-cost')).toBe('正在核对')
+      expect(text('.run-strip:not(.done)')).toContain('90.00%')
+      expect(text('.run-a-cache .run-card-note')).toBe('正在核对')
+      expect(text('.run-cause-value')).toBe('0')
+      expect(host.querySelector('.run-req td[colspan]')?.getAttribute('colspan')).toBe('5')
+      expect(text('.run-req tbody tr:last-child')?.match(/正在核对/g)).toHaveLength(1)
+      expect(text('.run-req tbody tr:first-child td:nth-child(6)')).toBe('0 积分')
+      const frames: string[] = []
+      const observer = new MutationObserver(() =>
+        frames.push(text('.run-req tbody tr:last-child') ?? ''),
+      )
+      observer.observe(host, { childList: true, subtree: true, characterData: true })
+      pending = false
+      store.applyEvent({
+        seq: 12,
+        at: 12,
+        conversationId: id,
+        event: { type: 'usage', runId: rid, usage: usage(), settlement: true },
+      } as never)
+      await waitFor(() => text('.run-req tbody tr:last-child td:nth-child(6)') === fee, detail)
+      observer.disconnect()
+      expect(text('.run-money')).toBe(fee)
+      expect(text('.run-strip.done .run-cost')).toBe(fee)
+      expect(text('.run-strip.done')).toContain(estimated ? '命中 —' : '命中 0.00%')
+      expect(text('.run-strip:not(.done)')).toContain('90.00%')
+      expect(text('.run-a-cache .run-card-note')).toContain(estimated ? '命中 —' : '命中 0.0%')
+      expect(text('.run-req tbody tr:last-child td:nth-child(4)')).toBe(estimated ? '—' : '0')
+      if (estimated) {
+        for (const selector of [
+          '.run-req tbody tr:last-child td:nth-child(4)',
+          '.run-a-cache .run-card-note',
+          '.run-strip.done .run-metric:last-child',
+        ]) {
+          expect(host.querySelector(selector)?.getAttribute('data-tip')).toBe(
+            '未取得实际用量，按估算扣费',
+          )
+        }
+      }
+      expect(frames.filter((f) => !f.includes('正在核对') && !f.includes(fee))).toEqual([])
+      expect(detailReads).toBe(2)
+    })
+  }
+
+  test('平台请求进行中和快速结算前保留空格，零扣款直接出现，慢响应才显示核对', async () => {
+    const store = await import('../lib/store/index.ts')
+    const { CLOUD_PROVIDER } = await import('@qywork/core')
+    const { render } = await import('solid-js/web')
+    const { createSignal } = await import('solid-js')
+    const { RunsCard } = await import('./run/RunsCard.tsx')
+    const { settledUsage } = await import('../lib/conversation-usage.ts')
+    const { RunStatusBar } = await import('./transcript/status/RunStatusBar.tsx')
+    const [end, finish] = createSignal<number | null>(null)
+    const [paid, settle] = createSignal(false)
+    const cloud = () =>
+      paid()
+        ? {
+            runs: { rn_fast: 0 },
+            requests: { pr_fast: 0 },
+            estimated: { rn_fast: { pr_fast: false } },
+          }
+        : undefined
+    const usage = () =>
+      settledUsage(
+        'rn_fast',
+        {
+          currency: 'CREDIT',
+          cost: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          cachedTokens: null,
+          cacheWriteTokens: null,
+          reasoningTokens: 0,
+          turns:
+            end() === null
+              ? []
+              : [
+                  {
+                    cloudAttemptId: 'pr_fast',
+                    turnIndex: 0,
+                    input: 0,
+                    output: 0,
+                    cached: 0,
+                    cacheWrite: 0,
+                    reasoning: 0,
+                    source: 'provider',
+                    usageStatus: 'ok',
+                    costUsd: null,
+                    at: end()!,
+                  },
+                ],
+        },
+        cloud(),
+      )
+    const original = store.client.api
+    ;(store.client as unknown as { api: () => Promise<unknown> }).api = async () => {
+      const tokens = end() === null ? null : 0
+      const q = {
+        id: 'pr_fast',
+        providerName: CLOUD_PROVIDER,
+        status: end() === null ? 'in_flight' : 'received',
+        finishReason: 'end_turn',
+        turnIndex: 0,
+        retryIndex: 0,
+        completedAt: end(),
+        providerInputTokens: tokens,
+        providerOutputTokens: tokens,
+        providerCachedTokens: tokens,
+        providerCacheWriteTokens: tokens,
+      }
+      return {
+        requests: [
+          q,
+          {
+            ...q,
+            id: 'pr_self',
+            providerName: 'self',
+            status: 'in_flight',
+            providerInputTokens: null,
+          },
+          { ...q, id: 'pr_slow', status: 'received', completedAt: Date.now() - 460 },
+        ],
+      }
+    }
+    restoreApi = () => {
+      store.client.api = original
+    }
+    const host = document.createElement('div')
+    document.body.append(host)
+    const rows = () => [
+      {
+        at: 1,
+        name: '',
+        extra: null,
+        run: {
+          ...run('rn_fast', 0, 'USD'),
+          provider: CLOUD_PROVIDER,
+          finishedAt: null,
+          usage: usage(),
+        },
+      },
+    ]
+    dispose = render(
+      () => (
+        <>
+          <RunsCard
+            rows={rows() as never}
+            charges={cloud()?.requests}
+            revision={String(end())}
+            picked="rn_fast"
+            onPick={() => {}}
+          />
+          <RunStatusBar usage={usage()} running platform stopReason={null} elapsed={1} />
+        </>
+      ),
+      host,
+    )
+    const cells = (i: number) =>
+      Array.from(host.querySelectorAll(`tbody tr:nth-child(${i}) td`), (c) => c.textContent).slice(
+        1,
+      )
+    const before = ['', '', '', '', '', '进行中']
+    await waitFor(
+      () => cells(1).length === 6,
+      () => host.innerHTML,
+    )
+    expect(cells(1)).toEqual(before)
+    expect(cells(2)).toEqual(['N/A', 'N/A', 'N/A', 'N/A', 'N/A', '进行中'])
+    expect(host.querySelector('.run-strip')?.textContent).not.toContain('N/A')
+    expect(host.querySelector('.run-money')?.textContent).toBe('')
+    finish(Date.now() - 291)
+    for (let i = 0; i < 2; i++) {
+      await new Promise((resolve) => requestAnimationFrame(resolve))
+      expect(cells(1)).toEqual(before)
+      expect(host.querySelector('.run-cost')).toBeNull()
+      expect(host.querySelector('.run-money')?.textContent).toBe('')
+    }
+    settle(true)
+    expect(cells(1)).toEqual(['0', '0', '0', '0', '0 积分', '已完成'])
+    expect(host.querySelector('.run-cost')?.textContent).toBe('0 积分')
+    expect(host.querySelector('.run-money')?.textContent).toBe('0 积分')
+    await waitFor(
+      () => cells(3)[0] === '正在核对',
+      () => host.innerHTML,
+    )
+    expect(cells(3)).toEqual(['正在核对', '已完成'])
+  })
+
+  for (const scenario of [
+    '超时估算',
+    '超时无金额',
+    '重开',
+    '旧账本先返回',
+    '用量先更新',
+  ] as const) {
+    test(`${scenario}：读数条等本次账本返回后才同时显示金额和结算方式`, async () => {
+      const store = await import('../lib/store/index.ts')
+      const { USAGE_LOOKUP_MS } = await import('@qywork/core')
+      const { render } = await import('solid-js/web')
+      const { Transcript } = await import('./Transcript.tsx')
+      const id = `cv_dot_${scenario}`,
+        rid = 'rn_dot',
+        at = Date.now() - USAGE_LOOKUP_MS + (scenario === '重开' ? -100 : 60)
+      const reopen = scenario === '重开'
+      const usage = (pending: boolean) => ({
+        currency: 'CREDIT' as const,
+        cost: reopen ? 0.027076 : 0,
+        inputTokens: 22443,
+        outputTokens: 24,
+        cachedTokens: null,
+        cacheWriteTokens: null,
+        reasoningTokens: 0,
+        turns: [
+          {
+            cloudAttemptId: 'pr_dot',
+            turnIndex: 0,
+            at,
+            input: 22443,
+            output: 24,
+            cached: null,
+            cacheWrite: null,
+            reasoning: 0,
+            source: 'estimated' as const,
+            usageStatus: pending ? ('pending' as const) : ('partial' as const),
+            costUsd: reopen ? 0.027076 : null,
+          },
+        ],
+      })
+      const original = store.client.api
+      const reads: Array<(data: unknown) => void> = []
+      const stale = {
+        entries: [],
+        totals: { cost: {} },
+        cloud: {
+          runs: { rn_other: 1 },
+          requests: { pr_other: 1 },
+          estimated: { rn_other: { pr_other: false } },
+        },
+      }
+      ;(store.client as unknown as { api: () => Promise<unknown> }).api = async () =>
+        new Promise((r) => {
+          reads.push(r)
+        })
+      restoreApi = () => {
+        store.client.api = original
+      }
+      store.openView(id)
+      store.setState({ activeConversation: id })
+      store.setState('views', id, 'transcript', [
+        {
+          id: 'run_rn_dot',
+          kind: 'run',
+          text: '',
+          run: {
+            runId: rid,
+            stopReason: 'user_interrupt',
+            startedAt: at - 500,
+            endedAt: at + 37000,
+            usage: usage(!reopen),
+            errorMessage: null,
+          },
+        },
+      ])
+      const host = document.createElement('div')
+      document.body.append(host)
+      dispose = render(() => <Transcript />, host)
+      const amount = () => host.querySelector('.run-cost')?.textContent
+      await waitFor(
+        () => !!host.querySelector('.run-strip') && reads.length > 0,
+        () => host.innerHTML,
+      )
+      if (!reopen) {
+        reads.shift()!(stale)
+        await waitFor(
+          () => reads.length > 0,
+          () => `用量待报期间到期未查账：${host.innerHTML}`,
+        )
+        const earlier = reads.shift()!
+        if (scenario === '旧账本先返回') {
+          earlier(stale)
+          await new Promise((r) => requestAnimationFrame(r))
+        }
+        expect(amount()).toBe('正在核对')
+        if (scenario === '用量先更新') {
+          store.setState('views', id, 'transcript', 0, 'run', 'usage', usage(false))
+          earlier(stale)
+          await waitFor(
+            () => reads.length > 0,
+            () => `尚未发出终态查询：${host.innerHTML}`,
+          )
+          await new Promise((r) => requestAnimationFrame(r))
+          expect(amount()).toBe('正在核对')
+        }
+        if (scenario !== '用量先更新') {
+          store.applyEvent({
+            seq: 22,
+            at: Date.now(),
+            conversationId: id,
+            event: { type: 'usage', runId: rid, usage: usage(false), settlement: true },
+          } as never)
+          if (scenario !== '旧账本先返回') earlier(stale)
+        }
+        await waitFor(
+          () => reads.length > 0,
+          () => host.innerHTML,
+        )
+        if (scenario === '旧账本先返回' || scenario === '超时无金额') {
+          reads.shift()!(stale)
+          await waitFor(
+            () => reads.length > 0,
+            () => host.innerHTML,
+          )
+          expect(amount()).toBe('正在核对')
+        }
+      }
+      for (let i = 0; i < (reopen ? 3 : 4); i++) {
+        await new Promise((r) => requestAnimationFrame(r))
+        expect(amount()).toBe(reopen ? undefined : '正在核对')
+      }
+      const missing = scenario === '超时无金额'
+      reads.shift()!({
+        entries: [],
+        totals: { cost: {} },
+        cloud: missing
+          ? undefined
+          : {
+              runs: { [rid]: 0.027076 },
+              requests: { pr_dot: 0.027076 },
+              estimated: { [rid]: { pr_dot: true } },
+            },
+      })
+      await new Promise((r) => requestAnimationFrame(r))
+      expect(amount()).toBe(missing ? '—' : '0.03 积分（估算）')
+    })
+  }
+
+  test('缓存卡第 5 次请求仅交付工具时只显示序号，第 6 次显示本次命中率', async () => {
+    const { render } = await import('solid-js/web')
+    const { createSignal } = await import('solid-js')
+    const { CacheCard } = await import('./run/CacheCard.tsx')
+    // 实测第 31928、31929 帧：第 5 笔只交付现成工具，第 6 笔恢复推理。
+    const usage = (input: number, cached: number, output: number, cacheWrite = 0) => ({
+      input,
+      cached,
+      output,
+      cacheWrite,
+    })
+    const samples = [
+      usage(23185, 0, 108),
+      usage(176, 23182, 87),
+      usage(155, 23355, 6),
+      usage(23518, 0, 108),
+      usage(0, 0, 0),
+      usage(136, 23515, 6),
+      usage(0, 0, 1),
+      usage(0, 0, 0, 10),
+    ]
+    const requests = samples.map((_, i) => ({ id: `pr_${i}`, status: 'received' }))
+    const details = new Map(
+      requests.map((r, i) => [r.id, { id: r.id, usage: samples[i], cost: null }]),
+    )
+    const [index, pick] = createSignal(2)
+    const [platform, setPlatform] = createSignal(true)
+    const [estimated, setEstimated] = createSignal(false)
+    const monitor = {
+      requests: () => requests,
+      selected: () => requests[index()],
+      index,
+      series: () => ({ details }),
+      seriesError: () => null,
+    }
+    const host = document.createElement('div')
+    dispose = render(
+      () => <CacheCard monitor={monitor as never} platform={platform()} estimated={estimated()} />,
+      host,
+    )
+    const note = () => host.querySelector('.run-card-note')
+    expect(note()?.textContent).toBe('第 3 次请求 · 命中 99.3%')
+    pick(4)
+    expect(note()?.textContent).toBe('第 5 次请求')
+    expect(note()?.getAttribute('data-tip')).toBeNull()
+    pick(5)
+    expect(note()?.textContent).toBe('第 6 次请求 · 命中 99.4%')
+    pick(0)
+    expect(note()?.textContent).toBe('第 1 次请求 · 命中 0.0%')
+    pick(6)
+    expect(note()?.textContent).toBe('第 7 次请求 · 命中 0.0%')
+    pick(7)
+    expect(note()?.textContent).toBe('第 8 次请求 · 命中 0.0%')
+    pick(4)
+    setEstimated(true)
+    expect(note()?.textContent).toBe('第 5 次请求 · 命中 —')
+    expect(note()?.getAttribute('data-tip')).toBe('未取得实际用量，按估算扣费')
+    setEstimated(false)
+    setPlatform(false)
+    expect(note()?.textContent).toBe('第 5 次请求 · 命中 0.0%')
+  })
+
+  for (const order of ['缓存先到', '账本先到', '实报缺少命中'] as const) {
+    test(`${order}：缓存卡只在实报缺少命中时说明零命中计费，重读不改变结算说明`, async () => {
+      const { render } = await import('solid-js/web')
+      const store = await import('../lib/store/index.ts')
+      const { CLOUD_PROVIDER, emptyBreakdown } = await import('@qywork/core')
+      const { default: RunDetails } = await import('./RunDetails.tsx')
+      const id = `cv_cache_${order}`,
+        rid = 'rn_cache'
+      const at = Date.now() - 1000
+      const real = order === '实报缺少命中'
+      const ledger = Promise.withResolvers<void>(),
+        detail = Promise.withResolvers<void>()
+      let reread = false
+      let detailReads = 0
+      const original = store.client.api
+      const row = {
+        id: 'pr_cache',
+        turnIndex: 0,
+        retryIndex: 0,
+        runId: rid,
+        status: 'received',
+        createdAt: at - 100,
+        breakdown: emptyBreakdown(),
+        cacheMiss: null,
+        compactAt: null,
+      }
+      const usage = {
+        inputTokens: 22470,
+        outputTokens: 24,
+        cachedTokens: null,
+        cacheWriteTokens: null,
+        reasoningTokens: 0,
+        cost: 0,
+        currency: 'CREDIT',
+        turns: [
+          {
+            cloudAttemptId: row.id,
+            at,
+            turnIndex: 0,
+            input: 22470,
+            output: 24,
+            cached: real ? 0 : null,
+            cacheWrite: 0,
+            reasoning: 0,
+            source: real ? 'provider' : 'estimated',
+            usageStatus: real ? 'ok' : 'partial',
+            cacheReadMissing: true,
+            costUsd: null,
+          },
+        ],
+      }
+      ;(store.client as unknown as { api: (path: string) => Promise<unknown> }).api = async (
+        path,
+      ) => {
+        if (path.endsWith('/runs'))
+          return {
+            runs: [{ ...run(rid, 0, 'USD'), provider: CLOUD_PROVIDER, usage }],
+            childRuns: [],
+          }
+        if (path.startsWith('/api/usage')) return { totals: { cost: {} } }
+        if (path.endsWith('/usage')) {
+          if (reread) await ledger.promise
+          return {
+            entries: [],
+            totals: { ...usage, cost: {} },
+            cloud: reread
+              ? {
+                  runs: { [rid]: 0.027108 },
+                  requests: { pr_cache: 0.027108 },
+                  estimated: { [rid]: { pr_cache: !real } },
+                }
+              : undefined,
+          }
+        }
+        if (path.includes('/request-details')) {
+          if (reread) await detail.promise
+          detailReads++
+          return {
+            details: [
+              {
+                id: row.id,
+                sentAt: null,
+                completedAt: at,
+                usage: reread
+                  ? {
+                      input: 22470,
+                      output: 24,
+                      cached: real ? 0 : null,
+                      cacheWrite: 0,
+                      cacheReadMissing: true,
+                    }
+                  : null,
+              },
+            ],
+          }
+        }
+        if (path.includes('/requests'))
+          return {
+            requests: [{ ...row, usagePending: !reread }],
+            tools: [],
+            compactions: [],
+            compactionMs: 0,
+          }
+        return {}
+      }
+      restoreApi = () => {
+        store.client.api = original
+      }
+      store.openView(id)
+      store.setState({ activeConversation: id, connection: 'ready' })
+      const host = document.createElement('div')
+      document.body.append(host)
+      dispose = render(RunDetails, host)
+      const note = () => host.querySelector('.run-a-cache .run-card-note')
+      const tip = () => note()?.getAttribute('data-tip')
+      const diag = () => host.textContent ?? ''
+      const missing = '上游未报告命中量，本次按 0% 计费'
+      const estimated = '未取得实际用量，按估算扣费'
+      await waitFor(() => note()?.textContent === '正在核对', diag)
+      reread = true
+      store.setState('views', id, 'usageSeq', 1)
+      if (order === '账本先到') {
+        ledger.resolve()
+        await waitFor(
+          () => host.querySelector('.run-money')?.textContent === '0.03 积分（估算）',
+          diag,
+        )
+        expect(tip()).toBeNull()
+        detail.resolve()
+      } else {
+        detail.resolve()
+        await waitFor(() => !!note()?.textContent?.includes('命中 —'), diag)
+        for (let i = 0; i < 5; i++) {
+          await new Promise((r) => requestAnimationFrame(r))
+          expect(tip()).toBe(real ? missing : null)
+        }
+        ledger.resolve()
+      }
+      await waitFor(() => tip() === (real ? missing : estimated), diag)
+      expect(note()?.textContent).toContain('命中 —')
+      store.setState('views', id, 'usageSeq', 2)
+      await waitFor(() => detailReads >= 3, diag)
+      await new Promise((r) => requestAnimationFrame(r))
+      expect(tip()).toBe(real ? missing : estimated)
+    })
+  }
+
+  test('普通实报先于云端金额：已完成行、轮次和收尾条每帧直接从核对切换到实扣', async () => {
+    const store = await import('../lib/store/index.ts')
+    const { CLOUD_PROVIDER, USAGE_LOOKUP_MS } = await import('@qywork/core')
+    const { render } = await import('solid-js/web')
+    const { createSignal } = await import('solid-js')
+    const { RunsCard } = await import('./run/RunsCard.tsx')
+    const { RunCard } = await import('./transcript/status/RunCard.tsx')
+    const { settledUsage, SettledRuns } = await import('../lib/conversation-usage.ts')
+    const at = Date.now() - 600
+    const rid = 'rn_amount'
+    const attempt = {
+      cloudAttemptId: 'pr_amount',
+      turnIndex: 1,
+      input: 450,
+      output: 20,
+      cached: 15967,
+      cacheWrite: 0,
+      reasoning: 0,
+      at,
+      source: 'provider' as const,
+      usageStatus: 'ok' as const,
+      costUsd: null,
+    }
+    const previous = { ...attempt, cloudAttemptId: 'pr_prior', turnIndex: 0, costUsd: 0.001663 }
+    const usage = {
+      inputTokens: 900,
+      outputTokens: 40,
+      cachedTokens: 31934,
+      cacheWriteTokens: 0,
+      reasoningTokens: 0,
+      cost: 0,
+      currency: 'CREDIT' as const,
+      turns: [previous, attempt],
+    }
+    const [ready, setReady] = createSignal(false)
+    const cloud = () => ({
+      runs: { [rid]: ready() ? 0.003282 : 0.001663 },
+      requests: { pr_prior: 0.001663, ...(ready() ? { pr_amount: 0.001619 } : {}) },
+    })
+    const original = store.client.api
+    const q = {
+      id: 'pr_amount',
+      providerName: CLOUD_PROVIDER,
+      turnIndex: 1,
+      retryIndex: 0,
+      status: 'received',
+      finishReason: 'end_turn',
+      completedAt: at,
+      providerInputTokens: 450,
+      providerOutputTokens: 20,
+      providerCachedTokens: 15967,
+      providerCacheWriteTokens: 0,
+      diagnostic: null,
+    }
+    ;(store.client as unknown as { api: () => Promise<unknown> }).api = async () => ({
+      requests: [
+        q,
+        { ...q, id: 'pr_timeout', completedAt: at - USAGE_LOOKUP_MS },
+        { ...q, id: 'pr_other', providerName: 'self', turnIndex: 3 },
+      ],
+    })
+    restoreApi = () => {
+      store.client.api = original
+    }
+    const host = document.createElement('div')
+    document.body.append(host)
+    const rows = () => [
+      {
+        at,
+        run: { ...run(rid, 0, 'USD'), usage: settledUsage(rid, usage, cloud()) },
+        name: '',
+        extra: null,
+      },
+    ]
+    dispose = render(
+      () => (
+        <>
+          <RunsCard
+            rows={rows() as never}
+            charges={cloud().requests}
+            revision="1"
+            picked={rid}
+            onPick={() => {}}
+          />
+          <SettledRuns.Provider value={cloud}>
+            <RunCard
+              item={{
+                id: 'run_rn_amount',
+                kind: 'run',
+                text: '',
+                run: {
+                  runId: rid,
+                  startedAt: at - 500,
+                  endedAt: at,
+                  stopReason: 'completed',
+                  usage,
+                  errorMessage: null,
+                },
+              }}
+            />
+          </SettledRuns.Provider>
+        </>
+      ),
+      host,
+    )
+    await waitFor(
+      () => host.querySelectorAll('tbody tr').length === 3,
+      () => host.textContent ?? '',
+    )
+    const text = (q: string) => host.querySelector(q)?.textContent
+    for (let frame = 0; frame < 9; frame++) {
+      if (frame === 6) setReady(true)
+      await new Promise((resolve) => requestAnimationFrame(resolve))
+      const fee = ready() ? '0.0033 积分' : '正在核对'
+      expect(text('tbody tr:first-child td:last-child')).toBe('已完成')
+      expect(text('tbody tr:first-child td:nth-last-child(2)')).toBe(
+        ready() ? '0.0016 积分' : '正在核对',
+      )
+      expect(text('.run-money')).toBe(fee)
+      expect(text('.run-strip.done .run-cost')).toBe(fee)
+      expect(text('.run-strip.done')).toContain('命中 97.26%')
+      expect(text('tbody tr:nth-child(2) td:nth-child(6)')).toBe('—')
+      expect(text('tbody tr:last-child td:nth-child(6)')).toBe('N/A')
+    }
+  })
+
+  test('逐请求、轮次和收尾条以云端结算方式为准，缺字段时保留本机判断', async () => {
+    const store = await import('../lib/store/index.ts')
+    const { CLOUD_PROVIDER } = await import('@qywork/core')
+    const { render } = await import('solid-js/web')
+    const { createSignal } = await import('solid-js')
+    const { RunsCard } = await import('./run/RunsCard.tsx')
+    const { RunCard } = await import('./transcript/status/RunCard.tsx')
+    const { settledUsage, SettledRuns } = await import('../lib/conversation-usage.ts')
+    const local = {
+      currency: 'CREDIT' as const,
+      cost: 0.3,
+      inputTokens: 50,
+      outputTokens: 2,
+      cachedTokens: 0,
+      cacheWriteTokens: 0,
+      reasoningTokens: 0,
+      turns: [
+        {
+          turnIndex: 0,
+          cloudAttemptId: 'pr_second',
+          input: 50,
+          output: 2,
+          cached: 0,
+          cacheWrite: 0,
+          reasoning: 0,
+          source: 'estimated' as const,
+          usageStatus: 'missing' as const,
+          at: 2,
+          costUsd: 0.2,
+          chargeEstimated: true,
+        },
+      ],
+    }
+    const rid = 'rn_flag'
+    const [flags, setFlags] = createSignal<Record<string, boolean>>({
+      pr_first: true,
+      pr_second: false,
+    })
+    const cloud = () => ({
+      runs: { [rid]: 0.3 },
+      requests: { pr_first: 0.1, pr_second: 0.2 },
+      estimated: { [rid]: flags() },
+    })
+    const original = store.client.api
+    ;(store.client as unknown as { api: () => Promise<unknown> }).api = async () => ({
+      requests: ['pr_first', 'pr_second'].map((id, retryIndex) => ({
+        id,
+        providerName: CLOUD_PROVIDER,
+        turnIndex: 0,
+        retryIndex,
+        status: 'received',
+        finishReason: 'end_turn',
+        diagnostic: { usageEstimated: retryIndex === 1 },
+        providerInputTokens: 50,
+        providerOutputTokens: 2,
+        providerCachedTokens: 0,
+        providerCacheWriteTokens: 0,
+      })),
+    })
+    restoreApi = () => {
+      store.client.api = original
+    }
+    const host = document.createElement('div')
+    document.body.append(host)
+    const rows = () => [
+      {
+        at: 1,
+        run: { ...run(rid, 0, 'USD'), usage: settledUsage(rid, local, cloud()) },
+        name: '',
+        extra: null,
+      },
+    ]
+    dispose = render(
+      () => (
+        <>
+          <RunsCard
+            rows={rows() as never}
+            charges={cloud().requests}
+            revision="1"
+            picked={rid}
+            onPick={() => {}}
+          />
+          <SettledRuns.Provider value={cloud}>
+            <RunCard
+              item={{
+                id: 'run_rn_flag',
+                kind: 'run',
+                text: '',
+                run: {
+                  runId: rid,
+                  startedAt: 1,
+                  endedAt: 2,
+                  stopReason: 'completed',
+                  usage: local,
+                  errorMessage: null,
+                },
+              }}
+            />
+          </SettledRuns.Provider>
+        </>
+      ),
+      host,
+    )
+    const fees = () =>
+      [...host.querySelectorAll('.run-req tbody td:nth-child(6)')].map((td) => td.textContent)
+    const totals = () =>
+      [...host.querySelectorAll('.run-money,.run-cost')].map((el) => el.textContent)
+    await waitFor(
+      () => fees().length === 2,
+      () => host.textContent ?? '',
+    )
+    expect(fees()).toEqual(['0.10 积分（估算）', '0.20 积分'])
+    expect(totals()).toEqual(['0.30 积分（估算）', '0.30 积分（估算）'])
+    setFlags({ pr_first: false, pr_second: false })
+    expect(fees()).toEqual(['0.10 积分', '0.20 积分'])
+    expect(totals()).toEqual(['0.30 积分', '0.30 积分'])
+    setFlags({})
+    expect(fees()).toEqual(['0.10 积分', '0.20 积分（估算）'])
+    expect(totals()).toEqual(['0.30 积分（估算）', '0.30 积分（估算）'])
+  })
+
   test('云端实扣覆盖轮次金额，断流、拒绝和成功的三次尝试各自显示结算值', async () => {
     const store = await import('../lib/store/index.ts')
     const original = store.client.api

@@ -181,8 +181,8 @@ test('会话金额只替换本会话与子会话的云端模型费用，断流�
     const charged = send(live.id, 0, 'rq_live', 'received')
     const pending = send(live.id, 1, 'rq_late', 'received')
     const rows = [
-      { id: 'rq_a', attempt: a, micro: 100000 },
-      { id: 'rq_b', attempt: b, micro: 200000 },
+      { id: 'rq_a', attempt: a, micro: 100000, estimated: true },
+      { id: 'rq_b', attempt: b, micro: 200000, estimated: false },
       { id: 'rq_c', attempt: c, micro: 0 },
       { id: 'rq_d', attempt: d, micro: 400001 },
       { id: 'rq_e', micro: 510000 },
@@ -203,6 +203,7 @@ test('会话金额只替换本会话与子会话的云端模型费用，断流�
     expect(result.totals.cost).toEqual({ CREDIT: 1.212151, USD: 0.1 })
     expect(result.cloud?.runs).toEqual({ [main.id]: 0.700001, [sub.id]: 0.51, [live.id]: 0.09 })
     expect(result.cloud?.requests).toMatchObject({ [a]: 0.1, [b]: 0.2, [c]: 0, [d]: 0.400001 })
+    expect(result.cloud?.estimated).toEqual({ [main.id]: { [a]: true, [b]: false } })
     // 运行中只计已结算的请求，不把预扣当作实扣，也不写入已结束轮次的账本。
     expect(result.cloud?.requests[charged]).toBe(0.09)
     expect(result.cloud?.requests[pending]).toBeUndefined()

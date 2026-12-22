@@ -1,12 +1,7 @@
 import type { RunUsage, StopReason } from '@qywork/core'
-import { formatCosts, runCosts } from '@qywork/core'
 import { Show } from 'solid-js'
-import {
-  CACHE_READ_MISSING_TIP,
-  compact,
-  hitRate,
-  stopReasonLabel,
-} from '../../../lib/step-view.ts'
+import { createRunAmount } from '../../../lib/conversation-usage.ts'
+import { compact, hitRate, hitTip, stopReasonLabel } from '../../../lib/step-view.ts'
 import { failureSummary } from './run-failure.ts'
 
 /**
@@ -23,7 +18,7 @@ import { failureSummary } from './run-failure.ts'
  * - 正常完成不另外显示「已完成」；只有异常停止与错误正文占用该字段。
  * - 缓存命中未知（该次调用没有用量回报）时显示 `N/A`，不显示 0。
  *   只取最后一次调用，不以上一轮的数值填补当前缺失。
- * - 计价为 0 时不显示金额，不显示 $0.0000：把未知计价显示为免费更具误导性。
+ * - 未知计价不显示为免费；平台确认未扣款时显示零积分。
  */
 export function RunStatusBar(props: {
   usage: RunUsage | null
@@ -31,6 +26,7 @@ export function RunStatusBar(props: {
   /** 单位为秒。null 表示没有可信的起止时刻，不显示该字段。 */
   elapsed: number | null
   running: boolean
+  platform?: boolean
   /**
    * 运行时该字段显示的内容。
    *
@@ -42,6 +38,12 @@ export function RunStatusBar(props: {
   errorMessage?: string | null
   errorCode?: string | null
 }) {
+  const amount = createRunAmount(() => props.usage)
+  const hit = () => {
+    const u = props.usage
+    if (props.running && props.platform && !u?.turns.length) return null
+    return u ? hitRate(u) : 'N/A'
+  }
   const live = () => {
     const note = props.liveNote
     return typeof note === 'string' ? { text: note, tip: note } : note
@@ -100,25 +102,26 @@ export function RunStatusBar(props: {
               <span class="run-metric" data-tip="输入 / 输出 token">
                 ↓{compact(usage().inputTokens)} ↑{compact(usage().outputTokens)}
               </span>
-              {/* 模型调用与生成的花费合并显示，不同币种并列。计价为 0 时不显示金额：把未知计价显示为免费更具误导性。 */}
-              <Show when={Object.keys(runCosts(usage())).length > 0}>
-                <span class="run-metric run-cost">{formatCosts(runCosts(usage()))}</span>
+              <Show when={amount()}>
+                {(amount) => <span class="run-metric run-cost">{amount()}</span>}
               </Show>
             </>
           )}
         </Show>
         {/* 模型在 usage 生成前报错时，同样必须明确显示为未知。
             口径（取最后一次调用、区分 null 与 0）只由 `hitRate` 维护。 */}
-        <span
-          class="run-metric"
-          data-tip={
-            props.usage?.turns.at(-1)?.cacheReadMissing
-              ? CACHE_READ_MISSING_TIP
-              : '最后一次模型调用的缓存命中占输入总量的比例'
-          }
-        >
-          命中 {props.usage ? hitRate(props.usage) : 'N/A'}
-        </span>
+        <Show when={hit()}>
+          {(rate) => (
+            <span
+              class="run-metric"
+              data-tip={
+                (props.usage && hitTip(props.usage)) ?? '最后一次模型调用的缓存命中占输入总量的比例'
+              }
+            >
+              命中 {rate()}
+            </span>
+          )}
+        </Show>
         {/*
          * 「正在思考…」等运行状态位于金额之后，与停止原因占用同一字段。
          *

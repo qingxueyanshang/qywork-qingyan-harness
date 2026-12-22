@@ -557,6 +557,8 @@ export interface ToolImagesUndeliveredEvent {
 
 export interface UsageEvent {
   type: 'usage'
+  /** 已结束轮次的迟报，只更新对应的收尾读数。 */
+  settlement?: true
   runId: RunId
   usage: RunUsage
 }

@@ -10,10 +10,13 @@
 
 import {
   CHECKPOINT_LABEL,
+  formatCosts,
+  formatMoney,
   type NodeState,
   type ProviderRequestStatus,
   type ProviderRetryDecision,
   type RunUsage,
+  runCosts,
   type StopReason,
   SUBAGENT_KIND_LABEL,
   SUBAGENT_NODE_ID,
@@ -55,11 +58,17 @@ export function hasModelUsage(usage: RunUsage | null): boolean {
 
 /** 命中率需要的字段。写成结构类型而不是 import `RunUsage`：单元测试须能直接传入数据。 */
 interface UsageLike {
+  chargeEstimates?: Record<string, boolean>
   inputTokens: number
   cachedTokens: number | null
   cacheWriteTokens: number | null
   turns: readonly {
+    usageStatus?: string
+    costUsd?: number | null
+    cloudAttemptId?: string
+    chargeEstimated?: boolean
     input: number
+    output?: number
     cached: number | null
     cacheReadMissing?: true
     cacheWrite: number | null
@@ -68,7 +77,69 @@ interface UsageLike {
   }[]
 }
 
-export const CACHE_READ_MISSING_TIP = '上游未报告命中量，本次按 0% 计费'
+export function cacheTip(estimated: boolean | undefined, missing: boolean | undefined) {
+  if (estimated) return '未取得实际用量，按估算扣费'
+  return missing ? '上游未报告命中量，本次按 0% 计费' : undefined
+}
+
+/** 结算方式以云端为准。用量仍在核对或金额未知时，不推断已按估算扣费。 */
+export function estimatedCharge(usage: UsageLike, id: string, local?: boolean) {
+  const turn = usage.turns.find((t) => t.cloudAttemptId === id)
+  return (
+    usage.chargeEstimates?.[id] ??
+    turn?.chargeEstimated ??
+    (turn?.usageStatus !== 'partial' &&
+      turn?.usageStatus !== 'pending' &&
+      (local ?? turn?.source === 'estimated'))
+  )
+}
+
+/** 轮次行与收尾条共用。只有确认零扣款的云端请求才显示零积分。 */
+export function runAmount(usage: RunUsage): string | null {
+  const costs = runCosts(usage)
+  const cloud = usage.turns.filter((t) => t.cloudAttemptId)
+  const amount = Object.keys(costs).length
+    ? formatCosts(costs)
+    : cloud.length && cloud.every((t) => t.costUsd === 0)
+      ? formatMoney(0, 'CREDIT')
+      : null
+  if (!amount && cloud.some((t) => t.usageStatus === 'partial')) return '—'
+  const estimated =
+    Object.values(usage.chargeEstimates ?? {}).some(Boolean) ||
+    cloud.some(
+      (t) =>
+        usage.chargeEstimates?.[t.cloudAttemptId!] ??
+        t.chargeEstimated ??
+        (t.source === 'estimated' && t.usageStatus !== 'partial'),
+    )
+  return amount && estimated ? `${amount}（估算）` : amount
+}
+
+/** 平台只交付已有工具时实报全零，没有新的命中率。用量和悬停均取本轮最近一次有效调用。 */
+function lastUsage(usage: UsageLike) {
+  return usage.turns.findLast((t) => {
+    if (t.usageStatus === 'pending') return false
+    return !(
+      t.cloudAttemptId &&
+      t.source === 'provider' &&
+      !t.cacheReadMissing &&
+      t.input === 0 &&
+      t.cached === 0 &&
+      t.cacheWrite === 0 &&
+      t.output === 0 &&
+      !estimatedCharge(usage, t.cloudAttemptId)
+    )
+  })
+}
+
+export function hitTip(usage: UsageLike) {
+  const t = lastUsage(usage)
+  if (!t) return
+  return cacheTip(
+    t.cloudAttemptId && t.costUsd !== null ? estimatedCharge(usage, t.cloudAttemptId) : false,
+    t.source === 'provider' && t.cacheReadMissing,
+  )
+}
 
 /**
  * 缓存命中率。
@@ -92,9 +163,10 @@ export const CACHE_READ_MISSING_TIP = '上游未报告命中量，本次按 0% �
  * 使用本地估算时同样显示 `N/A`：此时命中量与输入量均未知。
  */
 export function hitRate(usage: UsageLike): string {
-  const last = usage.turns[usage.turns.length - 1]
-  // 确认缺报时保留横杠；只有本地估算且未收到回报时没有可用的命中率。
-  if (last?.cacheReadMissing) return '—'
+  const last = lastUsage(usage)
+  if (!last && usage.turns.length)
+    return usage.turns.some((t) => t.cloudAttemptId) ? '' : '正在核对'
+  if (hitTip(usage) || (last?.cloudAttemptId && last.source === 'estimated')) return '—'
   if (last && last.source !== 'provider') return 'N/A'
   const cached = last ? last.cached : usage.cachedTokens
   if (cached === null) return 'N/A'

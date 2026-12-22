@@ -9,6 +9,7 @@ import { ContentStore, getRun, listProviderRequests, Store, usageTotals } from '
 import type { QyConfig } from '../config.ts'
 import { makeMediaPort } from '../media.ts'
 import { Session } from '../session.ts'
+import { followRunCharges } from './charges.ts'
 
 const model = 'gpt-5'
 function config(baseUrl: string, provider: string): QyConfig {
@@ -81,12 +82,12 @@ test('平台工具迟报与普通请求在收尾时批量核对，只复查未�
         return Response.json(
           batches.length === 1
             ? [
-                { id: 'rq_2', micro: 0 },
+                { id: 'rq_2', micro: 0, estimated: true },
                 { id: 'rq_other', micro: 999999 },
               ]
             : [
-                { id: 'rq_1', micro: 10302 },
-                { id: 'rq_1', micro: 10302 },
+                { id: 'rq_1', micro: 10302, estimated: false },
+                { id: 'rq_1', micro: 10302, estimated: false },
               ],
         )
       }
@@ -128,10 +129,91 @@ test('平台工具迟报与普通请求在收尾时批量核对，只复查未�
     const rows = listProviderRequests(store, end.runId)
     expect(end.usage.turns.map((t) => t.cloudAttemptId)).toEqual(rows.map((r) => r.id))
     expect(end.usage.turns.map((t) => t.costUsd)).toEqual([0.010302, 0])
+    expect(end.usage.turns.map((t) => t.chargeEstimated)).toEqual([false, true])
+    expect(getRun(store, end.runId)?.usage.turns.map((t) => t.chargeEstimated)).toEqual([
+      false,
+      true,
+    ])
     expect(end.usage.cachedTokens).toBe(4500)
     expect(end.usage.cost).toBe(0.010302)
     expect(getRun(store, end.runId)?.usage.cost).toBe(0.010302)
     expect(usageTotals(store).cost).toEqual({ CREDIT: 0.010302 })
+  } finally {
+    await session.dispose()
+    store.close()
+    await gateway.stop(true)
+  }
+})
+
+test('模型和工具不等待结算，轮末仍在核对的请求由后台取得实报并刷新一次', async () => {
+  let posts = 0
+  let ready = false
+  let lookups = 0
+  const gateway = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    fetch(req) {
+      const path = new URL(req.url).pathname
+      if (path === '/v1/requests/charges')
+        return Response.json([
+          { id: 'rq_2', micro: 0 },
+          ...(ready ? [{ id: 'rq_1', micro: 654321 }] : []),
+        ])
+      if (path === '/v1/responses/resp_test/usage') {
+        lookups++
+        return Response.json({
+          id: 'resp_test',
+          usage: {
+            input_tokens: 5000,
+            output_tokens: 12,
+            input_tokens_details: { cached_tokens: 4500 },
+          },
+        })
+      }
+      return response(`rq_${++posts}`, posts === 1)
+    },
+  })
+  const store = new Store({ path: ':memory:' })
+  const root = await mkdtemp(join(tmpdir(), 'qywork-follow-'))
+  await writeFile(join(root, 'a.txt'), '完成')
+  const cfg = config(gateway.url.origin, CLOUD_PROVIDER)
+  const session = new Session({
+    content: new ContentStore(':memory:'),
+    store,
+    workspaceRoot: root,
+    config: cfg,
+    signal: new AbortController().signal,
+    allowedTools: ['read_file'],
+  })
+  try {
+    const events: AgentEvent[] = []
+    for await (const event of session.ask('读取 a.txt')) events.push(event)
+    const end = events.find((e) => e.type === 'run.finished')!
+    expect(end.status).toBe('done')
+    expect(posts).toBe(2)
+    expect(events.some((e) => e.type === 'tool.finished')).toBe(true)
+    expect(lookups).toBe(0)
+    expect(end.usage.turns[0]?.usageStatus).toBe('pending')
+    expect(end.usage.inputTokens).toBe(5000)
+    expect(listProviderRequests(store, end.runId)[0]?.diagnostic?.usagePending).toBe(true)
+    ready = true
+    const updates = [] as number[]
+    await followRunCharges(
+      store,
+      end.runId,
+      cfg.providers[CLOUD_PROVIDER]!,
+      new AbortController().signal,
+      (u) => updates.push(u.cost),
+    )
+    expect(updates).toEqual([0.654321])
+    expect(lookups).toBe(1)
+    const actual = getRun(store, end.runId)!.usage
+    expect(actual.turns.map((t) => t.costUsd)).toEqual([0.654321, 0])
+    expect(actual.turns.map((t) => t.turnIndex)).toEqual([0, 1])
+    expect(actual.inputTokens).toBe(5500)
+    expect(usageTotals(store).cachedTokens).toBe(4500)
+    expect(usageTotals(store).outputTokens).toBe(22)
+    expect(usageTotals(store).cost).toEqual({ CREDIT: 0.654321 })
   } finally {
     await session.dispose()
     store.close()

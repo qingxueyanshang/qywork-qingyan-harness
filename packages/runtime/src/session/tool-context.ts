@@ -1,7 +1,14 @@
 /** 本轮的工具上下文：按会话与本轮绑定的端口、只读根、凭证清单与权限裁决。 */
 
 import { isAbsolute, resolve } from 'node:path'
-import { MediaPathPort, provide, runDensity, TodoPort, type ToolContextBase } from '@qywork/agent'
+import {
+  CloudUsagePort,
+  MediaPathPort,
+  provide,
+  runDensity,
+  TodoPort,
+  type ToolContextBase,
+} from '@qywork/agent'
 import type { LlmAdapter } from '@qywork/ai'
 import type { AgentEvent, ConversationId, GoalWriteResult, RunId } from '@qywork/core'
 import {
@@ -34,6 +41,7 @@ import {
   SkillSourcePaths,
   TodoBroadcast,
 } from '@qywork/tools'
+import { readPendingCharge } from '../billing/charges.ts'
 import { collectSecrets, listMediaModels, type ModelRef } from '../config.ts'
 import { makeMediaPort } from '../media.ts'
 import { findPython, officeRebuildCommand } from '../office.ts'
@@ -85,6 +93,9 @@ export function makeToolContext(
     // 装配方的端口加上本会话按会话与本轮绑定的端口，合为本轮的同一份集合。
     port: session.ports.with([
       ...(assignmentTable ? [provide(AssignableModelsPort, assignmentTable)] : []),
+      provide(CloudUsagePort, (id, signal) =>
+        readPendingCharge(store, runId, session.opts.config, id, signal),
+      ),
       /*
        * 读取记录绑定到会话，而不是 run。
        *

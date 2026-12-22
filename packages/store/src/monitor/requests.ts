@@ -313,7 +313,9 @@ export function conversationRequestDetails(
                 input: r.providerInputTokens,
                 output: r.providerOutputTokens,
                 cached: r.providerCachedTokens,
-                ...(r.diagnostic?.cacheReadMissing ? { cacheReadMissing: true } : {}),
+                ...(r.diagnostic?.cacheReadMissing || r.diagnostic?.usageEstimated
+                  ? { cacheReadMissing: true }
+                  : {}),
                 cacheWrite: r.providerCacheWriteTokens,
                 cacheWrite1h: r.providerCacheWrite1hTokens,
               },

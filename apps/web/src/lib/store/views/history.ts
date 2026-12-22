@@ -124,7 +124,11 @@ function restoreLive(
     v.usage =
       usage &&
       (current
-        ? usage.turns.length > current.turns.length
+        ? usage.turns.length > current.turns.length ||
+          (usage.turns.length === current.turns.length &&
+            current.turns.some(
+              (t, i) => t.usageStatus === 'pending' && usage.turns[i]?.usageStatus !== 'pending',
+            ))
         : hasModelUsage(usage) || usage.media?.length)
         ? usage
         : current

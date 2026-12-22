@@ -317,11 +317,19 @@ export const runEvents = handlers({
   },
 
   usage: {
-    conversation(ev, cid) {
+    conversation(ev, cid, seq) {
       setState(
         produce((s) => {
           const v = s.views[cid]
-          if (v) v.usage = ev.usage
+          if (!v) return
+          if (ev.settlement) {
+            const row = v.transcript.find((t) => t.run?.runId === ev.runId)?.run
+            if (row) row.usage = ev.usage
+          } else {
+            if (!ownsLive(v, ev.runId)) return
+            v.usage = ev.usage
+          }
+          v.usageSeq = seq
         }),
       )
     },

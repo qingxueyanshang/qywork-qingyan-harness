@@ -1,9 +1,10 @@
 import type { ProviderRequest, Run, SpendOutput, UsageLedgerRow } from '@qywork/core'
-import { CLOUD_PROVIDER, formatMoney, MEDIA_OUTPUT_UNIT, runCosts } from '@qywork/core'
+import { CLOUD_PROVIDER, formatMoney, MEDIA_OUTPUT_UNIT } from '@qywork/core'
 import { createMemo, createResource, For, Show } from 'solid-js'
+import { createChargeWait, createRunAmount } from '../../lib/conversation-usage.ts'
 import { loaded } from '../../lib/resource.ts'
-import { CACHE_READ_MISSING_TIP, requestOutcome, stopReasonLabel } from '../../lib/step-view.ts'
-import { client, modelName, openSettings } from '../../lib/store/index.ts'
+import { cacheTip, estimatedCharge, requestOutcome, stopReasonLabel } from '../../lib/step-view.ts'
+import { client, modelName, openSettings, state } from '../../lib/store/index.ts'
 import { IconChevron, IconRows } from '../Icons.tsx'
 import { clockOf, money, NA, num } from './format.ts'
 
@@ -82,6 +83,10 @@ function RunRow(props: {
 }) {
   const r = () => props.run
   const mark = () => runMark(r())
+  const amount = createRunAmount(
+    () => props.run.usage,
+    () => state.activeConversation,
+  )
   /** 执行完毕后才显示耗时。运行中的轮次由「进行中」标记表示，不重复显示耗时。 */
   const elapsed = () => {
     const end = r().finishedAt
@@ -106,7 +111,9 @@ function RunRow(props: {
             </span>
           )}
         </Show>
-        <span class="run-money">{runCost(r())}</span>
+        <span class="run-money">
+          {amount() ?? (r().provider === CLOUD_PROVIDER && r().finishedAt === null ? '' : NA)}
+        </span>
       </button>
       <Show when={props.open}>
         <RequestLedger run={props.run} revision={props.revision} charges={props.charges} />
@@ -157,10 +164,17 @@ function RequestLedger(props: {
   revision: string
   charges: Record<string, number> | undefined
 }) {
-  // 执行完毕的轮次不会再有新请求，判据中不包含账本修订号，否则每写入一步都会
-  // 重新获取一张不再变化的表。
+  // 已结束的轮次只在待核对的尝试发生变化时重新读取明细。
   const [data] = createResource(
-    () => `${props.run.id}:${props.run.finishedAt === null ? props.revision : ''}`,
+    () =>
+      `${props.run.id}:${
+        props.run.finishedAt === null
+          ? props.revision
+          : props.run.usage.turns
+              .filter((t) => t.usageStatus === 'pending')
+              .map((t) => t.cloudAttemptId)
+              .join(',')
+      }`,
     () => client.api<{ requests: ProviderRequest[] }>(`/api/runs/${props.run.id}/requests`),
   )
   const requests = () => loaded(data)?.requests ?? []
@@ -194,6 +208,36 @@ function RequestLedger(props: {
                     ? null
                     : q.providerInputTokens + (q.providerCachedTokens ?? 0)
                 const outcome = requestOutcome(q)
+                const turn = () => props.run.usage.turns.find((t) => t.cloudAttemptId === q.id)
+                const tip = () =>
+                  cacheTip(
+                    (props.charges?.[q.id] != null || turn()?.costUsd != null) &&
+                      estimatedCharge(props.run.usage, q.id, q.diagnostic?.usageEstimated),
+                    !q.diagnostic?.usageEstimated &&
+                      q.diagnostic?.cacheReadMissing &&
+                      turn()?.usageStatus !== 'partial',
+                  )
+                const platform = q.providerName === CLOUD_PROVIDER
+                const sending = platform && (q.status === 'pending' || q.status === 'in_flight')
+                const pendingUsage = () =>
+                  !!q.diagnostic?.usagePending || turn()?.usageStatus === 'pending'
+                const waiting = createChargeWait(
+                  () => {
+                    if (!platform || sending) return
+                    if (
+                      !pendingUsage() &&
+                      (props.charges?.[q.id] != null || turn()?.costUsd != null)
+                    )
+                      return
+                    if (q.status === 'received' || q.cloudRequestId)
+                      return q.completedAt ?? turn()?.at
+                  },
+                  () => state.activeConversation,
+                  pendingUsage,
+                  () => q.id,
+                )
+                const hold = () => sending || waiting() === ''
+                const result = () => (waiting() === '' ? '进行中' : outcome)
                 return (
                   <tr>
                     {/* 重发是同一请求编号下的第 N 次尝试，编号必须标出重发序号，否则两行无法区分。 */}
@@ -201,21 +245,37 @@ function RequestLedger(props: {
                       {q.turnIndex + 1}
                       {q.retryIndex > 0 ? `.${q.retryIndex + 1}` : ''}
                     </td>
-                    <td>{num(input)}</td>
-                    <td>{num(q.providerOutputTokens)}</td>
-                    <td
-                      data-tip={q.diagnostic?.cacheReadMissing ? CACHE_READ_MISSING_TIP : undefined}
+                    <Show
+                      when={!hold()}
+                      fallback={
+                        <>
+                          <td />
+                          <td />
+                          <td />
+                          <td />
+                          <td />
+                        </>
+                      }
                     >
-                      {q.diagnostic?.usagePending
-                        ? ''
-                        : q.diagnostic?.cacheReadMissing
-                          ? '—'
-                          : num(q.providerCachedTokens)}
-                    </td>
-                    <td>{num(q.providerCacheWriteTokens)}</td>
-                    <td>{requestAmount(q, props.run.usage, props.charges?.[q.id])}</td>
-                    <td class="run-req-out" data-tip={outcome}>
-                      {outcome}
+                      <Show
+                        when={waiting() !== '正在核对'}
+                        fallback={<td colSpan={5}>正在核对</td>}
+                      >
+                        <td>{num(input)}</td>
+                        <td>{num(q.providerOutputTokens)}</td>
+                        <td data-tip={tip()}>
+                          {tip() || q.diagnostic?.cacheReadMissing || q.diagnostic?.usageEstimated
+                            ? '—'
+                            : num(q.providerCachedTokens)}
+                        </td>
+                        <td>{num(q.providerCacheWriteTokens)}</td>
+                        <td>
+                          {waiting() ?? requestAmount(q, props.run.usage, props.charges?.[q.id])}
+                        </td>
+                      </Show>
+                    </Show>
+                    <td class="run-req-out" data-tip={result()}>
+                      {result()}
                     </td>
                   </tr>
                 )
@@ -256,10 +316,13 @@ function RequestLedger(props: {
  * 接口回报的 token 全为 0 时金额为 0：任何单价乘以 0 都是 0。其余金额为 0 的情形是没有单价，金额不明，显示 N/A。
  */
 function requestAmount(q: ProviderRequest, usage: Run['usage'], credits?: number): string {
-  if (credits !== undefined) return formatMoney(credits, 'CREDIT')
-  if (q.providerName === CLOUD_PROVIDER) {
-    const amount = usage?.turns.find((t) => t.cloudAttemptId === q.id)?.costUsd
-    return amount == null ? NA : formatMoney(amount, 'CREDIT')
+  if (credits !== undefined || q.providerName === CLOUD_PROVIDER) {
+    const turn = usage?.turns.find((t) => t.cloudAttemptId === q.id)
+    const amount = credits ?? turn?.costUsd
+    if (amount == null)
+      return q.diagnostic?.usageEstimated || turn?.usageStatus === 'partial' ? '—' : NA
+    const estimated = estimatedCharge(usage, q.id, q.diagnostic?.usageEstimated)
+    return formatMoney(amount, 'CREDIT') + (estimated ? '（估算）' : '')
   }
   if (q.providerInputTokens === null) return NA
   const cost = usage?.turns.find((t) => t.turnIndex === q.turnIndex)?.costUsd ?? 0
@@ -309,14 +372,6 @@ function runMark(r: Run): { text: string; bad?: boolean } | null {
   }
   if (r.finishedAt === null) return { text: '进行中' }
   return null
-}
-
-/**
- * 该轮的金额：模型调用与生成之和，与会话流读数条口径相同（`runCosts`）。
- * 计价为 0 表示没有价目，显示 $0.00 会把「未知」表达为「免费」。
- */
-function runCost(r: Run): string {
-  return r.usage ? money(runCosts(r.usage)) : NA
 }
 
 /** 逐请求表中生成行与联网搜索行的请求列：生成显示类别，名称与模型库页签、画布的新建菜单一致。 */

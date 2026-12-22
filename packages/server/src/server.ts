@@ -71,6 +71,7 @@ import { BrowserView } from './browser/remote/view.ts'
 import { EventBus } from './bus.ts'
 import { CanvasService } from './canvas/service.ts'
 import { CloudAccount } from './cloud/account.ts'
+import { watchCharges } from './cloud/charges.ts'
 import { watchRunEnds } from './cloud/notify.ts'
 import { cloudOrigin } from './cloud/origin.ts'
 import { RemoteAccess } from './cloud/remote.ts'
@@ -635,6 +636,7 @@ export function serve(opts: ServeOptions) {
     'support.changed': () => bus.publish({ type: 'support.changed' }),
     'announcements.changed': () => bus.publish({ type: 'announcements.changed' }),
   }
+  const offCharges = origin ? watchCharges(bus, opts.store, opts.config, origin) : null
   // 一轮结束时经隧道上送通知；隧道未连接时不发送。
   const offRunNotify = watchRunEnds(bus, opts.store, (event, conversationId, title) =>
     remote.notify(event, conversationId, title),
@@ -1042,6 +1044,7 @@ export function serve(opts: ServeOptions) {
       // 被中止的轮次与子 agent 在此写入终态。调用方随后关闭账本并退出进程，不等待时它们停留在 running，
       // 下次启动按进程退出回收，与正常关闭的轮次记为不同的结论。
       await Promise.all([runs.idle(), subagents.idle()])
+      offCharges?.()
       offRunNotify()
       progress.stop()
       remote.stop()

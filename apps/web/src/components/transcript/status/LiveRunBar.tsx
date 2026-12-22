@@ -1,4 +1,5 @@
 import {
+  CLOUD_PROVIDER,
   retryAttemptText,
   CONTENT_SILENCE_MS as SILENT_MS,
   type TransferReading,
@@ -163,6 +164,10 @@ export function LiveRunBar(props: { conversationId: string }) {
         stopReason={null}
         elapsed={elapsed()}
         running={true}
+        platform={
+          state.conversations.find((c) => c.id === props.conversationId)?.provider ===
+          CLOUD_PROVIDER
+        }
         liveNote={liveStatus(now(), props.conversationId)}
       />
     </Show>

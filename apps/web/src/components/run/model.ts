@@ -143,7 +143,7 @@ export const MISS_CAUSES: readonly CacheMissCause[] = [
 export function missTotals(requests: readonly MonitorRequest[]): Record<CacheMissCause, number> {
   const out = Object.fromEntries(MISS_CAUSES.map((c) => [c, 0])) as Record<CacheMissCause, number>
   for (const r of requests) {
-    if (!r.cacheMiss) continue
+    if (r.usagePending || !r.cacheMiss) continue
     for (const c of MISS_CAUSES) out[c] += r.cacheMiss[c]
   }
   return out
@@ -167,6 +167,7 @@ export function cacheColumn(
   let found = false
   const out: CacheColumn = { read: 0, uncached: 0, write: 0 }
   for (let i = c.first; i <= c.index; i++) {
+    if (requests[i]!.usagePending) continue
     const u = details.get(requests[i]!.id)?.usage
     if (!u || u.cached === null || u.cacheReadMissing) continue
     found = true
@@ -178,11 +179,14 @@ export function cacheColumn(
 }
 
 /** 一次请求的命中率（命中 ÷ 输入总量）；没有用量或未回报命中量时为 null。 */
-export function hitRateOf(d: MonitorRequestDetail | undefined): number | null {
+export function hitRateOf(d: MonitorRequestDetail | undefined, platform = false): number | null {
   const u = d?.usage
   if (!u || u.cached === null || u.cacheReadMissing) return null
+  // 平台仅交付已有工具时没有新推理，本次没有可显示的命中率。
+  if (platform && u.input === 0 && u.cached === 0 && u.cacheWrite === 0 && u.output === 0)
+    return null
   const total = u.input + u.cached + (u.cacheWrite ?? 0)
-  return total > 0 ? u.cached / total : null
+  return total > 0 ? u.cached / total : u.cached === 0 ? 0 : null
 }
 
 /**

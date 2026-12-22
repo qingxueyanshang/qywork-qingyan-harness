@@ -1,19 +1,22 @@
-import type {
-  ConversationId,
-  ConversationRunsResponse,
-  ConversationUsageResponse,
-  Run,
-  UsageLedgerRow,
-  UsageTotals,
+import {
+  CLOUD_PROVIDER,
+  type ConversationId,
+  type ConversationRunsResponse,
+  type ConversationUsageResponse,
+  type Run,
+  type UsageLedgerRow,
+  type UsageTotals,
 } from '@qywork/core'
 import { createMemo, createResource, Show } from 'solid-js'
 import {
+  ChargeState,
   onConversationUsage,
   readConversationUsage,
   settledUsage,
 } from '../lib/conversation-usage.ts'
 import { createRefreshKey, loaded, suspendUntil } from '../lib/resource.ts'
 import { sessionSignal } from '../lib/session.ts'
+import { estimatedCharge } from '../lib/step-view.ts'
 import { client, ledgerRevision, state } from '../lib/store/index.ts'
 import { BrowseCard } from './run/BrowseCard.tsx'
 import { CacheCard } from './run/CacheCard.tsx'
@@ -67,10 +70,25 @@ export default function RunDetails() {
 
   // 使用 `loaded()` 而不是 `data()`：后者出错时 `throw`，而本应用没有 `ErrorBoundary`。
   const settled = (run: Run): Run => {
-    const usage = settledUsage(run.id, run.usage, loaded(ledger)?.cloud?.runs)
+    const usage = settledUsage(run.id, run.usage, loaded(ledger)?.cloud)
     return usage && usage !== run.usage ? { ...run, usage } : run
   }
   const runs = createMemo(() => (loaded(runData)?.runs ?? []).map(settled).reverse())
+  const selectedRun = createMemo(() => {
+    const q = monitor.selected()
+    return q && runs().find((r) => r.id === q.runId)
+  })
+  const selectedEstimate = () => {
+    const q = monitor.selected()
+    const run = selectedRun()
+    if (!q || !run) return null
+    const usage = run.usage
+    const turn = usage.turns.find((t) => t.cloudAttemptId === q.id)
+    if (estimatedCharge(usage, q.id)) return true
+    // 明细与账本独立刷新。只有实际回报过用量，才能说明未报告命中量的计费方式。
+    if ((turn || run.provider === CLOUD_PROVIDER) && turn?.source !== 'provider') return null
+    return false
+  }
   /** 子会话的轮次：派发的子任务，费用计入当前会话。 */
   const childRuns = createMemo(() =>
     (loaded(runData)?.childRuns ?? []).map((c) => ({ ...c, run: settled(c.run) })),
@@ -120,17 +138,23 @@ export default function RunDetails() {
                 />
                 <TimingCard monitor={monitor} />
                 <ToolsCard tools={monitor.series()?.tools ?? []} />
-                <RunsCard
-                  rows={rows()}
-                  charges={loaded(ledger)?.cloud?.requests}
-                  revision={key().revision}
-                  picked={picked()}
-                  onPick={(id) => setPicked((cur) => (cur === id ? null : id))}
-                />
+                <ChargeState.Provider value={() => ledger.state}>
+                  <RunsCard
+                    rows={rows()}
+                    charges={loaded(ledger)?.cloud?.requests}
+                    revision={key().revision}
+                    picked={picked()}
+                    onPick={(id) => setPicked((cur) => (cur === id ? null : id))}
+                  />
+                </ChargeState.Provider>
               </div>
               <div class="run-col run-col-main">
                 <TrendCard monitor={monitor} />
-                <CacheCard monitor={monitor} />
+                <CacheCard
+                  monitor={monitor}
+                  platform={selectedRun()?.provider === CLOUD_PROVIDER}
+                  estimated={selectedEstimate()}
+                />
                 <BrowseCard monitor={monitor} />
               </div>
             </div>

@@ -3279,6 +3279,94 @@ describe('定稿的正文不随会话流的增长重建', () => {
     dispose()
   })
 
+  test('平台读数条跳过待回报和仅交付工具的记录，命中率与说明始终取本轮同一笔', async () => {
+    const { render } = await import('solid-js/web')
+    const { createSignal } = await import('solid-js')
+    const { RunStatusBar } = await import('./transcript/status/RunStatusBar.tsx')
+    const zero = {
+      cloudAttemptId: 'delivery',
+      input: 0,
+      output: 0,
+      cached: 0,
+      cacheWrite: 0,
+      reasoning: 0,
+      turnIndex: 2,
+      source: 'provider' as const,
+      usageStatus: 'ok' as const,
+      costUsd: 0,
+      at: Date.now() - 2000,
+    }
+    const pending = {
+      ...zero,
+      cloudAttemptId: 'wait',
+      turnIndex: 1,
+      source: 'estimated' as const,
+      usageStatus: 'pending' as const,
+      costUsd: null,
+    }
+    const real = {
+      ...zero,
+      cloudAttemptId: 'real',
+      turnIndex: 0,
+      input: 100,
+      cached: 900,
+      output: 2,
+      costUsd: 0.03,
+    }
+    const [turns, change] = createSignal<import('@qywork/core').RunUsage['turns']>([pending])
+    const host = document.createElement('div')
+    const dispose = render(
+      () => (
+        <RunStatusBar
+          usage={{
+            inputTokens: 100,
+            cachedTokens: 900,
+            outputTokens: 2,
+            cacheWriteTokens: 0,
+            reasoningTokens: 0,
+            cost: 0,
+            currency: 'CREDIT',
+            turns: turns(),
+          }}
+          running
+          platform
+          stopReason={null}
+          elapsed={1}
+        />
+      ),
+      host,
+    )
+    const hit = () =>
+      Array.from(host.querySelectorAll('.run-metric')).find((n) =>
+        n.textContent?.startsWith('命中 '),
+      )
+    try {
+      expect(host.textContent?.match(/正在核对/g)).toHaveLength(1)
+      expect(hit()).toBeUndefined()
+      change([pending, zero])
+      expect(hit()).toBeUndefined()
+      change([real, pending, zero])
+      expect(hit()?.textContent).toBe('命中 90.00%')
+      change([{ ...real, cached: 0, cacheReadMissing: true }, pending, zero])
+      expect(hit()?.textContent).toBe('命中 —')
+      expect(hit()?.getAttribute('data-tip')).toBe('上游未报告命中量，本次按 0% 计费')
+      change([{ ...real, source: 'estimated', chargeEstimated: true }, zero])
+      expect(hit()?.textContent).toBe('命中 —')
+      expect(hit()?.getAttribute('data-tip')).toBe('未取得实际用量，按估算扣费')
+      change([real, pending, zero, { ...zero, cloudAttemptId: 'next', input: 10, turnIndex: 3 }])
+      expect(hit()?.textContent).toBe('命中 0.00%')
+      expect(hit()?.getAttribute('data-tip')).toBe('最后一次模型调用的缓存命中占输入总量的比例')
+      change([zero])
+      expect(hit()).toBeUndefined()
+      expect(host.querySelector('.run-cost')?.textContent).toBe('0 积分')
+      const { cloudAttemptId: _, ...self } = zero
+      change([self])
+      expect(hit()?.textContent).toBe('命中 0.00%')
+    } finally {
+      dispose()
+    }
+  })
+
   test('收尾条区分省略的命中量与明确零命中，提示计费口径', async () => {
     const { render } = await import('solid-js/web')
     const { RunStatusBar } = await import('./transcript/status/RunStatusBar.tsx')

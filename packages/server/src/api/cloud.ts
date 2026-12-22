@@ -9,6 +9,8 @@
  * 界面据此不显示账号入口；其余路径答复 404。登录、注册与读取失败以 400 返回可直接显示的原因。
  */
 
+import { CLOUD_PROVIDER, type CloudRequest } from '@qywork/core'
+import type { Store } from '@qywork/store'
 import { type CloudAccount, CloudAccountError } from '../cloud/account.ts'
 import { markSupportRead, sendSupport, supportFile, supportThread } from '../cloud/support.ts'
 import { type ApiHandler, json } from './types.ts'
@@ -16,7 +18,22 @@ import { type ApiHandler, json } from './types.ts'
 /** 使用记录每页条数，账号概览中的第一页条数相同。 */
 const PAGE = 50
 
-type Run = (account: CloudAccount, req: Request, url: URL) => Promise<Response>
+type Run = (account: CloudAccount, req: Request, url: URL, store: Store) => Promise<Response>
+
+/** 使用记录未附用量来源时，仅按本机确认的原请求号标注，不从命中量或金额推断。 */
+function markEstimates(store: Store, rows: CloudRequest[]) {
+  const missing = rows.filter((r) => r.estimated === undefined)
+  if (!missing.length) return
+  const estimated = store.db
+    .query<{ id: string }, [string, string]>(
+      `SELECT cloud_request_id AS id FROM provider_requests WHERE provider_name = ?
+      AND cloud_request_id IN (SELECT value FROM json_each(?))
+      AND json_extract(diagnostic,'$.usageEstimated') = 1 AND json_extract(diagnostic,'$.usagePending') = 0`,
+    )
+    .all(CLOUD_PROVIDER, JSON.stringify(missing.map((r) => r.id)))
+  const ids = new Set(estimated.map((r) => r.id))
+  for (const r of missing) if (ids.has(r.id)) r.estimated = true
+}
 
 /** 一条路由。`offline` 是未配置云端时的答复（null 是合法的答复）；缺省时答复 404。 */
 interface Route {
@@ -92,10 +109,19 @@ const ROUTES: Record<string, Route> = {
       return typeof name === 'string' ? json(await account.setName(name)) : invalid('缺少用户名')
     },
   },
-  'GET /api/cloud/account': { run: async (account) => json(await account.overview(PAGE)) },
+  'GET /api/cloud/account': {
+    run: async (account, _req, _url, store) => {
+      const data = await account.overview(PAGE)
+      markEstimates(store, data.requests)
+      return json(data)
+    },
+  },
   'GET /api/cloud/requests': {
-    run: async (account, _req, url) =>
-      json(await account.requests(url.searchParams.get('before'), PAGE)),
+    run: async (account, _req, url, store) => {
+      const rows = await account.requests(url.searchParams.get('before'), PAGE)
+      markEstimates(store, rows)
+      return json(rows)
+    },
   },
   'POST /api/cloud/recharge': {
     run: async (account, req) => {
@@ -159,7 +185,7 @@ export const handleCloudApi: ApiHandler = async (url, req, d) => {
   }
   if (!route) return null
   try {
-    return await route.run(account, req, url)
+    return await route.run(account, req, url, d.store)
   } catch (err) {
     if (err instanceof CloudAccountError) {
       return json({ error: 'cloud', message: err.message }, 400)
