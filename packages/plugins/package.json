@@ -1,6 +1,6 @@
 {
   "name": "@qywork/plugins",
-  "version": "0.4.27",
+  "version": "0.4.28",
   "private": true,
   "license": "SEE LICENSE IN ../../LICENSE",
   "type": "module",
