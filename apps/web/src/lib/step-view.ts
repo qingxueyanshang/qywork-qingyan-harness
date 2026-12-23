@@ -95,7 +95,7 @@ export function estimatedCharge(usage: UsageLike, id: string, local?: boolean) {
 }
 
 /** 轮次行与收尾条共用。只有确认零扣款的云端请求才显示零积分。 */
-export function runAmount(usage: RunUsage): string | null {
+export function runAmount(usage: RunUsage, showEstimate: boolean): string | null {
   const costs = runCosts(usage)
   const cloud = usage.turns.filter((t) => t.cloudAttemptId)
   const amount = Object.keys(costs).length
@@ -104,6 +104,7 @@ export function runAmount(usage: RunUsage): string | null {
       ? formatMoney(0, 'CREDIT')
       : null
   if (!amount && cloud.some((t) => t.usageStatus === 'partial')) return '—'
+  if (!amount || !showEstimate) return amount
   const estimated =
     Object.values(usage.chargeEstimates ?? {}).some(Boolean) ||
     cloud.some(
@@ -112,7 +113,7 @@ export function runAmount(usage: RunUsage): string | null {
         t.chargeEstimated ??
         (t.source === 'estimated' && t.usageStatus !== 'partial' && t.usageStatus !== 'pending'),
     )
-  return amount && estimated ? `${amount}（估算）` : amount
+  return estimated ? `${amount}（估算）` : amount
 }
 
 /** 平台只交付已有工具时实报全零，没有新的命中率。用量和悬停均取本轮最近一次有效调用。 */

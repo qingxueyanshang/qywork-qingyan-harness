@@ -434,7 +434,7 @@ describe('会话流自动核对', () => {
     }
   })
 
-  test('同一笔估算执行中只显示已扣积分，收尾条和运行面板保留估算标记与说明', async () => {
+  test('同一笔估算在执行中和收尾时只显示已扣积分，运行面板保留估算标记', async () => {
     const { render } = await import('solid-js/web')
     const { default: RunDetails } = await import('./RunDetails.tsx')
     const { data, send, event, host, live, close } = await mount()
@@ -481,8 +481,8 @@ describe('会话流自动核对', () => {
           panel: '0.03 积分（估算）',
         },
         done: {
-          amount: '0.03 积分（估算）',
-          hit: '未取得实际用量，按估算扣费',
+          amount: '0.03 积分',
+          hit: '最后一次模型调用的缓存命中占输入总量的比例',
           panel: '0.03 积分（估算）',
         },
       })

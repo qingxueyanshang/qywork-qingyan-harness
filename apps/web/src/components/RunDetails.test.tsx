@@ -689,7 +689,7 @@ describe('运行页', () => {
       await waitFor(() => text('.run-req tbody tr:last-child td:nth-child(6)') === fee, detail)
       observer.disconnect()
       expect(text('.run-money')).toBe(fee)
-      expect(text('.run-strip.done .run-cost')).toBe(fee)
+      expect(text('.run-strip.done .run-cost')).toBe(estimated ? '0.15 积分' : '0 积分')
       expect(text('.run-strip.done')).toContain(estimated ? '命中 —' : '命中 0.00%')
       expect(text('.run-strip:not(.done)')).toContain('90.00%')
       expect(text('.run-a-cache .run-card-note')).toContain(estimated ? '命中 —' : '命中 0.0%')
@@ -698,12 +698,14 @@ describe('运行页', () => {
         for (const selector of [
           '.run-req tbody tr:last-child td:nth-child(4)',
           '.run-a-cache .run-card-note',
-          '.run-strip.done .run-metric:last-child',
         ]) {
           expect(host.querySelector(selector)?.getAttribute('data-tip')).toBe(
             '未取得实际用量，按估算扣费',
           )
         }
+        expect(
+          host.querySelector('.run-strip.done .run-metric:last-child')?.getAttribute('data-tip'),
+        ).toBe('最后一次模型调用的缓存命中占输入总量的比例')
       }
       expect(frames.filter((f) => !f.includes('正在核对') && !f.includes(fee))).toEqual([])
       expect(detailReads).toBe(2)
@@ -998,7 +1000,7 @@ describe('运行页', () => {
             },
       })
       await new Promise((r) => requestAnimationFrame(r))
-      expect(amount()).toBe(missing ? '—' : '0.03 积分（估算）')
+      expect(amount()).toBe(missing ? '—' : '0.03 积分')
     })
   }
 
@@ -1337,7 +1339,7 @@ describe('运行页', () => {
     }
   })
 
-  test('逐请求、轮次和收尾条以云端结算方式为准，缺字段时保留本机判断', async () => {
+  test('逐请求和轮次按云端结算方式标记估算，缺字段时保留本机判断，收尾条只显示金额', async () => {
     const store = await import('../lib/store/index.ts')
     const { CLOUD_PROVIDER } = await import('@qywork/core')
     const { render } = await import('solid-js/web')
@@ -1449,13 +1451,13 @@ describe('运行页', () => {
       () => host.textContent ?? '',
     )
     expect(fees()).toEqual(['0.10 积分（估算）', '0.20 积分'])
-    expect(totals()).toEqual(['0.30 积分（估算）', '0.30 积分（估算）'])
+    expect(totals()).toEqual(['0.30 积分（估算）', '0.30 积分'])
     setFlags({ pr_first: false, pr_second: false })
     expect(fees()).toEqual(['0.10 积分', '0.20 积分'])
     expect(totals()).toEqual(['0.30 积分', '0.30 积分'])
     setFlags({})
     expect(fees()).toEqual(['0.10 积分', '0.20 积分（估算）'])
-    expect(totals()).toEqual(['0.30 积分（估算）', '0.30 积分（估算）'])
+    expect(totals()).toEqual(['0.30 积分（估算）', '0.30 积分'])
   })
 
   test('云端实扣覆盖轮次金额，断流、拒绝和成功的三次尝试各自显示结算值', async () => {

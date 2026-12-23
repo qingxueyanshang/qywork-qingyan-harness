@@ -39,7 +39,7 @@ export function RunStatusBar(props: {
   errorCode?: string | null
 }) {
   // 后台始终跟进未结算请求，只有收尾条显示核对状态。
-  const trackedAmount = createRunAmount(() => props.usage)
+  const trackedAmount = createRunAmount(() => props.usage, 'transcript')
   const amount = () => {
     if (!props.running) return trackedAmount()
     if (!props.usage) return null
@@ -58,7 +58,7 @@ export function RunStatusBar(props: {
   }
   const hitDescription = () => {
     const tip = props.usage && hitTip(props.usage)
-    if (tip && (!props.running || tip !== cacheTip(true, false))) return tip
+    if (tip && tip !== cacheTip(true, false)) return tip
     return '最后一次模型调用的缓存命中占输入总量的比例'
   }
   const live = () => {
