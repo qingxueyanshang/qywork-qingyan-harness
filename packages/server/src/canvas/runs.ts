@@ -388,6 +388,9 @@ export class CanvasRuns {
     if (!nodeIds.length || nodeIds.some((id) => typeof id !== 'string' || !id.trim()))
       throw new CanvasFailure('必须指定要运行的生成节点', 422)
     const ids = [...new Set(nodeIds)]
+    // 先保留本批卡片正在执行的任务。读取画布或等待上游期间任务可能已结束，不能再次提交。
+    const canvasKey = keyOf(ws.root, path)
+    const started = new Map(ids.map((id) => [id, this.states.running.get(`${canvasKey}#${id}`)]))
     const view = await this.docs.read(ws.root, path)
     const byId = new Map(view.doc.nodes.map((node) => [node.id, node]))
     for (const id of ids) {
@@ -442,8 +445,9 @@ export class CanvasRuns {
           skip(id, `上游节点未成功：${failed.join('、')}，未提交生成`)
           continue
         }
+        const running = started.get(id)
         const state = view.states[id]
-        if (state?.state === 'pending') {
+        if (!running && state?.state === 'pending') {
           skip(id, `已有待取回版本 ${state.version}，请使用 retrieve_canvas`, true)
           continue
         }
@@ -452,6 +456,7 @@ export class CanvasRuns {
           id,
           (async (): Promise<Entry> => {
             try {
+              if (running) return { node: id, result: await this.joined(running, opts.signal) }
               const { done } = await this.run(ws, path, id, {
                 ...opts,
                 rejectPending: true,
@@ -1197,7 +1202,7 @@ export class CanvasRuns {
     for (const path of await this.docs.list(root)) {
       let doc: CanvasDoc
       try {
-        doc = await this.docs.load(await this.docs.locate(root, path))
+        doc = (await this.docs.readDocument(root, path)).doc
       } catch {
         unreadable.push(path)
         continue

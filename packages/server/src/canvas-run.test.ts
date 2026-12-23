@@ -219,10 +219,13 @@ describe('画布批量运行', () => {
     const results = await batch
     expect(results[0]).toMatchObject({ node: ids.$b, skipped: true, result: { ok: false } })
     expect(results[1]).toMatchObject({ result: { ok: false, message: '上游拒绝' } })
-    expect(results[2]!.result.ok).toBe(true)
+    expect(results[2]).toMatchObject({ node: ids.$c, result: { ok: true } })
     expect(fake.calls).toHaveLength(2)
     expect((await node(ws.root, ids.$a!)).versions).toHaveLength(1)
     expect((await node(ws.root, ids.$b!)).versions).toHaveLength(0)
+    const independent = await node(ws.root, ids.$c!)
+    expect(independent.versions).toHaveLength(1)
+    expect(independent.versions[0]!.path).toEndWith('.png')
   })
 
   test('未指定的上游不自动生成；有已有结果时允许复用', async () => {
@@ -464,6 +467,30 @@ describe('画布批量运行', () => {
       message: '已取消，未提交生成，不产生生成费用',
       pending: false,
     })
+  })
+
+  test('批量运行读取画布期间已有生成结束，返回该次结果，不再次提交', async () => {
+    const { ws, svc, ids } = await setup(IMAGE_CARD)
+    const fake = fakePort()
+    const first = await svc.runs.run(ws, PATH, ids.$g!, { media: fake.port })
+    const call = await fake.next()
+    const read = svc.docs.read.bind(svc.docs)
+    svc.docs.read = async (...args) => {
+      const view = await read(...args)
+      call.finish(success)
+      await first.done
+      return view
+    }
+    const results = await svc.runs.runBatch(ws, PATH, [ids.$g!], {
+      media: {
+        ...fake.port,
+        generate: async () => {
+          throw new Error('不应再次提交')
+        },
+      },
+    })
+    expect(results).toEqual([{ node: ids.$g!, result: await first.done }])
+    expect((await node(ws.root, ids.$g!)).versions).toHaveLength(1)
   })
 
   /**

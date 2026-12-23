@@ -428,18 +428,22 @@ export class CanvasDocs {
       .map((m) => m.path)
   }
 
+  /** 定位和读取都按同一画布的写入顺序执行，避免文件替换期间解析到已删除的旧文件。 */
+  readDocument(workspaceRoot: string, path: string): Promise<{ abs: string; doc: CanvasDoc }> {
+    return this.enqueue(keyOf(workspaceRoot, path), async () => {
+      const abs = await this.locate(workspaceRoot, path)
+      return { abs, doc: await this.load(abs) }
+    })
+  }
+
   /**
    * 读取画布与各节点状态。文件格式错误时返回 422，原文件不变。
    * `agent` 为真时生成卡的参数为实际发送的参数（`agentView`）；界面需要卡片保存的全部偏好，不使用该投影。
    */
   async read(workspaceRoot: string, path: string, agent = false): Promise<CanvasView> {
-    // 定位与读取须排在同一画布的写入之后，避免替换文件时读取旧版本或误报不存在。
+    const { abs, doc } = await this.readDocument(workspaceRoot, path)
     // 节点引用检查不占用文档队列。
     const canvasKey = keyOf(workspaceRoot, path)
-    const { abs, doc } = await this.enqueue(canvasKey, async () => {
-      const abs = await this.locate(workspaceRoot, path)
-      return { abs, doc: await this.load(abs) }
-    })
     const states: Record<string, CanvasNodeState> = {}
     const tasks: Record<string, CanvasTaskInfo> = {}
     const references: Record<string, string[]> = {}
