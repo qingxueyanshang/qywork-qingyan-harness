@@ -73,7 +73,7 @@
   /* 底部留白 = 滚动到末尾时正文与输入框之间的距离。设在此处而不是输入区的
      padding-top，理由见 `.composer-wrap` 的注释。
      整轮状态条不占据文档流，悬浮在这段留白中，因此按「间隙 + 状态条 + 间隙」计算，上下两道间隙等宽。
-     留白总量固定。窄屏显示状态条时，部分留白改由滚动区的下外边距提供，见 utility.css。 */
+     留白总量固定，状态条出现或消失都不改变滚动区高度。 */
   padding: var(--s-6) calc(var(--s-5) + var(--composer-text-inset))
     calc(var(--run-status-h) + var(--composer-stack-gap) * 2);
 }

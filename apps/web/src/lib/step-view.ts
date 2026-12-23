@@ -165,8 +165,7 @@ export function hitTip(usage: UsageLike) {
  */
 export function hitRate(usage: UsageLike): string {
   const last = lastUsage(usage)
-  if (!last && usage.turns.length)
-    return usage.turns.some((t) => t.cloudAttemptId) ? '' : '正在核对'
+  if (!last && usage.turns.length) return ''
   if (hitTip(usage) || (last?.cloudAttemptId && last.source === 'estimated')) return '—'
   if (last && last.source !== 'provider') return 'N/A'
   const cached = last ? last.cached : usage.cachedTokens

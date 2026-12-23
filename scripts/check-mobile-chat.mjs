@@ -47,7 +47,7 @@ for (const engine of [webkit, chromium]) {
     }
   })
 
-  test(`${engine.name()}：手机端输入框随换行伸缩，进度条不遮挡滚动正文`, async (t) => {
+  test(`${engine.name()}：手机端输入框随换行伸缩，状态条悬浮不压缩滚动正文`, async (t) => {
     const browser = await engine.launch()
     t.after(() => browser.close())
     const page = await browser.newPage({
@@ -75,6 +75,7 @@ for (const engine of [webkit, chromium]) {
     assert.equal(await height(), initial)
 
     const scroll = page.locator('.transcript')
+    const before = await scroll.boundingBox()
     const bottom = () =>
       scroll.evaluate((el) => {
         el.scrollTop = el.scrollHeight
@@ -89,12 +90,13 @@ for (const engine of [webkit, chromium]) {
     })
     assert.equal(await bottom(), atRest)
     const chip = await page.locator('.changes-chip').boundingBox()
+    assert(atRest <= chip.y)
+    const after = await scroll.boundingBox()
+    assert.equal(after.height, before.height)
     for (const top of [240, 1780, 720]) {
       await scroll.evaluate((el, y) => {
         el.scrollTop = y
       }, top)
-      const box = await scroll.boundingBox()
-      assert(box.y + box.height <= chip.y)
       assert.equal(await scroll.evaluate((el) => el.scrollTop), top)
     }
   })

@@ -38,22 +38,19 @@ export function RunStatusBar(props: {
   errorMessage?: string | null
   errorCode?: string | null
 }) {
-  // 后台始终跟进未结算请求，只有收尾条显示核对状态。
+  // 重连时空闲快照可能先于结束记录到达。忙闲只控制动画与阶段文字，收尾读数以本轮停止原因为准。
   const trackedAmount = createRunAmount(() => props.usage, 'transcript')
   const amount = () => {
-    if (!props.running) return trackedAmount()
+    if (props.stopReason !== null) return trackedAmount()
     if (!props.usage) return null
     const costs = runCosts(props.usage)
     return Object.keys(costs).length ? formatCosts(costs) : null
   }
+  // 首次用量到达前还没有“最后一次调用”的命中记录：运行中隐藏，不能先把 N/A 显示成报错。
+  // 已结束但 usage 为空（如模型在 usage 生成前报错）仍显示 N/A，见下方收尾条约定。
   const hit = () => {
     const u = props.usage
-    if (
-      props.running &&
-      props.platform &&
-      (!u || u.turns.every((t) => t.usageStatus === 'pending'))
-    )
-      return null
+    if (props.stopReason === null && !u?.turns.length) return null
     return u ? hitRate(u) : 'N/A'
   }
   const hitDescription = () => {

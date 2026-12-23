@@ -335,6 +335,68 @@ describe('会话流自动核对', () => {
     }
   })
 
+  test('思考中重连先收到空闲快照，收到本轮结束记录前保留小计且不显示核对', async () => {
+    const { store, data, event, host, live, send, close } = await mount()
+    try {
+      data.cloud = first
+      const u = usage(70, null)
+      send(u)
+      event({ type: 'run.request', runId: rid, requestId: 'p3', phase: 'sent', at: Date.now() })
+      event({
+        type: 'thinking.delta',
+        runId: rid,
+        stepId: 'thought',
+        delta: '思考',
+        at: Date.now(),
+      })
+      await tick(600)
+      const bar = live()!
+      const amount = () => bar.querySelector('.run-cost')?.textContent
+      expect(bar.querySelector('.run-live')?.textContent).toBe('正在思考…')
+      expect(amount()).toBe('0.03 积分')
+      store.setState('busyConversations', [])
+      await tick(1000)
+      expect(host.querySelector('.run-strip') === bar).toBe(true)
+      expect(bar.querySelector('.run-live')).toBeNull()
+      expect(bar.textContent).not.toContain('正在核对')
+      expect(amount()).toBe('0.03 积分')
+      expect(bar.textContent).toContain('命中 70.00%')
+      event({ type: 'run.finished', runId: rid, usage: u, stopReason: 'completed' })
+      await tick()
+      expect(host.querySelector('.run-strip.done') === bar).toBe(true)
+      expect(amount()).toBe('正在核对')
+      data.cloud = { runs: { [rid]: 0.05 }, requests: { p1: 0.03, p2: 0.02 } }
+      await tick(5000)
+      expect(amount()).toBe('0.05 积分')
+    } finally {
+      close()
+    }
+  })
+
+  test('思考中没有可用的命中记录时不显示核对占位', async () => {
+    const { store, event, live, send, close } = await mount()
+    try {
+      store.setState('conversations', [])
+      const u = usage(null)
+      delete u.turns[0]!.cloudAttemptId
+      send(u)
+      event({ type: 'run.request', runId: rid, requestId: 'p2', phase: 'sent', at: Date.now() })
+      event({
+        type: 'thinking.delta',
+        runId: rid,
+        stepId: 'thought',
+        delta: '思考',
+        at: Date.now(),
+      })
+      await tick(600)
+      expect(live()?.querySelector('.run-live')?.textContent).toBe('正在思考…')
+      expect(live()?.textContent).not.toContain('正在核对')
+      expect(live()?.textContent).not.toContain('命中')
+    } finally {
+      close()
+    }
+  })
+
   test('前一笔待回时独立取得后一笔扣款，迟报只补一次且不覆盖最新命中率', async () => {
     const { data, send, live, fee, close } = await mount()
     try {
@@ -3962,6 +4024,47 @@ describe('定稿的正文不随会话流的增长重建', () => {
       } finally {
         dispose()
       }
+    }
+  })
+
+  test('运行中尚无用量时不显示命中 N/A，收尾报错仍保留 N/A', async () => {
+    const { render } = await import('solid-js/web')
+    const { RunStatusBar } = await import('./transcript/status/RunStatusBar.tsx')
+    const host = document.createElement('div')
+    document.body.append(host)
+    const dispose = render(
+      () => (
+        <RunStatusBar running elapsed={1000} usage={null} stopReason={null} liveNote="正在请求…" />
+      ),
+      host as unknown as HTMLElement,
+    )
+    try {
+      expect(host.textContent).toContain('正在请求…')
+      expect(host.textContent).not.toContain('命中 N/A')
+    } finally {
+      dispose()
+    }
+    const failed = document.createElement('div')
+    document.body.append(failed)
+    const disposeFailed = render(
+      () => (
+        <RunStatusBar
+          running={false}
+          elapsed={null}
+          usage={null}
+          stopReason="provider_error"
+          errorMessage="模型连接失败"
+        />
+      ),
+      failed as unknown as HTMLElement,
+    )
+    try {
+      expect(failed.textContent).toContain('命中 N/A')
+      expect(failed.textContent).toContain('模型连接失败')
+    } finally {
+      disposeFailed()
+      host.remove()
+      failed.remove()
     }
   })
 
