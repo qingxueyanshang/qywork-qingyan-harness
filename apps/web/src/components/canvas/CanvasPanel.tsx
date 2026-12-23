@@ -14,6 +14,7 @@
 import { GENERATE_OUTPUTS } from '@qywork/core'
 import { For, onCleanup, onMount, Show } from 'solid-js'
 import { Portal } from 'solid-js/web'
+import { composing } from '../../lib/input/composing.ts'
 import { attachLongPress } from '../../lib/long-press.ts'
 import { registerDropSink } from '../../lib/store/index.ts'
 import { IconCanvas, IconRedo, IconScissors, IconUndo } from '../Icons.tsx'
@@ -42,6 +43,7 @@ import { Rail } from './Rail.tsx'
 
 export default function CanvasPanel(props: { path: string; active: boolean }) {
   const canvas = createCanvasController(props)
+  const zoomText = () => `${Math.round(canvas.z() * 100)}%`
   onMount(() => {
     const ro = new ResizeObserver(() =>
       canvas.setSize({ w: canvas.stage.clientWidth, h: canvas.stage.clientHeight }),
@@ -214,9 +216,33 @@ export default function CanvasPanel(props: { path: string; active: boolean }) {
 
         {/* 撤销与重做：键盘之外的入口，触屏上只能经此操作。 */}
         <div class="canvas-dock">
-          <button class="zoom" type="button" onClick={() => canvas.fit(true)}>
-            {Math.round(canvas.z() * 100)}%
-          </button>
+          <input
+            class="zoom"
+            inputmode="numeric"
+            aria-label="画布缩放比例"
+            data-tip="双击适应窗口"
+            value={zoomText()}
+            onClick={(e) => e.currentTarget.select()}
+            onKeyDown={(e) => {
+              if (composing(e) || (e.key !== 'Enter' && e.key !== 'Escape')) return
+              e.preventDefault()
+              if (e.key === 'Escape') e.currentTarget.value = zoomText()
+              e.currentTarget.blur()
+            }}
+            onBlur={(e) => {
+              const input = e.currentTarget
+              // 仅聚焦时保留滚轮缩放的精度，不用显示的整数百分比覆盖视口。
+              if (input.value === zoomText()) return
+              const value = input.value.trim().replace(/[%％]$/, '')
+              if (/^\d+$/.test(value)) canvas.zoomAt(Number(value) / 100)
+              input.value = zoomText()
+            }}
+            onDblClick={(e) => {
+              e.currentTarget.value = zoomText()
+              e.currentTarget.blur()
+              canvas.fit(true)
+            }}
+          />
           <button
             type="button"
             aria-label="撤销"

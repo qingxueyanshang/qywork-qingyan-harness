@@ -1290,7 +1290,8 @@
   color: var(--text-secondary);
   font-size: var(--fs-sm);
 }
-.canvas-dock > button:hover:not(:disabled) {
+.canvas-dock > button:hover:not(:disabled),
+.canvas-dock .zoom:is(:hover, :focus) {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
@@ -1299,7 +1300,14 @@
   cursor: default;
 }
 .canvas-dock .zoom {
-  min-width: 44px;
+  width: max(44px, 4ch + 12px);
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-xs);
+  background: transparent;
+  color: var(--text-secondary);
+  text-align: center;
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;

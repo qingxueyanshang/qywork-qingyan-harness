@@ -5499,6 +5499,67 @@ describe('画布：刷新后恢复', () => {
     }
   })
 
+  test('左下角的缩放比例可直接编辑，回车后以视口中心缩放，刷新后保留', async () => {
+    const { host, server } = await mount(FILES)
+    resize(host.querySelector<HTMLElement>('.canvas-stage')!, 1000, 700)
+    const before = offset(host)
+    const scale = zoom(host)
+    const input = host.querySelector<HTMLInputElement>('.canvas-dock input.zoom')!
+    expect(input).not.toBeNull()
+    input.focus()
+    input.click()
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, input.value.length])
+    expect(zoom(host)).toBe(scale)
+    input.value = '75'
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    expect(input.value).toBe('75%')
+    expect(zoom(host)).toBe(0.75)
+    expect(offset(host).x).toBeCloseTo(500 - ((500 - before.x) * 0.75) / scale)
+    expect(offset(host).y).toBeCloseTo(350 - ((350 - before.y) * 0.75) / scale)
+    expect(server.ops).toEqual([])
+    const view = viewport(host)
+    await reload()
+    const second = await mount(FILES)
+    resize(second.host.querySelector<HTMLElement>('.canvas-stage')!, 1000, 700)
+    expect(viewport(second.host)).toEqual(view)
+    expect(second.host.querySelector<HTMLInputElement>('.canvas-dock input.zoom')!.value).toBe(
+      '75%',
+    )
+  })
+
+  test('缩放比例失焦时应用，取消或无效输入不改变视口，双击适应窗口', async () => {
+    const { host } = await mount(FILES)
+    resize(host.querySelector<HTMLElement>('.canvas-stage')!, 800, 600)
+    const fit = viewport(host)
+    const input = host.querySelector<HTMLInputElement>('.canvas-dock input.zoom')!
+    const edit = (text: string) => {
+      input.focus()
+      input.value = text
+      input.blur()
+    }
+    edit('125%')
+    expect(zoom(host)).toBe(1.25)
+    input.focus()
+    input.value = '50'
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(input.value).toBe('125%')
+    for (const text of ['', '40abc']) {
+      edit(text)
+      expect(input.value).toBe('125%')
+      expect(zoom(host)).toBe(1.25)
+    }
+    edit('5')
+    expect(input.value).toBe('10%')
+    edit('400')
+    expect(input.value).toBe('300%')
+    input.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    await waitFor(
+      () => zoom(host) === fit[0],
+      () => input.value,
+    )
+    expect(viewport(host)).toEqual(fit)
+  })
+
   test('视口与选中的节点按刷新前恢复，不重新适配', async () => {
     const first = await mount(CARD)
     resize(first.host.querySelector<HTMLElement>('.canvas-stage')!, 1000, 700)
