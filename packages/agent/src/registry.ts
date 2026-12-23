@@ -24,6 +24,7 @@ import {
   VERB_KINDS,
 } from '@qywork/core'
 import type { PortKey } from './ports/key.ts'
+import { todoSequence } from './ports/todos.ts'
 import { normalizeArgs, omitOptionalNulls, schemaProblems } from './schema/check.ts'
 
 // ─────────────────────────────── 执行上下文 ───────────────────────────────
@@ -251,7 +252,12 @@ export type ToolContextBase = Omit<ToolContext, 'emit' | 'stepId' | 'unrestricte
  */
 export type PermissionVerdict =
   | { allowed: true; unrestrictedPaths?: true }
-  | { allowed: false; reason: string }
+  | {
+      allowed: false
+      reason: string
+      /** 仅在本次拒绝需要用户调整权限时提供。用户已调整时返回 null。 */
+      permissionNeed?: () => string | null
+    }
 
 export type ToolFn = (args: Record<string, unknown>, ctx: ToolContext) => Promise<ToolOutcome>
 
@@ -572,6 +578,10 @@ export class ToolRegistry {
         }
       }
       if (!verdict.allowed) {
+        if (verdict.permissionNeed) {
+          const sequence = todoSequence(ctx.state)
+          if (sequence) sequence.permissionNeed = verdict.permissionNeed
+        }
         // executed=false 是必需的：被拒的调用没有产生任何副作用，
         // 后续的崩溃恢复与重试逻辑依赖这一事实。
         //

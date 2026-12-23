@@ -77,11 +77,14 @@ export async function decide(
    * 不附带 scope：`execute:<目标>` 对模型没有信息量，模型不了解 scope 的含义，
    * 而命令正是它刚刚发出的。
    */
+  const need = '将权限模式更改为完全访问'
   return {
     allowed: false,
+    permissionNeed: () =>
+      permissionModeOf(session.opts.store, conversationId) === 'full' ? null : need,
     reason:
       `该命令已被权限规则拒绝，原因：${d.reason}。当前权限模式为「自动审批」。` +
       '如任务需要执行该操作，应调用 write_todos，将对应待办项的状态设为 blocked，blocker 设为 user_only，' +
-      'need 填写「将权限模式更改为完全访问」，由用户完成更改。不得改用其他命令或写法执行同一操作。',
+      `need 填写「${need}」，由用户完成更改。不得改用其他命令或写法执行同一操作。`,
   }
 }

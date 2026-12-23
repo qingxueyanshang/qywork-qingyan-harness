@@ -22,6 +22,7 @@ import { emptyOmitted, log, waitOrAbort } from '@qywork/core'
 import { stepStamp } from '../compaction.ts'
 import { foldsBeforeNextDecision } from '../delivery.ts'
 import { MediaPathPort } from '../ports/media-path.ts'
+import { beginTodoDecision } from '../ports/todos.ts'
 import { describeDrift, PrefixAudit } from '../prefix-audit.ts'
 import { sendTurn } from './attempt.ts'
 import { compactBeforeSend, recoverFromDroppedInput } from './compact.ts'
@@ -162,6 +163,10 @@ export class AgentLoop {
         if (recovered === 'recovered') continue
       }
 
+      const single = turn.calls.length === 1 ? turn.calls[0] : undefined
+      const related =
+        single && (single.name === 'write_todos' || run.registry.get(single.name)?.commandLine)
+      beginTodoDecision(run.ctx.state, related && !input.hasUserSteer?.() ? single.name : undefined)
       const next =
         turn.unusableNote || !turn.calls.length
           ? yield* concludeWithoutTools(run, turn)
@@ -390,6 +395,7 @@ async function* injectFollowUps(
   if (!deps.followUps) return
   const { input, persist, transcript } = run
   for (const f of await deps.followUps()) {
+    beginTodoDecision(run.ctx.state)
     const seq = run.nextSeq()
     const stepId = persist.landUserStep(input.runId, seq, {
       text: f.text,

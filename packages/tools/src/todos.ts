@@ -29,9 +29,9 @@ import {
   TODO_FAILURES,
   TODO_STATUSES,
   type TodoItem,
-  type TodoStatus,
   todoProgress,
 } from '@qywork/core'
+import { reviewSubmission } from './todos/feedback.ts'
 import { TodoBroadcast } from './todos/port.ts'
 
 /** 待办条目上限。超过此数说明应拆分任务，而不是把清单当作笔记使用。 */
@@ -51,21 +51,6 @@ const REASON_FIELDS = {
 }
 const ALL_REASON_FIELDS = Object.keys({ ...REASON_FIELDS.blocked, ...REASON_FIELDS.failed })
 
-/** 各分支只声明必填字段，严格模式下无需为无关字段提供占位值。 */
-function todoVariant(statuses: TodoStatus[], reasons: Record<string, unknown> = {}) {
-  const properties = {
-    content: { type: 'string', description: '该步骤要完成的工作，一句话' },
-    status: { type: 'string', enum: statuses, description: '当前状态' },
-    ...reasons,
-  }
-  return {
-    type: 'object',
-    properties,
-    required: Object.keys(properties),
-    additionalProperties: false,
-  }
-}
-
 export const writeTodosTool: ToolSpec = {
   name: 'write_todos',
   // 何时列出清单、多久提交一次写在系统提示词中（`runtime/prompt.ts`），
@@ -82,12 +67,18 @@ export const writeTodosTool: ToolSpec = {
         description: '完整的待办清单，按执行顺序排列',
         minItems: 1,
         maxItems: MAX_ITEMS,
+        // 普通、受阻和失败条目共用同一个状态枚举。部分模型在分支间切换时会反复填写原状态。
+        // 各状态所需的原因字段仍由 parseTodos 校验，拒绝缺失或混填的原因。
         items: {
-          anyOf: [
-            todoVariant(TODO_STATUSES.filter((s) => !Object.hasOwn(REASON_FIELDS, s))),
-            todoVariant(['blocked'], REASON_FIELDS.blocked),
-            todoVariant(['failed'], REASON_FIELDS.failed),
-          ],
+          type: 'object',
+          properties: {
+            content: { type: 'string', description: '该步骤要完成的工作，一句话' },
+            status: { type: 'string', enum: [...TODO_STATUSES], description: '当前状态' },
+            ...REASON_FIELDS.blocked,
+            ...REASON_FIELDS.failed,
+          },
+          required: ['content', 'status'],
+          additionalProperties: false,
         },
       },
     },
@@ -135,24 +126,17 @@ export const writeTodosTool: ToolSpec = {
     }
 
     const todos = parsed.todos
-    // 账本保存原始参数，按相同规则归一化后再比较本轮清单。
-    // 清单未变化时不广播，也不标记 noEffect：重复提交常与仍在推进的工作交替出现，计入无进展会中止任务。
+    // 原始参数用于重放，广播和成功回执共用实际生效的清单。
     const prior = ctx.port(TodoPort)?.read(ctx.runId as RunId)
-    if (prior) {
-      const previous = parseTodos(prior)
-      if (previous.ok && Bun.deepEquals(previous.todos, todos)) {
-        return {
-          status: 'success',
-          message: `清单未变化，无需重复提交。${progressLine(todos)}`,
-          data: { todos },
-        }
-      }
-    }
-
-    // 事件由工具发出，而不是由 loop 推测：只有此处掌握清单的确切内容。
-    ctx.port(TodoBroadcast)?.(todos)
-
-    return { status: 'success', message: progressLine(todos), data: { todos } }
+    const previous = prior && parseTodos(prior)
+    const guidance = reviewSubmission(ctx, previous?.ok ? previous.todos : [], todos)
+    const unchanged = previous?.ok && Bun.deepEquals(previous.todos, todos)
+    // 重复提交可能与实际工作交替出现，不以 noEffect 中止任务。
+    if (!unchanged) ctx.port(TodoBroadcast)?.(todos)
+    const message = unchanged
+      ? `清单未变化。${guidance || '无需重复提交。'}`
+      : guidance || progressLine(todos)
+    return { status: 'success', message, data: { todos } }
   },
 }
 

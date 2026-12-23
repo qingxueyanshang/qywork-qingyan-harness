@@ -6,7 +6,7 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import type { ConversationId } from '@qywork/core'
+import type { ConversationId, TodoItem } from '@qywork/core'
 import { Store } from './db.ts'
 import { createConversation } from './repos/conversations.ts'
 import { appendMessage } from './repos/messages.ts'
@@ -110,6 +110,31 @@ describe('待办读取', () => {
     submit(store, run.id, 1, ['旧的甲', '旧的乙'])
     submit(store, run.id, 5, ['新的甲'])
     expect(latestTodos(store, conversationId)?.map((t) => t.content)).toEqual(['新的甲'])
+    store.close()
+  })
+
+  test('权限拒绝后的生效清单用于本轮收尾和会话重载，保留原始调用', () => {
+    const { store, ws, conversationId } = fresh()
+    const run = newRun(store, conversationId, ws.id, 'denied')
+    const content = '保存副本'
+    const todos: TodoItem[] = [
+      { id: 'todo_1', content, status: 'blocked', blocker: 'user_only', need: '授权写入' },
+    ]
+    const step = appendStep(store, {
+      runId: run.id,
+      seq: 1,
+      kind: 'tool_action',
+      toolName: 'write_todos',
+      status: 'success',
+      payload: {
+        kind: 'tool_result',
+        args: { todos: [{ content, status: 'completed' }] },
+        outcome: { status: 'success', executed: true, message: '已标为受阻', data: { todos } },
+      },
+    })
+    expect(step.payload).toMatchObject({ args: { todos: [{ content, status: 'completed' }] } })
+    expect(latestTodos(store, conversationId, run.id)).toEqual(todos)
+    expect(latestTodos(store, conversationId)).toEqual(todos)
     store.close()
   })
 

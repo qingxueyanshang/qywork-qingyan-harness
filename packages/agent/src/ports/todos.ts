@@ -25,3 +25,21 @@ export interface TodoPort {
 }
 
 export const TodoPort = definePort<TodoPort>('todos')
+
+/** 仅保留连续单项决策的引导依据，不保存清单。混合调用和用户插话无法确定拒绝归属。 */
+interface TodoSequence {
+  repeats: number
+  permissionNeed?: () => string | null
+  deniedIndex?: number
+}
+
+const SEQUENCE = 'todos.sequence'
+
+export function beginTodoDecision(state: Map<string, unknown>, singleTool?: string): void {
+  if (singleTool !== 'write_todos') state.delete(SEQUENCE)
+  if (singleTool && !state.has(SEQUENCE)) state.set(SEQUENCE, { repeats: 0 })
+}
+
+export function todoSequence(state: Map<string, unknown>): TodoSequence | undefined {
+  return state.get(SEQUENCE) as TodoSequence | undefined
+}

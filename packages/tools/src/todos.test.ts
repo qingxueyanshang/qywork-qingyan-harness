@@ -1,5 +1,5 @@
 /**
- * 覆盖 `todos.ts` 的 `write_todos`：整表替换、状态与受阻、失败原因的校验、回执，
+ * 覆盖 `todos.ts` 和 `todos/feedback.ts`：整表替换、状态与原因校验、无进展引导，
  * 以及提交的清单经执行循环（`agent/loop/turn-end.ts`）决定继续还是停止并等待用户。
  */
 
@@ -34,31 +34,38 @@ function ctx(): ToolContext & { emitted: TodoItem[][] } {
 
 const run = (todos: unknown, c = ctx()) => writeTodosTool.fn({ todos }, c).then((r) => ({ r, c }))
 
-test('发给模型的待办定义按状态限定全部必填字段，不允许混用原因字段', () => {
+test('同一条目定义列出全部状态和原因字段，提交时按状态检查原因', async () => {
   const registry = new ToolRegistry()
   registry.register(writeTodosTool)
   const { todos } = registry.schemas()[0]!.parameters.properties as {
-    todos: {
-      items: { anyOf: { properties: { status: { enum: string[] } }; required: string[] }[] }
-    }
+    todos: { items: { properties: Record<string, unknown> } }
   }
-  const variants = todos.items.anyOf
-  expect(variants).toHaveLength(3)
-  for (const [status, fields] of Object.entries({
-    pending: [],
-    in_progress: [],
-    completed: [],
-    blocked: ['blocker', 'need'],
-    failed: ['failure', 'cause', 'attempts'],
-  })) {
-    const matches = variants.filter((v) => v.properties.status.enum.includes(status))
-    expect(matches).toHaveLength(1)
-    const variant = matches[0]!
-    expect(variant).toMatchObject({ type: 'object', additionalProperties: false })
-    const keys = ['content', 'status', ...fields].sort()
-    expect(Object.keys(variant.properties).sort()).toEqual(keys)
-    expect([...variant.required].sort()).toEqual(keys)
-  }
+  expect(todos.items).not.toHaveProperty('anyOf')
+  expect(todos.items).toMatchObject({
+    type: 'object',
+    additionalProperties: false,
+    required: ['content', 'status'],
+    properties: {
+      content: { type: 'string' },
+      status: { enum: ['pending', 'in_progress', 'blocked', 'failed', 'completed'] },
+      blocker: { type: 'string' },
+      need: { type: 'string' },
+      failure: { type: 'string' },
+      cause: { type: 'string' },
+      attempts: { type: 'string' },
+    },
+  })
+  const c = ctx()
+  const submit = (item: Record<string, unknown>) =>
+    registry.execute('write_todos', { todos: [{ content: '复制文件', ...item }] }, c)
+  expect((await submit({ status: 'in_progress' })).status).toBe('success')
+  expect((await submit({ status: 'blocked' })).status).toBe('failure')
+  expect((await submit({ status: 'completed', blocker: 'user_only' })).status).toBe('failure')
+  expect((await submit({ status: 'failed' })).status).toBe('failure')
+  const blocked = { status: 'blocked', blocker: 'user_only', need: '请用户更改权限' }
+  expect((await submit(blocked)).status).toBe('success')
+  expect(c.emitted).toHaveLength(2)
+  expect(c.emitted[1]?.[0]).toMatchObject(blocked)
 })
 
 describe('todos 事件的生产者', () => {
@@ -358,10 +365,28 @@ describe('受阻：停止并等待用户的唯一方式', () => {
  * 以及未完成项全部标为受阻（应停止并等待用户，停止依据写明受阻条件）。
  */
 describe('提交的清单与本轮结束', () => {
-  async function runLoop(turns: Parameters<typeof fakeAdapter>[0]) {
+  async function runLoop(
+    turns: Parameters<typeof fakeAdapter>[0],
+    options: { steerAt?: number; grantAt?: number } = {},
+  ) {
     const registry = new ToolRegistry()
     registry.register(writeTodosTool)
     registry.register(readFileTool)
+    registry.register({
+      ...readFileTool,
+      name: 'copy',
+      parameters: { type: 'object', properties: {} },
+      permissionEffect: 'execute',
+      commandLine: () => 'copy',
+      fn: async () => ({ status: 'success', message: '副本校验通过' }),
+    })
+    registry.register({
+      ...readFileTool,
+      name: 'inspect',
+      parameters: { type: 'object', properties: {} },
+      fn: async () => ({ status: 'success', message: '核对完成' }),
+    })
+    const changes: TodoItem[][] = []
     let ledger: TodoItem[] | null = null
     const tails: string[] = []
     const inner = fakeAdapter(turns)
@@ -376,12 +401,27 @@ describe('提交的清单与本轮结束', () => {
       registry,
       systemPrompt: 'sys',
       persist: noopPersistence(),
+      followUps: async () =>
+        options.steerAt === tails.length
+          ? [{ id: 'user', text: '调整任务', content: '调整任务' }]
+          : [],
       makeToolContext: (runId) => ({
         ...baseCtx(runId),
+        requestPermission: async ({ command }) => {
+          const granted = () => tails.length >= (options.grantAt ?? Infinity)
+          return command && !granted()
+            ? {
+                allowed: false,
+                reason: '权限不足',
+                permissionNeed: () => (granted() ? null : '授权写入'),
+              }
+            : { allowed: true }
+        },
         port: new Ports([
           provide(TodoPort, { read: () => ledger }),
           provide(TodoBroadcast, (todos) => {
             ledger = todos
+            changes.push(todos)
           }),
         ]).get,
       }),
@@ -395,7 +435,7 @@ describe('提交的清单与本轮结束', () => {
     })) {
       if (event.type === 'run.finished') finished = event
     }
-    return { finished: finished!, tails }
+    return { finished: finished!, tails, changes }
   }
 
   const checked = { content: '核对画布', status: 'completed' }
@@ -448,7 +488,102 @@ describe('提交的清单与本轮结束', () => {
     expect(emitted.map((list) => list[0]?.status)).toEqual(['in_progress', 'completed'])
   })
 
-  test('清单未变的连续提交只回复未变化，不计入无进展，随后的修改照常生效', async () => {
+  function save(status = 'in_progress', more: Record<string, string>[] = []) {
+    return [call('write_todos', { todos: [checked, { content: '保存副本', status }, ...more] })]
+  }
+
+  test('权限拒绝后分阶段引导，反复切换和误报完成不撤销受阻，正常回复后等待用户', async () => {
+    const mistaken = save('completed')
+    const { tails, changes, finished } = await runLoop([
+      save(),
+      [call('copy')],
+      save('pending'),
+      mistaken,
+      save(),
+      save(),
+      save('completed'),
+      null,
+    ])
+    expect(JSON.parse(tails[3]!).summary).toContain('操作因权限不足未执行')
+    expect(JSON.parse(tails[4]!).summary).toContain('当前目标：保存副本')
+    expect(JSON.parse(tails[5]!).summary).toContain('请直接说明')
+    expect(JSON.parse(tails[7]!).result.todos[1]).toMatchObject({
+      status: 'blocked',
+      blocker: 'user_only',
+      need: '授权写入',
+    })
+    expect(mistaken[0]!.arguments.todos).toEqual([
+      checked,
+      { content: '保存副本', status: 'completed' },
+    ])
+    expect(changes.map((list) => list[1]!.status)).toEqual(['in_progress', 'pending', 'blocked'])
+    expect(finished).toMatchObject({ status: 'done', stopReason: 'awaiting_user' })
+  })
+
+  test('其他未完成项仍可执行，不代替模型判断依赖关系', async () => {
+    const active = () => save('in_progress', [{ content: '整理记录', status: 'pending' }])
+    const blocked = {
+      content: '保存副本',
+      status: 'blocked',
+      blocker: 'user_only',
+      need: '授权写入',
+    }
+    const other = (status: string) => [
+      call('write_todos', { todos: [checked, blocked, { content: '整理记录', status }] }),
+    ]
+    const { tails, finished } = await runLoop([
+      active(),
+      [call('copy')],
+      active(),
+      active(),
+      active(),
+      other('in_progress'),
+      other('completed'),
+      null,
+    ])
+    expect(JSON.parse(tails[5]!).result.todos[1].status).toBe('in_progress')
+    expect(JSON.parse(tails[5]!).summary).toContain('不依赖')
+    expect(JSON.parse(tails[6]!).result.todos[2].status).toBe('in_progress')
+    expect(finished.stopReason).toBe('awaiting_user')
+  })
+
+  test('插话、权限变化或实际执行后不沿用拒绝结论', async () => {
+    for (const options of [{ steerAt: 4 }, { grantAt: 5 }]) {
+      const { changes, finished } = await runLoop(
+        [save(), [call('copy')], save(), save(), save(), save('completed'), null],
+        options,
+      )
+      expect(changes.map((list) => list[1]!.status)).toEqual(['in_progress', 'completed'])
+      expect(finished.stopReason).toBe('completed')
+    }
+    const { changes, finished } = await runLoop(
+      [save(), [call('copy')], save(), save(), save(), [call('copy')], save('completed'), null],
+      { grantAt: 6 },
+    )
+    expect(changes.map((list) => list[1]!.status)).toEqual(['in_progress', 'blocked', 'completed'])
+    expect(finished.stopReason).toBe('completed')
+  })
+
+  test('同批多项调用不累计单项拒绝，实际读取后不沿用拒绝结论', async () => {
+    for (const execute of [[...save(), call('copy')], [call('copy')]]) {
+      const reads = execute.length === 1 ? [[call('inspect')]] : []
+      const { changes, finished, tails } = await runLoop([
+        save(),
+        execute,
+        ...reads,
+        save(),
+        save(),
+        save(),
+        save('completed'),
+        null,
+      ])
+      if (reads.length) expect(JSON.parse(tails[3]!).status).toBe('success')
+      expect(changes.map((list) => list[1]!.status)).toEqual(['in_progress', 'completed'])
+      expect(finished.stopReason).toBe('completed')
+    }
+  })
+
+  test('清单未变时引导执行，不按重复次数结束，随后的修改照常生效', async () => {
     const todo = () => [call('write_todos', { todos: [{ ...checked, status: 'in_progress' }] })]
     const { tails, finished } = await runLoop([
       todo(),
@@ -460,6 +595,8 @@ describe('提交的清单与本轮结束', () => {
     ])
     expect(tails).toHaveLength(6)
     expect(tails[2]).toContain('清单未变化')
+    expect(tails[2]).toContain('直接执行')
+    expect(tails[3]).toContain('尚未解决')
     expect(tails.some((tail) => tail.includes('连续两轮重复'))).toBe(false)
     expect(finished.stopReason).toBe('completed')
   })

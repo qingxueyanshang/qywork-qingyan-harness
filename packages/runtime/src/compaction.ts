@@ -1024,11 +1024,17 @@ function currentTodoFacts(units: readonly { key: string; messages: WireMessage[]
   return facts
 }
 
-/** 整表事实中逐字保留的 `write_todos` 调用的条目，即投影中置顶的同一份待办清单。 */
-function todoItemsOf(table: TodoFact): TodoItem[] {
-  const todos = table.messages
+/** 摘要和执行记录归属采用生效清单，不改写被置顶的原始调用。 */
+function todoItemsOf(table: {
+  messages: readonly WireMessage[]
+  pinned: ReadonlySet<string>
+}): TodoItem[] {
+  const call = table.messages
     .flatMap((message) => (message.role === 'assistant' ? (message.toolCalls ?? []) : []))
-    .findLast((call) => table.pinned.has(call.id))?.arguments.todos
+    .findLast((item) => table.pinned.has(item.id))
+  if (!call) return []
+  const reply = table.messages.find((m) => m.role === 'tool' && m.toolCallId === call.id)
+  const todos = (reply && toolEnvelope(reply.content)?.result?.todos) ?? call.arguments.todos
   return Array.isArray(todos) ? (todos as TodoItem[]) : []
 }
 
@@ -1044,11 +1050,8 @@ function hasOpenTodos(table: TodoFact): boolean {
 function inProgressTodoOf(messages: readonly WireMessage[]): string | null | undefined {
   const id = successfulCallIds(messages, 'write_todos').at(-1)
   if (!id) return undefined
-  const todos = messages
-    .flatMap((message) => (message.role === 'assistant' ? (message.toolCalls ?? []) : []))
-    .find((call) => call.id === id)?.arguments.todos
-  if (!Array.isArray(todos)) return null
-  const item = (todos as TodoItem[]).find((todo) => todo.status === 'in_progress')
+  const todos = todoItemsOf({ messages, pinned: new Set([id]) })
+  const item = todos.find((todo) => todo.status === 'in_progress')
   return typeof item?.content === 'string' ? item.content : null
 }
 
@@ -1377,12 +1380,18 @@ function successfulCallIds(
 }
 
 function toolEnvelopeStatus(content: WireMessage['content']): string | null {
+  const status = toolEnvelope(content)?.status
+  return typeof status === 'string' ? status : null
+}
+
+function toolEnvelope(
+  content: WireMessage['content'],
+): { status?: unknown; result?: { todos?: unknown } } | null {
   const text =
     typeof content === 'string' ? content : content.find((block) => block.type === 'text')?.text
   if (!text) return null
   try {
-    const parsed = JSON.parse(text) as { status?: unknown }
-    return typeof parsed.status === 'string' ? parsed.status : null
+    return JSON.parse(text)
   } catch {
     return null
   }

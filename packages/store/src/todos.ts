@@ -1,7 +1,7 @@
 /**
  * 待办的读取。**本模块不提供写入函数，也不应提供。**
  *
- * 待办的真源是 `write_todos` tool step 自身的 `args`：在整表语义下，
+ * 待办的真源是 `write_todos` tool step 的生效清单：在整表语义下，
  * 最后一次成功提交即全部事实。子 agent 返回只表示产出已返回，不表示父会话
  * 已经验收；将其折叠为 completed 会绕过 workflow 的 approve/revise 回流环节。
  * 写入由 loop 在记录 step 时一并完成，另建 `todos` 表即形成第二本账。
@@ -47,7 +47,9 @@ export function latestTodos(
   if (!row?.payload) return null
 
   try {
-    const todos = (JSON.parse(row.payload) as { args?: { todos?: unknown } }).args?.todos
+    // 调用参数记录模型的原始意图。权限裁决可能使生效清单与输入不同。
+    const { args, outcome } = JSON.parse(row.payload)
+    const todos = outcome?.data?.todos ?? args?.todos
     return Array.isArray(todos) && todos.length > 0 ? (todos as TodoItem[]) : null
   } catch {
     // 历史 payload 可能来自旧版本。无法解析的清单按不存在处理，不应使历史接口整体失败。

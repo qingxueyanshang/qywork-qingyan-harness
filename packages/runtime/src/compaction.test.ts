@@ -559,6 +559,54 @@ describe('投影三区', () => {
     store.close()
   })
 
+  test('权限拒绝后按受阻回执置顶清单，压缩不改写模型误报完成的原始参数', async () => {
+    const { store, ws, conv, ids } = fresh(2)
+    const run = createRun(store, {
+      conversationId: conv.id,
+      workspaceId: ws.id,
+      provider: 'p',
+      model: 'm',
+      clientRequestId: 'todo-permission',
+      userMessageId: ids[0]!,
+      messageIdUpperBound: ids[0]!,
+      contextSnapshot: [],
+    })
+    const step = appendStep(store, {
+      runId: run.id,
+      seq: 1,
+      kind: 'tool_action',
+      toolName: 'write_todos',
+      toolCallId: 'todo_permission',
+      providerBatchId: 'permission_batch',
+      callIndex: 0,
+      status: 'running',
+    })
+    const args = { todos: [{ content: '保存副本', status: 'completed' }] }
+    const todos = [
+      {
+        id: 'todo_1',
+        content: '保存副本',
+        status: 'blocked',
+        blocker: 'user_only',
+        need: '授权写入',
+      },
+    ]
+    settleToolStep(store, step.id, 'success', {
+      kind: 'tool_result',
+      args,
+      outcome: { status: 'success', executed: true, message: '已标为受阻', data: { todos } },
+    })
+    addToolWaves(store, run.id, 24, 3000, 2)
+    const p = port(store, conv.id)
+    expect((await p.run(await pressure(store, conv.id))).status).toBe('compacted')
+    const projected = p.project(await history(store, conv.id))
+    const call = projected.flatMap((m) => m.toolCalls ?? []).find((c) => c.id === 'todo_permission')
+    expect(call?.arguments).toEqual(args)
+    const reply = projected.find((m) => m.toolCallId === call?.id && m.role === 'tool')
+    expect(JSON.parse(String(reply?.content)).result.todos).toEqual(todos)
+    store.close()
+  })
+
   test('执行记录按动作发生时进行中的待办归属', async () => {
     const { store, ws, conv, ids } = fresh(8)
     const run = createRun(store, {
