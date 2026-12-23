@@ -60,8 +60,6 @@ export interface RunHistory {
   readonly pendingFirstAfterCompaction: boolean
   readonly anchor: NonNullable<Parameters<AgentLoop['run']>[0]['anchor']> | null
   readonly imagesRejected: boolean
-  readonly videosRejected: boolean
-  readonly audioRejected: boolean
   readonly mediaRecovery: Parameters<AgentLoop['run']>[0]['mediaRecovery']
   readonly previousWirePrefix: PreviousWirePrefix | null
 }

@@ -17,9 +17,7 @@ import {
 import type { Attachment, ConversationId, MessageId } from '@qywork/core'
 import { envelopeHeadTokens } from '@qywork/core'
 import {
-  conversationRejectsAudio,
   conversationRejectsImages,
-  conversationRejectsVideos,
   getRun,
   latestMediaRecovery,
   latestSentProviderRequest,
@@ -41,7 +39,7 @@ import type { AskState, RunHistory } from './state.ts'
  * （全项目唯一的 `appendMessage` 位于建行阶段（`open-run.ts`），写入的是 `role:'user'`），因此从第二轮起模型取得的
  * 输入中只有用户消息、没有任何助手回复，跨轮次的上下文在结构上丢失。
  *
- * 接口拒绝图片与视频的记录按「接口名 × 模型」匹配：换用其他接口或模型后照常发送。
+ * 仅图片拒绝记录按接口名和模型跨轮生效。音视频的发送能力在每轮开始时由适配器决定。
  */
 async function requestHistory(
   store: Store,
@@ -54,8 +52,6 @@ async function requestHistory(
   preserveAssistantReasoning: boolean
   history: WireMessage[]
   imagesRejected: boolean
-  videosRejected: boolean
-  audioRejected: boolean
   mediaRecovery: RunHistory['mediaRecovery']
 }> {
   const preserveAssistantReasoning = adapter.spec.chatReasoningProtocol !== 'standard'
@@ -76,10 +72,6 @@ async function requestHistory(
       endpoint: diagnosticEndpoint(adapter.endpoint),
     }),
     imagesRejected: conversationRejectsImages(store, conversationId, provider, adapter.spec.id),
-    videosRejected: conversationRejectsVideos(store, conversationId, provider, adapter.spec.id),
-    audioRejected:
-      adapter.spec.audio === true &&
-      conversationRejectsAudio(store, conversationId, provider, adapter.spec.id),
   }
 }
 
@@ -98,17 +90,17 @@ export async function nextRequestMeasure(
   provider: string,
   definitions: ToolDefinitions,
 ): Promise<CompactionRunInput['measure']> {
-  const { history, imagesRejected, videosRejected, audioRejected, mediaRecovery } =
-    await requestHistory(store, workspaceRoot, conversationId, null, adapter, provider)
-  const density = runDensity(adapter, videosRejected, audioRejected)
+  const { history, imagesRejected, mediaRecovery } = await requestHistory(
+    store,
+    workspaceRoot,
+    conversationId,
+    null,
+    adapter,
+    provider,
+  )
+  const density = runDensity(adapter)
   const rules = {
-    caps: mediaCapabilitiesOf(adapter, {
-      density,
-      imagesRejected,
-      videosRejected,
-      audioRejected,
-      mediaRecovery,
-    }),
+    caps: mediaCapabilitiesOf(adapter, { density, imagesRejected, mediaRecovery }),
     replay: reasoningReplay(adapter.spec),
     envelope: latestSentProviderRequest(store, conversationId)?.cacheRouteFingerprint ?? '',
     definitions,

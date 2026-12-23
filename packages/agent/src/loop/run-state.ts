@@ -190,12 +190,9 @@ export class RunState {
    * 移除图片后的重发被接口接受时写入并清空；重发仍被拒时不写入。
    */
   pendingImagesNotice: { seq: number; text: string; toolCallIds: string[] } | null = null
-  /**
-   * 本 run 是否已停止原生发送视频。初值来自 `RunInput.videosRejected`；本 run 内请求因视频被接口拒绝时置为 true，
-   * 之后不复位。为 true 时 `density.video` 为 null，物化与工具上下文据此写出「接口拒绝视频输入」的说明。
-   */
-  videosRejected: boolean
-  audioRejected: boolean
+  /** 音视频拒绝仅在本轮生效，复核确认后停止发送对应媒体。 */
+  videosRejected = false
+  audioRejected = false
   /** 音视频拒绝记录与图片一样，仅在重发被接受时写入。 */
   readonly pendingMediaNotices: {
     seq: number
@@ -216,9 +213,7 @@ export class RunState {
     this.cloud = deps.providerName === CLOUD_PROVIDER
     this.registry = deps.registry
     this.persist = deps.persist
-    this.videosRejected = input.videosRejected === true
-    this.audioRejected = input.audioRejected === true
-    this.density = runDensity(deps.adapter, this.videosRejected, this.audioRejected)
+    this.density = runDensity(deps.adapter)
     this.threshold = {
       contextWindow: deps.adapter.spec.contextWindow,
       compactPercent: input.compactPercent,

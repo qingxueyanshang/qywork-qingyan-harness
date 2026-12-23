@@ -6,9 +6,7 @@ import { join } from 'node:path'
 import type { AgentEvent, ConversationId } from '@qywork/core'
 import {
   ContentStore,
-  conversationRejectsAudio,
   conversationRejectsImages,
-  conversationRejectsVideos,
   listProviderRequests,
   listRuns,
   listSteps,
@@ -64,14 +62,15 @@ function response(call = false) {
   })
 }
 
-test('读取音频后接口拒绝：仅移除音频，后续轮次不再发送历史音频', async () => {
+test('音频拒绝仅影响本轮，下一轮恢复发送历史录音和新附件', async () => {
+  let reject = true
   const bodies: string[] = []
   const provider = Bun.serve({
     port: 0,
     async fetch(request) {
       const body = await request.text()
       bodies.push(body)
-      if (body.includes('"input_audio"'))
+      if (reject && body.includes('"input_audio"'))
         return Response.json(
           {
             error: {
@@ -141,7 +140,7 @@ test('读取音频后接口拒绝：仅移除音频，后续轮次不再发送�
         if (event.type === 'run.started') id = event.conversationId as ConversationId
         events.push(event)
       }
-      expect(events.filter((e) => e.type === 'run.error')).toEqual([])
+      expect(events.filter((e) => e.type === 'run.error' || e.type === 'run.retrying')).toEqual([])
       expect(events.find((e) => e.type === 'run.finished')?.status).toBe('done')
     } finally {
       await session.dispose()
@@ -170,15 +169,19 @@ test('读取音频后接口拒绝：仅移除音频，后续轮次不再发送�
         .map((r) => r.diagnostic?.retry?.decision)
         .filter(Boolean),
     ).toEqual(['media_recheck', 'audio_removed'])
-    expect(conversationRejectsAudio(store, id!, 'relay', model)).toBe(true)
-    expect(conversationRejectsAudio(store, id!, 'other', model)).toBe(false)
     expect(conversationRejectsImages(store, id!, 'relay', model)).toBe(false)
-    expect(conversationRejectsVideos(store, id!, 'relay', model)).toBe(false)
+    expect(
+      listSteps(store, run.id).some((s) => s.payload?.kind === 'user' && s.payload.videosRejected),
+    ).toBe(false)
+    const previous = '本会话此后发往该接口的请求不直接携带音频'
+    store.db.query('UPDATE steps SET content = ? WHERE id = ?').run(previous, notice.id)
+    reject = false
     await ask()
     expect(bodies).toHaveLength(5)
-    expect(bodies[4]).not.toContain('"input_audio"')
+    expect(bodies[4]!.split(audioUrl)).toHaveLength(3)
+    expect(bodies[4]).not.toContain(previous)
     expect(bodies[4]).not.toContain('ECHO_MARKER_0412')
-    expect(bodies[4]).toContain('未发送音频内容')
+    expect(bodies[4]).not.toContain('未发送音频内容')
     expect(bodies[4]).toContain('"input_image"')
   } finally {
     store.close()

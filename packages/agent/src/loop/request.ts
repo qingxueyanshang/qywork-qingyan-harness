@@ -657,25 +657,18 @@ export type VideoDelivery = 'inline' | 'upload' | 'frames'
 
 /**
  * 本轮的估算密度：模型的计数规则按本轮的视频发送能力收窄（`video.accepts`）。模型不接受视频、适配器没有实现视频
- * 传输或接口拒绝过包含视频的请求（`videosRejected`）时 `video` 为 null；时长范围取模型规格（`ModelSpec.videoSeconds`）；
+ * 传输时 `video` 为 null；时长范围取模型规格（`ModelSpec.videoSeconds`）；
  * 不能上传时字节上限为 `MEDIA_RETAIN_HIGH_BYTES`：超过上限的视频改为抽帧说明，不进入内联发送，模型只能读取一次。
  *
  * 本函数是原生视频范围的唯一来源：发送（`videoDelivery`）、`read_file`（`ToolContext.density`）与估算都读取它的结果。
  * 不要直接使用 `spec.density` 估算请求：不接受视频的模型使用默认档时，会把发送时已替换为说明的视频按默认档计入。
  */
-export function runDensity(
-  adapter: Pick<LlmAdapter, 'spec' | 'transmits'>,
-  videosRejected = false,
-  audioRejected = false,
-): TokenDensity {
+export function runDensity(adapter: Pick<LlmAdapter, 'spec' | 'transmits'>): TokenDensity {
   const { density: declared, video, videoSeconds, audio } = adapter.spec
   const density =
-    declared.audio && (audioRejected || !audio || !adapter.transmits.audio)
-      ? { ...declared, audio: null }
-      : declared
+    declared.audio && (!audio || !adapter.transmits.audio) ? { ...declared, audio: null } : declared
   if (!density.video) return density
   if (
-    videosRejected ||
     !video ||
     adapter.transmits.video !== true ||
     ('referenceTokens' in density.video && !adapter.transmits.mediaPaths)
@@ -1279,7 +1272,7 @@ export function mediaCapabilitiesOf(
   run: {
     density: TokenDensity
     imagesRejected: boolean
-    videosRejected: boolean
+    videosRejected?: boolean
     audioRejected?: boolean
     mediaRecovery?: MediaRecovery | undefined
     deferredInputs?: ReadonlySet<MediaSource | string>

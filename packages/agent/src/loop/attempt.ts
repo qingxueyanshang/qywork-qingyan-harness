@@ -420,7 +420,7 @@ export async function* sendTurn(
       retry = recovered.prepared
       continue
     }
-    // 读取 `run.density` 而不是循环外的副本：接口拒绝视频后本轮密度随之改变（`removeVideos`）。
+    // 读取 `run.density` 而不是循环外的副本：接口拒绝音视频后本轮密度随之改变（`removePathMedia`）。
     const measured = measureRequest(turn.req, adapter.spec, run.density)
     turn.measured = measured
     // 压后首次发送按最终装配校验。超过硬顶时 `compactBeforeSend` 已再压缩一次；仍超过时不发送，也不删除本人指令。
@@ -833,7 +833,7 @@ function removeImages(host: LoopHost, run: RunState, turn: TurnState): void {
 
 /**
  * 移除媒体后的重发已被接口接受：写入执行事实；图片另标记未送达的工具 step。
- * 音视频按路径保留在执行记录中，之后的请求中替换为说明。
+ * 音视频按路径保留在执行记录中，仅本轮后续请求替换为说明。
  */
 function* settleRejectionNotices(
   host: LoopHost,

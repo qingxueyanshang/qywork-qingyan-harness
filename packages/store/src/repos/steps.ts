@@ -342,42 +342,13 @@ export function conversationRejectsImages(
   provider: string,
   model: string,
 ): boolean {
-  return hasRejectionFact(store, conversationId, 'imagesRejected', provider, model)
-}
-
-/** 同 `conversationRejectsImages`，执行事实是「接口拒绝了包含视频的请求」（payload 的 `videosRejected`）。 */
-export function conversationRejectsVideos(
-  store: Store,
-  conversationId: ConversationId,
-  provider: string,
-  model: string,
-): boolean {
-  return hasRejectionFact(store, conversationId, 'videosRejected', provider, model)
-}
-
-export function conversationRejectsAudio(
-  store: Store,
-  conversationId: ConversationId,
-  provider: string,
-  model: string,
-): boolean {
-  return hasRejectionFact(store, conversationId, 'audioRejected', provider, model)
-}
-
-function hasRejectionFact(
-  store: Store,
-  conversationId: ConversationId,
-  field: 'imagesRejected' | 'videosRejected' | 'audioRejected',
-  provider: string,
-  model: string,
-): boolean {
   return (
     store.db
       .query<{ one: number }, [string, string, string]>(
         `SELECT 1 AS one FROM steps s JOIN runs r ON r.id = s.run_id
          WHERE r.conversation_id = ? AND s.kind = 'user'
-           AND json_extract(s.payload, '$.${field}.provider') = ?
-           AND json_extract(s.payload, '$.${field}.model') = ?
+           AND json_extract(s.payload, '$.imagesRejected.provider') = ?
+           AND json_extract(s.payload, '$.imagesRejected.model') = ?
          LIMIT 1`,
       )
       .get(conversationId, provider, model) !== null
@@ -605,9 +576,9 @@ export function listConversationCanvasTargets(
 export const MEDIA_REJECTION_NOTICE = {
   imagesRejected: '包含图片的请求被接口拒绝。本会话此后发往该接口的请求不携带图片。',
   videosRejected:
-    '包含视频的请求被接口拒绝。本会话此后发往该接口的请求不直接携带视频；需要画面时用 read_file 读取视频的路径，将按时间抽取若干帧。',
+    '接口拒绝视频输入。仅在该轮剩余请求中改用 read_file 按时间抽帧，下一轮可重新读取视频。',
   audioRejected:
-    '包含音频的请求被接口拒绝。本会话此后发往该接口的请求不直接携带音频；需要声音内容时可在本地转写或请用户提供文字稿。',
+    '接口拒绝音频输入。仅在该轮剩余请求中停止发送音频，可在本地转写或请用户提供文字稿，下一轮可重新读取音频。',
 } as const
 
 /** 历史页与模型回放共用此映射。已有的媒体拒绝通知同样按执行事实生成。 */

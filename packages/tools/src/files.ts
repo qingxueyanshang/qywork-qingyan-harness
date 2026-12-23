@@ -379,7 +379,7 @@ async function readVideo(
   if (videoDelivery(meta, rule, ctx.videoUploadAbove) === 'frames') {
     // 模型接受原生视频、但该视频超出原生发送范围或接口拒绝过视频时同样抽帧，并写明原因。
     const cause = ctx.videosRejected
-      ? '接口拒绝过本会话中包含视频的请求'
+      ? '接口拒绝了本轮的视频输入'
       : rule && videoRangeCause(meta, rule.accepts)
     if (ctx.vision === false) {
       return {

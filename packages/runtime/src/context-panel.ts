@@ -58,9 +58,7 @@ import type {
 } from '@qywork/core'
 import { CLOUD_PROVIDER, emptyBreakdown, emptyOmitted, reconcileBreakdown } from '@qywork/core'
 import {
-  conversationRejectsAudio,
   conversationRejectsImages,
-  conversationRejectsVideos,
   getConversation,
   latestAnchoredProviderRequest,
   latestSentProviderRequest,
@@ -369,16 +367,7 @@ async function estimateNext(
     model.providerName,
     model.id,
   )
-  const videosRejected = conversationRejectsVideos(
-    store,
-    conversationId,
-    model.providerName,
-    model.id,
-  )
-  const audioRejected =
-    adapter.spec.audio === true &&
-    conversationRejectsAudio(store, conversationId, model.providerName, model.id)
-  const density = runDensity(adapter, videosRejected, audioRejected)
+  const density = runDensity(adapter)
   const p = new RuntimeCompaction({
     store,
     conversationId,
@@ -400,7 +389,7 @@ async function estimateNext(
     { preserveAssistantReasoning },
   )
   const { messages, projected } = assembleMessages(history, (raw) => p.project(raw), {
-    caps: mediaCapabilitiesOf(adapter, { density, imagesRejected, videosRejected, audioRejected }),
+    caps: mediaCapabilitiesOf(adapter, { density, imagesRejected }),
     replay: reasoningReplay(adapter.spec),
     envelope: head.fingerprint,
     definitions: head.definitions,

@@ -45,8 +45,6 @@ export async function* driveLoop(
     imagesRejected,
     preserveAssistantReasoning,
     previousWirePrefix,
-    videosRejected,
-    audioRejected,
   } = input
   /*
    * 标题与 `updated_at` 刚被写入，需要广播：不广播时侧栏须等到下次重新获取才更新。
@@ -134,8 +132,6 @@ export async function* driveLoop(
         }
       : {}),
     ...(imagesRejected ? { imagesRejected: true as const } : {}),
-    ...(videosRejected ? { videosRejected: true as const } : {}),
-    ...(audioRejected ? { audioRejected: true as const } : {}),
     mediaRecovery: input.mediaRecovery,
     ...(previousWirePrefix ? { previousWirePrefix } : {}),
   })) {

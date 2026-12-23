@@ -1,9 +1,9 @@
 /**
  * 原生视频的两项处理：发送前按模型规格的时长范围改为抽帧说明；接口仍拒绝时，本轮改为说明重发，
- * 同一会话之后不再向该接口直接发送视频。
+ * 同一会话的下一轮恢复按模型规格发送视频。
  *
  * 覆盖范围：`agent/loop/request.ts` 的 `runDensity` / `materialize` 对视频的处理、`agent/loop/attempt.ts`
- * 的被拒分支、`session/turn/history.ts` 从会话记录推导该状态、`session/attachments.ts` 附件的视频块、`store/repos/steps.ts` 的记录写入与查询。
+ * 的被拒分支、`session/turn/history.ts` 的跨轮装配、`session/attachments.ts` 附件的视频块、`store/repos/steps.ts` 的记录写入与查询。
  * 经真实 `Session`、真实 `read_file`、真实 `Store` 与本地 HTTP 端点执行，断言针对端点实际收到的请求体。
  *
  * 原始失败形状：Qwen3.8 Flash 收到 0.5 秒的视频返回 400「The video file is too short」，整轮失败，
@@ -16,13 +16,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Ports, provide } from '@qywork/agent'
 import type { AgentEvent, ConversationId } from '@qywork/core'
-import {
-  ContentStore,
-  conversationRejectsVideos,
-  listProviderRequests,
-  listRuns,
-  Store,
-} from '@qywork/store'
+import { ContentStore, listProviderRequests, listRuns, listSteps, Store } from '@qywork/store'
 import { OfficePort } from '@qywork/tools'
 import type { QyConfig } from './config.ts'
 import { Session } from './session.ts'
@@ -292,7 +286,8 @@ function responsesInvalidRequest(message: string): Response {
 const hasResponsesVideo = (body: string) => body.includes('"type":"input_video_reference"')
 const hasVideoReadTool = (body: string) => body.includes('"type":"video_read"')
 
-test('接口拒绝视频后本轮改为抽帧说明重发，同一会话之后不再直接发送视频', async () => {
+test('接口拒绝视频后仅本轮改为抽帧说明，同一会话下一轮恢复发送视频', async () => {
+  let reject = true
   const script: (() => Response)[] = [
     () => toolCall('call_1'),
     () => text('视频无法直接查看。'),
@@ -300,7 +295,7 @@ test('接口拒绝视频后本轮改为抽帧说明重发，同一会话之后�
     () => text('完成'),
   ]
   const h = await harness((body) => {
-    if (hasVideo(body)) return Response.json(TOO_SHORT, { status: 400 })
+    if (reject && hasVideo(body)) return Response.json(TOO_SHORT, { status: 400 })
     return (script.shift() ?? (() => text('完成')))()
   }, 10)
   try {
@@ -318,15 +313,21 @@ test('接口拒绝视频后本轮改为抽帧说明重发，同一会话之后�
     expect(rows.map((r) => r.status)).toEqual(['received', 'rejected', 'rejected', 'received'])
     expect(rows[1]!.diagnostic?.retry?.decision).toBe('media_recheck')
     expect(rows[2]!.diagnostic?.retry?.decision).toBe('videos_removed')
-    expect(
-      conversationRejectsVideos(h.store, firstRun.conversationId, 'relay', 'qwen3.8-flash'),
-    ).toBe(true)
+    expect(firstEvents.some((e) => e.type === 'run.retrying')).toBe(false)
+    const notice = listSteps(h.store, firstRun.id).find(
+      (step) => step.payload?.kind === 'user' && step.payload.videosRejected,
+    )
+    if (!notice) throw new Error('缺少视频拒绝通知')
+    const previous = '本会话此后发往该接口的请求不直接携带视频'
+    h.store.db.query('UPDATE steps SET content = ? WHERE id = ?').run(previous, notice.id)
 
-    // 第二轮：再次读取视频时改为抽帧，之后的请求都不再直接携带视频。
+    reject = false
     const secondEvents = await h.ask('再看一次')
     expect(finished(secondEvents)?.status).toBe('done')
-    expect(h.bodies.length).toBeGreaterThan(4)
-    expect(h.bodies.slice(4).some(hasVideo)).toBe(false)
+    expect(h.bodies.slice(4).map(hasVideo)).toEqual([true, true])
+    expect(h.bodies[4]).not.toContain(previous)
+    expect(h.bodies[4]).not.toContain('接口拒绝视频输入，此视频未发送')
+    expect(h.bodies[5]).toContain('call_2')
   } finally {
     await h.close()
   }
@@ -351,11 +352,12 @@ test('时长短于模型规格的视频附件发送前即改为说明，不发�
   }
 }, 20_000)
 
-test('流内 invalid_request 指向 video_read 时先复核再移除视频（Responses 协议）', async () => {
+test('流内拒绝 video_read 时每轮只复核一次，恢复后正常发送历史视频与工具', async () => {
   let first = true
+  let reject = true
   const h = await harness(
     (body) => {
-      if (hasResponsesVideo(body))
+      if (reject && hasResponsesVideo(body))
         return responsesInvalidRequest('Unsupported tool type: video_read')
       if (first) {
         first = false
@@ -380,9 +382,16 @@ test('流内 invalid_request 指向 video_read 时先复核再移除视频（Res
     expect(rows.map((r) => r.status)).toEqual(['received', 'rejected', 'rejected', 'received'])
     expect(rows[1]!.diagnostic?.retry?.decision).toBe('media_recheck')
     expect(rows[2]!.diagnostic?.retry?.decision).toBe('videos_removed')
-    expect(conversationRejectsVideos(h.store, run.conversationId, 'relay', 'gpt-6.3-astra')).toBe(
-      true,
-    )
+    const repeated = await h.ask('再看一次')
+    expect(finished(repeated)?.status).toBe('done')
+    expect(repeated.some((e) => e.type === 'run.retrying')).toBe(false)
+    expect(h.bodies.slice(4).map(hasResponsesVideo)).toEqual([true, true, false])
+    expect(h.bodies.slice(4).map(hasVideoReadTool)).toEqual([true, true, false])
+
+    reject = false
+    expect(finished(await h.ask('重新读取视频'))?.status).toBe('done')
+    expect(h.bodies.slice(7).map(hasResponsesVideo)).toEqual([true])
+    expect(hasVideoReadTool(h.bodies[7]!)).toBe(true)
   } finally {
     await h.close()
   }
@@ -406,13 +415,16 @@ test('流内 invalid_request 的说明不含媒体词时不按媒体拒绝处理
     const events = await h.ask('看视频')
     expect(finished(events)?.status).toBe('failed')
     expect(h.bodies.map(hasResponsesVideo)).toEqual([false, true])
-    expect(
-      conversationRejectsVideos(h.store, h.runs()[0]!.conversationId, 'relay', 'gpt-6.3-astra'),
-    ).toBe(false)
+    expectNoVideoRejection(h)
   } finally {
     await h.close()
   }
 }, 20_000)
+
+function expectNoVideoRejection(h: Awaited<ReturnType<typeof harness>>) {
+  const steps = listSteps(h.store, h.runs()[0]!.id)
+  expect(steps.some((s) => s.payload?.kind === 'user' && s.payload.videosRejected)).toBe(false)
+}
 
 test('流内 invalid_request 只提图片时不把视频记为被拒', async () => {
   let first = true
@@ -432,9 +444,7 @@ test('流内 invalid_request 只提图片时不把视频记为被拒', async () 
     const events = await h.ask('看视频')
     expect(finished(events)?.status).toBe('failed')
     expect(h.bodies.map(hasResponsesVideo)).toEqual([false, true])
-    expect(
-      conversationRejectsVideos(h.store, h.runs()[0]!.conversationId, 'relay', 'gpt-6.3-astra'),
-    ).toBe(false)
+    expectNoVideoRejection(h)
   } finally {
     await h.close()
   }
@@ -465,9 +475,7 @@ test('HTTP 413 后不能通过移除视频完成请求，不把视频记为被�
     expect(h.bodies.map(hasResponsesVideo)).toEqual([false, true, false])
     expect(h.bodies[2]).toContain('交接摘要')
     expect(h.bodies[1]).toContain('clip.mp4')
-    expect(
-      conversationRejectsVideos(h.store, h.runs()[0]!.conversationId, 'relay', 'gpt-6.3-astra'),
-    ).toBe(false)
+    expectNoVideoRejection(h)
   } finally {
     await h.close()
   }

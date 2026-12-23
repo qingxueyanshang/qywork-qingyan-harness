@@ -110,7 +110,7 @@ export interface ToolContext {
    */
   imagesRejected?: true
   /**
-   * 接口拒绝过本会话中包含视频的请求（`RunState.videosRejected`）。为 true 时 `density.video` 为 null，
+   * 接口拒绝过本轮中包含视频的请求（`RunState.videosRejected`）。为 true 时 `density.video` 为 null，
    * `read_file` 读取视频时抽帧并写明原因。由 loop 按调用注入，装配方不设置。
    */
   videosRejected?: true

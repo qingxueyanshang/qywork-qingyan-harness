@@ -1161,12 +1161,9 @@ export type StepPayload =
        * 判据只有本字段（`store` 的 `conversationRejectsImages`）。`provider` 是配置中的接口名。
        */
       imagesRejected?: { provider: string; model: string }
-      /**
-       * 执行事实是「接口拒绝了包含视频的请求」。同一会话之后发往同一接口与模型的请求不直接携带视频，
-       * 判据只有本字段（`store` 的 `conversationRejectsVideos`）。
-       */
+      /** 接口拒绝了包含视频的请求。仅记录该轮的处理结果。 */
       videosRejected?: { provider: string; model: string }
-      /** 接口拒绝了包含独立音频的请求。 */
+      /** 接口拒绝了包含独立音频的请求。仅记录该轮的处理结果。 */
       audioRejected?: { provider: string; model: string }
     }
 
