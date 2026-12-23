@@ -181,27 +181,7 @@
   flex: 1 1 auto;
   color: var(--text-primary);
 }
-.goal-act {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  height: 24px;
-  padding: 0 var(--s-1);
-  border: 0;
-  border-radius: var(--r-xs);
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: var(--fs-sm);
-  line-height: 1;
-  white-space: nowrap;
-}
-.goal-act:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-/* 状态：受阻理由、已暂停、自动继续中共用此位置，排在轮数之前。
-   可以被压缩，但晚于目标正文压缩：两者都较长时先截断目标。目标是用户
-   自己写的文字，用户记得其内容；状态是此行唯一变化的读数，截断后失去显示意义。 */
+/* 长目标与受阻原因可以截断，操作按钮始终完整显示。 */
 .goal-note {
   flex: 0 1 auto;
   min-width: 0;

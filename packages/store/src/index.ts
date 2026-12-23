@@ -14,7 +14,7 @@ export { listConversationAttachmentPaths } from './fork/attachments.ts'
 export { type ForkConversationOptions, forkConversation } from './fork/conversation.ts'
 export { listConversationTreeIds } from './fork/tree.ts'
 // 目标与自动继续：runtime 经由端口提供给工具，server 在 run 结束处判定是否自动继续
-export { createGoal, currentGoal, updateGoal } from './goals.ts'
+export { createGoal, currentGoal, deleteGoal, updateGoal } from './goals.ts'
 // 按需加载的外部工具：runtime 在装配工具表时读取、在 load_tool 成功后写入
 // 落盘 schema 版本。真源位于 migrations/index.ts，不设中心登记表（CLAUDE.md D2）
 export { SCHEMA_VERSION } from './migrations/index.ts'

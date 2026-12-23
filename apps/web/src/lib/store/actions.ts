@@ -5,7 +5,13 @@
  * 用户操作。两者都只经由 `setState` 修改同一份 store，不存在第二本账。
  */
 
-import type { Attachment, ConversationSummary, EffortLevel, PermissionMode } from '@qywork/core'
+import type {
+  Attachment,
+  ConversationSummary,
+  EffortLevel,
+  Goal,
+  PermissionMode,
+} from '@qywork/core'
 import { batch, createSignal } from 'solid-js'
 import { produce } from 'solid-js/store'
 import { ApiError } from '../client.ts'
@@ -300,6 +306,11 @@ export function resumeGoal(): void {
   // 运行中服务端会返回 conflict，前端此处的判断只用于避免无效点击。
   if (!id || isRunning()) return
   client.send({ type: 'goal.resume', conversationId: id as never })
+}
+
+export function deleteGoal(goal: Goal): void {
+  const { conversationId, id: goalId, revision } = goal
+  client.send({ type: 'goal.delete', conversationId, goalId, revision })
 }
 
 /** 保存期间不能向同一会话提交下一轮：消息与模型修改经不同连接发送。 */

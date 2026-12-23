@@ -192,7 +192,7 @@ async function goalRounds(live: Live, conversationId: string, objective: string)
       running = false
       settle()
     } else if (ev.type === 'goal') {
-      status = ev.goal.status
+      status = ev.goal?.status ?? 'deleted'
       settle()
     }
   })

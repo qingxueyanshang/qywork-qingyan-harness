@@ -3,7 +3,7 @@
  *
  * **覆盖范围**：`run-control.ts` 的自动继续判定（`startRun` 的 finally、排队、
  * 陈旧拒绝、停止的三个出口）、用户设立目标的路径（`setGoal`）、`commands.ts` 的
- * `goal.set` 与 `goal.resume` 分支（含对子会话的拒绝）、`runs.ts` 的自动继续标记，以及 `runtime/session/turn/` 把
+ * `goal.set`、`goal.resume` 与 `goal.delete` 分支（含对子会话的拒绝）、`runs.ts` 的自动继续标记，以及 `runtime/session/turn/` 把
  * `run.error` 的正文写入 run 行的步骤（此处已有真实链路与会失败的假 provider）。
  * 目标本身的生命周期规则由 `store/goals.test.ts` 覆盖，工具层由 `tools/goals.test.ts` 覆盖。
  *
@@ -275,9 +275,9 @@ describe('连续执行多轮', () => {
 
     const set = setGoal(cv, '把 calc 修好，跑到测试全绿', deps())
     expect(set.ok).toBe(true)
-    await waitFor((e) => e.type === 'goal' && e.goal.status === 'active')
+    await waitFor((e) => e.type === 'goal' && e.goal?.status === 'active')
 
-    const done = await waitFor((e) => e.type === 'goal' && e.goal.status === 'completed')
+    const done = await waitFor((e) => e.type === 'goal' && e.goal?.status === 'completed')
     expect(done).not.toBeNull()
 
     await idle(cv)
@@ -315,7 +315,7 @@ describe('连续执行多轮', () => {
     ]
 
     const first = startLoop(cv)
-    await waitFor((e) => e.type === 'goal' && e.goal.status === 'blocked')
+    await waitFor((e) => e.type === 'goal' && e.goal?.status === 'blocked')
     await idle(cv)
 
     // 单独检查改写之后那一轮的脚本与请求：验证「新指令确实被执行」。
@@ -324,7 +324,7 @@ describe('连续执行多轮', () => {
     events = []
     expect(setGoal(cv, '改成做乙', deps()).ok).toBe(true)
     // 该轮执行完毕后脚本即用尽，下一轮以 401 结束，循环不会留在后台运行。
-    await waitFor((e) => e.type === 'goal' && e.goal.status === 'blocked')
+    await waitFor((e) => e.type === 'goal' && e.goal?.status === 'blocked')
     await idle(cv)
 
     const second = currentGoal(store, cv)
@@ -375,7 +375,7 @@ describe('连续执行多轮', () => {
 
     startLoop(cv)
     // 结束依靠脚本耗尽（401 → blocked），而不是等待循环自行终止。
-    await waitFor((e) => e.type === 'goal' && e.goal.status === 'blocked')
+    await waitFor((e) => e.type === 'goal' && e.goal?.status === 'blocked')
     await idle(cv)
 
     // 五轮均在目标 active 的状态下执行完毕，不存在默认 12 轮的上限。
@@ -444,7 +444,7 @@ describe('四条防失控规则', () => {
     script = [() => new Response('boom', { status: 500 })]
 
     startLoop(cv)
-    const blocked = await waitFor((e) => e.type === 'goal' && e.goal.status === 'blocked')
+    const blocked = await waitFor((e) => e.type === 'goal' && e.goal?.status === 'blocked')
     expect(blocked).not.toBeNull()
 
     await idle(cv)
@@ -480,7 +480,7 @@ describe('四条防失控规则', () => {
       expect(runs.armedOf(cv)).not.toBeNull()
 
       runs.interruptConversation(cv)
-      const paused = await waitFor((e) => e.type === 'goal' && e.goal.status === 'paused')
+      const paused = await waitFor((e) => e.type === 'goal' && e.goal?.status === 'paused')
       expect(paused).not.toBeNull()
       expect(runs.armedOf(cv)).toBeNull()
 
@@ -501,7 +501,7 @@ describe('四条防失控规则', () => {
  * 静默 return 时客户端发送后无法收到任何反馈，
  * 界面上与「服务端正在处理」无法区分。
  */
-describe('goal.set 指令', () => {
+describe('目标指令', () => {
   /** 接收指令的假连接：只记录回执，不打开真实的 socket。 */
   function socket() {
     const sent: Record<string, unknown>[] = []
@@ -513,6 +513,70 @@ describe('goal.set 指令', () => {
       } as never,
     }
   }
+
+  test('删除只接受当前目标版本，删除后不能继续，允许新建目标', async () => {
+    const conversationId = conversation()
+    const { id: goalId, revision } = seed(conversationId)
+    runs.disarm(conversationId)
+    const paused = updateGoal(store, { conversationId, goalId, revision, action: 'pause' })
+    if (!paused.ok) throw new Error(paused.message)
+    const sock = socket()
+    const d = { ...deps(), ws: sock.ws }
+    const cmd = { type: 'goal.delete', conversationId, goalId, revision } as const
+    await handleCommand(cmd, d)
+    expect(sock.sent[0]).toMatchObject({ type: 'command.rejected', command: 'goal.delete' })
+    expect(currentGoal(store, conversationId)).toEqual(paused.goal)
+    await handleCommand({ ...cmd, revision: paused.goal.revision }, d)
+    expect(currentGoal(store, conversationId)).toBeNull()
+    expect(events.at(-1)).toMatchObject({ conversationId, event: { type: 'goal', goal: null } })
+    expect(resumeGoal(conversationId, deps()).ok).toBe(false)
+    const next = createGoal(store, { conversationId, objective: '新的目标' })
+    if (!next.ok) throw new Error(next.message)
+    await handleCommand(cmd, d)
+    expect(currentGoal(store, conversationId)).toEqual(next.goal)
+    expect(sock.sent).toHaveLength(2)
+  })
+
+  test('删除运行中的目标会中断该轮，收尾时不再恢复目标或启动下一轮', async () => {
+    const conversationId = conversation()
+    const response = Promise.withResolvers<Response>()
+    script = [() => response.promise]
+    const { id: goalId, revision } = startLoop(conversationId)
+    try {
+      await until(() => bodies.length === 1, '目标轮次已发出请求')
+      await handleCommand(
+        { type: 'goal.delete', conversationId, goalId, revision },
+        { ...deps(), ws: socket().ws },
+      )
+      await idle(conversationId)
+      expect(listRuns(store, conversationId).at(-1)?.interruption?.source).toBe('user')
+      expect(currentGoal(store, conversationId)).toBeNull()
+      expect(bodies).toHaveLength(1)
+    } finally {
+      response.resolve(new Response(textTurn('结束'), { headers: SSE_HEADERS }))
+    }
+  }, 20_000)
+
+  test('删除排队中的目标取消自动继续，不中断其他会话或普通轮次', async () => {
+    const conversationId = conversation()
+    const { id: goalId, revision } = startLoop(conversationId)
+    const cmd = { type: 'goal.delete', conversationId, goalId, revision } as const
+    await handleCommand(cmd, { ...deps(), ws: socket().ws })
+    expect(runs.armedOf(conversationId)).toBeNull()
+    await settle()
+    expect(bodies).toEqual([])
+    const next = createGoal(store, { conversationId, objective: '另一个目标' })
+    if (!next.ok) throw new Error(next.message)
+    const controller = new AbortController()
+    runs.reserve(conversationId, controller)
+    try {
+      await handleCommand({ ...cmd, goalId: next.goal.id }, { ...deps(), ws: socket().ws })
+      expect(currentGoal(store, conversationId)).toBeNull()
+      expect(controller.signal.aborted).toBe(false)
+    } finally {
+      runs.release(conversationId)
+    }
+  })
 
   test('指令写入账本，并立即发起第一轮', async () => {
     const cv = conversation()
@@ -540,7 +604,7 @@ describe('goal.set 指令', () => {
         ws: sock.ws,
       },
     )
-    await waitFor((e) => e.type === 'goal' && e.goal.status === 'completed')
+    await waitFor((e) => e.type === 'goal' && e.goal?.status === 'completed')
 
     await idle(cv)
     expect(currentGoal(store, cv)?.objective).toBe('把测试跑绿')
@@ -635,7 +699,7 @@ describe('goal.set 指令', () => {
       ...deps(),
       ws: sock.ws,
     })
-    await waitFor((e) => e.type === 'goal' && e.goal.status === 'completed')
+    await waitFor((e) => e.type === 'goal' && e.goal?.status === 'completed')
     await idle(cv)
     expect(sock.sent).toHaveLength(0)
     expect(bodies[0]).toContain('慢慢做这件事')
@@ -723,7 +787,7 @@ describe('用户点击继续', () => {
     ]
     expect(resumeGoal(cv, deps())).toEqual({ ok: true })
 
-    await waitFor((e) => e.type === 'goal' && e.goal.status === 'completed')
+    await waitFor((e) => e.type === 'goal' && e.goal?.status === 'completed')
     await idle(cv)
     expect(bodies[0]).toContain('[自动继续]')
     expect(bodies[0]).toContain('慢慢做这件事')

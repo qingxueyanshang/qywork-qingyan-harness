@@ -5,7 +5,7 @@
  * 只有 `origin` 字段用于审计以及「由哪一端批准了权限」等跨端提示。
  */
 
-import type { ConversationId } from '../domain/ids.ts'
+import type { ConversationId, GoalId } from '../domain/ids.ts'
 import type { Attachment, FollowUp, PermissionMode } from '../domain/model.ts'
 import type { SharedPanelTab } from './events.ts'
 import type { BrowserPresentation, BrowserUnavailableReason } from './native-browser.ts'
@@ -244,6 +244,7 @@ export type ClientCommand =
   | CompactCommand
   | GoalResumeCommand
   | GoalSetCommand
+  | GoalDeleteCommand
   | FollowUpSteerCommand
   | FollowUpDropCommand
   | CommandStopCommand
@@ -382,6 +383,14 @@ export interface GoalSetCommand {
   conversationId: ConversationId
   /** 目标内容。空字符串由服务端拒绝，不静默忽略。 */
   objective: string
+}
+
+/** 仅删除用户确认的目标版本，不影响会话记录。 */
+export interface GoalDeleteCommand {
+  type: 'goal.delete'
+  conversationId: ConversationId
+  goalId: GoalId
+  revision: number
 }
 
 // ───────────────────────── 指令回执 ─────────────────────────

@@ -1,7 +1,7 @@
 /**
  * 目标账本：多轮连续执行的唯一权威。
  *
- * 规则放在此处而非工具中。写入方有三个：用户（`/goal` 创建或改写、点击继续）、服务端（中断时转为
+ * 规则放在此处而非工具中。写入方有三个：用户（创建、改写、继续或删除）、服务端（中断时转为
  * paused、异常时转为 blocked）、模型（只有 `complete` / `blocked` 两个出口，经由端口传入）。生命周期
  * 转移与 revision 递增是账本的一致性规则，分散到三个调用方各自维护会形成三份逐渐不一致的判断；
  * 这一点与本包其余部分的原则相同（见包入口 `index.ts` 顶部）。
@@ -12,7 +12,7 @@
  * 宁可抛出异常，也不让循环带着来源不明的状态继续运行。
  *
  * 同时只有一个目标。「当前目标」是该会话中 id 最大的目标（`gl_` 之后是单调递增的 id）。
- * 上一个目标到达 `completed` 之前不允许创建新目标：两个目标并存时，无法确定应自动继续哪一个。
+ * 当前目标完成或删除之前不允许创建新目标：两个目标并存时，无法确定应自动继续哪一个。
  */
 
 import type { ConversationId, Goal, GoalAction, GoalStatus, GoalWriteResult } from '@qywork/core'
@@ -30,7 +30,7 @@ const ALLOWED: Record<GoalStatus, GoalStatus[]> = {
   completed: [],
 }
 
-/** 当前目标；该会话从未创建目标时为 null。 */
+/** 当前目标；该会话没有目标记录时为 null。 */
 export function currentGoal(store: Store, conversationId: ConversationId): Goal | null {
   const head = store.db
     .query<{ goal_id: string }, [string]>(
@@ -84,6 +84,24 @@ export function createGoal(
     }
     append(store, goal)
     return { ok: true, goal }
+  })
+}
+
+/** 只移除当前未完成目标的修订记录，保留此前已完成的目标。 */
+export function deleteGoal(
+  store: Store,
+  input: { conversationId: ConversationId; goalId: string; revision: number },
+): { ok: true; goal: Goal | null } | { ok: false; message: string } {
+  return store.tx(() => {
+    const { conversationId, goalId, revision } = input
+    const found = load(store, conversationId, goalId, revision)
+    if (!found.ok || found.goal.status === 'completed') {
+      return { ok: false, message: '目标已变更，未删除' }
+    }
+    store.db
+      .query('DELETE FROM goal_events WHERE conversation_id = ? AND goal_id = ?')
+      .run(conversationId, goalId)
+    return { ok: true, goal: currentGoal(store, conversationId) }
   })
 }
 

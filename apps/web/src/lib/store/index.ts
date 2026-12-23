@@ -19,6 +19,7 @@ export {
   checkMessageModel,
   compactContext,
   deleteConversation,
+  deleteGoal,
   dropFollowUp,
   exportActiveConversation,
   forkConversation,

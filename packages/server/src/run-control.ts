@@ -493,7 +493,7 @@ export async function startRun(
          * 自行 complete 时，后一条事件解除标记，循环不会多启动一轮。
          */
         if (ev.type === 'goal') {
-          if (ev.goal.status === 'active') {
+          if (ev.goal?.status === 'active') {
             deps.runs.arm(conversationId, { goalId: ev.goal.id, revision: ev.goal.revision })
           } else {
             deps.runs.disarm(conversationId)

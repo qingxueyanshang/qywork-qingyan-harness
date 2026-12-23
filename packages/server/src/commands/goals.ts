@@ -1,5 +1,6 @@
-/** 当前目标：设立与重新运行。 */
+/** 当前目标：设立、继续与删除。 */
 
+import { deleteGoal } from '@qywork/store'
 import { resumeGoal, setGoal } from '../run-control.ts'
 import { handlers } from './handler.ts'
 import { reject, rejectChildConversation } from './reject.ts'
@@ -12,6 +13,21 @@ export const goalCommands = handlers({
       if (rejectChildConversation(deps, cmd.type, cmd.conversationId)) return
       const result = setGoal(cmd.conversationId, cmd.objective, deps)
       if (!result.ok) reject(deps.ws, cmd.type, 'conflict', result.message)
+    },
+  },
+
+  'goal.delete': {
+    handle(cmd, deps) {
+      const { conversationId, goalId } = cmd
+      if (rejectChildConversation(deps, cmd.type, conversationId)) return
+      const result = deleteGoal(deps.store, cmd)
+      if (!result.ok) return reject(deps.ws, cmd.type, 'conflict', result.message)
+      // 只中断当前目标的自动执行，不中断用户另行发起的普通对话。
+      if (deps.runs.armedOf(conversationId)?.goalId === goalId) {
+        deps.runs.disarm(conversationId)
+        deps.runs.interruptConversation(conversationId)
+      }
+      deps.bus.publish({ type: 'goal', goal: result.goal }, conversationId)
     },
   },
 

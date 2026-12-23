@@ -1,5 +1,5 @@
 /**
- * 覆盖输入区自动伸缩、触屏提交与右侧面板放大时的输入区停靠交互。
+ * 覆盖目标栏（GoalChip）、输入区自动伸缩、触屏提交与右侧面板放大时的输入区停靠交互。
  *
  * CSS 负责「隐藏位置与浮出方式」，本文件锁定状态边界：空输入默认收起、悬浮时展开并延迟
  * 收起；草稿属于用户未提交的数据，鼠标离开时也不得替用户隐藏。悬停或聚焦而展开的输入区按浮层计数，
@@ -91,6 +91,72 @@ function input(textarea: HTMLTextAreaElement, value: string) {
   }
   textarea.dispatchEvent(new InputEvent('input', { bubbles: true, data: value }))
 }
+
+test('暂停目标显示继续按钮，删除图标与队列一致，确认删除后按快照移除目标栏', async () => {
+  const store = await import('../lib/store/index.ts')
+  const conversationId = 'cv_goal'
+  const goal = { id: 'gl_test', revision: 2, conversationId, objective: '完善基础功能' }
+  store.setState({
+    activeConversation: conversationId,
+    busyConversations: [],
+    followUps: [{ id: 'q_1', content: '跟进消息', steer: true }],
+  })
+  const { dispose, host } = await mountComposer(false)
+  const send = store.client.send
+  const commands: unknown[] = []
+  store.client.send = (cmd) => {
+    commands.push(cmd)
+    return true
+  }
+  let seq = 0
+  const publish = (value: unknown) => {
+    store.applyEvent({
+      seq: ++seq,
+      at: 0,
+      conversationId,
+      event: { type: 'goal', goal: value },
+    } as never)
+  }
+  const actions = () => [...host.querySelectorAll<HTMLButtonElement>('.goal-line button')]
+  try {
+    publish({ ...goal, status: 'paused' })
+    expect(host.querySelector('.goal-line')?.textContent).toBe('目标完善基础功能继续')
+    const trash = host.querySelector('.followup-card .followup-act.icon.danger svg')
+    expect(trash).not.toBeNull()
+    expect(actions()[1]?.getAttribute('aria-label')).toBe('删除目标')
+    expect(actions()[1]?.querySelector('svg')?.outerHTML).toBe(trash?.outerHTML)
+    click(actions()[0]!)
+    expect(commands.pop()).toEqual({ type: 'goal.resume', conversationId })
+    publish({ ...goal, status: 'active', revision: 3 })
+    store.setState('busyConversations', [conversationId])
+    expect(actions().map((b) => b.textContent)).toEqual(['停止', ''])
+    expect(actions()[1]?.querySelector('svg')?.outerHTML).toBe(trash?.outerHTML)
+    click(actions()[0]!)
+    expect(commands.pop()).toEqual({ type: 'conversation.interrupt', conversationId })
+    store.setState('busyConversations', [])
+    publish({ ...goal, status: 'blocked', blockedReason: '缺少文件' })
+    expect(host.querySelector('.goal-note')?.textContent).toBe('受阻：缺少文件')
+    click(actions()[1]!)
+    click(document.querySelector<HTMLButtonElement>('.confirm-actions .btn-ghost')!)
+    expect(commands).toEqual([])
+    click(actions()[1]!)
+    publish({ ...goal, status: 'paused', revision: 4 })
+    expect(document.querySelector('.confirm-dialog')).toBeNull()
+    click(actions()[1]!)
+    click(document.querySelector<HTMLButtonElement>('.confirm-actions .btn-primary')!)
+    expect(commands).toEqual([
+      { type: 'goal.delete', conversationId, goalId: goal.id, revision: 4 },
+    ])
+    expect(host.querySelector('.goal-chip')).not.toBeNull()
+    publish(null)
+    expect(host.querySelector('.goal-chip')).toBeNull()
+    expect(host.querySelector('.followup-card')?.textContent).toContain('跟进消息')
+  } finally {
+    store.client.send = send
+    dispose()
+    store.setState({ activeConversation: null, goal: null, busyConversations: [], followUps: [] })
+  }
+})
 
 test('多行输入与删除不强制测量输入区，排版文字与输入框一致', async () => {
   const { dispose, host, textarea } = await mountComposer(false)
