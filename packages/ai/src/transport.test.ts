@@ -169,7 +169,11 @@ test('云端请求号、重发组号和客户端版本号只写入本次请求�
   const sent: (string | null)[][] = []
   const send = async (_: unknown, init?: RequestInit) => {
     const h = new Headers(init?.headers)
-    sent.push([h.get(REQUEST_PROGRESS_HEADER), h.get(REQUEST_GROUP_HEADER), h.get(CLIENT_VERSION_HEADER)])
+    sent.push([
+      h.get(REQUEST_PROGRESS_HEADER),
+      h.get(REQUEST_GROUP_HEADER),
+      h.get(CLIENT_VERSION_HEADER),
+    ])
     expect(h.get('content-type')).toBe('application/json')
     expect(init?.body).toBe('{}')
     return new Response(null)
