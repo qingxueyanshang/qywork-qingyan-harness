@@ -84,6 +84,7 @@ async function send(
   effort?: EffortLevel,
   model = 'claude-opus-5',
   transport?: ProviderProfile['transport'],
+  extra: Partial<ChatRequest> = {},
 ): Promise<Record<string, unknown>> {
   bodies.length = 0
   const profile: ProviderProfile = {
@@ -102,12 +103,24 @@ async function send(
     tools: [],
     maxOutputTokens: 64,
     ...(effort ? { effort } : {}),
+    ...extra,
     signal: new AbortController().signal,
   })) {
     lastEvents.push(event)
   }
   return bodies[0]!
 }
+
+test('云端请求携带会话编号请求头，直连请求不带', async () => {
+  await send([{ role: 'user', content: 'hi' }], undefined, 'claude-opus-5', undefined, {
+    cacheKey: 'cv_0123456789abcdefghij',
+    cloudAttempt: () => ({ requestId: 'r', groupId: 'g', branch: 'b' }),
+  })
+  expect(requestHeaders.at(-1)?.get('x-qywork-session-id')).toBe('cv_0123456789abcdefghij')
+
+  await send([{ role: 'user', content: 'hi' }])
+  expect(requestHeaders.at(-1)?.get('x-qywork-session-id')).toBeNull()
+})
 
 describe('思考档位严格遵守用户选择', () => {
   test.each(['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-sonnet-5-5'])(

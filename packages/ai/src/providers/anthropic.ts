@@ -140,12 +140,16 @@ export class AnthropicAdapter implements LlmAdapter {
        * `messages.stream()` + `finalMessage()`：该方式须读取到 HTTP EOF 才 resolve，
        * 对端发送 `message_stop` 后不关闭连接时，工具调用与用量将无法交付。
        */
+      // 云端网关按会话编号把同一会话固定到同一上游账号；直连第三方时不发送。
+      const requestOptions = {
+        ...(req.signal ? { signal: req.signal } : {}),
+        ...(req.cloudAttempt && req.cacheKey
+          ? { headers: { 'x-qywork-session-id': req.cacheKey } }
+          : {}),
+      }
       const res = await this.client
         .withOptions({ fetch: traceFetch(trace, fetch, req.cloudAttempt) })
-        .messages.create(
-          { ...body, stream: true } as never,
-          req.signal ? { signal: req.signal } : {},
-        )
+        .messages.create({ ...body, stream: true } as never, requestOptions)
         .asResponse()
 
       if (!res.body) {
