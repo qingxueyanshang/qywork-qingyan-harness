@@ -14,10 +14,12 @@
  */
 
 import {
+  CLIENT_VERSION_HEADER,
   type ProviderTransportReading,
   REQUEST_GROUP_HEADER,
   REQUEST_PROGRESS_HEADER,
 } from '@qywork/core'
+import pkg from '../package.json' with { type: 'json' }
 import { ENCODING } from './transfer/packet.ts'
 import { PacketSender } from './transfer/send.ts'
 import type { ChatRequest } from './types.ts'
@@ -237,6 +239,7 @@ export function traceFetch(
       )
       headers.set(REQUEST_PROGRESS_HEADER, requestId)
       headers.set(REQUEST_GROUP_HEADER, groupId)
+      headers.set(CLIENT_VERSION_HEADER, pkg.version)
       init = { ...init, headers }
       if (cloud && init.method?.toUpperCase() === 'POST' && !headers.has('content-encoding')) {
         const url = new URL(input instanceof Request ? input.url : input)

@@ -78,6 +78,9 @@ export type ProviderKind = (typeof PROVIDER_KINDS)[number]
  */
 export const CLOUD_PROTOCOLS_HEADER = 'x-qywork-protocols'
 
+/** 电脑端在每个发往云端网关的模型请求中声明的 QyWork 客户端版本（`package.json` 的版本号）。 */
+export const CLIENT_VERSION_HEADER = 'x-qywork-client-version'
+
 /** 云端接口在配置中的名称。已登录以配置中存在该接口为准，其 `baseUrl` 为云端的站点根地址。 */
 export const CLOUD_PROVIDER = 'qywork'
 

@@ -8,7 +8,8 @@
  */
 
 import { afterAll, beforeAll, expect, spyOn, test } from 'bun:test'
-import { REQUEST_GROUP_HEADER, REQUEST_PROGRESS_HEADER } from '@qywork/core'
+import { CLIENT_VERSION_HEADER, REQUEST_GROUP_HEADER, REQUEST_PROGRESS_HEADER } from '@qywork/core'
+import pkg from '../package.json' with { type: 'json' }
 import { ENCODING, PACKET } from './transfer/packet.ts'
 import { PacketReceiver, requestPacket } from './transfer/receive.ts'
 import {
@@ -163,12 +164,12 @@ test('清单必须与设备及站点一致；换型号、换分支、撤销和�
   }
 })
 
-test('云端请求号和重发组号只写入本次请求头，不更改模型输入和共用请求头', async () => {
+test('云端请求号、重发组号和客户端版本号只写入本次请求头，不更改模型输入和共用请求头', async () => {
   const headers = new Headers({ 'content-type': 'application/json' })
   const sent: (string | null)[][] = []
   const send = async (_: unknown, init?: RequestInit) => {
     const h = new Headers(init?.headers)
-    sent.push([h.get(REQUEST_PROGRESS_HEADER), h.get(REQUEST_GROUP_HEADER)])
+    sent.push([h.get(REQUEST_PROGRESS_HEADER), h.get(REQUEST_GROUP_HEADER), h.get(CLIENT_VERSION_HEADER)])
     expect(h.get('content-type')).toBe('application/json')
     expect(init?.body).toBe('{}')
     return new Response(null)
@@ -178,12 +179,13 @@ test('云端请求号和重发组号只写入本次请求头，不更改模型�
     await traceFetch(newTrace(), send, attempt)(base, { method: 'POST', headers, body: '{}' })
   }
   expect(sent).toEqual([
-    ['pr_one', 'pr_one'],
-    ['pr_two', 'pr_one'],
-    [null, null],
+    ['pr_one', 'pr_one', pkg.version],
+    ['pr_two', 'pr_one', pkg.version],
+    [null, null, null],
   ])
   expect(headers.has(REQUEST_PROGRESS_HEADER)).toBe(false)
   expect(headers.has(REQUEST_GROUP_HEADER)).toBe(false)
+  expect(headers.has(CLIENT_VERSION_HEADER)).toBe(false)
 })
 
 test('内置请求按最终协议的 UTF-8 字节数检查大小，超限时不调用网络发送', async () => {
