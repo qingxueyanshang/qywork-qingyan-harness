@@ -1217,14 +1217,10 @@ test('其他设备发起的轮次：服务端的开始时刻按握手时差换�
   }
 })
 
-/**
- * 原始失败形状：手动压缩期间压缩卡片下方出现一条读数条，只有空的耗时、「命中 N/A」与「正在请求…」。
- * 手动压缩不显示读数条；轮次中的压缩照常显示读数条，但不显示「正在请求…」。
- */
-test('压缩进行中：手动压缩不显示读数条，轮次中的压缩不显示「正在请求…」', async () => {
+test('手动和自动压缩期间只显示压缩进度，自动压缩结束后恢复本轮累计耗时', async () => {
   const store = await import('../lib/store/index.ts')
   const { render } = await import('solid-js/web')
-  const { LiveRunBar } = await import('./transcript/status/LiveRunBar.tsx')
+  const { Transcript } = await import('./Transcript.tsx')
   const workspaceBefore = store.workspace()
   const connectionBefore = store.state.connection
   const id = 'cv_compacting'
@@ -1237,20 +1233,23 @@ test('压缩进行中：手动压缩不显示读数条，轮次中的压缩不�
   store.openView(id)
   const host = document.createElement('div')
   document.body.append(host)
-  const dispose = render(() => <LiveRunBar conversationId={id} />, host as unknown as HTMLElement)
-  const compaction = (seq: number, runId: string) =>
+  jest.useFakeTimers()
+  const dispose = render(() => <Transcript />, host)
+  const compaction = (seq: number, runId: string, phase: 'started' | 'done') =>
     store.applyEvent({
       seq,
       at: Date.now(),
       conversationId: id,
-      event: { type: 'compaction', runId, stepSeq: 1, phase: 'started', stage: 'summarizing' },
+      event: { type: 'compaction', runId, stepSeq: 1, phase },
     } as never)
   try {
-    compaction(1, 'rn_manual')
-    expect(host.querySelector('.run-strip')).toBeNull()
+    compaction(1, 'rn_manual', 'started')
+    expect(host.querySelectorAll('.compaction-progress')).toHaveLength(1)
+    expect(host.querySelectorAll('.run-strip').length).toBe(0)
+    compaction(2, 'rn_manual', 'done')
 
     store.applyEvent({
-      seq: 2,
+      seq: 3,
       at: Date.now(),
       conversationId: id,
       event: {
@@ -1262,11 +1261,19 @@ test('压缩进行中：手动压缩不显示读数条，轮次中的压缩不�
         startedAt: Date.now(),
       },
     } as never)
-    compaction(3, 'rn_turn')
-    expect(host.querySelector('.run-strip')).not.toBeNull()
-    expect(host.textContent).not.toContain('正在请求')
+    jest.advanceTimersByTime(1000)
+    expect(host.querySelector('.run-elapsed')?.textContent).toBe('1.0s')
+    compaction(4, 'rn_turn', 'started')
+    jest.advanceTimersByTime(4000)
+    expect(host.querySelectorAll('.compaction-progress')).toHaveLength(1)
+    expect(host.querySelectorAll('.run-strip').length).toBe(0)
+    compaction(5, 'rn_turn', 'done')
+    expect(host.querySelectorAll('.compaction-progress').length).toBe(0)
+    expect(host.querySelectorAll('.run-strip')).toHaveLength(1)
+    expect(host.querySelector('.run-elapsed')?.textContent).toBe('5.0s')
   } finally {
     dispose()
+    jest.useRealTimers()
     host.remove()
     await resetStore()
     store.setWorkspace(workspaceBefore)

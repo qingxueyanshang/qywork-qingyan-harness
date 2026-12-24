@@ -59,8 +59,6 @@ function liveStatus(now: number, conversationId: string): string | { text: strin
    * 日后会出现不一致。
    */
   if (state.connection !== 'ready') return ''
-  // 压缩进行中由压缩卡片显示阶段与进度。此时没有对话请求，按请求投影会显示「正在请求…」。
-  if (compacting(conversationId)) return ''
   if (last?.kind === 'tool' && last.status === 'running')
     return { text: '正在执行…', tip: '工具正在运行' }
 
@@ -149,12 +147,9 @@ export function LiveRunBar(props: {
     const from = viewOf(props.conversationId).runStartedAt
     return from === null ? null : (now() - from) / 1000
   }
-  /*
-   * 手动压缩占用会话但不是一轮对话：没有开始事件、没有用量，读数条只剩空的耗时与「命中 N/A」。
-   * 此时只显示压缩卡片。轮次中的自动压缩照常显示读数条：耗时与用量属于本轮。
-   */
+  // 压缩期间只显示压缩进度，本轮计时不受读数条显隐影响。
   return (
-    <Show when={props.finished || !(compacting(props.conversationId) && elapsed() === null)}>
+    <Show when={props.finished || !compacting(props.conversationId)}>
       <RunCard
         item={props.finished}
         view={viewOf(props.conversationId)}
