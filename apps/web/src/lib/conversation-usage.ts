@@ -1,10 +1,4 @@
-import {
-  type ConversationUsageResponse,
-  formatCosts,
-  type RunUsage,
-  runCosts,
-  USAGE_LOOKUP_MS,
-} from '@qywork/core'
+import { type ConversationUsageResponse, type RunUsage, USAGE_LOOKUP_MS } from '@qywork/core'
 import {
   type Accessor,
   createComputed,
@@ -182,12 +176,12 @@ export function createChargeWait(
     })
     return done
   })
-  return createMemo<string | null>((previous) => {
+  return createMemo<string | null>(() => {
     if (grace()) return ''
     const checked = verified()
     if (!checked) return null
     if (awaitingUsage()) return '正在核对'
-    if (ledger() === 'pending') return previous === '正在核对' ? previous : ''
+    if (ledger() === 'pending') return ''
     return checked() ? '—' : '正在核对'
   })
 }
@@ -197,7 +191,7 @@ export const UsageScope = createContext<Accessor<string | null>>(() => null)
 /** 旧的小计不代表新请求已结算；按尝试编号检查本轮是否仍缺金额。 */
 export function createRunAmount(
   usage: Accessor<RunUsage | null>,
-  surface: Accessor<'live' | 'done' | 'panel'>,
+  surface: 'transcript' | 'panel',
   scope = useContext(UsageScope),
 ) {
   const unpaid = (t: RunUsage['turns'][number]) => t.cloudAttemptId && t.costUsd === null
@@ -213,18 +207,10 @@ export function createRunAmount(
     const u = usage()
     if (!u) return null
     const wait = waiting()
-    const mode = surface()
-    if (mode === 'panel') {
-      // 同轮上一笔已经结算时，短暂等待新请求的金额不应清空已显示的小计。
-      if (wait === '' && u.turns.some((t) => t.cloudAttemptId && t.costUsd !== null))
-        return previous ?? ''
-      return wait ?? runAmount(u, true)
-    }
-    // 会话结束不等于结算完成。切回会话时也只读取本轮已确认的小计，不沿用其他轮次的显示值。
-    if (mode === 'done' && wait === null) return runAmount(u, false)
-    if (mode === 'done' && wait === '—') return '—'
-    const costs = runCosts(u)
-    return Object.keys(costs).length ? formatCosts(costs) : null
+    // 同轮上一笔已经结算时，短暂等待新请求的金额不应清空已显示的小计。
+    if (wait === '' && u.turns.some((t) => t.cloudAttemptId && t.costUsd !== null))
+      return previous ?? ''
+    return wait ?? runAmount(u, surface === 'panel')
   })
 }
 
@@ -253,7 +239,30 @@ export function settledUsage(
   }
 }
 
+/** 只有逐笔实扣与结算方式都已随轮次保存，才能直接显示云端确认的读数。 */
+export function hasSettledCharges(usage: RunUsage) {
+  const turns = usage.turns.filter((t) => t.cloudAttemptId)
+  return (
+    turns.length > 0 && turns.every((t) => t.costUsd !== null && t.chargeEstimated !== undefined)
+  )
+}
+
 export function useSettledUsage(id: Accessor<string | null>, usage: Accessor<RunUsage | null>) {
   const amounts = useContext(SettledRuns)
-  return amounts ? () => settledUsage(id(), usage(), amounts()) : usage
+  if (!amounts) return usage
+  return () => {
+    const u = usage()
+    const runId = id()
+    const cloud = amounts()
+    // 运行中的账本可能早于最后一笔实扣。只有覆盖本轮全部尝试的账本才能更新已结算的读数。
+    if (
+      u &&
+      runId &&
+      hasSettledCharges(u) &&
+      (cloud?.runs[runId] === undefined ||
+        u.turns.some((t) => t.cloudAttemptId && cloud.requests[t.cloudAttemptId] === undefined))
+    )
+      return u
+    return settledUsage(runId, u, cloud)
+  }
 }

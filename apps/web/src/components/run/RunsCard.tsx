@@ -85,7 +85,7 @@ function RunRow(props: {
   const mark = () => runMark(r())
   const amount = createRunAmount(
     () => props.run.usage,
-    () => 'panel',
+    'panel',
     () => state.activeConversation,
   )
   /** 执行完毕后才显示耗时。运行中的轮次由「进行中」标记表示，不重复显示耗时。 */

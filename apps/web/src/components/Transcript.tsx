@@ -11,6 +11,7 @@ import {
 } from 'solid-js'
 import {
   ChargeState,
+  hasSettledCharges,
   onConversationUsage,
   readConversationUsage,
   SettledRuns,
@@ -19,11 +20,10 @@ import {
 import { delegationStatus } from '../lib/render-items.ts'
 import { createHeld, loaded } from '../lib/resource.ts'
 import {
+  type ConversationView,
   conversationRunClosed,
   isConversationRunning,
   state,
-  type TranscriptItem,
-  transcript,
   viewOf,
   workspace,
 } from '../lib/store/index.ts'
@@ -42,7 +42,7 @@ import { TranscriptRows } from './transcript/TranscriptRows.tsx'
  */
 export function ConversationStream(props: {
   conversationId: string | null
-  items: TranscriptItem[]
+  view: ConversationView
   live: () => boolean
   closed: () => boolean
   variant: 'main' | 'panel'
@@ -51,6 +51,7 @@ export function ConversationStream(props: {
   trailing?: JSX.Element
 }) {
   const follow = createConversationScroll(() => props.conversationId)
+  const items = () => props.view.transcript
   const main = () => props.variant === 'main'
   const switching = () => main() && props.conversationId !== state.activeConversation
   // 慢请求才显示进度条，本机一两帧内完成的切换不闪动。
@@ -59,18 +60,19 @@ export function ConversationStream(props: {
     () => {
       const id = props.conversationId
       if (!id) return false
-      const usage = viewOf(id).usage
-      const last = props.items.findLast((item) => item.run)?.run
+      const usage = props.view.usage
+      const last = items().findLast((item) => item.run)?.run
       if (
         usage?.currency !== 'CREDIT' &&
-        !props.items.some(
-          (item) =>
-            item.run &&
-            (item.run.usage?.currency === 'CREDIT' || item.run.stopReason === 'user_interrupt'),
+        !items().some(
+          ({ run }) =>
+            run &&
+            ((run.usage?.currency === 'CREDIT' && !hasSettledCharges(run.usage)) ||
+              run.stopReason === 'user_interrupt'),
         )
       )
         return false
-      return `${id}:${last?.runId ?? ''}:${usage?.turns.length ?? 0}:${viewOf(id).usageSeq ?? 0}`
+      return `${id}:${last?.runId ?? ''}:${usage?.turns.length ?? 0}:${props.view.usageSeq ?? 0}`
     },
     async (key, { value }): Promise<{ id: string; cloud: ConversationUsageResponse['cloud'] }> => {
       const id = key.split(':')[0]!
@@ -87,9 +89,31 @@ export function ConversationStream(props: {
       if (id && !charges.loading && data.cloud) mutate({ id, cloud: data.cloud })
     },
   )
+  // 切走后视图会卸载。只保留仍在执行的轮次最后显示的云端小计，不能用于收尾结算。
+  const subtotals = new Map<string, { runId: string; cost: number }>()
+  createComputed(() => {
+    for (const id of subtotals.keys()) {
+      if (!isConversationRunning(id)) subtotals.delete(id)
+    }
+    const id = props.conversationId
+    const runId = props.view.runId
+    const current = loaded(charges)
+    if (!id || !runId || !isConversationRunning(id) || current?.id !== id) return
+    const cost = current.cloud?.runs[runId]
+    if (cost !== undefined) subtotals.set(id, { runId, cost })
+  })
   const confirmed = () => {
     const current = loaded(charges)
-    return current?.id === props.conversationId ? current.cloud : undefined
+    const id = props.conversationId
+    const cloud = current?.id === id ? current.cloud : undefined
+    const prior = id && subtotals.get(id)
+    if (!prior || prior.runId !== props.view.runId || cloud?.runs[prior.runId] !== undefined)
+      return cloud
+    return {
+      ...cloud,
+      runs: { ...cloud?.runs, [prior.runId]: prior.cost },
+      requests: cloud?.requests ?? {},
+    }
   }
   /*
    * 换为另一条会话的正文后，第一帧完整渲染全部条目（`.settling` 取消 `content-visibility`），绘制之后恢复。
@@ -101,7 +125,7 @@ export function ConversationStream(props: {
   let settleFrame = 0
   createComputed(
     on(
-      () => (props.items.length > 0 ? props.conversationId : null),
+      () => (items().length > 0 ? props.conversationId : null),
       (id) => {
         if (id === null) return
         setSettling(true)
@@ -114,20 +138,20 @@ export function ConversationStream(props: {
   )
   onCleanup(() => cancelAnimationFrame(settleFrame))
   const background = createMemo(() =>
-    props.live() && props.closed() ? delegationStatus(props.items) : null,
+    props.live() && props.closed() ? delegationStatus(items()) : null,
   )
   // 末轮在同一位置由实时读数转为收尾读数。追加下一条消息后才进入历史行。
   const finished = createMemo(() => {
-    const last = props.items.at(-1)
+    const last = items().at(-1)
     return last?.run && props.closed() ? last : undefined
   })
-  const rows = createMemo(() => (finished() ? props.items.slice(0, -1) : props.items))
+  const rows = createMemo(() => (finished() ? items().slice(0, -1) : items()))
   const showBar = () => {
     const id = props.conversationId
     if (!id) return false
     if (finished() || props.live()) return true
+    const view = props.view
     // 重连的空闲快照可能早于末轮收尾事件。保留该轮读数，不再显示执行状态。
-    const view = viewOf(id)
     return view.runId !== null && view.runStartedAt !== null && !view.error
   }
 
@@ -162,18 +186,22 @@ export function ConversationStream(props: {
             )}
           </Show>
           <UsageScope.Provider value={() => props.conversationId}>
-            <ChargeState.Provider value={() => charges.state}>
+            <ChargeState.Provider
+              value={() => (charges.loading && !confirmed() ? 'pending' : charges.state)}
+            >
               <SettledRuns.Provider value={confirmed}>
                 <TranscriptRows
                   items={rows()}
                   live={() => !finished() && props.live()}
-                  generatingToolCall={() =>
-                    props.conversationId ? viewOf(props.conversationId).generatingToolCall : false
-                  }
+                  generatingToolCall={() => props.view.generatingToolCall}
                 />
                 <Show when={!finished()}>{props.trailing}</Show>
                 <Show when={showBar()}>
-                  <LiveRunBar conversationId={props.conversationId!} finished={finished()} />
+                  <LiveRunBar
+                    conversationId={props.conversationId!}
+                    view={props.view}
+                    finished={finished()}
+                  />
                 </Show>
                 <Show when={finished()}>{props.trailing}</Show>
                 {/* 本轮用量显示在收尾条中，后台任务只显示节点进度。 */}
@@ -195,8 +223,8 @@ export function ConversationStream(props: {
       {/* 索引按 `.main` 定位，与滚动容器并列，不随正文滚动。 */}
       <Show when={main() && !switching()}>
         <ConversationIndex
-          earlier={props.conversationId ? viewOf(props.conversationId).history.earlierTurns : []}
-          items={props.items}
+          earlier={props.view.history.earlierTurns}
+          items={items()}
           scroller={follow.scroller}
           onJump={(id) => void follow.reveal(id)}
         />
@@ -229,21 +257,33 @@ export function Transcript() {
     return current && previous && pending() ? previous : current
   })
   const loadingProject = () => project() !== workspace()?.id
-  // `syncViews` 会移除离开的视图。同一项目内只保留上次的正文，直到新会话有内容或读取结束。
-  const shown = createMemo(
-    (previous: { id: string | null; items: TranscriptItem[] } | undefined) => {
-      const id = state.activeConversation
-      if (id && previous?.items.length && !loadingProject() && pending()) return previous
-      return { id, items: transcript() }
-    },
-  )
+  // 离开的视图会被移除。新会话就绪前，正文与读数必须来自同一份视图。
+  const selected = () => {
+    const id = state.activeConversation
+    return {
+      id,
+      view: viewOf(id),
+      live: isConversationRunning(id),
+      closed: conversationRunClosed(id),
+    }
+  }
+  const shown = createMemo((previous: ReturnType<typeof selected> | undefined) => {
+    if (
+      state.activeConversation &&
+      previous?.view.transcript.length &&
+      !loadingProject() &&
+      pending()
+    )
+      return previous
+    return selected()
+  })
   const id = () => shown().id
   return (
     <ConversationStream
       conversationId={id()}
-      items={shown().items}
-      live={() => isConversationRunning(id())}
-      closed={() => conversationRunClosed(id())}
+      view={shown().view}
+      live={() => shown().live}
+      closed={() => shown().closed}
       variant="main"
       loadingProject={loadingProject()}
       trailing={
@@ -260,7 +300,7 @@ export function Transcript() {
            * （`ai/src/errors.ts` 的分类文案按用户的下一步操作编写），
            * 再加一句即为重复；需要重新发送时使用输入框。
            */}
-          <Show when={viewOf(id()).error}>
+          <Show when={shown().view.error}>
             {(e) => (
               <div class="error-card" role="alert" data-tip={e().message}>
                 {failureSummary(e().message, e().code)}

@@ -31,7 +31,7 @@ export default function ConversationPanel(props: { id: string }) {
   return (
     <ConversationStream
       conversationId={cid()}
-      items={viewOf(cid()).transcript}
+      view={viewOf(cid())}
       live={() => isConversationRunning(cid())}
       closed={() => conversationRunClosed(cid())}
       variant="panel"

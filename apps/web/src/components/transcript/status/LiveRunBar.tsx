@@ -6,10 +6,10 @@ import {
 } from '@qywork/core'
 import { createEffect, createSignal, on, onCleanup, Show } from 'solid-js'
 import {
+  type ConversationView,
   isConversationRunning,
   state,
   type TranscriptItem,
-  viewOf,
 } from '../../../lib/store/index.ts'
 import { RunCard } from './RunCard.tsx'
 
@@ -24,8 +24,8 @@ const waitTip: Record<TransferReading['stage'], string> = {
 }
 
 /** 会话流的最后一项是进行中的压缩。 */
-function compacting(conversationId: string): boolean {
-  const items = viewOf(conversationId).transcript
+function compacting(view: ConversationView): boolean {
+  const items = view.transcript
   const last = items[items.length - 1]
   return last?.kind === 'compaction' && last.compaction?.phase === 'started'
 }
@@ -45,8 +45,10 @@ function compacting(conversationId: string): boolean {
  * 请求从发出时计时，等待响应从云端发起上游请求时计时。没有云端读数时沿用响应头作为分界。
  * 已有输出时才按 `lastContentAt` 计算内容间隔。缺少时刻时不显示秒数。
  */
-function liveStatus(now: number, conversationId: string): string | { text: string; tip: string } {
-  const current = viewOf(conversationId)
+function liveStatus(
+  now: number,
+  current: ConversationView,
+): string | { text: string; tip: string } {
   const items = current.transcript
   const last = items[items.length - 1]
 
@@ -65,7 +67,12 @@ function liveStatus(now: number, conversationId: string): string | { text: strin
   const req = current.request
   // 刷新期间参数事件可能先于请求快照到达。快照到达后以本次请求的内容类别和时刻为准。
   const toolCall = { text: '正在生成…', tip: '正在接收调用参数，工具尚未启动' }
-  if (!req) return current.generatingToolCall ? toolCall : '正在请求…'
+  if (!req) {
+    if (current.generatingToolCall) return toolCall
+    // 只有忙闲快照时不能推断正在请求，历史可能包含正在执行的工具或已结束的主轮次。
+    if (current.runStartedAt === null && !current.runId && current.history.loading) return ''
+    return '正在请求…'
+  }
   // 等待服务恢复阶段的序号按恢复阶段计数，显示为第几次重试会与快速重发的次数混淆。
   const waiting = (message: string, progress?: string) => {
     const retry = req.attempt && !req.recovering ? retryAttemptText(req) : ''
@@ -129,13 +136,14 @@ function liveStatus(now: number, conversationId: string): string | { text: strin
  */
 export function LiveRunBar(props: {
   conversationId: string
+  view: ConversationView
   finished?: TranscriptItem | undefined
 }) {
   const [now, setNow] = createSignal(Date.now())
   const running = () => !props.finished && isConversationRunning(props.conversationId)
   // 开始时刻到达时同步时钟，避免上一帧的 now 早于新的开始时刻。
   createEffect(
-    on([running, () => viewOf(props.conversationId).runStartedAt], ([running]) => {
+    on([running, () => props.view.runStartedAt], ([running]) => {
       if (!running) return
       setNow(Date.now())
       const t = setInterval(() => setNow(Date.now()), 100)
@@ -144,22 +152,22 @@ export function LiveRunBar(props: {
   )
 
   const elapsed = () => {
-    const from = viewOf(props.conversationId).runStartedAt
+    const from = props.view.runStartedAt
     return from === null ? null : (now() - from) / 1000
   }
   // 压缩期间只显示压缩进度，本轮计时不受读数条显隐影响。
   return (
-    <Show when={props.finished || !compacting(props.conversationId)}>
+    <Show when={props.finished || !compacting(props.view)}>
       <RunCard
         item={props.finished}
-        view={viewOf(props.conversationId)}
+        view={props.view}
         elapsed={elapsed()}
         running={running()}
         platform={
           state.conversations.find((c) => c.id === props.conversationId)?.provider ===
           CLOUD_PROVIDER
         }
-        liveNote={running() ? liveStatus(now(), props.conversationId) : ''}
+        liveNote={running() ? liveStatus(now(), props.view) : ''}
       />
     </Show>
   )

@@ -1,4 +1,4 @@
-import type { RunUsage, StopReason } from '@qywork/core'
+import { formatCosts, type RunUsage, runCosts, type StopReason } from '@qywork/core'
 import { Show } from 'solid-js'
 import { createRunAmount } from '../../../lib/conversation-usage.ts'
 import { cacheTip, compact, hitRate, hitTip, stopReasonLabel } from '../../../lib/step-view.ts'
@@ -18,7 +18,7 @@ import { failureSummary } from './run-failure.ts'
  * - 正常完成不另外显示「已完成」；只有异常停止与错误正文占用该字段。
  * - 缓存命中未知（该次调用没有用量回报）时显示 `N/A`，不显示 0。
  *   只取最后一次调用，不以上一轮的数值填补当前缺失。
- * - 执行中和等待结算时只显示非零小计；收尾时平台确认未扣款则显示零积分。
+ * - 执行中只显示非零小计；收尾时平台确认未扣款则显示零积分。
  */
 export function RunStatusBar(props: {
   usage: RunUsage | null
@@ -39,10 +39,13 @@ export function RunStatusBar(props: {
   errorCode?: string | null
 }) {
   // 重连时空闲快照可能先于结束记录到达。忙闲只控制动画与阶段文字，收尾读数以本轮停止原因为准。
-  const amount = createRunAmount(
-    () => props.usage,
-    () => (props.stopReason === null ? 'live' : 'done'),
-  )
+  const trackedAmount = createRunAmount(() => props.usage, 'transcript')
+  const amount = () => {
+    if (props.stopReason !== null) return trackedAmount()
+    if (!props.usage) return null
+    const costs = runCosts(props.usage)
+    return Object.keys(costs).length ? formatCosts(costs) : null
+  }
   // 首次用量到达前还没有“最后一次调用”的命中记录：运行中隐藏，不能先把 N/A 显示成报错。
   // 已结束但 usage 为空（如模型在 usage 生成前报错）仍显示 N/A，见下方收尾条约定。
   const hit = () => {

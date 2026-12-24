@@ -335,7 +335,7 @@ describe('会话流自动核对', () => {
     }
   })
 
-  test('思考中重连先收到空闲快照，收尾前后均保留小计且不显示核对', async () => {
+  test('思考中重连先收到空闲快照，收到本轮结束记录后才在金额位置单独显示核对', async () => {
     const { store, data, event, host, live, send, close } = await mount()
     try {
       data.cloud = first
@@ -364,12 +364,126 @@ describe('会话流自动核对', () => {
       event({ type: 'run.finished', runId: rid, usage: u, stopReason: 'completed' })
       await tick()
       expect(host.querySelector('.run-strip.done') === bar).toBe(true)
-      expect(bar.textContent).not.toContain('正在核对')
-      expect(amount()).toBe('0.03 积分')
+      expect(amount()).toBe('正在核对')
+      expect(bar.textContent?.match(/正在核对/g)).toHaveLength(1)
+      expect(bar.textContent).not.toContain('积分')
+      expect(bar.textContent).toContain('命中 70.00%')
       data.cloud = { runs: { [rid]: 0.05 }, requests: { p1: 0.03, p2: 0.02 } }
       await tick(5000)
       expect(amount()).toBe('0.05 积分')
+      expect(bar.textContent).not.toContain('正在核对')
     } finally {
+      close()
+    }
+  })
+
+  test('收尾已确认全部实扣，不能被执行中的旧小计覆盖或再次显示核对', async () => {
+    const { data, send, event, host, close } = await mount()
+    try {
+      data.cloud = first
+      const u = usage(70, 80)
+      send(u)
+      await tick()
+      const amount = () => host.querySelector('.run-cost')?.textContent
+      expect(amount()).toBe('0.03 积分')
+      const paid = usage(70, 80)
+      paid.cost = 0.05
+      Object.assign(paid.turns[0]!, { costUsd: 0.03, chargeEstimated: false })
+      Object.assign(paid.turns[1]!, { costUsd: 0.02, chargeEstimated: false })
+      event({ type: 'run.finished', runId: rid, usage: paid, stopReason: 'completed' })
+      expect(amount()).toBe('0.05 积分')
+      await tick(6000)
+      expect(amount()).toBe('0.05 积分')
+    } finally {
+      close()
+    }
+  })
+
+  test('切回已结算轮次直接恢复整行，不重复查账或显示核对', async () => {
+    const { store, data, send, event, host, start, page, close } = await mount()
+    try {
+      const u = usage(70)
+      u.cost = 0.03
+      Object.assign(u.turns[0]!, { costUsd: 0.03, chargeEstimated: false })
+      event({ type: 'run.finished', runId: rid, usage: u, stopReason: 'completed' })
+      await tick()
+      const line = () => host.querySelector('.run-strip.done')?.textContent
+      expect(line()).toContain('0.03 积分')
+      expect(line()).not.toContain('正在核对')
+      const other = 'cv_other_charges'
+      store.setState('activeConversation', other)
+      start('rn_other', other)
+      data.cloud = { runs: { rn_other: 0.02 }, requests: { p1: 0.02 } }
+      send(usage(90), 'rn_other', false, other)
+      await tick()
+      const reads = data.reads
+      data.cloud = undefined
+      const history = page(u, true)
+      history.runs[0]!.finishedAt = 12301
+      data.page = history
+      await store.selectConversation(id)
+      const expected = '12.3s↓30 ↑40.03 积分命中 70.00%'
+      expect(line()).toBe(expected)
+      await store.reloadActiveConversation()
+      await tick(6000)
+      expect(line()).toBe(expected)
+      expect(data.reads).toBe(reads)
+    } finally {
+      close()
+    }
+  })
+
+  test('切换会话时保留正在思考的整行，切回同一轮时不清空已确认的小计', async () => {
+    const { store, data, event, send, host, page, live, close } = await mount()
+    const next = Promise.withResolvers<unknown>()
+    const ledger = Promise.withResolvers<void>()
+    try {
+      data.cloud = first
+      const u = usage(70)
+      send(u)
+      event({ type: 'run.request', runId: rid, requestId: 'p2', phase: 'sent', at: Date.now() })
+      event({ type: 'thinking.delta', runId: rid, stepId: 'th', delta: '思考', at: Date.now() })
+      await tick(1000)
+      const bar = live()!
+      const prior = bar.textContent
+      expect(prior).toContain('0.03 积分命中 70.00%正在思考…')
+      data.page = next.promise
+      const switching = store.selectConversation('cv_other_charges')
+      await tick()
+      expect(live() === bar).toBe(true)
+      expect(bar.textContent).toBe(prior)
+      const other = page(usage(90), true)
+      other.runs[0]!.id = 'rn_other'
+      data.cloud = { runs: { rn_other: 0.02 }, requests: { p1: 0.02 } }
+      next.resolve(other)
+      await switching
+      await tick()
+      expect(host.querySelector('.run-cost')?.textContent).toBe('0.02 积分')
+      data.cloud = first
+      data.hold = ledger.promise
+      const snapshot = page(u)
+      snapshot.runs[0]!.createdAt = Date.now() - 1000
+      data.page = {
+        ...snapshot,
+        live: {
+          ...snapshot.live,
+          request: {
+            requestId: 'p2',
+            status: 'in_flight',
+            sentAt: Date.now() - 900,
+            backoffUntil: null,
+            lastContentAt: Date.now(),
+            lastContentKind: 'thinking',
+          },
+        },
+      }
+      await store.selectConversation(id)
+      expect(live()?.textContent).toContain('0.03 积分命中 70.00%正在思考…')
+      ledger.resolve()
+      await tick()
+      expect(live()?.textContent).toContain('0.03 积分命中 70.00%正在思考…')
+    } finally {
+      ledger.resolve()
       close()
     }
   })
@@ -815,7 +929,7 @@ test('主会话派发任务结束后刷新或切回，显示子任务进度且�
     () => (
       <ConversationStream
         conversationId={id}
-        items={store.viewOf(id).transcript}
+        view={store.viewOf(id)}
         live={() => store.isConversationRunning(id)}
         closed={() => store.conversationRunClosed(id)}
         variant="panel"
@@ -831,7 +945,10 @@ test('主会话派发任务结束后刷新或切回，显示子任务进度且�
         store.setState('activeConversation', id)
         store.syncViews()
       }
-      await store.reloadActiveConversation()
+      const loading = store.reloadActiveConversation()
+      for (const surface of [host, panel])
+        expect(surface.querySelector('.run-live')?.textContent).toBeUndefined()
+      await loading
       expect(store.viewOf(id).history.error).toBeNull()
       expect(store.state.lastRunId).toBeNull()
       expect(store.isRunning()).toBe(true)
@@ -1230,7 +1347,10 @@ test('其他设备发起的轮次：服务端的开始时刻按握手时差换�
   store.openView(id)
   const host = document.createElement('div')
   document.body.append(host)
-  const dispose = render(() => <LiveRunBar conversationId={id} />, host as unknown as HTMLElement)
+  const dispose = render(
+    () => <LiveRunBar conversationId={id} view={store.viewOf(id)} />,
+    host as unknown as HTMLElement,
+  )
   try {
     // 服务端时钟比本机慢 7 秒：3 秒前接受消息，服务端时刻为 now - 3s - 7s。
     store.applyEvent({
@@ -1349,7 +1469,10 @@ test('间隔按最后内容时刻计算，刷新前后取值相同', async () =>
   store.setState('views', id, 'runStartedAt', t0)
   const host = document.createElement('div')
   document.body.append(host)
-  const dispose = render(() => <LiveRunBar conversationId={id} />, host as unknown as HTMLElement)
+  const dispose = render(
+    () => <LiveRunBar conversationId={id} view={store.viewOf(id)} />,
+    host as unknown as HTMLElement,
+  )
   const note = () => host.querySelector('.run-live')?.textContent
   try {
     // t=0 首段、t=60 s 末段，两段均经由实时事件到达。
@@ -1474,8 +1597,8 @@ test('主会话与子会话状态行按真实参数进度显示，退避与重�
   const dispose = render(
     () => (
       <>
-        <LiveRunBar conversationId={ids[0]!} />
-        <LiveRunBar conversationId={ids[1]!} />
+        <LiveRunBar conversationId={ids[0]!} view={store.viewOf(ids[0]!)} />
+        <LiveRunBar conversationId={ids[1]!} view={store.viewOf(ids[1]!)} />
         <TranscriptRows
           items={store.viewOf(ids[1]!).transcript}
           live={() => true}
@@ -4670,7 +4793,7 @@ describe('定稿的正文不随会话流的增长重建', () => {
       () => (
         <ConversationStream
           conversationId={CV}
-          items={store.viewOf(CV).transcript}
+          view={store.viewOf(CV)}
           live={() => false}
           closed={() => true}
           variant="main"
