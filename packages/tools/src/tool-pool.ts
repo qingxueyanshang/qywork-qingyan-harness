@@ -57,7 +57,7 @@ export function deferExternal(spec: ToolSpec): ToolSpec {
       .map((line) => line.trim())
       .find((line) => line !== '' && !line.startsWith('#')) ?? spec.name
   const brief = first.length > BRIEF_MAX_CHARS ? `${first.slice(0, BRIEF_MAX_CHARS)}…` : first
-  return { ...spec, deferred: { brief } }
+  return { ...spec, deferred: { brief, external: true } }
 }
 
 /** `load_tool`。注册时绑定所在的工具表，读取的是该表中的定义。 */

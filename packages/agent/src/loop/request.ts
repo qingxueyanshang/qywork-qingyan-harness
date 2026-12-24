@@ -46,7 +46,12 @@ import { COMPACT_TRIGGER_FLOOR, compactTierOf, emptyBreakdown, mimeOf } from '@q
 import { type EnvelopeItem, isStoredToolImage } from '@qywork/store'
 import { IMAGES_OMITTED } from '../compaction.ts'
 import { type MediaPathPort, mediaFileVersion } from '../ports/media-path.ts'
-import type { SinkPort, ToolRegistry } from '../registry.ts'
+import {
+  deferredDefinition,
+  isNativeToolDeferred,
+  type SinkPort,
+  type ToolRegistry,
+} from '../registry.ts'
 import { videoMetaOf } from '../video-meta.ts'
 import { projectDeferred } from './oversized.ts'
 import { recompressedOf, THUMBNAIL_BYTES, thumbnailOf } from './thumbnail.ts'
@@ -427,11 +432,13 @@ export function envelopeItemsOf(
       name: null,
       tokens: estimateSystemTokens(req.system, density, spec),
     },
-    ...req.tools.map((t) => ({
-      group: toolGroupOf(t.name),
-      name: t.name,
-      tokens: estSpec ? estimateSchemasForSpec([t], estSpec) : estimateJson(t, density),
-    })),
+    ...req.tools
+      .filter((t) => !t.deferLoading)
+      .map((t) => ({
+        group: toolGroupOf(t.name),
+        name: t.name,
+        tokens: estSpec ? estimateSchemasForSpec([t], estSpec) : estimateJson(t, density),
+      })),
   ]
 }
 
@@ -1130,6 +1137,95 @@ function attachLoadedTools(messages: WireMessage[], definitions: ToolDefinitions
 }
 
 /**
+ * Claude 原生延迟工具加载的装配规则。
+ *
+ * `load_tool` 的成功回执里静态定义由 `tool_reference` 展开，不再重复写入文本；
+ * 外部工具（`external`）不参与，仍保留原文本定义。
+ */
+export interface NativeDeferredRules {
+  registry: Pick<ToolRegistry, 'get'>
+  /** 按当前定义估算单个工具展开后的 token 数，写入 `_toolReferenceTokens` 供请求读数使用。 */
+  definitionTokens?: (name: string) => number
+}
+
+const LOAD_TOOL_LABEL = '以下工具现在可以按定义直接调用：'
+
+/**
+ * 将 `load_tool` 成功回执中的内置按需工具定义换成 `toolReference` 字段。
+ *
+ * 只处理当前可见历史中仍存在的回执：同一工具已由前文引用时不重复展开；
+ * 当前定义与回执中的定义文本不一致时保持原文本，避免把新定义套用到旧回执。
+ * 原始执行记录与持久化内容不变；本函数只作用于本次发送前的投影。
+ */
+export function projectNativeLoads(
+  messages: WireMessage[],
+  rules: NativeDeferredRules | null | undefined,
+): WireMessage[] {
+  if (!rules) return messages
+  const referenced = new Set<string>()
+  return messages.map((m) => {
+    if (m.role !== 'tool' || typeof m.content !== 'string' || !m.content.includes('load_tool'))
+      return m
+    let receipt: Record<string, unknown>
+    try {
+      receipt = JSON.parse(m.content) as Record<string, unknown>
+    } catch {
+      return m
+    }
+    if (
+      receipt?.tool !== 'load_tool' ||
+      receipt.status !== 'success' ||
+      receipt.executed === false ||
+      typeof receipt.summary !== 'string'
+    )
+      return m
+    const result = receipt.result
+    const loadedRaw =
+      result && typeof result === 'object' ? (result as Record<string, unknown>).loaded : undefined
+    if (!Array.isArray(loadedRaw) || loadedRaw.length === 0) return m
+    let remaining = receipt.summary.startsWith(LOAD_TOOL_LABEL)
+      ? receipt.summary.slice(LOAD_TOOL_LABEL.length)
+      : receipt.summary
+    let changed = remaining !== receipt.summary
+    const nativeNames: string[] = []
+    const toReference: string[] = []
+    for (const raw of loadedRaw) {
+      const name = String(raw)
+      const spec = rules.registry.get(name)
+      if (!spec || !isNativeToolDeferred(spec)) continue
+      const definition = deferredDefinition(spec)
+      if (remaining.includes(definition)) {
+        remaining = remaining.replace(definition, '')
+        changed = true
+        nativeNames.push(name)
+        if (!referenced.has(name) && !toReference.includes(name)) toReference.push(name)
+      } else if (referenced.has(name)) {
+        nativeNames.push(name)
+      } else {
+        // 回执中的定义文本与当前工具定义不一致（或缺失），不强加引用。
+        return m
+      }
+    }
+    if (!nativeNames.length || (!changed && toReference.length === 0)) return m
+    for (const name of toReference) referenced.add(name)
+    const rest = remaining.trim()
+    const summary = `以下工具已加载：${nativeNames.join('、')}。${rest ? `\n${rest}` : ''}`
+    const next = { ...receipt, summary }
+    const referenceTokens = toReference.reduce(
+      (n, name) => n + (rules.definitionTokens?.(name) ?? 0),
+      0,
+    )
+    return {
+      ...m,
+      content: JSON.stringify(next),
+      ...(toReference.length
+        ? { toolReferences: toReference, _toolReferenceTokens: referenceTokens }
+        : {}),
+    }
+  })
+}
+
+/**
  * 装配请求消息的条件：本轮的媒体发送能力、推理回放规则（`reasoningReplay`）、信封指纹（`envelopeHashOf`）
  * 与按需工具的完整定义（`toolDefinitionsFor`）。
  */
@@ -1138,6 +1234,8 @@ export interface AssemblyRules {
   replay: ReasoningReplay
   envelope: string
   definitions: ToolDefinitions
+  /** Claude 原生延迟模式；null 或缺省时保持各协议现状。 */
+  nativeDeferred?: NativeDeferredRules | null
 }
 
 /**
@@ -1171,7 +1269,10 @@ export function assembleMessages(
     : visible
   const scoped = projectAudio(retained, rules.caps)
   const projected = projectVisibleReads(
-    attachLoadedTools(projectLoadResults(scoped), rules.definitions),
+    projectNativeLoads(
+      attachLoadedTools(projectLoadResults(scoped), rules.definitions),
+      rules.nativeDeferred,
+    ),
     rules.caps.image !== false,
   )
   return { projected, messages: replayReasoning(projected, rules.replay, rules.envelope) }

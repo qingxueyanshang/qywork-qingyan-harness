@@ -75,13 +75,18 @@ export class AnthropicAdapter implements LlmAdapter {
   get transmits(): { effort: boolean } {
     return { effort: effortIsTransmittable(this.spec) }
   }
+  readonly supportsDeferredTools: boolean
   readonly spec: ModelSpec
   private readonly client: Anthropic
   /** 接口地址所属的渠道商，错误码按该上游归类（`classifyProviderError`）。 */
   private readonly vendor: ChannelVendor | null
+  /** 模型与当前接口同时声明支持原生延迟工具加载时开启。 */
+  private readonly nativeDeferral: boolean
 
   constructor(profile: ProviderProfile, spec: ModelSpec) {
     this.spec = spec
+    this.nativeDeferral = spec.nativeToolDeferral === true && profile.nativeToolDeferral === true
+    this.supportsDeferredTools = this.nativeDeferral
     this.vendor = channelVendorOf(profile.baseUrl)
     this.client = new Anthropic({
       // 允许以空 key 构造：BYOK 模式下用户可能尚未配置 key，此时界面仍须能够启动。
@@ -410,6 +415,8 @@ interface AnthropicToolParam {
   name: string
   description: string
   input_schema: Anthropic.Tool.InputSchema
+  /** 延迟工具不进入初始上下文，不能携带 cache_control。 */
+  defer_loading?: true
   cache_control?: { type: 'ephemeral' }
 }
 
@@ -474,10 +481,13 @@ function buildTools(tools: ToolSchema[], cacheLast = false): AnthropicToolParam[
       name: t.name,
       description: t.description,
       input_schema: t.parameters as Anthropic.Tool.InputSchema,
+      ...(t.deferLoading ? { defer_loading: true as const } : {}),
     }))
-  // 当 system 未产生断点且工具定义本身达到最短可缓存前缀时，回退至最后一个工具定义设置断点。
-  if (cacheLast && out.length > 0) {
-    out[out.length - 1]!.cache_control = { type: 'ephemeral' }
+  // 当 system 未产生断点且工具定义本身达到最短可缓存前缀时，回退至最后一个非延迟工具设置断点。
+  // 延迟工具不接受 cache_control，设置在它上面会返回 400。
+  if (cacheLast) {
+    const last = out.findLastIndex((tool) => !tool.defer_loading)
+    if (last >= 0) out[last]!.cache_control = { type: 'ephemeral' }
   }
   return out
 }
@@ -544,6 +554,8 @@ export interface AnthropicBlock {
   signature?: string
   /** `redacted_thinking` 的密文。 */
   data?: string
+  /** `tool_reference` 的工具名。 */
+  tool_name?: string
   /** 装配时可能缺失（`WireMessage.toolCallId` 可选），JSON 中的 undefined 等同于不带该键。 */
   tool_use_id?: string | undefined
   content?: string | AnthropicBlock[]
@@ -611,15 +623,33 @@ function buildMessages(
       // 每组之前用一个文本块注明所属的调用。协议要求 tool_result 排在该消息的最前。
       const blocks = typeof m.content === 'string' ? [] : toBlocks(m.content)
       const images = blocks.filter((b) => b.type === 'image')
-      const block = {
-        type: 'tool_result',
-        tool_use_id: m.toolCallId,
-        content:
-          typeof m.content === 'string' ? m.content : blocks.filter((b) => b.type !== 'image'),
-      }
-      const media: AnthropicBlock[] = images.length
-        ? [{ type: 'text', text: `工具调用 ${m.toolCallId} 返回的图片：` }, ...images]
+      const refs = m.toolReferences ?? []
+      const block = refs.length
+        ? {
+            type: 'tool_result',
+            tool_use_id: m.toolCallId,
+            content: refs.map((name) => ({ type: 'tool_reference', tool_name: name })),
+          }
+        : {
+            type: 'tool_result',
+            tool_use_id: m.toolCallId,
+            content:
+              typeof m.content === 'string' ? m.content : blocks.filter((b) => b.type !== 'image'),
+          }
+      // 同时包含文本与 tool_reference 的 tool_result 会被拒绝；说明文本放在同一 user 消息中后续的并列块。
+      const afterRefs: AnthropicBlock[] = refs.length
+        ? typeof m.content === 'string'
+          ? m.content
+            ? [{ type: 'text', text: m.content }]
+            : []
+          : blocks.filter((b) => b.type !== 'image')
         : []
+      const media: AnthropicBlock[] = [
+        ...afterRefs,
+        ...(images.length
+          ? [{ type: 'text', text: `工具调用 ${m.toolCallId} 返回的图片：` }, ...images]
+          : []),
+      ]
       const last = out[out.length - 1]
       if (last?.role === 'user' && Array.isArray(last.content) && last._toolBatch) {
         last.content.push(block)

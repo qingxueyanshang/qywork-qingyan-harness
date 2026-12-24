@@ -71,6 +71,45 @@ describe('一次对话请求的接口画像', () => {
     })
   })
 
+  test('仅自营云端的 Anthropic Messages 型号带原生延迟工具加载标记', () => {
+    const config = cfg({
+      providers: {
+        qywork: {
+          kind: 'anthropic_messages',
+          apiKey: 'qyd_x',
+          models: {
+            'qy-claude': {
+              kind: 'anthropic_messages',
+              group: { id: 'value', name: '自营分组' },
+            },
+            'qy-gpt': { kind: 'openai_responses', group: { id: 'value', name: '自营分组' } },
+            'qy-claude-3': {
+              kind: 'anthropic_messages',
+              group: { id: 'performance', name: '三方分组' },
+            },
+          },
+        },
+        自接: {
+          kind: 'anthropic_messages',
+          apiKey: 'sk-x',
+          models: { 'claude-opus-5-6': {} },
+        },
+      },
+    })
+    expect(profileOf(config, { provider: 'qywork', model: 'qy-claude' }).nativeToolDeferral).toBe(
+      true,
+    )
+    expect(
+      profileOf(config, { provider: 'qywork', model: 'qy-gpt' }).nativeToolDeferral,
+    ).toBeUndefined()
+    expect(
+      profileOf(config, { provider: 'qywork', model: 'qy-claude-3' }).nativeToolDeferral,
+    ).toBeUndefined()
+    expect(
+      profileOf(config, { provider: '自接', model: 'claude-opus-5-6' }).nativeToolDeferral,
+    ).toBeUndefined()
+  })
+
   test('同名、同地址的接口只按实际选中的接口标识决定网关上限，不按默认接口或型号判断', () => {
     const model = 'gpt-6.3-astra'
     const entry = {

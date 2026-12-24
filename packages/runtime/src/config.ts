@@ -513,6 +513,11 @@ export interface ResolvedModel {
   transport?: TransportCapabilities
   /** 接口下该模型标为已下架（`StoredModel.delisted`）。 */
   delisted?: true
+  /**
+   * 云端型号所属对话分组。只用于确定接口是否已核实支持原生延迟工具加载；
+   * 第三方接口与本地模型没有此字段。
+   */
+  group?: { id: string; name: string }
 }
 
 /**
@@ -735,6 +740,7 @@ export function resolveModel(cfg: QyConfig, model?: string | ModelRef): Resolved
     ...(provider.headers ? { headers: provider.headers } : {}),
     ...(declared?.effort ? { effort: declared.effort } : {}),
     ...(declared?.transport ? { transport: declared.transport } : {}),
+    ...(declared?.group ? { group: declared.group } : {}),
     ...(spec ? { spec } : {}),
     ...(declared?.delisted ? { delisted: true as const } : {}),
   }
@@ -770,6 +776,12 @@ export function resolvedProfile(stored: ResolvedModel): ProviderProfile {
     ...(stored.headers ? { headers: stored.headers } : {}),
     ...(stored.spec ? { spec: stored.spec } : {}),
     ...(stored.transport ? { transport: stored.transport } : {}),
+    // 首版只对已验证的自营云端 Claude（Anthropic Messages）渠道开启原生延迟工具加载；其他渠道保持现状。
+    ...(stored.provider === CLOUD_PROVIDER &&
+    stored.kind === 'anthropic_messages' &&
+    stored.group?.name === '自营分组'
+      ? { nativeToolDeferral: true as const }
+      : {}),
   }
 }
 

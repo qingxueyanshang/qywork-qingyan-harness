@@ -1040,3 +1040,111 @@ describe('离线报文字节、估算与四断点黄金校验', () => {
     )
   })
 })
+
+describe('Claude 原生延迟工具加载', () => {
+  async function sendNative(req: ChatRequest): Promise<Record<string, unknown>> {
+    bodies.length = 0
+    const adapter = buildAdapter({
+      kind: 'anthropic_messages',
+      apiKey: 'sk-offline-only',
+      model: req.model,
+      baseUrl: base,
+      nativeToolDeferral: true,
+    })
+    for await (const _ of adapter.stream(req)) {
+      // 请求体由本地服务记录。
+    }
+    return bodies[0]!
+  }
+
+  test('defer_loading 只标记延迟工具，缓存断点落在最后一个非延迟工具，工具引用按协议渲染', async () => {
+    const tools: ToolSchema[] = [
+      {
+        name: 'load_tool',
+        description: '读取按需工具的完整说明与参数定义。'.repeat(80),
+        parameters: { type: 'object', properties: {} },
+      },
+      {
+        name: 'notes',
+        description: '记笔记工具的完整说明。'.repeat(80),
+        parameters: {
+          type: 'object',
+          properties: { text: { type: 'string' } },
+          required: ['text'],
+        },
+        deferLoading: true,
+      },
+      {
+        name: 'read_file',
+        description: '读取工作区文件。',
+        parameters: { type: 'object', properties: { path: { type: 'string' } } },
+      },
+    ]
+    const req: ChatRequest = {
+      model: 'claude-opus-5-6',
+      system: [],
+      messages: [
+        { role: 'user', content: '加载 notes' },
+        {
+          role: 'assistant',
+          content: '',
+          toolCalls: [{ id: 'c1', name: 'load_tool', arguments: { names: ['notes'] } }],
+        },
+        {
+          role: 'tool',
+          toolCallId: 'c1',
+          content: '{"tool":"load_tool","status":"success","summary":"以下工具已加载：notes。"}',
+          toolReferences: ['notes'],
+          _toolReferenceTokens: 321,
+        },
+      ],
+      tools,
+      maxOutputTokens: 64,
+    }
+
+    const body = await sendNative(req)
+    const wireTools = body.tools as Record<string, unknown>[]
+    expect(wireTools.map((t) => t.name)).toEqual(['load_tool', 'notes', 'read_file'])
+    const deferred = wireTools.find((t) => t.name === 'notes')!
+    expect(deferred.defer_loading).toBe(true)
+    expect(deferred.cache_control).toBeUndefined()
+    const lastNonDeferred = wireTools.filter((t) => !t.defer_loading).at(-1)!
+    expect(lastNonDeferred.name).toBe('read_file')
+    expect(lastNonDeferred.cache_control).toEqual({ type: 'ephemeral' })
+
+    const messages = body.messages as { content: unknown }[]
+    const toolMessage = messages.at(-1)!
+    expect(toolMessage.content).toEqual([
+      {
+        type: 'tool_result',
+        tool_use_id: 'c1',
+        content: [{ type: 'tool_reference', tool_name: 'notes' }],
+      },
+      {
+        type: 'text',
+        text: '{"tool":"load_tool","status":"success","summary":"以下工具已加载：notes。"}',
+      },
+    ])
+    const prepared = await sendNative(req)
+    expect(prepared.model).toBe('claude-opus-5-6')
+  })
+
+  test('未声明原生能力时适配器不启用延迟加载', () => {
+    const spec = lookupModel('claude-opus-5-6', 'anthropic_messages')
+    const adapter = buildAdapter({
+      kind: 'anthropic_messages',
+      apiKey: 'sk-x',
+      model: spec.id,
+      baseUrl: base,
+    })
+    expect(adapter.supportsDeferredTools).toBeFalsy()
+    const nativeAdapter = buildAdapter({
+      kind: 'anthropic_messages',
+      apiKey: 'sk-x',
+      model: spec.id,
+      baseUrl: base,
+      nativeToolDeferral: true,
+    })
+    expect(nativeAdapter.supportsDeferredTools).toBe(true)
+  })
+})

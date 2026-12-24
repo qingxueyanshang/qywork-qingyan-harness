@@ -239,7 +239,10 @@ function schemaFeatures(
   if (cached && cached.length === tools.length) return cached.features
   let features: TextFeatureCounts | null = null
   try {
-    const json = JSON.stringify(wireToolsForVariant(tools, variant))
+    // Anthropic 的 defer_loading 工具不进入初始上下文，按实际初始可见的工具计数；
+    // 加载后的 tool_reference 展开另由消息上的 `_toolReferenceTokens` 计入。
+    const visible = variant === 'anthropic_messages' ? tools.filter((t) => !t.deferLoading) : tools
+    const json = JSON.stringify(wireToolsForVariant(visible, variant))
     features = json ? textFeatures(json) : null
   } catch {
     // 循环引用等情形返回 null，由上层按 0 处理，估算失败不应中断请求。

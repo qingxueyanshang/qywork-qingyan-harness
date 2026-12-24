@@ -112,6 +112,13 @@ export interface ProviderProfile {
   spec?: SpecOverride
   /** 当前「接口 × 模型」的传输校准，不写进全局模型目录。 */
   transport?: TransportCapabilities
+  /**
+   * 当前接口已核实支持 Anthropic 原生延迟工具加载：`defer_loading` 与 `tool_reference`。
+   *
+   * 由解析接口时写入，只覆盖已验证的渠道；缺省视为不支持。模型自身的能力仍以
+   * `ModelSpec.nativeToolDeferral` 为准，两者同时满足才启用。
+   */
+  nativeToolDeferral?: true
 }
 
 // ─────────────────────────────── 请求 ───────────────────────────────
@@ -174,6 +181,17 @@ export interface WireMessage {
    * 改变它会使其后的全部历史无法命中缓存。
    */
   tools?: ToolSchema[]
+  /**
+   * role='tool' 时，这条 `load_tool` 结果已加载的按需工具名。适配器按协议渲染为引用块：
+   * Anthropic 写入 `tool_result` 的 `tool_reference`，不把完整静态定义再写进文本。
+   * 仅由 Claude 原生延迟模式的装配生成，其他协议不会看到该字段。
+   */
+  toolReferences?: string[]
+  /**
+   * `toolReferences` 展开后的估算 token 数。仅用于内部计量（`estimateMessage`），适配器不发送。
+   * 数值按当前工具定义计算，供请求与上下文读数与实际展开后的占用对齐。
+   */
+  _toolReferenceTokens?: number
   /**
    * 思考正文。哪些协议、哪些轮次发送它由 `reasoningReplay`（`catalog.ts`）裁决；
    * DeepSeek 等兼容供应商在思考模式下要求带 tool_calls 的轮次回传思考正文，否则后续轮次返回 400。
@@ -363,6 +381,11 @@ export interface ToolSchema {
    * 形状校验，两者不一致。
    */
   strict?: boolean
+  /**
+   * Anthropic 原生延迟工具加载：定义随请求发送但不进入初始上下文，由 `load_tool` 的
+   * `tool_reference` 展开。只在 Claude 原生延迟模式的工具表中出现。
+   */
+  deferLoading?: true
 }
 
 // ─────────────────────────────── 流式事件 ───────────────────────────────
@@ -538,6 +561,8 @@ export interface LlmAdapter {
     /** 本地路径媒体超过该字节数时先上传并改用地址，请求中只带地址；缺省表示一律内联。 */
     mediaUploadAbove?: number
   }
+  /** 适配器是否启用 Anthropic 原生延迟工具加载。由模型与渠道能力同时满足时置为 true。 */
+  readonly supportsDeferredTools?: boolean
   stream(req: ChatRequest): AsyncGenerator<ProviderEvent, void, unknown>
 }
 

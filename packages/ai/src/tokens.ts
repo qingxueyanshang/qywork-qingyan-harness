@@ -458,6 +458,8 @@ export function estimateMessage(m: WireMessage, d: TokenDensity): number {
     total += estimateText(call.name, d) + estimateJson(call.arguments, d)
   }
   if (m.tools) total += estimateSchemas(m.tools, d)
+  // 延迟工具加载的引用展开按当前定义大小计入；字段只由本地装配写入，适配器不发送。
+  if (m._toolReferenceTokens) total += m._toolReferenceTokens
   return Math.ceil(total)
 }
 
@@ -469,7 +471,8 @@ export function estimateMessages(messages: readonly WireMessage[], d: TokenDensi
 
 /** 工具 schema：按序列化后的 JSON 计数。 */
 export function estimateSchemas(tools: readonly ToolSchema[], d: TokenDensity): number {
-  return tools.length ? estimateJson(tools, d) : 0
+  const visible = tools.filter((t) => !t.deferLoading)
+  return visible.length ? estimateJson(visible, d) : 0
 }
 
 /** 整个请求：冻结前缀 + 工具 schema + 全部消息。 */

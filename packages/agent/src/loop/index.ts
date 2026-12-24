@@ -16,7 +16,13 @@
  */
 
 import type { ChatRequest, WireMessage } from '@qywork/ai'
-import { estimateMessage, estimateMessages, ProviderError, reasoningReplay } from '@qywork/ai'
+import {
+  estimateMessage,
+  estimateMessages,
+  estimateSchemasForSpec,
+  ProviderError,
+  reasoningReplay,
+} from '@qywork/ai'
 import type { AgentEvent, ContextOmitted } from '@qywork/core'
 import { emptyOmitted, log, waitOrAbort } from '@qywork/core'
 import { stepStamp } from '../compaction.ts'
@@ -364,12 +370,26 @@ export class AgentLoop {
      */
     if (lastCall >= 0)
       assembledRaw[lastCall] = { ...assembledRaw[lastCall]!, cacheBreakpoint: true }
-    const tools = registry.schemas()
+    const nativeDeferred = adapter.supportsDeferredTools === true
+    const tools = nativeDeferred ? registry.nativeSchemas() : registry.schemas()
     const { projected, messages } = assembleMessages(assembledRaw, project, {
       caps: mediaCapabilitiesOf(adapter, run),
       replay: reasoningReplay(adapter.spec),
       envelope: envelopeHashOf({ model: adapter.spec.id, system, tools }, adapter.spec),
-      definitions: toolDefinitionsFor(adapter.spec, registry),
+      definitions: nativeDeferred ? null : toolDefinitionsFor(adapter.spec, registry),
+      nativeDeferred: nativeDeferred
+        ? {
+            registry,
+            definitionTokens: (name) => {
+              const tool = registry.get(name)
+              if (!tool?.deferred) return 0
+              return estimateSchemasForSpec(
+                [{ name: tool.name, description: tool.description, parameters: tool.parameters }],
+                adapter.spec,
+              )
+            },
+          }
+        : null,
     })
     return { system, tools, raw: assembledRaw, projected, messages }
   }

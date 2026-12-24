@@ -384,8 +384,11 @@ export interface ToolSpec {
    * 作为工具结果返回，执行前按完整定义核对参数（`execute`）。用于使用率低的工具：工具定义位于请求最前部、每次请求都携带。
    * `brief` 是面向模型的一句用途，写明何时需要该工具。`detail` 返回随定义一并读取的、依配置变化的内容
    * （生成工具的当前模型与参数表）；读取时按当前配置生成，没有时为 null。
+   *
+   * `external` 标记第三方工具（MCP、插件）：它们不参与 Claude 原生延迟加载，继续使用桩定义与文本定义，
+   * 因为其 schema 体量与对 `defer_loading` 的兼容性不在本仓库控制内。
    */
-  deferred?: { brief: string; detail?: (ctx: ToolContext) => string | null }
+  deferred?: { brief: string; detail?: (ctx: ToolContext) => string | null; external?: true }
   /**
    * 工具必需的端口。任一未提供时内置工具不注册：没有该能力时工具没有降级形态。
    * 缺失时仍能降级工作的端口不写在此处，工具经 `ctx.port` 取用并自行判空。
@@ -427,6 +430,10 @@ export function resolvePermissionEffect(
     : spec.permissionEffect
 }
 
+export function isNativeToolDeferred(spec: ToolSpec | undefined): boolean {
+  return spec?.deferred !== undefined && spec.deferred.external !== true
+}
+
 export function isParallelSafe(spec: ToolSpec, args: Record<string, unknown>): boolean {
   if (spec.parallelSafe === undefined) return false
   return typeof spec.parallelSafe === 'function' ? spec.parallelSafe(args) : spec.parallelSafe
@@ -437,6 +444,7 @@ export function isParallelSafe(spec: ToolSpec, args: Record<string, unknown>): b
 export class ToolRegistry {
   private readonly tools = new Map<string, ToolSpec>()
   private schemaCache: ToolSchema[] | null = null
+  private nativeSchemaCache: ToolSchema[] | null = null
 
   register(spec: ToolSpec): void {
     if (this.tools.has(spec.name)) {
@@ -445,6 +453,7 @@ export class ToolRegistry {
     validate(spec)
     this.tools.set(spec.name, spec)
     this.schemaCache = null
+    this.nativeSchemaCache = null
   }
 
   /** 校验整批替换内容后一次性提交，不得覆盖不属于本批的工具。 */
@@ -459,6 +468,7 @@ export class ToolRegistry {
     this.tools.clear()
     for (const [name, spec] of next) this.tools.set(name, spec)
     this.schemaCache = null
+    this.nativeSchemaCache = null
   }
 
   has(name: string): boolean {
@@ -497,6 +507,57 @@ export class ToolRegistry {
             },
       )
     return this.schemaCache
+  }
+
+  /**
+   * Claude 原生延迟模式的工具表。
+   *
+   * 内置按需工具发送完整定义并标记 `defer_loading`，由 `load_tool` 的 `tool_reference` 展开；
+   * 外部工具保持桩定义，因为它们的 schema 与 `defer_loading` 兼容性不由本仓库保证。
+   * 工具按名称排序，结果缓存至工具集变化；加载工具不改变本数组，缓存前缀因此稳定。
+   */
+  nativeSchemas(): ToolSchema[] {
+    if (this.nativeSchemaCache) return this.nativeSchemaCache
+    const ordered = [...this.tools.values()].sort((a, b) =>
+      a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+    )
+    const catalog = ordered
+      .filter(isNativeToolDeferred)
+      .map((t) => `${t.name}：${t.deferred!.brief}`)
+      .join('\n')
+    this.nativeSchemaCache = ordered.map((t) => {
+      if (t.name === 'load_tool' && catalog) {
+        return {
+          name: t.name,
+          description: `${t.description}\n当前按需工具（尚未加载，调用前先用 load_tool 读取完整定义）：\n${catalog}`,
+          parameters: t.parameters,
+          strict: t.strict !== false,
+        }
+      }
+      if (isNativeToolDeferred(t)) {
+        return {
+          name: t.name,
+          description: t.description,
+          parameters: t.parameters,
+          strict: false,
+          deferLoading: true,
+        }
+      }
+      return t.deferred
+        ? {
+            name: t.name,
+            description: `${t.deferred.brief}${DEFERRED_NOTE}`,
+            parameters: DEFERRED_PARAMETERS,
+            strict: false,
+          }
+        : {
+            name: t.name,
+            description: t.description,
+            parameters: t.parameters,
+            strict: t.strict !== false,
+          }
+    })
+    return this.nativeSchemaCache
   }
 
   /** 唯一执行入口。任何路径都不得绕过此处直接调用 spec.fn。 */

@@ -151,6 +151,11 @@ export interface ModelSpec {
    */
   additionalTools?: true
   /**
+   * Anthropic 原生延迟工具加载：按需工具以 `defer_loading` 随请求发送，加载后由 `tool_reference`
+   * 展开；模型侧的初始上下文不包含它们。只在 Anthropic Messages 协议上生效。
+   */
+  nativeToolDeferral?: true
+  /**
    * Responses 将顶层 instructions 放在可缓存前缀之后的型号，改用 input 首条 developer 消息承载系统指令。
    * https://developers.openai.com/api/docs/guides/prompt-caching#how-prefix-matching-works
    */
@@ -1103,6 +1108,8 @@ const CLAUDE_BASE = {
   reasoningEcho: 'none' as const,
   chatReasoningProtocol: 'standard' as const,
   chatToolSchema: 'native' as const,
+  // Anthropic Messages 的原生延迟工具加载能力；渠道是否支持另由 ProviderProfile 决定。
+  nativeToolDeferral: true as const,
   // 按实测填写，不引用 EFFORT_ORDER：引用它等于假定 Anthropic 支持今后新增的所有档位。
   effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] as EffortLevel[],
   outputLimitNote: true as const,
@@ -2768,10 +2775,11 @@ export function lookupModel(
   // 另一种协议下的行为。因此它是后备处理，不代表支持；需要准确规格时，在目录中
   // 为该协议单独添加条目。
   if (found) {
-    // 切换协议时不继承 Responses 的指令位置、工具条目、独立音频与客户端视频引用。
+    // 切换协议时不继承 Responses 的指令位置、工具条目、独立音频与客户端视频引用，也不继承 Claude 原生延迟加载。
     const {
       leadingDeveloperMessage: _developer,
       additionalTools: _responsesOnly,
+      nativeToolDeferral: _nativeDeferred,
       audio: _audio,
       ...constraints
     } = found

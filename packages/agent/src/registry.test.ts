@@ -317,3 +317,51 @@ describe('动作语义按参数解析，不按工具名推测', () => {
     expect(resolveAction(s, {})).toMatchObject({ object: '网页', target: 'tab_7' })
   })
 })
+
+describe('Claude 原生延迟模式工具表', () => {
+  function nativeRegistry(): ToolRegistry {
+    const r = new ToolRegistry()
+    r.register({ ...spec('load_tool'), description: '读取按需工具定义' })
+    r.register({ ...spec('read_file'), description: '读取文件' })
+    r.register({
+      ...spec('notes'),
+      description: '笔记工具的完整说明',
+      parameters: { type: 'object', properties: { text: { type: 'string' } } },
+      deferred: { brief: '记一条笔记' },
+    })
+    r.register({
+      ...spec('mcp__demo__ping'),
+      description: '外部 server 的完整说明',
+      deferred: { brief: '外部服务', external: true },
+    })
+    return r
+  }
+
+  test('内置按需工具发送完整定义并标记 deferLoading，外部工具保持桩定义', () => {
+    const r = nativeRegistry()
+    const normal = r.schemas()
+    expect(normal.find((t) => t.name === 'notes')?.deferLoading).toBeUndefined()
+    expect(normal.find((t) => t.name === 'notes')?.description).toContain('记一条笔记')
+
+    const native = r.nativeSchemas()
+    const notes = native.find((t) => t.name === 'notes')!
+    expect(notes.description).toBe('笔记工具的完整说明')
+    expect(notes.parameters).toEqual({ type: 'object', properties: { text: { type: 'string' } } })
+    expect(notes.deferLoading).toBe(true)
+    const external = native.find((t) => t.name === 'mcp__demo__ping')!
+    expect(external.description).toContain('外部服务')
+    expect(external.description).toContain('load_tool')
+    expect(external.deferLoading).toBeUndefined()
+    const loader = native.find((t) => t.name === 'load_tool')!
+    expect(loader.description).toContain('当前按需工具')
+    expect(loader.description).toContain('notes：记一条笔记')
+    expect(loader.description).not.toContain('mcp__demo__ping')
+  })
+
+  test('工具注册变化后原生工具表缓存失效', () => {
+    const r = nativeRegistry()
+    expect(r.nativeSchemas().find((t) => t.name === 'notes')?.deferLoading).toBe(true)
+    r.register({ ...spec('other'), description: '其他工具' })
+    expect(r.nativeSchemas().map((t) => t.name)).toContain('other')
+  })
+})
