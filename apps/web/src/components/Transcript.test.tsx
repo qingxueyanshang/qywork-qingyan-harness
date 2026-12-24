@@ -335,7 +335,7 @@ describe('会话流自动核对', () => {
     }
   })
 
-  test('思考中重连先收到空闲快照，收到本轮结束记录前保留小计且不显示核对', async () => {
+  test('思考中重连先收到空闲快照，收尾前后均保留小计且不显示核对', async () => {
     const { store, data, event, host, live, send, close } = await mount()
     try {
       data.cloud = first
@@ -364,11 +364,51 @@ describe('会话流自动核对', () => {
       event({ type: 'run.finished', runId: rid, usage: u, stopReason: 'completed' })
       await tick()
       expect(host.querySelector('.run-strip.done') === bar).toBe(true)
-      expect(amount()).toBe('正在核对')
+      expect(bar.textContent).not.toContain('正在核对')
+      expect(amount()).toBe('0.03 积分')
       data.cloud = { runs: { [rid]: 0.05 }, requests: { p1: 0.03, p2: 0.02 } }
       await tick(5000)
       expect(amount()).toBe('0.05 积分')
     } finally {
+      close()
+    }
+  })
+
+  test('切回已结束的会话，账本返回前不显示核对、其他会话小计或本机金额', async () => {
+    const { store, data, send, event, host, start, page, close } = await mount()
+    const ledger = Promise.withResolvers<void>()
+    const other = 'cv_other_charges'
+    const amount = () => host.querySelector('.run-cost')?.textContent
+    try {
+      const u = usage(70)
+      u.cost = 9
+      u.turns[0]!.costUsd = 9
+      data.cloud = first
+      event({ type: 'run.finished', runId: rid, usage: u, stopReason: 'completed' })
+      await tick()
+      expect(amount()).toBe('0.03 积分')
+
+      store.setState('activeConversation', other)
+      start('rn_other', other)
+      data.cloud = { runs: { rn_other: 0.02 }, requests: { p1: 0.02 } }
+      send(usage(90), 'rn_other', false, other)
+      await tick()
+      expect(amount()).toBe('0.02 积分')
+
+      data.cloud = first
+      data.hold = ledger.promise
+      data.page = page(u, true)
+      await store.selectConversation(id)
+      await tick(1000)
+      const bar = host.querySelector('.run-strip.done')!
+      expect(bar.textContent).toContain('命中 70.00%')
+      expect(bar.textContent).not.toContain('正在核对')
+      expect(amount()).toBeUndefined()
+      ledger.resolve()
+      await tick()
+      expect(amount()).toBe('0.03 积分')
+    } finally {
+      ledger.resolve()
       close()
     }
   })
@@ -638,7 +678,7 @@ describe('会话流自动核对', () => {
   })
 
   test('暂时无账本时流动条只保留同会话确认的金额，不使用本机旧金额', async () => {
-    const { store, data, start, send, fee, close } = await mount()
+    const { store, data, start, send, live, fee, close } = await mount()
     try {
       const local = usage(70)
       local.cost = 9
@@ -655,9 +695,10 @@ describe('会话流自动核对', () => {
       await tick()
       expect(fee()).toBe('0.03 积分')
       const other = 'cv_other_charges'
+      store.setState('activeConversation', other)
       start(rid, other)
       send(local, rid, false, other)
-      store.setState('activeConversation', other)
+      expect(live()?.textContent).toContain('命中 70.00%')
       expect(fee()).toBeUndefined()
       await tick()
       expect(fee()).toBeUndefined()

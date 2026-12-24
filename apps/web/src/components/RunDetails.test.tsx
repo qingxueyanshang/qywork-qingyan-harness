@@ -667,7 +667,8 @@ describe('运行页', () => {
       if (button.getAttribute('aria-expanded') !== 'true') button.click()
       await waitFor(() => !!host.querySelector('.run-req td[colspan]'), detail)
       expect(text('.run-money')).toBe('正在核对')
-      expect(text('.run-strip.done .run-cost')).toBe('正在核对')
+      expect(text('.run-strip.done .run-cost')).toBeUndefined()
+      expect(text('.run-strip.done')).not.toContain('正在核对')
       expect(text('.run-strip:not(.done)')).toContain('90.00%')
       expect(text('.run-a-cache .run-card-note')).toBe('正在核对')
       expect(text('.run-cause-value')).toBe('0')
@@ -863,7 +864,7 @@ describe('运行页', () => {
     '旧账本先返回',
     '用量先更新',
   ] as const) {
-    test(`${scenario}：读数条等本次账本返回后才同时显示金额和结算方式`, async () => {
+    test(`${scenario}：读数条等本次账本返回后才显示金额，等待期间不显示核对`, async () => {
       const store = await import('../lib/store/index.ts')
       const { USAGE_LOOKUP_MS } = await import('@qywork/core')
       const { render } = await import('solid-js/web')
@@ -950,7 +951,7 @@ describe('运行页', () => {
           earlier(stale)
           await new Promise((r) => requestAnimationFrame(r))
         }
-        expect(amount()).toBe('正在核对')
+        expect(amount()).toBeUndefined()
         if (scenario === '用量先更新') {
           store.setState('views', id, 'transcript', 0, 'run', 'usage', usage(false))
           earlier(stale)
@@ -959,7 +960,7 @@ describe('运行页', () => {
             () => `尚未发出终态查询：${host.innerHTML}`,
           )
           await new Promise((r) => requestAnimationFrame(r))
-          expect(amount()).toBe('正在核对')
+          expect(amount()).toBeUndefined()
         }
         if (scenario !== '用量先更新') {
           store.applyEvent({
@@ -980,12 +981,13 @@ describe('运行页', () => {
             () => reads.length > 0,
             () => host.innerHTML,
           )
-          expect(amount()).toBe('正在核对')
+          expect(amount()).toBeUndefined()
         }
       }
       for (let i = 0; i < (reopen ? 3 : 4); i++) {
         await new Promise((r) => requestAnimationFrame(r))
-        expect(amount()).toBe(reopen ? undefined : '正在核对')
+        expect(amount()).toBeUndefined()
+        expect(host.querySelector('.run-strip')?.textContent).not.toContain('正在核对')
       }
       const missing = scenario === '超时无金额'
       reads.shift()!({
@@ -1213,7 +1215,7 @@ describe('运行页', () => {
     })
   }
 
-  test('普通实报先于云端金额：已完成行、轮次和收尾条每帧直接从核对切换到实扣', async () => {
+  test('普通实报先于云端金额：面板显示核对，收尾条从已结算小计直接更新为实扣', async () => {
     const store = await import('../lib/store/index.ts')
     const { CLOUD_PROVIDER, USAGE_LOOKUP_MS } = await import('@qywork/core')
     const { render } = await import('solid-js/web')
@@ -1332,7 +1334,7 @@ describe('运行页', () => {
         ready() ? '0.0016 积分' : '正在核对',
       )
       expect(text('.run-money')).toBe(fee)
-      expect(text('.run-strip.done .run-cost')).toBe(fee)
+      expect(text('.run-strip.done .run-cost')).toBe(ready() ? '0.0033 积分' : '0.0017 积分')
       expect(text('.run-strip.done')).toContain('命中 97.26%')
       expect(text('tbody tr:nth-child(2) td:nth-child(6)')).toBe('—')
       expect(text('tbody tr:last-child td:nth-child(6)')).toBe('N/A')

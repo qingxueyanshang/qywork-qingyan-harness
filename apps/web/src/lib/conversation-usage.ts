@@ -1,4 +1,10 @@
-import { type ConversationUsageResponse, type RunUsage, USAGE_LOOKUP_MS } from '@qywork/core'
+import {
+  type ConversationUsageResponse,
+  formatCosts,
+  type RunUsage,
+  runCosts,
+  USAGE_LOOKUP_MS,
+} from '@qywork/core'
 import {
   type Accessor,
   createComputed,
@@ -191,7 +197,7 @@ export const UsageScope = createContext<Accessor<string | null>>(() => null)
 /** 旧的小计不代表新请求已结算；按尝试编号检查本轮是否仍缺金额。 */
 export function createRunAmount(
   usage: Accessor<RunUsage | null>,
-  surface: 'transcript' | 'panel',
+  surface: Accessor<'live' | 'done' | 'panel'>,
   scope = useContext(UsageScope),
 ) {
   const unpaid = (t: RunUsage['turns'][number]) => t.cloudAttemptId && t.costUsd === null
@@ -207,10 +213,18 @@ export function createRunAmount(
     const u = usage()
     if (!u) return null
     const wait = waiting()
-    // 同轮上一笔已经结算时，短暂等待新请求的金额不应清空已显示的小计。
-    if (wait === '' && u.turns.some((t) => t.cloudAttemptId && t.costUsd !== null))
-      return previous ?? ''
-    return wait ?? runAmount(u, surface === 'panel')
+    const mode = surface()
+    if (mode === 'panel') {
+      // 同轮上一笔已经结算时，短暂等待新请求的金额不应清空已显示的小计。
+      if (wait === '' && u.turns.some((t) => t.cloudAttemptId && t.costUsd !== null))
+        return previous ?? ''
+      return wait ?? runAmount(u, true)
+    }
+    // 会话结束不等于结算完成。切回会话时也只读取本轮已确认的小计，不沿用其他轮次的显示值。
+    if (mode === 'done' && wait === null) return runAmount(u, false)
+    if (mode === 'done' && wait === '—') return '—'
+    const costs = runCosts(u)
+    return Object.keys(costs).length ? formatCosts(costs) : null
   })
 }
 
