@@ -1,14 +1,14 @@
 /**
  * 覆盖 `index.ts` 的 `qy serve` 启动：就绪回执不被 Git 创建进程阻塞；`--credentials-stdin` 交付的凭据与上次退出信息
  * 被采用（后者经 `server/process-exit.ts` 解析、写入启动回收的轮次），且不出现在 serve 启动的子进程的环境中；
- * 凭据行缺失或不合法时以非零退出码结束。
+ * 凭据行缺失或不合法时以非零退出码结束；Windows 上服务与执行命令的进程使用独立的调度优先级。
  */
 
 import { expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { constants, getPriority, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { NATIVE_DESKTOP_PATH, NATIVE_HOST_KEY_HEADER } from '@qywork/core'
 import {
@@ -103,7 +103,12 @@ test('Git 创建进程被阻塞时，serve 仍交付就绪回执并响应 HTTP',
       signal: AbortSignal.timeout(2000),
     })
     expect(response.status).toBe(200)
-    expect(Number(await readFile(blocked, 'utf8'))).not.toBe(proc.pid)
+    const runnerPid = Number(await readFile(blocked, 'utf8'))
+    expect(runnerPid).not.toBe(proc.pid)
+    if (process.platform === 'win32') {
+      expect(getPriority(proc.pid)).toBe(constants.priority.PRIORITY_ABOVE_NORMAL)
+      expect(getPriority(runnerPid)).toBe(constants.priority.PRIORITY_NORMAL)
+    }
     expect(proc.exitCode).toBeNull()
     const log = await readFile(join(home, 'logs', 'qy.log'), 'utf8')
     expect(log).toContain('next=就绪')

@@ -14,6 +14,7 @@
  */
 
 import { mkdir } from 'node:fs/promises'
+import { constants, getPriority, setPriority } from 'node:os'
 import { join, resolve } from 'node:path'
 import { isatty } from 'node:tty'
 import { Ports, provide } from '@qywork/agent'
@@ -423,6 +424,19 @@ async function runServe(args: string[]): Promise<number> {
    * 安装后是脚本目录中的 `index.js`。
    */
   setCommandRunner(startCommandRunner([process.execPath, Bun.main, 'runner']))
+  // Windows 可能将无窗口的服务与计算任务调度到同一组能效核。仅提升默认优先级的服务，不改命令及其后代。
+  if (process.platform === 'win32') {
+    try {
+      if (getPriority() === constants.priority.PRIORITY_NORMAL) {
+        setPriority(constants.priority.PRIORITY_ABOVE_NORMAL)
+      }
+    } catch (err) {
+      log.warn(
+        'serve',
+        `无法调整本地服务优先级：${err instanceof Error ? err.message : String(err)}`,
+      )
+    }
+  }
   startupStage('启动服务')
 
   // 任务运行期间阻止系统睡眠、按定时任务唤醒系统。不按是否由桌面外壳启动区分：经局域网连接的客户端发起的任务同样需要。

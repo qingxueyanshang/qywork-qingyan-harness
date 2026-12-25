@@ -263,27 +263,32 @@ export async function listTree(dir: string, relPath: string, depth: number): Pro
   return walk(dir, relPath, depth)
 }
 
+/** 同批提交文件属性查询，避免逐项等待线程调度。子目录在本批完成后展开，并发量不随目录深度增长。 */
+const TREE_STAT_BATCH = 128
+
 async function walk(dir: string, rel: string, depth: number): Promise<FileNode[]> {
   const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
   const out: FileNode[] = []
 
-  for (const e of entries) {
-    const abs = join(dir, e.name)
-    const info = await stat(abs).catch(() => null)
-    if (!info) continue
-
-    const path = toPosix(join(rel, e.name))
-    const node: FileNode = {
-      name: e.name,
-      path,
-      kind: e.isDirectory() ? 'dir' : 'file',
-      size: info.size,
-      mtime: info.mtimeMs,
+  for (let i = 0; i < entries.length; i += TREE_STAT_BATCH) {
+    const batch = entries.slice(i, i + TREE_STAT_BATCH)
+    const stats = await Promise.all(batch.map((e) => stat(join(dir, e.name)).catch(() => null)))
+    for (const [j, e] of batch.entries()) {
+      const info = stats[j]
+      if (!info) continue
+      const path = toPosix(join(rel, e.name))
+      const node: FileNode = {
+        name: e.name,
+        path,
+        kind: e.isDirectory() ? 'dir' : 'file',
+        size: info.size,
+        mtime: info.mtimeMs,
+      }
+      if (e.isDirectory() && depth > 1) {
+        node.children = await walk(join(dir, e.name), path, depth - 1)
+      }
+      out.push(node)
     }
-    if (e.isDirectory() && depth > 1) {
-      node.children = await walk(abs, path, depth - 1)
-    }
-    out.push(node)
   }
 
   // 目录在前，同类按名称排序，与资源管理器、编辑器的惯例一致。

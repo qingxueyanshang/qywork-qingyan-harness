@@ -118,6 +118,30 @@ describe('文件树', () => {
     expect(nodes.find((n) => n.name === 'src')?.children?.map((c) => c.name)).toEqual(['main.ts'])
   })
 
+  test('跨批次读取保留目录层级、排序与每个文件的属性', async () => {
+    const dir = await workspace()
+    const expected = []
+    for (let i = 0; i < 263; i++) {
+      const name = `文件${i}.txt`
+      const abs = join(dir, 'src', name)
+      await writeFile(abs, 'x'.repeat(i))
+      expected.push({
+        name,
+        path: `src/${name}`,
+        kind: 'file' as const,
+        size: i,
+        mtime: (await stat(abs)).mtimeMs,
+      })
+    }
+    await mkdir(join(dir, 'src', 'empty'))
+    const nodes = await listTree(dir, '', 3)
+    const children = nodes.find((n) => n.name === 'src')!.children!
+    expect(children[0]).toMatchObject({ kind: 'dir', path: 'src/empty', children: [] })
+    expect(children.filter((n) => n.name.endsWith('.txt'))).toEqual(
+      expected.sort((a, b) => a.name.localeCompare(b.name)),
+    )
+  })
+
   /** 达到 depth 后不再展开，也不展开为空数组：空数组会使界面渲染出一个虚假的空目录。 */
   test('depth=1 时目录没有 children 字段', async () => {
     const nodes = await listTree(...(await root()), 1)
