@@ -282,7 +282,7 @@ function providerErrorField(err: unknown, key: string): string | null {
  * `hit your usage limit`：ChatGPT（Codex）的账号用量限额用尽（5 小时 / 周窗口，原文后接 `try again at …`）。
  */
 export function quotaExhausted(message: string): boolean {
-  return /exceeded your current quota|hit your usage limit|insufficient (?:quota|credit|balance)|credit balance|billing hard limit|not enough credits|free allocated quota exceeded|voice-clone voice limit exceeded|bill is overdue|budget configured in budget management has been exhausted|account is in good standing|outstanding balance|reached your specified (?:workspace )?api usage limits|额度不足|余额不足|余额耗尽|余额已用完|欠费|需要充值/i.test(
+  return /exceeded your current quota|hit your usage limit|insufficient (?:quota|credit|(?:account )?balance)|credit balance|billing hard limit|not enough credits|free allocated quota exceeded|voice-clone voice limit exceeded|bill is overdue|budget configured in budget management has been exhausted|account is in good standing|outstanding balance|reached your specified (?:workspace )?api usage limits|额度不足|余额不足|余额耗尽|余额已用完|欠费|需要充值/i.test(
     message,
   )
 }

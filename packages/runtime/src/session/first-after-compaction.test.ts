@@ -6,8 +6,10 @@ import { join } from 'node:path'
 import { lookupModel } from '@qywork/ai'
 import type { AgentEvent } from '@qywork/core'
 import {
+  appendStep,
   ContentStore,
   createConversation,
+  createRun,
   getConversation,
   latestAnchoredProviderRequest,
   latestSentProviderRequest,
@@ -75,10 +77,36 @@ async function fixture() {
     },
   })
   const last = () => latestSentProviderRequest(store, cv.id)
-  function compact() {
+  function compact(reasonCode?: string) {
     const sent = last()
+    const revision = (getConversation(store, cv.id)!.compactionManifest?.revision ?? 0) + 1
+    if (reasonCode) {
+      const run = createRun(store, {
+        conversationId: cv.id,
+        workspaceId: workspace.id,
+        provider: 'p',
+        model,
+        clientRequestId: 'idle',
+        userMessageId: null,
+        messageIdUpperBound: null,
+        contextSnapshot: [],
+      })
+      appendStep(store, {
+        runId: run.id,
+        seq: 1,
+        kind: 'compaction',
+        payload: {
+          kind: 'compaction',
+          phase: 'done',
+          manifestRevision: revision,
+          compactedMessages: 1,
+          summarized: false,
+          reasonCode,
+        },
+      })
+    }
     setCompactionManifest(store, cv.id, {
-      revision: (getConversation(store, cv.id)!.compactionManifest?.revision ?? 0) + 1,
+      revision,
       createdAt: sent?.sentAt ?? Date.now(),
       summaries: [],
       compactedMessageCount: 1,
@@ -142,6 +170,29 @@ async function fixture() {
     },
   }
 }
+
+test('闲时摘要失败后的收纳保留估算，跨轮被拒再继续时不重复补做摘要', async () => {
+  const f = await fixture()
+  try {
+    f.compact('summary_error')
+    const rejected = await f.ask('文'.repeat(155_000), 'reject')
+    expect(rejected.compacted).toBe(false)
+    expect(rejected.rows[0]?.purpose).toBe('turn')
+    expect(rejected.rows[0]?.status).toBe('rejected')
+    const next = await f.ask('继续', 'missing')
+    expect(next.status).toBe('done')
+    expect(next.compacted).toBe(false)
+    expect(next.posts).toBe(1)
+    const row = next.rows[0]!
+    expect(row.occupancyTokens).toBeGreaterThan(150_000)
+    expect(row.occupancyTokens).toBe(row.measuredInputTokens + 5000)
+    f.compact()
+    const complete = await f.ask('文'.repeat(155_000), 'missing')
+    expect(complete.compacted).toBe(true)
+  } finally {
+    await f.close()
+  }
+})
 
 for (const mode of ['missing', 'deferred', 'actual'] as const) {
   test(`重建 Session 后已完成的压后主请求不再受首笔限制：${mode}`, async () => {

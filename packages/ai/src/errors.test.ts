@@ -655,6 +655,9 @@ describe('按用户的下一步动作分类', () => {
     const openai = classifyProviderError(P, http(403, 'insufficient balance'))
     expect(openai.code).toBe('insufficient_quota')
     expect(openai.message).toBe('HTTP 403 禁止访问：insufficient balance')
+    expect(classifyProviderError(P, http(403, 'Insufficient account balance')).code).toBe(
+      'insufficient_quota',
+    )
     const denied = classifyProviderError(P, http(403, 'You do not have access to this model'))
     expect(denied.code).toBe('auth_failed')
     expect(denied.message).toBe('HTTP 403 禁止访问：You do not have access to this model')

@@ -119,15 +119,12 @@ export class RunState {
   /** 来自压缩 manifest 的估算基准，不冒充 provider 真值。 */
   contextEstimate: RunInput['contextEstimate']
   /**
-   * 压后首个请求是否尚未完成：压缩生效时置为 true，该请求被 provider 正常接受并完成响应后置为 false
+   * 压后首个请求是否尚未完成：压缩成功时置为 true，该请求被 provider 正常接受并完成响应后置为 false
    * （`turn-end.ts` 的 `settleResponse`）；被拒绝、出错或中断的请求不清除。
    */
   pendingFirstAfterCompaction = false
-  /**
-   * 本 run 最近一次压缩未完成摘要的原因（压缩端口给出的原文，没有原文时为空串）；摘要已完成、无需摘要或尚未压缩时为 null。
-   * 压后首个请求超过硬顶而不发送时，报错据此写明原因。
-   */
-  summaryShortfall: string | null = null
+  /** 摘要失败后，本轮持续超过软阈值时不在每次工具调用前后重复请求摘要。 */
+  summaryFailed = false
   /** 本会话上一笔已发送主请求的协议前缀指纹；同一 run 内保留内存逐条哈希，跨 run 由 RunInput 注入。 */
   lastWirePrefix: PreviousWirePrefix | null
 

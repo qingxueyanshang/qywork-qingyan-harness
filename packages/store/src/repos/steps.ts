@@ -21,6 +21,24 @@ import { readJson, type Store, writeJson } from '../db.ts'
 import type { StepRow } from '../rows.ts'
 import { hasImageBytes, storeToolImages } from '../tool-images.ts'
 
+/** 按当前投影的修订号查找压缩结果。未写入投影的后续尝试不改变本次结果。 */
+export function compactionForRevision(
+  store: Store,
+  conversationId: ConversationId,
+  revision: number,
+) {
+  const row = store.db
+    .query<{ payload: string }, [string, number]>(
+      `SELECT s.payload FROM runs r JOIN steps s ON s.run_id = r.id
+       WHERE r.conversation_id = ? AND s.kind = 'compaction'
+         AND json_extract(s.payload, '$.manifestRevision') = ?
+       ORDER BY r.created_at DESC LIMIT 1`,
+    )
+    .get(conversationId, revision)
+  const payload = readJson<StepPayload | null>(row?.payload ?? null, null, 'steps.payload')
+  return payload?.kind === 'compaction' ? payload : null
+}
+
 export function appendStep(
   store: Store,
   input: {

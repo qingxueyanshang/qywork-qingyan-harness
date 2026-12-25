@@ -143,6 +143,10 @@ export async function* driveLoop(
     // 本轮的生成花费附加到 usage：读数条与「运行」面板按 `runCosts` 将其与模型花费合并显示。
     // 下面记账使用的 `ev.usage` 仍只含模型调用部分。
     const spends = session.mediaSpends.get(run.id)
+    if (ev.type === 'compaction' && ev.message) {
+      yield { ...ev, message: redactSecrets(ev.message, collectSecrets(session.opts.config)) }
+      continue
+    }
     const out =
       ev.type === 'run.retrying' && ev.reason
         ? { ...ev, reason: redactSecrets(ev.reason, collectSecrets(session.opts.config)) }

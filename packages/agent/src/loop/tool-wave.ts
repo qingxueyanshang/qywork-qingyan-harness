@@ -57,11 +57,13 @@ export async function* executeCalls(
     const deliveryLimit = run.firstAfterCompaction()
       ? Math.min(limit, COMPACTION_HARD_CAP_TOKENS)
       : limit
-    openBatchBudget(
-      ctx.state,
-      (deliveryLimit - reading.occupancy) * reading.scale,
-      Math.floor(tailRetain(run.threshold) / 2),
-    )
+    const reserve = Math.floor(tailRetain(run.threshold) / 2)
+    // 摘要失败且仍超过软阈值时，工具可用本批预留量，不得耗尽窗口。
+    const room =
+      run.summaryFailed && reading.occupancy >= limit
+        ? Math.min(reserve, run.threshold.contextWindow - reading.occupancy - 1)
+        : deliveryLimit - reading.occupancy
+    openBatchBudget(ctx.state, room * reading.scale, reserve)
   }
 
   /*

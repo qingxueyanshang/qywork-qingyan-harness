@@ -623,6 +623,8 @@ export interface CompactionEvent {
   /** `phase='done'` 专有：摘要线随之前移（true），或只收纳了工具正文（false）。 */
   summarized?: boolean
   reasonCode?: string
+  /** 失败详情，与压缩步骤保存的脱敏原文一致。 */
+  message?: string
 }
 
 // ─────────────────────────────── 工作区实时性 ───────────────────────────────

@@ -22,11 +22,19 @@ function compactionProgress(run: RunState, stepSeq: number, stage: CompactionSta
   return { type: 'compaction', runId: run.input.runId, stepSeq, phase: 'started', stage }
 }
 
-/** 压缩结果中摘要未完成的原因，见 `RunState.summaryShortfall`。没有 `reasonCode` 的只收纳结果无需摘要，不计为未完成。 */
-function shortfallOf(outcome: CompactionOutcome): string | null {
-  if (outcome.status === 'failed') return outcome.message
-  if (outcome.status !== 'compacted' || outcome.summarized || !outcome.reasonCode) return null
-  return outcome.message ?? ''
+function compactionMessage(outcome: CompactionOutcome) {
+  return 'message' in outcome && outcome.message ? { message: outcome.message } : {}
+}
+
+/** 收纳结果始终用于计量；只有压缩成功（含无需摘要的收纳）才启用首笔限制。 */
+function applyProjection(
+  run: RunState,
+  outcome: Extract<CompactionOutcome, { status: 'compacted' }>,
+) {
+  run.anchor = null
+  run.contextEstimate = outcome.manifest.contextAfter
+  run.summaryFailed = !!outcome.reasonCode
+  run.pendingFirstAfterCompaction = !run.summaryFailed
 }
 
 /**
@@ -107,9 +115,8 @@ export async function* compactBeforeTools(
 /**
  * 发送前与执行工具前按同一阈值检查。请求体超限时使用同一压缩端口，不受 token 触发比例限制。
  *
- * 压后首个请求超过 `COMPACTION_HARD_CAP_TOKENS` 时同样压缩：上一次压缩的摘要未完成时只收纳了工具正文，
- * 占用可能低于软阈值却超过硬顶。只按软阈值判定时不再压缩，`sendTurn` 每次都不发送，会话无法自行恢复。
- * 此时端口按 `recovery` 执行：`automatic` 在占用低于软阈值时不压缩。
+ * 成功压缩后首次发送的完整请求可能因新增输入超出硬顶。此时按 `recovery` 执行，
+ * 摘要失败时保留已有投影，后续按模型窗口判断是否仍能发送。
  */
 async function* compactOverSoftLimit(
   host: LoopHost,
@@ -127,7 +134,11 @@ async function* compactOverSoftLimit(
   const { occupancy } = at
   const limit = softLimit(run.threshold)
   const overCap = run.firstAfterCompaction() && occupancy > COMPACTION_HARD_CAP_TOKENS
-  if (occupancy < limit && !overCap && !at.bodyOverflow) return 'unchanged'
+  if (occupancy < limit) run.summaryFailed = false
+  if (!at.bodyOverflow && !overCap) {
+    if (occupancy < limit || (run.summaryFailed && occupancy < adapter.spec.contextWindow))
+      return 'unchanged'
+  }
 
   run.compactedAt = run.transcript.length
   log.info('agent', '触发压缩', {
@@ -177,7 +188,6 @@ async function* compactOverSoftLimit(
     run.stopReason = 'user_interrupt'
     return 'interrupted'
   }
-  run.summaryShortfall = shortfallOf(outcome)
   if (outcome.status === 'compacted') {
     markCompacted(run.ctx.state)
     persist.recordCompaction(input.runId, stepSeq, {
@@ -185,7 +195,7 @@ async function* compactOverSoftLimit(
       occupancy,
       estimatedOccupancy: at.estimated,
       contextWindow: adapter.spec.contextWindow,
-      ...('message' in outcome && outcome.message ? { message: outcome.message } : {}),
+      ...compactionMessage(outcome),
       phase: 'done',
       ...compactionRecordOf(outcome.manifest),
       summarized: outcome.summarized,
@@ -197,6 +207,7 @@ async function* compactOverSoftLimit(
       stepSeq,
       phase: 'done',
       manifest: outcome.manifest,
+      ...compactionMessage(outcome),
       summarized: outcome.summarized,
       ...(outcome.reasonCode ? { reasonCode: outcome.reasonCode } : {}),
     }
@@ -210,15 +221,16 @@ async function* compactOverSoftLimit(
      * 此处不应用信封修正（`RunState.rebaseAnchor`）：压缩替换的是消息侧的主要部分，
      * 头部修正只覆盖信封的三项，修正后的数值仍是折叠前的数值。
      */
-    run.anchor = null
-    run.contextEstimate = outcome.manifest.contextAfter
-    run.pendingFirstAfterCompaction = true
+    applyProjection(run, outcome)
     // 压缩修改的是投影，必须重新装配：发送旧请求会使本次压缩无效。
     turn.req = host.buildRequest(run)
     turn.breakdown = breakdownOf(turn.req, density, adapter.spec)
     return 'compacted'
   } else {
-    // 无法压缩不是致命错误：照常发送，由 provider 判定。
+    if (outcome.status === 'failed') {
+      run.summaryFailed = true
+      run.pendingFirstAfterCompaction = false
+    }
     // **skipped 与 failed 分开报告**：「没有可压缩的内容」不是失败，
     // 将其记为压缩失败会报告一个并不存在的故障。
     const phase = outcome.status === 'skipped' ? 'skipped' : 'failed'
@@ -227,7 +239,7 @@ async function* compactOverSoftLimit(
       occupancy,
       estimatedOccupancy: at.estimated,
       contextWindow: adapter.spec.contextWindow,
-      ...('message' in outcome && outcome.message ? { message: outcome.message } : {}),
+      ...compactionMessage(outcome),
       phase,
       manifestRevision: 0,
       compactedMessages: 0,
@@ -238,6 +250,7 @@ async function* compactOverSoftLimit(
       runId: input.runId,
       stepSeq,
       phase,
+      ...compactionMessage(outcome),
       reasonCode: outcome.reasonCode,
     }
   }
@@ -360,7 +373,7 @@ export async function* recoverFromOverflow(
         occupancy: cap.reportedInputTokens ?? run.occupancyOf(turn.req),
         estimatedOccupancy: sizeBefore,
         contextWindow: adapter.spec.contextWindow,
-        ...('message' in outcome && outcome.message ? { message: outcome.message } : {}),
+        ...compactionMessage(outcome),
         phase: 'done',
         ...compactionRecordOf(outcome.manifest),
         summarized: outcome.summarized,
@@ -372,14 +385,12 @@ export async function* recoverFromOverflow(
         stepSeq,
         phase: 'done',
         manifest: outcome.manifest,
+        ...compactionMessage(outcome),
         summarized: outcome.summarized,
         ...(outcome.reasonCode ? { reasonCode: outcome.reasonCode } : {}),
       }
       run.compactedAt = transcript.length
-      run.anchor = null
-      run.contextEstimate = outcome.manifest.contextAfter
-      run.pendingFirstAfterCompaction = true
-      run.summaryShortfall = shortfallOf(outcome)
+      applyProjection(run, outcome)
       // 用压缩后的计量基准重新计算输出上限，避免沿用被拒请求的占用。
       turn.req = host.buildRequest(run)
       turn.breakdown = breakdownOf(turn.req, density, adapter.spec)
@@ -398,7 +409,7 @@ export async function* recoverFromOverflow(
     occupancy: cap.reportedInputTokens ?? run.occupancyOf(turn.req),
     estimatedOccupancy: sizeBefore,
     contextWindow: adapter.spec.contextWindow,
-    ...('message' in outcome && outcome.message ? { message: outcome.message } : {}),
+    ...compactionMessage(outcome),
     phase,
     // 请求未变小时 manifest 已改写，记录其实际修订号与边界。
     ...(outcome.status === 'compacted'
@@ -406,7 +417,14 @@ export async function* recoverFromOverflow(
       : { manifestRevision: 0, compactedMessages: 0 }),
     reasonCode,
   })
-  yield { type: 'compaction', runId: input.runId, stepSeq, phase, reasonCode }
+  yield {
+    type: 'compaction',
+    runId: input.runId,
+    stepSeq,
+    phase,
+    reasonCode,
+    ...compactionMessage(outcome),
+  }
   attempt.recordDecision('context_compaction_failed')
   throw err
 }
@@ -474,7 +492,7 @@ export async function* recoverFromDroppedInput(
         occupancy,
         estimatedOccupancy: sizeBefore,
         contextWindow: adapter.spec.contextWindow,
-        ...('message' in outcome && outcome.message ? { message: outcome.message } : {}),
+        ...compactionMessage(outcome),
         phase: 'done',
         ...compactionRecordOf(outcome.manifest),
         summarized: outcome.summarized,
@@ -486,14 +504,12 @@ export async function* recoverFromDroppedInput(
         stepSeq,
         phase: 'done',
         manifest: outcome.manifest,
+        ...compactionMessage(outcome),
         summarized: outcome.summarized,
         ...(outcome.reasonCode ? { reasonCode: outcome.reasonCode } : {}),
       }
       run.compactedAt = transcript.length
-      run.anchor = null
-      run.contextEstimate = outcome.manifest.contextAfter
-      run.pendingFirstAfterCompaction = true
-      run.summaryShortfall = shortfallOf(outcome)
+      applyProjection(run, outcome)
       return 'recovered'
     }
   }
@@ -504,13 +520,20 @@ export async function* recoverFromDroppedInput(
     occupancy,
     estimatedOccupancy: sizeBefore,
     contextWindow: adapter.spec.contextWindow,
-    ...('message' in outcome && outcome.message ? { message: outcome.message } : {}),
+    ...compactionMessage(outcome),
     phase,
     ...(outcome.status === 'compacted'
       ? compactionRecordOf(outcome.manifest)
       : { manifestRevision: 0, compactedMessages: 0 }),
     reasonCode,
   })
-  yield { type: 'compaction', runId: input.runId, stepSeq, phase, reasonCode }
+  yield {
+    type: 'compaction',
+    runId: input.runId,
+    stepSeq,
+    phase,
+    reasonCode,
+    ...compactionMessage(outcome),
+  }
   return 'failed'
 }

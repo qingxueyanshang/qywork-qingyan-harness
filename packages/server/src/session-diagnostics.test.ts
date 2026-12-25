@@ -398,12 +398,10 @@ test('摘要被拒后仍保留原生错误、请求参数、降级原因，导�
       failedRequestsWithoutDiagnostics: [],
       requestsWithoutConfiguration: 0,
     })
-    expect(
-      events.some(
-        (ev) =>
-          ev.type === 'compaction' && ev.phase === 'done' && ev.reasonCode === 'summary_error',
-      ),
-    ).toBe(true)
+    expect(events.find((ev) => ev.type === 'compaction' && ev.phase === 'done')).toMatchObject({
+      reasonCode: 'summary_error',
+      message: run.steps[0].payload.message,
+    })
   } finally {
     store.close()
     await provider.stop(true)

@@ -1140,6 +1140,7 @@ async function compactReserved(
     })
     const phase =
       outcome.status === 'compacted' ? 'done' : outcome.status === 'skipped' ? 'skipped' : 'failed'
+    const message = 'message' in outcome && outcome.message ? clean(outcome.message) : undefined
     recordCompactionStep(deps.store, runId, stepSeq, {
       kind: 'compaction',
       phase,
@@ -1149,7 +1150,7 @@ async function compactReserved(
       ...('reasonCode' in outcome ? { reasonCode: outcome.reasonCode } : {}),
       // 与下方广播的事件取同一原因码：刷新后从记录重建的条目与实时条目一致。
       ...(outcome.status === 'aborted' ? { reasonCode: 'aborted' } : {}),
-      ...('message' in outcome && outcome.message ? { message: clean(outcome.message) } : {}),
+      ...(message ? { message } : {}),
       trigger: recordTrigger,
       occupancy: panel.total,
       estimatedOccupancy: panel.measured,
@@ -1171,7 +1172,7 @@ async function compactReserved(
             : 'done',
       stopReason,
       ...('reasonCode' in outcome ? { errorCode: outcome.reasonCode } : {}),
-      ...('message' in outcome && outcome.message ? { errorMessage: clean(outcome.message) } : {}),
+      ...(message ? { errorMessage: message } : {}),
     })
     if (outcome.status === 'compacted') {
       emit({
@@ -1181,6 +1182,7 @@ async function compactReserved(
         phase: 'done',
         manifest: outcome.manifest,
         summarized: outcome.summarized,
+        ...(message ? { message } : {}),
         ...(outcome.reasonCode ? { reasonCode: outcome.reasonCode } : {}),
       })
       // 手动压缩后没有下一次 request_prepared 事件，必须从刚落库的同一份 manifest
@@ -1210,7 +1212,14 @@ async function compactReserved(
       // 「没有可压缩的内容」不是失败：用户点击了按钮，必须有反馈，但不能报错。
       emit({ type: 'compaction', runId, stepSeq, phase: 'skipped', reasonCode: outcome.reasonCode })
     } else {
-      emit({ type: 'compaction', runId, stepSeq, phase: 'failed', reasonCode: outcome.reasonCode })
+      emit({
+        type: 'compaction',
+        runId,
+        stepSeq,
+        phase: 'failed',
+        reasonCode: outcome.reasonCode,
+        ...(message ? { message } : {}),
+      })
     }
     const reason =
       'reasonCode' in outcome && outcome.reasonCode ? { reasonCode: outcome.reasonCode } : {}
@@ -1232,7 +1241,7 @@ async function compactReserved(
         runId,
         ...reason,
         ...(outcome.status === 'aborted' ? { reasonCode: 'aborted' } : {}),
-        message: outcome.status === 'aborted' ? '压缩已中断' : clean(outcome.message ?? '压缩失败'),
+        message: outcome.status === 'aborted' ? '压缩已中断' : (message ?? '压缩失败'),
       },
     }
   } catch (err) {
@@ -1263,6 +1272,7 @@ async function compactReserved(
       stepSeq,
       phase: 'failed',
       reasonCode,
+      message,
     })
     return { stopReason: 'provider_error', receipt: { ok: false, runId, reasonCode, message } }
   } finally {

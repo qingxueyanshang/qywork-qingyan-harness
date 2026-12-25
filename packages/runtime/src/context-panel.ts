@@ -58,6 +58,7 @@ import type {
 } from '@qywork/core'
 import { CLOUD_PROVIDER, emptyBreakdown, emptyOmitted, reconcileBreakdown } from '@qywork/core'
 import {
+  compactionForRevision,
   conversationRejectsImages,
   getConversation,
   latestAnchoredProviderRequest,
@@ -185,6 +186,11 @@ export function contextBasis(store: Store, conversationId: ConversationId, model
         ? sent
         : latestSentProviderRequest(store, conversationId, 'received')
     pendingFirstAfterCompaction = !received || !currentProjection(received)
+  }
+  // 摘要失败后保留收纳结果的计量基准，但不对其施加成功压缩的首笔限制。
+  if (pendingFirstAfterCompaction && manifest) {
+    const record = compactionForRevision(store, conversationId, manifest.revision)
+    if (record?.reasonCode) pendingFirstAfterCompaction = false
   }
   return { sent, anchored, compacted, staleProjection, pendingFirstAfterCompaction }
 }

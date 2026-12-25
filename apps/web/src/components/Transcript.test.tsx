@@ -54,6 +54,72 @@ test('压缩提示只有原文和后置进度条，阶段变化不增加说明�
   }
 })
 
+test('压缩行区分收纳与失败，显示简短原因并保留悬停全文', async () => {
+  const { render } = await import('solid-js/web')
+  const { TranscriptRows } = await import('./transcript/TranscriptRows.tsx')
+  const { Tooltip } = await import('./Tooltip.tsx')
+  const account = 'HTTP 403 禁止访问：Insufficient account balance'
+  const cases = [
+    ['done', 'summary_error', account, '上下文已收纳，摘要失败：接口余额不足'],
+    ['done', 'insufficient_quota', account, '上下文已收纳，摘要失败：接口余额不足'],
+    ['done', 'summary_error', '请求超时，120 秒未收到响应', '上下文已收纳，摘要失败：请求超时'],
+    [
+      'done',
+      'summary_error',
+      'HTTP 400 请求无效：请求内容触发安全策略，已被拦截',
+      '上下文已收纳，摘要失败：请求触发安全策略',
+    ],
+    ['failed', 'insufficient_quota', account, '压缩失败：接口余额不足'],
+    ['failed', 'auth_failed', 'HTTP 401 未授权：Invalid API key', '压缩失败：身份验证或授权失败'],
+    ['done', undefined, undefined, '上下文已收纳，未调用模型'],
+  ] as const
+  for (const [phase, reasonCode, message, label] of cases) {
+    const host = document.createElement('div')
+    const items = [
+      {
+        id: 'cmp_rn_1',
+        kind: 'compaction',
+        text: '',
+        compaction: {
+          runId: 'rn',
+          phase,
+          reasonCode,
+          message,
+          summarized: false,
+        },
+      },
+    ]
+    const dispose = render(() => <TranscriptRows items={items as never} />, host)
+    try {
+      expect(host.textContent).toBe(label)
+      expect(host.querySelectorAll('.compaction')).toHaveLength(1)
+      expect(host.querySelector('.compaction.failed') !== null).toBe(phase === 'failed')
+      const target = host.querySelector('.compaction .truncate')!
+      expect(target.getAttribute('data-tip')).toBe(message ?? null)
+      if (message === account && reasonCode === 'summary_error') {
+        const tips = document.createElement('div')
+        document.body.append(host, tips)
+        const close = render(Tooltip, tips)
+        jest.useFakeTimers()
+        try {
+          target.dispatchEvent(
+            new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }),
+          )
+          jest.advanceTimersByTime(400)
+          expect(tips.querySelector('.tooltip.show')?.textContent).toBe(account)
+        } finally {
+          jest.useRealTimers()
+          close()
+          tips.remove()
+          host.remove()
+        }
+      }
+    } finally {
+      dispose()
+    }
+  }
+})
+
 const resizeCallbacks = new Map<Element, ResizeObserverCallback>()
 
 beforeAll(async () => {
@@ -4350,6 +4416,11 @@ describe('定稿的正文不随会话流的增长重建', () => {
       ['HTTP 402 需要付费：积分不足，请充值', '本次请求积分不足'],
       ['HTTP 402 需要付费：Insufficient Balance', '余额不足'],
       ['HTTP 402 需要付费：Payment required', 'HTTP 402 需要付费'],
+      ['HTTP 403 禁止访问：Insufficient account balance', '接口余额不足'],
+      [
+        '上下文超出模型窗口，未发送：预计输入 201,000 token，窗口 200,000 token。',
+        '上下文超出模型窗口，未发送',
+      ],
       ['上下文超出模型窗口：201,000 / 200,000 token', '上下文超出模型窗口'],
       [
         '压后首个请求预计 160,000 token，超过 150,000 token，未发送。请减少必须保留的输入后继续。',
@@ -4357,7 +4428,7 @@ describe('定稿的正文不随会话流的增长重建', () => {
       ],
       [
         '上下文压缩的摘要未完成，压后首个请求预计 160,000 token，超过 150,000 token，未发送。',
-        '摘要未完成，输入仍超限',
+        '摘要失败，主请求未发送',
       ],
       [
         '模型服务计入的输入由 100,000 token 降至 22,000 token，会话历史未完整送达模型',

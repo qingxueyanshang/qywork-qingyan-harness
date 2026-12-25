@@ -689,6 +689,7 @@ function stepToItems(s: Step): TranscriptItem[] {
           phase: p.phase,
           ...(p.stage ? { stage: p.stage } : {}),
           ...(p?.reasonCode ? { reasonCode: p.reasonCode } : {}),
+          ...(p.message ? { message: p.message } : {}),
           ...(p?.summarized === undefined ? {} : { summarized: p.summarized }),
           ...(p?.compactedMessages ? { compactedMessages: p.compactedMessages } : {}),
         },

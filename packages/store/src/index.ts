@@ -103,6 +103,7 @@ export {
   appendStep,
   appendStepFileChanges,
   appendTextToStep,
+  compactionForRevision,
   conversationRejectsImages,
   failThinkingSteps,
   getConversationStep,

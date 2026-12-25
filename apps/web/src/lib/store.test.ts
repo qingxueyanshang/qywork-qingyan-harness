@@ -137,6 +137,12 @@ const NO_LIVE = { runId: null, seq: 0, request: null }
 test('刷新恢复压缩后继续更新同一进度条，旧快照不覆盖新进度', async () => {
   const id = 'cv_compaction_refresh'
   const runId = 'rn_compaction_refresh'
+  const failure = {
+    summarized: false,
+    reasonCode: 'summary_error',
+    message: 'HTTP 403 禁止访问：Insufficient account balance',
+  }
+  let saved = false
   const beforeApi = client.api
   let duringLoad: (() => void) | undefined
   const send = (phase: 'started' | 'done', stage?: 'summarizing' | 'saving') =>
@@ -149,6 +155,7 @@ test('刷新恢复压缩后继续更新同一进度条，旧快照不覆盖新�
         runId: runId as never,
         stepSeq: 1,
         phase,
+        ...(phase === 'done' ? failure : {}),
         ...(stage ? { stage } : {}),
       },
     })
@@ -169,9 +176,10 @@ test('刷新恢复压缩后继续更新同一进度条，旧快照不覆盖新�
             status: 'running',
             payload: {
               kind: 'compaction',
-              phase: 'started',
-              stage: 'summarizing',
-              manifestRevision: 0,
+              ...(saved
+                ? { phase: 'done', ...failure }
+                : { phase: 'started', stage: 'summarizing' }),
+              manifestRevision: saved ? 1 : 0,
               compactedMessages: 0,
             },
           },
@@ -206,7 +214,13 @@ test('刷新恢复压缩后继续更新同一进度条，旧快照不覆盖新�
     expect(viewOf(id).transcript).toHaveLength(1)
     expect(viewOf(id).transcript[0]?.compaction?.phase).toBe('done')
     send('started', 'summarizing')
-    expect(viewOf(id).transcript[0]?.compaction?.phase).toBe('done')
+    expect(viewOf(id).transcript[0]?.compaction).toMatchObject({ phase: 'done', ...failure })
+    saved = true
+    duringLoad = undefined
+    dropView(id)
+    openView(id)
+    await reloadActiveConversation()
+    expect(viewOf(id).transcript[0]?.compaction).toMatchObject({ phase: 'done', ...failure })
   } finally {
     client.api = beforeApi
     dropView(id)

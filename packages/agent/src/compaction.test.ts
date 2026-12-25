@@ -675,7 +675,27 @@ describe('摘要块：旧块原样保留，新块只覆盖本次折叠的区段'
       expect(r.manifest.summaries[2]!.text).toBe('新摘要')
     })
 
-    test('合并失败不阻止追加新块', async () => {
+    test.each(['insufficient_quota', 'auth_failed', 'no_api_key', 'model_not_found'] as const)(
+      '合并旧摘要遇到 %s 时保留原块和收纳结果，不再发起新块请求',
+      async (code) => {
+        const prompts: string[] = []
+        const r = await compact(over(), async (p) => {
+          prompts.push(p)
+          throw new ProviderError({ provider: 'openai_responses', code, message: '接口不可用' })
+        })
+        expect(prompts).toHaveLength(1)
+        expect(isMerge(prompts[0]!)).toBe(true)
+        expect(r).toMatchObject({
+          status: 'compacted',
+          summarized: false,
+          reasonCode: code,
+          message: '接口不可用',
+          manifest: { summaries: blocks, condensedThrough: over().fold },
+        })
+      },
+    )
+
+    test('暂时性合并失败不阻止追加新块', async () => {
       const r = await compact(over(), async (p) => {
         if (isMerge(p)) throw new Error('上游服务暂时不可用')
         return '新摘要'

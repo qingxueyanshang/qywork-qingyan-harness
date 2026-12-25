@@ -157,6 +157,57 @@ async function runAfterCompaction(mode: FirstUsage) {
   return { rooms, sent, errors, runs: state.runs }
 }
 
+test('摘要失败后仍超过软阈值：同轮工具仍能投递结果，后续请求不重复自动压缩', async () => {
+  const rooms: number[] = []
+  const requests: ChatRequest[] = []
+  const adapter = scriptedAdapter('missing')
+  let attempts = 0
+  const loop = new AgentLoop({
+    adapter: {
+      ...adapter,
+      stream(req) {
+        requests.push(req)
+        return adapter.stream(req)
+      },
+    },
+    registry: registryWith(rooms),
+    systemPrompt: 'sys',
+    persist: noopPersistence(),
+    makeToolContext: baseCtx,
+    compaction: {
+      project: (messages) => messages,
+      async run() {
+        attempts++
+        return { status: 'failed', reasonCode: 'summary_error', message: '请求超时' }
+      },
+    },
+  })
+  const events = []
+  for await (const ev of loop.run({
+    compactPercent: 80,
+    runId: 'rn_partial' as never,
+    history: [historyMessage],
+    contextEstimate: {
+      basedOnProviderRequestId: null,
+      model: spec.id,
+      total: 850_000,
+      measured: 1,
+    },
+    signal: new AbortController().signal,
+  }))
+    events.push(ev)
+  expect(attempts).toBe(1)
+  expect(events.find((e) => e.type === 'compaction' && e.phase === 'failed')).toMatchObject({
+    reasonCode: 'summary_error',
+    message: '请求超时',
+  })
+  expect(rooms[0]).toBeGreaterThan(0)
+  expect(rooms[0]).toBeLessThan(150_000)
+  expect(requests).toHaveLength(2)
+  expect(requests[1]?.messages.at(-1)?.role).toBe('tool')
+  expect(events.at(-1)).toMatchObject({ type: 'run.finished', status: 'done' })
+})
+
 describe('压后首个请求完成响应后解除硬顶约束', () => {
   for (const mode of ['deferred', 'immediate', 'missing'] as const) {
     test(`首个请求完成后（用量${mode}），占用在硬顶与软阈值之间的请求不压缩、不被拒绝，投递额度按软阈值计算`, async () => {

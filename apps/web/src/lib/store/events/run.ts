@@ -349,6 +349,7 @@ export const runEvents = handlers({
             phase: ev.phase,
             ...(ev.stage ? { stage: ev.stage } : {}),
             ...(ev.reasonCode ? { reasonCode: ev.reasonCode } : {}),
+            ...(ev.message ? { message: ev.message } : {}),
             ...(ev.summarized === undefined ? {} : { summarized: ev.summarized }),
             ...(ev.manifest
               ? {

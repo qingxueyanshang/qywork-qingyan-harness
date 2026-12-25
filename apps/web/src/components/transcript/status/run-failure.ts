@@ -21,11 +21,15 @@ const labels = {
 /** 仅细分同一错误码下可从原文确认的原因，不从 HTTP 状态推测余额、断线或输入超限。 */
 function specificCause(body: string): string | undefined {
   if (/^积分不足(?:[，,：:。]|$)/u.test(body)) return '本次请求积分不足'
+  if (/^(?:接口余额不足|账户余额不足|账号余额不足|insufficient account balance\b)/iu.test(body))
+    return '接口余额不足'
   if (/^(?:余额不足|insufficient balance\b)/iu.test(body)) return '余额不足'
+  if (/^请求(?:内容)?触发安全策略/u.test(body)) return '请求触发安全策略'
   if (/会话历史未(?:完整)?送达模型$/u.test(body)) return '会话历史未完整送达模型'
-  if (/^上下文压缩的摘要未完成.*，压后首个请求预计 /u.test(body)) return '摘要未完成，输入仍超限'
+  if (/^上下文压缩的摘要未完成.*，压后首个请求预计 /su.test(body)) return '摘要失败，主请求未发送'
   if (/^压后首个请求预计 .+ token，超过 .+ token，未发送/u.test(body))
     return '压缩后仍超出输入上限，未发送'
+  if (body.startsWith('上下文超出模型窗口，未发送')) return '上下文超出模型窗口，未发送'
   if (body.startsWith('上下文超出模型窗口')) return labels.context_overflow
   if (body.startsWith('这条对话的上下文过大')) return '上下文过大'
   if (body.startsWith('TLS 握手失败')) return 'TLS 握手失败'

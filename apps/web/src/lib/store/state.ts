@@ -115,6 +115,7 @@ export interface TranscriptItem {
     phase: 'started' | 'done' | 'skipped' | 'failed'
     stage?: CompactionStage
     reasonCode?: string
+    message?: string
     /** phase='done' 专有：摘要线是否随之前移；为 false 时只收纳了工具正文。 */
     summarized?: boolean
     compactedMessages?: number

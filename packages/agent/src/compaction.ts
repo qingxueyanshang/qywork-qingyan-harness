@@ -32,7 +32,7 @@ import type {
   WireMessage,
   WireToolCall,
 } from '@qywork/ai'
-import { estimateMessages, estimateText } from '@qywork/ai'
+import { estimateMessages, estimateText, ProviderError } from '@qywork/ai'
 import type {
   ActionKind,
   CompactionCut,
@@ -511,6 +511,21 @@ export interface CompactionInput {
   trace?: SummaryTrace
 }
 
+/** 账号或模型不可用时，同次压缩的后续摘要请求也无法执行。 */
+function summaryError(err: unknown) {
+  const code = err instanceof ProviderError ? err.code : null
+  const unavailable =
+    code === 'insufficient_quota' ||
+    code === 'auth_failed' ||
+    code === 'no_api_key' ||
+    code === 'model_not_found'
+  return {
+    reasonCode: unavailable ? code : 'summary_error',
+    message: err instanceof Error ? err.message : String(err),
+    unavailable,
+  }
+}
+
 export type CompactionOutcome =
   /**
    * `summarized` 表示摘要线是否随之前移。为 false 时 `reasonCode` 说明摘要段未完成的原因；
@@ -686,8 +701,7 @@ export async function compact(
     )
     if (merged === null || signal?.aborted) return { status: 'aborted' }
     if (Array.isArray(merged)) kept = merged
-    else if (headroomAfter(room, kept, fold, input.density) <= 0) {
-      // 必须先缩短旧摘要才能追加时，记录这次调用的真实结果，而不是把上游错误记为没有空间。
+    else if (merged.unavailable || headroomAfter(room, kept, fold, input.density) <= 0) {
       return summaryFailed(merged.reasonCode, merged.message)
     }
   }
@@ -717,7 +731,8 @@ export async function compact(
     // 中断与 provider 失败必须区分：中断时整次丢弃，其余失败只表示摘要段未完成。
     // 信号已中止时同样按中断处理：适配器把中断包装为 `ProviderError` 抛出，只按错误名判定会记为摘要失败。
     if (isAbortError(err) || signal?.aborted) return { status: 'aborted' }
-    return summaryFailed('summary_error', err instanceof Error ? err.message : String(err))
+    const failure = summaryError(err)
+    return summaryFailed(failure.reasonCode, failure.message)
   }
 
   // 摘要期间中止信号已触发（摘要器自行捕获了中断而未抛出）时，本次产物同样作废。
@@ -818,7 +833,7 @@ export function advanceCondense(
  * 常态下合并最早一半以上（至少两块）；当未合并的尾段本身仍不小于目标空间（例如体积过大的历史摘要块）时，
  * 扩大范围直至合并全部旧块，单块超标时也支持重压至目标空间以内。
  * 只在一次本身即将落库的压缩中调用。合并产物必须小于被合并各块之和，否则保留原块；
- * 合并失败同样保留原块，不阻止追加新块。中断时返回 null。
+ * 合并失败时保留原块，账号与模型可用且空间足够时仍可追加新块。中断时返回 null。
  * 合并后的块覆盖到被合并的最后一块的位置，摘要线不变。
  */
 /**
@@ -872,7 +887,9 @@ async function mergeEarliest(
   trace: SummaryTrace | undefined,
   sink: CompactionInput['summarySink'],
   signal?: AbortSignal,
-): Promise<CompactionSummaryBlock[] | Extract<CompactionOutcome, { status: 'failed' }> | null> {
+): Promise<
+  CompactionSummaryBlock[] | { reasonCode: string; message: string; unavailable?: boolean } | null
+> {
   const count = selectMergeCount(blocks, targetTokens, density)
   if (count === 0) return blocks
   const earliest = blocks.slice(0, count)
@@ -904,23 +921,14 @@ async function mergeEarliest(
         earliest.at(-1)!.through,
         sink,
       )
-      if (text === null)
-        return {
-          status: 'failed',
-          reasonCode: 'no_headroom',
-          message: '可用空间不足以保留摘要引用',
-        }
+      if (text === null) return { reasonCode: 'no_headroom', message: '可用空间不足以保留摘要引用' }
     }
   } catch (err) {
     if (isAbortError(err)) return null
-    return {
-      status: 'failed',
-      reasonCode: 'summary_error',
-      message: err instanceof Error ? err.message : String(err),
-    }
+    return summaryError(err)
   }
   if (!text?.trim()) {
-    return { status: 'failed', reasonCode: 'summary_empty', message: '摘要为空或被输出上限截断' }
+    return { reasonCode: 'summary_empty', message: '摘要为空或被输出上限截断' }
   }
   return [{ text: text.trim(), through: earliest.at(-1)!.through }, ...rest]
 }

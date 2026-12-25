@@ -254,8 +254,7 @@ test.each([145_000, 150_000, 150_001])(
 )
 
 /**
- * 原始失败形状：后台压缩的摘要因无法连接接口未完成，只收纳了工具正文，压后约 16.6 万 token。此后每次继续，
- * 新 run 都沿用 manifest 的估算、占用低于软阈值而不压缩，压后首个请求因超过硬顶不发送，只能手动压缩恢复。
+ * 成功压缩后增加输入导致首笔超过硬顶时先尝试压缩；摘要未完成时不按压缩成功的标准阻止发送。
  */
 describe('压后首个请求超过硬顶时发送前再压缩一次', () => {
   const spec = lookupModel('claude-opus-5', 'anthropic_messages')
@@ -330,8 +329,7 @@ describe('压后首个请求超过硬顶时发送前再压缩一次', () => {
     })
   })
 
-  test('摘要再次未完成：不发送，报错写明摘要未完成及其原因', async () => {
-    const message = `上下文压缩的摘要未完成（${unreachable}），压后首个请求预计 166,000 token，超过 150,000 token，未发送。`
+  test('补做摘要失败：只收纳或未产生新投影时均按窗口继续发送', async () => {
     const outcomes: CompactionOutcome[] = [
       after(166_000, { summarized: false, reasonCode: 'summary_error', message: unreachable }),
       { status: 'failed', reasonCode: 'summary_error', message: unreachable },
@@ -339,10 +337,29 @@ describe('压后首个请求超过硬顶时发送前再压缩一次', () => {
     for (const outcome of outcomes) {
       expect(await runWith(166_000, outcome)).toEqual({
         triggers: ['recovery'],
-        sent: [],
-        errors: [message],
+        sent: [166_000],
+        errors: [],
       })
     }
+  })
+
+  test('自动压缩摘要失败：按完整窗口而非软阈值或压缩目标判断', async () => {
+    const failed = { status: 'failed', reasonCode: 'summary_error', message: unreachable } as const
+    expect(await runWith(650_000, failed)).toEqual({
+      triggers: ['automatic'],
+      sent: [650_000],
+      errors: [],
+    })
+    const full = await runWith(spec.contextWindow, failed)
+    expect(full.sent).toEqual([])
+    expect(full.errors[0]).toContain('上下文超出模型窗口，未发送')
+    expect(
+      await runWith(spec.contextWindow, after(172_961, { reasonCode: 'insufficient_quota' })),
+    ).toEqual({
+      triggers: ['automatic'],
+      sent: [172_961],
+      errors: [],
+    })
   })
 
   test('没有可压缩的内容：不发送，沿用必须保留内容超限的报错', async () => {
