@@ -432,7 +432,21 @@ describe('前台命令在等待期间转入后台', () => {
 
     void startRun(cv, '运行一次构建', undefined, deps())
     const pid = await pidOf('A')
-    await until(() => bodies.length === 1, '第一次请求')
+    // pid 文件先于首行输出写入。收到输出后再调整方向，才能验证已接收的内容随结果送达。
+    const step = stepOf('call_a')
+    await until(
+      () =>
+        events
+          .flatMap(({ event }) =>
+            event.type === 'tool.delta' && event.stepId === step && event.channel === 'stdout'
+              ? [event.delta]
+              : [],
+          )
+          .join('')
+          .includes('A started'),
+      '前台命令的首行输出',
+    )
+    expect(bodies.length).toBe(1)
     expect(commands.listOf(cv)).toEqual([])
 
     await submitMessage(cv, { id: 'steer_1', content: '先停下，改为查看文档', steer: true }, deps())
