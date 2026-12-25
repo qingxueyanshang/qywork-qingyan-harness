@@ -1,5 +1,5 @@
 /**
- * 界面偏好：主题、字体大小与跟进处理方式的格式与校验。
+ * 界面偏好的格式与校验。
  *
  * 不变量：
  * - 只有一份，保存在电脑上；本机窗口、远程打开的界面与手机读写同一份，一端修改后其余各端随之变化。
@@ -27,6 +27,7 @@ export interface UiPreferences {
   theme: ThemePref
   fontScale: number
   followUpMode: FollowUpMode
+  hideChatCredits: boolean
 }
 
 /** 已保存的界面偏好。`updatedAt` 为 0 表示从未保存，内容即默认值。 */
@@ -39,11 +40,10 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   theme: 'system',
   fontScale: 1,
   followUpMode: 'queue',
+  hideChatCredits: false,
 }
 
 type Parsed<T> = { ok: true; value: T } | { ok: false; error: string }
-
-const FIELDS = ['theme', 'fontScale', 'followUpMode'] as const
 
 /** 校验一份完整的界面偏好。 */
 export function parseUiPreferences(raw: unknown): Parsed<UiPreferences> {
@@ -51,7 +51,7 @@ export function parseUiPreferences(raw: unknown): Parsed<UiPreferences> {
     return { ok: false, error: '界面偏好必须是对象' }
   }
   const o = raw as Record<string, unknown>
-  const unknown = Object.keys(o).find((key) => !(FIELDS as readonly string[]).includes(key))
+  const unknown = Object.keys(o).find((key) => !Object.hasOwn(DEFAULT_UI_PREFERENCES, key))
   if (unknown !== undefined) return { ok: false, error: `界面偏好中有无法识别的字段：${unknown}` }
   if (!THEME_PREFS.includes(o.theme as ThemePref)) {
     return { ok: false, error: `theme 必须是 ${THEME_PREFS.join('、')} 之一` }
@@ -64,12 +64,17 @@ export function parseUiPreferences(raw: unknown): Parsed<UiPreferences> {
   if (!FOLLOW_UP_MODES.includes(o.followUpMode as FollowUpMode)) {
     return { ok: false, error: `followUpMode 必须是 ${FOLLOW_UP_MODES.join('、')} 之一` }
   }
+  const { hideChatCredits = DEFAULT_UI_PREFERENCES.hideChatCredits } = o
+  if (typeof hideChatCredits !== 'boolean') {
+    return { ok: false, error: '隐藏对话中的积分消耗必须是布尔值' }
+  }
   return {
     ok: true,
     value: {
       theme: o.theme as ThemePref,
       fontScale: scale,
       followUpMode: o.followUpMode as FollowUpMode,
+      hideChatCredits,
     },
   }
 }

@@ -4,13 +4,16 @@
  * 锁定的失败形状：四个子 agent 运行数十分钟、产生数元费用，而运行页只查询当前会话，
  * 这些费用均未显示。子会话的轮次必须以与本会话轮次相同的行格式出现在清单中，
  * 并计入合计；行上须标明该轮派发给哪个角色。另覆盖逐请求表结果列的悬停全文、联网搜索行，以及轮次行与生成行按模型目录显示的模型名称。
- * 刷新期间保持原有内容覆盖 `run/controller.ts` 与 `run/RunsCard.tsx`。
+ * 刷新期间保持原有内容覆盖 `run/controller.ts` 与 `run/RunsCard.tsx`。隐藏对话积分不影响运行页与逐笔费用。
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 
-beforeAll(() => {
+beforeAll(async () => {
   GlobalRegistrator.register({ url: 'http://localhost/' })
+  const { DEFAULT_UI_PREFERENCES } = await import('@qywork/core')
+  const { receivePreferences } = await import('../lib/store/appearance/preferences.ts')
+  receivePreferences(DEFAULT_UI_PREFERENCES)
 })
 
 let dispose: (() => void) | undefined
@@ -679,6 +682,12 @@ describe('运行页', () => {
       expect(host.querySelector('.run-req td[colspan]')?.getAttribute('colspan')).toBe('5')
       expect(text('.run-req tbody tr:last-child')?.match(/正在核对/g)).toHaveLength(1)
       expect(text('.run-req tbody tr:first-child td:nth-child(6)')).toBe('0 积分')
+      const { DEFAULT_UI_PREFERENCES } = await import('@qywork/core')
+      const { receivePreferences } = await import('../lib/store/appearance/preferences.ts')
+      receivePreferences({ ...DEFAULT_UI_PREFERENCES, hideChatCredits: true })
+      expect(host.querySelector('.run-cost')).toBeNull()
+      expect(text('.run-money')).toBe('正在核对')
+      expect(text('.run-req tbody tr:first-child td:nth-child(6)')).toBe('0 积分')
       const frames: string[] = []
       const observer = new MutationObserver(() =>
         frames.push(text('.run-req tbody tr:last-child') ?? ''),
@@ -694,6 +703,8 @@ describe('运行页', () => {
       await waitFor(() => text('.run-req tbody tr:last-child td:nth-child(6)') === fee, detail)
       observer.disconnect()
       expect(text('.run-money')).toBe(fee)
+      expect(host.querySelector('.run-cost')).toBeNull()
+      receivePreferences(DEFAULT_UI_PREFERENCES)
       expect(text('.run-strip.done .run-cost')).toBe(estimated ? '0.15 积分' : '0 积分')
       expect(text('.run-strip.done')).toContain(estimated ? '命中 —' : '命中 0.00%')
       expect(text('.run-strip:not(.done)')).toContain('90.00%')

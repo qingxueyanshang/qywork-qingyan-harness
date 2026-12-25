@@ -77,6 +77,7 @@ export {
 export { observePetWindow } from './appearance/pet-window.ts'
 export {
   editPreferences,
+  hideChatCredits,
   observePreferences,
   preferencesError,
 } from './appearance/preferences.ts'

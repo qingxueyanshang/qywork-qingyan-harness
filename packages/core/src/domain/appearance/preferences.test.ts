@@ -10,11 +10,24 @@ import {
 
 describe('parseUiPreferences', () => {
   test('合法内容原样通过', () => {
-    const value: UiPreferences = { theme: 'dark', fontScale: 1.15, followUpMode: 'steer' }
+    const value: UiPreferences = {
+      theme: 'dark',
+      fontScale: 1.15,
+      followUpMode: 'steer',
+      hideChatCredits: true,
+    }
     expect(parseUiPreferences(value)).toEqual({ ok: true, value })
   })
 
-  test('未知字段、词表之外的取值、越界或非数值的比例、缺少字段一律拒绝', () => {
+  test('未设置积分可见性时保持显示，保留其余偏好', () => {
+    const saved = { theme: 'dark', fontScale: 1.1, followUpMode: 'steer' } as const
+    expect(parseUiPreferences(saved)).toEqual({
+      ok: true,
+      value: { ...saved, hideChatCredits: false },
+    })
+  })
+
+  test('未知字段、非法取值或缺少必填字段一律拒绝', () => {
     for (const raw of [
       { ...DEFAULT_UI_PREFERENCES, extra: 1 },
       { ...DEFAULT_UI_PREFERENCES, theme: 'blue' },
@@ -23,6 +36,8 @@ describe('parseUiPreferences', () => {
       { ...DEFAULT_UI_PREFERENCES, fontScale: '1' },
       { ...DEFAULT_UI_PREFERENCES, fontScale: Number.NaN },
       { ...DEFAULT_UI_PREFERENCES, followUpMode: 'later' },
+      { ...DEFAULT_UI_PREFERENCES, hideChatCredits: 'false' },
+      { ...DEFAULT_UI_PREFERENCES, hideChatCredits: null },
       { theme: 'dark', fontScale: 1 },
       null,
       [],

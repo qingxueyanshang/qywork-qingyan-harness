@@ -129,7 +129,7 @@ describe('界面偏好接口', () => {
     })
     expect((await call('/api/preferences', put({ theme: 'dark' }))).status).toBe(200)
     const r = await prefs(await call('/api/preferences', put({ fontScale: 1.15 })))
-    const expected: UiPreferences = { theme: 'dark', fontScale: 1.15, followUpMode: 'queue' }
+    const expected: UiPreferences = { ...DEFAULT_UI_PREFERENCES, theme: 'dark', fontScale: 1.15 }
     expect(r.preferences).toEqual(expected)
     expect(r.updatedAt).toBeGreaterThan(0)
     expect((await prefs(await call('/api/preferences'))).preferences).toEqual(expected)
@@ -139,11 +139,35 @@ describe('界面偏好接口', () => {
     ])
   })
 
+  test('隐藏对话积分写入全局偏好，修改主题后保留，关闭后同步恢复', async () => {
+    await call('/api/preferences', put({ hideChatCredits: true }))
+    await call('/api/preferences', put({ theme: 'dark' }))
+    const saved: UiPreferences = {
+      ...DEFAULT_UI_PREFERENCES,
+      theme: 'dark',
+      hideChatCredits: true,
+    }
+    expect(JSON.parse(await readFile(file(), 'utf8'))).toEqual(saved)
+    expect((await prefs(await call('/api/preferences'))).preferences).toEqual(saved)
+    expect(events.at(-1)).toEqual({ type: 'preferences.changed', preferences: saved })
+    await call('/api/preferences', put({ hideChatCredits: false }))
+    expect(events.at(-1)).toEqual({
+      type: 'preferences.changed',
+      preferences: { ...saved, hideChatCredits: false },
+    })
+  })
+
   test('不合法的内容返回 422，不落盘、不广播', async () => {
     await call('/api/preferences', put({ theme: 'dark' }))
     const before = await readFile(file(), 'utf8')
     events = []
-    for (const body of [{ theme: 'blue' }, { fontScale: 2 }, { followUpMode: 'later' }, { x: 1 }]) {
+    for (const body of [
+      { theme: 'blue' },
+      { fontScale: 2 },
+      { followUpMode: 'later' },
+      { hideChatCredits: 1 },
+      { x: 1 },
+    ]) {
       expect((await call('/api/preferences', put(body))).status).toBe(422)
     }
     expect(await readFile(file(), 'utf8')).toBe(before)

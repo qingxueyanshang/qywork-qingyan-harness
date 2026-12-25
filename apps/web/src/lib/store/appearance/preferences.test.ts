@@ -8,7 +8,7 @@
 
 import { afterAll, beforeAll, expect, jest, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
-import type { UiPreferences, UiPreferencesEntry } from '@qywork/core'
+import { DEFAULT_UI_PREFERENCES, type UiPreferences, type UiPreferencesEntry } from '@qywork/core'
 import { until } from '@qywork/core/until.test-helper'
 
 let server: { entry: UiPreferencesEntry; puts: unknown[]; fail: string | null }
@@ -17,7 +17,10 @@ let store: typeof import('../index.ts')
 beforeAll(async () => {
   GlobalRegistrator.register({ url: 'http://localhost/' })
   server = {
-    entry: { preferences: { theme: 'dark', fontScale: 1.2, followUpMode: 'steer' }, updatedAt: 5 },
+    entry: {
+      preferences: { theme: 'dark', fontScale: 1.2, followUpMode: 'steer', hideChatCredits: true },
+      updatedAt: 5,
+    },
     puts: [],
     fail: null,
   }
@@ -51,6 +54,7 @@ test('本端没有记录时，连接就绪后采用电脑上的主题、字体�
     expect(store.fontScale()).toBe(1.2)
     expect(root().style.getPropertyValue('--font-scale')).toBe('1.2')
     expect(store.followUpMode()).toBe('steer')
+    expect(store.hideChatCredits()).toBe(true)
     expect(localStorage.getItem('qywork.theme')).toBe('dark')
     expect(localStorage.getItem('qywork.fontScale')).toBe('1.2')
     expect(localStorage.getItem('qywork.followUpMode')).toBe('steer')
@@ -61,7 +65,7 @@ test('本端没有记录时，连接就绪后采用电脑上的主题、字体�
 })
 
 test('另一端保存后推送的内容直接应用', () => {
-  const preferences: UiPreferences = { theme: 'light', fontScale: 1, followUpMode: 'queue' }
+  const preferences: UiPreferences = { ...DEFAULT_UI_PREFERENCES, theme: 'light' }
   server.entry = { preferences, updatedAt: 6 }
   store.applyEvent({ seq: 1, at: 0, event: { type: 'preferences.changed', preferences } } as never)
   expect(store.theme()).toBe('light')
@@ -69,12 +73,13 @@ test('另一端保存后推送的内容直接应用', () => {
   expect(store.fontScale()).toBe(1)
   expect(root().style.getPropertyValue('--font-scale')).toBe('')
   expect(store.followUpMode()).toBe('queue')
+  expect(store.hideChatCredits()).toBe(false)
 })
 
 test('修改立即应用，停顿后只提交改动的字段一次；期间推送的结果不应用；提交后采用电脑上合并后的结果', async () => {
   // 另一端在本次提交之前修改了跟进处理方式，提交的响应带回该字段。
   server.entry = {
-    preferences: { theme: 'light', fontScale: 1, followUpMode: 'steer' },
+    preferences: { ...DEFAULT_UI_PREFERENCES, theme: 'light', followUpMode: 'steer' },
     updatedAt: 7,
   }
   jest.useFakeTimers()
@@ -87,7 +92,7 @@ test('修改立即应用，停顿后只提交改动的字段一次；期间推�
       at: 0,
       event: {
         type: 'preferences.changed',
-        preferences: { theme: 'light', fontScale: 1, followUpMode: 'queue' },
+        preferences: { ...DEFAULT_UI_PREFERENCES, theme: 'light' },
       },
     } as never)
     expect(store.fontScale()).toBe(1.15)
@@ -102,17 +107,19 @@ test('修改立即应用，停顿后只提交改动的字段一次；期间推�
 
 test('提交失败时显示原因，本端回到电脑上的值', async () => {
   server.fail = '磁盘空间不足'
-  store.editPreferences({ theme: 'dark' })
+  store.editPreferences({ theme: 'dark', hideChatCredits: true })
   expect(store.theme()).toBe('dark')
+  expect(store.hideChatCredits()).toBe(true)
   await until(() => store.preferencesError() === '磁盘空间不足', '显示失败原因')
   await until(() => store.theme() === 'light', '回到电脑上的主题')
+  expect(store.hideChatCredits()).toBe(false)
   expect(store.preferencesError()).toBe('磁盘空间不足')
   server.fail = null
 })
 
 test('电脑上从未保存时，连接后以本端的值作为初值写入', async () => {
   server.entry = {
-    preferences: { theme: 'system', fontScale: 1, followUpMode: 'queue' },
+    preferences: DEFAULT_UI_PREFERENCES,
     updatedAt: 0,
   }
   server.puts = []
@@ -121,7 +128,12 @@ test('电脑上从未保存时，连接后以本端的值作为初值写入', as
   try {
     store.setState('connection', 'ready')
     await until(() => server.puts.length === 1, '写入初值')
-    expect(server.puts[0]).toEqual({ theme: 'light', fontScale: 1.15, followUpMode: 'steer' })
+    expect(server.puts[0]).toEqual({
+      ...DEFAULT_UI_PREFERENCES,
+      theme: 'light',
+      fontScale: 1.15,
+      followUpMode: 'steer',
+    })
     await until(() => server.entry.updatedAt === 9, '初值已保存')
     expect(store.theme()).toBe('light')
     expect(store.preferencesError()).toBeNull()

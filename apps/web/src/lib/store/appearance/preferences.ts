@@ -1,9 +1,9 @@
 /**
- * 界面偏好在界面一侧的读写：主题、字体大小与跟进处理方式。
+ * 界面偏好在界面一侧的读写。
  *
  * - 权威在电脑上（服务端 `/api/preferences`），全部屏幕读写同一份。连接就绪时读取，
  *   `preferences.changed` 推送保存后的内容，直接应用。
- * - 各项的当前值与本机记录由 `../theme.ts`、`font-scale.ts`、`../ui.ts` 持有，只经本文件修改。
+ * - 主题、字体大小与跟进处理方式的当前值与本机记录由 `../theme.ts`、`font-scale.ts`、`../ui.ts` 持有，只经本文件修改。
  *   本机记录只用于连接之前的首次渲染，取得电脑上的值后即被覆盖。
  * - 电脑上从未保存（`updatedAt` 为 0）时，以本端当前的值作为初值写入：这三项此前只记录在各端，
  *   直接采用默认值会使用户已有的设置失效。
@@ -24,6 +24,10 @@ import { applyFontScale, fontScale } from './font-scale.ts'
 /** 最近一次读取或保存失败的说明。连接就绪时读取成功或保存成功后清空。 */
 export const [preferencesError, setPreferencesError] = createSignal<string | null>(null)
 
+/** 首次取得偏好前不显示积分，避免在新设备上先显示再隐藏。 */
+const [hideChatCredits, setHideChatCredits] = createSignal<boolean>()
+export { hideChatCredits }
+
 /** 修改停顿达到该时长后提交。拖动字体大小滑块时每一帧都应用，只在停顿后提交一次。 */
 const DRAFT_SAVE_MS = 250
 
@@ -36,20 +40,24 @@ function drafting(): boolean {
 }
 
 function current(): UiPreferences {
-  return { theme: theme(), fontScale: fontScale(), followUpMode: followUpMode() }
+  return {
+    theme: theme(),
+    fontScale: fontScale(),
+    followUpMode: followUpMode(),
+    hideChatCredits: hideChatCredits() ?? DEFAULT_UI_PREFERENCES.hideChatCredits,
+  }
 }
 
 function apply(p: UiPreferences): void {
   if (p.theme !== theme()) applyTheme(p.theme)
   if (p.fontScale !== fontScale()) applyFontScale(p.fontScale)
   applyFollowUpMode(p.followUpMode)
+  setHideChatCredits(p.hideChatCredits)
 }
 
 function isDefault(p: UiPreferences): boolean {
-  return (
-    p.theme === DEFAULT_UI_PREFERENCES.theme &&
-    p.fontScale === DEFAULT_UI_PREFERENCES.fontScale &&
-    p.followUpMode === DEFAULT_UI_PREFERENCES.followUpMode
+  return (Object.keys(DEFAULT_UI_PREFERENCES) as (keyof UiPreferences)[]).every(
+    (key) => p[key] === DEFAULT_UI_PREFERENCES[key],
   )
 }
 

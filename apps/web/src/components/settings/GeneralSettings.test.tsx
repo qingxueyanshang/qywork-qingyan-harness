@@ -1,12 +1,12 @@
 /**
- * 通用设置：新对话默认权限（配置读取、即时保存、连续切换、失败回滚，不修改当前会话）；
+ * 通用设置：隐藏对话中的积分消耗、新对话默认权限（配置读取、即时保存、连续切换、失败回滚，不修改当前会话）；
  * 上下文压缩（三档自动压缩比例滑块与闲时自动压缩开关）；
  * 主题三项始终可选，选择后提交到电脑上的界面偏好；「个性化」一行打开个性化弹窗（颜色选择可选空值，修改后保存，恢复默认需确认）；
  * 个性化弹窗中选择图片后界面与服务端一致（`PersonalizationDialog.tsx`）；运行环境一行在安装窗口打开期间与关闭后的显示。
  */
 import { afterAll, beforeAll, beforeEach, expect, jest, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
-import { DEFAULT_PERSONALIZATION } from '@qywork/core'
+import { DEFAULT_PERSONALIZATION, DEFAULT_UI_PREFERENCES } from '@qywork/core'
 import type { ConfigPayload, RedactedConfig } from '../../lib/store/index.ts'
 
 let store: typeof import('../../lib/store/index.ts')
@@ -51,7 +51,7 @@ beforeAll(async () => {
       const patch = init?.method === 'PUT' ? JSON.parse(String(init.body)) : {}
       if (init?.method === 'PUT') preferenceCalls.push(patch)
       return {
-        preferences: { theme: 'system', fontScale: 1, followUpMode: 'queue', ...patch },
+        preferences: { ...DEFAULT_UI_PREFERENCES, ...patch },
         updatedAt: 1,
       } as T
     }
@@ -274,6 +274,28 @@ test('上下文压缩：三档自动压缩比例滑块与闲时自动压缩开�
   } finally {
     ui.close()
     store.client.api = api
+  }
+})
+
+test('对话积分开关即时生效，切换工作区后保持，只提交该项偏好', async () => {
+  preferenceCalls = []
+  const before = store.workspace()
+  const ui = await mount()
+  const toggle = ui.host.querySelector<HTMLInputElement>('[aria-label="隐藏对话中的积分消耗"]')!
+  try {
+    expect(toggle.checked).toBe(false)
+    toggle.click()
+    expect(store.hideChatCredits()).toBe(true)
+    await until(() => preferenceCalls.length === 1)
+    store.setWorkspace({ id: 'ws_other', root: 'D:/其他项目', name: '其他项目' })
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+    toggle.click()
+    expect(store.hideChatCredits()).toBe(false)
+    await until(() => preferenceCalls.length === 2)
+    expect(preferenceCalls).toEqual([{ hideChatCredits: true }, { hideChatCredits: false }])
+  } finally {
+    ui.close()
+    store.setWorkspace(before)
   }
 })
 

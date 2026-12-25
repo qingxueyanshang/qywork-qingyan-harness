@@ -21,6 +21,7 @@
 import { afterAll, beforeAll, describe, expect, jest, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
+import { DEFAULT_UI_PREFERENCES } from '@qywork/core'
 import { until } from '@qywork/core/until.test-helper'
 
 test('压缩提示只有原文和后置进度条，阶段变化不增加说明文字', async () => {
@@ -126,6 +127,8 @@ beforeAll(async () => {
   GlobalRegistrator.register({ url: 'http://localhost/' })
   // 右侧面板的标签页按项目分别记录，从图卡片打开子会话与 CLI 页需要存在当前项目。
   const store = await import('../lib/store/index.ts')
+  const { receivePreferences } = await import('../lib/store/appearance/preferences.ts')
+  receivePreferences(DEFAULT_UI_PREFERENCES)
   store.setWorkspace({ id: 'ws_transcript', root: 'C:/ws', name: 'ws' })
   // happy-dom 不提供 ResizeObserver，而会话流的贴底跟随依赖它。
   ;(globalThis as Record<string, unknown>).ResizeObserver = class {
@@ -365,6 +368,49 @@ describe('会话流自动核对', () => {
     }
     return { store, data, start, send, event, page, host, live, fee, close }
   }
+
+  test('隐藏积分保留其他实时读数，切换会话后仍生效，恢复时显示隐藏期间的结算', async () => {
+    const { receivePreferences } = await import('../lib/store/appearance/preferences.ts')
+    const { store, data, send, event, start, page, host, live, fee, close } = await mount()
+    try {
+      data.cloud = first
+      send(usage(70))
+      event({ type: 'run.request', runId: rid, requestId: 'p2', phase: 'sent', at: Date.now() })
+      event({ type: 'thinking.delta', runId: rid, stepId: 'th', delta: '思考', at: Date.now() })
+      await tick(1000)
+      const bar = live()!
+      const text = bar.textContent!
+      expect(text).toContain('0.03 积分命中 70.00%正在思考…')
+      receivePreferences({ ...DEFAULT_UI_PREFERENCES, hideChatCredits: true })
+      expect(live()).toBe(bar)
+      expect(fee()).toBeUndefined()
+      expect(bar.textContent).toBe(text.replace('0.03 积分', ''))
+      const paid = usage(70, 80)
+      paid.cost = 0.05
+      Object.assign(paid.turns[0]!, { costUsd: 0.03, chargeEstimated: false })
+      Object.assign(paid.turns[1]!, { costUsd: 0.02, chargeEstimated: false })
+      event({ type: 'run.finished', runId: rid, usage: paid, stopReason: 'completed' })
+      expect(host.querySelector('.run-strip.done .run-cost')).toBeNull()
+      const other = 'cv_other_charges'
+      store.setState('activeConversation', other)
+      start('rn_other', other)
+      data.cloud = { runs: { rn_other: 0.02 }, requests: { p1: 0.02 } }
+      send(usage(90), 'rn_other', false, other)
+      await tick()
+      expect(live()?.textContent).toContain('命中 90.00%')
+      expect(fee()).toBeUndefined()
+      data.page = page(paid, true)
+      await store.selectConversation(id)
+      const history = host.querySelector('.run-strip.done')!
+      expect(history.textContent).toContain('命中 80.00%')
+      expect(history.querySelector('.run-cost')).toBeNull()
+      receivePreferences(DEFAULT_UI_PREFERENCES)
+      expect(history.querySelector('.run-cost')?.textContent).toBe('0.05 积分')
+    } finally {
+      receivePreferences(DEFAULT_UI_PREFERENCES)
+      close()
+    }
+  })
 
   test('最后一段回复交接收尾读数时保留同一条，重连先收到空闲快照也不留空', async () => {
     for (const reconnect of [false, true]) {
@@ -5619,7 +5665,8 @@ describe('展开态归属于 step id', () => {
 })
 
 /** 收尾读数条与「运行」面板使用同一计算方式（`runCosts`）：模型调用费用加生成费用，不同币种并列显示。 */
-test('收尾读数条的金额包含本轮的生成费用', async () => {
+test('收尾读数条包含生成费用，隐藏积分时保留人民币和美元', async () => {
+  const { receivePreferences } = await import('../lib/store/appearance/preferences.ts')
   const { render } = await import('solid-js/web')
   const { TranscriptRows } = await import('./transcript/TranscriptRows.tsx')
   const items = [
@@ -5650,6 +5697,16 @@ test('收尾读数条的金额包含本轮的生成费用', async () => {
               currency: 'CNY',
               at: 1,
             },
+            {
+              kind: 'web_search',
+              provider: 'qywork',
+              model: '云端搜索',
+              output: 'search',
+              quantity: 1,
+              cost: 0.02,
+              currency: 'CREDIT',
+              at: 2,
+            },
           ],
         },
         startedAt: 1,
@@ -5665,8 +5722,14 @@ test('收尾读数条的金额包含本轮的生成费用', async () => {
     host as unknown as HTMLElement,
   )
   try {
-    expect(host.querySelector('.run-cost')?.textContent).toBe('¥0.18 + $0.01')
+    const amount = () => host.querySelector('.run-cost')?.textContent
+    expect(amount()).toBe('¥0.18 + 0.02 积分 + $0.01')
+    receivePreferences({ ...DEFAULT_UI_PREFERENCES, hideChatCredits: true })
+    expect(amount()).toBe('¥0.18 + $0.01')
+    receivePreferences(DEFAULT_UI_PREFERENCES)
+    expect(amount()).toBe('¥0.18 + 0.02 积分 + $0.01')
   } finally {
+    receivePreferences(DEFAULT_UI_PREFERENCES)
     dispose()
     host.remove()
   }
