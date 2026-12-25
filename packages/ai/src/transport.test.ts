@@ -116,11 +116,17 @@ test('清单必须与设备及站点一致；换型号、换分支、撤销和�
   const text = JSON.stringify({ memory: '测试记忆', input: '历史'.repeat(23000) })
   const send = async (branch: string, token = 'device', url = base, platform = true) => {
     let kind = 'plain'
-    const attempt = () => ({ requestId: 'pr_item', groupId: 'pr_group', branch })
+    const attempt = () => ({
+      requestId: 'pr_item',
+      groupId: 'pr_group',
+      branch,
+      userInput: 'source',
+    })
     const res = await traceFetch(
       newTrace(),
       async (_, init) => {
         const h = new Headers(init?.headers)
+        expect(h.get('x-qywork-user-input')).toBe(platform ? 'source' : null)
         if (!h.has(PACKET)) {
           expect(init?.body).toBe(text)
           return new Response(null)

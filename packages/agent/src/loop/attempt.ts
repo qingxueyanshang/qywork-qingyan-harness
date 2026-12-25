@@ -376,9 +376,23 @@ export async function* sendTurn(
     if (group?.turn !== run.requestTurn || group.hash !== hash) {
       group = { turn: run.requestTurn, hash, id: turn.requestId }
     }
+    // 合并上下文之前定位本人原文。附件说明在同一文本块的末尾，系统提醒和回执没有原文标记。
+    const message = turn.req.messages.findLast(
+      (m) => m.role === 'user' && m._userText !== undefined,
+    )
+    const text = message?._userText
+    const block =
+      typeof message?.content === 'string'
+        ? message.content
+        : message?.content.findLast((b) => b.type === 'text')?.text
     return {
       requestId: turn.requestId,
       groupId: group.id,
+      ...(text?.trim() && block?.startsWith(text)
+        ? {
+            userInput: `${text.length}.${block.length - text.length}.${Bun.CryptoHasher.hash('sha256', `${hash}:${text}`, 'hex')}`,
+          }
+        : {}),
       branch: JSON.stringify([input.cacheKey ?? input.runId, adapter.kind, turn.req.model]),
     }
   }

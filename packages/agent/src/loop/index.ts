@@ -426,6 +426,7 @@ async function* injectFollowUps(
     transcript.push({
       role: 'user',
       content: f.content,
+      ...(!f.origin ? { _userText: f.text } : {}),
       _group: 'historyMessages',
       _step: stepStamp(input.runId, seq),
       ...(input.userMessageId ? { _messageId: input.userMessageId } : {}),

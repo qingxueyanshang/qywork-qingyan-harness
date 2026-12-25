@@ -101,6 +101,9 @@ export const REQUEST_PROGRESS_HEADER = 'x-qywork-attempt'
 /** 内置网关用首次请求号关联同一请求的原样重发，不替代每次尝试的进度关联号。 */
 export const REQUEST_GROUP_HEADER = 'x-qywork-request-group'
 
+/** 用户原文在请求内的定位信息，不包含正文。 */
+export const REQUEST_INPUT_HEADER = 'x-qywork-user-input'
+
 /** 云端实际观察到的阶段。百分比以云端实际读取的字节数为准，未声明大小时不提供。 */
 export type RequestTransfer =
   | { stage: 'upload'; percent?: number }

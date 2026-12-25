@@ -12,7 +12,7 @@ import {
   faultBaseUrl,
   startFaultServer,
 } from '@qywork/ai/fault-server.test-helper'
-import type { AgentEvent, RunId, TodoItem } from '@qywork/core'
+import { type AgentEvent, CLOUD_PROVIDER, type RunId, type TodoItem } from '@qywork/core'
 import { AgentLoop } from '../index.ts'
 import { DelegatePort } from '../ports/delegate.ts'
 import { Ports, provide } from '../ports/key.ts'
@@ -282,6 +282,50 @@ describe('正常响应结束不等于任务完成', () => {
 
     expect(beforeAcceptance.map((todo) => todo.status)).toEqual(['in_progress', 'pending'])
     expect(events.some((event) => event.type === 'todos')).toBe(false)
+  })
+
+  test('待办自动继续、回执与执行事实不替代真实输入，用户插话按原文定位', async () => {
+    const inner = fakeAdapter([null, null, null])
+    const sources: (string | undefined)[] = []
+    const texts = ['查看记录', '按名称排列']
+    const loop = new AgentLoop({
+      providerName: CLOUD_PROVIDER,
+      adapter: {
+        ...inner,
+        async *stream(req) {
+          sources.push(req.cloudAttempt?.(1n, 20).userInput)
+          yield* inner.stream(req)
+        },
+      },
+      followUps: async () =>
+        sources.length === 2
+          ? [
+              { id: 'u1', text: texts[1]!, content: texts[1]!, facts: '运行上下文' },
+              { id: 'u2', text: '后台结果', content: '后台结果', origin: 'command' },
+            ]
+          : [],
+      registry: new ToolRegistry(),
+      systemPrompt: 's',
+      persist: noopPersistence(),
+      makeToolContext: (runId) => ({
+        ...baseCtx(runId),
+        port: new Ports([provide(TodoPort, { read: () => structuredClone(unfinished) })]).get,
+      }),
+    })
+    for await (const _ of loop.run({
+      runId: 'rn_source' as never,
+      compactPercent: 80,
+      signal: new AbortController().signal,
+      history: [
+        { role: 'context', content: '工作区' },
+        { role: 'user', content: `${texts[0]}\n附件`, _userText: texts[0]! },
+      ],
+    })) {
+      /* 按实际清单继续。 */
+    }
+    const locator = (i: number, suffix: number) =>
+      `${texts[i]!.length}.${suffix}.${Bun.CryptoHasher.hash('sha256', `1:${texts[i]}`, 'hex')}`
+    expect(sources.slice(0, 3)).toEqual([locator(0, 3), locator(0, 3), locator(1, 0)])
   })
 
   /** 自动继续的那次请求末尾必须带有清单未完成项的事实，而不是不加说明地继续。 */

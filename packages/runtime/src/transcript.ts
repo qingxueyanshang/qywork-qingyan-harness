@@ -338,7 +338,19 @@ export function stepsToUnits(steps: Step[], opts: ProjectOptions = {}): StepUnit
       const group = notice ? 'workspaceState' : USER_GROUP
       units.push({
         stamp,
-        messages: [mark({ role: 'user', content, _group: group }, stamp)],
+        messages: [
+          mark(
+            {
+              role: 'user',
+              content,
+              _group: group,
+              ...(!notice && step.payload?.kind === 'user' && !step.payload.origin
+                ? { _userText: content }
+                : {}),
+            },
+            stamp,
+          ),
+        ],
         steps: [],
         userStep: step,
       })
@@ -476,6 +488,7 @@ export async function buildHistory(
       role: m.role,
       content: m.attachments.length ? await attachments(m.content, m.attachments) : m.content,
       _group: 'historyMessages',
+      ...(m.role === 'user' && !m.origin ? { _userText: m.content } : {}),
       _messageId: m.id,
     })
     for (const r of byUser.get(m.id) ?? []) {

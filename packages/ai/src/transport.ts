@@ -17,6 +17,7 @@ import {
   CLIENT_VERSION_HEADER,
   type ProviderTransportReading,
   REQUEST_GROUP_HEADER,
+  REQUEST_INPUT_HEADER,
   REQUEST_PROGRESS_HEADER,
 } from '@qywork/core'
 import pkg from '../package.json' with { type: 'json' }
@@ -230,7 +231,7 @@ export function traceFetch(
     const signal = caller ? AbortSignal.any([caller, closing.signal]) : closing.signal
     let pending: Promise<Response> | undefined
     if (cloudAttempt && typeof init?.body === 'string') {
-      const { requestId, groupId, branch } = cloudAttempt(
+      const { requestId, groupId, branch, userInput } = cloudAttempt(
         Bun.hash.wyhash(init.body),
         Buffer.byteLength(init.body),
       )
@@ -239,6 +240,7 @@ export function traceFetch(
       )
       headers.set(REQUEST_PROGRESS_HEADER, requestId)
       headers.set(REQUEST_GROUP_HEADER, groupId)
+      if (userInput) headers.set(REQUEST_INPUT_HEADER, userInput)
       headers.set(CLIENT_VERSION_HEADER, pkg.version)
       init = { ...init, headers }
       if (cloud && init.method?.toUpperCase() === 'POST' && !headers.has('content-encoding')) {

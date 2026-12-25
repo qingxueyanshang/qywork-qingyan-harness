@@ -128,7 +128,7 @@ export interface ChatRequest {
   cloudAttempt?: (
     bodyHash: bigint,
     bytes: number,
-  ) => { requestId: string; groupId: string; branch?: string }
+  ) => { requestId: string; groupId: string; branch?: string; userInput?: string }
   model: string
   /** 冻结前缀：跨 run 逐字节稳定。日期、技能、记忆一律不放入此处。 */
   system: SystemBlock[]
@@ -215,6 +215,8 @@ export interface WireMessage {
   cacheBreakpoint?: boolean
   /** 仅用于内部记账，不发送给 provider。 */
   _group?: ContextGroup
+  /** 用户本人输入的原文，不含上下文及附件说明。仅用于定位，不写入模型协议。 */
+  _userText?: string
   _messageId?: string
   /**
    * 可折叠单元的标记，形如 `<runId>:<定宽 seq>`。**同一执行批次的

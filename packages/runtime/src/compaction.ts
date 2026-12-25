@@ -209,6 +209,7 @@ export function recentDialogueMessage(msg: WireMessage): WireMessage | null {
     content:
       typeof msg.content === 'string' ? msg.content : msg.content.filter((b) => b.type === 'text'),
     _group: 'historyMessages',
+    ...(msg._userText !== undefined ? { _userText: msg._userText } : {}),
     ...(msg._messageId ? { _messageId: msg._messageId } : {}),
     ...(msg._step ? { _step: msg._step } : {}),
   }

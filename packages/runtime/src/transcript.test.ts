@@ -375,6 +375,47 @@ describe('历史装配', () => {
     return { store, conv, ws, ask, run }
   }
 
+  test('历史投影只标记本人输入的原文，不标记自动提示及后台回执', async () => {
+    const { store, conv, ask, run } = fixture()
+    const first = ask('本人原文')
+    const r = run(first)
+    appendStep(store, {
+      runId: r.id,
+      seq: 1,
+      kind: 'user',
+      content: '插话',
+      payload: { kind: 'user', followUpId: 'f' },
+    })
+    appendStep(store, {
+      runId: r.id,
+      seq: 2,
+      kind: 'user',
+      content: '执行事实',
+      payload: { kind: 'user', notice: true },
+    })
+    appendStep(store, {
+      runId: r.id,
+      seq: 3,
+      kind: 'user',
+      content: '回执',
+      payload: { kind: 'user', origin: 'workflow' },
+    })
+    const last = appendMessage(store, {
+      conversationId: conv.id,
+      role: 'user',
+      content: '命令结果',
+      origin: 'command',
+    }).id
+    const history = await buildHistory(store, conv.id, last, noAttachments)
+    expect(history.map((m) => m._userText)).toEqual([
+      '本人原文',
+      '插话',
+      undefined,
+      undefined,
+      undefined,
+    ])
+  })
+
   /**
    * 原始失败形状的直接复现。
    *
