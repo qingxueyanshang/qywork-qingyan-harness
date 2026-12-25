@@ -324,13 +324,6 @@ export function GeneralSettings() {
               {isDefaultPersonalization(currentPersonalization()) ? '默认' : '自定义'}
             </button>
           </Row>
-          <Row label="隐藏对话中的积分消耗">
-            <OnOff
-              label="隐藏对话中的积分消耗"
-              on={hideChatCredits() === true}
-              onPick={(on) => editPreferences({ hideChatCredits: on })}
-            />
-          </Row>
           {/* 宠物只显示在桌面外壳的透明窗口中，其他端没有可承载它的窗口，不显示这两行（B5）。 */}
           <Show when={isDesktopShell()}>
             <Row label="桌面宠物">
@@ -382,6 +375,13 @@ export function GeneralSettings() {
                 )}
               </For>
             </fieldset>
+          </Row>
+          <Row label="隐藏对话中的积分消耗">
+            <OnOff
+              label="隐藏对话中的积分消耗"
+              on={hideChatCredits() === true}
+              onPick={(on) => editPreferences({ hideChatCredits: on })}
+            />
           </Row>
           <Show when={preferencesError()}>{(e) => <div class="settings-error">{e()}</div>}</Show>
         </div>

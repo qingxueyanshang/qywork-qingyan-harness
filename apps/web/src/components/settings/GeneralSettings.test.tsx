@@ -277,12 +277,17 @@ test('上下文压缩：三档自动压缩比例滑块与闲时自动压缩开�
   }
 })
 
-test('对话积分开关即时生效，切换工作区后保持，只提交该项偏好', async () => {
+test('对话积分开关位于偏好末尾，即时生效，切换工作区后保持，只提交该项偏好', async () => {
   preferenceCalls = []
   const before = store.workspace()
   const ui = await mount()
   const toggle = ui.host.querySelector<HTMLInputElement>('[aria-label="隐藏对话中的积分消耗"]')!
   try {
+    const preferences = [...ui.host.querySelectorAll('.settings-block')].find(
+      (block) => block.querySelector('.settings-block-head')?.textContent === '偏好',
+    )!
+    const rows = preferences.querySelectorAll('.setting-row')
+    expect(rows[rows.length - 1]?.contains(toggle)).toBe(true)
     expect(toggle.checked).toBe(false)
     toggle.click()
     expect(store.hideChatCredits()).toBe(true)
