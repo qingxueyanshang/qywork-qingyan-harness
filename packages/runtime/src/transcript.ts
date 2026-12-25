@@ -286,6 +286,14 @@ export function stepsToUnits(steps: Step[], opts: ProjectOptions = {}): StepUnit
   let i = 0
   while (i < steps.length) {
     const step = steps[i]!
+    // 协议内的读取由适配器配对回传，不能再次插入普通工具调用或改变生成边界。
+    if (
+      (step.payload?.kind === 'tool_call' || step.payload?.kind === 'tool_result') &&
+      step.payload.action?.providerManaged
+    ) {
+      i++
+      continue
+    }
     // 输入未完整送达时产生的正文与思考仅保留作诊断，不构成生成边界。
     if ((step.kind === 'text' || step.kind === 'thinking') && step.status === 'failure') {
       i++

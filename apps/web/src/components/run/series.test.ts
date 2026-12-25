@@ -263,6 +263,7 @@ describe('趋势图与耗时', () => {
     const details = new Map([[row.id, open]])
     const current = {
       requestId: row.id,
+      backoffUntil: null,
       sentAt: 0,
       headersAt: 5966,
       waitingSince: null,
@@ -309,6 +310,53 @@ describe('趋势图与耗时', () => {
       retry: 0,
       compaction: 0,
     })
+  })
+
+  test('耗时：收包期间已有保活头仍是发送，重试中只计已等待的部分', () => {
+    const row = req(1, 'in_flight')
+    const d = { ...detail(row.id), completedAt: null, firstContentAt: null }
+    const current = {
+      requestId: row.id,
+      backoffUntil: null,
+      headersAt: 100,
+      waitingSince: null,
+      transfer: { stage: 'received' as const, waitingSince: null },
+      firstContentAt: null,
+      lastContentAt: null,
+      lastContentKind: null,
+      contentWaitMs: 0,
+      toolArgumentMs: 0,
+    }
+    const t = timingTotals([row], new Map([[row.id, d]]), 0, { request: current, now: 3500 })
+    expect(t).toMatchObject({ request: 3500, wait: 0 })
+    const backoff = { ...current, phase: 'backoff' as const, backoffUntil: 8000, backoffAt: 2000 }
+    const retry = (now: number) =>
+      timingTotals([req(1, 'rejected')], new Map([[row.id, detail(row.id)]]), 0, {
+        request: backoff,
+        now,
+      })
+    expect(retry(4500).retry).toBe(3500)
+    expect(retry(12000).retry).toBe(7000)
+  })
+
+  test('耗时：执行中的并行工具取最长一次，累加前一波次，不重复计入账本中的时长', () => {
+    const row = req(1)
+    const details = new Map([[row.id, detail(row.id, 3500)]])
+    const base = { kind: 'tool' as const, text: '', batchId: row.id }
+    const tools = [
+      { ...base, id: 'a', waveIndex: 0, durationMs: 2000 },
+      { ...base, id: 'b', waveIndex: 1, toolStartedAt: 3000, status: 'running' as const },
+      { ...base, id: 'c', waveIndex: 1, durationMs: 1500 },
+    ]
+    expect(timingTotals([row], details, 0, { request: null, tools, now: 6000 }).tools).toBe(5000)
+    expect(timingTotals([row], details, 0, { request: null, tools, now: 3200 }).tools).toBe(3500)
+    expect(
+      timingTotals([row], details, 0, {
+        request: null,
+        tools: tools.map((t) => ({ ...t, batchId: 'other' })),
+        now: 6000,
+      }).tools,
+    ).toBe(3500)
   })
 
   test('耗时：没有进度的记录按响应头分段；首段缺失时等到结束，未完成的请求不计', () => {

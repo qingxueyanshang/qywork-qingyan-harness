@@ -258,6 +258,26 @@ test('多视频按序回放输出和读取结果，分开报告各次 HTTP 的�
     },
   )
   expect(reads).toEqual([second, first, first])
+  const local = events.filter(
+    (e) => e.type === 'client_tool_started' || e.type === 'client_tool_finished',
+  )
+  expect(local.map((e) => e.type)).toEqual(
+    Array(3).fill(['client_tool_started', 'client_tool_finished']).flat(),
+  )
+  expect(
+    local.filter((e) => e.type === 'client_tool_started').map((e) => [e.index, e.action.object]),
+  ).toEqual([
+    [0, '视频信息 乙.mp4'],
+    [1, '视频信息 甲.mp4'],
+    [0, '视频画面及音频 甲.mp4 00:01–00:02.5'],
+  ])
+  expect(local[1]).toMatchObject({
+    outcome: { status: 'success', message: '时长 10 秒，640 × 360，24 帧/秒，有音频' },
+  })
+  expect(local[5]).toMatchObject({
+    outcome: { status: 'success', message: '1 帧画面，已提取音频' },
+  })
+  expect(JSON.stringify(local)).not.toMatch(/本地素材|base64|encrypted_content|image_url|audio_url/)
   expect(new Set(ids).size).toBe(2)
   expect(ids.every((id) => Buffer.byteLength(id) <= 64)).toBe(true)
   expect(bodies).toHaveLength(3)
@@ -468,10 +488,15 @@ test('视频读取时权限已撤销，不调用解码器或续发请求', async
     meta: null,
     source: { kind: 'path', path: first, check: async () => false },
   }
-  await expect(run(client, { messages: [{ role: 'user', content: [block] }] })).rejects.toThrow(
-    /无权读取/,
-  )
+  const events: ProviderEvent[] = []
+  await expect(
+    run(client, { messages: [{ role: 'user', content: [block] }] }, events),
+  ).rejects.toThrow(/无权读取/)
   expect(reads).toBe(0)
+  expect(events.at(-1)).toMatchObject({
+    type: 'client_tool_finished',
+    outcome: { status: 'failure', executed: false, message: expect.stringContaining('无权读取') },
+  })
   expect(bodies).toHaveLength(1)
   expect(raw[0]).not.toContain(first)
 })
@@ -513,7 +538,7 @@ test('连续读取不同区间可超过 64 批，累计实际读取超过 10 分
     const signal = new AbortController().signal
     for (let i = 0; i < 70; i++) {
       const call = { ...readCall(id), call_id: `c${i}`, start_seconds: i, end_seconds: i + 1 }
-      await session.appendResults(input, [call], [call], signal)
+      await Array.fromAsync(session.appendResults(input, [call], [call], signal))
     }
     expect(input).toHaveLength(140)
     expect(input.at(-1)?.output).toEqual(media)
@@ -545,7 +570,9 @@ test('同一区间的结果变化和调整采样参数都算进展，交替重�
   const id = session.content([video(first)], 'user')[0]!.video_id as string
   let n = 0
   const next = (fps: number) =>
-    session.appendResults([], [], [{ ...readCall(id), call_id: `r${n++}`, frames: { fps } }])
+    Array.fromAsync(
+      session.appendResults([], [], [{ ...readCall(id), call_id: `r${n++}`, frames: { fps } }]),
+    )
   for (change = 0; change < 4; change++) await next(1)
   for (const fps of [2, 3, 2, 3, 2]) await next(fps)
   await expect(next(3)).rejects.toThrow(/未取得新内容/)
@@ -593,7 +620,7 @@ test('续接按实际 UTF-8 字节扣除前缀和前一条结果，恰好容纳�
     0,
   )
   const input: Item[] = []
-  await session.appendResults(input, calls, calls, undefined, total)
+  await Array.fromAsync(session.appendResults(input, calls, calls, undefined, total))
   expect(rooms).toEqual([bytes(outputs[0]!) + bytes(outputs[1]!), bytes(outputs[1]!)])
   expect(input.slice(-2)).toEqual(outputs)
 })
@@ -604,10 +631,16 @@ test('网关剩余空间不足时回传诊断，不发送半份音画，下一�
   const input: Item[] = []
   const read = readCall(id)
   const size = Buffer.byteLength(JSON.stringify({ ...read, execution: 'client' })) + 1
-  await session.appendResults(input, [read], [read], undefined, size + 220)
+  const events = await Array.fromAsync(
+    session.appendResults(input, [read], [read], undefined, size + 220),
+  )
+  expect(events.at(-1)).toMatchObject({
+    type: 'client_tool_finished',
+    outcome: { status: 'failure', message: expect.stringContaining('剩余空间不足') },
+  })
   expect(input.at(-1)?.output).toContain('剩余空间不足')
   const retry = { ...read, call_id: 'new', end_seconds: 2 }
-  await session.appendResults(input, [retry], [retry], undefined, 800)
+  await Array.fromAsync(session.appendResults(input, [retry], [retry], undefined, 800))
   expect(input.at(-1)?.output).toEqual(media)
 })
 
@@ -700,5 +733,9 @@ test('本地解码未返回时也可取消，不续发且不重复附带已交�
     usage: undefined,
   })
   expect(events.filter((e) => e.type === 'usage')).toHaveLength(1)
+  expect(events.at(-1)).toMatchObject({
+    type: 'client_tool_finished',
+    outcome: { status: 'failure', message: '视频读取已取消。' },
+  })
   expect(bodies).toHaveLength(1)
 })

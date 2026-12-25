@@ -30,8 +30,7 @@ export function RunStatusBar(props: {
   /**
    * 运行时该字段显示的内容。
    *
-   * 由调用方传入而不在此处计算：静默判定需要按当前时刻计算，而只有 `LiveRunBar`
-   * 持有逐秒更新的定时器；在此处读取 `Date.now()` 时，界面不会自动更新。
+   * 会话列共用的时钟负责静默判定，直接读取 `Date.now()` 不会触发界面更新。
    */
   liveNote?: string | { text: string; tip: string }
   /** 错误正文或停止依据（`stopDetail`），没有时为 null。显示时它替代停止原因，而不是与停止原因并列显示。 */

@@ -1,12 +1,13 @@
 import { CONTENT_SILENCE_MS } from '@qywork/core'
 import { createEffect, createMemo, createSignal, onCleanup, Show, untrack } from 'solid-js'
+import { currentTools } from '../../lib/request-progress.ts'
 import { client, isRunning, state, view } from '../../lib/store/index.ts'
 import { IconClock } from '../Icons.tsx'
 import { LoadState } from '../settings/LoadState.tsx'
 import type { RunMonitor } from './controller.ts'
 import { Donut } from './Donut.tsx'
 import { duration } from './format.ts'
-import { liveRequest, timingTotals } from './model.ts'
+import { timingTotals } from './model.ts'
 
 /**
  * 耗时构成只统计本会话，不含子会话。失败的请求与退避等待单列。
@@ -15,10 +16,15 @@ import { liveRequest, timingTotals } from './model.ts'
  * 合计会远大于实际经过的时间。颜色与上下文分组对应：工具执行用工具的颜色，压缩用会话摘要的颜色。
  */
 export function TimingCard(props: { monitor: RunMonitor }) {
-  // 只在面板显示在途请求时采样本地时钟，不按内容帧刷新图表或重新读取账本。
+  // 模型响应结束后工具和退避仍需计时。只订阅阶段变化，不随每一帧内容重绘。
   const active = createMemo(() => {
-    const last = props.monitor.requests().at(-1)
-    return last && liveRequest(last) && isRunning() && state.connection === 'ready' ? last.id : null
+    if (!isRunning() || state.connection !== 'ready') return null
+    const v = view()
+    const req = v.request
+    if (req)
+      return `${req.requestId}:${req.phase}:${req.transfer?.stage ?? ''}:${req.lastContentKind ?? ''}`
+    const tools = currentTools(v)
+    return tools.some((item) => item.status === 'running') ? tools.at(-1)?.id : null
   })
   const [now, setNow] = createSignal(0)
   createEffect(() => {
@@ -31,13 +37,15 @@ export function TimingCard(props: { monitor: RunMonitor }) {
   const parts = createMemo(() => {
     const s = props.monitor.series()
     const at = active() ? now() : 0
+    // 终态比合并刷新先到。即使时钟已停，也使用本批已回报的时长，直到明细接管。
     const t = untrack(() => {
-      const request = view().request
+      const v = view()
+      const tools = currentTools(v)
       return timingTotals(
         s?.requests ?? [],
         s?.details ?? new Map(),
         s?.compactionMs ?? 0,
-        at && request && request.phase !== 'backoff' ? { request, now: at } : undefined,
+        at || tools.length ? { request: v.request, tools, now: at } : undefined,
       )
     })
     return [

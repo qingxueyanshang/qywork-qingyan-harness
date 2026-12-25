@@ -42,6 +42,38 @@ import {
 
 const noAttachments = async (content: string) => content
 
+test('协议内的视频读取只进入会话记录，不改变模型历史与普通工具配对', () => {
+  const action = {
+    providerManaged: true,
+    kind: 'read',
+    head: '文件读写',
+    verb: '读取',
+    object: '视频信息 样片.mp4',
+    target: null,
+  } as const
+  const before = step({ seq: 1, kind: 'thinking', content: '**检查**', payload: null })
+  const after = step({ seq: 3, providerBatchId: 'b2', toolName: 'video_read' })
+  for (const payload of [
+    { kind: 'tool_call', action, args: {} },
+    {
+      kind: 'tool_result',
+      action,
+      args: {},
+      outcome: { status: 'success', executed: true, message: '10 帧画面' },
+    },
+  ] as const) {
+    const local = step({
+      seq: 2,
+      toolName: 'video_read',
+      payload,
+      status: payload.kind === 'tool_call' ? 'running' : 'success',
+    })
+    const opts = { preserveAssistantReasoning: true }
+    expect(stepsToUnits([before, local, after], opts)).toEqual(stepsToUnits([before, after], opts))
+    expect(stepsToWireMessages([local])).toEqual([])
+  }
+})
+
 test('连续文本续写按密文快照保留每次生成的边界', () => {
   const reasoning = (id: string) => ({
     tokens: 0,

@@ -198,6 +198,27 @@ test('三次 HTTP 各自保留请求号、前缀、用量和结算归属，只�
     [2, 0, 'rq_3', 'received', 272001, 3],
   ])
   expect(batches).toEqual(rows.map((r) => r.id))
+  const tools = events.filter((e) => e.type === 'tool.started' || e.type === 'tool.finished')
+  expect(tools.map((e) => [e.type, e.toolCallId])).toEqual([
+    ['tool.started', 'call_1'],
+    ['tool.finished', 'call_1'],
+    ['tool.started', 'call_2'],
+    ['tool.finished', 'call_2'],
+  ])
+  expect(tools[0]).toMatchObject({
+    toolName: 'video_read',
+    batchId: rows[0]!.id,
+    action: { head: '文件读写', verb: '读取', object: '视频信息 样片.mp4', providerManaged: true },
+  })
+  expect(tools[2]).toMatchObject({
+    batchId: rows[1]!.id,
+    action: { object: '视频画面 样片.mp4 00:00–00:01' },
+  })
+  expect(tools[3]).toMatchObject({ status: 'success', outcome: { message: '1 帧画面' } })
+  expect(JSON.stringify(tools)).not.toMatch(/base64|image_url|audio_url|qy-video-ledger/)
+  expect(events.indexOf(tools[1]!)).toBeLessThan(
+    events.findIndex((e) => e.type === 'run.request' && e.requestId === rows[1]!.id),
+  )
   expect(
     events.filter((ev) => ev.type === 'run.request').map((e) => [e.requestId, e.phase, e.attempt]),
   ).toEqual(
@@ -235,8 +256,13 @@ test('第三次 HTTP 被拒绝时只在第三行记录错误，不沿用前一�
 })
 
 test('解码失败时已返回的用量只计一次，不生成未发送的续接行', async () => {
-  const { rows, finished } = await runVideo('reader')
+  const { rows, finished, events } = await runVideo('reader')
   expect(finished?.status).toBe('failed')
+  expect(rows.map((r) => r.status)).toEqual(['received', 'received'])
+  expect(events.filter((e) => e.type === 'tool.finished').map((e) => e.status)).toEqual([
+    'success',
+    'failure',
+  ])
   expect(rows.map((r) => r.providerInputTokens)).toEqual([180000, 272000])
 })
 

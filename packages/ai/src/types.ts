@@ -7,6 +7,7 @@
 // `ContextGroup` 的真源在 `core/domain/model.ts`，此处只转导出供 `_group` 使用。
 // 分组口径必须与事件协议使用同一个类型，各定义一份会使两处分组不一致。
 import type {
+  ActionDescriptor,
   ContextGroup,
   EffortLevel,
   ImageSize,
@@ -16,6 +17,7 @@ import type {
   ResponseReasoning,
   ThinkingMode,
   ToolCallCheck,
+  ToolOutcomeWire,
 } from '@qywork/core'
 import type { CostUsage, ModelSpec, SpecOverride } from './catalog.ts'
 import type { PreparedWirePrefix } from './providers/prefix-fingerprint.ts'
@@ -393,6 +395,14 @@ export interface ToolSchema {
 // ─────────────────────────────── 流式事件 ───────────────────────────────
 
 export type ProviderEvent =
+  /** HTTP 终态之后由适配器串行执行，事件只含可展示的参数与结果，不含媒体正文。 */
+  | {
+      type: 'client_tool_started'
+      call: WireToolCall
+      action: ActionDescriptor & { providerManaged: true }
+      index: number
+    }
+  | { type: 'client_tool_finished'; outcome: ToolOutcomeWire }
   | {
       type: 'request_prepared'
       measuredInputTokens: number

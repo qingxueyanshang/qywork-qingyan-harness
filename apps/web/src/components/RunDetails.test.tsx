@@ -23,7 +23,12 @@ afterEach(async () => {
   restoreApi?.()
   restoreApi = undefined
   const store = await import('../lib/store/index.ts')
-  store.setState({ activeConversation: null, connection: 'connecting', views: {} })
+  store.setState({
+    activeConversation: null,
+    connection: 'connecting',
+    views: {},
+    busyConversations: [],
+  })
 })
 
 afterAll(async () => {
@@ -1886,6 +1891,8 @@ describe('运行页', () => {
       cacheMiss: null,
     })
     let requests = [request(0, 'received'), request(1, 'received')]
+    let toolMs: number | null = null
+    let counts = 0
     /** 为真时请求停在未返回的状态，直到 `release` 放行路径匹配的部分。 */
     let hold = false
     const held: { path: string; go: () => void }[] = []
@@ -1921,11 +1928,32 @@ describe('运行页', () => {
         return { requests: requests.map(turn) }
       }
       if (path.includes('/cv_live/requests')) {
+        counts++
         const after = /after=pr_(\d+)/.exec(path)
         const list = after ? requests.slice(Number(after[1]) + 1) : requests
-        return { requests: list, compactions: [], tools: [], compactionMs: 0 }
+        const tools =
+          toolMs === null ? [] : [{ toolName: 'video_read', calls: 1, durationMs: toolMs }]
+        return { requests: list, compactions: [], tools, compactionMs: 0 }
       }
-      if (path.includes('/cv_live/request-details')) return { details: [] }
+      if (path.includes('/cv_live/request-details'))
+        return {
+          details:
+            toolMs === null
+              ? []
+              : [
+                  {
+                    id: 'pr_2',
+                    sentAt: 0,
+                    headersAt: 1000,
+                    waitingSince: null,
+                    firstContentAt: 2000,
+                    completedAt: 3000,
+                    toolMs,
+                    contentWaitMs: 0,
+                    toolArgumentMs: 0,
+                  },
+                ],
+        }
       const item = /\/api\/requests\/([^/]+)\/items$/.exec(path)
       if (item) {
         return {
@@ -1945,8 +1973,21 @@ describe('运行页', () => {
     restoreApi = () => {
       ;(store.client as unknown as { api: unknown }).api = originalApi
     }
-    store.setState({ activeConversation: 'cv_live', connection: 'ready', lastRunId: null })
+    store.setState({
+      activeConversation: 'cv_live',
+      connection: 'ready',
+      lastRunId: null,
+      busyConversations: ['cv_live'],
+    })
     store.openView('cv_live')
+    let seq = 0
+    const emit = (event: object, at = Date.now()) =>
+      store.applyEvent({
+        seq: ++seq,
+        at,
+        conversationId: 'cv_live',
+        event: { runId: 'rn_live', at, ...event },
+      } as never)
 
     const { render } = await import('solid-js/web')
     const { default: RunDetails } = await import('./RunDetails.tsx')
@@ -1974,10 +2015,8 @@ describe('运行页', () => {
 
     hold = true
     requests = [...requests, request(2, 'in_flight')]
-    store.setState('views', 'cv_live', 'transcript', (items) => [
-      ...items,
-      { id: 'step-live', kind: 'thinking' as const, text: '' },
-    ])
+    // 尚未产生任何步骤或用量，展开中的请求表与趋势图也必须同步。
+    emit({ type: 'run.request', requestId: 'pr_2', phase: 'sent', attempt: 0, max: 5 })
     await waitFor(
       () => held.some((h) => h.path.includes('/cv_live/requests')),
       () => held.map((h) => h.path).join(', '),
@@ -2001,6 +2040,49 @@ describe('运行页', () => {
       () => `用户消息为 ${brief()}，逐请求表有 ${ledgerRows()} 行`,
     )
     expect(host.querySelector('.run-brief-head b')?.textContent).toBe('第 3 次请求')
+    expect(groupItems()).toBe(1)
+
+    requests[2] = request(2, 'received')
+    const call = { stepId: 'st_read', batchId: 'pr_2', waveIndex: 0, toolName: 'video_read' }
+    toolMs = 0
+    emit({ type: 'tool.started', ...call }, Date.now() - 12000)
+    const elapsed = () => host.querySelectorAll('.run-a-time .run-legend-value')[4]?.textContent
+    await waitFor(
+      () => host.querySelector('.run-tool-time')?.textContent === '0s',
+      () => host.textContent ?? '',
+    )
+    expect(elapsed()).toMatch(/^1[23]s$/)
+    toolMs = 13000
+    emit({
+      type: 'tool.finished',
+      ...call,
+      durationMs: toolMs,
+      status: 'success',
+      outcome: { status: 'success', message: '4 帧画面' },
+    })
+    // 工具终态已到、下一份账本尚未返回时，实时耗时不能先退回 0。
+    expect(elapsed()).toBe('13s')
+    await waitFor(
+      () => host.querySelector('.run-tool-time')?.textContent === '13s',
+      () => host.textContent ?? '',
+    )
+    expect(elapsed()).toBe('13s')
+    expect(host.querySelector('.run-a-time .run-donut-big')?.textContent).toBe('16s')
+    requests.push(request(3, 'in_flight'))
+    emit({ type: 'run.request', requestId: 'pr_3', phase: 'sent', attempt: 0, max: 5 })
+    await waitFor(
+      () => ledgerRows() === 4 && brief() === '用户消息 pr_3',
+      () => host.textContent ?? '',
+    )
+    const reads = counts
+    for (let i = 0; i < 10; i++) emit({ type: 'tool.generating' })
+    requests[3] = request(3, 'rejected')
+    emit({ type: 'run.retrying', requestId: 'pr_3', attempt: 1, max: 5, backoffMs: 60000 })
+    await waitFor(
+      () => counts > reads,
+      () => host.textContent ?? '',
+    )
+    expect(counts).toBe(reads + 1)
     expect(groupItems()).toBe(1)
   })
 })

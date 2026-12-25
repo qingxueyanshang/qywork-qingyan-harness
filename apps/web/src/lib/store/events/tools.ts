@@ -17,7 +17,7 @@ const NODE_SETTLED: ReadonlySet<string> = new Set(['done', 'failed', 'skipped', 
 
 export const toolEvents = handlers({
   'tool.started': {
-    conversation(ev, cid) {
+    conversation(ev, cid, seq, at) {
       setState(
         produce((s) => {
           const v = s.views[cid]
@@ -31,9 +31,16 @@ export const toolEvents = handlers({
             action: ev.action,
             args: ev.args,
             status: 'running',
+            toolStartedAt: at,
             batchId: ev.batchId,
             waveIndex: ev.waveIndex,
           })
+          // 工具开始时本次响应已结束。旧批次的补发不能撤销新请求。
+          if (seq <= v.liveSeq || (v.runId && ev.runId !== v.runId)) return
+          if (v.request && v.request.requestId !== ev.batchId && v.request.phase !== 'backoff')
+            return
+          v.liveSeq = seq
+          v.request = null
           v.generatingToolCall = false
         }),
       )

@@ -6,7 +6,14 @@ import {
   repeatsNoProgress,
 } from '@qywork/core'
 import { classifyProviderError, ProviderError } from '../errors.ts'
-import { type ContentBlock, imageData, type MediaSource, type ProviderProfile } from '../types.ts'
+import {
+  type ContentBlock,
+  imageData,
+  type MediaSource,
+  type ProviderEvent,
+  type ProviderProfile,
+} from '../types.ts'
+import { videoReadOutcome, videoReadStart } from './video-read-display.ts'
 
 type Item = Record<string, unknown>
 
@@ -150,13 +157,13 @@ export class ResponsesMedia {
   }
 
   /** 整批验证后才读取。服务端可省略读片段调用的 execution，回放输入必须显式指定。 */
-  async appendResults(
+  async *appendResults(
     input: Item[],
     output: Item[],
     calls: Item[],
     signal?: AbortSignal,
     remainingBytes = Number.POSITIVE_INFINITY,
-  ): Promise<void> {
+  ): AsyncGenerator<ProviderEvent, void, unknown> {
     const reader = this.reader
     if (!reader || !this.hasVideo) throw mediaError('当前请求未声明视频读取工具')
     const pending = calls.map((call) => {
@@ -177,7 +184,7 @@ export class ResponsesMedia {
       if ((read || call.status != null) && call.status !== 'completed')
         throw mediaError('视频读取调用未完成')
       this.calls.add(call.call_id)
-      return { call, source, read }
+      return { call, source, read, id: call.call_id }
     })
 
     // 已序列化的请求包含整个旧 input。新增的每一项占用一个逗号和自身的 UTF-8 字节。
@@ -193,43 +200,60 @@ export class ResponsesMedia {
       input.push(entry)
     }
     const batch: string[] = []
-    for (const { call, source, read } of pending) {
-      if (source.check && !(await source.check()))
-        throw mediaError('视频已变化或无权读取，请重新读取')
-      const room = Math.min(INLINE_LIMIT - 1 - this.inlineBytes, remainingBytes)
-      let result = await readVideo(reader, source.path, call, room, signal)
-      const entry = {
-        type: read ? 'video_read_call_output' : 'video_metadata_call_output',
-        execution: 'client',
-        call_id: call.call_id,
-        ...(read ? { status: 'completed' } : {}),
-        output: result,
+    for (const [index, { call, source, read, id }] of pending.entries()) {
+      signal?.throwIfAborted()
+      yield videoReadStart(source.path, call, id, index)
+      let executed = false
+      let result: Item | string
+      try {
+        if (source.check && !(await source.check()))
+          throw mediaError('视频已变化或无权读取，请重新读取')
+        signal?.throwIfAborted()
+        const room = Math.min(INLINE_LIMIT - 1 - this.inlineBytes, remainingBytes)
+        executed = true
+        result = await readVideo(reader, source.path, call, room, signal)
+        const entry = {
+          type: read ? 'video_read_call_output' : 'video_metadata_call_output',
+          execution: 'client',
+          call_id: call.call_id,
+          ...(read ? { status: 'completed' } : {}),
+          output: result,
+        }
+        // 不再序列化整份媒体。数据地址为 ASCII，JSON 外壳另计；超出时允许模型改取较小的片段。
+        if (read && typeof result !== 'string' && Number.isFinite(remainingBytes)) {
+          let inline = 0
+          const envelope = JSON.stringify(entry, (key, value) => {
+            if (key !== 'image_url' && key !== 'audio_url') return value
+            inline += Buffer.byteLength(value)
+            return ''
+          })
+          const bytes = 1 + Buffer.byteLength(envelope) + inline
+          if (bytes > remainingBytes) entry.output = result = NO_SPACE
+          else remainingBytes -= bytes
+        }
+        if (!read || typeof result === 'string') charge(entry)
+        if (typeof result === 'string') {
+          if (!read) throw mediaError(`无法读取视频元数据：${result}`)
+          if (!result.trim() || result.length > 2000) throw mediaError('视频读取诊断信息长度无效')
+        } else if (read) {
+          const frames = Array.isArray(result.frames) ? result.frames : []
+          const audio = result.audio as { audio_url: string } | undefined
+          if (!frames.length && !audio) throw mediaError('视频读取未返回画面、音频或诊断信息')
+          for (const frame of frames) this.account(frame.image_url)
+          if (audio) this.account(audio.audio_url)
+        }
+        batch.push(readFingerprint(call, result))
+        input.push(entry)
+      } catch (error) {
+        const message = signal?.aborted
+          ? '视频读取已取消。'
+          : error instanceof ProviderError
+            ? error.message
+            : '本地视频读取失败。'
+        yield { type: 'client_tool_finished', outcome: { status: 'failure', executed, message } }
+        throw error
       }
-      // 不再序列化整份媒体。数据地址为 ASCII，JSON 外壳另计；超出时允许模型改取较小的片段。
-      if (read && typeof result !== 'string' && Number.isFinite(remainingBytes)) {
-        let inline = 0
-        const envelope = JSON.stringify(entry, (key, value) => {
-          if (key !== 'image_url' && key !== 'audio_url') return value
-          inline += Buffer.byteLength(value)
-          return ''
-        })
-        const bytes = 1 + Buffer.byteLength(envelope) + inline
-        if (bytes > remainingBytes) entry.output = result = NO_SPACE
-        else remainingBytes -= bytes
-      }
-      if (!read || typeof result === 'string') charge(entry)
-      if (typeof result === 'string') {
-        if (!read) throw mediaError(`无法读取视频元数据：${result}`)
-        if (!result.trim() || result.length > 2000) throw mediaError('视频读取诊断信息长度无效')
-      } else if (read) {
-        const frames = Array.isArray(result.frames) ? result.frames : []
-        const audio = result.audio as { audio_url: string } | undefined
-        if (!frames.length && !audio) throw mediaError('视频读取未返回画面、音频或诊断信息')
-        for (const frame of frames) this.account(frame.image_url)
-        if (audio) this.account(audio.audio_url)
-      }
-      batch.push(readFingerprint(call, result))
-      input.push(entry)
+      yield { type: 'client_tool_finished', outcome: videoReadOutcome(read, result) }
     }
     // 一批读取是一次模型决策，不把同批的多个片段计为多次重复。
     this.progress.push({ cycle: Bun.hash(batch.join(',')).toString(36), noProgress: true })

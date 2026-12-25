@@ -32,7 +32,7 @@ import { NoticeCard } from './NoticeCard.tsx'
 import { Skeleton } from './settings/LoadState.tsx'
 import { ConversationHistoryBoundary } from './transcript/ConversationHistoryBoundary.tsx'
 import { createConversationScroll } from './transcript/conversation-scroll.ts'
-import { LiveRunBar } from './transcript/status/LiveRunBar.tsx'
+import { createRunProgress, LiveRunBar } from './transcript/status/LiveRunBar.tsx'
 import { failureSummary } from './transcript/status/run-failure.ts'
 import { TranscriptRows } from './transcript/TranscriptRows.tsx'
 
@@ -146,6 +146,10 @@ export function ConversationStream(props: {
     return last?.run && props.closed() ? last : undefined
   })
   const rows = createMemo(() => (finished() ? items().slice(0, -1) : items()))
+  const progress = createRunProgress(
+    () => props.view,
+    () => !finished() && props.live(),
+  )
   const showBar = () => {
     const id = props.conversationId
     if (!id) return false
@@ -192,12 +196,13 @@ export function ConversationStream(props: {
               <SettledRuns.Provider value={confirmed}>
                 <TranscriptRows
                   items={rows()}
-                  live={() => !finished() && props.live()}
-                  generatingToolCall={() => props.view.generatingToolCall}
+                  live={progress.running}
+                  thinking={progress.isThinking}
                 />
                 <Show when={!finished()}>{props.trailing}</Show>
                 <Show when={showBar()}>
                   <LiveRunBar
+                    progress={progress}
                     conversationId={props.conversationId!}
                     view={props.view}
                     finished={finished()}

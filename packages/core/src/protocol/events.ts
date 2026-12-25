@@ -477,16 +477,15 @@ export interface ToolStartedEvent {
   waveIndex: number
   args: Record<string, unknown>
   /**
-   * 工具行的标题来源：开头、动词与对象由注册表在调用时写入，前端只显示，不按工具名推断。
-   *
-   * 必填。名称不在注册表中的调用不会进入此处：`agent/loop/tool-wave.ts` 在编排批次之前
-   * 已将其全部拦截（这类调用不是工具，而是 provider 违反了下发的工具表）。
-   * 因此每条 `tool.started` 都对应一个真实的 `ToolSpec`，动作总能解析得出。
+   * 工具行的标题来源。普通工具由注册表解析，协议内的客户端工具由适配器提供。
+   * 仅记录已确认的调用，不按模型生成的工具名推断。
    */
   action: ActionDescriptor
 }
 
 export interface ActionDescriptor {
+  /** 适配器已按协议回传结果。步骤仅供展示与计时，不能再组装为普通工具消息。 */
+  providerManaged?: true
   /** 由 `verb` 查 `VERB_KINDS` 得出，决定展开内容的分支与上下文压缩的「涉及的文件」。 */
   kind: ActionKind
   /** 工具类目的开头（`TOOL_CATEGORY_HEADS`）。随调用写入：插件卸载、MCP 服务删除后历史记录仍能显示。 */
@@ -513,9 +512,7 @@ export interface ActionDescriptor {
  * delegate 属于运行）；加入后 `plan` 与对象「计划」会组合出「规划计划」这类动宾同义重复。
  * 领域由另一个维度（工具分类）表达。
  *
- * 不设「未知 / 其他」取值。动作由工具在注册时声明，注册表是唯一权威；
- * 名称不在表中的调用在 `agent/loop/tool-wave.ts` 中即被拦截在执行链之外，不会成为 step，
- * 因此该维度上不存在动作未知的行。
+ * 不设「未知 / 其他」取值。普通工具必须已注册，协议内的客户端工具也必须明确声明动作。
  *
  * 这些值会写入磁盘（`steps.payload.action.kind`），因此修改该联合类型不只是修改类型别名：
  * 删除、改名，或把某类工具改归到其他取值时，必须在同一次改动中附带数据迁移

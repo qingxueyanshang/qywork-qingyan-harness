@@ -156,6 +156,8 @@ export interface LiveRequestSnapshot {
   lastContentAt: number | null
   lastContentKind: ProviderRequestContentKind | null
   lastVisibleAt: number | null
+  /** 退避开始的服务端时刻，来自本次重试裁决。 */
+  backoffAt?: number
   /**
    * 退避倒计时的截止点（等待开始时刻 + 退避时长）。
    * 仅在本次请求已失败且下一次尚未发出时非空。立即重发时为 0，避免时钟偏差产生倒计时。

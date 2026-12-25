@@ -11,13 +11,13 @@ import { isRunning, type TranscriptItem, transcript } from '../../lib/store/inde
 interface RowStreamState {
   items: () => TranscriptItem[]
   live: () => boolean
-  generatingToolCall: () => boolean
+  thinking: () => boolean
 }
 
 export const RowStream = createContext<RowStreamState>({
   items: transcript,
   live: isRunning,
-  generatingToolCall: () => false,
+  thinking: () => false,
 })
 
 /** 并行工具各自保留运行状态，标题高光只属于本列末项，不回退到更早的工具。 */

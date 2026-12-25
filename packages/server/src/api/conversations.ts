@@ -383,6 +383,7 @@ function liveSnapshot(d: ApiRequestDeps, id: ConversationId): ConversationLiveSn
       lastContentKind: last.lastContentKind,
       lastVisibleAt: last.lastVisibleAt,
       // 仅当本次请求已失败且下一次尚未登记时处于等待状态：下一行登记后，本行不再是当前请求。
+      ...(settled && resend && resend.at !== null ? { backoffAt: resend.at } : {}),
       backoffUntil:
         settled && resend && resend.at !== null
           ? resend.backoffMs === 0

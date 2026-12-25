@@ -1554,6 +1554,19 @@ export function envelopeHeadTokens(breakdown: ContextBreakdown): number {
 /** 内容间隔达到该值时，状态栏与耗时构成都把整段间隔计作等待。不影响超时与重试。 */
 export const CONTENT_SILENCE_MS = 30_000
 
+/** 同一批次按波次累计耗时。波次内并行调用仅取最长一次，供运行中与结束后的统计共用。 */
+export function batchToolDuration(
+  calls: readonly { waveIndex: number; durationMs: number }[],
+): number {
+  const longest = new Map<number, number>()
+  for (const c of calls) {
+    longest.set(c.waveIndex, Math.max(longest.get(c.waveIndex) ?? 0, c.durationMs))
+  }
+  let total = 0
+  for (const ms of longest.values()) total += ms
+  return total
+}
+
 /** 已累计的间隔不含末段。从末段算到下一段内容、当前时刻或请求结束，整段只归入一种耗时。 */
 export function contentTiming(
   r: Pick<

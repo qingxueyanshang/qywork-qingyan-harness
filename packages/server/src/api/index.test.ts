@@ -2006,6 +2006,7 @@ describe('会话历史分页接口', () => {
       retryReason: '连接被断开',
       status: 'rejected',
       lastContentAt: null,
+      backoffAt: 1_700_000_000_000,
       backoffUntil: 1_700_000_060_000,
     })
 

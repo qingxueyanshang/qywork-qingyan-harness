@@ -282,6 +282,7 @@ export {
   attachmentTypeOf,
   type BackgroundCommand,
   baseNameOf,
+  batchToolDuration,
   CACHE_ROUTINGS,
   type CacheRouting,
   CLIENT_VERSION_HEADER,

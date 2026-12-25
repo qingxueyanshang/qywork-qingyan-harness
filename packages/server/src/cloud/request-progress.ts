@@ -31,6 +31,7 @@ export function watchRequestProgress(bus: EventBus, onWaiting: (id: string, at: 
         case 'text.delta':
         case 'thinking.delta':
         case 'tool.generating':
+        case 'tool.started':
         case 'run.retrying':
         case 'run.error':
         case 'run.finished':

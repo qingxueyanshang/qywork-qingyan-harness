@@ -166,6 +166,6 @@ export function applyEvent(frame: EventEnvelope<AgentEvent>): void {
   if (entry.flush !== false) flushPace()
 
   const cid = from ?? state.activeConversation
-  if (cid) entry.conversation?.(ev, cid, frame.seq)
+  if (cid) entry.conversation?.(ev, cid, frame.seq, frame.at)
   if (mine) entry.active?.(ev, frame.seq)
 }

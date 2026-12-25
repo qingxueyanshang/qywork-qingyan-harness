@@ -157,7 +157,7 @@ export class OpenAIResponsesAdapter implements LlmAdapter {
         throw err
       }
       if (!next) return
-      await media.appendResults(
+      yield* media.appendResults(
         body.input,
         next.output,
         next.calls,

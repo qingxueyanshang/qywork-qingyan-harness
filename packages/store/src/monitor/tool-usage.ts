@@ -6,7 +6,12 @@
  * 范围只含本会话自身的轮次：子代理与编排成员各是一个会话，不计入。
  */
 
-import type { ConversationId, ProviderRequestId, ToolCallTotal } from '@qywork/core'
+import {
+  batchToolDuration,
+  type ConversationId,
+  type ProviderRequestId,
+  type ToolCallTotal,
+} from '@qywork/core'
 import type { Store } from '../db.ts'
 
 /** 本会话各工具的调用次数与累计执行时长，按工具名排序。 */
@@ -24,22 +29,6 @@ export function conversationToolTotals(
        ORDER BY s.tool_name`,
     )
     .all(conversationId)
-}
-
-/**
- * 一个批次的工具执行时长（毫秒）：同一波次的调用并行执行，取其中最长一次；波次之间依次执行，
- * 各波次相加。波次的划分与执行顺序由 agent 的 `executeCalls` 决定。没有调用时为 0。
- */
-export function batchToolDuration(
-  calls: readonly { waveIndex: number; durationMs: number }[],
-): number {
-  const longest = new Map<number, number>()
-  for (const c of calls) {
-    longest.set(c.waveIndex, Math.max(longest.get(c.waveIndex) ?? 0, c.durationMs))
-  }
-  let total = 0
-  for (const ms of longest.values()) total += ms
-  return total
 }
 
 /**

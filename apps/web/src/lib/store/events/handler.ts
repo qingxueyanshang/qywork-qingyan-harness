@@ -32,7 +32,7 @@ export interface ConversationEntry<E> {
    * 每个写入点都先读取 `s.views[cid]`，视图不存在时整条不写入：视图由 `openView` 建立，
    * 而切换会话、关闭子会话页都会立即撤销视图（`dropView`），撤销之后到达的帧已没有归属。
    */
-  conversation?(ev: E, cid: string, seq: number): void
+  conversation?(ev: E, cid: string, seq: number, at: number): void
   /** 只有当前会话使用的外围状态：跟进队列、后台命令、待办、目标、上下文、本轮修改的文件与分支名。 */
   active?(ev: E, seq: number): void
 }

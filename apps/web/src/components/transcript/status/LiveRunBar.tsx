@@ -4,14 +4,17 @@ import {
   CONTENT_SILENCE_MS as SILENT_MS,
   type TransferReading,
 } from '@qywork/core'
-import { createEffect, createSignal, on, onCleanup, Show } from 'solid-js'
+import { createEffect, createMemo, createSignal, on, onCleanup, Show } from 'solid-js'
+import { currentTools, waitingStart } from '../../../lib/request-progress.ts'
 import {
   type ConversationView,
-  isConversationRunning,
+  client,
   state,
   type TranscriptItem,
 } from '../../../lib/store/index.ts'
 import { RunCard } from './RunCard.tsx'
+
+const thinking = Symbol('thinking')
 
 /** 只在悬停时说明等待位置。响应头与模型输出是两个不同的信号。 */
 const waitTip: Record<TransferReading['stage'], string> = {
@@ -48,10 +51,7 @@ function compacting(view: ConversationView): boolean {
 function liveStatus(
   now: number,
   current: ConversationView,
-): string | { text: string; tip: string } {
-  const items = current.transcript
-  const last = items[items.length - 1]
-
+): typeof thinking | string | { text: string; tip: string } {
   /*
    * 连接状态不是 ready 时，该字段不显示内容。
    *
@@ -60,8 +60,8 @@ function liveStatus(
    * 连接状态由顶部的连接横幅显示（含重试倒计时）；此处再显示一次即形成两份文案，
    * 日后会出现不一致。
    */
-  if (state.connection !== 'ready') return ''
-  if (last?.kind === 'tool' && last.status === 'running')
+  if (state.connection !== 'ready' || current.error || compacting(current)) return ''
+  if (currentTools(current).some((item) => item.status === 'running'))
     return { text: '正在执行…', tip: '工具正在运行' }
 
   const req = current.request
@@ -88,9 +88,10 @@ function liveStatus(
     }
     case 'sent':
     case 'headers': {
-      const sent = req.transfer ? req.transfer.waitingSince !== null : req.phase === 'headers'
+      const start = waitingStart(req)
+      const sent = start !== null
       const label = sent ? '等待响应' : '正在请求'
-      const since = sent ? (req.transfer?.waitingSince ?? req.headersAt) : req.sentAt
+      const since = start ?? req.sentAt
       return waiting(
         since !== null && now - since >= SILENT_MS
           ? `${label} · ${Math.round((now - since) / 1000)} 秒`
@@ -109,7 +110,7 @@ function liveStatus(
         return current.generatingToolCall ? toolCall : '等待响应…'
       }
       if (req.lastContentKind === 'other') {
-        const since = req.lastVisibleAt ?? req.headersAt ?? req.sentAt
+        const since = req.lastVisibleAt ?? waitingStart(req) ?? req.sentAt
         return {
           text:
             since !== null && now - since >= SILENT_MS
@@ -118,32 +119,19 @@ function liveStatus(
           tip: '仍在接收数据，尚无新的可见内容',
         }
       }
-      if (req.lastContentKind === 'thinking') return '正在思考…'
+      if (req.lastContentKind === 'thinking') return thinking
       if (req.lastContentKind === 'text') return '正在回复…'
-      if (last?.kind === 'thinking') return '正在思考…'
-      if (last?.kind === 'text') return '正在回复…'
       return '等待响应…'
     }
   }
 }
 
-/**
- * 会话末轮的读数。
- *
- * 只有它需要每 100ms 更新一次的计时器，因此单独成一层：执行完毕的条目不应
- * 各自持有定时器，数十轮的会话会产生数十个持续触发的 interval，
- * 每次触发都使整个会话流重新计算。
- */
-export function LiveRunBar(props: {
-  conversationId: string
-  view: ConversationView
-  finished?: TranscriptItem | undefined
-}) {
+/** 同一会话列共用一个时钟。思考行只订阅阶段变化，不随每次计时更新。 */
+export function createRunProgress(view: () => ConversationView, running: () => boolean) {
   const [now, setNow] = createSignal(Date.now())
-  const running = () => !props.finished && isConversationRunning(props.conversationId)
   // 开始时刻到达时同步时钟，避免上一帧的 now 早于新的开始时刻。
   createEffect(
-    on([running, () => props.view.runStartedAt], ([running]) => {
+    on([running, () => view().runStartedAt], ([running]) => {
       if (!running) return
       setNow(Date.now())
       const t = setInterval(() => setNow(Date.now()), 100)
@@ -151,23 +139,45 @@ export function LiveRunBar(props: {
     }),
   )
 
+  // 整轮起点已换算为本机时刻，请求事件与快照则保留服务端时刻。
+  const status = createMemo(() =>
+    running() ? liveStatus(now() - client.localTime(0), view()) : '',
+  )
+  const isThinking = createMemo(() => {
+    if (status() !== thinking) return false
+    const id = view().request?.thinkingStepId
+    return !id || view().transcript.at(-1)?.id === id
+  })
+  const note = () => {
+    const value = status()
+    return value === thinking ? '正在思考…' : value
+  }
   const elapsed = () => {
-    const from = props.view.runStartedAt
+    const from = view().runStartedAt
     return from === null ? null : (now() - from) / 1000
   }
+  return { running, isThinking, note, elapsed }
+}
+
+export function LiveRunBar(props: {
+  conversationId: string
+  view: ConversationView
+  progress: ReturnType<typeof createRunProgress>
+  finished?: TranscriptItem | undefined
+}) {
   // 压缩期间只显示压缩进度，本轮计时不受读数条显隐影响。
   return (
     <Show when={props.finished || !compacting(props.view)}>
       <RunCard
         item={props.finished}
         view={props.view}
-        elapsed={elapsed()}
-        running={running()}
+        elapsed={props.progress.elapsed()}
+        running={props.progress.running()}
         platform={
           state.conversations.find((c) => c.id === props.conversationId)?.provider ===
           CLOUD_PROVIDER
         }
-        liveNote={running() ? liveStatus(now(), props.view) : ''}
+        liveNote={props.progress.note()}
       />
     </Show>
   )

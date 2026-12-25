@@ -206,6 +206,8 @@ interface StreamProbe {
   /** provider 实际返回的事件数（不含 `request_prepared`）。 */
   providerEvents: number
   recordedFirstEvent: boolean
+  /** 已收到终态且处于客户端工具阶段，解码失败不能改写 HTTP 结果。 */
+  responseSettled: boolean
 }
 
 /** 首发、重试与客户端工具续接共用同一请求账。每个新请求从 retryIndex 0 开始。 */
@@ -465,6 +467,7 @@ export async function* sendTurn(
       lastEventAt: Date.now(),
       providerEvents: 0,
       recordedFirstEvent: false,
+      responseSettled: false,
     }
 
     /*
@@ -536,16 +539,17 @@ export async function* sendTurn(
        * **用量与终态相互独立。** 流在结束之前中断时，provider 通常已经报告过用量
        * （实测：断流样本带有 `completion_tokens` 6476/5126）。该字段是实际数值，
        * 记为 `null` 会使账本与实际不符。`uncertain` 表示送达状态未知，
-       * 不表示未计费。客户端工具在用量事件之后失败时，保留当前请求已收到的用量。
+       * 不表示未计费。客户端工具在响应终态之后执行，不再结算本次请求。
        */
-      persist.settleRequest(
-        requestId,
-        interrupted ? 'uncertain' : pe?.rejected ? 'rejected' : 'uncertain',
-        turn.turnUsage ?? pe?.usage ?? null,
-        interrupted ? null : code,
-        turn.rawStop,
-        interrupted ? null : err instanceof Error ? err.message : String(err),
-      )
+      if (!probe.responseSettled)
+        persist.settleRequest(
+          requestId,
+          interrupted ? 'uncertain' : pe?.rejected ? 'rejected' : 'uncertain',
+          turn.turnUsage ?? pe?.usage ?? null,
+          interrupted ? null : code,
+          turn.rawStop,
+          interrupted ? null : err instanceof Error ? err.message : String(err),
+        )
 
       // 中止来源由 runtime 的 AbortSignal reason 写入 run；请求行只记录本次不重发。
       if (interrupted) {
@@ -888,7 +892,74 @@ async function* consumeStream(
   ledger: { sendIndex: number },
 ): AsyncGenerator<AgentEvent, void, unknown> {
   const { adapter, input, persist, usage } = run
+  let active:
+    | { stepId: StepId; start: Extract<ProviderEvent, { type: 'client_tool_started' }>; at: number }
+    | undefined
   for await (const ev of stream) {
+    // 协议内的工具串行执行，不计入响应时间、流事件数或普通工具回传。
+    if (ev.type === 'client_tool_started') {
+      if (!probe.responseSettled) {
+        persist.settleRequest(turn.requestId, 'received', turn.turnUsage, null, turn.rawStop)
+        probe.responseSettled = true
+      }
+      input.signal.throwIfAborted()
+      const { call, action, index } = ev
+      const stepId = persist.openToolStep(
+        input.runId,
+        run.nextSeq(),
+        call,
+        turn.requestId,
+        index,
+        index,
+        action,
+      ) as StepId
+      yield {
+        type: 'tool.started',
+        runId: input.runId,
+        stepId,
+        toolName: call.name,
+        toolCallId: call.id,
+        batchId: turn.requestId,
+        callIndex: index,
+        waveIndex: index,
+        args: call.arguments,
+        action,
+      }
+      active = { stepId, start: ev, at: Date.now() }
+      if (!input.signal.aborted) persist.markExecuting(stepId)
+      continue
+    }
+    if (ev.type === 'client_tool_finished') {
+      if (!active) throw new Error('客户端工具缺少开始事件')
+      const {
+        stepId,
+        start: { call, action },
+        at,
+      } = active
+      const durationMs = Date.now() - at
+      const { status } = ev.outcome
+      const outcome = persist.settleTool(
+        stepId,
+        status,
+        ev.outcome,
+        call.arguments,
+        action,
+        durationMs,
+      )
+      active = undefined
+      yield {
+        type: 'tool.finished',
+        runId: input.runId,
+        stepId,
+        toolCallId: call.id,
+        status,
+        outcome,
+        durationMs,
+      }
+      input.signal.throwIfAborted()
+      continue
+    }
+    if (probe.responseSettled) input.signal.throwIfAborted()
     probe.lastEventAt = Date.now()
     // 非 2xx 不产生 `request_prepared` 之外的任何事件，收到其他事件即表示接口已接受本次请求。
     if (ev.type !== 'request_prepared') yield* settleRejectionNotices(host, run)
@@ -951,8 +1022,7 @@ async function* consumeStream(
         break
       case 'request_prepared': {
         if (ev.continuation) {
-          // 续接沿用当前逻辑步骤，前一笔 HTTP 不写入会话锚点。下一笔的诊断和内容归属新请求。
-          persist.settleRequest(turn.requestId, 'received', turn.turnUsage, null, turn.rawStop)
+          // 本地工具开始前已结算前一笔 HTTP。下一笔的诊断和内容归属新请求。
           run.requestTurn++
           ledger.sendIndex = 0
           probe.providerEvents = 0
@@ -961,6 +1031,7 @@ async function* consumeStream(
           turn.pendingText = ''
           turn.measured = ev.measuredInputTokens
           openRequest(host, run, turn, ledger, ev.continuation, run.meter(turn.measured).tokens)
+          probe.responseSettled = false
           yield markSent(run, turn, resends)
         }
         if (ev.wirePrefix) {

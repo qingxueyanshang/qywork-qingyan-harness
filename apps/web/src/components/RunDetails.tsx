@@ -13,10 +13,11 @@ import {
   readConversationUsage,
   settledUsage,
 } from '../lib/conversation-usage.ts'
+import { currentTools } from '../lib/request-progress.ts'
 import { createRefreshKey, loaded, suspendUntil } from '../lib/resource.ts'
 import { sessionSignal } from '../lib/session.ts'
 import { estimatedCharge } from '../lib/step-view.ts'
-import { client, ledgerRevision, state } from '../lib/store/index.ts'
+import { client, ledgerRevision, state, view } from '../lib/store/index.ts'
 import { BrowseCard } from './run/BrowseCard.tsx'
 import { CacheCard } from './run/CacheCard.tsx'
 import { createRunMonitor } from './run/controller.ts'
@@ -41,10 +42,9 @@ import { LoadState } from './settings/LoadState.tsx'
  */
 export default function RunDetails() {
   // 只合并同一会话的连续刷新；切换会话不等待。
-  const key = createRefreshKey(
-    () => state.activeConversation as ConversationId | null,
-    () => `${ledgerRevision()}:${state.canvasUsageVersion}`,
-  )
+  const scope = () => state.activeConversation as ConversationId | null
+  const revision = () => `${ledgerRevision()}:${state.canvasUsageVersion}`
+  const key = createRefreshKey(scope, revision)
 
   const [runData, { refetch: refetchRuns }] = createResource(key, async (k) =>
     k.scope === null
@@ -69,7 +69,14 @@ export default function RunDetails() {
     },
   )
   suspendUntil(() => !runData.loading && !ledger.loading)
-  const monitor = createRunMonitor(key)
+  // 请求切换、退避和工具结束不一定有新步骤或用量。只刷新监控数据，不随流式内容或计时重复查账。
+  const monitorKey = createRefreshKey(scope, () => {
+    const v = view()
+    const req = v.request
+    const running = currentTools(v).filter((t) => t.status === 'running').length
+    return `${revision()}:${req?.requestId ?? ''}:${req?.phase === 'backoff'}:${running}`
+  })
+  const monitor = createRunMonitor(monitorKey)
 
   // 使用 `loaded()` 而不是 `data()`：后者出错时 `throw`，而本应用没有 `ErrorBoundary`。
   const confirmed = () => {
@@ -149,7 +156,7 @@ export default function RunDetails() {
                   <RunsCard
                     rows={rows()}
                     charges={confirmed()?.requests}
-                    revision={key().revision}
+                    revision={monitorKey().revision}
                     picked={picked()}
                     onPick={(id) => setPicked((cur) => (cur === id ? null : id))}
                   />

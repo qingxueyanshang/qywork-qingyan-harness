@@ -160,6 +160,8 @@ export interface TranscriptItem {
   workflow?: WorkflowProjection
   batchId?: string
   waveIndex?: number
+  /** 服务端时刻，只用于运行中的计时，结束以实际执行时长为准。 */
+  toolStartedAt?: number
 }
 
 /** 一次写入，与服务端投影结构相同：三种来源（本会话、子 agent、shell / 外部 CLI）均使用该类型。 */
@@ -190,7 +192,7 @@ export interface ChangesView {
 /**
  * 当前请求投影：本次请求的 id、重发次数、所处阶段与各阶段的时刻。
  *
- * 四个阶段按实际到达的事件推进，只有 `run.request` / `run.retrying` / 内容事件与刷新快照能写入它。
+ * 四个阶段按实际到达的事件推进，工具开始时清除已结束的同批请求。
  * `backoff` 与 `sent` 不属于同一次请求：退避结束后 `requestId` 更换为新的一行，
  * 次数保留，供「正在重连 N / M」显示。
  */
@@ -206,6 +208,8 @@ export interface RequestProjection {
   phase: 'backoff' | 'sent' | 'headers' | 'content'
   /** 补充发送和等待阶段的云端读数；不替代响应头、实际内容和退避事件。 */
   transfer?: TransferReading | null
+  /** 本次重试开始等待的服务端时刻。 */
+  backoffAt?: number
   /** 退避倒计时的截止点；只有 `backoff` 阶段非空。 */
   backoffUntil: number | null
   sentAt: number | null
@@ -218,6 +222,8 @@ export interface RequestProjection {
   lastContentAt: number | null
   /** 最近一段内容的类型，供实时事件与刷新快照共用。 */
   lastContentKind: ProviderRequestContentKind | null
+  /** 思考首段可能尚未合帧，此时不能高亮上一条思考。 */
+  thinkingStepId?: string
   /** 最后一次可见思考或正文的时刻；工具参数增量不推进。 */
   lastVisibleAt: number | null
 }

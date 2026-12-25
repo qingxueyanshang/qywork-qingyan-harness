@@ -83,7 +83,7 @@ function keyedRows(source: () => RenderItem[]): Accessor<RenderRow[]> {
 export function TranscriptRows(props: {
   items: TranscriptItem[]
   live?: () => boolean
-  generatingToolCall?: () => boolean
+  thinking?: () => boolean
 }) {
   const live = () => (props.live ?? isRunning)()
   const rows = keyedRows(() => buildRenderItems(props.items, live()))
@@ -92,7 +92,7 @@ export function TranscriptRows(props: {
       value={{
         items: () => props.items,
         live: props.live ?? isRunning,
-        generatingToolCall: props.generatingToolCall ?? (() => false),
+        thinking: props.thinking ?? (() => false),
       }}
     >
       <For each={rows()}>

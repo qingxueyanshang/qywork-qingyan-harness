@@ -64,13 +64,16 @@ interface HistoryPage extends Folded {
  * 把刷新快照折叠为投影。阶段由时刻派生，四条判据与实时事件一一对应：
  * 有退避截止点表示等待重试，有内容时刻表示正在输出内容，有响应头表示等待内容，其余表示刚发出。
  *
- * 已失败且不在等待重试的请求不生成投影。它是本轮最后一次请求，
- * 重发预算已耗尽，显示「正在请求」与事实不符；收尾条随后连同停止原因写入会话流。
+ * 已结束且不在等待重试的请求不生成投影。工具运行期间快照仍含前一笔的末段内容，不能据此恢复输出。
  */
 function projectLive(live: ConversationLiveSnapshot): RequestProjection | null {
   const r = live.request
   if (!r) return null
-  if ((r.status === 'rejected' || r.status === 'uncertain') && r.backoffUntil === null) return null
+  if (
+    r.status === 'received' ||
+    ((r.status === 'rejected' || r.status === 'uncertain') && r.backoffUntil === null)
+  )
+    return null
   const phase =
     r.backoffUntil !== null
       ? 'backoff'
@@ -87,6 +90,7 @@ function projectLive(live: ConversationLiveSnapshot): RequestProjection | null {
     recovering: r.recovering,
     retryReason: r.retryReason ?? null,
     phase,
+    ...(r.backoffAt !== undefined ? { backoffAt: r.backoffAt } : {}),
     backoffUntil: r.backoffUntil,
     sentAt: r.sentAt,
     headersAt: r.headersAt,
@@ -712,6 +716,8 @@ function stepToItems(s: Step): TranscriptItem[] {
         toolRunId: s.runId,
         toolName: s.toolName ?? '',
         ...(s.providerBatchId ? { batchId: s.providerBatchId } : {}),
+        ...(s.executionWaveIndex != null ? { waveIndex: s.executionWaveIndex } : {}),
+        ...(s.status === 'running' ? { toolStartedAt: s.executionStartedAt ?? s.createdAt } : {}),
         ...(p?.action ? { action: p.action } : {}),
         ...(p?.args ? { args: p.args } : {}),
         ...(p?.nodes ? { nodes: p.nodes } : {}),

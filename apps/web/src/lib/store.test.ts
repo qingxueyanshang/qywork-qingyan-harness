@@ -1887,7 +1887,12 @@ describe('事件按会话归属过滤', () => {
       throw new Error('处理器形状不符')
     expect(state.views.cv_viewless).toBeUndefined()
     expect(() =>
-      usage.conversation?.({ type: 'usage', runId: 'run_1', usage: {} } as never, 'cv_viewless', 5),
+      usage.conversation?.(
+        { type: 'usage', runId: 'run_1', usage: {} } as never,
+        'cv_viewless',
+        5,
+        0,
+      ),
     ).not.toThrow()
     expect(() =>
       started.conversation?.(
@@ -1901,6 +1906,7 @@ describe('事件按会话归属过滤', () => {
         } as never,
         'cv_viewless',
         6,
+        0,
       ),
     ).not.toThrow()
     expect(state.views.cv_viewless).toBeUndefined()
@@ -4123,6 +4129,16 @@ describe('刷新按同一份请求账恢复当前请求', () => {
     })
   })
 
+  test('刷新时最近一次请求已经结束，不再恢复其思考与工具参数状态', async () => {
+    for (const lastContentKind of ['thinking', 'tool_arguments']) {
+      await reload(
+        snapshot({ ...baseRequest, status: 'received', lastContentAt: 2000, lastContentKind }),
+      )
+      expect(viewOf('cv_live').request).toBeNull()
+      expect(viewOf('cv_live').generatingToolCall).toBe(false)
+    }
+  })
+
   test('工具参数流刷新后仍保留类型与上次可见时刻', async () => {
     await reload(
       snapshot({
@@ -4398,7 +4414,7 @@ describe('刷新按同一份请求账恢复当前请求', () => {
             ...baseRequest,
             attempt: 0,
             retryReason: null,
-            status: 'received',
+            status: 'in_flight',
             headersAt: 2_000,
             firstContentAt: 3_000,
             lastContentAt: 8_000,

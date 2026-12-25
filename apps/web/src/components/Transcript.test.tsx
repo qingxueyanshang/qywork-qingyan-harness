@@ -554,6 +554,175 @@ describe('会话流自动核对', () => {
     }
   })
 
+  test('下一笔首段合帧前不重新高亮旧思考，最后一项失败时同批仍在执行的工具保留状态', async () => {
+    const { event, host, live, close } = await mount()
+    const note = () => live()?.querySelector('.run-live')?.textContent
+    const send = (requestId: string) =>
+      event({ type: 'run.request', runId: rid, requestId, phase: 'sent', at: Date.now() })
+    const think = (stepId: string) =>
+      event({ type: 'thinking.delta', runId: rid, stepId, delta: stepId, at: Date.now() })
+    try {
+      send('p1')
+      think('第一段')
+      await tick(200)
+      send('p2')
+      think('第二段')
+      expect(host.textContent).toContain('已思考 — 第一段')
+      await tick(200)
+      expect(host.textContent).toContain('思考中 — 第二段')
+      const call = {
+        runId: rid,
+        batchId: 'p2',
+        waveIndex: 0,
+        toolName: 'video_read',
+        action: { kind: 'read', head: '文件读写', verb: '读取', object: '视频画面', target: null },
+        args: {},
+      }
+      const finish = (stepId: string) =>
+        event({
+          type: 'tool.finished',
+          ...call,
+          stepId,
+          status: 'failure',
+          durationMs: 85,
+          outcome: { status: 'failure', executed: true, message: '视频读取已取消。' },
+        })
+      event({ type: 'tool.started', ...call, stepId: 'a' })
+      event({ type: 'tool.started', ...call, stepId: 'b' })
+      finish('b')
+      expect(note()).toBe('正在执行…')
+      finish('a')
+      expect(note()).toBe('正在请求…')
+      event({
+        type: 'run.error',
+        runId: rid,
+        message: '视频读取已取消。',
+        code: 'tool_execution_failed',
+      })
+      expect(note()).toBeUndefined()
+      event({ type: 'run.finished', runId: rid, usage: usage(50), stopReason: 'provider_error' })
+      expect(host.querySelector('.fold-flow')).toBeNull()
+      expect(host.querySelector('.run-live')).toBeNull()
+    } finally {
+      close()
+    }
+  })
+
+  test('视频续接在执行、切回和下一笔等待时保持步骤与底栏一致，原思考标记不变', async () => {
+    const { store, data, event, host, live, close, page } = await mount()
+    const note = () => live()?.querySelector('.run-live')?.textContent
+    const action = {
+      kind: 'read',
+      head: '文件读写',
+      verb: '读取',
+      object: '视频画面 样片.mp4 00:01–00:03',
+      target: null,
+      providerManaged: true,
+    }
+    const args = { 文件: '样片.mp4', 内容: '视频画面', 帧率: 2 }
+    const call = {
+      stepId: 'st_read',
+      runId: rid,
+      toolCallId: 'read',
+      toolName: 'video_read',
+      batchId: 'p1',
+      action,
+      args,
+    }
+    const u = usage(70)
+    const raw = '**检查片段**'
+    try {
+      event({ type: 'run.request', runId: rid, requestId: 'p1', phase: 'sent', at: Date.now() })
+      event({ type: 'thinking.delta', runId: rid, stepId: 'st_th', delta: raw, at: Date.now() })
+      await tick(200)
+      expect(note()).toBe('正在思考…')
+      expect(host.textContent).toContain(`思考中 — ${raw}`)
+      event({ type: 'tool.started', ...call })
+      const checkReading = () => {
+        expect(note()).toBe('正在执行…')
+        expect(host.textContent).toContain(`已思考 — ${raw}`)
+        expect(host.querySelectorAll('.fold-flow')).toHaveLength(1)
+        expect(host.querySelector('.fold-flow')?.textContent).toContain(
+          '读取 视频画面 样片.mp4 00:01–00:03',
+        )
+      }
+      checkReading()
+      data.page = page(u, true)
+      await store.selectConversation('cv_other_charges')
+      const snapshot = page(u)
+      data.page = {
+        ...snapshot,
+        live: {
+          ...snapshot.live,
+          request: {
+            status: 'received',
+            requestId: 'p1',
+            attempt: 0,
+            max: 5,
+            backoffUntil: null,
+            lastContentAt: Date.now(),
+            lastContentKind: 'thinking',
+          },
+        },
+        steps: [
+          { id: 'st_th', runId: rid, seq: 1, kind: 'thinking', content: raw, status: 'done' },
+          {
+            id: call.stepId,
+            runId: rid,
+            seq: 2,
+            kind: 'tool_action',
+            providerBatchId: 'p1',
+            toolName: call.toolName,
+            status: 'running',
+            payload: { kind: 'tool_call', action, args },
+          },
+        ],
+      }
+      await store.selectConversation(id)
+      await tick()
+      checkReading()
+      event({
+        type: 'tool.finished',
+        ...call,
+        status: 'success',
+        durationMs: 650,
+        outcome: { status: 'success', executed: true, message: '4 帧画面' },
+      })
+      expect(note()).toBe('正在请求…')
+      event({ type: 'run.request', runId: rid, requestId: 'p2', phase: 'sent', at: Date.now() })
+      expect(note()).toBe('正在请求…')
+      event({
+        type: 'run.transfer',
+        runId: rid,
+        requestId: 'p2',
+        transfer: { stage: 'forwarding', waitingSince: Date.now() },
+      })
+      expect(note()).toBe('等待响应…')
+      expect(host.querySelector('.fold-flow')).toBeNull()
+      const card = host.querySelectorAll<HTMLDetailsElement>('details.fold')[1]!
+      card.open = true
+      card.dispatchEvent(new Event('toggle'))
+      await tick()
+      expect(card.textContent).toContain('帧率')
+      expect(card.textContent).toContain('4 帧画面')
+      event({
+        type: 'thinking.delta',
+        runId: rid,
+        stepId: 'st_next',
+        delta: '**下一段**',
+        at: Date.now(),
+      })
+      await tick(200)
+      expect(note()).toBe('正在思考…')
+      expect(host.querySelector('.fold-flow')?.textContent).toContain('**下一段**')
+      event({ type: 'run.finished', runId: rid, usage: u, stopReason: 'completed' })
+      expect(host.querySelector('.fold-flow')).toBeNull()
+      expect(host.querySelector('.run-live')).toBeNull()
+    } finally {
+      close()
+    }
+  })
+
   test('切回已结束的会话，账本返回前不显示核对、其他会话小计或本机金额', async () => {
     const { store, data, send, event, host, start, page, close } = await mount()
     const ledger = Promise.withResolvers<void>()
@@ -1395,7 +1564,7 @@ test('切换会话时保留上一条会话的正文，新会话首页历史读�
 test('其他设备发起的轮次：服务端的开始时刻按握手时差换算为本机时刻后计时', async () => {
   const store = await import('../lib/store/index.ts')
   const { render } = await import('solid-js/web')
-  const { LiveRunBar } = await import('./transcript/status/LiveRunBar.tsx')
+  const { LiveRunBar, createRunProgress } = await import('./transcript/status/LiveRunBar.tsx')
   const workspaceBefore = store.workspace()
   const connectionBefore = store.state.connection
   const nowBefore = Date.now
@@ -1414,7 +1583,13 @@ test('其他设备发起的轮次：服务端的开始时刻按握手时差换�
   const host = document.createElement('div')
   document.body.append(host)
   const dispose = render(
-    () => <LiveRunBar conversationId={id} view={store.viewOf(id)} />,
+    () => {
+      const progress = createRunProgress(
+        () => store.viewOf(id),
+        () => store.isConversationRunning(id),
+      )
+      return <LiveRunBar conversationId={id} view={store.viewOf(id)} progress={progress} />
+    },
     host as unknown as HTMLElement,
   )
   try {
@@ -1433,6 +1608,42 @@ test('其他设备发起的轮次：服务端的开始时刻按握手时差换�
       },
     } as never)
     expect(host.querySelector('.run-elapsed')?.textContent).toBe('3.0s')
+    const emit = (seq: number, event: unknown) =>
+      store.applyEvent({ seq, at: now - 7000, conversationId: id, event } as never)
+    const request = {
+      type: 'run.request',
+      requestId: 'p',
+      runId: 'rn_other_device',
+      attempt: 0,
+      max: 5,
+    }
+    emit(2, { ...request, phase: 'sent', at: now - 47000 })
+    expect(host.querySelector('.run-live')?.textContent).toBe('正在请求 · 40 秒')
+    emit(3, { ...request, phase: 'headers', at: now - 42000 })
+    emit(4, {
+      type: 'run.transfer',
+      requestId: 'p',
+      transfer: { stage: 'received', waitingSince: null },
+    })
+    expect(host.querySelector('.run-live')?.textContent).toBe('正在请求 · 40 秒')
+    emit(5, {
+      type: 'run.transfer',
+      requestId: 'p',
+      transfer: { stage: 'forwarding', waitingSince: now - 38000 },
+    })
+    expect(host.querySelector('.run-live')?.textContent).toBe('等待响应 · 31 秒')
+    emit(6, { type: 'run.transfer', requestId: 'p', transfer: null })
+    expect(host.querySelector('.run-live')?.textContent).toBe('等待响应 · 31 秒')
+    emit(7, {
+      type: 'run.retrying',
+      requestId: 'p',
+      runId: 'rn_other_device',
+      attempt: 1,
+      max: 5,
+      backoffMs: 60000,
+      at: now - 7000,
+    })
+    expect(host.querySelector('.run-live')?.textContent).toContain('60 秒后')
   } finally {
     dispose()
     host.remove()
@@ -1520,7 +1731,7 @@ test('间隔按最后内容时刻计算，刷新前后取值相同', async () =>
   const connectionBefore = store.state.connection
   const nowBefore = Date.now
   const { render } = await import('solid-js/web')
-  const { LiveRunBar } = await import('./transcript/status/LiveRunBar.tsx')
+  const { LiveRunBar, createRunProgress } = await import('./transcript/status/LiveRunBar.tsx')
   const id = 'cv_silence'
   const t0 = 1_700_000_000_000
   let now = t0
@@ -1536,7 +1747,13 @@ test('间隔按最后内容时刻计算，刷新前后取值相同', async () =>
   const host = document.createElement('div')
   document.body.append(host)
   const dispose = render(
-    () => <LiveRunBar conversationId={id} view={store.viewOf(id)} />,
+    () => {
+      const progress = createRunProgress(
+        () => store.viewOf(id),
+        () => store.isConversationRunning(id),
+      )
+      return <LiveRunBar conversationId={id} view={store.viewOf(id)} progress={progress} />
+    },
     host as unknown as HTMLElement,
   )
   const note = () => host.querySelector('.run-live')?.textContent
@@ -1625,7 +1842,7 @@ test('主会话与子会话状态行按真实参数进度显示，退避与重�
   const workspaceBefore = store.workspace()
   const connectionBefore = store.state.connection
   const { render } = await import('solid-js/web')
-  const { LiveRunBar } = await import('./transcript/status/LiveRunBar.tsx')
+  const { LiveRunBar, createRunProgress } = await import('./transcript/status/LiveRunBar.tsx')
   const { TranscriptRows } = await import('./transcript/TranscriptRows.tsx')
   const ids = ['cv_progress_main', 'cv_progress_child']
   store.setState({
@@ -1661,17 +1878,25 @@ test('主会话与子会话状态行按真实参数进度显示，退避与重�
   const host = document.createElement('div')
   document.body.append(host)
   const dispose = render(
-    () => (
-      <>
-        <LiveRunBar conversationId={ids[0]!} view={store.viewOf(ids[0]!)} />
-        <LiveRunBar conversationId={ids[1]!} view={store.viewOf(ids[1]!)} />
-        <TranscriptRows
-          items={store.viewOf(ids[1]!).transcript}
-          live={() => true}
-          generatingToolCall={() => store.viewOf(ids[1]!).generatingToolCall}
-        />
-      </>
-    ),
+    () => {
+      const [main, child] = ids.map((id) =>
+        createRunProgress(
+          () => store.viewOf(id),
+          () => store.isConversationRunning(id),
+        ),
+      )
+      return (
+        <>
+          <LiveRunBar conversationId={ids[0]!} view={store.viewOf(ids[0]!)} progress={main!} />
+          <LiveRunBar conversationId={ids[1]!} view={store.viewOf(ids[1]!)} progress={child!} />
+          <TranscriptRows
+            items={store.viewOf(ids[1]!).transcript}
+            live={child!.running}
+            thinking={child!.isThinking}
+          />
+        </>
+      )
+    },
     host as unknown as HTMLElement,
   )
   const progress = (conversationId: string) =>
@@ -1683,7 +1908,30 @@ test('主会话与子会话状态行按真实参数进度显示，退避与重�
   const notes = () => [...host.querySelectorAll('.run-live')].map((el) => el.textContent)
   try {
     expect(notes()).toEqual(['等待响应 · 31 秒', '等待响应 · 31 秒'])
-    expect(host.querySelector('.fold-label')?.textContent).toContain('思考中')
+    const label = () => host.querySelector('.fold-label')?.textContent
+    expect(label()).toContain('已思考')
+    store.setState('views', ids[1]!, 'request', 'lastContentAt', Date.now())
+    expect(label()).toContain('思考中')
+    expect(notes()[1]).toBe('正在思考…')
+    for (const phase of ['sent', 'headers']) {
+      store.applyEvent({
+        at: Date.now(),
+        conversationId: ids[1],
+        event: {
+          type: 'run.request',
+          phase,
+          requestId: 'pr_next',
+          runId: 'rn_progress',
+          attempt: 0,
+          max: 5,
+          at: Date.now(),
+        },
+      } as never)
+      expect(notes()[1]).toBe(phase === 'sent' ? '正在请求…' : '等待响应…')
+      expect(label()).toContain('已思考')
+      expect(host.querySelector('.fold-flow')).toBeNull()
+    }
+    silent(ids[1]!)
     progress(ids[0]!)
     expect(notes()[0]).toBe('正在生成…')
     expect(notes()[1]).toBe('等待响应 · 31 秒')
@@ -3935,6 +4183,7 @@ describe('定稿的正文不随会话流的增长重建', () => {
         <TranscriptRows
           items={[{ id: 'thinking-live', kind: 'thinking', text: '正在形成最新结论' }]}
           live={() => true}
+          thinking={() => true}
         />
       ),
       host as unknown as HTMLElement,
@@ -5551,7 +5800,7 @@ describe('运行中的条目不自动展开、标题行做流式摘要', () => {
     const host = document.createElement('div')
     document.body.append(host)
     const dispose = render(
-      () => <TranscriptRows items={items() as never} live={() => live()} />,
+      () => <TranscriptRows items={items() as never} live={live} thinking={live} />,
       host as unknown as HTMLElement,
     )
     return { host, setItems, setLive, dispose }
@@ -5729,7 +5978,7 @@ describe('运行中的条目不自动展开、标题行做流式摘要', () => {
     const host = document.createElement('div')
     document.body.append(host)
     const dispose = render(
-      () => <TranscriptRows items={items() as never} live={() => live()} />,
+      () => <TranscriptRows items={items() as never} live={live} thinking={live} />,
       host as unknown as HTMLElement,
     )
     try {

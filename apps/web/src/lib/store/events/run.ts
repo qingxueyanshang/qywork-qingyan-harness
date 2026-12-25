@@ -65,7 +65,7 @@ function writeRequest(
  * 没有投影时不生成请求阶段：这表示 `run.request` 尚未到达（首屏加载期间），
  * 补充 requestId 与次数属于编造；请求阶段由在途的快照恢复，内容类型仍可供当前思考折叠显示。
  *
- * `visible` 为 false（工具参数、空增量）时不推进最后可见时刻。
+ * 工具参数不推进最后可见时刻。空增量与请求账一致，不改变阶段。
  */
 function writeContent(
   cid: string,
@@ -73,6 +73,7 @@ function writeContent(
   at: number,
   kind: NonNullable<RequestProjection['lastContentKind']>,
   visible: boolean,
+  thinkingStepId?: string,
 ): void {
   writeRequest(
     cid,
@@ -87,6 +88,7 @@ function writeContent(
             ...contentTiming(prev, at),
             lastContentAt: at,
             lastContentKind: kind,
+            ...(thinkingStepId ? { thinkingStepId } : {}),
             lastVisibleAt: visible ? at : prev.lastVisibleAt,
           }
         : null,
@@ -275,6 +277,7 @@ export const runEvents = handlers({
           recovering: ev.recovery === true,
           phase: 'backoff',
           retryReason: ev.reason ?? null,
+          backoffAt: ev.at,
           backoffUntil: ev.backoffMs === 0 ? 0 : ev.at + ev.backoffMs,
           sentAt: null,
           headersAt: null,
@@ -298,7 +301,7 @@ export const runEvents = handlers({
     conversation(ev, cid, seq) {
       flushThinking()
       pushText(cid, ev.stepId, ev.delta)
-      writeContent(cid, seq, ev.at, 'text', ev.delta.length > 0)
+      if (ev.delta.length) writeContent(cid, seq, ev.at, 'text', true)
     },
   },
   'thinking.delta': {
@@ -306,7 +309,7 @@ export const runEvents = handlers({
     conversation(ev, cid, seq) {
       flushText()
       pushThinking(cid, ev.stepId, ev.delta)
-      writeContent(cid, seq, ev.at, 'thinking', ev.delta.length > 0)
+      if (ev.delta.length) writeContent(cid, seq, ev.at, 'thinking', true, ev.stepId)
     },
   },
   'tool.generating': {

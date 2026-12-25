@@ -12,8 +12,9 @@ import type {
   MonitorRequestDetail,
   ProviderRequestId,
 } from '@qywork/core'
-import { CONTEXT_GROUPS, contentTiming } from '@qywork/core'
-import type { RequestProjection } from '../../lib/store/state.ts'
+import { batchToolDuration, CONTEXT_GROUPS, contentTiming } from '@qywork/core'
+import { waitingStart } from '../../lib/request-progress.ts'
+import type { RequestProjection, TranscriptItem } from '../../lib/store/state.ts'
 
 /** 已结束但没有取得结果的请求。 */
 export function failedRequest(r: MonitorRequest): boolean {
@@ -211,6 +212,9 @@ export function timingTotals(
     request: Pick<
       RequestProjection,
       | 'requestId'
+      | 'transfer'
+      | 'backoffAt'
+      | 'backoffUntil'
       | 'headersAt'
       | 'waitingSince'
       | 'firstContentAt'
@@ -218,7 +222,8 @@ export function timingTotals(
       | 'lastContentKind'
       | 'contentWaitMs'
       | 'toolArgumentMs'
-    >
+    > | null
+    tools?: readonly TranscriptItem[]
     now: number
   },
 ): TimingTotals {
@@ -233,31 +238,54 @@ export function timingTotals(
   for (const r of requests) {
     const d = details.get(r.id)
     if (!d) continue
-    t.tools += d.toolMs ?? 0
+    const batch = live?.tools
+    // 同一批次的已完成调用可能已在账本中，不能再加一遍。
+    let toolMs = d.toolMs ?? 0
+    if (batch?.[0]?.batchId === r.id && live) {
+      const now = live.now
+      const elapsed = batchToolDuration(
+        batch.flatMap((item) => {
+          if (item.waveIndex === undefined) return []
+          const durationMs =
+            item.status === 'running' && item.toolStartedAt !== undefined
+              ? Math.max(0, now - item.toolStartedAt)
+              : item.durationMs
+          return durationMs === undefined ? [] : [{ waveIndex: item.waveIndex, durationMs }]
+        }),
+      )
+      toolMs = Math.max(toolMs, elapsed)
+    }
+    t.tools += toolMs
     t.retry += d.retryWaitMs ?? 0
     if (d.sentAt === null) continue
-    const active =
-      d.completedAt === null && liveRequest(r) && live?.request.requestId === r.id ? live : null
-    const until = d.completedAt ?? active?.now
+    const req = live?.request?.requestId === r.id ? live.request : null
+    // 下一笔发出后，退避由新请求的 retryWaitMs 接管。
+    if (
+      req?.backoffAt !== undefined &&
+      req.backoffUntil !== null &&
+      live &&
+      r === requests.at(-1)
+    ) {
+      const start = Math.max(req.backoffAt, d.completedAt ?? req.backoffAt)
+      t.retry += Math.max(0, Math.min(live.now, req.backoffUntil) - start)
+    }
+    const current = d.completedAt === null && liveRequest(r) ? req : null
+    const until = d.completedAt ?? (current ? (current.backoffAt ?? live?.now) : undefined)
     if (until === undefined) continue
     const end = Math.max(d.sentAt, until)
-    if (failedRequest(r)) {
+    if (failedRequest(r) || current?.backoffAt !== undefined) {
       t.retry += end - d.sentAt
       continue
     }
     // 进度和内容来自不同连接。迟到的读数不能越过首段或请求结束时刻。
-    const current = active?.request
     const first = Math.max(
       d.sentAt,
       Math.min(end, d.firstContentAt ?? current?.firstContentAt ?? end),
     )
-    const since = Math.max(
-      d.sentAt,
-      Math.min(
-        first,
-        d.waitingSince ?? current?.waitingSince ?? d.headersAt ?? current?.headersAt ?? first,
-      ),
-    )
+    const boundary = current
+      ? waitingStart({ ...current, headersAt: current.headersAt ?? d.headersAt })
+      : d.headersAt
+    const since = Math.max(d.sentAt, Math.min(first, d.waitingSince ?? boundary ?? first))
     const spans = current ? contentTiming(current, end) : d
     const pauses = Math.min(end - first, spans.contentWaitMs)
     const args = Math.min(end - first - pauses, spans.toolArgumentMs)

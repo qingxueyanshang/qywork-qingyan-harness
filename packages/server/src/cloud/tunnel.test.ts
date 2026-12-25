@@ -513,6 +513,13 @@ describe('隧道客户端', () => {
       bus.publish({ type: 'text.delta', runId, delta: '好' } as never, 'cv_tracking' as never)
       tracking.update({ type: 'request.progress', requestId: 'pr_new', stage: 'returning' })
       expect(tracking.read('pr_new')).toBeUndefined()
+      send('pr_read')
+      bus.publish(
+        { type: 'tool.started', runId, batchId: 'pr_read' } as never,
+        'cv_tracking' as never,
+      )
+      tracking.update({ type: 'request.progress', requestId: 'pr_read', stage: 'returning' })
+      expect(tracking.read('pr_read')).toBeUndefined()
       send('pr_stop')
       bus.publish({ type: 'run.finished', runId } as never, 'cv_tracking' as never)
       tracking.update({ type: 'request.progress', requestId: 'pr_stop', stage: 'received' })
