@@ -29,6 +29,7 @@ import type {
   RunId,
   RunUsage,
   ToolOutcomeWire,
+  VideoReplay,
 } from '@qywork/core'
 import type { EnvelopeItem } from '@qywork/store'
 import type { CompactionOutcome, SummaryTrace } from '../compaction.ts'
@@ -265,6 +266,7 @@ export interface LoopPersistence {
      * 一处测量、两处使用，事件供运行期间的界面使用，写库供刷新之后的回放使用。
      */
     durationMs: number,
+    videoReplay?: VideoReplay,
   ): ToolOutcomeWire
   saveUsage(
     runId: RunId,

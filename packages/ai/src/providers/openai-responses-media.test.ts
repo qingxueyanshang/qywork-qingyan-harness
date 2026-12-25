@@ -739,3 +739,62 @@ test('本地解码未返回时也可取消，不续发且不重复附带已交�
   })
   expect(bodies).toHaveLength(1)
 })
+
+test('相同视频版本与参数复用画面和音轨，改变采样或替换文件后重新解码', async () => {
+  let reads = 0
+  const open = (version: string) => {
+    const session = new ResponsesMedia(true, async () => {
+      reads++
+      return media
+    })
+    const id = session.content(
+      [
+        {
+          ...video(first),
+          type: 'video',
+          mimeType: 'video/mp4',
+          meta: null,
+          source: { kind: 'path', path: first, version },
+        },
+      ],
+      'user',
+    )[0]!.video_id as string
+    return { session, id }
+  }
+  const { session, id } = open('v1')
+  const call = readCall(id)
+  const original: Item[] = []
+  const events = await Array.fromAsync(session.appendResults(original, [call], [call]))
+  const last = events.at(-1)!
+  if (last.type !== 'client_tool_finished' || !last.saveVideo) throw new Error('缺少回执')
+  const bytes: ContentBlock[] = []
+  const { media: refs, ...videoReplay } = last.saveVideo((value, mimeType) => {
+    const data = Buffer.from(value).toString('base64')
+    bytes.push({
+      type: mimeType.startsWith('audio/') ? 'audio' : 'image',
+      mimeType,
+      source: { kind: 'base64', data },
+    })
+    return { resourceId: `resource-${bytes.length}`, contentHash: `digest-${bytes.length}` }
+  })
+  expect(refs).toHaveLength(2)
+  expect(JSON.stringify(videoReplay)).not.toContain('base64')
+  const message = { role: 'assistant' as const, content: bytes, videoReplay }
+  const restored = open('v1').session
+  const input: Item[] = []
+  restored.replay(message, input)
+  expect(input).toEqual(original)
+  const next = { ...call, call_id: 'other' }
+  await Array.fromAsync(restored.appendResults(input, [next], [next]))
+  expect(reads).toBe(1)
+  expect(input.at(-1)).toMatchObject({ call_id: 'other', output: media })
+  const finer = { ...call, call_id: 'finer', frames: { fps: 3 } }
+  await Array.fromAsync(restored.appendResults(input, [finer], [finer]))
+  expect(reads).toBe(2)
+  const changed = open('v2').session
+  const fresh: Item[] = []
+  changed.replay(message, fresh)
+  expect(fresh).toEqual([])
+  await Array.fromAsync(changed.appendResults(fresh, [call], [call]))
+  expect(reads).toBe(3)
+})

@@ -81,12 +81,12 @@ export function makePersistence(
         payload: { kind: 'tool_call', args: call.arguments, action },
       }).id,
     markExecuting: (stepId) => markStepExecuting(store, stepId as never),
-    settleTool: (stepId, status, outcome, args, action, durationMs) =>
+    settleTool: (stepId, status, outcome, args, action, durationMs, videoReplay) =>
       settleToolStep(
         store,
         stepId as never,
         status,
-        { kind: 'tool_result', args, outcome, action },
+        { kind: 'tool_result', args, outcome, action, ...(videoReplay ? { videoReplay } : {}) },
         durationMs,
         content,
       ).outcome,

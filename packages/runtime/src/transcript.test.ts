@@ -42,7 +42,7 @@ import {
 
 const noAttachments = async (content: string) => content
 
-test('协议内的视频读取只进入会话记录，不改变模型历史与普通工具配对', () => {
+test('缺少完整回执的视频读取不写入模型历史，不影响普通工具配对', () => {
   const action = {
     providerManaged: true,
     kind: 'read',

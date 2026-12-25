@@ -412,10 +412,16 @@ async function boardCanvases(d: ApiRequestDeps, targets: string[]): Promise<stri
 
 export const handleConversationsApi: ApiHandler = async (url, req, d) => {
   /** 界面只显示声明 inline 的工具图像，只为这些 step 读取字节；其余 step 只带引用。 */
-  const withInlineImages = (step: Step): Step =>
-    step.payload?.kind === 'tool_result' && step.payload.outcome.presentation?.images === 'inline'
+  const withInlineImages = (step: Step): Step => {
+    if (step.payload?.kind !== 'tool_result') return step
+    if (step.payload.videoReplay) {
+      const { videoReplay: _replay, ...payload } = step.payload
+      return { ...step, payload }
+    }
+    return step.payload.outcome.presentation?.images === 'inline'
       ? d.loadToolImages([step])[0]!
       : step
+  }
   const p = url.pathname
 
   if (p === '/api/models') {

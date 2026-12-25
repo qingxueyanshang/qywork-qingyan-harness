@@ -105,6 +105,9 @@ export function snapshotPayload(
       if (node.output) node.output = refs.markers(node.output)
     }
     if (copy.kind === 'tool_result') {
+      for (const part of copy.videoReplay?.media ?? []) {
+        part.resourceId = refs.require(part.resourceId)
+      }
       const { outcome } = copy
       const data = outcome.data
       const saved = new Map<string, string>()

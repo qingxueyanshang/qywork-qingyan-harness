@@ -21,8 +21,23 @@ import type {
   StepId,
   WorkspaceId,
 } from './ids.ts'
+import type { ImageSize } from './image-size.ts'
 import type { MediaSpend } from './media.ts'
 import type { SubagentKind } from './workflow.ts'
+
+/** 原生视频调用和结果按协议顺序配对。画面与音轨按下标引用正文库，推理沿用独立的前缀校验。 */
+export interface VideoReplay {
+  items: Record<string, unknown>[]
+  versions: Record<string, string>
+  media: {
+    resourceId: string
+    contentHash: string
+    mime: string
+    bytes: number
+    size: ImageSize | null
+    seconds?: number
+  }[]
+}
 
 // ──────────────────────────── 共享词表 ────────────────────────────
 //
@@ -1110,6 +1125,8 @@ export type StepPayload =
        */
       args?: Record<string, unknown>
       outcome: ToolOutcomeWire
+      /** 同批视频调用全部结束后，仅在末条保存回放索引。 */
+      videoReplay?: VideoReplay
       action?: ActionDescriptor
       /**
        * 同 `tool_call` 的 `nodes`。`settleToolStep` 从运行中的行保留该值；

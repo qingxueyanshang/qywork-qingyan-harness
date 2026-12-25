@@ -727,6 +727,10 @@ export function buildInput(
   const lastUser = deepseek?.official ? merged.findLastIndex((m) => m.role === 'user') : -1
   for (const [index, m] of merged.entries()) {
     if (m.role !== 'tool') finishBatch()
+    if (m.videoReplay) {
+      media.replay(m, items)
+      continue
+    }
     if (m.role === 'assistant' && echo === 'encrypted_content' && m.responseReasoning) {
       items.push(...m.responseReasoning.items)
     }

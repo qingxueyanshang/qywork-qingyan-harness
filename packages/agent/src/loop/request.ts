@@ -30,6 +30,7 @@ import {
   computeCost,
   developerInstructionHint,
   diagnosticEndpoint,
+  estimateContent,
   estimateJson,
   estimateMessage,
   estimateRequestForSpec,
@@ -41,10 +42,16 @@ import {
   THUMBNAIL_EDGE,
   videoOutOfRange,
 } from '@qywork/ai'
-import type { ContextBreakdown, ProviderRequestConfiguration, RunUsage } from '@qywork/core'
+import type {
+  ContextBreakdown,
+  ProviderRequestConfiguration,
+  ResponseReasoning,
+  RunUsage,
+  VideoReplay,
+} from '@qywork/core'
 import { COMPACT_TRIGGER_FLOOR, compactTierOf, emptyBreakdown, mimeOf } from '@qywork/core'
 import { type EnvelopeItem, isStoredToolImage } from '@qywork/store'
-import { IMAGES_OMITTED } from '../compaction.ts'
+import { condenseMessage, IMAGES_OMITTED } from '../compaction.ts'
 import { type MediaPathPort, mediaFileVersion } from '../ports/media-path.ts'
 import {
   deferredDefinition,
@@ -321,6 +328,7 @@ function nextPrefix(prev: string, m: WireMessage): string {
     m.tools ?? null,
     m.reasoningContent ?? null,
     m.responseReasoning?.items ?? null,
+    ...(m.videoReplay ? [m.videoReplay] : []),
   ]
   return Bun.hash(`${prev}\u0000${JSON.stringify(wire)}`).toString(36)
 }
@@ -473,6 +481,12 @@ export function breakdownOf(
     // 没有 `_group` 的消息一律计入 historyMessages，不另设「其他」分组：
     // 无法对账的「其他」分组比归入错误分组更难解释。
     const group = m._group ?? 'historyMessages'
+    if (m.videoReplay) {
+      const media = estimateContent(m.content, density)
+      out.executionRecords += n - media
+      out.intermediateContent += media
+      continue
+    }
     if (m.role === 'tool') {
       // 带图片的工具结果是块数组：信封所在的文本块同样拆分为执行记录与工具结果原文，
       // 图片按宽高估算后计入工具结果一侧。不取出文本块时整条会计入 `_group`，
@@ -525,6 +539,24 @@ export function toolMessageContent(
     }),
     data,
   )
+}
+
+/** 回放与实时续接共享同一单元，原始媒体留在正文库。 */
+export function videoMessage(replay: VideoReplay, reasoning?: ResponseReasoning): WireMessage {
+  const { media, ...videoReplay } = replay
+  const content = media.map(({ mime, seconds, ...ref }): ContentBlock => {
+    const source = { kind: 'resource' as const, ...ref }
+    return seconds === undefined
+      ? { type: 'image', mimeType: mime, source }
+      : { type: 'audio', mimeType: mime, source, meta: { bytes: ref.bytes, seconds } }
+  })
+  return {
+    role: 'assistant',
+    content,
+    videoReplay,
+    ...(reasoning ? { responseReasoning: reasoning } : {}),
+    _group: 'executionRecords',
+  }
 }
 
 /** 路径媒体仅由内置文件读取及其历史记录提供。工具身份取自宿主，不采信第三方结果中的声明。 */
@@ -1006,6 +1038,10 @@ export function omitImages(
   if (!m.content.some(included)) return m
   const reduce = (b: ContentBlock): ContentBlock =>
     b.type === 'image' ? { ...b, thumbnail: true } : b
+  if (m.videoReplay)
+    return level === 'thumbnail'
+      ? { ...m, videoReplayReduced: true, content: m.content.map(reduce) }
+      : condenseMessage(m)
   if (m.role === 'user') {
     if (level === 'thumbnail') {
       return {
@@ -1256,7 +1292,14 @@ export function assembleMessages(
    * 图片、音频与视频只在历史压缩的收纳（`compaction.ts`）中移出，不压缩就不移出。
    */
   const deferred = rules.caps.deferredInputs
-  const visible = project(deferred?.size ? raw.map((m) => projectDeferred(m, deferred)) : raw)
+  const projectedHistory = project(
+    deferred?.size ? raw.map((m) => projectDeferred(m, deferred)) : raw,
+  )
+  const visible =
+    (rules.caps.video && 'referenceTokens' in rules.caps.video) ||
+    !projectedHistory.some((m) => m.videoReplay)
+      ? projectedHistory
+      : projectedHistory.map((m) => (m.videoReplay ? condenseMessage(m) : m))
   const thumbnails =
     rules.caps.mediaRecovery?.level === 'thumbnail'
       ? shrinkImages(visible, rules.caps, rules.caps.mediaRecovery.budget)
@@ -1431,7 +1474,9 @@ function projectAudio(messages: WireMessage[], caps: InputMediaCapabilities): Wi
   let out = messages
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]!
-    if (!Array.isArray(m.content) || !m.content.some((b) => b.type === 'audio')) continue
+    // 视频音轨属于视频读取结果，不占独立录音的配额。
+    if (m.videoReplay || !Array.isArray(m.content) || !m.content.some((b) => b.type === 'audio'))
+      continue
     const content = m.content.map((b): ContentBlock => {
       if (b.type !== 'audio') return b
       const path = b.source.kind === 'path' ? b.source.path : ''
@@ -1524,7 +1569,7 @@ export async function prepareImages(
       // 缺失的资源不计为压缩节省，交由原有发送路径报告。
       content.push(loaded.type === 'image' ? await recompressLoaded(b, loaded) : b)
     }
-    messages.push({ ...m, content })
+    messages.push({ ...m, content, ...(m.videoReplay ? { videoReplayReduced: true } : {}) })
   }
   return { ...req, messages }
 }
@@ -1611,7 +1656,8 @@ async function loadBlock(
     return { ...b, source: { kind: 'base64', data: Buffer.from(body).toString('base64') } }
   }
   if (b.source.kind !== 'path') return b
-  const { path, version } = b.source
+  const { path } = b.source
+  let version = b.source.version
   const changed = () => note('文件已变化或无权读取，请用 read_file 重新读取')
   const check = async () => {
     const allowed = await resolveMedia?.(path).catch(() => null)
@@ -1637,6 +1683,12 @@ async function loadBlock(
     if (!info?.isFile()) return note('已不存在')
   }
   if (b.type === 'video' && capabilities.mediaPaths) {
+    if (guarded && !version && capabilities.video && 'referenceTokens' in capabilities.video) {
+      const info = await stat(path).catch(() => null)
+      if (!info?.isFile()) return changed()
+      version = mediaFileVersion(info)
+      return { ...b, source: { ...b.source, version, check } }
+    }
     return guarded ? { ...b, source: { ...b.source, check } } : b
   }
   const file = await open(path, 'r').catch(() => null)

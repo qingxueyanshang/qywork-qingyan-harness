@@ -162,6 +162,20 @@ export function compactionRecordOf(m: CompactionManifest): {
  * 缓存断点之前的字节每次变化，前缀缓存始终无法命中。
  */
 export function condenseMessage(m: WireMessage, pruneReasoning = false): WireMessage {
+  if (m.videoReplay) {
+    const { videoReplay, responseReasoning: _reasoning, ...rest } = m
+    const ranges = videoReplay.items.flatMap((item) =>
+      item.type === 'video_read_call'
+        ? [`${String(item.start_seconds)}–${String(item.end_seconds)} 秒`]
+        : [],
+    )
+    return {
+      ...rest,
+      content: ranges.length
+        ? `［此前读取视频 ${ranges.join('、')}，本次未携带该片段。］`
+        : '［此前已读取视频信息。］',
+    }
+  }
   if (
     pruneReasoning === true &&
     m.role === 'assistant' &&

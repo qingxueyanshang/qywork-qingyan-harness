@@ -26,6 +26,7 @@ import {
   payloadSnapshotOf,
   runDensity,
   toolMessageContent,
+  videoMessage,
 } from './request.ts'
 
 const spec = lookupModel('gpt-6.3-astra', 'openai_responses')
@@ -246,4 +247,47 @@ test('工具音频按当前权限及原文件版本发送，旧记录、撤权�
       data: { audios: [{ path, mime: 'audio/wav' }] },
     }),
   ).toMatchObject([{ type: 'text' }, { type: 'text', text: expect.stringContaining('文件版本') }])
+})
+
+test('视频音轨与独立音频分开投递，收纳或切换协议时整批移出，保留区可恢复', () => {
+  const message = videoMessage({
+    items: [{ type: 'video_read_call', start_seconds: 1, end_seconds: 3 }],
+    versions: { id: 'v1' },
+    media: [
+      {
+        mime: 'audio/wav',
+        bytes: 8000,
+        seconds: 2,
+        size: null,
+        contentHash: 'hash',
+        resourceId: 'voice',
+      },
+    ],
+  })
+  const rules = {
+    caps: { ...caps, audio: { ...caps.audio!, maxDecodedBytes: 4000 } },
+    definitions: null,
+    replay: reasoningReplay(spec),
+    envelope: '',
+  }
+  const audio: WireMessage = {
+    role: 'user',
+    content: [
+      {
+        type: 'audio',
+        source: { kind: 'base64', data: 'QUJD' },
+        mimeType: 'audio/wav',
+        meta: { bytes: 3, seconds: 1 },
+      },
+    ],
+  }
+  const raw = [audio, message]
+  expect(assembleMessages(raw, (m) => m, rules).messages).toEqual(raw)
+  const folded = condenseMessage(message)
+  expect(folded.content).toContain('1–3 秒')
+  expect(folded.videoReplay).toBeUndefined()
+  expect(
+    assembleMessages(raw, (m) => m, { ...rules, caps: { ...caps, video: null } }).messages,
+  ).toEqual([audio, folded])
+  expect(assembleMessages(raw, (m) => m, rules).messages[1]).toEqual(message)
 })

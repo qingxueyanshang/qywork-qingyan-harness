@@ -43,6 +43,7 @@ import {
   requestConfiguration,
   shrinkImages,
   softLimit,
+  videoMessage,
 } from './request.ts'
 import type { LoopHost, RunState, TurnState } from './run-state.ts'
 
@@ -938,6 +939,18 @@ async function* consumeStream(
       } = active
       const durationMs = Date.now() - at
       const { status } = ev.outcome
+      const sink = run.ctx.sink
+      const replay =
+        sink && ev.saveVideo
+          ? ev.saveVideo((body, mimeType) =>
+              sink.land({
+                toolName: call.name,
+                sourceType: 'video',
+                body,
+                mimeType,
+              }),
+            )
+          : undefined
       const outcome = persist.settleTool(
         stepId,
         status,
@@ -945,7 +958,20 @@ async function* consumeStream(
         call.arguments,
         action,
         durationMs,
+        replay,
       )
+      if (replay) {
+        // 与适配器内的 HTTP 续接保持同一顺序。下一次普通工具调用从此处追加，不再重复回传正文或密文。
+        const from = run.transcript.length
+        run.transcript.push(videoMessage(replay, turn.responseReasoning))
+        run.stampUnit(from)
+        turn.req = { ...turn.req, messages: [...turn.req.messages, run.transcript[from]!] }
+        turn.breakdown = breakdownOf(turn.req, run.density, adapter.spec)
+        turn.assistantText = ''
+        turn.thinkingText = ''
+        turn.responseReasoning = undefined
+        turn.attemptThinking = []
+      }
       active = undefined
       yield {
         type: 'tool.finished',
@@ -1029,7 +1055,7 @@ async function* consumeStream(
           probe.recordedFirstEvent = false
           turn.open = null
           turn.pendingText = ''
-          turn.measured = ev.measuredInputTokens
+          turn.measured = measureRequest(turn.req, adapter.spec, run.density)
           openRequest(host, run, turn, ledger, ev.continuation, run.meter(turn.measured).tokens)
           probe.responseSettled = false
           yield markSent(run, turn, resends)
@@ -1051,7 +1077,12 @@ async function* consumeStream(
             itemHashes: ev.wirePrefix.itemHashes,
           }
         }
-        yield contextEvent(host, run, turn, ev.measuredInputTokens)
+        yield contextEvent(
+          host,
+          run,
+          turn,
+          ev.continuation ? turn.measured : ev.measuredInputTokens,
+        )
         break
       }
       case 'thinking_delta': {

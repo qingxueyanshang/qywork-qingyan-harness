@@ -102,6 +102,7 @@ export {
   toolResultContent,
   type VideoDelivery,
   videoDelivery,
+  videoMessage,
   videoRangeCause,
   videosOf,
 } from './loop/request.ts'

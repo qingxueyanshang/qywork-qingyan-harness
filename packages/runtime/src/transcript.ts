@@ -18,7 +18,7 @@
  * 就会丢失全部工具卡。该结论同样适用于模型侧。
  */
 
-import { recordAddress, stepStamp, toolMessageContent } from '@qywork/agent'
+import { recordAddress, stepStamp, toolMessageContent, videoMessage } from '@qywork/agent'
 import type { ContentBlock, WireMessage, WireToolCall } from '@qywork/ai'
 import type {
   Attachment,
@@ -286,11 +286,25 @@ export function stepsToUnits(steps: Step[], opts: ProjectOptions = {}): StepUnit
   let i = 0
   while (i < steps.length) {
     const step = steps[i]!
-    // 协议内的读取由适配器配对回传，不能再次插入普通工具调用或改变生成边界。
+    // 视频读取不属于普通工具。只有末条回执带有完整的协议批次，缺少结果的调用不参与回放。
     if (
       (step.payload?.kind === 'tool_call' || step.payload?.kind === 'tool_result') &&
       step.payload.action?.providerManaged
     ) {
+      if (step.payload.kind === 'tool_result' && step.payload.videoReplay) {
+        const stamp = stepStamp(step.runId, step.seq)
+        if (previousBatchId && previousBatchId !== step.providerBatchId) flushText()
+        const message = videoMessage(step.payload.videoReplay, pendingResponseReasoning)
+        units.push({
+          stamp,
+          messages: [mark(message, stamp)],
+          steps: [step],
+          ...(pendingTextStep ? { textStep: pendingTextStep } : {}),
+        })
+        pendingText = pendingReasoning = ''
+        pendingTextStep = pendingResponseReasoning = undefined
+        previousBatchId = step.providerBatchId
+      }
       i++
       continue
     }

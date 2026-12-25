@@ -18,6 +18,7 @@ import type {
   ThinkingMode,
   ToolCallCheck,
   ToolOutcomeWire,
+  VideoReplay,
 } from '@qywork/core'
 import type { CostUsage, ModelSpec, SpecOverride } from './catalog.ts'
 import type { PreparedWirePrefix } from './providers/prefix-fingerprint.ts'
@@ -204,6 +205,10 @@ export interface WireMessage {
    * （`agent/loop/request.ts` 的 `replayReasoning`），适配器收到后回放；不再发送思考正文。
    */
   responseReasoning?: ResponseReasoning
+  /** 原生视频回放的协议骨架。媒体作为 content 块随历史统一计量和物化。 */
+  videoReplay?: Pick<VideoReplay, 'items' | 'versions'>
+  /** 缩小后的画面不能作为同规格采样的原始结果。 */
+  videoReplayReduced?: true
   /**
    * 缓存断点：**从请求开头到这条消息为止**的字节由 provider 缓存。
    *
@@ -402,7 +407,14 @@ export type ProviderEvent =
       action: ActionDescriptor & { providerManaged: true }
       index: number
     }
-  | { type: 'client_tool_finished'; outcome: ToolOutcomeWire }
+  | {
+      type: 'client_tool_finished'
+      outcome: ToolOutcomeWire
+      /** 只在本地消费，不能把媒体正文或协议条目写入界面事件。 */
+      saveVideo?: (
+        put: (bytes: Uint8Array, mime: string) => { resourceId: string; contentHash: string },
+      ) => VideoReplay
+    }
   | {
       type: 'request_prepared'
       measuredInputTokens: number

@@ -390,6 +390,7 @@ export {
   type UsageKind,
   type UsageLedgerRow,
   type UsageTotals,
+  type VideoReplay,
   type WirePrefixChangeKind,
   type WirePrefixComparison,
   type WirePrefixFingerprint,

@@ -457,6 +457,7 @@ export function estimateMessage(m: WireMessage, d: TokenDensity): number {
   for (const call of m.toolCalls ?? []) {
     total += estimateText(call.name, d) + estimateJson(call.arguments, d)
   }
+  if (m.videoReplay) total += estimateJson(m.videoReplay.items, d)
   if (m.tools) total += estimateSchemas(m.tools, d)
   // 延迟工具加载的引用展开按当前定义大小计入；字段只由本地装配写入，适配器不发送。
   if (m._toolReferenceTokens) total += m._toolReferenceTokens
