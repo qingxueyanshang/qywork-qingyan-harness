@@ -19,7 +19,7 @@ describe('parseUiPreferences', () => {
     expect(parseUiPreferences(value)).toEqual({ ok: true, value })
   })
 
-  test('未设置积分可见性时保持显示，保留其余偏好', () => {
+  test('未设置对话金额可见性时保持显示，保留其余偏好', () => {
     const saved = { theme: 'dark', fontScale: 1.1, followUpMode: 'steer' } as const
     expect(parseUiPreferences(saved)).toEqual({
       ok: true,

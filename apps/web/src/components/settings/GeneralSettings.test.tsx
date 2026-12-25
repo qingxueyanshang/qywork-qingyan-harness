@@ -1,5 +1,5 @@
 /**
- * 通用设置：隐藏对话中的积分消耗、新对话默认权限（配置读取、即时保存、连续切换、失败回滚，不修改当前会话）；
+ * 通用设置：隐藏对话中的消耗金额、新对话默认权限（配置读取、即时保存、连续切换、失败回滚，不修改当前会话）；
  * 上下文压缩（三档自动压缩比例滑块与闲时自动压缩开关）；
  * 主题三项始终可选，选择后提交到电脑上的界面偏好；「个性化」一行打开个性化弹窗（颜色选择可选空值，修改后保存，恢复默认需确认）；
  * 个性化弹窗中选择图片后界面与服务端一致（`PersonalizationDialog.tsx`）；运行环境一行在安装窗口打开期间与关闭后的显示。
@@ -277,16 +277,17 @@ test('上下文压缩：三档自动压缩比例滑块与闲时自动压缩开�
   }
 })
 
-test('对话积分开关位于偏好末尾，即时生效，切换工作区后保持，只提交该项偏好', async () => {
+test('对话金额开关位于偏好末尾，即时生效，切换工作区后保持，只提交该项偏好', async () => {
   preferenceCalls = []
   const before = store.workspace()
   const ui = await mount()
-  const toggle = ui.host.querySelector<HTMLInputElement>('[aria-label="隐藏对话中的积分消耗"]')!
+  const toggle = ui.host.querySelector<HTMLInputElement>('[aria-label="隐藏对话中的消耗金额"]')!
   try {
     const preferences = [...ui.host.querySelectorAll('.settings-block')].find(
       (block) => block.querySelector('.settings-block-head')?.textContent === '偏好',
     )!
     const rows = preferences.querySelectorAll('.setting-row')
+    expect(rows[rows.length - 1]?.textContent).toContain('隐藏对话中的消耗金额')
     expect(rows[rows.length - 1]?.contains(toggle)).toBe(true)
     expect(toggle.checked).toBe(false)
     toggle.click()

@@ -24,7 +24,7 @@ import { applyFontScale, fontScale } from './font-scale.ts'
 /** 最近一次读取或保存失败的说明。连接就绪时读取成功或保存成功后清空。 */
 export const [preferencesError, setPreferencesError] = createSignal<string | null>(null)
 
-/** 首次取得偏好前不显示积分，避免在新设备上先显示再隐藏。 */
+/** 首次取得偏好前不显示对话金额，避免在新设备上先显示再隐藏。 */
 const [hideChatCredits, setHideChatCredits] = createSignal<boolean>()
 export { hideChatCredits }
 

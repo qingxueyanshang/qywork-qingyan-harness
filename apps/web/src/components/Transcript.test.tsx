@@ -369,7 +369,33 @@ describe('会话流自动核对', () => {
     return { store, data, start, send, event, page, host, live, fee, close }
   }
 
-  test('隐藏积分保留其他实时读数，切换会话后仍生效，恢复时显示隐藏期间的结算', async () => {
+  test('隐藏金额时自接 API 的实时费用不可见，恢复时显示最新小计', async () => {
+    const { receivePreferences } = await import('../lib/store/appearance/preferences.ts')
+    const { send, live, fee, close } = await mount()
+    try {
+      const bill: Usage = {
+        ...usage(),
+        currency: 'USD',
+        cost: 0.01,
+        inputTokens: 10,
+        outputTokens: 5,
+      }
+      send(bill)
+      expect(fee()).toBe('$0.01')
+      receivePreferences({ ...DEFAULT_UI_PREFERENCES, hideChatCredits: true })
+      expect(fee()).toBeUndefined()
+      send({ ...bill, cost: 0.04, outputTokens: 20 })
+      expect(live()?.textContent).toContain('↓10 ↑20')
+      expect(fee()).toBeUndefined()
+      receivePreferences(DEFAULT_UI_PREFERENCES)
+      expect(fee()).toBe('$0.04')
+    } finally {
+      receivePreferences(DEFAULT_UI_PREFERENCES)
+      close()
+    }
+  })
+
+  test('隐藏金额保留其他实时读数，切换会话后仍生效，恢复时显示隐藏期间的结算', async () => {
     const { receivePreferences } = await import('../lib/store/appearance/preferences.ts')
     const { store, data, send, event, start, page, host, live, fee, close } = await mount()
     try {
@@ -5665,7 +5691,7 @@ describe('展开态归属于 step id', () => {
 })
 
 /** 收尾读数条与「运行」面板使用同一计算方式（`runCosts`）：模型调用费用加生成费用，不同币种并列显示。 */
-test('收尾读数条包含生成费用，隐藏积分时保留人民币和美元', async () => {
+test('收尾读数条包含生成费用，隐藏金额时同时隐藏积分、人民币和美元', async () => {
   const { receivePreferences } = await import('../lib/store/appearance/preferences.ts')
   const { render } = await import('solid-js/web')
   const { TranscriptRows } = await import('./transcript/TranscriptRows.tsx')
@@ -5725,7 +5751,8 @@ test('收尾读数条包含生成费用，隐藏积分时保留人民币和美�
     const amount = () => host.querySelector('.run-cost')?.textContent
     expect(amount()).toBe('¥0.18 + 0.02 积分 + $0.01')
     receivePreferences({ ...DEFAULT_UI_PREFERENCES, hideChatCredits: true })
-    expect(amount()).toBe('¥0.18 + $0.01')
+    expect(amount()).toBeUndefined()
+    expect(host.querySelector('.run-strip')?.textContent).toContain('↓10 ↑5')
     receivePreferences(DEFAULT_UI_PREFERENCES)
     expect(amount()).toBe('¥0.18 + 0.02 积分 + $0.01')
   } finally {

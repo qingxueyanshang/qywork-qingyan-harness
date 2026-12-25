@@ -19,7 +19,7 @@ import { failureSummary } from './run-failure.ts'
  * - 正常完成不另外显示「已完成」；只有异常停止与错误正文占用该字段。
  * - 缓存命中未知（该次调用没有用量回报）时显示 `N/A`，不显示 0。
  *   只取最后一次调用，不以上一轮的数值填补当前缺失。
- * - 执行中只显示非零小计；显示积分时，收尾已确认未扣款的轮次显示零积分。
+ * - 显示金额时，执行中只显示非零小计，收尾已确认未扣款的轮次显示零积分。
  */
 export function RunStatusBar(props: {
   usage: RunUsage | null
@@ -41,12 +41,9 @@ export function RunStatusBar(props: {
   // 重连时空闲快照可能先于结束记录到达。忙闲只控制动画与阶段文字，收尾读数以本轮停止原因为准。
   const trackedAmount = createRunAmount(() => props.usage, 'transcript')
   const amount = () => {
-    const showCredits = hideChatCredits() === false
-    if (showCredits && props.stopReason !== null) return trackedAmount()
-    if (!props.usage) return null
-    // 同一轮可同时包含平台积分与自接接口费用。只过滤本条读数，不中断结算跟踪。
+    if (hideChatCredits() !== false || !props.usage) return null
+    if (props.stopReason !== null) return trackedAmount()
     const costs = runCosts(props.usage)
-    if (!showCredits) delete costs.CREDIT
     return Object.keys(costs).length ? formatCosts(costs) : null
   }
   // 首次用量到达前还没有“最后一次调用”的命中记录：运行中隐藏，不能先把 N/A 显示成报错。

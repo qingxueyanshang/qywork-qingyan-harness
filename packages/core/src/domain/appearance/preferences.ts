@@ -27,6 +27,7 @@ export interface UiPreferences {
   theme: ThemePref
   fontScale: number
   followUpMode: FollowUpMode
+  /** 隐藏对话读数条中的全部金额，包括平台积分与自接接口费用。 */
   hideChatCredits: boolean
 }
 
@@ -66,7 +67,7 @@ export function parseUiPreferences(raw: unknown): Parsed<UiPreferences> {
   }
   const { hideChatCredits = DEFAULT_UI_PREFERENCES.hideChatCredits } = o
   if (typeof hideChatCredits !== 'boolean') {
-    return { ok: false, error: '隐藏对话中的积分消耗必须是布尔值' }
+    return { ok: false, error: '隐藏对话中的消耗金额必须是布尔值' }
   }
   return {
     ok: true,

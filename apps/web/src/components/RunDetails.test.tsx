@@ -4,7 +4,7 @@
  * 锁定的失败形状：四个子 agent 运行数十分钟、产生数元费用，而运行页只查询当前会话，
  * 这些费用均未显示。子会话的轮次必须以与本会话轮次相同的行格式出现在清单中，
  * 并计入合计；行上须标明该轮派发给哪个角色。另覆盖逐请求表结果列的悬停全文、联网搜索行，以及轮次行与生成行按模型目录显示的模型名称。
- * 刷新期间保持原有内容覆盖 `run/controller.ts` 与 `run/RunsCard.tsx`。隐藏对话积分不影响运行页与逐笔费用。
+ * 刷新期间保持原有内容覆盖 `run/controller.ts` 与 `run/RunsCard.tsx`。隐藏对话金额不影响运行页与逐笔费用。
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'

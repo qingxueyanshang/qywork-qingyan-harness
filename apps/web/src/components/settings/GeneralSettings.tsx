@@ -376,9 +376,9 @@ export function GeneralSettings() {
               </For>
             </fieldset>
           </Row>
-          <Row label="隐藏对话中的积分消耗">
+          <Row label="隐藏对话中的消耗金额">
             <OnOff
-              label="隐藏对话中的积分消耗"
+              label="隐藏对话中的消耗金额"
               on={hideChatCredits() === true}
               onPick={(on) => editPreferences({ hideChatCredits: on })}
             />
