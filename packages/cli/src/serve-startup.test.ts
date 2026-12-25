@@ -23,7 +23,11 @@ import {
 /** 在真实进程创建位置同步阻塞 Git，直到父测试主动放行；只延迟命令执行无法复现此问题。 */
 const preloadSource = `
 import { existsSync, writeFileSync } from 'node:fs'
+import { getPriority } from 'node:os'
 import { basename } from 'node:path'
+if (process.platform === 'win32' && process.argv.includes('serve')) {
+  writeFileSync(process.env.QY_TEST_GIT_BLOCKED + '.priority', String(getPriority()))
+}
 const actual = Bun.spawn.bind(Bun)
 let first = true
 Bun.spawn = function(argv, options) {
@@ -106,8 +110,13 @@ test('Git 创建进程被阻塞时，serve 仍交付就绪回执并响应 HTTP',
     const runnerPid = Number(await readFile(blocked, 'utf8'))
     expect(runnerPid).not.toBe(proc.pid)
     if (process.platform === 'win32') {
-      expect(getPriority(proc.pid)).toBe(constants.priority.PRIORITY_ABOVE_NORMAL)
-      expect(getPriority(runnerPid)).toBe(constants.priority.PRIORITY_NORMAL)
+      // 构建机可能以较低优先级启动。仅普通优先级的服务应提升，命令进程仍沿用启动值。
+      const initial = Number(await readFile(`${blocked}.priority`, 'utf8'))
+      const { PRIORITY_NORMAL, PRIORITY_ABOVE_NORMAL } = constants.priority
+      expect(getPriority(proc.pid)).toBe(
+        initial === PRIORITY_NORMAL ? PRIORITY_ABOVE_NORMAL : initial,
+      )
+      expect(getPriority(runnerPid)).toBe(initial)
     }
     expect(proc.exitCode).toBeNull()
     const log = await readFile(join(home, 'logs', 'qy.log'), 'utf8')
