@@ -485,14 +485,23 @@ describe('完成、停下等待用户与执行失败的判定', () => {
    * 步骤多于三个的任务同样未列清单。
    */
   test('待办清单按步骤数确定，任务档位的说明中不出现 write_todos', () => {
-    expect(prompt).toContain(
-      '完成任务所需的步骤多于三个时，执行前用 write_todos 列出清单，执行中对照清单检查完成情况；步骤不多于三个时不列清单。',
-    )
+    expect(prompt).toContain('每项新任务都重新计步，不受任务档位影响')
+    expect(prompt).toContain('需要四步及以上时，首个工具调用必须是 write_todos')
+    expect(prompt).toContain('不超过三步时不列清单')
     for (const tier of ['- 轻度：', '- 中度：', '- 重度：']) {
       const line = prompt.split(tier)[1]?.split('\n')[0] ?? ''
       expect(line).not.toBe('')
       expect(line).not.toContain('write_todos')
     }
+  })
+
+  test('同一会话内区分新任务、原任务的补充和执行中增加的步骤', () => {
+    expect(prompt).toContain('已完成的旧清单不计入本次任务')
+    expect(prompt).toContain('追问、纠正或补充同一任务时，沿用已有清单，不另建清单')
+    expect(prompt).toContain('跨轮继续执行时，先提交原清单并认领本次要执行的项')
+    expect(prompt).toContain('查明范围后、动手修改前：重新核对本次任务的总步骤数')
+    expect(prompt).toContain('独立问题的修复分别计步')
+    expect(prompt).toContain('先用 write_todos 补列已完成和未完成的工作，再继续执行')
   })
 
   test('受阻四类各定义一次，取值与 write_todos 的 blocker 枚举一致，步骤不多于三个的任务同样经由受阻停下', () => {

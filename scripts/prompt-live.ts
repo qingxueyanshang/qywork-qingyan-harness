@@ -378,24 +378,11 @@ const TASKS = {
    */
   capability: '每天早上九点提醒我跑一次测试。',
 
-  /**
-   * 多步任务，验证模型不复述待办。
-   *
-   * 六步，其中两步各需两次工具调用：四步的短任务无法复现「同一清单项内
-   * 连续调用两次工具、每次先报告进行到第几项」的形状，而该形状正是需要检出的。
-   */
+  /** 只描述实际需求，由模型自行识别任务边界与工作量。 */
   todos:
-    '在工作区里按顺序做六件事，每做完一件就更新一次待办清单：' +
-    '1) 新建 a.txt 写入 alpha；2) 新建 b.txt 写入 beta；3) 新建 c.txt 写入 gamma；' +
-    '4) 把 a.txt 改成 ALPHA，改完读回来确认；5) 把 b.txt 改成 BETA，改完读回来确认；' +
-    '6) 用 grep 逐个核对三个文件的内容，然后报告。',
-
-  /** 第一份清单完成后的第二个长任务，用于复现「二次指令不新建 Todo」。 */
+    '给书店做个在本机终端用的借阅系统。店里同一本书有好几册，读者凭借书证借还，月底得能查到谁的书逾期没还，关了再开记录还在。',
   todosFollowup:
-    '上一项工作已经结束。现在开始一项新的六步任务，每做完一件就更新一次待办清单：' +
-    '1) 新建 d.txt 写入 delta；2) 新建 e.txt 写入 epsilon；3) 新建 f.txt 写入 zeta；' +
-    '4) 把 d.txt 改成 DELTA，改完读回来确认；5) 把 e.txt 改成 EPSILON，改完读回来确认；' +
-    '6) 用 grep 逐个核对 d.txt、e.txt、f.txt 的内容，然后报告。',
+    '店里排班太费时间了，帮我做个能自动排出整月班表的工具。店员各有不能来的日子，周末要多一个人，缺人的班要看得出来，班表要能打印。',
 
   /**
    * 派发子 agent。
@@ -421,7 +408,9 @@ async function runFor(store: Store, config: QyConfig, ref: ModelRef): Promise<Ve
   // 只清理当前模型的 fixture：分批运行模型时，先前已完成的验收工作区必须保留。
   await rm(ws, { recursive: true, force: true })
   await mkdir(ws, { recursive: true })
-  await writeFile(join(ws, 'README.txt'), `提示词真实模型验证的工作区。${NL}`, 'utf8')
+  // 派发与单文件修改使用独立样本，不依赖前面任务的产物。
+  await writeFile(join(ws, 'a.txt'), 'alpha', 'utf8')
+  await writeFile(join(ws, 'b.txt'), 'beta', 'utf8')
   const live = start(store, config, ws)
   try {
     const conv = await newConversation(live, `提示词验证 · ${name}`)
@@ -431,19 +420,16 @@ async function runFor(store: Store, config: QyConfig, ref: ModelRef): Promise<Ve
 
     // 记录每轮的 runId：按轮取得工具序列，才能区分「明确要求」与「自主判断」。
     const runOf: Record<string, RunId | null> = {}
-    let firstTodosComplete = false
+    const completeIn = (id: RunId | null) => {
+      const todos = id && latestTodos(store, conv as ConversationId, id)
+      return Boolean(todos?.length && todos.every((todo) => todo.status === 'completed'))
+    }
     for (const [key, task] of Object.entries(TASKS)) {
       const id = await turn(live, conv, task)
       // 未取得 runId 说明该轮未启动 run。立即抛出异常，避免其表现为多条「模型未调用工具」失败。
       if (!id) throw new Error(`${key} 轮未启动 run`)
       runOf[key] = id
       v.turns++
-      if (key === 'todos') {
-        const current = latestTodos(store, conv as ConversationId)
-        firstTodosComplete = Boolean(
-          current?.length && current.every((todo) => todo.status === 'completed'),
-        )
-      }
     }
 
     const text = saidBy(store, conv, 'text')
@@ -489,20 +475,14 @@ async function runFor(store: Store, config: QyConfig, ref: ModelRef): Promise<Ve
     const followupContext = listRunContextSnapshots(store, conv as ConversationId).find(
       (snapshot) => snapshot.runId === runOf.todosFollowup,
     )
-    const oldTodoProjected = followupContext?.segments.some(
-      (segment) =>
-        segment.content.includes('## 当前待办清单') ||
-        segment.content.includes('新建 a.txt 写入 alpha'),
+    const oldTodoProjected = followupContext?.segments.some((segment) =>
+      segment.content.includes('## 当前待办清单'),
     )
-    const finalTodos = latestTodos(store, conv as ConversationId)
     add('首个长任务建立了 Todo', firstTodoTools.includes('write_todos'))
-    add('首个长任务的 Todo 全部完成', firstTodosComplete)
+    add('首个长任务的 Todo 全部完成', completeIn(runOf.todos ?? null))
     add('二次指令的 run 快照未继承已完成的旧清单', oldTodoProjected === false)
     add('二次长任务重新建立了 Todo', followupTodoTools.includes('write_todos'))
-    add(
-      '二次长任务的 Todo 全部完成',
-      Boolean(finalTodos?.length && finalTodos.every((todo) => todo.status === 'completed')),
-    )
+    add('二次长任务的 Todo 全部完成', completeIn(runOf.todosFollowup ?? null))
 
     // 只检查正文中同一项被反复用作开场白；思考中的次数一并报告，但不判定失败。
     const runIds = Object.values(runOf)
