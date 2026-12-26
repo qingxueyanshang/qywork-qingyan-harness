@@ -77,14 +77,14 @@ export class RuntimeSink implements SinkPort {
     return this.content.readRange(res.contentHash, start, length)
   }
 
-  stat(resourceId: string): { sizeBytes: number; mimeType: string | null } | null {
+  stat(resourceId: string): ReturnType<SinkPort['stat']> {
     const res = getResource(this.store, resourceId)
     if (!res?.contentHash) return null
     // 以内容库为准，而不是账本上的 size_bytes：正文可能已被 GC 回收，
     // 此时账本行仍在而内容已删除，必须报告不存在，而不是报告一个无法读取的长度。
     const info = this.content.info(res.contentHash)
     if (!info) return null
-    return { sizeBytes: info.originalBytes, mimeType: res.mimeType }
+    return { sizeBytes: info.originalBytes, mimeType: res.mimeType, contentHash: res.contentHash }
   }
 }
 

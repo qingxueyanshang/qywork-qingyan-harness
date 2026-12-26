@@ -61,7 +61,7 @@ import {
 } from '../registry.ts'
 import { videoMetaOf } from '../video-meta.ts'
 import { projectDeferred } from './oversized.ts'
-import { recompressedOf, THUMBNAIL_BYTES, thumbnailOf } from './thumbnail.ts'
+import { cachedImage, recompressedOf, THUMBNAIL_BYTES, thumbnailOf } from './thumbnail.ts'
 import { projectVisibleReads } from './visible-reads.ts'
 
 /** 与装配的请求一同写入请求账；之后修改模型设置不会改写本次申报。 */
@@ -1553,25 +1553,47 @@ export async function prepareImages(
 ): Promise<ChatRequest> {
   if (caps.image === false) return req
   const messages: WireMessage[] = []
+  const missing: { content: ContentBlock[]; index: number; block: ImageBlock }[] = []
+  // 先取出本次请求能复用的图片，再编码其余图片。即使整批超出缓存容量，也不会沿读取顺序逐张淘汰尚未使用的结果。
   for (const m of req.messages) {
     if (!Array.isArray(m.content) || !m.content.some((b) => b.type === 'image')) {
       messages.push(m)
       continue
     }
-    const content: ContentBlock[] = []
-    for (const b of m.content) {
-      if (b.type !== 'image') {
-        content.push(b)
-        continue
-      }
+    const content = m.content.slice()
+    for (const [index, block] of content.entries()) {
+      if (block.type !== 'image') continue
       req.signal?.throwIfAborted()
-      const loaded = await loadBlock(b, caps, sink, resolveMedia)
-      // 缺失的资源不计为压缩节省，交由原有发送路径报告。
-      content.push(loaded.type === 'image' ? await recompressLoaded(b, loaded) : b)
+      const hit = cachedResourceImage(block, sink)
+      if (hit) content[index] = hit
+      else missing.push({ content, index, block })
     }
     messages.push({ ...m, content, ...(m.videoReplay ? { videoReplayReduced: true } : {}) })
   }
+  for (const { content, index, block } of missing) {
+    const loaded = await loadBlock(block, caps, sink, resolveMedia)
+    // 缺失的资源不计为压缩节省，交由原有发送路径报告。
+    if (loaded.type === 'image') content[index] = await recompressLoaded(block, loaded)
+    req.signal?.throwIfAborted()
+  }
   return { ...req, messages }
+}
+
+/** 校验正文仍存在且长度一致，不以历史记录中的哈希代替正文库查询。 */
+function cachedResourceImage(block: ImageBlock, sink: SinkPort | null): ImageBlock | undefined {
+  if (block.source.kind !== 'resource') return
+  const meta = sink?.stat(block.source.resourceId)
+  if (!meta?.contentHash || meta.sizeBytes !== block.source.bytes) return
+  const hit = cachedImage(meta.contentHash, block.mimeType, !!block.thumbnail)
+  if (!hit) return
+  if (!block.thumbnail && hit.data.length === base64BytesOf(meta.sizeBytes)) {
+    return { ...block, source: { kind: 'base64', data: hit.data } }
+  }
+  return encodedBlock(hit)
+}
+
+function encodedBlock(image: { data: string; mime: string }): ImageBlock {
+  return { type: 'image', mimeType: image.mime, source: { kind: 'base64', data: image.data } }
 }
 
 /** 恢复时未标记缩略图的图片按原尺寸重新压缩，无法解码时保留原图。 */
@@ -1583,11 +1605,7 @@ async function recompressLoaded(
   if (loaded.type !== 'image' || loaded.source.kind !== 'base64') return loaded
   const reduced = await recompressedOf(Buffer.from(loaded.source.data, 'base64'), loaded.mimeType)
   if (!reduced || reduced.data.length >= loaded.source.data.length) return loaded
-  return {
-    type: 'image',
-    mimeType: reduced.mime,
-    source: { kind: 'base64', data: reduced.data },
-  }
+  return encodedBlock(reduced)
 }
 
 async function loadBlock(
@@ -1648,7 +1666,7 @@ async function loadBlock(
         mimeType: b.mimeType,
         source: { kind: 'base64', data: Buffer.from(original).toString('base64') },
       }
-    return { type: 'image', mimeType: thumb.mime, source: { kind: 'base64', data: thumb.data } }
+    return encodedBlock(thumb)
   }
   if (b.source.kind === 'resource') {
     const body = await sourceBytes(b.source, sink)

@@ -51,7 +51,9 @@ export interface SinkPort {
   /** 按 resource id 读取正文区间，供 `read_resource` 分页。 */
   read(resourceId: string, start: number, length: number): Uint8Array | null
 
-  stat(resourceId: string): { sizeBytes: number; mimeType: string | null } | null
+  stat(
+    resourceId: string,
+  ): { sizeBytes: number; mimeType: string | null; contentHash?: string } | null
 }
 
 const COMPACTION_EPOCH_KEY = 'ctx.compactionEpoch'

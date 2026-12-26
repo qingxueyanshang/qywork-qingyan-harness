@@ -118,12 +118,12 @@ describe('读取', () => {
 
   test('stat 以内容库为准：正文被回收后必须报告不存在', () => {
     const { store, content, sink } = fresh()
-    const { resourceId } = sink.land({
+    const { resourceId, contentHash } = sink.land({
       toolName: 'run_command',
       sourceType: 'shell',
       body: enc.encode('will be collected'),
     })
-    expect(sink.stat(resourceId)).not.toBeNull()
+    expect(sink.stat(resourceId)?.contentHash).toBe(contentHash)
 
     // 以空引用集合模拟 run 被删除、正文被 GC 回收的情形，账本行仍保留（由测试直接构造）。
     content.collectGarbage([])
