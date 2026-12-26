@@ -3,7 +3,7 @@
  * 处理它们回传的操作。
  *
  * 两个窗口都不连接服务、不推导状态，只显示这里推送的内容（理由见 `pet.ts` 文件头）。
- * 主窗口关闭时隐藏到托盘而不销毁，推导持续进行。
+ * 主窗口最小化或隐藏到托盘时，停靠的宠物随之隐藏，独立宠物继续显示。
  */
 
 import type { PetPack } from '@qywork/core'
@@ -41,7 +41,7 @@ const POSITION_KEY = 'qywork.pet.position'
 /** 输入框边框在正文容器上，目标和队列所在的扩展层不参与定位。 */
 function perchTarget(size: number, scale: number): PetPoint | null {
   const body = document.querySelector('#conversation-composer .composer-body')
-  if (!body || document.hidden) return null
+  if (!body) return null
   const rect = body.getBoundingClientRect()
   if (!rect.width || !rect.height || getComputedStyle(body).visibility !== 'visible') return null
   const dpr = window.devicePixelRatio
@@ -107,7 +107,27 @@ export function observePetWindow(
         accent: personalAccent(paintedPersonalization()?.personalization ?? null),
       }
     }
-    const shown = () => petPrefs().place === 'desktop'
+    // 最小化不一定触发页面的 visibilitychange，必须按主窗口的实际状态判断。
+    const [hidden, setHidden] = createSignal(document.hidden)
+    const [inTray, setInTray] = createSignal(false)
+    const [minimized, setMinimized] = createSignal(false)
+    const sync = () => setHidden(document.hidden)
+    document.addEventListener('visibilitychange', sync)
+    onCleanup(() => document.removeEventListener('visibilitychange', sync))
+    void tauriListen<boolean>('pet://main-visible', (visible) => setInTray(!visible)).catch(
+      () => undefined,
+    )
+    const syncMinimized = () => {
+      if (!pinned()) return
+      void tauriInvoke<boolean>('plugin:window|is_minimized')
+        .then(setMinimized)
+        .catch(() => undefined)
+    }
+    void tauriListen('tauri://resize', syncMinimized, 'main')
+      .then(syncMinimized)
+      .catch(() => undefined)
+    const mainVisible = () => !hidden() && !inTray() && !minimized()
+    const shown = createMemo(() => petPrefs().place === 'desktop' && (!pinned() || mainVisible()))
     const push = () => {
       if (!shown()) return
       const s = snapshot()
@@ -117,25 +137,26 @@ export function observePetWindow(
 
     // 主窗口刷新时宠物窗口可能已存在，恢复停靠时按该窗口的实际缩放比例定位。
     let petScale: number | null = null
+    let last: PetPoint | null = null
+    const display = async (visible: boolean) => {
+      if (!visible) return tauriInvoke<void>('pet_window_hide')
+      const at = position()
+      await tauriInvoke('pet_window_show', at ? { left: at.left, bottom: at.bottom } : {})
+      if (!at?.perched || !shown()) return
+      const scale = await tauriInvoke<number>('plugin:window|scale_factor', {
+        label: PET_WINDOW_LABEL,
+      })
+      if (petScale !== null || !shown()) return
+      petScale = scale
+      follow()
+    }
+    // 两个窗口异步创建，快速切换时须先完成创建再关闭。
+    let pending = Promise.resolve()
     createEffect(
-      on(shown, (on) => {
+      on(shown, (visible) => {
         petScale = null
-        if (on) {
-          const at = position()
-          void tauriInvoke('pet_window_show', at ? { left: at.left, bottom: at.bottom } : {})
-            .then(async () => {
-              if (!at?.perched) return
-              const scale = await tauriInvoke<number>('plugin:window|scale_factor', {
-                label: PET_WINDOW_LABEL,
-              })
-              if (petScale !== null || !shown()) return
-              petScale = scale
-              follow()
-            })
-            .catch(() => undefined)
-        } else {
-          void tauriInvoke('pet_window_hide').catch(() => undefined)
-        }
+        last = null
+        pending = pending.then(() => display(visible)).catch(() => undefined)
       }),
     )
     createEffect(() => {
@@ -147,7 +168,7 @@ export function observePetWindow(
     const drop = ({ left, bottom, relative, scale }: PetDrop) => {
       petScale = scale
       const { pack } = active()
-      const at = pack.states.perch && perchTarget(pack.size, scale)
+      const at = mainVisible() && pack.states.perch && perchTarget(pack.size, scale)
       const radius = (pack.size / 2 + PET_PAD) * scale
       const near =
         relative &&
@@ -156,12 +177,11 @@ export function observePetWindow(
         Math.abs(relative.y - at.y) <= radius
       save(near ? { left, bottom, perched: true } : { left, bottom })
     }
-    let inTray = false
-    let last: PetPoint | null = null
     const follow = (force = false) => {
+      if (!shown()) return
       const { pack } = active()
       const at =
-        !inTray && shown() && position()?.perched && pack.states.perch && petScale !== null
+        position()?.perched && pack.states.perch && petScale !== null
           ? perchTarget(pack.size, petScale)
           : null
       if (!force && at?.x === last?.x && at?.y === last?.y) return
@@ -198,21 +218,15 @@ export function observePetWindow(
         if ((e.target as Element).id === 'conversation-composer') layout()
       }
       main?.addEventListener('transitionend', transition)
-      document.addEventListener('visibilitychange', layout)
       window.addEventListener('resize', layout)
       onCleanup(() => {
         sizes.disconnect()
         classes.disconnect()
         mounted.disconnect()
         main?.removeEventListener('transitionend', transition)
-        document.removeEventListener('visibilitychange', layout)
         window.removeEventListener('resize', layout)
       })
     })
-    void tauriListen<boolean>('pet://main-visible', (visible) => {
-      inTray = !visible
-      if (pinned()) follow(true)
-    }).catch(() => undefined)
     // 只订阅主窗口，否则宠物和任务框的移动也会触发重新定位。
     void tauriListen(
       'tauri://move',

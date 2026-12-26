@@ -349,7 +349,10 @@ describe('宠物组件', () => {
    * 外壳以注入的 `__TAURI_INTERNALS__` 模拟，只在用例期间存在，理由同 `WindowControls.test.tsx`。
    * `emit` 向页面注册的监听派发事件；`calls` 记录页面发出的全部调用。
    */
-  function mockShell(link?: { drop: import('../../lib/pet-protocol.ts').PetDrop }) {
+  function mockShell(link?: {
+    drop: import('../../lib/pet-protocol.ts').PetDrop
+    minimized?: boolean
+  }) {
     const calls: { cmd: string; args?: Record<string, unknown> }[] = []
     const callbacks = new Map<number, (payload: unknown) => void>()
     const listeners = new Map<string, number>()
@@ -364,6 +367,7 @@ describe('宠物组件', () => {
       invoke: async (cmd: string, args?: Record<string, unknown>) => {
         calls.push({ cmd, ...(args ? { args } : {}) })
         if (cmd === 'plugin:event|listen') listeners.set(String(args?.event), Number(args?.handler))
+        if (cmd === 'plugin:window|is_minimized') return link?.minimized ?? false
         if (cmd === 'plugin:window|scale_factor' && args?.label === 'pet') return link?.drop.scale
         if (link && cmd === 'plugin:event|emit_to' && args?.event !== 'pet://state') {
           emit(String(args?.event), args?.payload)
@@ -383,7 +387,10 @@ describe('宠物组件', () => {
       calls
         .filter((c) => c.cmd === 'plugin:event|emit_to' && c.args?.event === event)
         .map((c) => c.args)
-    return { calls, emit, emitted, restore: () => delete g.__TAURI_INTERNALS__ }
+    const visible = () =>
+      calls.findLast((c) => c.cmd === 'pet_window_show' || c.cmd === 'pet_window_hide')?.cmd ===
+      'pet_window_show'
+    return { calls, emit, emitted, visible, restore: () => delete g.__TAURI_INTERNALS__ }
   }
 
   async function petState(entries: unknown[], extra: Record<string, unknown> = {}) {
@@ -643,6 +650,61 @@ describe('宠物组件', () => {
     }
   })
 
+  test('停靠宠物随主窗口最小化而隐藏，页面和托盘均恢复后才显示，独立宠物不受影响', async () => {
+    const { observePetWindow } = await import('../../lib/store/appearance/pet-window.ts')
+    const { DEFAULT_PET, defaultPetFrame } = await import('./pet-default.ts')
+    const pack = {
+      ...DEFAULT_PET,
+      states: { ...DEFAULT_PET.states, perch: DEFAULT_PET.states.idle },
+    }
+    const anchor = { left: 200, bottom: 400, perched: true }
+    localStorage.setItem('qywork.pet.position', JSON.stringify(anchor))
+    const drop = { left: 100, bottom: 300, relative: null, scale: 1 }
+    const main = { drop, minimized: false }
+    const shell = mockShell(main)
+    const hidden = Object.getOwnPropertyDescriptor(document, 'hidden')
+    const hidePage = (value: boolean) => {
+      Object.defineProperty(document, 'hidden', { value, configurable: true })
+      document.dispatchEvent(new Event('visibilitychange'))
+    }
+    const stop = observePetWindow(() => ({ pack, frameUrl: defaultPetFrame }))
+    try {
+      await until(shell.visible)
+      // Windows 最小化时主窗口尺寸改变，页面仍可能为可见状态。
+      expect(shell.calls.find((c) => c.args?.event === 'tauri://resize')?.args?.target).toEqual({
+        kind: 'Window',
+        label: 'main',
+      })
+      main.minimized = true
+      shell.emit('tauri://resize', { width: 160, height: 28 })
+      await until(() => !shell.visible())
+      main.minimized = false
+      shell.emit('tauri://resize', { width: 1280, height: 800 })
+      await until(shell.visible)
+      shell.emit('pet://main-visible', false)
+      await until(() => !shell.visible())
+      hidePage(true)
+      shell.emit('pet://main-visible', true)
+      await Promise.resolve()
+      expect(shell.visible()).toBe(false)
+      hidePage(false)
+      await until(shell.visible)
+      expect(JSON.parse(localStorage.getItem('qywork.pet.position') ?? 'null')).toEqual(anchor)
+      shell.emit('pet://action', { type: 'drop', drop })
+      main.minimized = true
+      shell.emit('tauri://resize', { width: 160, height: 28 })
+      hidePage(true)
+      await Promise.resolve()
+      expect(shell.visible()).toBe(true)
+    } finally {
+      stop()
+      if (hidden) Object.defineProperty(document, 'hidden', hidden)
+      else Reflect.deleteProperty(document, 'hidden')
+      shell.restore()
+      localStorage.removeItem('qywork.pet.position')
+    }
+  })
+
   test('停靠仅在松手时触发，随正文边框移动，保留任务角标和单击，拖离恢复当前动作', async () => {
     const { render } = await import('solid-js/web')
     const { observePetWindow } = await import('../../lib/store/appearance/pet-window.ts')
@@ -730,8 +792,15 @@ describe('宠物组件', () => {
       expect(shell.calls.at(-1)?.args?.placement).toEqual({ kind: 'perch', x: 794, y: 322 })
       expect(shell.calls.at(-1)?.args?.height).toBe(114)
       shell.emit('pet://main-visible', false)
-      expect(img()).toBe('/f/failed.svg')
+      await until(() => !shell.visible())
+      expect(saved().perched).toBe(true)
+      const sent = shell.emitted('pet://state').length
+      shell.emit('pet://ready', null)
+      expect(shell.emitted('pet://state')).toHaveLength(sent)
+      rect = new DOMRect(100, 450, 800, 100)
       shell.emit('pet://main-visible', true)
+      await until(() => shell.visible() && (last() as { x: number } | null)?.x === 814)
+      expect(last()).toEqual({ x: 814, y: 342 })
       expect(img()).toBe('/f/p.png')
       expect(saved().perched).toBe(true)
       form.remove()
@@ -767,6 +836,9 @@ describe('宠物组件', () => {
       const placed = shell.emitted('pet://perch').length
       shell.emit('tauri://move', { x: 10, y: 80 })
       window.dispatchEvent(new Event('resize'))
+      shell.emit('pet://main-visible', false)
+      await Promise.resolve()
+      expect(shell.visible()).toBe(true)
       shell.emit('pet://main-visible', true)
       expect(shell.emitted('pet://perch')).toHaveLength(placed)
       expect(img()).toBe('/f/failed.svg')
@@ -792,7 +864,9 @@ describe('宠物组件', () => {
       setCurrent(pack)
       stop()
       stop = observePetWindow(active)
-      expect(shell.calls.filter((c) => c.cmd === 'pet_window_show').at(-1)?.args).toEqual(saved())
+      const openedAt = () => shell.calls.findLast((c) => c.cmd === 'pet_window_show')?.args
+      await until(() => openedAt()?.left === 258)
+      expect(openedAt()).toEqual(saved())
       expect(shell.emitted('pet://box-toggle')).toHaveLength(1)
     } finally {
       stop()
