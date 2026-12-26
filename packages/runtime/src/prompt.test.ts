@@ -486,7 +486,8 @@ describe('完成、停下等待用户与执行失败的判定', () => {
    */
   test('待办清单按步骤数确定，任务档位的说明中不出现 write_todos', () => {
     expect(prompt).toContain('每项新任务都重新计步，不受任务档位影响')
-    expect(prompt).toContain('需要四步及以上时，首个工具调用必须是 write_todos')
+    expect(prompt).toContain('需要四步及以上时，用 write_todos 建立清单')
+    expect(prompt).not.toContain('首个工具调用必须是 write_todos')
     expect(prompt).toContain('不超过三步时不列清单')
     for (const tier of ['- 轻度：', '- 中度：', '- 重度：']) {
       const line = prompt.split(tier)[1]?.split('\n')[0] ?? ''
