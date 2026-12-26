@@ -10,17 +10,19 @@ import { petBadgeLayout } from './pet-badge.ts'
 function fitDock(dock: HTMLElement) {
   onMount(() => {
     const body = dock.parentElement!
+    const main = body.closest('main')
     const fit = () => {
       const right = body.getBoundingClientRect().right
       const width = dock.offsetWidth
       const left = right - perchOffset(width - PET_PAD * 2).x
       const shift = Math.min(0, Math.floor(window.innerWidth - left - width))
+      const mainRight = main?.getBoundingClientRect().right ?? window.innerWidth
       dock.style.marginLeft = `${shift}px`
-      dock.classList.toggle('align-end', left + shift + 8 + BOX_W > window.innerWidth)
+      dock.classList.toggle('align-end', left + shift + 8 + BOX_W > mainRight)
     }
     const observer = new ResizeObserver(fit)
     observer.observe(dock)
-    observer.observe(body.closest('main') ?? body)
+    observer.observe(main ?? body)
     observer.observe(document.documentElement)
     onCleanup(() => observer.disconnect())
   })

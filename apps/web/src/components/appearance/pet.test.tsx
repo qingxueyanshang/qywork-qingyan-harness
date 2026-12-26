@@ -839,6 +839,65 @@ describe('宠物组件', () => {
     }
   })
 
+  test('右侧有面板时，趴在会话区边缘的任务列表在主区内展开', async () => {
+    const { render } = await import('solid-js/web')
+    const { observePetWindow } = await import('../../lib/store/appearance/pet-window.ts')
+    const { ComposerPet } = await import('./ComposerPet.tsx')
+    const { DEFAULT_PET } = await import('./pet-default.ts')
+    const store = await import('../../lib/store/index.ts')
+    const previousWidth = Object.getOwnPropertyDescriptor(window, 'innerWidth')
+    const previousObserver = globalThis.ResizeObserver
+    Object.defineProperty(window, 'innerWidth', { value: 1400, configurable: true })
+    globalThis.ResizeObserver = class {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe() {
+        queueMicrotask(() => this.callback([], this as unknown as ResizeObserver))
+      }
+      disconnect() {}
+      unobserve() {}
+    } as unknown as typeof ResizeObserver
+
+    const pack = {
+      ...DEFAULT_PET,
+      size: 100,
+      states: { ...DEFAULT_PET.states, perch: { frames: ['p.png'], fps: 1 } },
+    }
+    const shell = mockShell()
+    const main = document.createElement('main')
+    const body = document.createElement('div')
+    body.className = 'composer-body'
+    main.append(body)
+    body.getBoundingClientRect = () => new DOMRect(200, 500, 800, 100)
+    main.getBoundingClientRect = () => new DOMRect(0, 0, 1000, 800)
+    document.body.append(main)
+    localStorage.setItem(positionKey, JSON.stringify({ left: 0, bottom: 0, perched: true }))
+    serveLedger()
+    ledger.set('cv_align', { title: '侧边面板测试', runs: [] })
+    store.setState({ activeConversation: 'cv_elsewhere', busyConversations: ['cv_align'] })
+    const pet = observePetWindow(() => ({ pack, frameUrl: (n) => `/${n}` }))
+    const dispose = render(() => <ComposerPet pet={pet} />, body)
+    try {
+      await until(() => body.querySelector('.petw-badge')?.textContent === '1')
+      const figure = body.querySelector('.petw-pet') as HTMLElement
+      pointer(figure, 'pointerdown', 20)
+      pointer(figure, 'pointerup', 20)
+      await until(() => body.querySelector('.petw-inline-box') !== null)
+      expect(body.querySelector('.petw-dock')?.classList.contains('align-end')).toBe(true)
+    } finally {
+      dispose()
+      pet.dispose()
+      shell.restore()
+      main.remove()
+      store.setState('busyConversations', [])
+      ledger.delete('cv_align')
+      localStorage.removeItem(positionKey)
+      if (previousWidth) Object.defineProperty(window, 'innerWidth', previousWidth)
+      else Reflect.deleteProperty(window, 'innerWidth')
+      if (previousObserver) globalThis.ResizeObserver = previousObserver
+      else Reflect.deleteProperty(globalThis, 'ResizeObserver')
+    }
+  })
+
   test('任务框窗口：展开时先设置尺寸再显示内容，收起时先清空并缩小，从气泡改为列表时先缩小、等待空白画面再展开；停止与打开会话交给主窗口与外壳', async () => {
     const { render } = await import('solid-js/web')
     const { PetBox } = await import('./PetBox.tsx')
