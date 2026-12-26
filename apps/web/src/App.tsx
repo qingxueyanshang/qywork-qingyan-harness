@@ -266,6 +266,9 @@ export function App() {
   // 紧急公告：每次开启弹窗后自动展示一次。
   popupUnreadAnnouncements()
 
+  const pet = isDesktopShell() ? observePetWindow(activePet) : undefined
+  if (pet) onCleanup(pet.dispose)
+
   onMount(() => {
     client.connect()
     // 公告的已读位置与余额可能已在另一端改变（官网、另一台设备上打开的本界面），窗口重新可见或获得焦点时重新读取。
@@ -297,11 +300,8 @@ export function App() {
     onCleanup(observePreferences())
     onCleanup(observeModelCatalog())
     onCleanup(observeClientErrors())
-    // 宠物只显示在桌面外壳的宠物窗口中；其他端不推导，避免每次会话转为空闲时都读取一次轮次。
-    if (isDesktopShell()) {
-      onCleanup(observePet())
-      onCleanup(observePetWindow(activePet))
-    }
+    // 仅桌面端推导宠物状态，其他端无需在会话转为空闲时读取轮次。
+    if (pet) onCleanup(observePet())
 
     /*
      * 空闲时预先加载面板模块的代码。
@@ -437,7 +437,7 @@ export function App() {
           <Transcript />
         </Show>
         <Show when={!needsProject()}>
-          <Composer empty={emptyLayout()} />
+          <Composer empty={emptyLayout()} pet={pet} />
         </Show>
       </main>
 

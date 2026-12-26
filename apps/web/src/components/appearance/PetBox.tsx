@@ -16,6 +16,7 @@
  */
 
 import {
+  type Accessor,
   createEffect,
   createMemo,
   createSignal,
@@ -27,15 +28,17 @@ import {
 } from 'solid-js'
 import {
   PET_ACTION_EVENT,
+  PET_BOX_LABEL,
   PET_BOX_TOGGLE_EVENT,
   type PetWindowAction,
+  type PetWindowState,
 } from '../../lib/pet-protocol.ts'
 import { tauriEmitTo, tauriInvoke, tauriListen } from '../../lib/store/shell.ts'
 import { IconCheck, IconSpinner, IconStop, IconX } from '../Icons.tsx'
 import { MAIN_WINDOW, petView } from './pet-view.ts'
 
 /** 任务框的宽度与气泡的高度。 */
-const BOX_W = 244
+export const BOX_W = 244
 const BUBBLE_H = 34
 /** 列表一行的高度（与 `.petw-row-main` 一致）、最多显示的行数、内边距与边框之和。 */
 const ROW_H = 30
@@ -62,8 +65,8 @@ function openMain(id?: string): void {
   void tauriInvoke('pet_open_main', id ? { conversationId: id } : {}).catch(() => undefined)
 }
 
-export function PetBox() {
-  const view = petView()
+/** 两种显示位置共用任务列表的内容和操作，只有独立窗口需要异步调整尺寸。 */
+export function petMenu(view: Accessor<PetWindowState | null>, open: (id?: string) => void) {
   const [menuOpen, setMenuOpen] = createSignal(false)
   const entryCount = () => view()?.entries.length ?? 0
 
@@ -72,12 +75,10 @@ export function PetBox() {
   createEffect(() => {
     if (entryCount() === 0) setMenuOpen(false)
   })
-  onMount(() => {
-    void tauriListen(PET_BOX_TOGGLE_EVENT, () => {
-      if (!menuOpen() && entryCount() === 0) return openMain()
-      setMenuOpen(!menuOpen())
-    }).catch(() => undefined)
-  })
+  const toggle = () => {
+    if (!menuOpen() && entryCount() === 0) return open()
+    setMenuOpen(!menuOpen())
+  }
 
   /** 应当显示的内容与高度。只在种类或高度变化时改变，内容变化在原尺寸内更新。 */
   const wanted = createMemo<Box | null>(
@@ -89,6 +90,25 @@ export function PetBox() {
     null,
     { equals: (a, b) => a?.kind === b?.kind && a?.height === b?.height },
   )
+
+  const close = () => setMenuOpen(false)
+  return {
+    wanted,
+    toggle,
+    close,
+    open: (id: string) => {
+      close()
+      open(id)
+    },
+  }
+}
+
+export function PetBox() {
+  const view = petView(PET_BOX_LABEL)
+  const menu = petMenu(view, openMain)
+  onMount(() => {
+    void tauriListen(PET_BOX_TOGGLE_EVENT, menu.toggle).catch(() => undefined)
+  })
 
   /** 正在显示的内容；`placed` 是外壳当前设置的尺寸。两者只由 `place` 按顺序修改。 */
   const [shown, setShown] = createSignal<Box | null>(null)
@@ -110,15 +130,31 @@ export function PetBox() {
     () => undefined,
   )
   createEffect(() => {
-    const next = wanted()
+    const next = menu.wanted()
     queue = queue.then(() => place(next))
   })
 
   return (
-    <Show when={view()}>
+    <PetBoxContent
+      view={view()}
+      box={shown()}
+      open={menu.open}
+      stop={(id) => act({ type: 'stop', id })}
+    />
+  )
+}
+
+export function PetBoxContent(props: {
+  view: PetWindowState | null
+  box: Box | null
+  open: (id: string) => void
+  stop: (id: string) => void
+}) {
+  return (
+    <Show when={props.view}>
       {(v) => (
         <Switch>
-          <Match when={shown()?.kind === 'menu'}>
+          <Match when={props.box?.kind === 'menu'}>
             <div class="petw-menu">
               <div class="petw-list">
                 <Index each={v().entries}>
@@ -128,8 +164,7 @@ export function PetBox() {
                         class="petw-row-main"
                         type="button"
                         onClick={() => {
-                          setMenuOpen(false)
-                          openMain(e().conversationId)
+                          props.open(e().conversationId)
                         }}
                       >
                         <span class={`petw-row-icon ${e().status}`}>
@@ -149,7 +184,7 @@ export function PetBox() {
                           class="petw-stop"
                           type="button"
                           aria-label="停止"
-                          onClick={() => act({ type: 'stop', id: e().conversationId })}
+                          onClick={() => props.stop(e().conversationId)}
                         >
                           <IconStop size={12} />
                         </button>
@@ -160,12 +195,12 @@ export function PetBox() {
               </div>
             </div>
           </Match>
-          <Match when={shown()?.kind === 'bubble' && v().bubble}>
+          <Match when={props.box?.kind === 'bubble' && v().bubble}>
             {(b) => (
               <button
                 class="petw-bubble"
                 type="button"
-                onClick={() => openMain(b().conversationId)}
+                onClick={() => props.open(b().conversationId)}
               >
                 <span class="petw-title">{b().title}</span>
                 <span class="petw-bubble-state" classList={{ failed: b().outcome === 'failed' }}>

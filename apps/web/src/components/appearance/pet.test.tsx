@@ -1,6 +1,7 @@
 /**
  * 覆盖 `lib/store/appearance/pet.ts`（心情推导、未查看结果、气泡、显示的消息与偏好）、`PetSprite.tsx`、
- * `lib/store/appearance/pet-window.ts`、`PetWindow.tsx`、`PetBox.tsx`、`pet-badge.ts`、`pet-view.ts` 与 `pet-default.ts`。
+ * `lib/store/appearance/pet-window.ts`、`ComposerPet.tsx`、`PetFigure.tsx`、`PetWindow.tsx`、`PetBox.tsx`、
+ * `pet-badge.ts`、`pet-view.ts` 与 `pet-default.ts`。
  *
  * 测试 DOM 在本文件内注册，结束后注销，理由同 `settings/LoadState.test.tsx`。
  * 账本以桩代替：会话行与轮次列表由 `fetch` 返回，键为会话 id。
@@ -349,10 +350,7 @@ describe('宠物组件', () => {
    * 外壳以注入的 `__TAURI_INTERNALS__` 模拟，只在用例期间存在，理由同 `WindowControls.test.tsx`。
    * `emit` 向页面注册的监听派发事件；`calls` 记录页面发出的全部调用。
    */
-  function mockShell(link?: {
-    drop: import('../../lib/pet-protocol.ts').PetDrop
-    minimized?: boolean
-  }) {
+  function mockShell(link?: { drop: import('../../lib/pet-protocol.ts').PetDrop }) {
     const calls: { cmd: string; args?: Record<string, unknown> }[] = []
     const callbacks = new Map<number, (payload: unknown) => void>()
     const listeners = new Map<string, number>()
@@ -367,8 +365,6 @@ describe('宠物组件', () => {
       invoke: async (cmd: string, args?: Record<string, unknown>) => {
         calls.push({ cmd, ...(args ? { args } : {}) })
         if (cmd === 'plugin:event|listen') listeners.set(String(args?.event), Number(args?.handler))
-        if (cmd === 'plugin:window|is_minimized') return link?.minimized ?? false
-        if (cmd === 'plugin:window|scale_factor' && args?.label === 'pet') return link?.drop.scale
         if (link && cmd === 'plugin:event|emit_to' && args?.event !== 'pet://state') {
           emit(String(args?.event), args?.payload)
         }
@@ -377,7 +373,7 @@ describe('宠物组件', () => {
           cmd === 'pet_window_resize' &&
           (args?.placement as { release?: boolean })?.release
         )
-          return link.drop
+          return structuredClone(link.drop)
         return null
       },
     }
@@ -538,37 +534,53 @@ describe('宠物组件', () => {
       const resize = () => shell.calls.findLast((c) => c.cmd === 'pet_window_resize')?.args
       await until(() => badge.style.top === '-8px')
       expect(resize()?.height).toBe(183)
-      shell.emit('pet://perch', { x: 100, y: 200 })
-      await until(() => badge.style.top === '44px')
-      expect(badge.style.left).toBe('98px')
+      shell.emit('pet://drag', {
+        relative: { x: 100, y: 200 },
+        screen: { x: 80, y: 160 },
+        release: false,
+      })
       expect(resize()).toEqual({
         width: 172,
-        height: 117,
-        placement: { kind: 'perch', x: 100, y: 251 },
+        height: 183,
+        placement: { kind: 'perch', x: 100, y: 186 },
       })
       shell.emit('pet://state', { ...state, badge: null })
-      expect(resize()).toEqual({
-        width: 172,
-        height: 87,
-        placement: { kind: 'perch', x: 100, y: 289 },
+      await until(() => resize()?.height === 153)
+      expect(resize()?.placement).toEqual({ kind: 'perch', x: 100, y: 224 })
+      shell.emit('pet://drag', {
+        relative: { x: 100, y: 200 },
+        screen: { x: 80, y: 160 },
+        release: true,
       })
-      const pet = host.querySelector('.petw-pet') as HTMLElement
-      for (const type of ['pointerdown', 'pointermove', 'pointerup']) {
-        if (type === 'pointerup') await until(() => resize()?.height === 153)
-        pet.dispatchEvent(
-          new PointerEvent(type, {
-            bubbles: true,
-            pointerId: 1,
-            clientY: 20,
-            screenY: type === 'pointerdown' ? 200 : 100,
-          }),
-        )
-      }
       await until(() => shell.emitted('pet://action').length > 0)
-      expect(resize()?.placement).toMatchObject({ kind: 'drag', y: 28, release: true })
       expect(shell.emitted('pet://action').at(-1)?.payload).toMatchObject({
         drop: { relative: { x: 100, y: 66 } },
       })
+      const { ComposerPet } = await import('./ComposerPet.tsx')
+      const { observePetWindow, setState } = await import('../../lib/store/index.ts')
+      localStorage.setItem(
+        'qywork.pet.position',
+        JSON.stringify({ left: 0, bottom: 0, perched: true }),
+      )
+      setState('busyConversations', ['cv_first', 'cv_second'])
+      const controller = observePetWindow(() => ({ pack, frameUrl: (n) => `/${n}` }))
+      const body = document.createElement('div')
+      const unmount = render(() => <ComposerPet pet={controller} />, body)
+      try {
+        const mark = body.querySelector('.petw-badge') as HTMLElement
+        Object.defineProperties(mark, { offsetWidth: { value: 18 }, offsetHeight: { value: 18 } })
+        await until(() => mark.style.top === '44px')
+        expect(mark.style.left).toBe('98px')
+        const dock = body.querySelector('.petw-dock') as HTMLElement
+        expect(dock.style.getPropertyValue('--pet-trim')).toBe('41px')
+        setState('busyConversations', [])
+        expect(dock.style.getPropertyValue('--pet-trim')).toBe('71px')
+      } finally {
+        unmount()
+        controller.dispose()
+        setState('busyConversations', [])
+        localStorage.removeItem('qywork.pet.position')
+      }
     } finally {
       dispose()
       shell.restore()
@@ -580,134 +592,165 @@ describe('宠物组件', () => {
     }
   })
 
-  test('主窗口和宠物独立缩放：松手、切屏和恢复停靠均对齐同一接触点', async () => {
+  const positionKey = 'qywork.pet.position'
+  const saved = () => JSON.parse(localStorage.getItem(positionKey) ?? 'null')
+  function pointer(el: Element, type: string, x: number, y = 80) {
+    const event = new PointerEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      pointerId: 1,
+      button: 0,
+      screenX: x + 100,
+      screenY: y + 200,
+      clientX: x,
+      clientY: y,
+    })
+    el.dispatchEvent(event)
+    return event
+  }
+
+  test('停靠点按两侧像素比比较，输入框不可见时松手不吸附，恢复后随边框定位', async () => {
     const { render } = await import('solid-js/web')
     const { observePetWindow } = await import('../../lib/store/appearance/pet-window.ts')
-    const { PetWindow } = await import('./PetWindow.tsx')
+    const { ComposerPet } = await import('./ComposerPet.tsx')
     const { DEFAULT_PET } = await import('./pet-default.ts')
     const pack = {
       ...DEFAULT_PET,
       size: 144,
       states: { ...DEFAULT_PET.states, perch: { frames: ['p.png'], fps: 1 } },
     }
-    const ratio = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio')
-    const mainScale = (value: number) =>
-      Object.defineProperty(window, 'devicePixelRatio', { value, configurable: true })
     const host = document.createElement('div')
     host.innerHTML =
-      '<main class="main"><form id="conversation-composer"><div class="composer-body" style="visibility:visible"></div></form></main>'
-    host.querySelector('.composer-body')!.getBoundingClientRect = () =>
-      new DOMRect(360, 500, 720, 100)
+      '<form id="conversation-composer"><div class="composer-body" style="visibility:hidden"></div></form>'
+    const body = host.querySelector('.composer-body') as HTMLElement
+    body.getBoundingClientRect = () => new DOMRect(360, 500, 720, 100)
     document.body.append(host)
-    const drop = { left: 0, bottom: 0, relative: { x: 1232, y: 476 }, scale: 1 }
+    const ratio = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio')
+    Object.defineProperty(window, 'devicePixelRatio', { value: 1.25, configurable: true })
+    const drop = { left: 300, bottom: 600, relative: { x: 1232, y: 476 }, scale: 1 }
     const shell = mockShell({ drop })
-    const active = () => ({ pack, frameUrl: (name: string) => `/f/${name}` })
-    let stop = observePetWindow(active)
-    const pet = document.createElement('div')
-    document.body.append(pet)
-    const dispose = render(() => <PetWindow />, pet)
+    const controller = observePetWindow(() => ({ pack, frameUrl: (n) => `/${n}` }))
+    const dispose = render(() => <ComposerPet pet={controller} />, body)
     try {
-      await until(() => shell.emitted('pet://ready').length > 0)
-      shell.emit('pet://state', shell.emitted('pet://state').at(-1)?.payload)
-      const placed = () =>
-        shell.calls.findLast((c) => c.cmd === 'pet_window_resize')?.args?.placement
-      mainScale(1.25)
+      await until(shell.visible)
       shell.emit('pet://action', { type: 'drop', drop })
-      expect(placed()).toEqual({ kind: 'perch', ...drop.relative })
-      expect(
-        shell.calls.find((c) => c.args?.event === 'tauri://scale-change')?.args?.target,
-      ).toEqual({
-        kind: 'Window',
-        label: 'pet',
-      })
-      shell.emit('tauri://scale-change', { scaleFactor: 1.25 })
-      expect(placed()).toEqual({ kind: 'perch', x: 1203, y: 438 })
-      mainScale(1)
+      expect(saved()).toEqual({ left: 300, bottom: 600 })
+      expect(body.querySelector('img')).toBeNull()
+      body.style.visibility = 'visible'
+      shell.emit('pet://action', { type: 'drop', drop })
+      await until(() => !shell.visible())
+      const dock = body.querySelector('.petw-dock') as HTMLElement
+      expect(dock.querySelector('img')?.getAttribute('src')).toBe('/p.png')
+      expect(dock.style.top).toBe('-150.36px')
+      expect(dock.style.left).toContain('100%')
+      Object.defineProperty(window, 'devicePixelRatio', { value: 1, configurable: true })
       window.dispatchEvent(new Event('resize'))
-      expect(placed()).toEqual({ kind: 'perch', x: 933, y: 313 })
-      shell.emit('pet://ready', null)
-      expect(placed()).toEqual({ kind: 'perch', x: 933, y: 313 })
-      shell.emit('tauri://scale-change', { scaleFactor: 1 })
-      expect(placed()).toEqual({ kind: 'perch', x: 962, y: 351 })
-      stop()
-      drop.scale = 1.25
-      stop = observePetWindow(active)
-      await until(() => (placed() as { x: number }).x === 933)
-      expect(placed()).toEqual({ kind: 'perch', x: 933, y: 313 })
-      shell.emit('pet://action', { type: 'drop', drop: { ...drop, relative: null } })
-      const count = shell.emitted('pet://perch').length
-      shell.emit('tauri://scale-change', { scaleFactor: 1 })
-      expect(shell.emitted('pet://perch')).toHaveLength(count)
+      expect(body.querySelector('.petw-dock')).toBe(dock)
+      expect(saved().perched).toBe(true)
+      expect(shell.visible()).toBe(false)
     } finally {
       dispose()
-      stop()
+      controller.dispose()
       shell.restore()
+      host.remove()
+      localStorage.removeItem(positionKey)
       if (ratio) Object.defineProperty(window, 'devicePixelRatio', ratio)
       else Reflect.deleteProperty(window, 'devicePixelRatio')
-      localStorage.removeItem('qywork.pet.position')
-      pet.remove()
-      host.remove()
     }
   })
 
-  test('停靠宠物随主窗口最小化而隐藏，页面和托盘均恢复后才显示，独立宠物不受影响', async () => {
-    const { observePetWindow } = await import('../../lib/store/appearance/pet-window.ts')
-    const { DEFAULT_PET, defaultPetFrame } = await import('./pet-default.ts')
+  test('停靠宠物和列表与输入框共用显隐和指针范围，切换窗口、收起与恢复不切换动作或重建桌宠', async () => {
+    const { render } = await import('solid-js/web')
+    const { Composer } = await import('../Composer.tsx')
+    const store = await import('../../lib/store/index.ts')
+    const { DEFAULT_PET } = await import('./pet-default.ts')
     const pack = {
       ...DEFAULT_PET,
-      states: { ...DEFAULT_PET.states, perch: DEFAULT_PET.states.idle },
+      states: { ...DEFAULT_PET.states, perch: { frames: ['perch.png'], fps: 1 } },
     }
     const anchor = { left: 200, bottom: 400, perched: true }
-    localStorage.setItem('qywork.pet.position', JSON.stringify(anchor))
-    const drop = { left: 100, bottom: 300, relative: null, scale: 1 }
-    const main = { drop, minimized: false }
-    const shell = mockShell(main)
+    localStorage.setItem(positionKey, JSON.stringify(anchor))
+    const shell = mockShell()
+    store.setWorkspace({ id: 'ws_x', root: 'C:/x', name: 'x' })
+    store.setState({ activeConversation: 'cv_here', busyConversations: ['cv_first', 'cv_second'] })
+    store.openPanel('files')
+    store.setPanelMaximized(true)
+    const api = store.client.api
+    store.client.api = async <T,>() => ({ providers: [], library: [] }) as T
+    const pet = store.observePetWindow(() => ({ pack, frameUrl: (n) => `/${n}` }))
+    const host = document.createElement('main')
+    document.body.append(host)
+    const dispose = render(() => <Composer pet={pet} empty={false} />, host)
     const hidden = Object.getOwnPropertyDescriptor(document, 'hidden')
-    const hidePage = (value: boolean) => {
-      Object.defineProperty(document, 'hidden', { value, configurable: true })
-      document.dispatchEvent(new Event('visibilitychange'))
-    }
-    const stop = observePetWindow(() => ({ pack, frameUrl: defaultPetFrame }))
     try {
-      await until(shell.visible)
-      // Windows 最小化时主窗口尺寸改变，页面仍可能为可见状态。
-      expect(shell.calls.find((c) => c.args?.event === 'tauri://resize')?.args?.target).toEqual({
-        kind: 'Window',
-        label: 'main',
-      })
-      main.minimized = true
-      shell.emit('tauri://resize', { width: 160, height: 28 })
-      await until(() => !shell.visible())
-      main.minimized = false
-      shell.emit('tauri://resize', { width: 1280, height: 800 })
-      await until(shell.visible)
-      shell.emit('pet://main-visible', false)
-      await until(() => !shell.visible())
-      hidePage(true)
-      shell.emit('pet://main-visible', true)
-      await Promise.resolve()
-      expect(shell.visible()).toBe(false)
-      hidePage(false)
-      await until(shell.visible)
-      expect(JSON.parse(localStorage.getItem('qywork.pet.position') ?? 'null')).toEqual(anchor)
-      shell.emit('pet://action', { type: 'drop', drop })
-      main.minimized = true
-      shell.emit('tauri://resize', { width: 160, height: 28 })
-      hidePage(true)
-      await Promise.resolve()
-      expect(shell.visible()).toBe(true)
+      const wrap = host.querySelector('.composer-wrap') as HTMLElement
+      const form = wrap.querySelector('#conversation-composer') as HTMLFormElement
+      const figure = form.querySelector('.composer-body .petw-pet') as HTMLElement
+      const img = figure.querySelector('img')
+      expect(img?.getAttribute('src')).toBe('/perch.png')
+      expect(figure.querySelector('.petw-badge')?.textContent).toBe('2')
+      expect(wrap.classList.contains('panel-dock-open')).toBe(false)
+      wrap.dispatchEvent(new PointerEvent('pointerenter'))
+      expect(wrap.classList.contains('panel-dock-open')).toBe(true)
+      const down = pointer(figure, 'pointerdown', 20)
+      expect(down.defaultPrevented).toBe(true)
+      pointer(figure, 'pointermove', 22)
+      pointer(figure, 'pointerup', 22)
+      const row = form.querySelector('.petw-row-main')
+      expect(row).not.toBeNull()
+      store.setState('busyConversations', ['cv_first', 'cv_second', 'cv_third'])
+      expect(form.querySelector('.petw-row-main')).toBe(row)
+      expect(form.querySelectorAll('.petw-row-main')).toHaveLength(store.petEntries().length)
+      expect(form.querySelectorAll('.petw-stop')).toHaveLength(3)
+      expect(figure.querySelector('.petw-badge')?.textContent).toBe('3')
+      expect(shell.emitted('pet://box-toggle')).toHaveLength(0)
+      wrap.dispatchEvent(new PointerEvent('pointerleave'))
+      await until(() => !wrap.classList.contains('panel-dock-open'))
+      for (const value of [true, false, true, false]) {
+        Object.defineProperty(document, 'hidden', { value, configurable: true })
+        document.dispatchEvent(new Event('visibilitychange'))
+        shell.emit('pet://main-visible', !value)
+        shell.emit('tauri://resize', { width: value ? 160 : 1280, height: value ? 28 : 800 })
+        window.dispatchEvent(new Event('resize'))
+        await Promise.resolve()
+        expect(form.querySelector('img')).toBe(img)
+        expect(img?.getAttribute('src')).toBe('/perch.png')
+        expect(form.querySelector('.petw-row-main')).toBe(row)
+      }
+      wrap.dispatchEvent(new PointerEvent('pointerenter'))
+      pointer(figure, 'pointerdown', 20)
+      pointer(figure, 'pointerup', 20)
+      expect(form.querySelector('.petw-menu')).toBeNull()
+      form.remove()
+      expect(host.querySelector('.petw-pet')).toBeNull()
+      wrap.append(form)
+      expect(host.querySelector('.petw-pet')).toBe(figure)
+      expect(saved()).toEqual(anchor)
+      expect(shell.calls.some((c) => c.cmd === 'pet_window_show')).toBe(false)
+      store.setPetPrefs({ place: 'hidden' })
+      expect(form.querySelector('.petw-pet')).toBeNull()
+      store.setPetPrefs({ place: 'desktop' })
+      expect(form.querySelector('img')?.getAttribute('src')).toBe('/perch.png')
     } finally {
-      stop()
+      dispose()
+      pet.dispose()
+      host.remove()
+      shell.restore()
+      store.client.api = api
+      store.setPanelMaximized(false)
+      store.setPetPrefs({ place: 'desktop' })
+      store.setState('busyConversations', [])
       if (hidden) Object.defineProperty(document, 'hidden', hidden)
       else Reflect.deleteProperty(document, 'hidden')
-      shell.restore()
-      localStorage.removeItem('qywork.pet.position')
+      localStorage.removeItem(positionKey)
     }
   })
 
-  test('停靠仅在松手时触发，随正文边框移动，保留任务角标和单击，拖离恢复当前动作', async () => {
+  test('拖离时保留捕获，取消恢复趴姿，窗口就绪前已松手只按最终位置落下，拖回后恢复停靠', async () => {
     const { render } = await import('solid-js/web')
+    const { createSignal } = await import('solid-js')
     const { observePetWindow } = await import('../../lib/store/appearance/pet-window.ts')
+    const { ComposerPet } = await import('./ComposerPet.tsx')
     const { PetWindow } = await import('./PetWindow.tsx')
     const { DEFAULT_PET } = await import('./pet-default.ts')
     const pack = {
@@ -715,166 +758,84 @@ describe('宠物组件', () => {
       size: 100,
       states: { ...DEFAULT_PET.states, perch: { frames: ['p.png'], fps: 1 } },
     }
-    const link = { drop: { left: 1000, bottom: 650, relative: { x: 880, y: 410 }, scale: 1 } }
-    const shell = mockShell(link)
-    const host = document.createElement('div')
-    const form = document.createElement('form')
-    form.id = 'conversation-composer'
-    const body = document.createElement('div')
-    body.className = 'composer-body'
-    body.style.visibility = 'visible'
-    let rect = new DOMRect(200, 500, 800, 100)
-    body.getBoundingClientRect = () => rect
-    form.append(body)
-    const main = document.createElement('main')
-    main.className = 'main'
-    main.append(form)
-    document.body.append(main, host)
-    const { createSignal } = await import('solid-js')
     const [current, setCurrent] = createSignal(DEFAULT_PET)
     setCurrent(pack)
-    const active = () => ({ pack: current(), frameUrl: (n: string) => `/f/${n}` })
-    const saved = () => JSON.parse(localStorage.getItem('qywork.pet.position') ?? 'null')
-    let stop = observePetWindow(active)
-    const dispose = render(() => <PetWindow />, host)
+    const active = () => ({ pack: current(), frameUrl: (name: string) => `/f/${name}` })
+    const host = document.createElement('div')
+    host.innerHTML =
+      '<form id="conversation-composer"><div class="composer-body" style="visibility:visible"></div></form>'
+    const body = host.querySelector('.composer-body') as HTMLElement
+    body.getBoundingClientRect = () => new DOMRect(200, 500, 800, 100)
+    const native = document.createElement('div')
+    document.body.append(host, native)
+    const link = { drop: { left: 258, bottom: 650, relative: { x: 200, y: 410 }, scale: 1 } }
+    const shell = mockShell(link)
+    const anchor = { left: 1000, bottom: 650, perched: true }
+    localStorage.setItem(positionKey, JSON.stringify(anchor))
+    const pet = observePetWindow(active)
+    const dispose = render(() => <ComposerPet pet={pet} />, body)
+    const figure = body.querySelector('.petw-pet') as HTMLElement
+    const src = () => body.querySelector('img')?.getAttribute('src')
+    let close = () => {}
     try {
-      await until(() => shell.emitted('pet://ready').length > 0)
-      const state = shell.emitted('pet://state').at(-1)?.payload as {
-        frames: Record<string, string>
-      }
-      expect(state.frames['p.png']).toBe('/f/p.png')
-      shell.emit('pet://state', { ...state, mood: 'idle', badge: '2' })
-      const img = () => host.querySelector('img')?.getAttribute('src')
-      const pet = host.querySelector('.petw-pet') as HTMLElement
-      const pointer = (type: string, x: number) =>
-        pet.dispatchEvent(
-          new PointerEvent(type, {
-            bubbles: true,
-            pointerId: 1,
-            screenX: x,
-            clientX: 50,
-            clientY: 40,
-          }),
-        )
-      const last = () => shell.emitted('pet://perch').at(-1)?.payload
-      pointer('pointerdown', 20)
-      pointer('pointermove', 80)
-      expect(img()).toBe('/f/idle.svg')
-      expect(last()).toBeUndefined()
-      pointer('pointerup', 80)
-      await until(() => img() === '/f/p.png')
-      expect(last()).toEqual({ x: 914, y: 392 })
-      expect(shell.calls.at(-1)?.args?.placement).toEqual({ kind: 'perch', x: 914, y: 392 })
-      expect(host.querySelector('.pet-motion-idle')).toBeNull()
-      expect(shell.emitted('pet://box-toggle')).toHaveLength(0)
-      shell.emit('pet://state', { ...state, mood: 'failed', badge: '3' })
-      expect(img()).toBe('/f/p.png')
-      expect(host.querySelector('.petw-badge')?.textContent).toBe('3')
-      pointer('pointerdown', 12)
-      pointer('pointermove', 14)
-      pointer('pointerup', 14)
-      expect(shell.emitted('pet://box-toggle')).toHaveLength(1)
-      rect = new DOMRect(80, 430, 800, 100)
-      main.classList.add('empty')
-      await until(() => (last() as { x: number }).x === 794)
-      expect(last()).toEqual({ x: 794, y: 322 })
-      expect(shell.calls.find((c) => c.args?.event === 'tauri://move')?.args?.target).toEqual({
-        kind: 'Window',
-        label: 'main',
-      })
-      body.style.visibility = 'hidden'
-      window.dispatchEvent(new Event('resize'))
-      expect(img()).toBe('/f/failed.svg')
-      body.style.visibility = 'visible'
-      window.dispatchEvent(new Event('resize'))
-      expect(img()).toBe('/f/p.png')
-      shell.emit('tauri://move', { x: -100, y: 40 })
-      expect(shell.calls.at(-1)?.args?.placement).toEqual({ kind: 'perch', x: 794, y: 322 })
-      expect(shell.calls.at(-1)?.args?.height).toBe(114)
-      shell.emit('pet://main-visible', false)
-      await until(() => !shell.visible())
-      expect(saved().perched).toBe(true)
-      const sent = shell.emitted('pet://state').length
-      shell.emit('pet://ready', null)
-      expect(shell.emitted('pet://state')).toHaveLength(sent)
-      rect = new DOMRect(100, 450, 800, 100)
-      shell.emit('pet://main-visible', true)
-      await until(() => shell.visible() && (last() as { x: number } | null)?.x === 814)
-      expect(last()).toEqual({ x: 814, y: 342 })
-      expect(img()).toBe('/f/p.png')
-      expect(saved().perched).toBe(true)
-      form.remove()
-      await until(() => last() === null)
-      expect(saved().perched).toBe(true)
-      rect = new DOMRect(120, 480, 800, 100)
-      main.append(form)
-      await until(() => img() === '/f/p.png')
-      expect(last()).toEqual({ x: 834, y: 372 })
-      setCurrent(DEFAULT_PET)
-      expect(last()).toBeNull()
-      setCurrent(structuredClone(pack))
-      expect(img()).toBe('/f/p.png')
-      pointer('pointerdown', 80)
-      pointer('pointermove', 20)
-      shell.emit('tauri://move', { x: 100, y: 40 })
-      expect(img()).toBe('/f/failed.svg')
-      pointer('pointercancel', 20)
-      expect(img()).toBe('/f/p.png')
-      expect(saved().perched).toBe(true)
-      stop()
-      stop = observePetWindow(active)
-      shell.emit('pet://ready', null)
-      await until(() => last() !== null)
-      expect(last()).toEqual({ x: 834, y: 372 })
-      link.drop.relative.x = 200
-      pointer('pointerdown', 80)
-      pointer('pointermove', 20)
-      expect(img()).toBe('/f/failed.svg')
-      pointer('pointerup', 20)
+      expect(src()).toBe('/f/p.png')
+      pointer(figure, 'pointerdown', 80)
+      pointer(figure, 'pointermove', 30)
+      expect(figure.hasPointerCapture(1)).toBe(true)
+      expect(src()).not.toBe('/f/p.png')
+      expect(saved()).toEqual(anchor)
+      pointer(figure, 'pointercancel', 30)
+      expect(src()).toBe('/f/p.png')
+      expect(saved()).toEqual(anchor)
+      pointer(figure, 'pointerdown', 80)
+      pointer(figure, 'pointermove', 40)
+      pointer(figure, 'pointerup', 20)
+      await until(shell.visible)
+      expect(shell.emitted('pet://drag')).toHaveLength(0)
+      close = render(() => <PetWindow />, native)
+      await until(() => shell.emitted('pet://drag').length > 0)
+      expect(shell.emitted('pet://drag').map((e) => e?.payload)).toEqual([
+        { relative: { x: -60, y: 0 }, screen: { x: 40, y: 200 }, release: true },
+      ])
+      shell.emit('pet://state', shell.emitted('pet://state').at(-1)?.payload)
       await until(() => !saved().perched)
-      expect(saved()).toEqual({ left: 1000, bottom: 650 })
-      const placed = shell.emitted('pet://perch').length
-      shell.emit('tauri://move', { x: 10, y: 80 })
-      window.dispatchEvent(new Event('resize'))
+      expect(saved()).toEqual({ left: 258, bottom: 650 })
+      expect(src()).toBeUndefined()
+      expect(native.querySelector('.petw-pet')).not.toBeNull()
       shell.emit('pet://main-visible', false)
-      await Promise.resolve()
       expect(shell.visible()).toBe(true)
-      shell.emit('pet://main-visible', true)
-      expect(shell.emitted('pet://perch')).toHaveLength(placed)
-      expect(img()).toBe('/f/failed.svg')
-
-      // 换包造成的自动位移不解除停靠，随后无停靠帧的宠物仍能手动拖离并保存新位置。
-      link.drop.relative.x = 850
-      pointer('pointerdown', 20)
-      pointer('pointermove', 80)
-      pointer('pointerup', 80)
-      await until(() => saved().perched)
-      setCurrent(DEFAULT_PET)
-      const plain = shell.emitted('pet://state').at(-1)?.payload
-      expect(plain).toMatchObject({ pinned: true, pack: DEFAULT_PET })
-      shell.emit('pet://state', plain)
-      shell.emit('pet://window-moved', { x: 60, y: 70 })
+      link.drop.relative.x = 880
+      const floating = native.querySelector('.petw-pet') as HTMLElement
+      pointer(floating, 'pointerdown', 20)
+      pointer(floating, 'pointermove', 80)
+      expect(src()).toBeUndefined()
+      pointer(floating, 'pointerup', 80)
+      await until(() => !shell.visible())
+      expect(src()).toBe('/f/p.png')
       expect(saved().perched).toBe(true)
-      link.drop.left = 258
-      pointer('pointerdown', 20)
-      pointer('pointermove', 80)
-      pointer('pointerup', 80)
-      await until(() => saved().left === 258)
+      setCurrent(DEFAULT_PET)
+      await until(shell.visible)
+      expect(src()).toBeUndefined()
+      shell.emit('pet://moved', { left: 80, bottom: 180 })
+      expect(saved().perched).toBe(true)
+      setCurrent(pack)
+      await until(() => !shell.visible())
+      expect(src()).toBe('/f/p.png')
+      setCurrent(DEFAULT_PET)
+      await until(shell.visible)
+      shell.emit('pet://action', { type: 'drop', drop: link.drop })
       expect(saved()).toEqual({ left: 258, bottom: 650 })
       setCurrent(pack)
-      stop()
-      stop = observePetWindow(active)
-      const openedAt = () => shell.calls.findLast((c) => c.cmd === 'pet_window_show')?.args
-      await until(() => openedAt()?.left === 258)
-      expect(openedAt()).toEqual(saved())
-      expect(shell.emitted('pet://box-toggle')).toHaveLength(1)
+      expect(src()).toBeUndefined()
+      expect(shell.visible()).toBe(true)
     } finally {
-      stop()
+      close()
       dispose()
+      pet.dispose()
       shell.restore()
       host.remove()
-      main.remove()
-      localStorage.removeItem('qywork.pet.position')
+      native.remove()
+      localStorage.removeItem(positionKey)
     }
   })
 

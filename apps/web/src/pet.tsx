@@ -6,6 +6,7 @@
 import { render } from 'solid-js/web'
 import './styles/tokens.css'
 import './styles/icons.css'
+import './styles/pet-shell.css'
 import './styles/pet-window.css'
 import { PetBox } from './components/appearance/PetBox.tsx'
 import { PetWindow } from './components/appearance/PetWindow.tsx'

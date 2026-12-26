@@ -6,7 +6,7 @@
  */
 
 import type { PetPack, PetState } from '@qywork/core'
-import { createEffect, createSignal, onCleanup } from 'solid-js'
+import { createEffect, createMemo, createSignal, onCleanup } from 'solid-js'
 
 export function PetSprite(props: {
   pack: PetPack
@@ -22,7 +22,8 @@ export function PetSprite(props: {
   onCleanup(() => document.removeEventListener('visibilitychange', sync))
 
   const perch = () => props.perched && props.pack.states.perch
-  const anim = () => perch() || props.pack.states[props.state]
+  // 停靠时角标与任务状态仍会更新，不应让相同的动画回到第一帧。
+  const anim = createMemo(() => perch() || props.pack.states[props.state])
 
   createEffect(() => {
     const a = anim()

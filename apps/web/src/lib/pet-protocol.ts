@@ -36,8 +36,14 @@ export type PetPoint = { x: number; y: number }
 export type PetDrop = PetAnchor & { relative: PetPoint | null; scale: number }
 /** 宠物四周容纳角标与动画的留白（逻辑像素）。 */
 export const PET_PAD = 14
-/** 主窗口向宠物窗口发送的停靠位置（PetPoint），null 表示取消停靠。 */
-export const PET_PERCH_EVENT = 'pet://perch'
+/** 从输入框拖出时，指针仍由主窗口捕获。移动按客户区物理坐标定位，松手按屏幕逻辑坐标保存。 */
+export type PetDrag = { relative: PetPoint; screen: PetPoint; release: boolean }
+export const PET_DRAG_EVENT = 'pet://drag'
+
+/** 帧右侧探出边角，手臂接触线距帧顶 94%。留白不属于帧。 */
+export function perchOffset(size: number): PetPoint {
+  return { x: PET_PAD + size * 0.72, y: PET_PAD + size * 0.94 }
+}
 
 /** 宠物在屏幕上的左下角（逻辑像素），即保存与恢复的位置。更换宠物包时窗口尺寸改变，左下角不变。 */
 export interface PetAnchor {

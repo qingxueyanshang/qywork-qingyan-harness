@@ -1,41 +1,34 @@
-/*
- * 桌面宠物窗口与任务框窗口（`pet.html`、`pet.html#box`）的样式。只与 `tokens.css`、`icons.css`
- * 一起加载，不加载主界面的样式。
- *
- * 页面底色必须透明：外壳的窗口是透明的，任何不透明底色都会在宠物四周显示为方块。
- * 宠物窗口只容纳宠物；气泡与列表各自铺满任务框窗口，尺寸由外壳按 `PetBox.tsx` 的请求设置。
- */
-
-html,
-body,
-#pet-root {
-  height: 100%;
-  margin: 0;
-  background: transparent;
-  overflow: hidden;
-}
-
-body {
-  color: var(--text-primary);
-  font-family: var(--font-ui);
+/* 停靠与独立窗口共用宠物、角标和任务列表的样式。 */
+.petw-dock {
+  position: absolute;
+  z-index: 2;
   font-size: var(--fs-sm);
+  line-height: normal;
   user-select: none;
 }
 
-*,
-*::before,
-*::after {
-  box-sizing: border-box;
+/* 只让裁切后的宠物接受指针，头顶的透明区域仍可选择会话正文。 */
+.petw-grab {
+  position: absolute;
+  inset: var(--pet-trim) 0 auto;
+  height: calc(var(--pet-height) - var(--pet-trim));
+  overflow: clip;
 }
-
-button {
-  border: none;
-  background: none;
-  padding: 0;
-  margin: 0;
-  font: inherit;
-  color: inherit;
-  cursor: default;
+.petw-inline-box {
+  position: absolute;
+  bottom: calc(8px - var(--pet-trim));
+  left: 8px;
+}
+.petw-dock.align-end .petw-inline-box {
+  left: auto;
+  right: 8px;
+}
+/* 保持宠物到列表之间的指针范围连续，避免悬浮输入框在经过间隙时收起。 */
+.petw-inline-box::after {
+  content: "";
+  position: absolute;
+  inset: 100% 0 auto;
+  height: 8px;
 }
 
 .petw-pet {
@@ -44,6 +37,7 @@ button {
   bottom: 0;
   display: grid;
   place-items: center;
+  touch-action: none;
 }
 
 .petw-badge {
@@ -182,7 +176,7 @@ button {
   align-items: center;
   gap: 2px;
 }
-/* 高度与 `PetWindow.tsx` 的 `ROW_H` 一致：列表高度按它计算。 */
+/* 高度与 `PetBox.tsx` 的 `ROW_H` 一致。 */
 .petw-row-main {
   display: flex;
   flex: 1;

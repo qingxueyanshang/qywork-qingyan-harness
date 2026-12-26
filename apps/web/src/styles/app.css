@@ -13,6 +13,7 @@
 @import "./app/appearance.css";
 @import "./app/transcript.css";
 @import "./app/composer.css";
+@import "./pet-window.css";
 @import "./app/panel.css";
 @import "./app/run.css";
 @import "./app/office.css";

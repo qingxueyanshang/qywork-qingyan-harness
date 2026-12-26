@@ -24,6 +24,7 @@ import {
   loadTeam,
   loadTeamClis,
   loadTools,
+  type observePetWindow,
   panelMaximized,
   registerDropSink,
   savingModel,
@@ -33,6 +34,7 @@ import {
   state,
   workspace,
 } from '../lib/store/index.ts'
+import { ComposerPet } from './appearance/ComposerPet.tsx'
 import { BranchPicker } from './BranchPicker.tsx'
 import { AttachButton, createAttachmentIntake, PendingAttachments } from './ComposerAttachments.tsx'
 import { ContextMeter } from './ContextMeter.tsx'
@@ -65,7 +67,10 @@ type ComposerDraft = { text: string; attachments: Attachment[] }
  *   `Ctrl+Enter` 使单条消息使用相反的档位。默认档位在设置页设置，不在此处常驻显示。
  * - 高度自适应，达到上限后改为内部滚动，不挤占会话区。
  */
-export function Composer(props: { empty: boolean }) {
+export function Composer(props: {
+  empty: boolean
+  pet?: ReturnType<typeof observePetWindow> | undefined
+}) {
   // 草稿按会话保存并在刷新后恢复；异步附件完成后仍写入发起时的会话。
   const [drafts, setDrafts] = sessionSignal<Record<string, ComposerDraft>>('qywork.drafts', {})
   const text = () => drafts()[state.activeConversation ?? '']?.text ?? ''
@@ -621,6 +626,7 @@ export function Composer(props: { empty: boolean }) {
         </div>
 
         <div class="composer-body">
+          <Show when={props.pet}>{(pet) => <ComposerPet pet={pet()} />}</Show>
           {/* 待发送附件属于本次输入，放在输入框内部，而不是另起一张外部卡片。
             图片显示可辨认的缩略图；普通文件保留文件名卡片。区域最多两行，超出后在内部滚动。 */}
           <PendingAttachments

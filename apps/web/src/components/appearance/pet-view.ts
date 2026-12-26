@@ -10,11 +10,11 @@ import { tauriEmitTo, tauriListen } from '../../lib/store/shell.ts'
 export const MAIN_WINDOW = 'main'
 
 /** 在组件中调用。窗口加载完成后向主窗口请求一次完整状态：两个窗口都在主窗口首次推送之后才创建。 */
-export function petView(): Accessor<PetWindowState | null> {
+export function petView(label: string): Accessor<PetWindowState | null> {
   const [view, setView] = createSignal<PetWindowState | null>(null)
   onMount(() => {
     void tauriListen<PetWindowState>(PET_STATE_EVENT, setView).then(() =>
-      tauriEmitTo(MAIN_WINDOW, PET_READY_EVENT, null),
+      tauriEmitTo(MAIN_WINDOW, PET_READY_EVENT, label),
     )
   })
 
