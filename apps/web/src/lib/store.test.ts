@@ -2864,6 +2864,122 @@ describe('重新获取会话：账本中的内容必须出现在界面上', () =
     usage: null,
   }
 
+  test('切回会话只打开离开期间最新的成功目标，手动收起后不因重载或补发再次展开', async () => {
+    const id = 'cv_panel_return'
+    const other = 'cv_panel_foreground'
+    const beforeApi = client.api
+    const step = (n: number, path: string, status = 'success') => ({
+      ...toolStep(),
+      id: `st_panel_${n}`,
+      seq: n,
+      toolName: 'open_in_panel',
+      status,
+      payload: { kind: 'tool_result', args: { path }, outcome: { status, data: { path } } },
+    })
+    const steps = [step(1, '历史.png')]
+    try {
+      setWorkspace(WS_A)
+      stub(steps, [interruptedRun])
+      const api = client.api
+      client.api = (async (path: string) => {
+        if (path.includes('/history')) {
+          const page = await api<{ steps: unknown[] }>(path)
+          return path.includes(`/${id}/`) ? page : { ...page, steps: [] }
+        }
+        if (path.endsWith('/queue')) return { commands: [], goal: null, queue: [] }
+        return { context: null }
+      }) as typeof client.api
+      await selectConversation(id)
+      expect(sidePanel()).toBeNull()
+      openFileInPanel('头部.jpg')
+      await selectConversation(other)
+      openFileInPanel('另一会话.md')
+      steps.push(step(2, '中间.png'), step(3, '全身.jpg'), step(4, '失败.jpg', 'failure'))
+      expect(openFile()).toBe('另一会话.md')
+      await selectConversation(id)
+      expect(viewOf(id).history.error).toBeNull()
+      expect(openFile()).toBe('全身.jpg')
+      expect(sidePanel()).toBe('files')
+      closePanel()
+      await selectConversation(other)
+      expect(openFile()).toBe('另一会话.md')
+      await selectConversation(id)
+      await reloadActiveConversation()
+      applyEvent({
+        seq: 1,
+        at: 0,
+        conversationId: id,
+        event: {
+          type: 'tool.finished',
+          stepId: steps[2]!.id,
+          status: 'success',
+          outcome: steps[2]!.payload.outcome,
+        },
+      } as never)
+      expect(sidePanel()).toBeNull()
+      steps.push(step(5, '全身.jpg'))
+      await reloadActiveConversation()
+      expect(sidePanel()).toBe('files')
+      expect(openFile()).toBe('全身.jpg')
+
+      // 本端尚未查看的会话也可能在页面启动后收到面板请求。
+      const first = 'cv_panel_first_visit'
+      stub([{ ...step(6, '地图.jpg'), createdAt: Date.now() }], [interruptedRun])
+      await selectConversation(first)
+      expect(openFile()).toBe('地图.jpg')
+      expect(sidePanel()).toBe('files')
+    } finally {
+      client.api = beforeApi
+    }
+  })
+
+  test('切回时首次面板调用的结束事件先于工具卡到达，合并后打开画布且重载不覆盖手动选择', async () => {
+    const id = 'cv_panel_loading'
+    const before = client.api
+    const steps: unknown[] = []
+    const path = '作品/分镜.canvas.json'
+    const outcome = { status: 'success', data: { path } }
+    try {
+      setWorkspace(WS_A)
+      stub(steps, [interruptedRun])
+      const api = client.api
+      client.api = (async (url: string) => {
+        if (url.includes('/history')) return api(url)
+        if (url.endsWith('/queue')) return { commands: [], goal: null, queue: [] }
+        return { context: null }
+      }) as typeof client.api
+      await selectConversation(id)
+      await selectConversation('cv_panel_away')
+      steps.push({
+        ...toolStep(),
+        toolName: 'open_in_panel',
+        status: 'running',
+        payload: { kind: 'tool_call', args: { path } },
+      })
+      const opening = selectConversation(id)
+      applyEvent({
+        seq: 1,
+        at: 0,
+        conversationId: id,
+        event: { type: 'tool.finished', stepId: 'st_1', status: 'success', outcome },
+      } as never)
+      await opening
+      expect(activePanelTab()).toBe(`canvas-${path}`)
+      expect(panelTabs()).toHaveLength(1)
+      steps[0] = {
+        ...toolStep(),
+        toolName: 'open_in_panel',
+        payload: { kind: 'tool_result', args: { path }, outcome },
+      }
+      openFileInPanel('手动选择.md')
+      await reloadActiveConversation()
+      expect(sidePanel()).toBe('files')
+      expect(openFile()).toBe('手动选择.md')
+    } finally {
+      client.api = before
+    }
+  })
+
   /** 刷新之后由 step payload 还原：实时事件只存在于连接期间。 */
   test('图片未送达的工具 step 刷新后仍带标记', async () => {
     setState({ activeConversation: 'cv_1', busyConversations: [] })
@@ -4794,7 +4910,7 @@ describe('工具卡按 stepId 认领实时输出', () => {
     open('cv_other', 'st_o', 'success', '作品/别处.png')
     open('cv_now', 'st_f', 'failure', '作品/失败.png')
     expect(openFile()).toBe(null)
-    open('cv_now', 'st_s', 'success', '作品/签收/封面.png')
+    open('cv_now', 'st_1', 'success', '作品/签收/封面.png')
     expect(openFile()).toBe('作品/签收/封面.png')
     expect(sidePanel()).toBe('files')
     // 窄屏与宽屏相同：成功后直接打开。
@@ -4802,7 +4918,7 @@ describe('工具卡按 stepId 认领实时输出', () => {
     globalThis.matchMedia = ((query: string) =>
       ({ matches: query === '(max-width: 820px)', media: query }) as MediaQueryList) as never
     try {
-      open('cv_now', 'st_n', 'success', '作品/窄屏.png')
+      open('cv_now', 'st_2', 'success', '作品/窄屏.png')
     } finally {
       globalThis.matchMedia = originalMatch
     }

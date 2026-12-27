@@ -23,6 +23,7 @@ import { hasModelUsage } from '../../step-view.ts'
 import { client } from '../client.ts'
 import { report } from '../client-log.ts'
 import { discardPace } from '../events/pace.ts'
+import { panelTargetOf } from '../files.ts'
 import {
   type ConversationView,
   openView,
@@ -31,6 +32,7 @@ import {
   state,
   type TranscriptItem,
 } from '../state.ts'
+import { acceptPanelStep } from '../ui.ts'
 
 /** `GET /api/conversations/:id/context` 的响应体，结构与 runtime 的 `ContextPanel` 相同。 */
 interface StoredContextPanel {
@@ -566,6 +568,13 @@ export async function reloadActiveConversation(): Promise<void> {
             }
           }),
         )
+        // 只取当前会话首页中最后一次成功的打开请求。加载期间先到达的工具结果已由 foldPage 合并。
+        const request = items.findLast(
+          (t) => t.toolName === 'open_in_panel' && t.status === 'success',
+        )
+        const startedAt = request?.toolStartedAt
+        if (acceptPanelStep(request?.id ?? null, startedAt ? client.localTime(startedAt) : 0))
+          panelTargetOf(request?.outcome?.data)?.()
       }),
       client
         .api<{ context: StoredContextPanel }>(`/api/conversations/${id}/context`, {
@@ -717,7 +726,7 @@ function stepToItems(s: Step): TranscriptItem[] {
         toolName: s.toolName ?? '',
         ...(s.providerBatchId ? { batchId: s.providerBatchId } : {}),
         ...(s.executionWaveIndex != null ? { waveIndex: s.executionWaveIndex } : {}),
-        ...(s.status === 'running' ? { toolStartedAt: s.executionStartedAt ?? s.createdAt } : {}),
+        toolStartedAt: s.executionStartedAt ?? s.createdAt,
         ...(p?.action ? { action: p.action } : {}),
         ...(p?.args ? { args: p.args } : {}),
         ...(p?.nodes ? { nodes: p.nodes } : {}),

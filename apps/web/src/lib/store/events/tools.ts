@@ -7,6 +7,7 @@ import { setPetApply } from '../appearance/pet.ts'
 import { panelTargetOf } from '../files.ts'
 import { invalidateExtensions } from '../settings.ts'
 import { setState, state } from '../state.ts'
+import { acceptPanelStep } from '../ui.ts'
 import { appendChange, refreshLatestChangeTurn } from '../views/changes.ts'
 import { updateToolCard } from '../views/history.ts'
 import { handlers } from './handler.ts'
@@ -70,6 +71,7 @@ export const toolEvents = handlers({
 
   'tool.finished': {
     conversation(ev, cid, seq) {
+      const tool = state.views[cid]?.transcript.find((t) => t.id === ev.stepId)?.toolName
       if (
         [
           'import_skill',
@@ -83,17 +85,15 @@ export const toolEvents = handlers({
           'delete_memory',
           'move_memory',
           'install_plugin',
-        ].includes(
-          state.views[cid]?.transcript.find((item) => item.id === ev.stepId)?.toolName ?? '',
-        )
+        ].includes(tool ?? '')
       )
         invalidateExtensions()
-      // 只为用户正在查看的会话打开面板：其他会话的工具卡不在屏幕上，面板突然切换会打断用户。
+      // 未订阅期间的请求由所属会话的首页处理，不切换其他会话的面板。
       if (
         ev.status === 'success' &&
         cid === state.activeConversation &&
-        state.views[cid]?.transcript.find((item) => item.id === ev.stepId)?.toolName ===
-          'open_in_panel'
+        tool === 'open_in_panel' &&
+        acceptPanelStep(ev.stepId, Date.now())
       ) {
         panelTargetOf(ev.outcome.data)?.()
       }
@@ -104,7 +104,6 @@ export const toolEvents = handlers({
         ev.outcome.data !== undefined &&
         'applied' in ev.outcome.data
       ) {
-        const tool = state.views[cid]?.transcript.find((item) => item.id === ev.stepId)?.toolName
         const applied = ev.outcome.data.applied
         const id = typeof applied === 'string' ? applied : null
         if (tool === 'pet') setPetApply((prev) => ({ id, seq: (prev?.seq ?? 0) + 1 }))

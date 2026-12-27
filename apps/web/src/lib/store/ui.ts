@@ -152,6 +152,8 @@ interface WorkspacePanel {
   page: PanelPage | null
   lastPage?: PanelPage
   file?: string | null
+  /** 本端已处理的最后一次面板请求。缺省表示尚未加载过该会话，null 表示已加载但没有成功请求。 */
+  panelStep?: string | null
   maximized?: boolean
 }
 
@@ -1090,6 +1092,19 @@ export function openFile(): string | null {
 export function setOpenFile(file: string | null): void {
   const wsId = workspace()?.id
   if (wsId && openFile() !== file) updatePanel(panelKey(wsId), (cur) => ({ ...cur, file }))
+}
+
+/**
+ * 实时事件与会话首页按单调递增的步骤编号共用进度。尚无本端记录时不重放页面启动前的请求。
+ * 进度随所属会话的面板保存，手动收起面板或切换文件不重置。
+ */
+export function acceptPanelStep(stepId: string | null, localStartedAt: number): boolean {
+  const wsId = workspace()?.id
+  if (!wsId || !state.activeConversation) return false
+  const last = currentPanel().panelStep
+  if (last !== undefined && (stepId === null || (last !== null && stepId <= last))) return false
+  updatePanel(panelKey(wsId), (cur) => ({ ...cur, panelStep: stepId }))
+  return stepId !== null && (last !== undefined || localStartedAt >= performance.timeOrigin)
 }
 
 /**

@@ -160,7 +160,7 @@ export interface TranscriptItem {
   workflow?: WorkflowProjection
   batchId?: string
   waveIndex?: number
-  /** 服务端时刻，只用于运行中的计时，结束以实际执行时长为准。 */
+  /** 服务端时刻，用于运行中计时和识别本次页面启动后的面板请求。结束后的耗时以实际执行时长为准。 */
   toolStartedAt?: number
 }
 
