@@ -1,5 +1,11 @@
 import { describe, expect, mock, test } from 'bun:test'
-import { batchRemaining, chargeBatchBudget, openBatchBudget, type ToolContext } from '@qywork/agent'
+import {
+  batchRemaining,
+  chargeBatchBudget,
+  openBatchBudget,
+  type ToolContext,
+  toolMessageContent,
+} from '@qywork/agent'
 import { DEFAULT_DENSITY } from '@qywork/ai'
 import * as netSafety from './net-safety.ts'
 import { type FetchOutcome, SearchPort } from './web/port.ts'
@@ -208,6 +214,87 @@ function withFetch(fn: (url: string) => Promise<FetchOutcome>) {
     key === SearchPort ? { fetchPage: fn } : null) as ToolContext['port']
   return c
 }
+
+test('无扩展名的图片直链只由本机读取，按图片投递并计入额度', async () => {
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    'base64',
+  )
+  const c = withFetch(async () => {
+    throw new Error('图片不应提交给网页正文接口')
+  })
+  openBatchBudget(c.state, 1000, 25000)
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch: (req) =>
+      new URL(req.url).pathname === '/link'
+        ? new Response(null, { status: 302, headers: { location: '/img' } })
+        : new Response(png, { headers: { 'content-type': 'application/octet-stream' } }),
+  })
+  try {
+    const url = `http://127.0.0.1:${server.port}/link`
+    const r = await loopback(() => webFetchTool.fn({ url, image: true }, c))
+    expect(r.status).toBe('success')
+    expect(r.data).toMatchObject({
+      source: 'local',
+      url: url.replace('/link', '/img'),
+      redirects: [url],
+      contentType: 'image/png',
+      images: [{ mime: 'image/png', data: png.toString('base64') }],
+    })
+    expect(r.data).not.toHaveProperty('content')
+    expect(batchRemaining(c)).toBeLessThan(1000)
+    const wire = toolMessageContent('web_fetch', {
+      status: r.status,
+      message: r.message ?? '',
+      ...(r.data ? { data: r.data } : {}),
+    })
+    expect(Array.isArray(wire) && wire.map((b) => b.type)).toEqual(['text', 'image'])
+    expect(JSON.stringify(wire[0])).not.toContain(png.toString('base64'))
+    const auto = await loopback(() => webFetchTool.fn({ url }, ctx()))
+    expect(auto.data).toHaveProperty('images')
+  } finally {
+    await server.stop(true)
+  }
+})
+
+test('图片读取拒绝内网、参数冲突和不支持图片的模型，不将错误页面或超限响应作为图片投递', async () => {
+  const local = 'http://127.0.0.1/'
+  expect((await webFetchTool.fn({ url: local, image: true }, ctx())).errorKind).toBe(
+    'blocked_by_policy',
+  )
+  expect((await webFetchTool.fn({ url: local, image: true, raw: true }, ctx())).errorKind).toBe(
+    'invalid_args',
+  )
+  for (const opt of [{ vision: false }, { imagesRejected: true }] as const) {
+    expect(
+      (await webFetchTool.fn({ url: local, image: true }, { ...ctx(), ...opt })).message,
+    ).toContain('图片输入')
+  }
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch: (req) =>
+      new URL(req.url).pathname === '/large'
+        ? new Response(new Uint8Array(10 * 1024 * 1024 + 1), {
+            headers: { 'content-type': 'image/jpeg' },
+          })
+        : new Response('<html>expired</html>', { headers: { 'content-type': 'image/png' } }),
+  })
+  try {
+    for (const path of ['large', 'invalid']) {
+      const r = await loopback(() =>
+        webFetchTool.fn({ url: `http://127.0.0.1:${server.port}/${path}`, image: true }, ctx()),
+      )
+      expect(r.status).toBe('failure')
+      expect(r.message).toContain(path === 'large' ? '10 MiB' : '未取得有效')
+      expect(r.data).toBeUndefined()
+    }
+  } finally {
+    await server.stop(true)
+  }
+})
 
 test('云端网页正文保留 Markdown、标题和来源，链接片段不对外发送', async () => {
   const urls: string[] = []

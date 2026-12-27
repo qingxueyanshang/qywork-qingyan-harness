@@ -52,6 +52,7 @@ import { previousSearchLines } from './files/search-handoff.ts'
 import {
   downscaleNote,
   type ImageRegion,
+  MAX_IMAGE_BYTES,
   shrinkImage,
   type ZoomedImage,
   zoomImage,
@@ -106,12 +107,7 @@ function hash(text: string): string {
   return new Bun.CryptoHasher('sha256').update(text).digest('hex')
 }
 
-/**
- * 图片与 PDF 各有上限：图片按 provider 的单请求上限（10 MB base64 约 13 MB），
- * PDF 按解析时的内存占用（`unpdf` 把整份文件读入内存）。文本没有大小上限：按行流式读取，
- * 内存只保留本轮要投递的行（`scanLines`）。
- */
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024
+/** PDF 解析时须将整份文件读入内存。 */
 const MAX_PDF_BYTES = 20 * 1024 * 1024
 
 /** PDF 提取结果的 run 内缓存。键包含指纹，文件修改后缓存即失效。 */

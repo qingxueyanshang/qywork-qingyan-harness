@@ -282,7 +282,7 @@ const CAPABILITY_LINES: { tool: string; with?: string; line: string }[] = [
   },
   {
     tool: 'web_search',
-    line: '- 网络：web_search 检索网页和图片，web_fetch 读取网页正文。二者不执行页面脚本，不使用登录状态。',
+    line: '- 网络：web_search 检索网页，支持以文搜图和以图搜图。web_fetch 读取网页正文或查看图片直链。二者不执行页面脚本，不使用登录状态。',
   },
 ]
 

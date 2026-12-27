@@ -26,6 +26,9 @@ import { type ImageSize, imageSizeOf } from '@qywork/core'
  */
 export const MAX_EDGE = 1568
 
+/** 文件与网络图片的读取上限。10 MiB 图片经 Base64 编码后约为 13 MiB。 */
+export const MAX_IMAGE_BYTES = 10 * 1024 * 1024
+
 /** JPEG 质量。82 是文字截图仍可清晰辨认且体积明显减小的取值。 */
 const JPEG_QUALITY = 82
 

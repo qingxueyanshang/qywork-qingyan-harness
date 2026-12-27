@@ -10,7 +10,13 @@
  */
 
 import { readFile, stat } from 'node:fs/promises'
-import { deliveredTokens, recordBatchSpent, type ToolContext, type ToolSpec } from '@qywork/agent'
+import {
+  chargeImage,
+  deliveredTokens,
+  recordBatchSpent,
+  type ToolContext,
+  type ToolSpec,
+} from '@qywork/agent'
 import {
   checkUrl,
   httpStatusName,
@@ -20,8 +26,14 @@ import {
   shareablePageUrl,
   WEB_PAGE_BYTES,
 } from '@qywork/ai'
-import { type IntermediateResourceRef, isInlineImage } from '@qywork/core'
+import {
+  type IntermediateResourceRef,
+  imageSizeOf,
+  isInlineImage,
+  squareMediaMime,
+} from '@qywork/core'
 import { badIntMessage, intArg } from './args.ts'
+import { MAX_IMAGE_BYTES, shrinkImage } from './image.ts'
 import { safeFetch } from './net-safety.ts'
 import { resolveInWorkspace, rootsOf } from './paths.ts'
 import { deliver, excerptBytes } from './sink.ts'
@@ -37,13 +49,18 @@ import {
 export const webFetchTool: ToolSpec = {
   name: 'web_fetch',
   description:
-    '读取公开网页正文。默认依次尝试云端、DeepSeek 官方接口和本机；原始 HTML 仅由本机读取。' +
+    '读取公开网页正文或查看图片。网页依次尝试云端、DeepSeek 官方接口和本机；原始 HTML 与指定的图片仅由本机读取。' +
     '只允许 http/https 且不能指向内网地址。超长正文会自动保存，用 read_resource 取回全文。',
   parameters: {
     type: 'object',
     properties: {
       url: { type: 'string', description: '完整 URL，含协议' },
       raw: { type: 'boolean', description: 'true=返回原始 HTML，不转纯文本。默认 false' },
+      image: {
+        type: 'boolean',
+        description:
+          '查看图片直链时设为 true，包括搜图结果的 image.url 或 image.thumbnail。支持 JPEG、PNG、WebP、GIF，最大 10 MiB。',
+      },
     },
     required: ['url'],
     additionalProperties: false,
@@ -51,7 +68,7 @@ export const webFetchTool: ToolSpec = {
   verb: '读取',
   category: 'web',
   facet: '读取',
-  summary: '读取网页正文',
+  summary: '读取网页正文或图片',
   targetExtractor: (a) => (typeof a.url === 'string' ? a.url : null),
   // 网络访问有副作用：会把 URL（可能含敏感路径）暴露给第三方，也可能触发对方的写操作。
   permissionEffect: 'network',
@@ -63,7 +80,17 @@ export const webFetchTool: ToolSpec = {
     const url = String(args.url ?? '').trim()
     if (!url) return { status: 'failure', message: '缺少 url' }
 
-    const port = args.raw === true ? null : ctx.port(SearchPort)
+    const image = args.image === true
+    if (image && args.raw === true)
+      return { status: 'failure', message: 'image 与 raw 不能同时启用', errorKind: 'invalid_args' }
+    const imageError =
+      ctx.vision === false
+        ? '当前模型不支持图片输入，请读取来源页正文。'
+        : ctx.imagesRejected
+          ? '接口拒绝图片输入，请读取来源页正文。'
+          : null
+    if (image && imageError) return { status: 'failure', message: imageError }
+    const port = args.raw === true || image ? null : ctx.port(SearchPort)
     const pageUrl = port?.fetchPage ? shareablePageUrl(url) : null
     let page: FetchOutcome = { ok: false, failures: [] }
     if (pageUrl && port) {
@@ -97,7 +124,15 @@ export const webFetchTool: ToolSpec = {
           contentType: 'text/markdown',
         }
       } else {
-        res = await safeFetch(url, { signal: ctx.signal })
+        res = await safeFetch(url, {
+          signal: ctx.signal,
+          ...(image
+            ? {
+                maxBytes: MAX_IMAGE_BYTES,
+                headers: { accept: 'image/jpeg,image/png,image/webp,image/gif' },
+              }
+            : {}),
+        })
       }
     } catch (err) {
       return {
@@ -128,6 +163,45 @@ export const webFetchTool: ToolSpec = {
     }
 
     const contentType = res.contentType ?? ''
+    // 临时图片链接可以没有扩展名，也可能返回 application/octet-stream。
+    const mime = page.ok ? null : squareMediaMime(res.body)
+    if (image || mime?.startsWith('image/') || /^image\/(png|jpeg|webp|gif)\b/i.test(contentType)) {
+      if (imageError) return { status: 'failure', message: imageError }
+      if (res.truncated)
+        return {
+          status: 'failure',
+          message: image
+            ? '图片超过 10 MiB，请改用缩略图。'
+            : '图片超过网页读取上限，请用 image=true 读取。',
+        }
+      const size = imageSizeOf(res.body)
+      if (!mime?.startsWith('image/') || !size?.width || !size.height)
+        return {
+          status: 'failure',
+          message: '未取得有效的 JPEG、PNG、WebP 或 GIF 图片，请核对图片直链。',
+        }
+      // 限制网络图片解码后的内存，防止小体积压缩数据展开为超大位图。
+      if (size.width * size.height * 4 > 256 * 1024 * 1024)
+        return { status: 'failure', message: '图片分辨率过高，请改用缩略图。' }
+      const fit = await shrinkImage(res.body, mime)
+      const sent = imageSizeOf(fit.bytes)
+      chargeImage(ctx, sent)
+      const note =
+        sent && (sent.width !== size.width || sent.height !== size.height)
+          ? `，发送尺寸 ${sent.width}×${sent.height}`
+          : ''
+      return {
+        status: 'success',
+        message: `已读取图片（原图 ${size.width}×${size.height}${note}）。来源：本机读取${prior}`,
+        data: {
+          url: res.url,
+          source: 'local',
+          contentType: mime,
+          ...(res.redirects.length ? { redirects: res.redirects } : {}),
+          images: [{ data: Buffer.from(fit.bytes).toString('base64'), mime: fit.mime }],
+        },
+      }
+    }
     const isHtml = contentType.includes('html')
     const text =
       args.raw === true || !isHtml
@@ -251,7 +325,7 @@ async function queryImage(input: unknown, region: unknown, ctx: ToolContext) {
 export const webSearchTool: ToolSpec = {
   name: 'web_search',
   description:
-    '搜索网页或图片。网页返回标题、链接与摘要，用 web_fetch 读取全文。图片另返回原图、缩略图链接和来源页。' +
+    '搜索网页或图片。网页返回标题、链接与摘要，用 web_fetch 读取全文。搜图返回图片链接和来源页，用 web_fetch 的 image=true 查看原图或缩略图。' +
     '以图搜图会向搜索服务提交整张图片，即使指定区域也只限用户同意联网检索的图片。',
   parameters: {
     type: 'object',
