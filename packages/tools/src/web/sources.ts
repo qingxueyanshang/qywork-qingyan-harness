@@ -9,13 +9,16 @@ import {
   DEEPSEEK_SEARCH_PRICE,
   httpStatusName,
   readWebPage,
+  searchHits,
   transportFailureKind,
 } from '@qywork/ai'
 import type {
   CloudFetchRequest,
+  CloudSearchHit,
   CloudSearchRequest,
   CloudSearchResponse,
   Currency,
+  ImageSearchQuery,
 } from '@qywork/core'
 import { safeFetch } from '../net-safety.ts'
 import { htmlToText } from '../web.ts'
@@ -48,48 +51,64 @@ type SourceFailure = Extract<SourceResult, { ok: false }>
 
 type Handler<N extends SearchSourceName> = (
   source: Extract<SearchSource, { name: N }>,
-  query: string,
+  query: N extends 'cloud' | 'deepseek' ? string | ImageSearchQuery : string,
   count: number,
   signal: AbortSignal,
 ) => Promise<SourceResult>
 
 /** 云端与 DeepSeek 搜索的请求时限。两者正常在 2 秒内返回。 */
 const API_TIMEOUT_MS = 15_000
+/** 本地图片上传与检索共用时限。 */
+const UPLOAD_TIMEOUT_MS = 60_000
 /** DuckDuckGo 的请求时限。国内网络下它连接失败或无响应，时限过长会使每次切换前多等待这段时间。 */
 const DUCKDUCKGO_TIMEOUT_MS = 8_000
 
 const DEEPSEEK_SEARCH_URL = 'https://api.deepseek.com/v1/tools/search'
 
+function searchBody(query: string | ImageSearchQuery, count: number): CloudSearchRequest | null {
+  if (typeof query !== 'string') return { ...query, count }
+  return [...query].length > DEEPSEEK_QUERY_MAX ? null : { query, count }
+}
+
+function toHit(r: CloudSearchHit): SearchHit {
+  return {
+    title: r.title,
+    url: r.url,
+    snippet: r.snippet,
+    ...(r.date ? { date: r.date } : {}),
+    ...(r.site ? { site: r.site } : {}),
+    ...(r.image ? { image: r.image } : {}),
+  }
+}
+
 export const SEARCH_HANDLERS: { [N in SearchSourceName]: Handler<N> } = {
   cloud: async (source, query, count, signal) => {
-    if ([...query].length > DEEPSEEK_QUERY_MAX) return tooLong()
-    const body: CloudSearchRequest = { query, count }
-    const res = await postJson(`${source.origin}/v1/tools/search`, source.key, body, signal)
+    const body = searchBody(query, count)
+    if (!body) return tooLong()
+    const res = await postSearch(`${source.origin}/v1/tools/search`, source.key, body, signal)
     if (!(res instanceof Response)) return res
     if (!res.ok) return httpFailure(res.status, await errorMessage(res))
     const data = (await res.json()) as CloudSearchResponse
+    if (typeof query !== 'string' && data.results.some((r) => !r.image))
+      return { ok: false, reason: '未返回图片搜索结果', down: false, timeout: false }
     return {
       ok: true,
-      hits: data.results.map((r) => ({
-        title: r.title,
-        url: r.url,
-        snippet: r.snippet,
-        ...(r.date ? { date: r.date } : {}),
-        ...(r.site ? { site: r.site } : {}),
-      })),
+      hits: data.results.map(toHit),
       charge: data.credits > 0 ? { cost: data.credits, currency: 'CREDIT' } : null,
     }
   },
 
   deepseek: async (source, query, count, signal) => {
-    if ([...query].length > DEEPSEEK_QUERY_MAX) return tooLong()
-    const res = await postJson(DEEPSEEK_SEARCH_URL, source.key, { query, count }, signal)
+    const body = searchBody(query, count)
+    if (!body) return tooLong()
+    const res = await postSearch(DEEPSEEK_SEARCH_URL, source.key, body, signal)
     if (!(res instanceof Response)) return res
     if (!res.ok) return httpFailure(res.status, DEEPSEEK_STATUS[res.status] ?? null)
-    const hits = deepseekHits(await res.json())
+    const hits = searchHits(await res.json(), typeof query === 'string' ? undefined : query.type)
+    if (!hits) return { ok: false, reason: '响应无法解析', down: true, timeout: false }
     return {
       ok: true,
-      hits,
+      hits: hits.map(toHit),
       // 只对有结果的请求计费，与 DeepSeek 的计费规则一致。
       charge: hits.length
         ? { cost: DEEPSEEK_SEARCH_PRICE.perRequest, currency: DEEPSEEK_SEARCH_PRICE.currency }
@@ -206,12 +225,17 @@ function tooLong(): SourceResult {
   }
 }
 
+function postSearch(url: string, key: string, body: CloudSearchRequest, signal: AbortSignal) {
+  const upload = body.type === 'image_to_image' && 'base64' in body.image
+  return postJson(url, key, body, signal, upload ? UPLOAD_TIMEOUT_MS : API_TIMEOUT_MS)
+}
+
 async function postJson(
   url: string,
   key: string,
   body: unknown,
   signal: AbortSignal,
-  timeoutMs = API_TIMEOUT_MS,
+  timeoutMs: number,
 ): Promise<Response | SourceFailure> {
   try {
     return await fetch(url, {
@@ -260,24 +284,6 @@ function transportFailure(err: unknown, signal: AbortSignal): SourceFailure {
       ? 'timeout'
       : (transportFailureKind(err) ?? 'unreachable')
   return { ok: false, reason: TRANSPORT_REASON[kind], down: true, timeout: kind === 'timeout' }
-}
-
-/** DeepSeek 搜索接口的结果：`results[]` 中取标题、地址、摘要、日期与站点名称，缺少标题或地址的条目不采用。 */
-function deepseekHits(body: unknown): SearchHit[] {
-  const results = (body as { results?: unknown }).results
-  if (!Array.isArray(results)) return []
-  const hits: SearchHit[] = []
-  for (const r of results as Record<string, unknown>[]) {
-    if (typeof r.title !== 'string' || typeof r.url !== 'string') continue
-    hits.push({
-      title: r.title,
-      url: r.url,
-      snippet: typeof r.snippet === 'string' ? r.snippet : '',
-      ...(typeof r.date === 'string' ? { date: r.date } : {}),
-      ...(typeof r.site_name === 'string' ? { site: r.site_name } : {}),
-    })
-  }
-  return hits
 }
 
 /**

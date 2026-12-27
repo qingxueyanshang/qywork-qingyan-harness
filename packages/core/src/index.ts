@@ -619,6 +619,7 @@ export type {
   ConversationRunsResponse,
   ConversationTurnRef,
   ConversationUsageResponse,
+  ImageSearchQuery,
   LiveRequestSnapshot,
   MonitorCompaction,
   MonitorRequest,

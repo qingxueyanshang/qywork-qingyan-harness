@@ -396,11 +396,19 @@ export interface CloudRequest {
   startedAt: string
 }
 
-/**
- * 云端联网搜索 `POST /v1/tools/search` 的请求体。`query` 为 1–128 个字符（DeepSeek 搜索接口的上限），`count` 为 1–50。
- */
-export interface CloudSearchRequest {
-  query: string
+/** 图片搜索只提交公开网址或图片内容，不传本机路径。区域坐标为相对值。 */
+export type ImageSearchQuery =
+  | { type: 'text_to_image'; query: string }
+  | {
+      type: 'image_to_image'
+      query?: string
+      image: ({ url: string } | { base64: string }) & {
+        region?: { x_min: number; y_min: number; x_max: number; y_max: number }
+      }
+    }
+
+/** 联网搜索 POST /v1/tools/search，省略类型时搜索网页。 */
+export type CloudSearchRequest = ({ query: string; type?: 'text' } | ImageSearchQuery) & {
   count: number
 }
 
@@ -421,6 +429,8 @@ export interface CloudSearchHit {
   snippet: string
   date: string | null
   site: string | null
+  /** 来源页中的匹配图片。原站地址可能缺失，图片服务的原图与缩略图链接有效期为七天。 */
+  image?: { original?: string; url?: string; thumbnail?: string; alt?: string }
 }
 
 /** 云端联网搜索的响应：结果与本次扣除的积分。没有结果时不扣费，`credits` 为 0。 */

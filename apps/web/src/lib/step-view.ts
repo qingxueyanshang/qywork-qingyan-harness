@@ -288,12 +288,22 @@ function formatLocalDate(iso: string): string | undefined {
 export function searchResultsOf(data: Record<string, unknown>, header?: string): string[] | null {
   const raw = data.results
   if (!Array.isArray(raw) || raw.length === 0) return null
-  const hits: { title: string; url: string; snippet?: string; site?: string; date?: string }[] = []
+  const hits: {
+    title: string
+    url: string
+    snippet?: string
+    site?: string
+    date?: string
+    image?: string
+  }[] = []
   for (const entry of raw) {
     if (!entry || typeof entry !== 'object') return null
     const item = entry as Record<string, unknown>
     if (typeof item.title !== 'string' || typeof item.url !== 'string') return null
+    const image = item.image as Record<string, unknown> | undefined
+    const link = image?.url ?? image?.original ?? image?.thumbnail
     hits.push({
+      ...(typeof link === 'string' ? { image: link } : {}),
       title: item.title,
       url: item.url,
       ...(typeof item.snippet === 'string' ? { snippet: item.snippet } : {}),
@@ -306,6 +316,7 @@ export function searchResultsOf(data: Record<string, unknown>, header?: string):
     const meta = [h.site, h.date ? formatLocalDate(h.date) : undefined].filter(Boolean).join(' · ')
     const snippet = h.snippet?.trim()
     const parts = [`${i + 1}. ${h.title}`, `   ${h.url}`]
+    if (h.image) parts.push(`   图片：${h.image}`)
     if (meta) parts.push(`   ${meta}`)
     if (snippet) parts.push(`   ${snippet}`)
     return parts.join('\n')

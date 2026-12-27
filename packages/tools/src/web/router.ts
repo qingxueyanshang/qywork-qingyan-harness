@@ -9,7 +9,7 @@
  * - 没有结果属于成功，不改用其他来源。
  */
 
-import type { Currency } from '@qywork/core'
+import type { Currency, ImageSearchQuery } from '@qywork/core'
 import type { SearchFailure, SearchHit, SearchSourceName } from './port.ts'
 import { SEARCH_HANDLERS, type SearchSource, type SourceResult } from './sources.ts'
 
@@ -31,7 +31,12 @@ export type RoutedSearch =
 /** 按来源名分派的处理器。测试中注入，以脱离网络验证切换。 */
 export type SearchHandlers = Record<
   SearchSourceName,
-  (source: SearchSource, query: string, count: number, signal: AbortSignal) => Promise<SourceResult>
+  (
+    source: SearchSource,
+    query: string | ImageSearchQuery,
+    count: number,
+    signal: AbortSignal,
+  ) => Promise<SourceResult>
 >
 
 export class SearchRouter {
@@ -49,7 +54,7 @@ export class SearchRouter {
 
   async search(
     sources: readonly SearchSource[],
-    query: string,
+    query: string | ImageSearchQuery,
     count: number,
     signal: AbortSignal,
   ): Promise<RoutedSearch> {
@@ -59,6 +64,8 @@ export class SearchRouter {
     ]
     const failures: SearchFailure[] = []
     for (const source of ordered) {
+      if (typeof query !== 'string' && source.name !== 'cloud' && source.name !== 'deepseek')
+        continue
       const result = await this.attempt(source, query, count, signal)
       if (result.ok) {
         this.health.delete(source.name)
@@ -80,7 +87,7 @@ export class SearchRouter {
   /** 处理器抛出的异常（如成功状态码下的正文无法解析）按来源不可用处理，不中断其余来源的尝试。 */
   private async attempt(
     source: SearchSource,
-    query: string,
+    query: string | ImageSearchQuery,
     count: number,
     signal: AbortSignal,
   ): Promise<SourceResult> {

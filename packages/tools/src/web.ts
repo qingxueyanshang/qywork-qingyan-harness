@@ -9,11 +9,21 @@
  *    不是同一份字节。截断丢弃的部分无法再取回，因此必须先落盘。
  */
 
-import { deliveredTokens, recordBatchSpent, type ToolSpec } from '@qywork/agent'
-import { checkUrl, httpStatusName, shareablePageUrl, WEB_PAGE_BYTES } from '@qywork/ai'
-import type { IntermediateResourceRef } from '@qywork/core'
+import { readFile, stat } from 'node:fs/promises'
+import { deliveredTokens, recordBatchSpent, type ToolContext, type ToolSpec } from '@qywork/agent'
+import {
+  checkUrl,
+  httpStatusName,
+  imageSearchQuery,
+  SEARCH_IMAGE_BYTES,
+  SEARCH_IMAGE_QUERY_MAX,
+  shareablePageUrl,
+  WEB_PAGE_BYTES,
+} from '@qywork/ai'
+import { type IntermediateResourceRef, isInlineImage } from '@qywork/core'
 import { badIntMessage, intArg } from './args.ts'
 import { safeFetch } from './net-safety.ts'
+import { resolveInWorkspace, rootsOf } from './paths.ts'
 import { deliver, excerptBytes } from './sink.ts'
 import {
   DEEPSEEK_QUERY_MAX,
@@ -218,38 +228,83 @@ export function htmlToText(html: string): string {
   )
 }
 
-/**
- * 网页搜索。
- *
- * 来源的选择与切换由 `SearchPort` 的实现方负责（云端、DeepSeek 官方接口、DuckDuckGo），本工具只校验参数并写出结果。
- * 说明写明结果取自哪个来源，以及在它之前失败的来源与原因：会话流的工具行据此显示完整的搜索过程。
- */
+/** 本机路径只用于读取。工具参数与结果均不保存编码后的图片。 */
+async function queryImage(input: unknown, region: unknown, ctx: ToolContext) {
+  if (typeof input !== 'string' || !input.trim()) return '以图搜图须提供图片路径或公开图片地址'
+  const value = input.trim()
+  if (/^https?:\/\//i.test(value)) return { url: value, region }
+  if (!isInlineImage(value)) return '请提供 JPEG、PNG、GIF、WebP 图片路径或公开图片地址'
+  try {
+    const path = await resolveInWorkspace(rootsOf(ctx), value, { mustExist: true })
+    const info = await stat(path)
+    if (!info.isFile()) return '图片路径须指向文件'
+    if (info.size > SEARCH_IMAGE_BYTES) return '图片不能超过 32 MiB'
+    return { base64: (await readFile(path, { signal: ctx.signal })).toString('base64'), region }
+  } catch (err) {
+    return ctx.signal.aborted
+      ? '联网搜索已停止'
+      : `无法读取图片：${err instanceof Error ? err.message : String(err)}`
+  }
+}
+
+/** 网页与图片搜索共用来源选择和记账。 */
 export const webSearchTool: ToolSpec = {
   name: 'web_search',
   description:
-    '搜索网页，返回标题、链接与摘要。用于查找文档、查找报错的解决方案、查询库的用法。' +
-    '获得链接后用 web_fetch 读取全文。',
+    '搜索网页或图片。网页返回标题、链接与摘要，用 web_fetch 读取全文。图片另返回原图、缩略图链接和来源页。' +
+    '以图搜图会向搜索服务提交整张图片，即使指定区域也只限用户同意联网检索的图片。',
   parameters: {
     type: 'object',
     properties: {
-      query: { type: 'string', description: `搜索词，不超过 ${DEEPSEEK_QUERY_MAX} 个字符` },
+      type: {
+        type: 'string',
+        enum: ['text', 'text_to_image', 'image_to_image'],
+        description: '网页搜索（默认）、以文搜图、以图搜图',
+      },
+      query: {
+        type: 'string',
+        description: `搜索词，网页最多 ${DEEPSEEK_QUERY_MAX} 字，图片最多 ${SEARCH_IMAGE_QUERY_MAX} 字。以图搜图时可省略或提供辅助描述`,
+      },
+      image: {
+        type: 'string',
+        description: '以图搜图的工作区图片路径或公开 HTTP(S) 图片地址，最大 32 MiB',
+      },
+      region: {
+        type: 'object',
+        description: '以图搜图的局部区域，按左上角和右下角相对坐标填写，范围 0 到 1，默认整图',
+        properties: {
+          x_min: { type: 'number', minimum: 0, maximum: 1 },
+          y_min: { type: 'number', minimum: 0, maximum: 1 },
+          x_max: { type: 'number', minimum: 0, maximum: 1 },
+          y_max: { type: 'number', minimum: 0, maximum: 1 },
+        },
+        additionalProperties: false,
+      },
       limit: { type: 'integer', description: '返回条数，默认 8，最大 20' },
     },
-    required: ['query'],
     additionalProperties: false,
   },
   verb: '搜索',
   category: 'web',
   facet: '搜索',
-  summary: '按关键词搜索网页',
-  targetExtractor: (a) => (typeof a.query === 'string' ? a.query : null),
+  summary: '搜索网页和图片',
+  targetExtractor: (a) =>
+    typeof a.image === 'string' ? a.image : typeof a.query === 'string' ? a.query : null,
   permissionEffect: 'network',
   parallelSafe: true,
-  resourceKeys: (a) => [`search:${String(a.query ?? '')}`],
+  resourceKeys: (a) => [`search:${String(a.image ?? a.query ?? '')}`],
 
   async fn(args, ctx) {
-    const query = String(args.query ?? '').trim()
-    if (!query) return { status: 'failure', message: '缺少 query' }
+    const type =
+      args.type === undefined ? (args.image === undefined ? 'text' : 'image_to_image') : args.type
+    const query = typeof args.query === 'string' ? args.query.trim() : ''
+    if (type !== 'image_to_image' && (args.image !== undefined || args.region !== undefined))
+      return {
+        status: 'failure',
+        message: '仅以图搜图接受 image 和 region',
+        errorKind: 'invalid_args',
+      }
+    if (type === 'text' && !query) return { status: 'failure', message: '缺少 query' }
     // 无法解析为整数时终止：`Math.min(20, NaN)` 是 NaN，`slice(0, NaN)` 是空数组，
     // 继续执行会得到一次「搜索成功，0 条结果」。
     const rawLimit = intArg(args.limit, 8)
@@ -264,9 +319,22 @@ export const webSearchTool: ToolSpec = {
 
     const port = ctx.port(SearchPort)
     if (!port) return { status: 'failure', message: '联网搜索不可用', errorKind: 'network_error' }
-    const outcome = await port.search(query, limit, ctx.signal)
+    const image =
+      type === 'image_to_image' ? await queryImage(args.image, args.region, ctx) : undefined
+    if (typeof image === 'string')
+      return { status: 'failure', message: image, errorKind: 'invalid_args' }
+    const input = type === 'text' ? query : await imageSearchQuery(type, args.query, image)
+    if (type !== 'text' && typeof input === 'string')
+      return { status: 'failure', message: input, errorKind: 'invalid_args' }
+    const outcome = await port.search(input, limit, ctx.signal)
 
     if (!outcome.ok) {
+      if (!outcome.failures.length && !ctx.signal.aborted && type !== 'text')
+        return {
+          status: 'failure',
+          message: '图片搜索需要登录账号或配置 DeepSeek 官方接口的 API Key。',
+          errorKind: 'network_error',
+        }
       return {
         status: 'failure',
         message: failureMessage(outcome.failures, ctx.signal.aborted),
@@ -286,7 +354,7 @@ export const webSearchTool: ToolSpec = {
     if (outcome.hits.length === 0) {
       return {
         status: 'success',
-        message: `未找到「${query}」的结果。${via}`,
+        message: query ? `未找到「${query}」的结果。${via}` : `未找到相似图片。${via}`,
         data: { results: [], query, source: outcome.source },
       }
     }

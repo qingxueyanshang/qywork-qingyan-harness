@@ -297,3 +297,9 @@ export {
   shareablePageUrl,
   WEB_PAGE_BYTES,
 } from './web-page.ts'
+export {
+  imageSearchQuery,
+  SEARCH_IMAGE_BYTES,
+  SEARCH_IMAGE_QUERY_MAX,
+  searchHits,
+} from './web-search.ts'

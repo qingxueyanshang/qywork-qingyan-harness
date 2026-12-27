@@ -340,6 +340,19 @@ describe('结果取值', () => {
     expect(listOf({ other: ['a'] })).toBeNull()
   })
 
+  test('图片搜索保留来源页与图片地址，缺少原图时显示缩略图地址', () => {
+    const hit = { title: '山', url: 'https://example.com/page' }
+    const lines = searchResultsOf({
+      results: [
+        { ...hit, image: { url: 'https://example.com/img' } },
+        { ...hit, image: { thumbnail: 'https://example.com/thumb' } },
+      ],
+    })
+    expect(lines?.[0]).toContain(hit.url)
+    expect(lines?.[0]).toContain('图片：https://example.com/img')
+    expect(lines?.[1]).toContain('图片：https://example.com/thumb')
+  })
+
   test('搜索结果按结构化 results 渲染来源首行与完整标题、网址、站点、日期与摘录', () => {
     const hits = Array.from({ length: 15 }, (_, i) => ({
       title: `搜索条目 ${i + 1}`,

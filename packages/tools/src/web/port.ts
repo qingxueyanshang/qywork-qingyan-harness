@@ -1,6 +1,7 @@
 /** 联网搜索端口：`web_search` 经它取得结果，来源的选择、切换与记账由实现方负责。 */
 
 import { definePort } from '@qywork/agent'
+import type { CloudSearchHit, ImageSearchQuery } from '@qywork/core'
 
 /** 一条搜索结果。`date`（RFC 3339）只有 DeepSeek 搜索提供；`site`（站点名称）由 DeepSeek 搜索与必应提供。 */
 export interface SearchHit {
@@ -9,12 +10,13 @@ export interface SearchHit {
   snippet: string
   date?: string
   site?: string
+  image?: NonNullable<CloudSearchHit['image']>
 }
 
 /** 搜索来源：云端（DeepSeek 搜索接口，按积分计费）、DeepSeek 官方接口（用户自己的 Key）、DuckDuckGo、内置浏览器中的必应。 */
 export type SearchSourceName = 'cloud' | 'deepseek' | 'duckduckgo' | 'browser'
 
-/** DeepSeek 搜索接口对搜索词的上限：128 个字符。云端与 DeepSeek 两个来源超过时不发请求。 */
+/** 网页搜索的搜索词上限，图片搜索另行校验。 */
 export const DEEPSEEK_QUERY_MAX = 128
 
 /** 来源在说明中的名称。 */
@@ -59,7 +61,11 @@ export type FetchOutcome =
 export interface SearchPort {
   /** 只尝试已配置的抓取接口，本机读取由 web_fetch 负责。 */
   fetchPage(url: string, signal: AbortSignal): Promise<FetchOutcome>
-  search(query: string, count: number, signal: AbortSignal): Promise<SearchOutcome>
+  search(
+    query: string | ImageSearchQuery,
+    count: number,
+    signal: AbortSignal,
+  ): Promise<SearchOutcome>
 }
 
 export const SearchPort = definePort<SearchPort>('search')

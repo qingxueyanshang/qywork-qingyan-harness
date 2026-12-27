@@ -4,6 +4,9 @@
  */
 
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from 'bun:test'
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import {
   condenseMessage,
   openBatchBudget,
@@ -76,6 +79,18 @@ function scripted(plan: Partial<Record<SearchSource['name'], SourceResult[]>>) {
 const signal = () => new AbortController().signal
 
 describe('来源选择器', () => {
+  test('图片搜索只尝试支持图片的来源，不将图片或辅助描述转发给网页来源', async () => {
+    const { tried, handlers } = scripted({ cloud: [down()], deepseek: [down()] })
+    const result = await new SearchRouter(() => 0, handlers).search(
+      ALL,
+      { type: 'image_to_image', image: { url: 'https://example.com/a.jpg' } },
+      5,
+      signal(),
+    )
+    expect(result.ok).toBe(false)
+    expect(tried).toEqual(['cloud', 'deepseek'])
+  })
+
   test('按顺序尝试，第一个成功的来源即为结果，其余来源不发请求', async () => {
     const { handlers, tried } = scripted({ cloud: [ok()] })
     const r = await new SearchRouter(() => 0, handlers).search(ALL, 'q', 5, signal())
@@ -264,6 +279,23 @@ describe('云端来源', () => {
     key: 'qyd_device',
   })
 
+  test('云端以图搜图保留图片与实际扣费，不补充空搜索词', async () => {
+    const input = { type: 'image_to_image', image: { url: 'https://example.com/q.jpg' } } as const
+    const image = { thumbnail: 'https://example.com/t.jpg' }
+    let request: unknown
+    reply = async (req) => {
+      request = await req.json()
+      return Response.json({ results: [{ ...HIT, image }], credits: 0.003 })
+    }
+    const result = await SEARCH_HANDLERS.cloud(source(), input, 2, signal())
+    expect(request).toEqual({ ...input, count: 2 })
+    expect(result).toEqual({
+      ok: true,
+      hits: [{ ...HIT, image }],
+      charge: { cost: 0.003, currency: 'CREDIT' },
+    })
+  })
+
   test('以设备密钥请求网关的搜索接口，结果与扣除的积分原样取回', async () => {
     let seen: { path: string; auth: string | null; body: unknown } | null = null
     reply = async (req) => {
@@ -363,6 +395,29 @@ describe('DeepSeek 来源', () => {
     seen = null
   })
   const source = DEEPSEEK as Extract<SearchSource, { name: 'deepseek' }>
+
+  test('以文搜图使用图片搜索词上限，返回网页与图片链接，空结果不计费', async () => {
+    const input = { type: 'text_to_image', query: '图'.repeat(129) } as const
+    const url = 'https://example.com/image'
+    respond(
+      Response.json({
+        type: input.type,
+        results: [{ ...HIT, image: { url, thumbnail_url: null, image_alt: '图片' } }],
+      }),
+    )
+    expect(await SEARCH_HANDLERS.deepseek(source, input, 2, signal())).toEqual({
+      ok: true,
+      hits: [{ ...HIT, image: { url, alt: '图片' } }],
+      charge: { cost: 0.005, currency: 'CNY' },
+    })
+    expect(JSON.parse(String(seen!.init?.body))).toEqual({ ...input, count: 2 })
+    respond(Response.json({ type: input.type, results: [] }))
+    expect(await SEARCH_HANDLERS.deepseek(source, input, 2, signal())).toEqual({
+      ok: true,
+      hits: [],
+      charge: null,
+    })
+  })
 
   test('请求官方搜索接口；结果取站点名称与日期，有结果时按每次 0.005 元记账', async () => {
     respond(
@@ -598,6 +653,63 @@ describe('web_search 的结果说明', () => {
       requestPermission: async () => ({ allowed: true }),
     }
   }
+
+  test('以图搜图读取工作区图片，只在请求中传输图片内容，保留区域和辅助描述', async () => {
+    const c = ctx(null)
+    const path = 'search.gif'
+    const bytes = Buffer.from('GIF89a10001000', 'ascii')
+    bytes.writeUInt16LE(100, 6)
+    bytes.writeUInt16LE(100, 8)
+    const root = await mkdtemp(join(tmpdir(), 'search-'))
+    await Bun.write(join(root, path), bytes)
+    let request: unknown
+    const port = {
+      search: async (query: unknown) => {
+        request = query
+        return { ok: true, source: 'cloud', hits: [], failures: [] }
+      },
+    }
+    const result = await webSearchTool.fn(
+      { image: path, query: '山', region: { x_min: 0.1, y_max: 0.5 } },
+      {
+        ...c,
+        workspaceRoot: root,
+        port: (() => port) as ToolContext['port'],
+      },
+    )
+    expect(result.status).toBe('success')
+    expect(request).toEqual({
+      type: 'image_to_image',
+      query: '山',
+      image: {
+        base64: bytes.toString('base64'),
+        region: { x_min: 0.1, x_max: 1, y_min: 0, y_max: 0.5 },
+      },
+    })
+    expect(JSON.stringify(result)).not.toContain(bytes.toString('base64'))
+  })
+
+  test('无效图片输入不发起搜索，未配置图片来源时说明启用条件', async () => {
+    const c = ctx({ ok: false, failures: [] })
+    for (const args of [
+      { type: 'text_to_image' },
+      { type: 'image_to_image' },
+      { type: 'text_to_image', query: '图', image: 'a.jpg' },
+      { type: 'text_to_image', query: '字'.repeat(10001) },
+      { image: 'https://127.0.0.1/a.png' },
+      { image: 'https://93.184.216.34/a.png', region: { x_min: 0.6, x_max: 0.5 } },
+      { image: 'a.txt' },
+      { type: 'text', query: '图', region: {} },
+    ]) {
+      expect(await webSearchTool.fn(args, c)).toMatchObject({
+        status: 'failure',
+        errorKind: 'invalid_args',
+      })
+    }
+    expect((await webSearchTool.fn({ type: 'text_to_image', query: '山' }, c)).message).toContain(
+      '登录账号',
+    )
+  })
 
   test('写明来源且不在 message 重复列出清单；模型信封中完整保留全部字段且仅出现一次', async () => {
     const hits = [
