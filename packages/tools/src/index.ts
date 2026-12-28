@@ -38,6 +38,7 @@ export {
   type BrowserElement,
   type BrowserExecution,
   type BrowserKeyPhase,
+  type BrowserLoadFailure,
   type BrowserObservation,
   type BrowserOptionsPage,
   type BrowserPathStep,

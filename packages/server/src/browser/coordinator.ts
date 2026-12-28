@@ -890,6 +890,7 @@ export class BrowserCoordinator {
       { sessionId },
     )
     const watch = this.#watchNav(page, tree.frameTree.frame.id)
+    let refused: string | undefined
     try {
       if (input.action === 'goto') {
         const sent = await client.send<{ errorText?: string }>(
@@ -897,8 +898,7 @@ export class BrowserCoordinator {
           { url: input.url ?? '' },
           { sessionId, timeoutMs: NAVIGATE_TIMEOUT_MS, renewOnEvents: true },
         )
-        // errorText 表示本次导航失败，页面仍停留在原处。不得继续采集旧页快照并视为跳转成功。
-        if (sent.errorText) throw new BrowserBridgeError(`导航失败：${sent.errorText}`)
+        refused = sent.errorText
       } else if (input.action === 'reload') {
         await client.send(
           'Page.reload',
@@ -921,9 +921,21 @@ export class BrowserCoordinator {
         )
       }
       const committed = await this.#awaitCommit(page, watch, baseline)
+      // 导航失败（`errorText`）之后浏览器显示错误页，原因由观察的 `loadFailure` 给出。错误页没有出现时页面仍停留在原处，
+      // 不得继续采集旧页快照并视为跳转成功。
+      if (refused && !committed) throw new BrowserBridgeError(`导航失败：${refused}`)
       const { settle } = await this.#quietWait(page, watch, { whileLoading: true })
       // 未确认提交时不报告 quiet：此时的静默可能属于尚未被替换的旧文档。
-      return await this.#followUp(control, page, committed ? settle : 'deadline', input.screenshot)
+      const follow = await this.#followUp(
+        control,
+        page,
+        committed ? settle : 'deadline',
+        input.screenshot,
+      )
+      if (refused && !follow.observation?.loadFailure) {
+        throw new BrowserBridgeError(`导航失败：${refused}`)
+      }
+      return follow
     } finally {
       watch.stop()
     }

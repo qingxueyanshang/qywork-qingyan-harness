@@ -42,6 +42,7 @@ import {
   type BrowserActivity,
   type BrowserExecution,
   type BrowserKeyPhase,
+  type BrowserLoadFailure,
   type BrowserObservation,
   type BrowserOptionsPage,
   type BrowserPathStep,
@@ -515,7 +516,37 @@ function clip(value: string, limit: number): string {
   return value.length <= limit ? value : `${value.slice(0, limit)}…`
 }
 
+/** 网页没有打开时的错误类别。 */
+const LOAD_ERROR_KINDS: Record<BrowserLoadFailure['kind'], string> = {
+  login: 'browser_login_required',
+  error: 'browser_load_failed',
+}
+
+/** 网页没有打开时按失败报告，`executed` 为真：地址已经请求过，页签保留。 */
+function pageStatus(
+  ob: BrowserObservation | BrowserOptionsPage,
+): Pick<ToolOutcome, 'status' | 'executed' | 'errorKind'> {
+  if (isOptionsPage(ob) || !ob.loadFailure) return { status: 'success' }
+  return {
+    status: 'failure',
+    executed: true,
+    errorKind: LOAD_ERROR_KINDS[ob.loadFailure.kind],
+  }
+}
+
+function loadFailureLine(failure: BrowserLoadFailure): string {
+  const url = clip(failure.url, MAX_URL_CHARS)
+  if (failure.kind === 'login') {
+    return (
+      `网页正在等待登录：${url} 返回 HTTP 401。请在该页签中检查登录弹窗，不要关闭或刷新页签。` +
+      '浏览器原生弹窗不在网页元素表中，browser_act 无法确认它是否显示或填写密码。'
+    )
+  }
+  return `网页无法打开：${url}（${failure.code ?? '原因未确认，请检查该页签是否有浏览器弹窗'}），当前显示的是浏览器的错误页`
+}
+
 function observationLine(ob: BrowserObservation): string {
+  if (ob.loadFailure) return loadFailureLine(ob.loadFailure)
   return (
     `${ob.title ? clip(ob.title, MAX_TITLE_CHARS) : '(无标题)'} · ${clip(ob.url, MAX_URL_CHARS)} · ${ob.elements.length} 个元素` +
     (ob.framesPending?.length
@@ -557,6 +588,9 @@ function withFollowUp(
 ): ToolOutcome {
   if (follow.observation) {
     const ob = follow.observation
+    const page = pageStatus(ob)
+    const ok = opts.ok && page.status === 'success'
+    const errorKind = page.errorKind ?? opts.errorKind
     const facts = opts.activity ? activityLine(opts.activity) : ''
     const { changes, ...parts } = browserResult({
       ctx,
@@ -568,11 +602,11 @@ function withFollowUp(
       whole: true,
       incremental: true,
     })
-    const none = opts.ok && opts.activity !== undefined && noEffect(opts.activity, ob, changes)
+    const none = ok && opts.activity !== undefined && noEffect(opts.activity, ob, changes)
     return {
-      status: opts.ok ? 'success' : 'failure',
-      ...(opts.ok ? {} : { executed: true }),
-      ...(!opts.ok && opts.errorKind ? { errorKind: opts.errorKind } : {}),
+      status: ok ? 'success' : 'failure',
+      ...(ok ? {} : { executed: true }),
+      ...(errorKind ? { errorKind } : {}),
       ...parts,
       ...(none
         ? { message: `${parts.message}。这次动作没有产生可观察的效果`, noEffect: true }
@@ -834,10 +868,10 @@ export const browserTabsTool: ToolSpec = {
             toolName: 'browser_tabs',
             page: ob,
             receipt: { tab },
-            lead: `${opened}${observationLine(ob)}`,
+            lead: `${ob.loadFailure ? `页签 ${tab.tabId}。` : opened}${observationLine(ob)}`,
             whole: true,
           })
-          return { status: 'success', ...parts }
+          return { ...pageStatus(ob), ...parts }
         }
         return {
           status: 'success',
@@ -1000,7 +1034,7 @@ export const browserObserveTool: ToolSpec = {
         lead: isOptionsPage(r) ? optionsLine(r) : observationLine(r),
         whole,
       })
-      return { status: 'success', ...parts }
+      return { ...pageStatus(r), ...parts }
     }),
 }
 
@@ -1245,7 +1279,7 @@ export const browserWaitTool: ToolSpec = endsOnMessage(
             whole: true,
             incremental: true,
           })
-          return { status: 'success', ...parts }
+          return { ...pageStatus(r), ...parts }
         }
         const selector = str(args.selector, 'selector')
         const state = given(args.state) ? oneOf(args.state, WAIT_STATES, 'state') : 'visible'

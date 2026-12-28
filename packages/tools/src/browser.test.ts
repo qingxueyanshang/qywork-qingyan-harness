@@ -18,6 +18,7 @@ import { DEFAULT_DENSITY } from '@qywork/ai'
 import {
   type BrowserActInput,
   type BrowserActResult,
+  type BrowserLoadFailure,
   type BrowserObservation,
   type BrowserOptionsPage,
   BrowserPort,
@@ -233,6 +234,55 @@ describe('注册元数据', () => {
     expect(browserActTool.targetExtractor?.({})).toBeNull()
     expect(browserTabsTool.targetExtractor?.({ action: 'close', tabId: 'bt_1' })).toBe('bt_1')
     expect(browserTabsTool.targetExtractor?.({ action: 'list' })).toBe('browser')
+  })
+})
+
+/**
+ * 原始失败形状：网站要求登录或网页无法打开时，结果为成功的「已打开 … chrome-error://chromewebdata/ · 0 个元素」，
+ * 调用方据此判断登录弹窗没有出现，并关闭了用户正要登录的页签。
+ */
+describe('网页没有打开', () => {
+  const failedPage = (loadFailure: BrowserLoadFailure): BrowserObservation => ({
+    tabId: 'bt_9',
+    url: 'chrome-error://chromewebdata/',
+    title: '',
+    elements: [],
+    loadFailure,
+  })
+
+  test.each([
+    ['等待登录', failedPage({ url: 'https://a/', kind: 'login' }), 'browser_login_required'],
+    [
+      'ERR_CONNECTION_REFUSED',
+      failedPage({ url: 'https://a/', kind: 'error', code: 'ERR_CONNECTION_REFUSED' }),
+      'browser_load_failed',
+    ],
+  ])('%s：建页、跳转、观察、等待与动作都报告失败并写明原因', async (reason, page, errorKind) => {
+    const { port } = fakeBrowser({
+      observe: async () => page,
+      wait: async () => ({ met: false, reason: 'timeout', observation: page }),
+      navigate: async () => ({ observation: page, settle: 'quiet' }),
+      act: async () => ({ element: 'link 后台', observation: page, settle: 'quiet' }),
+    })
+    const ctx = ctxWith('/w', port)
+    const created = await browserTabsTool.fn({ action: 'create', url: 'https://a/' }, ctx)
+    const results = [
+      created,
+      await browserNavigateTool.fn({ tabId: 'bt_9', action: 'goto', url: 'https://a/' }, ctx),
+      await browserObserveTool.fn({ tabId: 'bt_9' }, ctx),
+      await browserWaitTool.fn({ tabId: 'bt_9', timeoutMs: 100 }, ctx),
+      await browserWaitTool.fn({ tabId: 'bt_9', selector: '#ok' }, ctx),
+      await browserActTool.fn({ tabId: 'bt_9', action: 'click', ref: 'e1' }, ctx),
+    ]
+    for (const r of results) {
+      expect(r).toMatchObject({ status: 'failure', executed: true, errorKind })
+      expect(r.message).toContain(reason)
+      expect(r.message).toContain('https://a/')
+    }
+    // 页签保留，登录完成后按该编号继续操作。
+    expect(data(created)).toMatchObject({ tab: { tabId: 'bt_9' } })
+    expect(created.message).not.toContain('已打开')
+    expect(created.message).not.toContain('登录弹窗显示在')
   })
 })
 

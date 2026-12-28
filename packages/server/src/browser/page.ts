@@ -21,6 +21,7 @@ import type {
   BrowserActReceipt,
   BrowserElement,
   BrowserKeyPhase,
+  BrowserLoadFailure,
   BrowserObservation,
   BrowserOptionsPage,
   BrowserPathStep,
@@ -563,6 +564,48 @@ export async function readDocument(
   return head.result.value
 }
 
+/** 浏览器自身错误页的地址前缀。 */
+const ERROR_PAGE = 'chrome-error:'
+
+/**
+ * 首次加载可能早于调试会话。读取当前主文档保留的导航状态码，不依赖附加前的网络事件。
+ * 认证响应与浏览器弹窗的可见性是不同事实。空白错误页本身不能证明站点要求登录。
+ */
+const LOAD_FAILURE = `(() => ({
+  status: performance.getEntriesByType('navigation')[0]?.responseStatus,
+  blank: document.body?.hasChildNodes() === false,
+  code: String(
+    document.querySelector('.error-code')?.textContent || window.loadTimeDataRaw?.errorCode || '',
+  ).trim(),
+}))()`
+
+/** 域名解析失败时，错误页在探测结束之前显示的代码是探测进度，不是原因。 */
+const DNS_PROBE_PENDING = /^DNS_PROBE_(?!FINISHED).*/
+
+/** 主文档是错误页时，读取没有打开的地址与原因。 */
+async function readLoadFailure(page: PageHandle, timeoutMs: number): Promise<BrowserLoadFailure> {
+  const { client, sessionId } = page
+  const { frameTree } = await client.send<{ frameTree: { frame: { unreachableUrl?: string } } }>(
+    'Page.getFrameTree',
+    {},
+    { sessionId, timeoutMs },
+  )
+  const read = await client.send<{
+    result: { value: { status?: number; blank: boolean; code: string } }
+  }>(
+    'Runtime.evaluate',
+    { expression: LOAD_FAILURE, returnByValue: true },
+    { sessionId, timeoutMs },
+  )
+  const { blank, status } = read.result.value
+  const code = read.result.value.code.replace(DNS_PROBE_PENDING, 'ERR_NAME_NOT_RESOLVED')
+  return {
+    url: frameTree.frame.unreachableUrl ?? '',
+    kind: status === 401 && blank && !code ? 'login' : 'error',
+    ...(code ? { code } : {}),
+  }
+}
+
 /**
  * 观察一个页面。
  *
@@ -627,6 +670,10 @@ export async function observePage(
       step()
       await attachSizes(client, shown, deadline)
       step()
+      const loadFailure = before.url.startsWith(ERROR_PAGE)
+        ? await readLoadFailure(page, within(deadline, COLLECT_TIMEOUT_MS).timeoutMs)
+        : null
+      step()
       const image = opts.screenshot ? await capture(client, sessionId, deadline) : null
       step()
       const after = await readDocument(page, within(deadline, COLLECT_TIMEOUT_MS).timeoutMs)
@@ -645,6 +692,7 @@ export async function observePage(
           title: after.title,
           elements: shown.map((i) => i.element),
           ...(pending.length > 0 ? { framesPending: pending } : {}),
+          ...(loadFailure ? { loadFailure } : {}),
           ...(image ? { image } : {}),
         },
         record,

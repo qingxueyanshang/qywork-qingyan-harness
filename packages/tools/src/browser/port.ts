@@ -80,6 +80,19 @@ export interface BrowserElement {
   frame?: string
 }
 
+/** 请求的网页没有打开，浏览器显示的是它自身的错误页。 */
+export interface BrowserLoadFailure {
+  /** 没有打开的地址。此时观察中的 `url` 是错误页自身的地址。 */
+  url: string
+  /**
+   * `login`：主文档返回认证要求。浏览器原生弹窗不在网页元素表中，是否可见须在页签中核实。
+   * `error`：网页无法打开。
+   */
+  kind: 'login' | 'error'
+  /** 错误页给出的原因代码，如 `ERR_CONNECTION_REFUSED`。省略表示错误页没有给出。 */
+  code?: string
+}
+
 export interface BrowserObservation {
   tabId: string
   /** 页面当前的实际地址，不是请求时的地址。 */
@@ -94,6 +107,8 @@ export interface BrowserObservation {
    * 重新观察即可取得，不要据此推断该帧为空。
    */
   framesPending?: string[]
+  /** 主文档没有打开的原因。省略表示网页已打开。 */
+  loadFailure?: BrowserLoadFailure
   /** 按需截图，仅在 `screenshot` 为真时产生。 */
   image?: { data: string; mime: string }
 }
@@ -370,7 +385,7 @@ export interface BrowserPort {
    * 地址栏级导航。`goto` 必须带 url，其余三种不带。
    *
    * 返回导航之后的观察，不另外返回 tab/url/title：观察中的实际地址是唯一真源。
-   * 导航被拒（`errorText`）时抛出错误，不以旧页快照报告跳转成功。
+   * 导航失败时返回错误页的观察，原因在 `loadFailure` 中；错误页没有出现时抛出错误，不以旧页快照报告跳转成功。
    */
   navigate(input: {
     tabId: string

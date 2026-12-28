@@ -153,6 +153,8 @@ interface Devtools {
   hold: { method: string; gate: Promise<unknown> } | null
   /** 下一次 goto 返回该 errorText，模拟导航被拒绝。 */
   navigateError: string | null
+  /** 主文档是浏览器的错误页：没有打开的地址，以及页内读取到的原因。 */
+  errorPage: { url: string; status?: number; blank: boolean; code: string } | null
   /** 使采集命令报错，模拟动作之后无法取得观察。 */
   failObserve: boolean
   /** 每次探针读数返回不同的变更计数，模拟持续变化的页面。 */
@@ -217,6 +219,7 @@ function fakeDevtools(marker: string): Devtools {
     commands: () => commands,
     hold: null,
     navigateError: null,
+    errorPage: null,
     failObserve: false,
     churn: false,
     blindProbe: false,
@@ -262,7 +265,8 @@ function fakeDevtools(marker: string): Devtools {
         }
         if (cmd.method === 'Target.attachToTarget') result = { sessionId: 'sess-1' }
         if (cmd.method === 'Page.getFrameTree') {
-          result = { frameTree: { frame: { id: 'frame-1' } } }
+          const unreachable = state.errorPage ? { unreachableUrl: state.errorPage.url } : {}
+          result = { frameTree: { frame: { id: 'frame-1', ...unreachable } } }
         }
         if (cmd.method === 'Page.getNavigationHistory') {
           result = { currentIndex: 1, entries: [{ id: 1 }, { id: 2 }] }
@@ -274,6 +278,10 @@ function fakeDevtools(marker: string): Devtools {
         ) {
           if (cmd.method === 'Page.navigate' && state.navigateError) {
             result = { frameId: 'frame-1', errorText: state.navigateError }
+            if (state.errorPage) {
+              docGen += 1
+              send('Page.frameNavigated', { frame: { id: 'frame-1' } })
+            }
           } else {
             // 导航提交即更换文档：新文档的令牌不同，与真实浏览器相同。
             docGen += 1
@@ -399,8 +407,18 @@ function fakeDevtools(marker: string): Devtools {
           else if (expr.includes('__qyworkDoc')) {
             result = {
               result: {
-                value: { token: `doc-${docGen}`, url: 'http://127.0.0.1:1/page', title: '夹具页' },
+                value: {
+                  token: `doc-${docGen}`,
+                  url: state.errorPage
+                    ? 'chrome-error://chromewebdata/'
+                    : 'http://127.0.0.1:1/page',
+                  title: '夹具页',
+                },
               },
+            }
+          } else if (expr.includes('loadTimeDataRaw')) {
+            result = {
+              result: { value: state.errorPage },
             }
           } else if (expr.includes('__qyworkProbeRead')) {
             if (state.churn) mutations += 1
@@ -2442,6 +2460,38 @@ test('导航被拒绝时报告失败，不以旧页快照冒充跳转成功', as
   )
   expect(err.message).toMatch(/ERR_NAME_NOT_RESOLVED/)
 })
+
+/** 错误页可能没有正文，只有主文档的认证响应能说明站点要求登录。 */
+test.each([
+  ['net::ERR_INVALID_AUTH_CREDENTIALS', { status: 401, blank: true, code: '' }, { kind: 'login' }],
+  ['net::ERR_FAILED', { blank: true, code: '' }, { kind: 'error' }],
+  ['net::ERR_EMPTY_RESPONSE', { status: 0, blank: true, code: '' }, { kind: 'error' }],
+  ['net::ERR_ACCESS_DENIED', { status: 403, blank: true, code: '' }, { kind: 'error' }],
+  [
+    'net::ERR_HTTP_RESPONSE_CODE_FAILURE',
+    { status: 401, blank: false, code: 'HTTP ERROR 401' },
+    { kind: 'error', code: 'HTTP ERROR 401' },
+  ],
+  [
+    'net::ERR_CONNECTION_REFUSED',
+    { blank: false, code: 'ERR_CONNECTION_REFUSED' },
+    { kind: 'error', code: 'ERR_CONNECTION_REFUSED' },
+  ],
+] as const)(
+  '导航失败（%s）且错误页已显示时返回观察并给出原因',
+  async (errorText, read, expected) => {
+    const { handle, devtools } = await ready()
+    const port = handle.browser?.portFor('cv_1', WS)
+    const tab = await port?.open('http://127.0.0.1:1/page')
+    const url = 'http://127.0.0.1:1/admin'
+    devtools.navigateError = errorText
+    devtools.errorPage = { url, ...read }
+
+    const r = await port?.navigate({ tabId: tab?.tabId ?? '', action: 'goto', url })
+    if (!r || r.observation === null) throw new Error('本次导航本应返回观察')
+    expect(r.observation.loadFailure).toEqual({ url, ...expected })
+  },
+)
 
 test('等待结束后直接采集一次观察，不做静默等待也不附带静默标注', async () => {
   const { handle } = await ready()
