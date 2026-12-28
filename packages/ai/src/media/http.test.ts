@@ -791,11 +791,12 @@ test('用户停止立即结束，不误报本地超时也不触发重试', async
     return Response.json({})
   }
   const reason = new Error('用户停止')
-  const work = postJson(url(), {}, {}, controller.signal)
+  // 不要改用 `expect(work).rejects`：Bun 1.4.2 在 Windows 上以它等待被中止的在途请求时，测试进程会崩溃或停滞。
+  const work = postJson(url(), {}, {}, controller.signal).catch((err: unknown) => err)
   // 请求到达对端之后、响应返回之前停止。
   await arrived.promise
   controller.abort(reason)
-  await expect(work).rejects.toBe(reason)
+  expect(await work).toBe(reason)
   expect(hits).toEqual(['POST'])
 })
 
