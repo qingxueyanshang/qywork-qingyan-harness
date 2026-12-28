@@ -81,6 +81,7 @@ import {
 } from '@qywork/store'
 import { conversationUsage } from '../cloud/charges.ts'
 import { deferLargeData } from '../conversations/deferred.ts'
+import { historyThinkingProgress } from '../conversations/thinking-progress.ts'
 import { attachmentsDirOf } from './attachments.ts'
 import { type ApiHandler, type ApiRequestDeps, json } from './types.ts'
 
@@ -770,7 +771,23 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
         limit,
         before: before as MessageId | null,
       })
-      // 思考步骤只带正文：`response_reasoning` 是回传给模型接口的原始条目，界面不读取，实测占一页字节的三成以上。
+      // 只返回展示区间，原生条目含签名与密文，不发给界面。
+      const thinkingProgress = historyThinkingProgress(d.store, history.steps)
+      const live = liveSnapshot(d, id)
+      const request = live.request
+      if (live.runId && request?.status === 'in_flight') {
+        const active = history.steps.filter(
+          (s) =>
+            s.runId === live.runId &&
+            s.kind === 'thinking' &&
+            s.providerBatchId === request.requestId &&
+            s.content,
+        )
+        if (active[0]) {
+          const ids = new Set(active.map((s) => s.id))
+          thinkingProgress.push(...d.bus.pendingThinkingProgress(id, active[0].runId, ids))
+        }
+      }
       // 工具结果中的大字段推迟到展开时读取（`deferLargeData`）。
       const shown = (step: Step): Step => {
         if (step.payload?.kind === 'response_reasoning') return { ...step, payload: null }
@@ -782,7 +799,8 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
       const page: ConversationHistoryPageResponse = {
         ...history,
         steps: history.steps.map(shown),
-        live: liveSnapshot(d, id),
+        ...(thinkingProgress.length ? { thinkingProgress } : {}),
+        live,
       }
       return json(page)
     }

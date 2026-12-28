@@ -16,6 +16,7 @@ import type {
   ProviderRequestDiagnostic,
   ResponseReasoning,
   ThinkingMode,
+  ThinkingProgress,
   ToolCallCheck,
   ToolOutcomeWire,
   VideoReplay,
@@ -443,8 +444,16 @@ export type ProviderEvent =
    * 空 delta、心跳、响应头与用量不带该字段，也不推进任何内容时刻。
    */
   | { type: 'thinking_delta'; delta: string; at: number }
+  /** 工具块开始时的展示区间。仅核对可见原文，不交付签名或推进请求计时。 */
+  | { type: 'thinking_progress'; text: string; ranges: ThinkingProgress['ranges'] }
   /** 一次响应的原生推理条目，流接收完毕后交付一次。 */
-  | { type: 'response_reasoning'; reasoning: ResponseReasoning; at: number }
+  | {
+      type: 'response_reasoning'
+      reasoning: ResponseReasoning
+      /** 整份响应中进度说明的区间，不属于模型回放数据。 */
+      progress?: ThinkingProgress['ranges']
+      at: number
+    }
   | { type: 'text_delta'; delta: string; at: number }
   /** 收到非空工具参数片段；只报告生成进度，完整调用仍由 tool_calls 交付。 */
   | { type: 'tool_call_progress'; at: number }

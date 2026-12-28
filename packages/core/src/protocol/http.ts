@@ -33,6 +33,7 @@ import type {
 import type { CacheMissAttribution } from '../domain/monitor/cache-miss.ts'
 import type { SubagentKind } from '../domain/workflow.ts'
 import type { LogLevel } from '../log.ts'
+import type { ThinkingProgress } from './events.ts'
 import type { TransferReading } from './tunnel.ts'
 
 /**
@@ -108,6 +109,8 @@ export interface ConversationHistoryPage {
 }
 
 export interface ConversationHistoryPageResponse extends ConversationHistoryPage {
+  /** 由本页的原生思考条目派生，不随历史返回签名或密文。 */
+  thinkingProgress?: ThinkingProgress[]
   /**
    * 会话当前正在运行的轮次与请求。
    *

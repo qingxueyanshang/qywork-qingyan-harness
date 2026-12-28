@@ -155,6 +155,27 @@ describe('分组规则', () => {
     }
   })
 
+  test('进度保留在工具之间，不改变实时归组时机，中断后恢复普通思考分组', () => {
+    const update = (text: string) => item('thinking', { text, progressRanges: [[1, text.length]] })
+    const first = update('甲检查目录')
+    const second = update('乙检查文件')
+    const input = [first, tool('a'), item('thinking'), tool('b'), second, tool('c')]
+    expect(kinds(buildRenderItems(input, true))).toEqual([
+      'thinking',
+      'tool',
+      'thinking',
+      'tool',
+      'thinking',
+      'tool',
+    ])
+    const out = buildRenderItems(input)
+    expect(kinds(out)).toEqual(['thinking', 'group', 'thinking', 'tool'])
+    expect(out[2]).toMatchObject({ item: second })
+    expect(out[1]?.kind === 'group' && groupTitle(out[1].members)).toBe('文件读写 2 次，思考 1 次')
+    second.interrupted = true
+    expect(kinds(buildRenderItems(input))).toEqual(['thinking', 'group'])
+  })
+
   test('本轮进行中末尾的段不归组，逐条显示；结束后重新投影归为折叠组卡', () => {
     const input = [tool('a'), item('thinking', { text: '想' }), tool('b')]
     expect(kinds(buildRenderItems(input, true))).toEqual(['tool', 'thinking', 'tool'])

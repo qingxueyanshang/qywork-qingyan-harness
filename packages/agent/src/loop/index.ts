@@ -155,7 +155,9 @@ export class AgentLoop {
       if (drift) log.warn('agent', describeDrift(drift))
 
       if ((yield* sendTurn(host, run, turn)) === 'continued') continue
-      if (!settleResponse(run, turn)) break
+      const settled = settleResponse(run, turn)
+      if (!settled || turn.unusableNote || !turn.calls.length) yield* turn.showProgress([])
+      if (!settled) break
       yield contextEvent(
         host,
         run,

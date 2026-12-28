@@ -1,5 +1,5 @@
 /**
- * 派发器的契约。
+ * 派发器的契约。覆盖会话历史的原生思考投影、Session 流式事件与模型续接。
  *
  * 路由按域拆分到各自的文件后，路径归属由各模块的 `return null` 决定。
  * 此处锁定该契约本身：`null` 只表示不由本模块处理，任何实际结果都必须是 `Response`。
@@ -20,6 +20,7 @@ import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type {
+  AgentEvent,
   ConversationBoardResponse,
   ConversationChangesPageResponse,
   ConversationHistoryPageResponse,
@@ -30,6 +31,7 @@ import type {
   MessageId,
   RequestItemsResponse,
   RunId,
+  ThinkingProgress,
 } from '@qywork/core'
 import {
   canvasInputSlot,
@@ -38,6 +40,7 @@ import {
   type LogRecord,
   setLogSink,
 } from '@qywork/core'
+import { Session } from '@qywork/runtime'
 import {
   appendMessage,
   appendStep,
@@ -49,6 +52,7 @@ import {
   getWorkspace,
   getWorkspaceByPath,
   listConversations,
+  listSteps,
   listWorkspaces,
   loadToolImages,
   markProviderRequestContent,
@@ -64,6 +68,7 @@ import {
   settleToolStep,
   upsertWorkspace,
 } from '@qywork/store'
+import { EventBus } from '../bus.ts'
 import { CanvasService } from '../canvas/service.ts'
 import type { ModelsResponse } from './conversations.ts'
 import { type ApiDeps, handleApi } from './index.ts'
@@ -79,7 +84,7 @@ interface RunsStub {
   currentRunId(): RunId | null
 }
 
-function deps(root = '/ws/demo'): ApiDeps & { wsId: string } {
+function deps(root = '/ws/demo'): ApiDeps & { wsId: string; content: ContentStore } {
   const runsStub: RunsStub = {
     busyConversations: () => [],
     isBusy: () => false,
@@ -129,7 +134,7 @@ function deps(root = '/ws/demo'): ApiDeps & { wsId: string } {
     // upsert 项目时调用它，将分支监听指向该项目。真实的监听在 `server.ts` 中装配，
     // 此处只需不为 undefined。
     watchGit: () => {},
-  } as unknown as ApiDeps & { wsId: string }
+  } as unknown as ApiDeps & { wsId: string; content: ContentStore }
 }
 
 const call = (path: string, init?: RequestInit, d: ApiDeps = deps()) =>
@@ -1795,6 +1800,147 @@ test('会话切换时队列、后台命令与目标由一次请求返回', async
 })
 
 describe('会话历史分页接口', () => {
+  test('原生思考的实时与历史展示区间一致，落库和续接保留完整思考、签名及缓存断点', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'thinking-display-'))
+    const d = deps(root)
+    d.bus = new EventBus()
+    const model = 'claude-opus-5-5'
+    const blocks = ['分析 🔍', 'Checking the directory.'].map((thinking, i) => ({
+      type: 'thinking',
+      thinking,
+      signature: `signature-${i}`,
+    }))
+    const frames = blocks.flatMap(({ thinking, signature }, index) => [
+      { type: 'content_block_start', index, content_block: { type: 'thinking' } },
+      { type: 'content_block_delta', index, delta: { type: 'thinking_delta', thinking } },
+      { type: 'content_block_delta', index, delta: { type: 'signature_delta', signature } },
+      { type: 'content_block_stop', index },
+    ])
+    const bodies: string[] = []
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        bodies.push(await req.text())
+        const tool = bodies.length === 1
+        const events = [
+          ...(tool ? frames : []),
+          {
+            type: 'content_block_start',
+            index: 2,
+            content_block: tool
+              ? { type: 'tool_use', id: 'a', name: 'list_dir' }
+              : { type: 'text' },
+          },
+          {
+            type: 'content_block_delta',
+            index: 2,
+            delta: tool
+              ? { type: 'input_json_delta', partial_json: '{}' }
+              : { type: 'text_delta', text: '完成' },
+          },
+          { type: 'content_block_stop', index: 2 },
+          { type: 'message_delta', delta: { stop_reason: tool ? 'tool_use' : 'end_turn' } },
+          { type: 'message_stop' },
+        ]
+        return new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(''), {
+          headers: { 'content-type': 'text/event-stream' },
+        })
+      },
+    })
+    const session = new Session({
+      store: d.store,
+      content: d.content,
+      workspaceRoot: root,
+      signal: new AbortController().signal,
+      config: {
+        active: { provider: 'p', model },
+        providers: {
+          p: {
+            kind: 'anthropic_messages',
+            baseUrl: `http://127.0.0.1:${server.port}`,
+            apiKey: 'local',
+            models: { [model]: {} },
+          },
+        },
+      },
+    })
+    try {
+      const events: AgentEvent[] = []
+      let pending: ConversationHistoryPageResponse | undefined
+      for await (const event of session.ask('列出目录')) {
+        events.push(event)
+        const started = events.find((e) => e.type === 'run.started')
+        if (!started) continue
+        ;(d.runs as unknown as RunsStub).runId = started.runId
+        d.bus.publish(event, started.conversationId)
+        if (event.type === 'tool.generating') {
+          const path = `/api/conversations/${started.conversationId}/history`
+          const response = await call(path, undefined, d)
+          pending = (await response?.json()) as ConversationHistoryPageResponse
+        }
+      }
+      ;(d.runs as unknown as RunsStub).runId = null
+      const run = events.find((e) => e.type === 'run.started')!
+      const raw = listSteps(d.store, run.runId)
+      const text = blocks.map((b) => b.thinking).join('')
+      const progress: ThinkingProgress = {
+        stepId: raw[0]!.id,
+        length: text.length,
+        ranges: [[blocks[0]!.thinking.length, text.length]],
+      }
+      expect(events.filter((e) => e.type === 'thinking.progress')).toEqual([
+        { type: 'thinking.progress', runId: run.runId, ...progress },
+      ])
+      expect(events.findIndex((e) => e.type === 'thinking.progress')).toBeLessThan(
+        events.findIndex((e) => e.type === 'tool.generating'),
+      )
+      expect(pending?.live.request?.status).toBe('in_flight')
+      expect(pending?.live.request?.lastContentKind).toBe('tool_arguments')
+      expect(pending?.thinkingProgress).toEqual([progress])
+      expect(pending?.steps.map((s) => s.kind)).toEqual(['thinking'])
+      expect(JSON.stringify(pending)).not.toContain('signature-')
+      expect(raw.map((s) => s.kind)).toEqual(['thinking', 'thinking', 'tool_action', 'text'])
+      expect(raw[0]!.content).toBe(text)
+      expect(raw[1]!.content).toBe('')
+      expect(raw[1]!.payload).toEqual({
+        kind: 'response_reasoning',
+        reasoning: {
+          items: blocks.map((b) => ({ ...b, beforeToolUse: 'a' })),
+          tokens: expect.any(Number),
+          prefix: expect.any(String),
+        },
+      })
+      expect(new Set(raw.slice(0, 3).map((s) => s.providerBatchId)).size).toBe(1)
+      const page = (await (
+        await call(`/api/conversations/${run.conversationId}/history`, undefined, d)
+      )?.json()) as ConversationHistoryPageResponse
+      expect(page.thinkingProgress).toEqual([progress])
+      expect(page.steps[0]?.content).toBe(text)
+      expect(page.steps[1]?.payload).toBeNull()
+      expect(JSON.stringify(page)).not.toContain('signature-')
+      expect(listSteps(d.store, run.runId)).toEqual(raw)
+      const next = JSON.parse(bodies[1]!)
+      expect(next.thinking).toEqual({ type: 'adaptive', display: 'summarized' })
+      expect(next.messages.find((m: { role: string }) => m.role === 'assistant').content).toEqual([
+        ...blocks,
+        {
+          type: 'tool_use',
+          id: 'a',
+          name: 'list_dir',
+          input: {},
+          cache_control: { type: 'ephemeral' },
+        },
+      ])
+    } finally {
+      await session.dispose()
+      server.stop(true)
+      d.store.close()
+      d.content.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   test('一条请求返回完整轮次并给出下一页游标', async () => {
     const d = deps()
     const workspaceId = (d as unknown as { wsId: string }).wsId

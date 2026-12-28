@@ -17,6 +17,9 @@ import type {
   EventEnvelope,
   HelloFrame,
   ResumePosition,
+  RunId,
+  StepId,
+  ThinkingProgress,
 } from '@qywork/core'
 
 /** 保留窗口。足以覆盖数分钟的断线；更长的断线应改为全量重新获取。 */
@@ -180,6 +183,29 @@ export class EventBus {
     return this.ring
       .filter((e) => e.frame.seq > from.lastSeq && visibleTo(sub, e.frame))
       .map((e) => e.frame)
+  }
+
+  /** 请求尚未结束时，历史页只能从本次请求已发布的事件恢复进度，不持久化预览。 */
+  pendingThinkingProgress(
+    conversationId: ConversationId,
+    runId: RunId,
+    steps: ReadonlySet<StepId>,
+  ): ThinkingProgress[] {
+    const latest = new Map<StepId, ThinkingProgress>()
+    for (const { frame } of this.ring) {
+      const ev = frame.event
+      if (
+        frame.conversationId !== conversationId ||
+        ev.type !== 'thinking.progress' ||
+        ev.runId !== runId ||
+        !steps.has(ev.stepId)
+      )
+        continue
+      const { stepId, length, ranges } = ev
+      if (ranges.length) latest.set(stepId, { stepId, length, ranges })
+      else latest.delete(stepId)
+    }
+    return [...latest.values()]
   }
 
   subscriberCount(): number {

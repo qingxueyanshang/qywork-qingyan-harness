@@ -1,12 +1,12 @@
 /**
- * 覆盖 `anthropic.ts` 的请求体装配与流解析：工具结果（含图片块）转换为 Messages 协议的
+ * 覆盖 `anthropic-progress.ts` 的展示分段与 `anthropic.ts` 的请求体装配、流解析：工具结果（含图片块）转换为 Messages 协议的
  * wire 形状，原生思考块（签名、密文、位置）的采集与原位回放。启动本机 server 作为端点，
  * 原样保存收到的 body：公共层测试只能证明图片块存在，无法证明最后一个
  * serializer 未改变形状或丢失块。
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import type { EffortLevel } from '@qywork/core'
+import type { EffortLevel, StepId } from '@qywork/core'
 import { lookupModel } from '../catalog.ts'
 import { buildAdapter } from '../factory.ts'
 import { estimateRequestForSpec } from '../policy.ts'
@@ -20,6 +20,7 @@ import type {
   WireMessage,
 } from '../types.ts'
 import { MAX_CACHE_BREAKPOINTS } from './anthropic.ts'
+import { anthropicProgress, stepProgress, thinkingSource } from './anthropic-progress.ts'
 
 const bodies: Record<string, unknown>[] = []
 const requestHeaders: Headers[] = []
@@ -572,6 +573,123 @@ async function capture(events: Record<string, unknown>[]): Promise<ProviderEvent
   }
   return lastEvents
 }
+
+describe('原生思考的进度说明', () => {
+  const model = 'claude-opus-5-6'
+  const kind = 'anthropic_messages'
+  const block = (thinking: string, beforeToolUse = 'a') => ({
+    type: 'thinking',
+    thinking,
+    signature: `sig-${thinking}`,
+    beforeToolUse,
+  })
+  const a = block('甲')
+  const b = block('乙')
+  const redacted = { type: 'redacted_thinking', data: 'cipher', beforeToolUse: 'a' }
+
+  test('每个工具只标注最后一块，不按语言、长度或重复正文定位', () => {
+    const en = 'Checking. '.repeat(32)
+    const items = [a, b, block(en), block('甲', 'b'), block('乙', 'b'), block('丙', 'c')]
+    const original = JSON.stringify(items)
+    const ranges = anthropicProgress(kind, items)
+    expect(ranges).toEqual([
+      [2, 322],
+      [323, 324],
+    ])
+    const text = items.map((b) => b.thinking).join('')
+    const steps = [
+      { stepId: 'first' as StepId, start: 0 },
+      { stepId: 'second' as StepId, start: 322 },
+    ]
+    expect(stepProgress(thinkingSource(items), ranges, text, steps)).toEqual([
+      { stepId: steps[0]!.stepId, length: 322, ranges: [[2, 322]] },
+      { stepId: steps[1]!.stepId, length: 3, ranges: [[1, 2]] },
+    ])
+    expect(stepProgress(thinkingSource(items), ranges, `未签名${text}`, steps)).toEqual([])
+    expect(JSON.stringify(items)).toBe(original)
+  })
+
+  test('不跨锚点、遮蔽块、空块、缺签名块、正文或其他协议判定', () => {
+    const text = { type: 'thinking', thinking: '思考', signature: 's', beforeText: true }
+    for (const items of [
+      [a],
+      [a, block('乙', 'b')],
+      [text, text],
+      [a, { ...b, beforeText: true }],
+      [a, redacted, b],
+      [a, b, redacted],
+      [a, block(''), b],
+      [a, b, block('  ')],
+      [a, { ...b, signature: '' }],
+      [a, text, b],
+      [a, b, block('丙', 'b'), a, b],
+    ])
+      expect(anthropicProgress(kind, items)).toEqual([])
+    expect(anthropicProgress(null, [a, b])).toEqual([])
+    expect(anthropicProgress('openai_responses', [a, b])).toEqual([])
+  })
+
+  test('由实际后继块与终态确认进度，截断、缺签名和服务端工具不拆分', async () => {
+    const pair = ['甲', '乙'].flatMap((thinking, index) => [
+      { type: 'content_block_start', index, content_block: { type: 'thinking' } },
+      { type: 'content_block_delta', index, delta: { type: 'thinking_delta', thinking } },
+      {
+        type: 'content_block_delta',
+        index,
+        delta: { type: 'signature_delta', signature: `sig-${thinking}` },
+      },
+      { type: 'content_block_stop', index },
+    ])
+    const start = (type: string, index = 2) => ({
+      type: 'content_block_start',
+      index,
+      content_block: { type, id: 'a', name: 'read_file' },
+    })
+    const tool = start('tool_use')
+    const end = { type: 'message_stop' }
+    const stop = { type: 'message_delta', delta: { stop_reason: 'tool_use' } }
+    const read = async (tail: Record<string, unknown>[], id = model) => {
+      reply = sse([...pair, ...tail])
+      try {
+        await send([{ role: 'user', content: '检查' }], 'high', id)
+        return lastEvents.find((ev) => ev.type === 'response_reasoning')
+      } finally {
+        reply = SSE
+      }
+    }
+    for (const id of [model, 'claude-opus-5-5', 'claude-sonnet-5-6', 'custom-id', 'qy-example']) {
+      const args = {
+        type: 'content_block_delta',
+        index: 2,
+        delta: { type: 'input_json_delta', partial_json: '{}' },
+      }
+      const event = await read([tool, args, stop, end], id)
+      const at = lastEvents.findIndex((ev) => ev.type === 'thinking_progress')
+      expect(lastEvents[at]).toEqual({ type: 'thinking_progress', text: '甲乙', ranges: [[1, 2]] })
+      expect(at).toBeLessThan(lastEvents.findIndex((ev) => ev.type === 'tool_call_progress'))
+      expect(event?.progress).toEqual([[1, 2]])
+      expect(event?.reasoning.items).toEqual([a, b])
+      expect(bodies[0]?.model).toBe(id)
+    }
+    for (const tail of [
+      [start('server_tool_use'), stop, end],
+      [start('text'), stop, end],
+      [start('thinking'), start('tool_use', 3), stop, end],
+    ]) {
+      expect((await read(tail))?.progress).toBeUndefined()
+      expect(lastEvents.some((e) => e.type === 'thinking_progress')).toBe(false)
+    }
+    for (const tail of [
+      [tool, start('tool_use', 3), stop, end],
+      [tool, { type: 'message_delta', delta: { stop_reason: 'max_tokens' } }, end],
+    ]) {
+      expect((await read(tail))?.progress).toBeUndefined()
+      expect(lastEvents.filter((e) => e.type === 'thinking_progress')).toHaveLength(1)
+    }
+    await expect(read([tool, stop])).rejects.toThrow()
+    expect(lastEvents.some((e) => e.type === 'response_reasoning')).toBe(false)
+  })
+})
 
 describe('原生思考块', () => {
   test.each(['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-sonnet-5-5'])(

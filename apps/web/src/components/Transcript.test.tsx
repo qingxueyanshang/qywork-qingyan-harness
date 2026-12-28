@@ -680,6 +680,99 @@ describe('会话流自动核对', () => {
     }
   })
 
+  test('确认的进度独立于思考预览和展开正文，实时合帧与切回历史显示一致', async () => {
+    const { store, data, event, host, close, page } = await mount()
+    const summary = '**检查** 🔍'
+    const visibleUpdate = 'Checking the results.\n\n  下一步核对。'
+    const update = `${visibleUpdate}\n\n`
+    const content = summary + update
+    const stepId = 'st_progress'
+    const display = { stepId, length: content.length, ranges: [[summary.length, content.length]] }
+    const check = () => {
+      const fold = host.querySelector<HTMLDetailsElement>('details.fold')!
+      expect(fold.querySelector('.fold-label')?.textContent).toBe(`已思考 — ${summary}`)
+      expect(fold.querySelector('.progress-update')).toBeNull()
+      expect(host.querySelectorAll('.progress-update')).toHaveLength(1)
+      expect(fold.nextElementSibling?.textContent).toBe(visibleUpdate)
+      expect(store.viewOf(id).transcript.find((i) => i.id === stepId)?.text).toBe(content)
+      expect(store.viewOf(id).transcript.filter((i) => i.kind === 'text')).toHaveLength(0)
+      fold.open = true
+      fold.dispatchEvent(new Event('toggle'))
+      expect(fold.querySelector('.fold-pre')?.textContent).toBe(summary)
+    }
+    try {
+      event({ type: 'run.request', runId: rid, requestId: 'p1', phase: 'sent', at: Date.now() })
+      for (const delta of [summary, update.slice(0, 5), update.slice(5)]) {
+        event({ type: 'thinking.delta', runId: rid, stepId, delta, at: Date.now() })
+      }
+      expect(host.querySelector('.progress-update')).toBeNull()
+      event({ type: 'thinking.progress', runId: rid, ...display })
+      check()
+      data.page = page(usage(), true)
+      await store.selectConversation('cv_other_charges')
+      data.page = {
+        ...page(usage(), true),
+        steps: [{ id: stepId, runId: rid, seq: 1, kind: 'thinking', content, status: 'done' }],
+        thinkingProgress: [display],
+      }
+      await store.selectConversation(id)
+      check()
+    } finally {
+      close()
+    }
+  })
+
+  test('进度不改变状态栏，撤销预览恢复原文，只有正文进入回复状态', async () => {
+    const { event, host, live, close } = await mount()
+    const note = () => live()?.querySelector('.run-live')?.textContent
+    const stepId = 'st_early'
+    const display = { type: 'thinking.progress', runId: rid, stepId, length: 2 }
+    try {
+      event({ type: 'run.request', runId: rid, requestId: 'p1', phase: 'sent', at: Date.now() })
+      event({ type: 'thinking.delta', runId: rid, stepId, delta: '甲乙', at: Date.now() })
+      event({ ...display, ranges: [[1, 2]] })
+      expect(note()).toBe('正在思考…')
+      expect(host.querySelector('.progress-update')?.textContent).toBe('乙')
+      event({ type: 'tool.generating', runId: rid, at: Date.now() })
+      expect(note()).toBe('正在生成…')
+      event({ ...display, ranges: [] })
+      expect(host.querySelector('.progress-update')).toBeNull()
+      expect(host.querySelector('.fold-label')?.textContent).toBe('已思考 — 甲乙')
+      expect(note()).toBe('正在生成…')
+      event({ type: 'run.request', runId: rid, requestId: 'p2', phase: 'sent', at: Date.now() })
+      event({ type: 'text.delta', runId: rid, stepId: 'st_final', delta: '完成', at: Date.now() })
+      expect(note()).toBe('正在回复…')
+    } finally {
+      close()
+    }
+  })
+
+  test('加载中的历史快照只补入较新的思考增量，确认进度后不重复追加', async () => {
+    const { store, data, event, host, close, page } = await mount()
+    const stepId = 'st_progress_loading'
+    try {
+      const delta = (delta: string) =>
+        event({ type: 'thinking.delta', runId: rid, stepId, delta, at: Date.now() })
+      delta('甲')
+      data.page = {
+        ...page(usage()),
+        steps: [
+          { id: stepId, runId: rid, seq: 1, kind: 'thinking', content: '甲', status: 'done' },
+        ],
+      }
+      const pending = store.reloadActiveConversation()
+      delta('乙')
+      event({ type: 'thinking.progress', runId: rid, stepId, length: 2, ranges: [[1, 2]] })
+      await pending
+      await tick(200)
+      expect(host.querySelector('.fold-label')?.textContent).toBe('已思考 — 甲')
+      expect(host.querySelector('.progress-update')?.textContent).toBe('乙')
+      expect(store.viewOf(id).transcript.find((i) => i.id === stepId)?.text).toBe('甲乙')
+    } finally {
+      close()
+    }
+  })
+
   test('视频续接在执行、切回和下一笔等待时保持步骤与底栏一致，原思考标记不变', async () => {
     const { store, data, event, host, live, close, page } = await mount()
     const note = () => live()?.querySelector('.run-live')?.textContent
@@ -6026,6 +6119,56 @@ describe('运行中的条目不自动展开、标题行做流式摘要', () => {
       )
       expect(labels).toEqual(['已思考 — 核对', '命令执行', '命令执行', '已思考 — 总结'])
       expect(host.querySelector('.fold-flow')).toBeNull()
+    } finally {
+      dispose()
+      host.remove()
+    }
+  })
+
+  test('同一步骤中的多段进度保留顺序，不触发工具提前折叠或增加组内计数', async () => {
+    const thought = {
+      id: 'th_ranges',
+      kind: 'thinking',
+      text: '甲进度一乙进度二',
+      progressRanges: [
+        [1, 4],
+        [5, 8],
+      ],
+    }
+    const items = [
+      tool('t1', 'success'),
+      tool('t2', 'success'),
+      thought,
+      tool('t3', 'success'),
+      tool('t4', 'success'),
+    ]
+    const { host, setItems, setLive, dispose } = await mount(items)
+    const parts = () =>
+      [...host.querySelectorAll('.fold-dim .fold-label, .progress-update')].map(
+        (e) => e.textContent,
+      )
+    try {
+      const visible = ['已思考 — 甲', '进度一', '已思考 — 乙', '进度二']
+      expect(host.querySelectorAll('details.fold')).toHaveLength(6)
+      expect(parts()).toEqual(visible)
+      for (const kind of ['text', 'user']) {
+        setItems([...items, { kind, id: `boundary_${kind}`, text: '继续' }])
+        expect(parts()).toEqual(visible)
+        expect(host.querySelectorAll('details.fold')).toHaveLength(4)
+      }
+      setLive(false)
+      setItems(items)
+      expect(parts()).toEqual(visible)
+      const groups = host.querySelectorAll<HTMLDetailsElement>('details.fold:not(.fold-dim)')
+      expect(groups).toHaveLength(2)
+      for (const group of groups) {
+        expect(group.textContent).toBe('命令执行 2 次')
+        group.open = true
+        group.dispatchEvent(new Event('toggle'))
+        expect(group.querySelector('.progress-update')).toBeNull()
+      }
+      expect(parts()).toEqual(visible)
+      expect(host.querySelectorAll('.fold-group .fold')).toHaveLength(4)
     } finally {
       dispose()
       host.remove()

@@ -20,7 +20,12 @@ import {
   viewOf,
 } from '../state.ts'
 import { refreshLatestChangeTurn } from '../views/changes.ts'
-import { latestCompaction, recordPageSettlement } from '../views/history.ts'
+import {
+  latestCompaction,
+  recordPageSettlement,
+  recordPageThinking,
+  updateThinkingProgress,
+} from '../views/history.ts'
 import { handlers } from './handler.ts'
 import { flushText, flushThinking, pushText, pushThinking } from './pace.ts'
 
@@ -308,8 +313,14 @@ export const runEvents = handlers({
     flush: false,
     conversation(ev, cid, seq) {
       flushText()
+      recordPageThinking(cid, ev.stepId, seq, ev.delta)
       pushThinking(cid, ev.stepId, ev.delta)
       if (ev.delta.length) writeContent(cid, seq, ev.at, 'thinking', true, ev.stepId)
+    },
+  },
+  'thinking.progress': {
+    conversation(ev, cid, seq) {
+      updateThinkingProgress(cid, seq, ev)
     },
   },
   'tool.generating': {

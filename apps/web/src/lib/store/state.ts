@@ -31,6 +31,7 @@ import type {
   RunUsage,
   ServerCapabilities,
   StopReason,
+  ThinkingProgress,
   TodoItem,
   ToolOutcomeWire,
   TransferReading,
@@ -123,6 +124,8 @@ export interface TranscriptItem {
   }
   /** kind='thinking' 专有：所属的请求在输出正文之前失败（`thinking.interrupted`）。内容照常显示，标签注明已中断。 */
   interrupted?: true
+  /** 进度说明与思考共用原始步骤，独立于工具组显示，不产生回复边界。 */
+  progressRanges?: ThinkingProgress['ranges']
   /** kind='user' 专有：该消息携带的附件，只保存定位信息，不保存字节。 */
   attachments?: Attachment[]
   /** kind='receipt' 专有：回执的投递方。标题行据此决定移除哪一个来源前缀。 */

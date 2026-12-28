@@ -288,6 +288,30 @@ async function run(
 
 // ───────────────────────── 断言 ─────────────────────────
 
+test('带 commentary 标记的进度消息直接显示，不合入相邻思考摘要或重复输出', async () => {
+  const item = { type: 'message', role: 'assistant', phase: 'commentary', id: 'm1' }
+  const events = await run(
+    sse([
+      { type: 'response.reasoning_summary_text.delta', delta: '甲', output_index: 0 },
+      { type: 'response.reasoning_summary_text.delta', delta: '乙', output_index: 0 },
+      { type: 'response.output_item.added', item, output_index: 1 },
+      { type: 'response.output_text.delta', delta: '正在核对。', output_index: 1 },
+      {
+        type: 'response.completed',
+        response: {
+          status: 'completed',
+          output: [{ ...item, content: [{ type: 'output_text', text: '正在核对。' }] }],
+        },
+      },
+    ]),
+  )
+  expect(events.filter((e) => e.type === 'thinking_delta').map((e) => e.delta)).toEqual([
+    '甲',
+    '乙',
+  ])
+  expect(events.filter((e) => e.type === 'text_delta').map((e) => e.delta)).toEqual(['正在核对。'])
+})
+
 /** 官方契约的合成夹具，仅验证客户端，不作为 MiMo 实测原始响应。 */
 describe('完整工具参数快照', () => {
   const item = {

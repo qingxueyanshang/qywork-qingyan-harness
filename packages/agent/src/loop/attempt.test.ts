@@ -87,6 +87,56 @@ test('Responses 密文随现有思考步骤落盘，下一轮工具结果仍携�
 })
 
 describe('流式通道的顺序', () => {
+  test.each(['取消', '断流', '截断'])('%s时撤销进度预览，不提前执行工具', async (mode) => {
+    const controller = new AbortController()
+    const events: AgentEvent[] = []
+    const kinds: (string | undefined)[] = []
+    const persist = noopPersistence()
+    persist.markRequestContent = (_, __, kind) => kinds.push(kind)
+    let continued = false
+    const adapter: LlmAdapter = {
+      ...fakeAdapter([]),
+      async *stream() {
+        if (continued) {
+          yield { type: 'text_delta', delta: '续写', at: Date.now() }
+          yield { type: 'done', stopReason: 'end_turn', rawStopReason: 'end_turn' }
+          return
+        }
+        continued = true
+        yield { type: 'thinking_delta', delta: '甲乙', at: Date.now() }
+        yield { type: 'thinking_progress', text: '甲乙', ranges: [[1, 2]] }
+        if (mode === '断流') throw new Error('响应中断')
+        yield { type: 'tool_call_progress', at: Date.now() }
+        yield { type: 'response_reasoning', reasoning: { items: [], tokens: 0 }, at: Date.now() }
+        yield { type: 'tool_calls', calls: [call('list_dir')], at: Date.now() }
+        yield { type: 'done', stopReason: 'max_tokens', rawStopReason: 'max_tokens' }
+      },
+    }
+    const loop = new AgentLoop({
+      adapter,
+      registry: new ToolRegistry(),
+      systemPrompt: 'sys',
+      persist,
+      makeToolContext: baseCtx,
+    })
+    for await (const event of loop.run({
+      compactPercent: 80,
+      runId: 'rn_cancel_preview' as never,
+      history: [],
+      signal: controller.signal,
+    })) {
+      events.push(event)
+      if (mode === '取消' && event.type === 'thinking.progress') controller.abort()
+    }
+    const displays = events.filter((e) => e.type === 'thinking.progress')
+    expect(displays.map((e) => e.ranges)).toEqual([[[1, 2]], []])
+    expect(displays[1]?.stepId).toBe(displays[0]?.stepId)
+    expect(kinds.filter((k) => k === 'thinking')).toHaveLength(1)
+    expect(events.some((e) => e.type === 'tool.started')).toBe(false)
+    const text = events.filter((e) => e.type === 'text.delta').map((e) => e.delta)
+    expect(text).toEqual(mode === '截断' ? ['续写'] : [])
+  })
+
   /**
    * 回归：一次调用中「思考 → 正文 → 思考 → 正文」必须记录为四条 step。
    *

@@ -164,6 +164,7 @@ export {
   probeModel,
   toTransportCapabilities,
 } from './probe.ts'
+export { anthropicProgress, stepProgress, thinkingSource } from './providers/anthropic-progress.ts'
 // 模型网关透传上游响应时读取用量：分帧与接口地址的补全规则须与适配器相同，否则网关与客户端对同一地址得出不同的请求路径
 export { applyUsage as applyGeminiUsage, geminiBaseUrl } from './providers/gemini.ts'
 export { normalizeBaseUrl } from './providers/openai-compat.ts'

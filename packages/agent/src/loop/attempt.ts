@@ -9,6 +9,8 @@ import {
   failureDiagnostics,
   ProviderError,
   providerContentKind,
+  stepProgress,
+  thinkingSource,
   transportFailureKind,
   wirePrefixRouteKey,
 } from '@qywork/ai'
@@ -489,6 +491,7 @@ export async function* sendTurn(
       return 'received'
     } catch (err) {
       release?.(concurrencyRejected(err) ? 'concurrency_rejected' : 'failed')
+      yield* turn.showProgress([])
       const requestId = turn.requestId
       const pe = err instanceof ProviderError ? err : null
       // SDK 序列化媒体请求时可能先达到本地字符串容量，尚未调用 fetch。
@@ -893,10 +896,16 @@ async function* consumeStream(
   ledger: { sendIndex: number },
 ): AsyncGenerator<AgentEvent, void, unknown> {
   const { adapter, input, persist, usage } = run
+  const thinkingSteps: { stepId: StepId; start: number }[] = []
   let active:
     | { stepId: StepId; start: Extract<ProviderEvent, { type: 'client_tool_started' }>; at: number }
     | undefined
   for await (const ev of stream) {
+    if (ev.type === 'thinking_progress') {
+      if (input.signal.aborted) break
+      yield* turn.showProgress(stepProgress(ev.text, ev.ranges, turn.thinkingText, thinkingSteps))
+      continue
+    }
     // 协议内的工具串行执行，不计入响应时间、流事件数或普通工具回传。
     if (ev.type === 'client_tool_started') {
       if (!probe.responseSettled) {
@@ -1026,6 +1035,16 @@ async function* consumeStream(
           turn.responseReasoning,
         )
         turn.attemptThinking.push(id as StepId)
+        yield* turn.showProgress(
+          ev.progress
+            ? stepProgress(
+                thinkingSource(ev.reasoning.items),
+                ev.progress,
+                turn.thinkingText,
+                thinkingSteps,
+              )
+            : [],
+        )
         turn.open = null
         break
       }
@@ -1089,6 +1108,12 @@ async function* consumeStream(
         turn.pendingText = ''
         turn.thinkingText += ev.delta
         const stepId = turn.stepFor('thinking')
+        if (thinkingSteps.at(-1)?.stepId !== stepId) {
+          thinkingSteps.push({
+            stepId: stepId as StepId,
+            start: turn.thinkingText.length - ev.delta.length,
+          })
+        }
         persist.appendText(stepId, ev.delta)
         yield {
           type: 'thinking.delta',

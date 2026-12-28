@@ -1095,6 +1095,12 @@
   color: var(--success);
   background: var(--diff-add-bg);
 }
+.progress-update {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--fs-prose);
+  line-height: 1.6;
+}
 .fold-pre {
   margin: 0;
   max-height: 200px;

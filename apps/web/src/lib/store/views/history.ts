@@ -16,13 +16,14 @@ import type {
   Run,
   RunUsage,
   Step,
+  ThinkingProgress,
 } from '@qywork/core'
 import { isNoticeStep } from '@qywork/core'
 import { produce } from 'solid-js/store'
 import { hasModelUsage } from '../../step-view.ts'
 import { client } from '../client.ts'
 import { report } from '../client-log.ts'
-import { discardPace } from '../events/pace.ts'
+import { discardPace, flushThinking } from '../events/pace.ts'
 import { panelTargetOf } from '../files.ts'
 import {
   type ConversationView,
@@ -53,6 +54,7 @@ interface Folded {
 }
 
 interface HistoryPage extends Folded {
+  thinkingProgress: ThinkingProgress[]
   todos: ConversationHistoryPageResponse['todos']
   /** 本页引用但不在本页中的 workflow 首次派发，见 `ConversationHistoryPageResponse`。 */
   workflowStarts: Step[]
@@ -169,9 +171,17 @@ function liveFileChanges(page: HistoryPage): FileChange[] {
 /** 将一页折叠为会话流：首次派发先进入会话流，其自身的行由 workflow 折叠隐藏，只用于完整渲染 workflow 卡片。 */
 function foldPage(page: HistoryPage, lease: HistoryLease): TranscriptItem[] {
   const items = [...page.workflowStarts.flatMap(stepToItems), ...foldTranscript(page)]
+  const progress = new Map<string, ThinkingProgress>(
+    page.thinkingProgress.map((p) => [p.stepId, p]),
+  )
   for (const item of items) {
     if (item.kind === 'tool') item.toolSnapshotSeq = page.live.seq
-    else if (!item.run) continue
+    else if (item.kind === 'thinking') {
+      const display = progress.get(item.id)
+      if (display) applyProgress(item, display)
+      // 快照之后到达的增量将按序补入，不能再由下一帧重复追加。
+      if (lease.itemUpdates.has(item.id)) flushThinking()
+    } else if (!item.run) continue
     for (const change of lease.itemUpdates.get(item.id) ?? []) {
       if (change.seq > page.live.seq) change.write(item)
     }
@@ -228,6 +238,30 @@ function recordPageUpdate(
   const updates = lease.itemUpdates.get(itemId) ?? []
   updates.push({ seq, write })
   lease.itemUpdates.set(itemId, updates)
+}
+
+/** 加载期间只按快照之后的增量恢复原文，否则随后到达的展示区间会错位。 */
+export function recordPageThinking(id: string, stepId: string, seq: number, delta: string): void {
+  if (historyLoads.has(id))
+    recordPageUpdate(id, stepId, seq, (item) => {
+      item.text += delta
+    })
+}
+
+function applyProgress(item: TranscriptItem, display: ThinkingProgress): void {
+  if (item.kind !== 'thinking' || item.interrupted) return
+  if (!display.ranges.length) delete item.progressRanges
+  else if (item.text.length === display.length) item.progressRanges = display.ranges
+}
+
+export function updateThinkingProgress(id: string, seq: number, display: ThinkingProgress): void {
+  recordPageUpdate(id, display.stepId, seq, (item) => applyProgress(item, display))
+  setState(
+    produce((s) => {
+      const item = s.views[id]?.transcript.findLast((t) => t.id === display.stepId)
+      if (item) applyProgress(item, display)
+    }),
+  )
 }
 
 /** 结算可能先于首次加载、重连或翻页的历史快照到达。 */
@@ -314,6 +348,7 @@ async function fetchConversationPage(
     messages: page.messages,
     runs: page.runs,
     stepsByRun,
+    thinkingProgress: page.thinkingProgress ?? [],
     todos: page.todos,
     workflowStarts: page.workflowStarts,
     earlierTurns: page.earlierTurns,

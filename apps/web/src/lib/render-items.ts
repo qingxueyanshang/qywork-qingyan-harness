@@ -3,7 +3,7 @@
  *
  * - 本轮进行中，最后一条用户消息、回复正文或轮次结算之后的记录逐条显示。
  * - 独立卡片分隔已结束的记录，但不触发执行期间的提前归组。
- * - 归组时仅段首思考独立成条，其余思考随工具收起。只剩单个工具时沿用其自身的折叠行。
+ * - 段首思考和含进度说明的思考独立成条，其余思考随工具收起。单个工具沿用自身的折叠行。
  * - 派发图独立显示，不含节点图的审查操作按普通工具归组。
  */
 
@@ -75,7 +75,7 @@ export function buildRenderItems(transcript: TranscriptItem[], live = false): Re
     if (item.kind === 'receipt') continue
     if (
       index <= lastBoundary &&
-      (item.kind === 'thinking' ||
+      ((item.kind === 'thinking' && (item.interrupted || !item.progressRanges?.length)) ||
         (item.kind === 'tool' && !isDelegateCardItem(item) && !carriesPresentedImages(item)))
     ) {
       segment.push(item)

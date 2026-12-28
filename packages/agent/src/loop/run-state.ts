@@ -18,6 +18,7 @@ import type {
 } from '@qywork/ai'
 import { estimateMessages } from '@qywork/ai'
 import type {
+  AgentEvent,
   ContextBreakdown,
   ContextOmitted,
   FileChange,
@@ -25,6 +26,7 @@ import type {
   RunUsage,
   StepId,
   StopReason,
+  ThinkingProgress,
 } from '@qywork/core'
 import {
   CLOUD_PROVIDER,
@@ -447,6 +449,7 @@ export class TurnState {
   pendingText = ''
   thinkingText = ''
   responseReasoning: ResponseReasoning | undefined
+  private thinkingProgress: ThinkingProgress[] = []
   readonly calls: WireToolCall[] = []
   providerStop: string = 'end_turn'
   /** provider 返回的原始终止原因，只写入账本，不参与判断。 */
@@ -474,6 +477,27 @@ export class TurnState {
      */
     public breakdown: ContextBreakdown,
   ) {}
+
+  /** 仅发布发生变化的区间。空区间撤销本次尝试的预览，不改动步骤原文。 */
+  *showProgress(next: ThinkingProgress[]): Generator<AgentEvent, void, unknown> {
+    const previous = this.thinkingProgress
+    this.thinkingProgress = next
+    const runId = this.run.input.runId
+    for (const p of previous) {
+      if (!next.some((n) => n.stepId === p.stepId))
+        yield { type: 'thinking.progress', runId, ...p, ranges: [] }
+    }
+    for (const p of next) {
+      const prior = previous.find((n) => n.stepId === p.stepId)
+      if (
+        prior?.length === p.length &&
+        prior.ranges.length === p.ranges.length &&
+        prior.ranges.every(([a, b], i) => a === p.ranges[i]?.[0] && b === p.ranges[i]?.[1])
+      )
+        continue
+      yield { type: 'thinking.progress', runId, ...p }
+    }
+  }
 
   /** 取得应写入的 step；通道变化时先关闭旧 step、再开启新 step。延迟开启，不产生空 step。 */
   stepFor(kind: 'text' | 'thinking'): string {

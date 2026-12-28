@@ -47,6 +47,7 @@ import type {
   WireMessage,
 } from '../types.ts'
 import { imageData, outputCap, PROVIDER_HEADERS, PROVIDER_HTTP, settleUsage } from '../types.ts'
+import { anthropicProgress, thinkingSource } from './anthropic-progress.ts'
 import { mergeContextIntoUsers } from './context.ts'
 import { fingerprintWireBody } from './prefix-fingerprint.ts'
 import { collectToolCalls } from './tool-calls.ts'
@@ -211,6 +212,20 @@ export class AnthropicAdapter implements LlmAdapter {
               // 缺失时按空串处理：名字为空由 `collectToolCalls` 的 `!slot.name` 分支统一报错，
               // 该分支是「工具调用没有名字」的唯一判定点，此处不再重复判定。
               partial.set(ev.index, { id: block.id ?? '', name: block.name ?? '', json: '' })
+              // 相邻思考的签名在工具块开始前已到达。只交付展示区间，不提前解析参数或执行工具。
+              if (
+                block.id &&
+                block.name &&
+                order.at(-2)?.type === 'thinking' &&
+                order.at(-3)?.type === 'thinking'
+              ) {
+                const items = nativeThinking(order, thinking)
+                const ranges =
+                  items.length === thinking.size ? anthropicProgress(this.kind, items) : []
+                if (ranges.length) {
+                  yield { type: 'thinking_progress', text: thinkingSource(items), ranges }
+                }
+              }
             }
             break
           }
@@ -293,8 +308,16 @@ export class AnthropicAdapter implements LlmAdapter {
       const calls = collectToolCalls(partial, 'anthropic_messages', req.model)
       const items = nativeThinking(order, thinking)
       if (items.length) {
+        // 用终态和完整调用复核展示区间，截断或工具编号重复时撤销预览。
+        const progress =
+          rawStop === 'tool_use' &&
+          items.length === thinking.size &&
+          new Set(calls.map((c) => c.id)).size === calls.length
+            ? anthropicProgress(this.kind, items)
+            : []
         yield {
           type: 'response_reasoning',
+          ...(progress.length ? { progress } : {}),
           reasoning: {
             items,
             // 未回报时按思考正文估算；签名中还包含加密的完整推理，因此该估算值只会偏低。

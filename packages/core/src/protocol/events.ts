@@ -70,6 +70,8 @@ export type AgentEvent =
   // ── 模型输出 ──
   | TextDeltaEvent
   | ThinkingDeltaEvent
+  /** 替换同一步骤的展示区间；空数组撤销预览。 */
+  | ({ type: 'thinking.progress'; runId: RunId } & ThinkingProgress)
   | ThinkingInterruptedEvent
   | ToolGeneratingEvent
   // ── 工具 ──
@@ -461,7 +463,13 @@ export interface ThinkingDeltaEvent {
   at: number
 }
 
-/** 一段完整 assistant 文本已落库，客户端可以用它替换本地累积的 delta。 */
+/** 仅用于显示。区间按同一思考步骤原文的 UTF-16 下标计算，右端不包含在内。 */
+export interface ThinkingProgress {
+  stepId: StepId
+  length: number
+  ranges: [number, number][]
+}
+
 // ─────────────────────────────── 工具 ───────────────────────────────
 
 export interface ToolStartedEvent {

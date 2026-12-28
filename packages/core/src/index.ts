@@ -583,6 +583,7 @@ export type {
   GitStateEvent,
   PanelTabsEvent,
   SharedPanelTab,
+  ThinkingProgress,
 } from './protocol/events.ts'
 // 单次派发任务卡上子节点的 id：服务端发送事件、前端绘制节点，两侧必须使用同一个值
 // 共享页签的 id：客户端先显示的页与服务端随后推送的页按它对应
