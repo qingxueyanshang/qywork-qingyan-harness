@@ -8,10 +8,10 @@
  */
 
 import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js'
-import { frameFileUrl, scaledFileUrl } from '../../lib/client.ts'
+import { scaledFileUrl } from '../../lib/client.ts'
 import { IconArt, IconImage, IconVideo } from '../Icons.tsx'
 import { artPoster } from './art.ts'
-import { releaseVideo, seekVideo } from './frame.ts'
+import { POSTER_AT, releaseVideo, seekPreview } from './frame.ts'
 
 /** 档位是 2 的幂，最小 256、最大 4096。放大越过更高一档时才重新解码，缩小时不重新解码。 */
 const MIN_TIER = 256
@@ -20,8 +20,6 @@ const MAX_TIER = 4096
 const PARALLEL = 4
 /** 缩放停止该时长后才按新档位解码，连续滚动滚轮时不逐档解码。 */
 const SETTLE_MS = 150
-/** 视频封面所取的时刻（秒）：第 0 秒常为黑帧。 */
-const POSTER_AT = 0.1
 
 export function tierOf(px: number): number {
   let t = MIN_TIER
@@ -30,16 +28,18 @@ export function tierOf(px: number): number {
 }
 
 let active = 0
-const waiting: (() => void)[] = []
+type PreviewKind = 'image' | 'video'
+const waiting: Record<PreviewKind, (() => void)[]> = { image: [], video: [] }
 
-/** 在并发上限内执行。名额直接移交给下一个等待者，不先释放再重新竞争。 */
-async function limited<T>(work: () => Promise<T>): Promise<T> {
+/** 图片缩放和视频取帧共用并发上限。优先将名额交给另一类预览，避免整批大图阻塞后面的取帧。 */
+export async function limited<T>(kind: PreviewKind, work: () => Promise<T>): Promise<T> {
   if (active < PARALLEL) active += 1
-  else await new Promise<void>((resolve) => waiting.push(resolve))
+  else await new Promise<void>((resolve) => waiting[kind].push(resolve))
   try {
     return await work()
   } finally {
-    const next = waiting.shift()
+    const other = kind === 'image' ? 'video' : 'image'
+    const next = waiting[other].shift() ?? waiting[kind].shift()
     if (next) next()
     else active -= 1
   }
@@ -79,7 +79,7 @@ export function decodeImage(
   box: DecodeBox,
   signal?: AbortSignal,
 ): Promise<ImageBitmap> {
-  return limited(async () => {
+  return limited('image', async () => {
     signal?.throwIfAborted()
     const res = await fetch(scaledFileUrl(url, Math.max(box.w, box.h)), signal ? { signal } : {})
     if (!res.ok) throw new Error(`图片读取失败：${res.status}`)
@@ -92,21 +92,21 @@ export function decodeImage(
 }
 
 /**
- * 取视频开头一帧并等比缩小到填满 `box` 所需的宽度，与时长一起返回。`url` 为视频文件的直链：载入的是服务端裁出的帧片段
- * （`frameFileUrl`），不是原视频；原视频经浏览器缓冲，WebKit 取一帧即下载数 MB。
+ * 取卡片封面或时间线入点画面并等比缩小到填满 `box` 所需的宽度，同时返回时长与原画面比例。
  */
 export function decodeVideo(
   url: string,
   box: DecodeBox,
   signal?: AbortSignal,
-): Promise<{ bitmap: ImageBitmap; duration: number }> {
-  return limited(async () => {
+  at = POSTER_AT,
+): Promise<{ bitmap: ImageBitmap; duration: number; ratio: number }> {
+  return limited('video', async () => {
     signal?.throwIfAborted()
-    const video = await seekVideo(frameFileUrl(url, POSTER_AT), POSTER_AT)
+    const video = await seekPreview(url, at, signal)
     try {
       const natural = { w: video.videoWidth, h: video.videoHeight }
       const bitmap = await shrink(video, video.videoWidth, coverWidth(box, natural))
-      return { bitmap, duration: video.duration }
+      return { bitmap, duration: video.duration, ratio: natural.w / natural.h }
     } finally {
       releaseVideo(video)
     }
@@ -115,7 +115,7 @@ export function decodeVideo(
 
 /** 取 Art 页面的封面（`artPoster`，按地址缓存）并等比缩小到填满 `box` 所需的宽度。 */
 export function decodeArt(url: string, box: DecodeBox, signal?: AbortSignal): Promise<ImageBitmap> {
-  return limited(async () => {
+  return limited('image', async () => {
     signal?.throwIfAborted()
     const full = await createImageBitmap(await artPoster(url))
     const small = await shrink(full, full.width, coverWidth(box, { w: full.width, h: full.height }))
@@ -149,28 +149,32 @@ export function Bitmap(props: {
   // 地址与类别经 memo 取值：`props.src` 的取值依赖整个画布文档，不经 memo 隔离时，画布上任何一处修改都会触发重新解码。
   const src = createMemo(() => props.src)
   const kind = createMemo(() => props.kind ?? 'image')
-  let held = { src: '', tier: 0 }
   let painted: { url: string; tier: number; aspect: number; kind: string } | undefined
   // 宽高比单独计算并取到千分位：缩放只改变框的大小、不改变比例，解码只随档位与比例重新执行；
   // 不取整时宽高各乘缩放后再相除，末位误差会使每次缩放都重新解码。
   const aspect = createMemo(() => Math.round((props.width / props.height) * 1000) / 1000)
-  const tier = createMemo(() => {
-    if (props.visible === false) return 0
-    const need = tierOf(Math.max(props.width, props.height))
-    if (held.src !== src() || need > held.tier) held = { src: src(), tier: need }
-    return held.tier
-  })
+  const tier = createMemo(() =>
+    props.visible === false ? 0 : tierOf(Math.max(props.width, props.height)),
+  )
+  // 只复用已绘制的档位。首次适配前的临时比例不参与解码，平移离开预加载区后释放像素缓冲。
+  const clear = () => {
+    if (!painted) return
+    canvas.width = 0
+    canvas.height = 0
+    painted = undefined
+  }
+  onCleanup(clear)
   createEffect(() => {
     const url = src()
     const long = tier()
-    if (!long) return
+    if (!long) return clear()
     const r = aspect()
     const box = r >= 1 ? { w: long, h: long / r } : { w: long * r, h: long }
     const k = kind()
     if (
       painted?.url === url &&
       painted.kind === k &&
-      painted.tier === long &&
+      painted.tier >= long &&
       painted.aspect === r
     ) {
       setFailed(false)
@@ -208,7 +212,13 @@ export function Bitmap(props: {
   })
   return (
     <>
-      <canvas ref={canvas} class="canvas-bitmap" classList={{ failed: failed() }} />
+      <canvas
+        ref={canvas}
+        width={0}
+        height={0}
+        class="canvas-bitmap"
+        classList={{ failed: failed() }}
+      />
       <Show when={failed()}>
         <span class="canvas-bitmap-failed">
           <Show

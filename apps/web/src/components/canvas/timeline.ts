@@ -9,12 +9,12 @@
 import type { CanvasClip } from '@qywork/core'
 import { type Accessor, createSignal, onCleanup } from 'solid-js'
 import { sessionSignal } from '../../lib/session.ts'
-import { type VideoMeta, videoMeta } from './frame.ts'
+import { releaseVideo, type VideoMeta, videoMeta } from './frame.ts'
 
 /** 片段最短 0.1 秒：更短的段在轨道上无法选中，导出也不足 3 帧。 */
 export const MIN_CLIP = 0.1
 
-/** 源视频的元数据按地址缓存：裁剪出点的上限、新片段的整段长度、预览画框的比例都依赖它。无法读取时各项为 0。 */
+/** 源视频的元数据按地址缓存：用于裁剪出点的上限与新片段的整段长度。无法读取时各项为 0。 */
 const metas = new Map<string, Promise<VideoMeta>>()
 export function metaOf(url: string): Promise<VideoMeta> {
   let m = metas.get(url)
@@ -215,27 +215,13 @@ function createSession(id: string): { session: TimelineSession; dispose(): void 
     const v = document.createElement('video')
     v.playsInline = true
     v.preload = 'auto'
+    v.style.visibility = 'hidden'
     preview.append(v)
     return v
   })
   let urls: string[] = []
   let clips: CanvasClip[] = []
   let key = ''
-  /** 预览画框的比例取第一段：导出的成片按第一段确定尺寸，其余段在画框中等比缩放并留边。 */
-  let framed = ''
-  const frameTo = (url: string | undefined) => {
-    if (url === framed) return
-    framed = url ?? ''
-    if (!url) {
-      preview.style.removeProperty('--tl-ratio')
-      return
-    }
-    void metaOf(url).then(({ width, height }) => {
-      if (framed === url && width && height) {
-        preview.style.setProperty('--tl-ratio', String(width / height))
-      }
-    })
-  }
   let active = 0
   /** 两个视频元素各自载入的段序号；-1 表示空。 */
   const holds = [-1, -1]
@@ -276,8 +262,10 @@ function createSession(id: string): { session: TimelineSession; dispose(): void 
     const c = clips[at.index]!
     load(active, at.index, Math.min(at.source, c.out - LAST_FRAME))
     show(active)
-    preload(at.index + 1)
-    if (playing()) play(videos[active]!)
+    if (playing()) {
+      play(videos[active]!)
+      preload(at.index + 1)
+    }
   }
   const tick = () => {
     const index = holds[active]!
@@ -330,22 +318,27 @@ function createSession(id: string): { session: TimelineSession; dispose(): void 
       setFailed(false)
       urls = nextUrls
       clips = nextClips
-      frameTo(urls[0])
-      holds[0] = -1
-      holds[1] = -1
+      // 静止的时间线只绘制入点封面。播放或手动定位后才需要源视频。
+      for (const [slot, v] of videos.entries()) {
+        if (holds[slot] === -1 || (slot === active && clips.length)) continue
+        releaseVideo(v)
+        holds[slot] = -1
+        v.style.visibility = 'hidden'
+      }
       const sel = selected()
       if (sel !== null && sel >= clips.length) setSelected(null)
-      if (clips.length) seek(playhead())
+      if (holds[active] !== -1) seek(playhead())
       else setPlayhead(0)
     },
     seek,
     toggle() {
       if (playing()) return pause()
       if (!clips.length) return
-      if (playhead() >= totalOf(clips) - LAST_FRAME) seek(0)
+      if (holds[active] === -1 || playhead() >= totalOf(clips) - LAST_FRAME) seek(0)
       setFailed(false)
       setPlaying(true)
       play(videos[active]!)
+      preload(holds[active]! + 1)
       raf = requestAnimationFrame(tick)
     },
     pause,
@@ -354,10 +347,7 @@ function createSession(id: string): { session: TimelineSession; dispose(): void 
     session,
     dispose() {
       pause()
-      for (const v of videos) {
-        v.removeAttribute('src')
-        v.load()
-      }
+      for (const v of videos) releaseVideo(v)
       preview.remove()
     },
   }

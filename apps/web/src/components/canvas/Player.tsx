@@ -15,7 +15,7 @@ import {
 } from 'solid-js'
 import { sessionSignal } from '../../lib/session.ts'
 import { IconAudio, IconPause, IconPlay, IconVolume, IconVolumeOff } from '../Icons.tsx'
-import { drawFilmstrip, frameTime } from './frame.ts'
+import { drawFilmstrip, frameTime, releaseVideo } from './frame.ts'
 
 /** `mm:ss`。 */
 export function clock(ms: number): string {
@@ -62,7 +62,10 @@ export function VideoPlayer(props: {
     setAt(video.currentTime)
     raf = requestAnimationFrame(follow)
   }
-  onCleanup(() => cancelAnimationFrame(raf))
+  onCleanup(() => {
+    cancelAnimationFrame(raf)
+    releaseVideo(video)
+  })
   const player: PlayerHandle = {
     src: props.src,
     at,

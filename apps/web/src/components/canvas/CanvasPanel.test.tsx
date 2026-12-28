@@ -560,6 +560,45 @@ describe('画布：节点操作', () => {
     expect(fetched.slice(start)).toHaveLength(2)
   })
 
+  test('大量图片等待缩放时视频可在首个空闲名额取帧，预览总并发不增加', async () => {
+    const { limited } = await import('./Bitmap.tsx')
+    const order: string[] = []
+    const release: (() => void)[] = []
+    const images = Array.from({ length: 8 }, (_, i) =>
+      limited('image', async () => {
+        order.push(`image${i}`)
+        if (i < 4) await new Promise<void>((resolve) => release.push(resolve))
+      }),
+    )
+    const frame = limited('video', async () => {
+      order.push('video')
+    })
+    try {
+      expect(order).toHaveLength(4)
+      release[0]!()
+      await nextTurn()
+      expect(order[4]).toBe('video')
+    } finally {
+      for (const end of release) end()
+      await Promise.all([...images, frame])
+    }
+    expect(order.slice(5)).toEqual(['image4', 'image5', 'image6', 'image7'])
+  })
+
+  test('首次适配按最终比例请求缩略图，不保留初始放大档位', async () => {
+    const start = fetched.length
+    const { host } = await mount(FILES)
+    resize(host.querySelector<HTMLElement>('.canvas-stage')!, 380, 800)
+    await waitFor(
+      () => fetched.length >= start + 2,
+      () => JSON.stringify(fetched.slice(start)),
+    )
+    expect(fetched.slice(start).map((url) => new URL(url).searchParams.get('w'))).toEqual([
+      '256',
+      '256',
+    ])
+  })
+
   test('首次适配等待画布区测得尺寸，测得后全部节点位于画布区内', async () => {
     const { host, server } = await mount(FILES)
     const stage = host.querySelector<HTMLElement>('.canvas-stage')!
@@ -591,7 +630,13 @@ describe('画布：节点操作', () => {
       () => !!video.querySelector('video') && !!video.querySelector('.canvas-player'),
       () => video.innerHTML,
     )
-    expect(video.querySelector('video')!.hasAttribute('controls')).toBe(false)
+    const player = video.querySelector('video')!
+    expect(player.hasAttribute('controls')).toBe(false)
+    const stage = host.querySelector('.canvas-stage')!
+    pointer(stage, 'pointerdown', 420, 320)
+    pointer(stage, 'pointerup', 420, 320)
+    expect(player.hasAttribute('src')).toBe(false)
+    expect(video.querySelector('video')).toBeNull()
   })
 
   /**
@@ -6490,7 +6535,7 @@ describe('画布：纯函数与标签页', () => {
 
 describe('画布：时间线', () => {
   /** happy-dom 不解码视频：任何 `<video>` 设置地址后即报告时长 `seconds`。 */
-  function fakeDurations(seconds: number): () => void {
+  function fakeDurations(seconds: number, opened?: HTMLVideoElement[]): () => void {
     const proto = HTMLVideoElement.prototype
     const src = Object.getOwnPropertyDescriptor(proto, 'src')
     const duration = Object.getOwnPropertyDescriptor(proto, 'duration')
@@ -6502,6 +6547,7 @@ describe('画布：时间线', () => {
       },
       set(this: HTMLVideoElement, value: string) {
         this.setAttribute('src', value)
+        opened?.push(this)
         setTimeout(() => this.dispatchEvent(new Event('loadedmetadata')))
       },
     })
@@ -6526,6 +6572,100 @@ describe('画布：时间线', () => {
     },
     { op: 'add_file', ref: '$v', path: 'clip.mp4', x: 0, y: 500 },
   ]
+
+  test('从第零秒预览时复用封面片段，播放头仍定位在第零秒', async () => {
+    const { seekPreview } = await import('./frame.ts')
+    const opened: HTMLVideoElement[] = []
+    const restoreVideo = fakeDurations(6, opened)
+    const ac = new AbortController()
+    try {
+      const pending = seekPreview('http://localhost/api/files/raw?path=clip.mp4&v=5', 0, ac.signal)
+      const video = opened[0]!
+      expect(new URL(video.src).searchParams.get('frame')).toBe('0.1')
+      video.currentTime = 2
+      await nextTurn()
+      expect(video.currentTime).toBe(0)
+      ac.abort()
+      await expect(pending).rejects.toHaveProperty('name', 'AbortError')
+      expect(video.hasAttribute('src')).toBe(false)
+    } finally {
+      ac.abort()
+      restoreVideo()
+    }
+  })
+
+  test('时间线移入视口只取预览帧，定位只加载当前段，播放时再预载下一段', async () => {
+    const store = await import('../../lib/store/index.ts')
+    const { writeSession } = await import('../../lib/session.ts')
+    const key = `qywork.canvas:${store.workspace()?.id ?? ''}:${store.state.activeConversation ?? ''}:board.canvas.json`
+    writeSession(`${key}.z`, 1)
+    const start = fetched.length
+    const opened: HTMLVideoElement[] = []
+    const restoreVideo = fakeDurations(6, opened)
+    const context = spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(((
+      type: string,
+    ) => (type === '2d' ? {} : null)) as unknown as HTMLCanvasElement['getContext'])
+    try {
+      const { host, refs } = await mount([
+        {
+          op: 'add_timeline',
+          ref: '$t',
+          x: 3000,
+          y: 0,
+          clips: [
+            { path: 'one.mp4', in: 1, out: 4 },
+            { path: 'two.mp4', in: 0, out: 3 },
+          ],
+        },
+        FILES[0]!,
+      ])
+      const stage = host.querySelector<HTMLElement>('.canvas-stage')!
+      resize(stage, 800, 600)
+      const tl = node(host, refs.$t!)
+      const sources = () =>
+        [...tl.querySelectorAll<HTMLVideoElement>('video[src]')].map((v) => v.src)
+      const frames = () => opened.map((video) => new URL(video.src).searchParams.get('frame'))
+      await waitFor(
+        () => fetched.length > start,
+        () => '等待可见图片',
+      )
+      expect(frames()).toEqual([])
+      expect(sources()).toEqual([])
+      stage.dispatchEvent(new WheelEvent('wheel', { deltaX: 3000, bubbles: true }))
+      await waitFor(
+        () => opened.length === 3,
+        () => JSON.stringify(frames()),
+      )
+      expect(frames().sort()).toEqual(['0.1', '1', '1.1'])
+      stage.dispatchEvent(new WheelEvent('wheel', { deltaX: -3000, bubbles: true }))
+      await nextTurn()
+      expect(opened.every((v) => !v.hasAttribute('src'))).toBe(true)
+      expect(tl.querySelector('.missing')).toBeNull()
+      stage.dispatchEvent(new WheelEvent('wheel', { deltaX: 3000, bubbles: true }))
+      expect(sources()).toEqual([])
+      const { sessionOf } = await import('./timeline.ts')
+      const session = sessionOf(refs.$t!)!
+      session.seek(0.5)
+      expect(sources()).toHaveLength(1)
+      expect(sources()[0]).toContain('one.mp4')
+      const active = tl.querySelector<HTMLVideoElement>('video[src]')!
+      expect(active.currentTime).toBe(1.5)
+      active.play = () => Promise.resolve()
+      session.toggle()
+      expect(sources()[1]).toContain('two.mp4')
+      session.pause()
+      const urls = sources()
+      const assignments = opened.length
+      session.sync(urls, [{ path: 'one.mp4', in: 1, out: 3 }], false)
+      expect(sources()).toEqual([urls[0]!])
+      expect(opened.length).toBe(assignments)
+      session.sync([], [], false)
+      expect(sources()).toEqual([])
+    } finally {
+      context.mockRestore()
+      restoreVideo()
+    }
+  })
 
   test('左侧工具条新建时间线：发送 add_timeline 并选中该时间线；空轨道只有「添加视频」', async () => {
     const { host, server } = await mount(FILES)

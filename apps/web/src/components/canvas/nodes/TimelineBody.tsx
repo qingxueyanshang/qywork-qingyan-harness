@@ -12,6 +12,7 @@ export function TimelineBody(p: { node: CanvasTimelineNode }) {
     <Timeline
       node={p.node}
       mode="node"
+      visible={canvas.inView(p.node.id)}
       showPreview={canvas.fullscreen() !== p.node.id}
       urlOf={(path) => fileUrlOf(canvas.view(), path)}
       exporting={canvas.exports()[p.node.id] ?? null}

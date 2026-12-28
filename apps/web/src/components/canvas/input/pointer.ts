@@ -107,8 +107,7 @@ export const onPointerMove = (canvas: CanvasController, e: PointerEvent) => {
     return
   }
   if (d.mode === 'pan') {
-    canvas.setPx(d.px + e.clientX - d.sx)
-    canvas.setPy(d.py + e.clientY - d.sy)
+    canvas.setViewport(d.px + e.clientX - d.sx, d.py + e.clientY - d.sy)
     return
   }
   if (d.mode === 'move') {
@@ -187,8 +186,7 @@ export const pressContext = (
     canvas.setGuides([])
     canvas.setClipTarget(null)
   } else {
-    canvas.setPx(d.px)
-    canvas.setPy(d.py)
+    canvas.setViewport(d.px, d.py)
   }
   canvas.stage.classList.remove('grabbing')
   openContext(canvas, contextOf(target), x, y)
@@ -346,11 +344,9 @@ export const onWheel = (canvas: CanvasController, e: WheelEvent) => {
   const my = e.clientY - r.top
   if (e.ctrlKey || e.metaKey) {
     const nz = Math.min(3, Math.max(0.1, canvas.z() * Math.exp(-e.deltaY * 0.0015)))
-    canvas.setPx(mx - (mx - canvas.px()) * (nz / canvas.z()))
-    canvas.setPy(my - (my - canvas.py()) * (nz / canvas.z()))
-    canvas.setZ(nz)
+    const ratio = nz / canvas.z()
+    canvas.setViewport(mx - (mx - canvas.px()) * ratio, my - (my - canvas.py()) * ratio, nz)
   } else {
-    canvas.setPx(canvas.px() - e.deltaX)
-    canvas.setPy(canvas.py() - e.deltaY)
+    canvas.setViewport(canvas.px() - e.deltaX, canvas.py() - e.deltaY)
   }
 }

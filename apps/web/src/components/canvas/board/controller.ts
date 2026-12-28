@@ -6,7 +6,7 @@
  * 非响应式的字段（`stage`、`drag` 等）是本函数内的局部变量，经 get/set 暴露，控制器内部直接读写局部变量。
  */
 import type { CanvasExcerpt, CanvasNode, CanvasOp, CanvasView } from '@qywork/core'
-import { createEffect, createMemo, createSignal, on, onCleanup, untrack } from 'solid-js'
+import { batch, createEffect, createMemo, createSignal, on, onCleanup, untrack } from 'solid-js'
 import { createMutable } from 'solid-js/store'
 import { readSession, SET_CODEC, type SessionCodec, sessionSignal } from '../../../lib/session.ts'
 import {
@@ -467,13 +467,20 @@ export function createCanvasController(props: { path: string; active: boolean })
     return { x: (clientX - r.left - px()) / z(), y: (clientY - r.top - py()) / z() }
   }
 
+  /** 一次手势只发布一个视口，避免按中间坐标卸载和重建预览。 */
+  const setViewport = (x: number, y: number, scale?: number) => {
+    batch(() => {
+      setPx(x)
+      setPy(y)
+      if (scale !== undefined) setZ(scale)
+    })
+  }
+
   /** 使 `list`（缺省为全部节点）整体位于视野内。 */
   const fit = (animate: boolean, list: CanvasNode[] = nodes()) => {
     const { w, h } = size()
     if (!list.length) {
-      setZ(1)
-      setPx(w / 2)
-      setPy(h / 2)
+      setViewport(w / 2, h / 2, 1)
       return
     }
     const minX = Math.min(...list.map((n) => n.x)) - 40
@@ -490,9 +497,7 @@ export function createCanvasController(props: { path: string; active: boolean })
       py: (h - (maxY - minY) * nz) / 2 - minY * nz,
     }
     if (!animate || matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      setZ(target.z)
-      setPx(target.px)
-      setPy(target.py)
+      setViewport(target.px, target.py, target.z)
       return
     }
     const from = { z: z(), px: px(), py: py() }
@@ -501,9 +506,11 @@ export function createCanvasController(props: { path: string; active: boolean })
     const step = (t: number) => {
       if (owner !== key()) return
       const k = 1 - (1 - Math.min(1, (t - t0) / 180)) ** 3
-      setZ(from.z + (target.z - from.z) * k)
-      setPx(from.px + (target.px - from.px) * k)
-      setPy(from.py + (target.py - from.py) * k)
+      setViewport(
+        from.px + (target.px - from.px) * k,
+        from.py + (target.py - from.py) * k,
+        from.z + (target.z - from.z) * k,
+      )
       if (k < 1) requestAnimationFrame(step)
     }
     requestAnimationFrame(step)
@@ -521,9 +528,7 @@ export function createCanvasController(props: { path: string; active: boolean })
   const zoomAt = (next: number) => {
     const nz = Math.min(3, Math.max(0.1, next))
     const { w, h } = size()
-    setPx(w / 2 - (w / 2 - px()) * (nz / z()))
-    setPy(h / 2 - (h / 2 - py()) * (nz / z()))
-    setZ(nz)
+    setViewport(w / 2 - (w / 2 - px()) * (nz / z()), h / 2 - (h / 2 - py()) * (nz / z()), nz)
   }
 
   /** 视野中央在画布坐标中的位置。 */
@@ -641,11 +646,9 @@ export function createCanvasController(props: { path: string; active: boolean })
     fault,
     setFault,
     z,
-    setZ,
     px,
-    setPx,
     py,
-    setPy,
+    setViewport,
     size,
     inView,
     setSize,

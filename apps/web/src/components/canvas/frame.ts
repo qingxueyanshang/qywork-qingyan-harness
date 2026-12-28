@@ -6,6 +6,11 @@
  * 绘制到 `<canvas>` 后画布不被污染，`toBlob` 才能导出；不设置时画布被跨源污染，导出直接抛错。
  */
 
+import { frameFileUrl } from '../../lib/client.ts'
+
+/** 视频卡片的封面时刻（秒）：第 0 秒常为黑帧。 */
+export const POSTER_AT = 0.1
+
 /**
  * 截取的时刻：限定在 `[0, duration - 1/30]` 秒。定位到恰好 `duration` 时常无法解码出画面或得到黑帧。
  */
@@ -13,36 +18,44 @@ export function frameTime(at: number, duration: number): number {
   return Math.min(Math.max(0, at), Math.max(0, duration - 1 / 30))
 }
 
-function once(target: HTMLVideoElement, event: string): Promise<void> {
+function once(target: HTMLVideoElement, event: string, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    const done = () => {
-      target.removeEventListener(event, done)
-      target.removeEventListener('error', fail)
-      resolve()
+    signal?.throwIfAborted()
+    const finish = (e: Event) => {
+      target.removeEventListener(event, finish)
+      target.removeEventListener('error', finish)
+      signal?.removeEventListener('abort', finish)
+      if (e.type === event) resolve()
+      else reject(signal?.reason ?? new Error('视频加载失败'))
     }
-    const fail = () => {
-      target.removeEventListener(event, done)
-      target.removeEventListener('error', fail)
-      reject(new Error('视频加载失败'))
-    }
-    target.addEventListener(event, done)
-    target.addEventListener('error', fail)
+    target.addEventListener(event, finish)
+    target.addEventListener('error', finish)
+    signal?.addEventListener('abort', finish)
   })
+}
+
+/** MP4 与 MOV 仅载入服务端裁出的帧片段。WebM 与 MKV 没有对应的样本表，由浏览器按需读取。 */
+export function seekPreview(src: string, at: number, signal?: AbortSignal) {
+  const path = new URL(src, location.href).searchParams.get('path') ?? ''
+  // 部分解码器不能输出仅含一个样本的首帧。入点在封面之前时复用封面片段，仍按实际入点定位。
+  const url = /\.(webm|mkv)$/i.test(path) ? src : frameFileUrl(src, Math.max(POSTER_AT, at))
+  return seekVideo(url, at, signal)
 }
 
 /**
  * 载入视频并定位到指定时刻，返回停在该帧上的视频元素。
  * 使用后必须调用 `releaseVideo`：不释放时解码器一直被占用。
  */
-export async function seekVideo(src: string, at: number): Promise<HTMLVideoElement> {
+async function seekVideo(src: string, at: number, signal?: AbortSignal): Promise<HTMLVideoElement> {
+  signal?.throwIfAborted()
   const video = document.createElement('video')
   video.crossOrigin = 'anonymous'
   video.muted = true
   video.preload = 'auto'
   video.src = src
   try {
-    await once(video, 'loadedmetadata')
-    await seekTo(video, at)
+    await once(video, 'loadedmetadata', signal)
+    await seekTo(video, at, signal)
     return video
   } catch (e) {
     releaseVideo(video)
@@ -55,16 +68,25 @@ export async function seekVideo(src: string, at: number): Promise<HTMLVideoEleme
  * 不要只等待 `seeked`：解码器延后输出帧时它先于画面到达，此时 `drawImage` 绘制出空白、`createImageBitmap`
  * 报告「图像源不可用」。呈现回调必须在定位前注册：定位前后位置相同时不会再次呈现，但此时画面已存在，探测一次即可通过。
  */
-async function seekTo(video: HTMLVideoElement, at: number): Promise<void> {
-  const presented = new Promise<void>((resolve, reject) => {
-    video.requestVideoFrameCallback(() => resolve())
-    video.addEventListener('error', () => reject(new Error('视频加载失败')), { once: true })
+async function seekTo(video: HTMLVideoElement, at: number, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted()
+  let presented = false
+  const id = video.requestVideoFrameCallback?.(() => {
+    presented = true
+    video.dispatchEvent(new Event('framepresented'))
   })
-  presented.catch(() => {})
-  const seeked = once(video, 'seeked')
-  video.currentTime = frameTime(at, video.duration || 0)
-  await seeked
-  if (!(await drawable(video))) await presented
+  try {
+    const seeked = once(video, 'seeked', signal)
+    video.currentTime = frameTime(at, video.duration || 0)
+    await seeked
+    if (id === undefined) {
+      if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA)
+        await once(video, 'loadeddata', signal)
+    } else if (!(await drawable(video)) && !presented) await once(video, 'framepresented', signal)
+    signal?.throwIfAborted()
+  } finally {
+    if (id !== undefined) video.cancelVideoFrameCallback(id)
+  }
 }
 
 /** 当前画面是否可绘制：读取左上角 1×1 像素检测一次。 */
@@ -125,9 +147,8 @@ export async function videoMeta(src: string): Promise<VideoMeta> {
 }
 
 /**
- * 在 `canvas` 上从左到右排列一行帧：格数取按视频比例铺满所需的数量，第 i 格取第 i 段时长的中点，
- * 格比视频窄时从画面中间截取。`range` 限定取帧的时间段（秒），缺省为整段。
- * 用一个临时视频元素逐格定位；`signal` 中止后不再定位，元素随即释放。
+ * 轨道按片段范围取帧，第一格取入点附近的画面，与视频卡共用封面。取帧工具已打开源视频，按整段逐格定位。
+ * 格数按视频比例确定，格比视频窄时从画面中间截取。
  */
 export async function drawFilmstrip(
   src: string,
@@ -137,7 +158,8 @@ export async function drawFilmstrip(
 ): Promise<void> {
   const ctx = canvas.getContext('2d')
   if (!ctx || !canvas.width || !canvas.height) return
-  const video = await seekVideo(src, 0)
+  const first = range ? Math.min(range.from + POSTER_AT, (range.from + range.to) / 2) : 0
+  let video = range ? await seekPreview(src, first, signal) : await seekVideo(src, 0, signal)
   try {
     const { videoWidth: vw, videoHeight: vh, duration } = video
     if (!vw || !vh) return
@@ -147,7 +169,12 @@ export async function drawFilmstrip(
     const cell = canvas.width / count
     const sw = Math.min(vw, (vh * cell) / canvas.height)
     for (let i = 0; i < count && !signal.aborted; i++) {
-      await seekTo(video, from + ((i + 0.5) / count) * span)
+      const at = from + ((i + 0.5) / count) * span
+      if (!range || video.getAttribute('src') === src) await seekTo(video, at, signal)
+      else if (i > 0) {
+        releaseVideo(video)
+        video = await seekPreview(src, at, signal)
+      }
       ctx.drawImage(video, (vw - sw) / 2, 0, sw, vh, i * cell, 0, cell, canvas.height)
     }
   } finally {

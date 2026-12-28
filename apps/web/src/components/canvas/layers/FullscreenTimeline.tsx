@@ -23,6 +23,7 @@ export function FullscreenTimeline() {
             <Timeline
               node={n()}
               mode="full"
+              visible={canvas.props.active}
               showPreview={true}
               urlOf={(path) => fileUrlOf(canvas.view(), path)}
               exporting={canvas.exports()[n().id] ?? null}

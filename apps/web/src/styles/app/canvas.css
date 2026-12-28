@@ -860,12 +860,14 @@
   border-radius: var(--r-sm);
   background: var(--media-black);
 }
+.canvas-tl-screen > canvas,
 .canvas-tl-screen > video {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   object-fit: contain;
+  background: var(--media-black);
 }
 .canvas-tl-tracks {
   flex: none;

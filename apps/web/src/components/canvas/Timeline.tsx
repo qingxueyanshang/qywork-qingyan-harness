@@ -33,6 +33,7 @@ import {
   IconVolumeOff,
   IconX,
 } from '../Icons.tsx'
+import { decodeVideo, limited, paint } from './Bitmap.tsx'
 import { drawFilmstrip } from './frame.ts'
 import { clock } from './Player.tsx'
 import {
@@ -69,6 +70,7 @@ function clockTenths(seconds: number): string {
 export interface TimelineProps {
   node: CanvasTimelineNode
   mode: 'node' | 'full'
+  visible: boolean
   /** 预览挂载在此处：全屏打开时节点把预览让给全屏视图。 */
   showPreview: boolean
   urlOf: (path: string) => string
@@ -135,6 +137,40 @@ export function Timeline(props: TimelineProps) {
   createEffect(() => {
     const el = view()
     if (props.showPreview && props.node.clips.length && el) el.append(session.preview)
+  })
+  const visible = createMemo(() => props.visible && props.showPreview)
+  const firstUrl = createMemo(() => {
+    const first = props.node.clips[0]
+    return first ? props.urlOf(first.path) : ''
+  })
+  const firstIn = createMemo(() => props.node.clips[0]?.in ?? 0)
+  // 画框比例取第一段，与导出一致。封面在播放器下方，定位和播放时由视频覆盖。
+  createEffect(() => {
+    const url = firstUrl()
+    if (!visible() || !url) return
+    const at = firstIn()
+    const ac = new AbortController()
+    const cover = document.createElement('canvas')
+    const timer = setTimeout(() => {
+      const w = session.preview.clientWidth * window.devicePixelRatio
+      void decodeVideo(url, { w, h: 0 }, ac.signal, at).then(
+        ({ bitmap, ratio }) => {
+          if (ac.signal.aborted) return bitmap.close()
+          session.preview.style.setProperty('--tl-ratio', String(ratio))
+          paint(cover, bitmap)
+          session.preview.prepend(cover)
+        },
+        () => {
+          if (!ac.signal.aborted) session.preview.style.removeProperty('--tl-ratio')
+        },
+      )
+    }, 150)
+    onCleanup(() => {
+      clearTimeout(timer)
+      ac.abort()
+      cover.remove()
+      cover.width = 0
+    })
   })
   const timeAtClient = (clientX: number) => timeAt(clientX)
   createEffect(() => {
@@ -464,6 +500,7 @@ export function Timeline(props: TimelineProps) {
                   {(clip, i) => (
                     <ClipBlock
                       clip={clip()}
+                      visible={visible()}
                       url={props.urlOf(clip().path)}
                       left={starts()[i]! * pps() + (moving()?.index === i ? moving()!.dx : 0)}
                       width={lengthOf(clip()) * pps()}
@@ -520,6 +557,7 @@ export function Timeline(props: TimelineProps) {
 
 /** 轨道上的一段：宽度按时长确定，内部绘制该段的帧缩略图，两端可拖动裁剪。 */
 function ClipBlock(props: {
+  visible: boolean
   clip: CanvasClip
   url: string
   left: number
@@ -535,6 +573,7 @@ function ClipBlock(props: {
 }) {
   const [missing, setMissing] = createSignal(false)
   let canvas!: HTMLCanvasElement
+  let painted = ''
   // 缩略图只在地址、入点出点或宽度（取 8 的倍数）变化时重绘；拖动裁剪时块被拉伸，松开指针提交后才重绘。
   const key = createMemo(() =>
     JSON.stringify([
@@ -545,32 +584,46 @@ function ClipBlock(props: {
     ]),
   )
   createEffect(
-    on(key, (k) => {
-      const [url, from, to] = JSON.parse(k) as [string, number, number, number]
-      const ac = new AbortController()
-      // 先绘制到另一块画布上，完成后再复制过来：直接修改宽度会清空画布，取帧期间块为空白。
-      const timer = setTimeout(() => {
-        // 块高在节点中与全屏中不同，按块在页面上的实际宽高计算。
-        const size = thumbCanvas(canvas.clientWidth, canvas.clientHeight)
-        const next = document.createElement('canvas')
-        next.width = size.width
-        next.height = size.height
-        drawFilmstrip(url, next, ac.signal, { from, to }).then(
-          () => {
-            if (ac.signal.aborted) return
-            canvas.width = next.width
-            canvas.height = next.height
-            canvas.getContext('2d')?.drawImage(next, 0, 0)
-            setMissing(false)
-          },
-          () => setMissing(true),
-        )
-      }, 150)
-      onCleanup(() => {
-        clearTimeout(timer)
-        ac.abort()
-      })
-    }),
+    on(
+      () => props.visible && key(),
+      (k) => {
+        if (!k) return
+        if (k === painted) {
+          setMissing(false)
+          return
+        }
+        const [url, from, to] = JSON.parse(k) as [string, number, number, number]
+        const ac = new AbortController()
+        // 先绘制到另一块画布上，完成后再复制过来：直接修改宽度会清空画布，取帧期间块为空白。
+        const timer = setTimeout(() => {
+          // 块高在节点中与全屏中不同，按块在页面上的实际宽高计算。
+          const size = thumbCanvas(canvas.clientWidth, canvas.clientHeight)
+          const next = document.createElement('canvas')
+          next.width = size.width
+          next.height = size.height
+          limited('video', () => {
+            ac.signal.throwIfAborted()
+            return drawFilmstrip(url, next, ac.signal, { from, to })
+          }).then(
+            () => {
+              if (ac.signal.aborted) return
+              canvas.width = next.width
+              canvas.height = next.height
+              canvas.getContext('2d')?.drawImage(next, 0, 0)
+              painted = k
+              setMissing(false)
+            },
+            () => {
+              if (!ac.signal.aborted) setMissing(true)
+            },
+          )
+        }, 150)
+        onCleanup(() => {
+          clearTimeout(timer)
+          ac.abort()
+        })
+      },
+    ),
   )
   return (
     <button
@@ -595,7 +648,7 @@ function ClipBlock(props: {
         if (e.detail === 0) props.onSelect()
       }}
     >
-      <canvas ref={canvas} />
+      <canvas ref={canvas} width={0} height={0} />
       <Show when={missing()}>
         <span class="canvas-tl-missing">缺失</span>
       </Show>

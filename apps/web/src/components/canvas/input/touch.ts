@@ -42,9 +42,7 @@ export function touchMove(canvas: CanvasController, e: PointerEvent): boolean {
   const mx = (a.x + b.x) / 2 - r.left
   const my = (a.y + b.y) / 2 - r.top
   const nz = Math.min(3, Math.max(0.1, (d.z * Math.hypot(a.x - b.x, a.y - b.y)) / d.dist))
-  canvas.setPx(mx - (d.mx - d.px) * (nz / d.z))
-  canvas.setPy(my - (d.my - d.py) * (nz / d.z))
-  canvas.setZ(nz)
+  canvas.setViewport(mx - (d.mx - d.px) * (nz / d.z), my - (d.my - d.py) * (nz / d.z), nz)
   return true
 }
 
