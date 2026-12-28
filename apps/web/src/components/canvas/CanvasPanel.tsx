@@ -12,7 +12,7 @@
  */
 
 import { GENERATE_OUTPUTS } from '@qywork/core'
-import { For, onCleanup, onMount, Show } from 'solid-js'
+import { For, Index, onCleanup, onMount, Show } from 'solid-js'
 import { Portal } from 'solid-js/web'
 import { composing } from '../../lib/input/composing.ts'
 import { attachLongPress } from '../../lib/long-press.ts'
@@ -88,7 +88,7 @@ export default function CanvasPanel(props: { path: string; active: boolean }) {
         onPointerUp={(e) => onPointerUp(canvas, e)}
         onPointerCancel={(e) => onPointerUp(canvas, e)}
         onPointerLeave={() => {
-          if (!canvas.drag) canvas.pointerAt = null
+          if (!canvas.drag) canvas.pointerClient = null
         }}
         onDragOver={onDragOver}
         onDrop={(e) => onDrop(canvas, e)}
@@ -126,9 +126,9 @@ export default function CanvasPanel(props: { path: string; active: boolean }) {
                 return <path class="canvas-edge-draft" d={d()} />
               }}
             </Show>
-            <For each={canvas.guides()}>
-              {(g) => <line class="canvas-guide" x1={g.x1} y1={g.y1} x2={g.x2} y2={g.y2} />}
-            </For>
+            <Index each={canvas.guides()}>
+              {(g) => <line class="canvas-guide" x1={g().x1} y1={g().y1} x2={g().x2} y2={g().y2} />}
+            </Index>
           </EdgeLayer>
           <FlowLayer
             edges={canvas.edgePaths().filter((e) => e.live)}

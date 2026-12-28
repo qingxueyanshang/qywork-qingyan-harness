@@ -163,6 +163,10 @@
 .canvas-node {
   position: absolute;
 }
+/* 节点框的尺寸由文档确定，预加载区外不需要排版和绘制其内容。 */
+.canvas-node.offscreen {
+  content-visibility: hidden;
+}
 .canvas-node-title {
   position: absolute;
   left: 0;
@@ -215,6 +219,10 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+.canvas-media > video {
+  position: absolute;
+  inset: 0;
 }
 /* Art 实时页面：按 viewport 声明的尺寸布局，再整体缩放到节点框（比例写在内联 transform 中）。
    页面背景透明时显示为白色，与浏览器的处理相同。 */

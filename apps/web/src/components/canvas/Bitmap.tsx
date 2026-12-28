@@ -1,10 +1,7 @@
 /**
- * 画布上的图片、视频封面与 Art 页面封面按显示宽度解码后绘制到 `<canvas>`。
- *
- * 不要改用 `<img>` 或常驻的 `<video>`：`<img>` 按原图分辨率解码，一张 4K 图约 33 MB，五十张 4K 图实测进程树
- * 内存增量 1.5 GB，缩放时解码缓存被逐出后重新解码，单帧停滞数秒；每个 `<video>` 各占一套解码器，二十个视频节点
- * 实测约 500 MB。此处取得图片的缩小版本或视频的帧片段（定位到开头一帧）后用 `createImageBitmap` 缩小到档位宽度，
- * 只保留缩小后的位图。
+ * 画布上的图片、视频封面与 Art 页面封面只保留按显示宽度缩小的静态预览。
+ * 不要把原图直链交给 `<img>`：五十张 4K 原图的进程树内存增量约 1.5 GB。
+ * 视频只解码开头一帧，不为未选中的卡片保留播放器。
  */
 
 import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js'
@@ -74,20 +71,41 @@ async function shrink(
  * 获取图片并等比缩小到填满 `box` 所需的宽度。`url` 为工作区文件的直链：按框的长边取服务端缩小的版本（`scaledFileUrl`），
  * 远程访问时卡片不传输原图；图片与框的宽高比一致时，长边宽度不小于填满框所需的宽度。
  */
-export function decodeImage(
-  url: string,
-  box: DecodeBox,
-  signal?: AbortSignal,
-): Promise<ImageBitmap> {
+async function imageAtSize(url: string, box: DecodeBox, signal?: AbortSignal) {
+  signal?.throwIfAborted()
+  const res = await fetch(scaledFileUrl(url, Math.max(box.w, box.h)), signal ? { signal } : {})
+  if (!res.ok) throw new Error(`图片读取失败：${res.status}`)
+  const blob = await res.blob()
+  const full = await createImageBitmap(blob)
+  const width = coverWidth(box, { w: full.width, h: full.height })
+  const bitmap = await shrink(full, full.width, width)
+  if (bitmap !== full) full.close()
+  return { bitmap, jpeg: bitmap === full && blob.type === 'image/jpeg' ? blob : null }
+}
+
+export function decodeImage(url: string, box: DecodeBox): Promise<ImageBitmap> {
+  return limited('image', async () => (await imageAtSize(url, box)).bitmap)
+}
+
+/** 静态图片共用节点层，避免每张图单独占一个合成层。已缩小的 JPEG 直接显示，动图只取首帧。 */
+function thumbnail(url: string, box: DecodeBox, signal: AbortSignal): Promise<Blob> {
   return limited('image', async () => {
-    signal?.throwIfAborted()
-    const res = await fetch(scaledFileUrl(url, Math.max(box.w, box.h)), signal ? { signal } : {})
-    if (!res.ok) throw new Error(`图片读取失败：${res.status}`)
-    const full = await createImageBitmap(await res.blob())
-    const width = coverWidth(box, { w: full.width, h: full.height })
-    const small = await shrink(full, full.width, width)
-    if (small !== full) full.close()
-    return small
+    const { bitmap, jpeg } = await imageAtSize(url, box, signal)
+    try {
+      signal.throwIfAborted()
+      if (jpeg) return jpeg
+      const surface = document.createElement('canvas')
+      paint(surface, bitmap)
+      return await new Promise<Blob>((resolve, reject) => {
+        surface.toBlob((data) => {
+          surface.width = 0
+          if (data) resolve(data)
+          else reject(new Error('缩略图绘制失败'))
+        })
+      })
+    } finally {
+      bitmap.close()
+    }
   })
 }
 
@@ -144,7 +162,10 @@ export function Bitmap(props: {
   visible?: boolean
   onDuration?: (seconds: number) => void
 }) {
-  let canvas!: HTMLCanvasElement
+  let preview!: HTMLCanvasElement | HTMLImageElement
+  const attach = (el: HTMLCanvasElement | HTMLImageElement) => {
+    preview = el
+  }
   const [failed, setFailed] = createSignal(false)
   // 地址与类别经 memo 取值：`props.src` 的取值依赖整个画布文档，不经 memo 隔离时，画布上任何一处修改都会触发重新解码。
   const src = createMemo(() => props.src)
@@ -159,8 +180,13 @@ export function Bitmap(props: {
   // 只复用已绘制的档位。首次适配前的临时比例不参与解码，平移离开预加载区后释放像素缓冲。
   const clear = () => {
     if (!painted) return
-    canvas.width = 0
-    canvas.height = 0
+    if (preview instanceof HTMLImageElement) {
+      URL.revokeObjectURL(preview.src)
+      preview.removeAttribute('src')
+    } else {
+      preview.width = 0
+      preview.height = 0
+    }
     painted = undefined
   }
   onCleanup(clear)
@@ -190,15 +216,22 @@ export function Bitmap(props: {
             })
           : k === 'art'
             ? decodeArt(url, box, abort.signal)
-            : decodeImage(url, box, abort.signal)
+            : thumbnail(url, box, abort.signal)
       work.then(
-        (bitmap) => {
-          if (abort.signal.aborted) bitmap.close()
-          else {
-            paint(canvas, bitmap)
-            painted = { url, tier: long, aspect: r, kind: k }
-            setFailed(false)
+        (result) => {
+          if (abort.signal.aborted) {
+            if (!(result instanceof Blob)) result.close()
+            return
           }
+          if (result instanceof Blob && preview instanceof HTMLImageElement) {
+            const old = preview.src
+            preview.src = URL.createObjectURL(result)
+            if (old) URL.revokeObjectURL(old)
+          } else if (result instanceof ImageBitmap && preview instanceof HTMLCanvasElement) {
+            paint(preview, result)
+          }
+          painted = { url, tier: long, aspect: r, kind: k }
+          setFailed(false)
         },
         () => {
           if (!abort.signal.aborted) setFailed(true)
@@ -212,13 +245,26 @@ export function Bitmap(props: {
   })
   return (
     <>
-      <canvas
-        ref={canvas}
-        width={0}
-        height={0}
-        class="canvas-bitmap"
-        classList={{ failed: failed() }}
-      />
+      <Show
+        when={kind() === 'image'}
+        fallback={
+          <canvas
+            ref={attach}
+            width={0}
+            height={0}
+            class="canvas-bitmap"
+            classList={{ failed: failed() }}
+          />
+        }
+      >
+        <img
+          ref={attach}
+          alt=""
+          draggable={false}
+          class="canvas-bitmap"
+          classList={{ failed: failed() }}
+        />
+      </Show>
       <Show when={failed()}>
         <span class="canvas-bitmap-failed">
           <Show

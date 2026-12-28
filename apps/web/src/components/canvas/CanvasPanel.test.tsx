@@ -41,6 +41,7 @@ beforeAll(async () => {
     disconnect() {}
   }
   HTMLElement.prototype.setPointerCapture = () => {}
+  Object.defineProperty(HTMLMediaElement, 'HAVE_CURRENT_DATA', { value: 2, configurable: true })
   // 图片由 Bitmap 自行获取文件；测试中一律获取失败，进入解码失败分支。
   globalThis.fetch = ((url: string) => {
     fetched.push(String(url))
@@ -552,7 +553,12 @@ describe('画布：节点操作', () => {
       () => String(fetched.length),
     )
     expect(fetched.slice(start).some((url) => url.includes('distant.jpg'))).toBe(false)
+    const cards = host.querySelectorAll('.canvas-node')
+    expect(cards[0]!.classList.contains('offscreen')).toBe(false)
+    expect(cards[1]!.classList.contains('offscreen')).toBe(true)
     stage.dispatchEvent(new WheelEvent('wheel', { deltaX: 3000, bubbles: true }))
+    expect(cards[0]!.classList.contains('offscreen')).toBe(true)
+    expect(cards[1]!.classList.contains('offscreen')).toBe(false)
     await waitFor(
       () => fetched.slice(start).some((url) => url.includes('distant.jpg')),
       () => String(fetched.length),
@@ -623,7 +629,8 @@ describe('画布：节点操作', () => {
     ])
     const video = node(host, refs.$v!)
     expect(video.querySelector('video')).toBeNull()
-    expect(video.querySelector('canvas.canvas-bitmap')).not.toBeNull()
+    const cover = video.querySelector('canvas.canvas-bitmap')!
+    expect(cover).not.toBeNull()
     pointer(video, 'pointerdown', 10, 10)
     pointer(host.querySelector('.canvas-stage')!, 'pointerup', 10, 10)
     await waitFor(
@@ -632,11 +639,34 @@ describe('画布：节点操作', () => {
     )
     const player = video.querySelector('video')!
     expect(player.hasAttribute('controls')).toBe(false)
+    expect(player.hasAttribute('src')).toBe(false)
+    expect(video.querySelector('.canvas-bitmap')).toBe(cover)
+    expect(player.style.visibility).toBe('hidden')
+    const play = spyOn(player, 'play').mockResolvedValue(undefined)
+    try {
+      video.querySelector<HTMLButtonElement>('[aria-label="播放"]')!.click()
+      expect(player.src).toContain('clip.mp4')
+      player.dispatchEvent(new Event('play'))
+      expect(player.style.visibility).toBe('hidden')
+      Object.defineProperty(player, 'readyState', { configurable: true, value: 4 })
+      player.dispatchEvent(new Event('playing'))
+      player.dispatchEvent(new Event('pause'))
+      expect(player.style.visibility).toBe('visible')
+      player.dispatchEvent(new Event('error'))
+      expect(player.style.visibility).toBe('hidden')
+    } finally {
+      play.mockRestore()
+    }
     const stage = host.querySelector('.canvas-stage')!
     pointer(stage, 'pointerdown', 420, 320)
     pointer(stage, 'pointerup', 420, 320)
     expect(player.hasAttribute('src')).toBe(false)
     expect(video.querySelector('video')).toBeNull()
+    expect(video.querySelector('.canvas-bitmap')).toBe(cover)
+    pointer(video, 'pointerdown', 10, 10)
+    pointer(stage, 'pointerup', 10, 10)
+    expect(video.querySelector('video')!.hasAttribute('src')).toBe(false)
+    expect(video.querySelector('.canvas-bitmap')).toBe(cover)
   })
 
   /**
@@ -848,6 +878,13 @@ describe('画布：节点操作', () => {
     const time = bar.querySelector<HTMLInputElement>('input[aria-label="时刻"]')!
     time.value = '5'
     time.dispatchEvent(new Event('input', { bubbles: true }))
+    expect(video.hasAttribute('src')).toBe(true)
+    expect(video.style.visibility).toBe('hidden')
+    expect(video.currentTime).toBe(0)
+    Object.defineProperty(video, 'readyState', { configurable: true, value: 2 })
+    video.dispatchEvent(new Event('loadedmetadata'))
+    video.dispatchEvent(new Event('seeked'))
+    expect(video.style.visibility).toBe('visible')
     expect(video.currentTime).toBeCloseTo(5 - 1 / 30, 6)
     expect(bar.querySelector('.canvas-frame-row span')!.textContent).toBe('00:05.0 / 00:05')
     expect(bar.querySelector<HTMLButtonElement>('.canvas-frame-take')!.disabled).toBe(false)
@@ -967,11 +1004,36 @@ describe('画布：节点操作', () => {
   })
 
   /** 原始失败形状：卡片铺满视野时，单指滑动画布多从卡片上开始，按下即拖动卡片。 */
+  test('触屏：连线上的滑动平移画布，轻点才选中连线', async () => {
+    const { host, server } = await mount([
+      ...CARD,
+      { op: 'connect', from: '$a', to: '$v', role: 'reference' },
+    ])
+    const stage = host.querySelector('.canvas-stage')!
+    const edge = host.querySelector('.canvas-edge-hit')!
+    const touch = { pointerType: 'touch' }
+    const before = offset(host)
+    pointer(edge, 'pointerdown', 164, 392, touch)
+    pointer(stage, 'pointermove', 228, 320, touch)
+    pointer(stage, 'pointerup', 228, 320, touch)
+    expect(offset(host)).toEqual({ x: before.x + 64, y: before.y - 72 })
+    expect(host.querySelector('.canvas-edge-cut')).toBeNull()
+    pointer(edge, 'pointerdown', 228, 320, touch)
+    pointer(stage, 'pointerup', 228, 320, touch)
+    expect(host.querySelector('.canvas-edge-cut')).not.toBeNull()
+    expect(server.ops).toHaveLength(0)
+  })
+
   test('触屏：从未选中的节点开始滑动为平移，节点不移动；轻点选中后才可拖动', async () => {
     const { host, server, refs } = await mount(FILES)
     const stage = host.querySelector('.canvas-stage')!
     const touch = { pointerType: 'touch' }
     const before = offset(host)
+    pointer(node(host, refs.$a!), 'pointerdown', 100, 100, touch)
+    pointer(stage, 'pointermove', 160, 140, touch)
+    pointer(stage, 'pointermove', 100, 100, touch)
+    pointer(stage, 'pointerup', 100, 100, touch)
+    expect(host.querySelector('[data-node].selected')).toBeNull()
     pointer(node(host, refs.$a!), 'pointerdown', 100, 100, touch)
     pointer(stage, 'pointermove', 160, 140, touch)
     pointer(stage, 'pointerup', 160, 140, touch)
@@ -1089,14 +1151,19 @@ describe('画布：节点操作', () => {
       () => `reads=${server.reads}`,
     )
     await nextTurn()
-    expect(Number.parseFloat(node(host, refs.$a!).style.left)).toBeCloseTo(200 / zoom(host), 3)
+    const style = node(host, refs.$a!).style
+    expect(parseFloat(style.left)).toBe(0)
+    expect(parseFloat(style.transform.slice('translate3d('.length))).toBeCloseTo(
+      200 / zoom(host),
+      3,
+    )
     pointer(stage, 'pointerup', 210, 110)
     await waitFor(
       () => server.ops.length === 1,
       () => '',
     )
     await waitFor(
-      () => node(host, refs.$a!).style.left === `${Math.round(200 / zoom(host))}px`,
+      () => style.left === `${Math.round(200 / zoom(host))}px` && !style.transform,
       () => node(host, refs.$a!).style.left,
     )
   })
@@ -1965,6 +2032,8 @@ describe('画布：生成卡与生成面板', () => {
           () => !!card.querySelector('video'),
           () => card.innerHTML,
         )
+        expect(card.querySelector('video')!.hasAttribute('src')).toBe(false)
+        card.querySelector<HTMLButtonElement>('.canvas-player button[aria-label="播放"]')!.click()
         expect(card.querySelector('video')?.src).toContain('old.mp4')
         expect(card.querySelector('.canvas-live')).toBeNull()
       }
@@ -2038,7 +2107,10 @@ describe('画布：生成卡与生成面板', () => {
       () => !!node(host, id).querySelector('video'),
       () => node(host, id).innerHTML,
     )
-    expect(node(host, id).querySelector('video')?.src).toContain('completed.mp4')
+    const restored = node(host, id)
+    expect(restored.querySelector('video')!.hasAttribute('src')).toBe(false)
+    restored.querySelector<HTMLButtonElement>('.canvas-player button[aria-label="播放"]')!.click()
+    expect(restored.querySelector('video')?.src).toContain('completed.mp4')
     expect(node(host, id).querySelector('.canvas-live')).toBeNull()
     expect(node(host, id).querySelector('[role="alert"]')).toBeNull()
     const notice = node(host, id).querySelector<HTMLDetailsElement>('.canvas-retry-failure')
@@ -4485,7 +4557,9 @@ describe('画布：生成卡与生成面板', () => {
     const panel = host.querySelector('.canvas-panel')!
     const editor = host.querySelector<HTMLElement>('.canvas-prompt')!
     const before =
-      part === '素材缩略图' ? panel.querySelector('.canvas-input canvas') : editor.firstChild
+      part === '素材缩略图'
+        ? panel.querySelector('.canvas-input .canvas-bitmap')
+        : editor.firstChild
     expect(before).not.toBeNull()
     const position = offset(host)
     const scale = zoom(host)
@@ -4504,7 +4578,9 @@ describe('画布：生成卡与生成面板', () => {
     )
     expect(host.querySelector('.canvas-panel') === panel).toBe(true)
     const after =
-      part === '素材缩略图' ? panel.querySelector('.canvas-input canvas') : editor.firstChild
+      part === '素材缩略图'
+        ? panel.querySelector('.canvas-input .canvas-bitmap')
+        : editor.firstChild
     expect(after === before).toBe(true)
     expect(editor.scrollTop).toBe(42)
     expect(offset(host)).toEqual(position)
@@ -4999,7 +5075,7 @@ describe('画布：生成卡与生成面板', () => {
     expect(card.querySelector('details.canvas-retry-failure')?.hasAttribute('open')).toBe(false)
     await select(host, id)
     const video = card.querySelector('video')!
-    expect(video.src).toContain('1.mp4')
+    expect(video.hasAttribute('src')).toBe(false)
     expect(host.querySelector('.canvas-panel')?.textContent).not.toContain('本次生成失败')
     const details = card.querySelector<HTMLDetailsElement>(
       '.canvas-generate-body > details.canvas-retry-failure',
@@ -5015,6 +5091,7 @@ describe('画布：生成卡与生成面板', () => {
     const play = spyOn(video, 'play').mockResolvedValue(undefined)
     try {
       card.querySelector<HTMLButtonElement>('[aria-label="播放"]')!.click()
+      expect(video.src).toContain('1.mp4')
       expect(play).toHaveBeenCalledTimes(1)
     } finally {
       play.mockRestore()

@@ -20,7 +20,6 @@ export function Media(p: {
   controls: boolean
 }) {
   const canvas = useCanvas()
-  const [length, setLength] = createSignal<number | null>(null)
   // 经 memo 取值：重新读取画布而文件未变时地址不变，媒体不重新载入。
   const src = createMemo(() => fileUrlOf(canvas.view(), p.path))
   const visible = createMemo(() => canvas.inView(p.nodeId))
@@ -52,35 +51,41 @@ export function Media(p: {
       </Match>
       <Match when={p.kind === 'video'}>
         <div class="canvas-media">
-          {/* 选中时才挂载播放器：播放与取帧都需要它；未选中时只绘制封面。 */}
-          <Show
-            when={p.controls}
-            fallback={
-              <Bitmap
-                kind="video"
-                visible={visible()}
-                src={src()}
-                width={p.w * canvas.z() * window.devicePixelRatio}
-                height={p.h * canvas.z() * window.devicePixelRatio}
-                onDuration={setLength}
-              />
-            }
-          >
-            <VideoPlayer
-              src={src()}
-              register={(player) => {
-                canvas.players.set(p.nodeId, player)
-                onCleanup(() => canvas.players.delete(p.nodeId))
-              }}
-              onDuration={setLength}
-            />
-          </Show>
-          <Show when={!p.controls && length()}>
-            {(s) => (
-              <span class="canvas-badge" style={{ right: '6px', bottom: '6px' }}>
-                {clock(s() * 1000)}
-              </span>
-            )}
+          {/* 封面与时长属于文件，选中状态只决定是否挂载播放器。 */}
+          <Show when={src()} keyed>
+            {(url) => {
+              const [length, setLength] = createSignal(0)
+              return (
+                <>
+                  <Bitmap
+                    kind="video"
+                    visible={visible()}
+                    src={url}
+                    width={p.w * canvas.z() * window.devicePixelRatio}
+                    height={p.h * canvas.z() * window.devicePixelRatio}
+                    onDuration={setLength}
+                  />
+                  <Show when={p.controls}>
+                    <VideoPlayer
+                      src={url}
+                      register={(player) => {
+                        canvas.players.set(p.nodeId, player)
+                        onCleanup(() => canvas.players.delete(p.nodeId))
+                      }}
+                      length={length()}
+                      onDuration={setLength}
+                    />
+                  </Show>
+                  <Show when={!p.controls && length()}>
+                    {(s) => (
+                      <span class="canvas-badge" style={{ right: '6px', bottom: '6px' }}>
+                        {clock(s() * 1000)}
+                      </span>
+                    )}
+                  </Show>
+                </>
+              )
+            }}
           </Show>
         </div>
       </Match>

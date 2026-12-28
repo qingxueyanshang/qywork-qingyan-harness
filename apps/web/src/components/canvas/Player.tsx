@@ -49,22 +49,31 @@ export interface PlayerHandle {
 export function VideoPlayer(props: {
   src: string
   register: (player: PlayerHandle) => void
+  length: number
   onDuration: (seconds: number) => void
 }) {
   let video!: HTMLVideoElement
   let raf = 0
   const [at, setAt] = createSignal(0)
-  const [length, setLength] = createSignal(0)
+  const length = () => props.length
   const [playing, setPlaying] = createSignal(false)
   /** 无法载入或解码时为真；时间读数改为失败说明，写法与音频卡片相同。 */
   const [failed, setFailed] = createSignal(false)
   const follow = () => {
-    setAt(video.currentTime)
+    if (video.readyState && !video.seeking) setAt(video.currentTime)
     raf = requestAnimationFrame(follow)
+  }
+  // 选中不读取原片。播放和定位共用同一个源，画面就绪前保留封面。
+  const load = () => {
+    if (!video.hasAttribute('src') || video.error) video.src = props.src
+  }
+  const showFrame = () => {
+    if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && !video.seeking)
+      video.style.visibility = 'visible'
   }
   onCleanup(() => {
     cancelAnimationFrame(raf)
-    releaseVideo(video)
+    if (video.hasAttribute('src')) releaseVideo(video)
   })
   const player: PlayerHandle = {
     src: props.src,
@@ -74,14 +83,16 @@ export function VideoPlayer(props: {
     seek(t) {
       const next = Math.min(Math.max(0, t), length())
       setAt(next)
-      video.currentTime = frameTime(next, length())
+      load()
+      if (video.readyState) video.currentTime = frameTime(next, length())
     },
     toggle() {
       if (!video.paused) {
         video.pause()
         return
       }
-      if (at() >= length()) video.currentTime = 0
+      load()
+      if (length() && at() >= length()) video.currentTime = 0
       setFailed(false)
       video.play().catch((error: unknown) => {
         // AbortError 是播放被随后的暂停或换源打断，不是失败。
@@ -95,22 +106,27 @@ export function VideoPlayer(props: {
     <>
       <video
         ref={video}
-        src={`${props.src}#t=0.1`}
-        preload="metadata"
+        style={{ visibility: 'hidden' }}
+        preload="auto"
         muted={muted()}
         playsinline
         crossOrigin="anonymous"
         onLoadedMetadata={(e) => {
           const d = e.currentTarget.duration
-          setLength(Number.isFinite(d) ? d : 0)
-          props.onDuration(d)
+          if (Number.isFinite(d)) props.onDuration(d)
+          // 原片的元数据到达前，进度条可借助封面时长定位。只应用最后一次选择。
+          if (video.paused || at()) video.currentTime = frameTime(at(), length())
         }}
+        onPlaying={showFrame}
+        onSeeked={showFrame}
         onPlay={() => {
           setPlaying(true)
           setFailed(false)
           follow()
         }}
         onError={() => {
+          cancelAnimationFrame(raf)
+          video.style.visibility = 'hidden'
           setPlaying(false)
           setFailed(true)
         }}

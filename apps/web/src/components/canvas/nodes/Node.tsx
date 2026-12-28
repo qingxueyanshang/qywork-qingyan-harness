@@ -64,7 +64,12 @@ export function Node(p: { id: string }) {
     last = canvas.byId(p.id) ?? last
     return last
   })
-  const at = () => canvas.pos(n())
+  const visible = createMemo(() => canvas.inView(p.id))
+  const translation = () => {
+    const node = n()
+    const at = canvas.moving[node.id]
+    return at ? `translate3d(${at.x - node.x}px, ${at.y - node.y}px, 0)` : undefined
+  }
   const isSelected = () => canvas.selected().has(n().id)
   const kind = (): GenerateOutput | 'timeline' | null => {
     const node = n()
@@ -85,13 +90,15 @@ export function Node(p: { id: string }) {
       class="canvas-node"
       classList={{
         selected: isSelected(),
+        offscreen: !visible(),
         audio: kind() === 'audio',
         'link-target': canvas.linkTarget() === n().id || canvas.clipTarget() === n().id,
       }}
       data-node={n().id}
       style={{
-        left: `${at().x}px`,
-        top: `${at().y}px`,
+        left: `${n().x}px`,
+        top: `${n().y}px`,
+        transform: translation(),
         width: `${n().w}px`,
         height: `${n().h}px`,
       }}

@@ -8,6 +8,7 @@ import {
   isTextCard,
   mediaInputsOf,
 } from '@qywork/core'
+import { batch } from 'solid-js'
 import { TOUCH_SLOP } from '../../../lib/long-press.ts'
 import { openFileInPanel, setFileSelectRequest } from '../../../lib/store/index.ts'
 import { panelScope, viewingFile } from '../../../lib/store/ui.ts'
@@ -45,7 +46,7 @@ export const onPointerDown = (canvas: CanvasController, e: PointerEvent) => {
   )
     return
   const hit = target.closest<SVGPathElement>('.canvas-edge-hit')
-  if (hit) {
+  if (hit && e.pointerType !== 'touch') {
     canvas.setSelected(new Set<string>())
     canvas.setEdgeSelected(hit.dataset.edge!)
     return
@@ -56,15 +57,16 @@ export const onPointerDown = (canvas: CanvasController, e: PointerEvent) => {
   if (e.pointerType === 'touch' && !(pressedId && canvas.selected().has(pressedId))) {
     // 单指拖动空白处或未选中的节点为平移：触屏没有中键、右键与 Space，卡片铺满视野时滑动多从卡片上开始。
     // 只有已选中的节点可以拖动；轻点节点选中它，轻点空白处取消选中。
-    canvas.setSelected(new Set<string>())
+    if (canvas.selected().size) canvas.setSelected(new Set<string>())
     canvas.drag = {
       mode: 'pan',
       sx: e.clientX,
       sy: e.clientY,
       px: canvas.px(),
       py: canvas.py(),
-      ...(pressedId ? { tap: pressedId } : {}),
     }
+    if (pressedId) canvas.drag.tap = { kind: 'node', id: pressedId }
+    else if (hit) canvas.drag.tap = { kind: 'edge', id: hit.dataset.edge! }
   } else if (nodeEl) {
     const id = nodeEl.dataset.node!
     let next = canvas.selected()
@@ -90,7 +92,7 @@ export const onPointerDown = (canvas: CanvasController, e: PointerEvent) => {
 }
 
 export const onPointerMove = (canvas: CanvasController, e: PointerEvent) => {
-  canvas.pointerAt = canvas.toWorld(e.clientX, e.clientY)
+  canvas.pointerClient = { x: e.clientX, y: e.clientY }
   if (e.pointerType === 'touch' && touchMove(canvas, e)) return
   const d = canvas.drag
   if (!d || d.mode === 'pinch') return
@@ -107,7 +109,10 @@ export const onPointerMove = (canvas: CanvasController, e: PointerEvent) => {
     return
   }
   if (d.mode === 'pan') {
-    canvas.setViewport(d.px + e.clientX - d.sx, d.py + e.clientY - d.sy)
+    const dx = e.clientX - d.sx
+    const dy = e.clientY - d.sy
+    if (d.tap && Math.hypot(dx, dy) >= TOUCH_SLOP) delete d.tap
+    canvas.setViewport(d.px + dx, d.py + dy)
     return
   }
   if (d.mode === 'move') {
@@ -127,20 +132,17 @@ export const onPointerMove = (canvas: CanvasController, e: PointerEvent) => {
           SNAP / canvas.z(),
         )
       : { dx: 0, dy: 0, guides: [] }
-    canvas.setGuides(fit.guides)
-    canvas.setMoving(
-      Object.fromEntries(
-        d.start.map((s) => [s.id, { x: s.x + dx + fit.dx, y: s.y + dy + fit.dy }]),
-      ),
-    )
-    canvas.setClipTarget(
-      timelineUnder(
-        canvas,
-        e.clientX,
-        e.clientY,
-        d.start.map((s) => s.id),
-      ),
-    )
+    // 命中检测跳过被拖动的节点，在修改位置前读取，避免强制同步布局。
+    const target = timelineUnder(canvas, e.clientX, e.clientY, [...ids])
+    batch(() => {
+      canvas.setGuides(fit.guides)
+      canvas.setMoving(
+        Object.fromEntries(
+          d.start.map((s) => [s.id, { x: s.x + dx + fit.dx, y: s.y + dy + fit.dy }]),
+        ),
+      )
+      canvas.setClipTarget(target)
+    })
     return
   }
   const r = canvas.stage.getBoundingClientRect()
@@ -203,8 +205,14 @@ export const onPointerUp = (canvas: CanvasController, e: PointerEvent) => {
     openContext(canvas, d.context, e.clientX, e.clientY)
     return
   }
-  if (d?.mode === 'pan' && d.tap && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < TOUCH_SLOP) {
-    canvas.setSelected(new Set([d.tap]))
+  if (
+    d?.mode === 'pan' &&
+    d.tap &&
+    e.type === 'pointerup' &&
+    Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < TOUCH_SLOP
+  ) {
+    if (d.tap.kind === 'edge') canvas.setEdgeSelected(d.tap.id)
+    else canvas.setSelected(new Set([d.tap.id]))
     return
   }
   if (d?.mode === 'link') {
@@ -253,7 +261,7 @@ export const onPointerUp = (canvas: CanvasController, e: PointerEvent) => {
     )
     return
   }
-  const moved = canvas.moving()
+  const moved = canvas.moving
   const ops: CanvasOp[] = Object.entries(moved).map(([id, p]) => ({
     op: 'update',
     id,
@@ -339,10 +347,10 @@ export const onWheel = (canvas: CanvasController, e: WheelEvent) => {
   )
     return
   e.preventDefault()
-  const r = canvas.stage.getBoundingClientRect()
-  const mx = e.clientX - r.left
-  const my = e.clientY - r.top
   if (e.ctrlKey || e.metaKey) {
+    const r = canvas.stage.getBoundingClientRect()
+    const mx = e.clientX - r.left
+    const my = e.clientY - r.top
     const nz = Math.min(3, Math.max(0.1, canvas.z() * Math.exp(-e.deltaY * 0.0015)))
     const ratio = nz / canvas.z()
     canvas.setViewport(mx - (mx - canvas.px()) * ratio, my - (my - canvas.py()) * ratio, nz)

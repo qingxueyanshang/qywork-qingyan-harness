@@ -357,6 +357,7 @@ export function FlowLayer(p: {
     schedule()
   })
   createEffect(() => {
+    if (!renderer() || !p.edges.length) return
     void [p.px, p.py, p.z]
     schedule()
   })

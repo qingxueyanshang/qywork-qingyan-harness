@@ -7,7 +7,7 @@
  */
 import type { CanvasExcerpt, CanvasNode, CanvasOp, CanvasView } from '@qywork/core'
 import { batch, createEffect, createMemo, createSignal, on, onCleanup, untrack } from 'solid-js'
-import { createMutable } from 'solid-js/store'
+import { createMutable, createStore, reconcile } from 'solid-js/store'
 import { readSession, SET_CODEC, type SessionCodec, sessionSignal } from '../../../lib/session.ts'
 import {
   type CanvasEdit,
@@ -84,7 +84,7 @@ export type Menu = {
 type Drag =
   /**
    * `context`：按下右键开始的平移；松开时未拖动则弹出右键菜单。
-   * `tap`：触屏按下未选中的节点开始的平移；松开时未拖动则选中该节点。
+   * `tap`：触屏轻点选中节点或连线，滑动则平移。
    */
   | {
       mode: 'pan'
@@ -93,7 +93,7 @@ type Drag =
       px: number
       py: number
       context?: ContextTarget
-      tap?: string
+      tap?: Extract<ContextTarget, { kind: 'node' | 'edge' }>
     }
   | {
       mode: 'move'
@@ -129,7 +129,10 @@ export function createCanvasController(props: { path: string; active: boolean })
   /** 画布区的实际尺寸，由 ResizeObserver 写入；尚未测得时为 0。 */
   const [size, setSize] = createSignal({ w: 0, h: 0 })
   const [selected, setSelected] = pageSignal<ReadonlySet<string>>('selected', new Set(), SET_CODEC)
-  const [moving, setMoving] = createSignal<Readonly<Record<string, { x: number; y: number }>>>({})
+  // 单独订阅各节点的临时位置，拖动期间只更新移动的节点和与其相连的线。
+  type Positions = Record<string, { x: number; y: number }>
+  const [moving, updateMoving] = createStore<Positions>({})
+  const setMoving = (next: Positions) => updateMoving(reconcile(next))
   const [marquee, setMarquee] = createSignal<{ x: number; y: number; w: number; h: number } | null>(
     null,
   )
@@ -142,8 +145,8 @@ export function createCanvasController(props: { path: string; active: boolean })
   /** 拖动节点时吸附到的对齐线（画布坐标），松开指针时清空。 */
   const [guides, setGuides] = createSignal<Guide[]>([])
   let dropAnchor!: HTMLSpanElement
-  /** 指针最近在画布区中的位置（画布坐标）；粘贴与拖入的内容放在此处，指针不在画布区时放在视野中央。 */
-  let pointerAt: { x: number; y: number } | null = null
+  /** 指针位置保留窗口坐标，粘贴时再按当前视口换算，避免每次移动都读取布局。 */
+  let pointerClient: { x: number; y: number } | null = null
   /** 按下 Ctrl+Shift+V 时为真，随后的 paste 事件同时复制外部输入连线。 */
   let pasteWithInputs = false
   const [menu, setMenu] = createSignal<Menu | null>(null)
@@ -434,7 +437,13 @@ export function createCanvasController(props: { path: string; active: boolean })
   /** 按 id 的索引：每张卡的各项显示都经 `byId` 取节点，逐个遍历时每次重新读取的计算量随卡片数的平方增长。 */
   const index = createMemo(() => new Map(nodes().map((n) => [n.id, n])))
   const byId = (id: string) => index().get(id)
-  const pos = (n: CanvasNode) => moving()[n.id] ?? { x: n.x, y: n.y }
+  const pos = (n: CanvasNode) => moving[n.id] ?? { x: n.x, y: n.y }
+  // 预加载范围向外取整，只有越过边界才重新判定各卡的可见性。实际画面仍按精确坐标移动。
+  const tile = 64
+  const left = createMemo(() => Math.floor(-px() / tile) * tile)
+  const top = createMemo(() => Math.floor(-py() / tile) * tile)
+  const right = createMemo(() => Math.ceil((size().w - px()) / tile) * tile)
+  const bottom = createMemo(() => Math.ceil((size().h - py()) / tile) * tile)
   /** 可见区外预留半张卡片，平移到边缘时提前加载；尚未测得尺寸时不阻塞首次显示。 */
   const inView = (id: string) => {
     if (!props.active) return false
@@ -443,11 +452,12 @@ export function createCanvasController(props: { path: string; active: boolean })
     if (!n || !w || !h) return true
     const at = pos(n)
     const scale = z()
-    const x = px() + at.x * scale
-    const y = py() + at.y * scale
-    const width = n.w * scale
-    const height = n.h * scale
-    return x < w + width / 2 && y < h + height / 2 && x + width * 1.5 > 0 && y + height * 1.5 > 0
+    return (
+      (at.x - n.w / 2) * scale < right() &&
+      (at.y - n.h / 2) * scale < bottom() &&
+      (at.x + n.w * 1.5) * scale > left() &&
+      (at.y + n.h * 1.5) * scale > top()
+    )
   }
   /** 屏幕上的网格点距接近 24px：画布点距取 20 × 2ⁿ，n 取使屏幕点距最接近 24px 的值。 */
   const grid = () => {
@@ -541,7 +551,7 @@ export function createCanvasController(props: { path: string; active: boolean })
 
   const single = () => {
     const ids = [...selected()]
-    return ids.length === 1 && !Object.keys(moving()).length ? byId(ids[0]!) : undefined
+    return ids.length === 1 && !Object.keys(moving).length ? byId(ids[0]!) : undefined
   }
 
   /**
@@ -562,29 +572,26 @@ export function createCanvasController(props: { path: string; active: boolean })
     }),
   ]
 
-  /**
-   * 拖动节点时每次移动都返回新对象：按位置渲染（`Index`），只更新几何变化的连线的属性。
-   * 不要改用 `For`：`For` 按对象重建全部连线元素，整个连线层随之重新光栅化，开销随连线数与刷新率增长。
-   */
-  const edgePaths = createMemo(() => {
+  /** 文档变更时确定端点。各条曲线分别订阅端点坐标，未移动的连线保留对象与元素。 */
+  const edges = createMemo(() => {
     const v = view()
     if (!v) return []
     return links(v).flatMap((e) => {
       const a = byId(e.from)
       const b = byId(e.to)
       if (!a || !b) return []
-      const pa = pos(a)
-      const pb = pos(b)
-      const x1 = pa.x + a.w
-      const y1 = pa.y + a.h / 2
-      const x2 = pb.x
-      const y2 = pb.y + b.h / 2
-      return [
-        {
+      return createMemo(() => {
+        const pa = pos(a)
+        const pb = pos(b)
+        const x1 = pa.x + a.w
+        const y1 = pa.y + a.h / 2
+        const x2 = pb.x
+        const y2 = pb.y + b.h / 2
+        return {
           id: e.id,
           d: pathOf(curveOf(x1, y1, x2, y2)),
           live: v.states[b.id]?.state === 'running',
-          moving: moving()[a.id] !== undefined || moving()[b.id] !== undefined,
+          moving: moving[a.id] !== undefined || moving[b.id] !== undefined,
           hot: selected().has(a.id) || selected().has(b.id),
           x1,
           y1,
@@ -593,10 +600,11 @@ export function createCanvasController(props: { path: string; active: boolean })
           // 曲线 t = 0.5 处：两个控制点的横向偏移相互抵消，该点恰好位于两端的中点。
           mx: (x1 + x2) / 2,
           my: (y1 + y2) / 2,
-        },
-      ]
+        }
+      })
     })
   })
+  const edgePaths = createMemo(() => edges().map((edge) => edge()))
 
   const excerptOfNode = (id: string): CanvasExcerpt | undefined => {
     const node = byId(id)
@@ -712,10 +720,10 @@ export function createCanvasController(props: { path: string; active: boolean })
       drag = v
     },
     get pointerAt() {
-      return pointerAt
+      return pointerClient && toWorld(pointerClient.x, pointerClient.y)
     },
-    set pointerAt(v) {
-      pointerAt = v
+    set pointerClient(v: { x: number; y: number } | null) {
+      pointerClient = v
     },
     get pasteWithInputs() {
       return pasteWithInputs
