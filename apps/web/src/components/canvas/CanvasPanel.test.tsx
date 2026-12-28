@@ -1745,6 +1745,29 @@ describe('画布：生成卡与生成面板', () => {
     expect(document.querySelector('.canvas-context-menu')!.closest('.canvas-stage')).toBeNull()
   })
 
+  test('大跨度连线只占视口和预留区，平移跨格和缩放后坐标仍与节点层一致', async () => {
+    const { host } = await mount([
+      ...CARD,
+      { op: 'update', id: '$v', x: 6500, y: 7700 },
+      { op: 'connect', from: '$a', to: '$v', role: 'reference' },
+    ])
+    const stage = host.querySelector<HTMLElement>('.canvas-stage')!
+    resize(stage, 390, 762)
+    const svg = host.querySelector<SVGSVGElement>('.canvas-edges')!
+    const group = svg.querySelector('g')!
+    expect(svg.style.width).toBe('calc(100% + 64px)')
+    expect(svg.style.height).toBe('calc(100% + 64px)')
+    for (const deltaX of [175, -425, 310]) {
+      stage.dispatchEvent(new WheelEvent('wheel', { deltaX, deltaY: -73, bubbles: true }))
+      const pos = offset(host)
+      const dx = Math.ceil(pos.x / 64) * 64
+      const dy = Math.ceil(pos.y / 64) * 64
+      expect(group.getAttribute('transform')).toBe(`translate(${dx} ${dy}) scale(${zoom(host)})`)
+      expect(svg.style.transform).toBe(`translate(${pos.x - dx}px, ${pos.y - dy}px)`)
+      expect(group.querySelector('.canvas-edge-hit')).not.toBeNull()
+    }
+  })
+
   test('无法使用 WebGL 时，流向运行中卡片的连线在连线层中显示静止的渐变虚线', async () => {
     const { host } = await mount(
       [...CARD, { op: 'connect', from: '$a', to: '$v', role: 'reference' }],
@@ -6649,6 +6672,40 @@ describe('画布：时间线', () => {
     },
     { op: 'add_file', ref: '$v', path: 'clip.mp4', x: 0, y: 500 },
   ]
+
+  test('触屏静态预览读取缩小的图片与时长，不创建视频解码器', async () => {
+    const { previewFrame } = await import('./frame.ts')
+    const opened: HTMLVideoElement[] = []
+    const restoreVideo = fakeDurations(6, opened)
+    const coarse = spyOn(globalThis, 'matchMedia').mockReturnValue({
+      matches: true,
+    } as MediaQueryList)
+    const request = spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(new Blob(['jpeg']), { headers: { 'x-video-duration': '6.25' } }),
+    )
+    const decode = globalThis.createImageBitmap
+    const close = jest.fn()
+    globalThis.createImageBitmap = async () => ({ width: 256, height: 144, close }) as ImageBitmap
+    try {
+      const frame = await previewFrame('http://localhost/api/files/raw?path=clip.mp4&v=5', 0.1, 256)
+      const query = new URL(String(request.mock.calls[0]![0])).searchParams
+      expect(Object.fromEntries(query)).toEqual({
+        path: 'clip.mp4',
+        v: '5',
+        frame: '0.1',
+        w: '256',
+      })
+      expect(opened).toHaveLength(0)
+      expect(frame.duration).toBe(6.25)
+      frame.release()
+      expect(close).toHaveBeenCalledTimes(1)
+    } finally {
+      globalThis.createImageBitmap = decode
+      request.mockRestore()
+      coarse.mockRestore()
+      restoreVideo()
+    }
+  })
 
   test('从第零秒预览时复用封面片段，播放头仍定位在第零秒', async () => {
     const { seekPreview } = await import('./frame.ts')

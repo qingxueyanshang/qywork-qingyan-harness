@@ -200,13 +200,16 @@ def sample(path, out_dir, start=None, end=None, max_frames=12, max_edge=1024):
         }
 
 
-def grab(path, target, t):
-    """时间点 t（秒）处的一帧，按原尺寸写出 PNG。t 限定在 [0, 时长 - END_MARGIN]，越界时取首帧或尾帧。
+def grab(path, target, t, max_edge=None):
+    """时间点 t（秒）处的一帧。t 限定在 [0, 时长 - END_MARGIN]，越界时取首帧或尾帧。
 
-    返回实际时间、时长（无法读取时为 None）与宽高。帧用作生成素材，不缩小。
+    生成素材使用原尺寸 PNG；远程预览指定长边上限，按显示方向缩小并写出 JPEG。
     """
     path = Path(path)
     with _open(path) as (container, stream):
+        if max_edge:
+            # 预览只解码到目标帧，不提前并行解码后续画面。
+            stream.thread_count = 1
         duration = duration_seconds(container, stream)
         at = max(0.0, float(t))
         if duration is not None:
@@ -216,9 +219,16 @@ def grab(path, target, t):
             raise Unreadable(f"{path.name} 在 {clock(at)} 无法解码出画面")
         actual, frame = got
         img = frame.to_image().convert("RGB")
+        if max_edge:
+            img = _fit(img, max_edge)
+            if frame.rotation:
+                img = img.rotate(frame.rotation, expand=True)
     target = Path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
-    img.save(target, "PNG")
+    if max_edge:
+        img.save(target, "JPEG", quality=JPEG_QUALITY)
+    else:
+        img.save(target, "PNG")
     return {"time": actual, "duration": duration, "width": img.width, "height": img.height}
 
 

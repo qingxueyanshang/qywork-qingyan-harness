@@ -1,12 +1,11 @@
 /**
- * 从视频截取一帧并导出 PNG。在浏览器中执行：服务端进程不解码视频；Office 运行环境中的视频解码库是可选依赖，
- * 界面取帧不依赖它。帧的名称见 core 的 `frameLabel`。
+ * 界面取帧与导出 PNG 在浏览器中执行。远程画布的静态预览优先用电脑解码，避免在手机上同时创建多个播放器。
  *
  * 视频元素必须设置 `crossOrigin = 'anonymous'`：服务端对 `/api/` 允许任意源（CORS `*`），
  * 绘制到 `<canvas>` 后画布不被污染，`toBlob` 才能导出；不设置时画布被跨源污染，导出直接抛错。
  */
 
-import { frameFileUrl } from '../../lib/client.ts'
+import { frameFileUrl, scaledFileUrl } from '../../lib/client.ts'
 
 /** 视频卡片的封面时刻（秒）：第 0 秒常为黑帧。 */
 export const POSTER_AT = 0.1
@@ -40,6 +39,52 @@ export function seekPreview(src: string, at: number, signal?: AbortSignal) {
   // 部分解码器不能输出仅含一个样本的首帧。入点在封面之前时复用封面片段，仍按实际入点定位。
   const url = /\.(webm|mkv)$/i.test(path) ? src : frameFileUrl(src, Math.max(POSTER_AT, at))
   return seekVideo(url, at, signal)
+}
+
+// 电脑缺少视频解码库时，远程页面一次只借用一个解码器。实际播放和用户主动取帧不排队。
+let decoderFree = Promise.resolve()
+
+/** 静态预览与时间线缩略图共用。使用结束必须释放位图或视频及其解码名额。 */
+export async function previewFrame(src: string, at: number, edge: number, signal?: AbortSignal) {
+  let unlock: (() => void) | undefined
+  if (window.parent !== window || matchMedia('(pointer: coarse)').matches) {
+    const url = scaledFileUrl(frameFileUrl(src, at), Math.max(1, edge))
+    const res = await fetch(url, signal ? { signal } : {})
+    if (!res.ok) throw new Error(`视频预览读取失败：${res.status}`)
+    if (res.status !== 204) {
+      const blob = await res.blob()
+      signal?.throwIfAborted()
+      const source = await createImageBitmap(blob)
+      return {
+        source,
+        width: source.width,
+        height: source.height,
+        duration: Number(res.headers.get('x-video-duration')),
+        release: () => source.close(),
+      }
+    }
+    const previous = decoderFree
+    decoderFree = new Promise<void>((resolve) => {
+      unlock = resolve
+    })
+    await previous
+  }
+  try {
+    const video = await seekPreview(src, at, signal)
+    return {
+      source: video,
+      width: video.videoWidth,
+      height: video.videoHeight,
+      duration: video.duration,
+      release: () => {
+        releaseVideo(video)
+        unlock?.()
+      },
+    }
+  } catch (error) {
+    unlock?.()
+    throw error
+  }
 }
 
 /**
@@ -159,9 +204,19 @@ export async function drawFilmstrip(
   const ctx = canvas.getContext('2d')
   if (!ctx || !canvas.width || !canvas.height) return
   const first = range ? Math.min(range.from + POSTER_AT, (range.from + range.to) / 2) : 0
-  let video = range ? await seekPreview(src, first, signal) : await seekVideo(src, 0, signal)
+  const edge = Math.max(canvas.height * 2, 256)
+  const full = range ? null : await seekVideo(src, 0, signal)
+  let frame = full
+    ? {
+        source: full,
+        width: full.videoWidth,
+        height: full.videoHeight,
+        duration: full.duration,
+        release: () => releaseVideo(full),
+      }
+    : await previewFrame(src, first, edge, signal)
   try {
-    const { videoWidth: vw, videoHeight: vh, duration } = video
+    const { width: vw, height: vh, duration } = frame
     if (!vw || !vh) return
     const from = range?.from ?? 0
     const span = (range?.to ?? duration) - from
@@ -170,14 +225,15 @@ export async function drawFilmstrip(
     const sw = Math.min(vw, (vh * cell) / canvas.height)
     for (let i = 0; i < count && !signal.aborted; i++) {
       const at = from + ((i + 0.5) / count) * span
-      if (!range || video.getAttribute('src') === src) await seekTo(video, at, signal)
-      else if (i > 0) {
-        releaseVideo(video)
-        video = await seekPreview(src, at, signal)
+      if (frame.source instanceof HTMLVideoElement && frame.source.getAttribute('src') === src) {
+        await seekTo(frame.source, at, signal)
+      } else if (i > 0) {
+        frame.release()
+        frame = await previewFrame(src, at, edge, signal)
       }
-      ctx.drawImage(video, (vw - sw) / 2, 0, sw, vh, i * cell, 0, cell, canvas.height)
+      ctx.drawImage(frame.source, (vw - sw) / 2, 0, sw, vh, i * cell, 0, cell, canvas.height)
     }
   } finally {
-    releaseVideo(video)
+    frame.release()
   }
 }

@@ -8,7 +8,7 @@ import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-j
 import { scaledFileUrl } from '../../lib/client.ts'
 import { IconArt, IconImage, IconVideo } from '../Icons.tsx'
 import { artPoster } from './art.ts'
-import { POSTER_AT, releaseVideo, seekPreview } from './frame.ts'
+import { POSTER_AT, previewFrame } from './frame.ts'
 
 /** 档位是 2 的幂，最小 256、最大 4096。放大越过更高一档时才重新解码，缩小时不重新解码。 */
 const MIN_TIER = 256
@@ -120,13 +120,15 @@ export function decodeVideo(
 ): Promise<{ bitmap: ImageBitmap; duration: number; ratio: number }> {
   return limited('video', async () => {
     signal?.throwIfAborted()
-    const video = await seekPreview(url, at, signal)
+    const frame = await previewFrame(url, at, Math.max(box.w, box.h), signal)
+    const { source, width, height, duration } = frame
+    const ratio = width / height
+    if (source instanceof ImageBitmap) return { bitmap: source, duration, ratio }
     try {
-      const natural = { w: video.videoWidth, h: video.videoHeight }
-      const bitmap = await shrink(video, video.videoWidth, coverWidth(box, natural))
-      return { bitmap, duration: video.duration, ratio: natural.w / natural.h }
+      const bitmap = await shrink(source, width, coverWidth(box, { w: width, h: height }))
+      return { bitmap, duration, ratio }
     } finally {
-      releaseVideo(video)
+      frame.release()
     }
   })
 }

@@ -492,6 +492,21 @@ export async function sampleVideoFrames(
   return read.ok ? { ok: true, frames: read.frames } : { ok: false, message: read.outcome.message }
 }
 
+/** 只用于远程预览。解码器不可用或不支持此文件时由浏览器读取帧片段。 */
+export async function previewVideoFrame(
+  scope: WorkerScope,
+  port: OfficePort,
+  abs: string,
+  at: number,
+  maxEdge: number,
+) {
+  const request = { action: 'frame', path: abs, at, max_edge: maxEdge }
+  const { response } = await runWorker(scope, port, request, READ_TIMEOUT_MS)
+  const image = response?.images?.[0]
+  if (!response?.ok || !image || !response.frame) return null
+  return { jpeg: new Uint8Array(await readFile(image.path)), duration: response.frame.duration }
+}
+
 /** 截取的一帧：PNG 字节、实际时间与视频时长（秒，无法读取时为 null）、像素宽高。 */
 export interface VideoFrame {
   png: Uint8Array

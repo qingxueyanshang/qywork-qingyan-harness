@@ -263,6 +263,16 @@ describe('/api/files/raw 的 frame', () => {
     } as never) as Promise<Response>
   }
 
+  test('没有本机解码器时静态预览不发送视频，帧片段仍可读取', async () => {
+    const { dir } = await write(movie(false))
+    const still = await get(dir, 'path=v.mp4&v=1&frame=0.1&w=256')
+    expect(still.status).toBe(204)
+    expect(still.headers.get('cache-control')).toBe('no-store')
+    expect(still.body).toBeNull()
+    expect((await get(dir, 'path=v.mp4&frame=0.1&w=0')).status).toBe(422)
+    expect((await get(dir, 'path=v.mp4&frame=0.1')).headers.get('content-type')).toBe('video/mp4')
+  })
+
   test('返回帧片段并按 Range 答复 206；时刻不合法 422，非视频 415', async () => {
     const { dir, abs } = await write(movie(false))
     const clip = (await frameClipOf(abs, 0.1))!

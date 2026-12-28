@@ -195,6 +195,15 @@ class GrabTest(unittest.TestCase):
                 self.assertEqual((img.format, img.size), ("PNG", (320, 240)))
             self.assertEqual(dominant(d / "f.png"), "g")
 
+    def test_preview_is_scaled_jpeg_with_source_duration(self):
+        with TempDir() as d:
+            make_clip(d / "c.mp4", size=(320, 240))
+            res = video.grab(d / "c.mp4", d / "thumb.jpg", 3.0, max_edge=160)
+            self.assertAlmostEqual(res["duration"], 6.0, delta=0.2)
+            with Image.open(d / "thumb.jpg") as img:
+                self.assertEqual((img.format, img.size), ("JPEG", (160, 120)))
+            self.assertEqual(dominant(d / "thumb.jpg"), "g")
+
     def test_out_of_range_time_takes_first_or_last_frame(self):
         with TempDir() as d:
             make_clip(d / "c.mp4")

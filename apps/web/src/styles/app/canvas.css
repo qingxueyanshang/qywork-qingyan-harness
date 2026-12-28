@@ -57,7 +57,7 @@
 }
 /* 连线层单独成层：连线重绘（生成中的流动、拖动节点）时不连带重新光栅化同一层中的节点。 */
 .canvas-edges {
-  overflow: visible;
+  overflow: hidden;
   pointer-events: none;
   will-change: transform;
 }

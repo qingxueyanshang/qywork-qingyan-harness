@@ -550,14 +550,15 @@ def do_frames(req, resp):
 
 
 def do_frame(req, resp):
-    """视频在时间点 at（秒）处的一帧，按原尺寸写出调用目录下的 frame.png，供画布取帧使用；frame 中为实际时间与时长。"""
+    """画布取帧或缩小的静态预览；frame 中为实际时间与时长。"""
     if not _video_ready(req, resp):
         return
     import video
 
-    target = Path(req["call_dir"]) / "frame.png"
+    max_edge = req.get("max_edge")
+    target = Path(req["call_dir"]) / ("frame.jpg" if max_edge else "frame.png")
     try:
-        result = video.grab(Path(req["path"]), target, req.get("at") or 0)
+        result = video.grab(Path(req["path"]), target, req.get("at") or 0, max_edge)
     except video.Unreadable as e:
         resp["message"] = str(e)
         return
