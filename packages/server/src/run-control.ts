@@ -179,7 +179,7 @@ function topLevelPorts(
     // Office 同样实时判定：开关关闭或本机缺少 Python 与文档库时不提供端口，本轮没有 `office`。
     ...officePorts,
     // 内置技能只在本轮经云端接口发送时提供。
-    ...builtinSkillPortOf(deps, runProvider),
+    ...builtinSkillPortOf(deps, runProvider, conversationId),
     // 设计稿渲染使用内置浏览器的隐藏页，与浏览器端口同样实时判定；宿主不可用时画布端口不提供渲染。
     ...(deps.canvas
       ? [

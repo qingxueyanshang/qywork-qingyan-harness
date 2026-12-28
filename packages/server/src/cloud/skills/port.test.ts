@@ -31,7 +31,12 @@ function setup(apiKey = 'qyd_device') {
   return { cloud, ...connect(cloud.origin, apiKey) }
 }
 
-function connect(origin: string, apiKey: string, timeoutMs?: number) {
+function connect(
+  origin: string,
+  apiKey: string,
+  timeoutMs?: number,
+  used: [string, number][] = [['flow-demo', 3]],
+) {
   const config: QyConfig = {
     providers: {
       [CLOUD_PROVIDER]: {
@@ -46,7 +51,8 @@ function connect(origin: string, apiKey: string, timeoutMs?: number) {
     config,
     origin,
     ...(timeoutMs === undefined ? {} : { timeoutMs }),
-    packages: [{ id: 'flow-demo', name: '流程', description: '演示流程', version: 3 }],
+    packages: [{ id: 'flow-demo', name: '流程', description: '演示流程' }],
+    usedVersions: () => new Map(used),
   })
   return { config, port }
 }
@@ -80,7 +86,8 @@ describe('脚本响应传输', () => {
     }, 400)
     expect(result).toEqual({
       ok: true,
-      value: { main: 'demo.py', modules: { 'demo.py': '字'.repeat(12) } },
+      // 云端的响应可以没有 data。
+      value: { main: 'demo.py', modules: { 'demo.py': '字'.repeat(12) }, data: {} },
     })
   })
 
@@ -127,11 +134,57 @@ describe('读取接口', () => {
     expect(read.value).toMatchObject({ path: 'references/guide.md', lines: 3, start: 2, end: 3 })
     expect(parseSkillMarker(read.value.marker)?.features).toEqual(read.value.features)
     expect(read.value.features).toEqual(textFeatures('导出前运行 check_all.py\n检查字幕'))
-    expect(await port.search('flow-demo', 'check_all.py', 'references/')).toEqual({
-      ok: true,
-      value: { matches: [{ path: 'references/guide.md', lines: [2] }], truncated: false },
+    const found = await port.search('flow-demo', {
+      pattern: 'CHECK_(all|any)\\.py',
+      ignoreCase: true,
+      prefix: 'references',
+      context: 0,
     })
+    if (!found.ok) throw new Error(found.message)
+    expect(found.value).toMatchObject({
+      matches: [{ path: 'references/guide.md', lines: [2] }],
+      snippets: [{ path: 'references/guide.md', start: 2, end: 2 }],
+      truncated: false,
+    })
+    expect(found.value.snippets[0]?.features).toEqual(textFeatures('导出前运行 check_all.py'))
     expect(cloud.skillCalls).toContain('read path=references%2Fguide.md&start=2&end=3&version=3')
+  })
+
+  /**
+   * 原始失败形状：读取、检索与脚本各自取最新版本，任务中途发布新版本后，同一任务前后取得两套规则。
+   */
+  test('版本取第一次响应中的版本并保持不变；已用过的版本被删除时改用最新版本', async () => {
+    let latest = 5
+    const removed = new Set<number>()
+    const asked: (string | null)[] = []
+    const server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const version = new URL(req.url).searchParams.get('version')
+        asked.push(version)
+        if (version && removed.has(Number(version))) {
+          const error = { code: 'skill_version_not_found', message: '没有该版本' }
+          return Response.json({ error }, { status: 404 })
+        }
+        return Response.json({ version: Number(version ?? latest), files: [] })
+      },
+    })
+    try {
+      const origin = `http://127.0.0.1:${server.port}`
+      const fresh = connect(origin, 'qyd_device', undefined, []).port
+      await fresh.files('flow-demo')
+      latest = 6
+      await fresh.files('flow-demo')
+      expect(asked.splice(0)).toEqual([null, '5'])
+
+      removed.add(3)
+      const resumed = connect(origin, 'qyd_device').port
+      expect((await resumed.files('flow-demo')).ok).toBe(true)
+      await resumed.files('flow-demo')
+      expect(asked.splice(0)).toEqual(['3', null, '6'])
+    } finally {
+      await server.stop(true)
+    }
   })
 
   test('读取接口的错误码原样作为失败类别', async () => {

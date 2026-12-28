@@ -89,7 +89,11 @@ export function cloudFailure(
   return failure(text[error.code], error.code)
 }
 
-function skillText(port: CloudSkillPort, segment: CloudSkillSegment): DeclaredText {
+/** 行段标记作为附带文本块：放在 `data.texts` 中，记录读取时的账号范围与版本。 */
+export function skillText(
+  port: CloudSkillPort,
+  segment: Omit<CloudSkillSegment, 'lines'>,
+): DeclaredText {
   const { marker, features, version } = segment
   return {
     type: 'text',
@@ -195,6 +199,7 @@ async function deliverCloudLines(
   }
   if (!fit && tokensToMaxBytes(overCost) <= MIN_DELIVERY_BYTES) fit = over
   if (!fit) {
+    port.refused(pkg, 'read', 'over_budget')
     return failure(
       `${target.shown} 第 ${start} 行约 ${overCost} token，超出本次可投递的 ${charged.cap} token。`,
       'over_budget',
@@ -205,7 +210,13 @@ async function deliverCloudLines(
   return { status: 'success', ...part }
 }
 
-/** `read_file` 读取云端技能文件：`offset` / `limit` 对应行段，回执的形状与本地文本文件相同，正文是标记。 */
+/** `range.line` 定位读取时，该行之前保留的行数与返回的行数。本机没有正文，不能像本地文件一样按代码块确定范围。 */
+const FOCUS_BEFORE = 5
+const FOCUS_LINES = 40
+
+/**
+ * `read_file` 读取云端技能文件：`offset` / `limit` 对应行段，`line` 为该行及其附近。回执的形状与本地文本文件相同，正文是标记。
+ */
 export async function readCloudFile(
   ctx: ToolContext,
   target: CloudTarget,
@@ -213,11 +224,19 @@ export async function readCloudFile(
 ): Promise<ToolOutcome> {
   // 严格模式的工具调用以 null 填写未使用的可选参数，与缺省同义。
   if (args.region !== undefined && args.region !== null) {
+    target.port.refused(target.pkg, 'read', 'invalid_args')
     return failure(`region 只对图片有效，${target.shown} 不是图片`, 'invalid_args')
+  }
+  if (typeof args.line === 'number') {
+    return readCloudFile(ctx, target, {
+      offset: Math.max(1, args.line - FOCUS_BEFORE),
+      limit: FOCUS_LINES,
+    })
   }
   const rawOffset = intArg(args.offset, 1)
   const rawLimit = intArg(args.limit, Number.MAX_SAFE_INTEGER)
   if (rawOffset === null || rawLimit === null) {
+    target.port.refused(target.pkg, 'read', 'invalid_args')
     const bad = rawOffset === null ? 'offset' : 'limit'
     return failure(badIntMessage(bad, args[bad]), 'invalid_args')
   }
@@ -232,6 +251,7 @@ export async function readCloudFile(
       endLine: s.end,
       totalLines: s.lines,
       truncated: s.end < s.lines,
+      ...(s.release ? { release: s.release } : {}),
       ...(complete ? {} : { nextOffset: s.end + 1 }),
     },
   }))

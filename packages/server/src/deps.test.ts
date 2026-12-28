@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { Ports } from '@qywork/agent'
-import { CLOUD_PROVIDER } from '@qywork/core'
+import { CLOUD_PROVIDER, type ConversationId } from '@qywork/core'
 import { type OfficeHost, type OfficeStatus, OfficeStatusPort } from '@qywork/runtime'
 import { CloudSkillPort, LockedSkillsPort, OfficePort } from '@qywork/tools'
 import { builtinSkillPortOf, officePortsOf } from './deps.ts'
@@ -10,14 +10,17 @@ const port: CloudSkillPort = {
   packages: [{ id: 'ppt', name: '演示文稿', description: '制作演示文稿' }],
   files: async () => ({ ok: true, value: [] }),
   read: async () => ({ ok: false, code: 'unavailable', message: '' }),
-  search: async () => ({ ok: true, value: { matches: [], truncated: false } }),
+  search: async () => ({ ok: true, value: { matches: [], snippets: [], truncated: false } }),
   script: async () => ({ ok: false, code: 'unavailable', message: '' }),
+  refused: () => {},
 }
+
+const CONVERSATION = 'cv_1' as ConversationId
 
 describe('内置技能端口', () => {
   test('读取端口只在本轮经云端接口发送时提供：标记只由云端网关替换', () => {
     const deps = { builtinSkills: () => port }
-    const cloud = new Ports(builtinSkillPortOf(deps, CLOUD_PROVIDER))
+    const cloud = new Ports(builtinSkillPortOf(deps, CLOUD_PROVIDER, CONVERSATION))
     expect(cloud.get(CloudSkillPort)).toBe(port)
     expect(cloud.get(LockedSkillsPort)).toBeNull()
   })
@@ -25,7 +28,7 @@ describe('内置技能端口', () => {
   test('经其他接口发送时只提供技能清单，模型据此告知用户切换到账号订阅的模型', () => {
     const deps = { builtinSkills: () => port }
     for (const provider of ['mine', undefined]) {
-      const ports = new Ports(builtinSkillPortOf(deps, provider))
+      const ports = new Ports(builtinSkillPortOf(deps, provider, CONVERSATION))
       expect(ports.get(CloudSkillPort)).toBeNull()
       expect(ports.get(LockedSkillsPort)?.packages).toEqual(port.packages)
     }
@@ -33,10 +36,14 @@ describe('内置技能端口', () => {
 
   test('账号的技能清单为空时仍可识别历史标记，未登录或未配置云端时不提供端口', () => {
     const empty = { ...port, packages: [] }
-    const ports = new Ports(builtinSkillPortOf({ builtinSkills: () => empty }, CLOUD_PROVIDER))
+    const ports = new Ports(
+      builtinSkillPortOf({ builtinSkills: () => empty }, CLOUD_PROVIDER, CONVERSATION),
+    )
     expect(ports.get(CloudSkillPort)).toBe(empty)
-    expect(builtinSkillPortOf({ builtinSkills: () => null }, CLOUD_PROVIDER)).toEqual([])
-    expect(builtinSkillPortOf({}, CLOUD_PROVIDER)).toEqual([])
+    expect(builtinSkillPortOf({ builtinSkills: () => null }, CLOUD_PROVIDER, CONVERSATION)).toEqual(
+      [],
+    )
+    expect(builtinSkillPortOf({}, CLOUD_PROVIDER, CONVERSATION)).toEqual([])
   })
 })
 

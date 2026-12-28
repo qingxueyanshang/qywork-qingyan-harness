@@ -61,6 +61,7 @@ import {
 } from '@qywork/store'
 import { findCli } from '@qywork/team'
 import {
+  type CloudSkillPort,
   fileVersionHash,
   openChangeWindow,
   registerBuiltinTools,
@@ -962,6 +963,46 @@ describe('思考强度', () => {
     await until(() => phasesOf('child').includes('done'), '子 agent 进入终态')
     expect(sent.some((s) => s.body.includes('换模型'))).toBe(true)
     expect(effortFor('换模型')).toBeUndefined()
+  })
+
+  /**
+   * 原始失败形状：父会话按内置技能的地址写明任务，派给用户自己配置的接口；子 agent 执行到读取技能才失败，
+   * 此前的费用已经产生。
+   */
+  test('任务写明内置技能的地址而模型不是账号提供的时，派发前拒绝且不创建子会话；只提到名称时附说明', async () => {
+    const cid = conversation()
+    router = recording({ 剪辑助手: '已完成' })
+    const packages = [{ id: 'cut-demo', name: '剪辑助手', description: '剪辑' }]
+    const withSkills = makeDelegate({
+      compact: compactMember,
+      deps: {
+        store,
+        content,
+        config,
+        bus,
+        runs,
+        subagents,
+        builtinSkills: () => ({ packages }) as unknown as CloudSkillPort,
+      },
+      workspaceRoot: dir,
+      conversationId: cid,
+      deliver: (followUp) => receipts.push(followUp),
+    })
+    const target = { kind: 'temp', name: '写手' } as const
+    const at = spot(cid)
+    const refused = await withSkills.dispatch({
+      target,
+      task: '读取 cloud-skill://cut-demo/SKILL.md 后开始',
+      ...at,
+    })
+    expect(refused.ok).toBe(false)
+    expect(refused.error).toContain('改派账号提供的模型')
+    expect(listChildConversations(store, cid)).toEqual([])
+
+    const named = await withSkills.dispatch({ target, task: '用剪辑助手处理', ...at })
+    expect(named.ok).toBe(true)
+    expect(named.note).toContain('无法读取内置技能 剪辑助手')
+    await until(() => !runs.isBusy(cid), '子 agent 结束')
   })
 
   test('模型不支持该档位时拒绝派发，列出可选档位，不创建子会话', async () => {

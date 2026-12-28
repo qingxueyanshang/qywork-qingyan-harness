@@ -3,21 +3,25 @@ import { realpath, stat } from 'node:fs/promises'
 import { basename, dirname, relative, resolve } from 'node:path'
 import {
   batchSequence,
+  type DeclaredText,
   deliveredTokens,
   deliveryCap,
   isOutsideRelative,
+  outcomeTokens,
   recordBatchSpent,
   type ToolContext,
   type ToolOutcome,
   type ToolSpec,
   whichCurrent,
 } from '@qywork/agent'
+import type { CloudSkillMatches } from './cloud-skills/port.ts'
 import {
   type CloudTarget,
   cloudFailure,
   cloudSkillDir,
   cloudTarget,
   hiddenPath,
+  skillText,
 } from './cloud-skills/source.ts'
 import { fitBudget, type Scan, startScan, walkFiles } from './files/scan.ts'
 import { offerSearchLines } from './files/search-handoff.ts'
@@ -181,7 +185,7 @@ async function deliverGrep(
   }
   return {
     status: 'success',
-    message: `命中 ${kept.length} 行${engine === 'cloud' ? '（云端技能，只返回位置，内容用 read_file 按行号读取）' : ''}${pageNote(scan, meta, fit.trimmed, upstreamIncomplete)}${nextRead ? '；需要更多源码时，按 read_file_args 核对该位置的局部实现' : ''}`,
+    message: `命中 ${kept.length} 行${pageNote(scan, meta, fit.trimmed, upstreamIncomplete)}${nextRead ? '；需要更多源码时，按 read_file_args 核对该位置的局部实现' : ''}`,
     data: {
       matches,
       ...(nextRead ? { read_file_args: nextRead } : {}),
@@ -508,20 +512,41 @@ async function globCloud(
   return deliverGlob(ctx, page, scan)
 }
 
-/** 云端只支持字面检索。未转义的点号按字面处理。 */
-function literalOf(pattern: string): string | null {
-  let out = ''
-  for (let i = 0; i < pattern.length; i++) {
-    const c = pattern[i] ?? ''
-    if (c === '\\') {
-      const next = pattern[i + 1]
-      if (next === undefined || /[\p{L}\p{N}]/u.test(next)) return null
-      out += next
-      i++
-    } else if ('*+?^$|()[]{}'.includes(c)) return null
-    else out += c
+/** 未指定 `context` 时，云端技能的命中行前后各附带的行数。技能文档的一行通常是一个段落。 */
+const CLOUD_CONTEXT = 1
+
+/**
+ * 为本页的命中附上正文行段：本机只有标记，放在 `data.texts` 中，`data.snippets` 按相同顺序写明各段的位置。
+ * 只附带本次投递额度能容纳的行段，其余命中按行号读取。
+ */
+function withSnippets(
+  ctx: ToolContext,
+  target: CloudTarget,
+  outcome: ToolOutcome,
+  hits: readonly GrepHit[],
+  snippets: CloudSkillMatches['snippets'],
+): ToolOutcome {
+  const texts: DeclaredText[] = []
+  const places: string[] = []
+  for (const s of snippets) {
+    const path = `${cloudSkillDir(target.pkg)}/${s.path}`
+    if (!hits.some((h) => h.path === path && h.line >= s.start && h.line <= s.end)) continue
+    const text = skillText(target.port, s)
+    const cost = outcomeTokens({ message: path, data: { texts: [text] } }, ctx.density)
+    if (cost > deliveryCap(ctx)) break
+    recordBatchSpent(ctx, cost)
+    texts.push(text)
+    places.push(`${path} 第 ${s.start}–${s.end} 行`)
   }
-  return out || null
+  if (!hits.length) return outcome
+  const note = texts.length
+    ? `；已附 ${texts.length} 段正文，顺序与 snippets 相同，其余位置用 read_file 的 range.line 读取`
+    : '；正文用 read_file 的 range.line 读取'
+  return {
+    ...outcome,
+    message: `${outcome.message}${note}`,
+    data: { ...outcome.data, ...(texts.length ? { snippets: places, texts } : {}) },
+  }
 }
 
 async function grepCloud(
@@ -530,37 +555,40 @@ async function grepCloud(
   args: Record<string, unknown>,
   context: number,
 ): Promise<ToolOutcome> {
-  if (context > 0)
-    return {
-      status: 'failure',
-      message: '云端技能的检索只返回位置，不支持 context；内容用 read_file 按行号读取',
-      errorKind: 'invalid_args',
-    }
-  const literal = literalOf(String(args.pattern ?? ''))
-  if (literal === null)
-    return {
-      status: 'failure',
-      message: '云端技能只支持按字面文本检索，pattern 中不要使用正则语法',
-      errorKind: 'invalid_args',
-    }
-  if (args.case_insensitive === true)
-    return {
-      status: 'failure',
-      message: '云端技能的检索区分大小写，不支持 case_insensitive',
-      errorKind: 'invalid_args',
-    }
-  const options = pageOptions(args, ['grepCloud', target.pkg, target.path, literal, args.glob])
+  const pattern = String(args.pattern ?? '')
+  const ignoreCase = args.case_insensitive === true
+  const fileGlob = typeof args.glob === 'string' ? args.glob : undefined
+  const around = args.context == null ? CLOUD_CONTEXT : context
+  const options = pageOptions(args, [
+    'grepCloud',
+    target.pkg,
+    target.path,
+    pattern,
+    ignoreCase,
+    fileGlob,
+    around,
+  ])
   if (!options) return invalidPage()
   const scan = startScan(ctx.signal, undefined, options.timeMs)
-  const found = await target.port.search(target.pkg, literal, target.path)
+  // 含 / 的 glob 匹配相对路径，云端只匹配文件名：由本机对结果筛选。
+  const byPath = fileGlob?.includes('/') ?? false
+  const found = await target.port.search(target.pkg, {
+    pattern,
+    ignoreCase,
+    prefix: target.path,
+    context: around,
+    ...(fileGlob && !byPath ? { glob: fileGlob } : {}),
+  })
   if (!found.ok) return cloudFailure(found, target)
-  const nameGlob = typeof args.glob === 'string' ? new Bun.Glob(args.glob) : null
+  const nameGlob = fileGlob ? new Bun.Glob(fileGlob) : null
+  const relOf = (path: string) => (target.path ? path.slice(target.path.length + 1) : path)
   const page = new SearchPage<GrepHit>(options)
   const secrets = ctx.secrets ?? { values: [] }
   for (const m of found.value.matches) {
     if (!scan.next()) break
     if (target.path && m.path !== target.path && !m.path.startsWith(`${target.path}/`)) continue
-    if (hiddenPath(m.path) || (nameGlob && !nameGlob.match(basename(m.path)))) continue
+    if (hiddenPath(m.path)) continue
+    if (nameGlob && !nameGlob.match(byPath ? relOf(m.path) : basename(m.path))) continue
     const path = `${cloudSkillDir(target.pkg)}/${m.path}`
     const key = pathKey(path, secrets)
     const score = clueMatches(redactSecrets(path, secrets), options.hints).filter(Boolean).length
@@ -569,7 +597,9 @@ async function grepCloud(
       page.add([score, 0, key, line], { path, line, rows: [] })
     }
   }
-  return deliverGrep(ctx, page, scan, 0, secrets, 'cloud', found.value.truncated)
+  const outcome = await deliverGrep(ctx, page, scan, 0, secrets, 'cloud', found.value.truncated)
+  const hits = page.entries.map((entry) => entry.value)
+  return withSnippets(ctx, target, outcome, hits, found.value.snippets)
 }
 
 interface RgRecord {

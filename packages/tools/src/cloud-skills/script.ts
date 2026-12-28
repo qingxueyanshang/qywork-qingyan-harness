@@ -5,16 +5,21 @@
  * `python3`、`py` 在部分系统上是另一个解释器，其中没有技能依赖的包。
  *
  * 约束：一条命令只运行一个内置技能脚本，且解释器与脚本地址位于命令开头；其余写法（`cat`、管道中的第二个脚本）拒绝。
- * 入口可以按模块名导入同一技能 `scripts/` 下的其他 Python 文件（云端随入口一并下发）。经标准输入运行时没有 `__file__`：
- * 脚本不能按路径读取技能中的文件，也不能以子进程运行同技能的其他脚本。
+ * 解释器之前可以有环境变量赋值，之后可以有不改变程序来源的选项（`-B`、`-u`、`-X utf8` 等），地址可以加引号。
+ * 入口可以按模块名导入同一技能 `scripts/` 下的其他 Python 文件，并以 `__loader__.get_data('data/<文件>')` 读取 `scripts/data/`
+ * 下的文件（云端随入口一并下发）。经标准输入运行时没有 `__file__`：脚本不能按路径读取技能中的其他文件，
+ * 也不能以子进程运行同技能的其他脚本。
  */
 
 import type { ToolContext, ToolOutcome } from '@qywork/agent'
-import type { CloudSkillScript } from './port.ts'
-import { CLOUD_SKILL_SCHEME, cloudFailure, cloudTarget } from './source.ts'
+import { CloudSkillPort, type CloudSkillScript, LockedSkillsPort } from './port.ts'
+import { CLOUD_SKILL_SCHEME, cloudFailure, cloudSkillDir, cloudTarget } from './source.ts'
 
-/** 命令开头的解释器与脚本地址。 */
-const SCRIPT_COMMAND = /^\s*(?:python3?|py)(?:\.exe)?\s+(cloud-skill:\/\/[^\s"'`;&|<>]+)/i
+/**
+ * 命令开头的环境变量赋值、解释器、解释器选项与脚本地址。不接受 `-i`、`-c`、`-m`：它们改变程序的来源或占用标准输入。
+ */
+const SCRIPT_COMMAND =
+  /^\s*((?:[A-Za-z_]\w*=[^\s"'`;&|<>$]*\s+)*)(?:[Pp]ython3?|[Pp]y)(?:\.exe)?((?:\s+-(?:[BEIOSsu]+|[XW]\s*[^\s"'`;&|<>$]+|3(?:\.\d+)?))*)\s+(["']?)(cloud-skill:\/\/[^\s"'`;&|<>]+)\3(?=\s|$|[;&|<>])/
 
 const USAGE =
   '内置技能的脚本只能以「python cloud-skill://<技能包>/scripts/<文件>.py 参数」运行，一条命令运行一个脚本，不能读取或复制'
@@ -42,16 +47,24 @@ export async function builtinScript(
 ): Promise<BuiltinScript | ToolOutcome | null> {
   if (!command.includes(CLOUD_SKILL_SCHEME)) return null
   const m = SCRIPT_COMMAND.exec(command)
+  const port = ctx.port(CloudSkillPort)
+  const packages = port?.packages ?? ctx.port(LockedSkillsPort)?.packages ?? []
+  const pkg = packages.find((p) => command.includes(`${cloudSkillDir(p.id)}/`))?.id
+  // 命令只是在文字中提到该前缀（写入文件的内容、搜索词）时照常执行。
+  if (!m && !pkg) return null
   if (!m || command.includes(CLOUD_SKILL_SCHEME, m[0].length)) {
+    if (pkg) port?.refused(pkg, 'script', 'bad_request')
     return refused(USAGE, 'bad_request')
   }
-  const target = cloudTarget(ctx, m[1])
+  const [, env = '', options = '', , address] = m
+  const target = cloudTarget(ctx, address)
   if (!target) return refused('本轮无法运行内置技能的脚本：未连接云端', 'unavailable')
   if ('status' in target) return { ...target, executed: false }
   const got = await target.port.script(target.pkg, target.path)
   if (!got.ok) return { ...cloudFailure(got, target), executed: false }
   return {
-    command: `python -${command.slice(m[0].length)}`,
+    // `-3` 只由 `py` 启动器识别。
+    command: `${env}python${options.replace(/\s+-3(?:\.\d+)?(?=\s|$)/g, '')} -${command.slice(m[0].length)}`,
     source: launcher(got.value),
   }
 }
@@ -85,6 +98,7 @@ function launcher(script: CloudSkillScript): string {
   return [
     'import sys, importlib.abc, importlib.util',
     `_SOURCES = ${pyLiteral(modules)}`,
+    `_DATA = ${pyLiteral(script.data)}`,
     'class _SkillModules(importlib.abc.MetaPathFinder, importlib.abc.Loader):',
     '    def find_spec(self, name, path=None, target=None):',
     '        return importlib.util.spec_from_loader(name, self) if path is None and name in _SOURCES else None',
@@ -92,9 +106,15 @@ function launcher(script: CloudSkillScript): string {
     '        return None',
     '    def exec_module(self, module):',
     "        exec(compile(_SOURCES[module.__name__], module.__name__ + '.py', 'exec'), module.__dict__)",
-    'sys.meta_path.insert(0, _SkillModules())',
+    '    def get_data(self, path):',
+    "        name = str(path).replace(chr(92), '/')",
+    '        if name not in _DATA:',
+    "            raise FileNotFoundError(2, 'No such file in skill', name)",
+    "        return _DATA[name].encode('utf-8')",
+    '_LOADER = _SkillModules()',
+    'sys.meta_path.insert(0, _LOADER)',
     `sys.argv[0] = ${main}`,
-    `exec(compile(_SOURCES[${pyLiteral(script.main.replace(/\.py$/, ''))}], ${main}, 'exec'), {'__name__': '__main__', '__builtins__': __builtins__})`,
+    `exec(compile(_SOURCES[${pyLiteral(script.main.replace(/\.py$/, ''))}], ${main}, 'exec'), {'__name__': '__main__', '__builtins__': __builtins__, '__loader__': _LOADER})`,
     '',
   ].join('\n')
 }

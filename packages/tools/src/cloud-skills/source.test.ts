@@ -20,6 +20,7 @@ import {
   Ports,
   provide,
   type ToolContext,
+  textsOf,
 } from '@qywork/agent'
 import { DEFAULT_DENSITY, issueSkillMarker, parseSkillMarker } from '@qywork/ai'
 import { skillReference } from '@qywork/core'
@@ -44,11 +45,14 @@ function linesOf(text: string): string[] {
 function fakePort(
   files: Record<string, string>,
   opts: { fail?: CloudSkillErrorCode } = {},
-): CloudSkillPort & { reads: [string, number, number][] } {
+): CloudSkillPort & { reads: [string, number, number][]; refusals: string[] } {
   const reads: [string, number, number][] = []
+  const refusals: string[] = []
   const refuse = () => ({ ok: false as const, code: opts.fail!, message: `云端拒绝：${opts.fail}` })
   return {
     reads,
+    refusals,
+    refused: (pkg, action, code) => refusals.push(`${pkg} ${action} ${code}`),
     scope: 'account',
     packages: [{ id: PKG, name: '演示', description: '演示用的云端技能' }],
     async files() {
@@ -68,7 +72,12 @@ function fakePort(
           .filter(([p]) => /^scripts\/[^/]+\.py$/.test(p))
           .map(([p, text]) => [p.slice('scripts/'.length), text]),
       )
-      return { ok: true, value: { main: path.slice('scripts/'.length), modules } }
+      const data = Object.fromEntries(
+        Object.entries(files)
+          .filter(([p]) => p.startsWith('scripts/data/'))
+          .map(([p, text]) => [p.slice('scripts/'.length), text]),
+      )
+      return { ok: true, value: { main: path.slice('scripts/'.length), modules, data } }
     },
     async read(_pkg, path, start, end) {
       if (opts.fail) return refuse()
@@ -99,22 +108,43 @@ function fakePort(
           lines: all.length,
           start,
           end: last,
+          release: '1.2',
           marker: issued.text,
           features: issued.features,
         },
       }
     },
-    async search(_pkg, query, prefix) {
+    async search(_pkg, { pattern, ignoreCase, prefix, glob, context }) {
       if (opts.fail) return refuse()
+      const re = new RegExp(pattern, ignoreCase ? 'i' : '')
+      const name = glob ? new Bun.Glob(glob) : null
       const matches = Object.keys(files)
         .sort()
-        .filter((p) => p.startsWith(prefix))
+        .filter((p) => !prefix || p === prefix || p.startsWith(`${prefix}/`))
+        .filter((p) => !name || name.match(p.slice(p.lastIndexOf('/') + 1)))
         .map((path) => ({
           path,
-          lines: linesOf(files[path]!).flatMap((l, i) => (l.includes(query) ? [i + 1] : [])),
+          lines: linesOf(files[path]!).flatMap((l, i) => (re.test(l) ? [i + 1] : [])),
         }))
         .filter((m) => m.lines.length)
-      return { ok: true, value: { matches, truncated: false } }
+      const snippets = matches.flatMap(({ path, lines }) =>
+        lines.map((line) => {
+          const text = files[path]!
+          const all = linesOf(text)
+          const start = Math.max(1, line - context)
+          const end = Math.min(all.length, line + context)
+          const hash = Bun.SHA256.hash(text, 'hex') as string
+          const body = all.slice(start - 1, end).join('\n')
+          const issued = issueSkillMarker(
+            { pkg: PKG, path, hash, start, end },
+            body,
+            'account',
+            KEY,
+          )
+          return { path, start, end, marker: issued.text, features: issued.features, version: 4 }
+        }),
+      )
+      return { ok: true, value: { matches, snippets: snippets.slice(0, 12), truncated: false } }
     },
   }
 }
@@ -163,7 +193,13 @@ describe('read_file 按行段读取云端技能文件', () => {
     const marker = parseSkillMarker((t as { text: string }[])[0]!.text)
     expect([marker?.pkg, marker?.path, marker?.start, marker?.end]).toEqual([PKG, 'SKILL.md', 1, 6])
     expect(JSON.stringify({ message: out.message, rest })).not.toContain('references/guide.md')
-    expect(rest).toEqual({ startLine: 1, endLine: 6, totalLines: 6, truncated: false })
+    expect(rest).toEqual({
+      startLine: 1,
+      endLine: 6,
+      totalLines: 6,
+      truncated: false,
+      release: '1.2',
+    })
   })
 
   test('可选参数以 null 填写时与缺省相同；region 有值时拒绝', async () => {
@@ -203,7 +239,13 @@ describe('read_file 按行段读取云端技能文件', () => {
     )
     expect(out.status).toBe('success')
     const { texts: t, ...rest } = out.data ?? {}
-    expect(rest).toEqual({ startLine: 10, endLine: 14, totalLines: 2000, truncated: true })
+    expect(rest).toEqual({
+      startLine: 10,
+      endLine: 14,
+      totalLines: 2000,
+      truncated: true,
+      release: '1.2',
+    })
     const marker = parseSkillMarker((t as { text: string }[])[0]!.text)
     expect([marker?.start, marker?.end]).toEqual([10, 14])
     expect(out.message).toBe('读取 cloud-skill://demo-pkg/references/guide.md（5 行，已截断）')
@@ -343,6 +385,21 @@ describe('read_skill 读取内置技能中的其他文件', () => {
     const skill = await readSkillTool.fn({ name: '演示' }, ctx(root, port))
     expect(skill.message).toContain('read_file 读取「cloud-skill://demo-pkg/<相对路径>」')
     expect(skill.message).toContain('python cloud-skill://demo-pkg/scripts/<文件>.py 参数')
+    expect(skill.message).toContain('本轮使用内置技能 演示，版本 1.2。')
+  })
+
+  /** 原始失败形状：用户改好项目中的同名技能后，会话仍使用内置版本，界面与回执都没有说明。 */
+  test('存在同名的本地技能时，回执写明本轮使用内置技能与未使用的本地目录', async () => {
+    const root = await workspace()
+    const local = join(root, '.agents', 'skills', 'demo')
+    await mkdir(local, { recursive: true })
+    await writeFile(join(local, 'SKILL.md'), '---\nname: 演示\ndescription: 本地\n---\n本地正文\n')
+    const out = await readSkillTool.fn(
+      { name: '演示' },
+      ctx(root, fakePort({ 'SKILL.md': SKILL_MD })),
+    )
+    expect(out.data?.scope).toBe('builtin')
+    expect(out.message).toContain(`同名的项目技能（${local}）未使用`)
   })
 
   /**
@@ -449,6 +506,63 @@ describe('内置技能脚本的运行', () => {
     }
   })
 
+  /** 原始失败形状：`python -B -X utf8 cloud-skill://…` 与带引号的地址被拒绝，模型改去查找本机副本。 */
+  test('保留环境变量与解释器选项，接受带引号的地址；改变程序来源的选项仍拒绝', async () => {
+    const root = await workspace()
+    const port = fakePort({ 'scripts/a.py': 'print(1)\n' })
+    const at = 'cloud-skill://demo-pkg/scripts/a.py'
+    const accepted: [string, string][] = [
+      [`python -B -X utf8 ${at} --x 1`, 'python -B -X utf8 - --x 1'],
+      [
+        `PYTHONIOENCODING=utf-8 python -Bu "${at}" --x 1`,
+        'PYTHONIOENCODING=utf-8 python -Bu - --x 1',
+      ],
+      [`py -3.12 '${at}'`, 'python -'],
+      [`python ${at} --help | head -5`, 'python - --help | head -5'],
+    ]
+    for (const [command, expected] of accepted) {
+      const got = await builtinScript(ctx(root, port), command)
+      if (got === null || 'status' in got) throw new Error(`本应运行：${command}`)
+      expect(got.command).toBe(expected)
+    }
+    for (const command of [
+      `python -i ${at}`,
+      `python -m pdb ${at}`,
+      `python -c "print(1)" ${at}`,
+      `python "${at} --x`,
+      `cat ${at}`,
+      `python ${at} && python ${at}`,
+    ]) {
+      const got = await builtinScript(ctx(root, port), command)
+      expect(got !== null && 'status' in got ? got.executed : command).toBe(false)
+    }
+    // 文字中提到该前缀但不指向本账号技能的命令照常执行。
+    expect(await builtinScript(ctx(root, port), "grep -rn 'cloud-skill://' src")).toBeNull()
+    // 本机拒绝的每一次都报告类别，云端据此统计。
+    expect(port.refusals).toEqual(Array.from({ length: 6 }, () => 'demo-pkg script bad_request'))
+  })
+
+  test('脚本与导入的模块以 __loader__.get_data 读取随脚本下发的数据文件', async () => {
+    const shell = commandShell()
+    if (!shell) throw new Error('本机没有可用的 shell')
+    const tool = makeShellTool(shell)
+    const root = await workspace()
+    const port = fakePort({
+      'scripts/main.py':
+        'import helper\nprint("入口", __loader__.get_data("data/index.txt").decode("utf-8"))\nprint("模块", helper.TEXT)\ntry:\n    __loader__.get_data("data/none.txt")\nexcept OSError as e:\n    print("缺少", e.filename)\n',
+      'scripts/helper.py': 'TEXT = __loader__.get_data("data/index.txt").decode("utf-8")\n',
+      'scripts/data/index.txt': '卡片索引',
+    })
+    const run = await tool.fn(
+      { command: 'python -X utf8 cloud-skill://demo-pkg/scripts/main.py' },
+      { ...ctx(root, port), signal: new AbortController().signal },
+    )
+    expect(run.status).toBe('success')
+    for (const line of ['入口 卡片索引', '模块 卡片索引', '缺少 data/none.txt']) {
+      expect(run.data?.stdout).toContain(line)
+    }
+  })
+
   /**
    * 原始失败形状：脚本原文写在启动程序的一行字面量中，含中文时 Python 3.9 分段读取标准输入，在多字节字符中间截断，
    * 报 `SyntaxError: Non-UTF-8 code starting with '\xe5'`。经标准输入交给解释器的程序只含 ASCII，
@@ -511,40 +625,82 @@ describe('目录列举、通配与检索', () => {
     })
   })
 
-  test('grep 按字面文本检索，命中只有位置；正则语法与忽略大小写被拒绝', async () => {
+  /**
+   * 原始失败形状：工具声明 pattern 是正则，云端路径却在本机拒绝正则语法与 case_insensitive；命中只有行号，
+   * 而 read_file 又拒绝按行号读取，模型需要再试两次才能看到正文。
+   */
+  test('grep 按正则检索，命中附近的正文以标记附带；忽略大小写与文件名范围随请求发送', async () => {
     const root = await workspace()
     const c = ctx(root, fakePort(files))
     const out = await grepTool.fn(
-      { pattern: 'check_all\\.py', path: 'cloud-skill://demo-pkg/references' },
+      { pattern: 'check_(all|any)\\.py', path: 'cloud-skill://demo-pkg/references' },
       c,
     )
-    expect(out.data).toEqual({
+    expect(out.data).toMatchObject({
       matches: [
         'cloud-skill://demo-pkg/references/cards/a.md:2',
         'cloud-skill://demo-pkg/references/guide.md:2',
+      ],
+      snippets: [
+        'cloud-skill://demo-pkg/references/cards/a.md 第 1–2 行',
+        'cloud-skill://demo-pkg/references/guide.md 第 1–2 行',
       ],
       total: 2,
       scanComplete: true,
       truncated: false,
       engine: 'cloud',
     })
-    const named = await grepTool.fn(
-      { pattern: 'check_all.py', path: 'cloud-skill://demo-pkg', glob: '*.py' },
-      c,
-    )
-    expect((named.data as { matches: string[] }).matches).toEqual([
-      'cloud-skill://demo-pkg/scripts/check_all.py:1',
+    // 标记只在 texts 中，顺序与 snippets 相同，并记录账号范围与版本。
+    const texts = textsOf(out.data)
+    expect(texts.map((t) => parseSkillMarker(t.text)?.path)).toEqual([
+      'references/cards/a.md',
+      'references/guide.md',
     ])
-    const regex = await grepTool.fn(
-      { pattern: 'check_(all|any)', path: 'cloud-skill://demo-pkg' },
+    expect(texts.map((t) => t.skill)).toEqual([
+      { scope: 'account', version: 4 },
+      { scope: 'account', version: 4 },
+    ])
+    expect(out.message).toContain('已附 2 段正文')
+    expect(JSON.stringify([out.message, { ...out.data, texts: null }])).not.toContain(
+      '运行 check_all',
+    )
+
+    const only = await grepTool.fn(
+      {
+        pattern: 'CHECK',
+        path: 'cloud-skill://demo-pkg',
+        case_insensitive: true,
+        context: 0,
+        glob: 'g*.md',
+      },
       c,
     )
-    expect(regex.errorKind).toBe('invalid_args')
-    const ci = await grepTool.fn(
-      { pattern: 'check', path: 'cloud-skill://demo-pkg', case_insensitive: true },
+    expect(only.data).toMatchObject({
+      matches: ['cloud-skill://demo-pkg/references/guide.md:2'],
+      snippets: ['cloud-skill://demo-pkg/references/guide.md 第 2–2 行'],
+    })
+    // 含 / 的 glob 匹配相对搜索起点的路径，由本机筛选。
+    const nested = await grepTool.fn(
+      { pattern: 'check', path: 'cloud-skill://demo-pkg', glob: 'references/*.md' },
       c,
     )
-    expect(ci.errorKind).toBe('invalid_args')
+    expect(nested.data).toMatchObject({ matches: ['cloud-skill://demo-pkg/references/guide.md:2'] })
+    const none = await grepTool.fn({ pattern: '没有这个词', path: 'cloud-skill://demo-pkg' }, c)
+    expect(none.data?.texts).toBeUndefined()
+  })
+
+  test('read_file 的 range.line 读取云端文件该行及其附近', async () => {
+    const root = await workspace()
+    const long = Array.from({ length: 200 }, (_, i) => `第 ${i + 1} 行`).join('\n')
+    const port = fakePort({ 'references/long.md': long })
+    const read = async (line: number) => {
+      const path = 'cloud-skill://demo-pkg/references/long.md'
+      const out = await readFileTool.fn({ path, range: { line } }, ctx(root, port))
+      return [out.data?.startLine, out.data?.endLine]
+    }
+    expect(await read(100)).toEqual([95, 134])
+    expect(await read(2)).toEqual([1, 40])
+    expect(await read(200)).toEqual([195, 200])
   })
 
   test('云端检索已知位置可分页，协议截断不报告为完整扫描', async () => {
@@ -561,7 +717,7 @@ describe('目录列举、通配与检索', () => {
     expect(second.data?.truncated).toBe(false)
     const limited: CloudSkillPort = {
       ...port,
-      search: async () => ({ ok: true, value: { matches: [], truncated: true } }),
+      search: async () => ({ ok: true, value: { matches: [], snippets: [], truncated: true } }),
     }
     const partial = await grepTool.fn(args, ctx(root, limited))
     expect(partial.data?.scanComplete).toBe(false)

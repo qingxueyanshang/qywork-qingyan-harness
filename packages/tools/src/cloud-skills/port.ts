@@ -3,7 +3,8 @@ import type { TextFeatureCounts } from '@qywork/ai'
 import type { CloudSkill } from '@qywork/core'
 
 /**
- * 云端技能端口：本会话可用的云端技能包，以及技能包内文件的列举、按行段读取与字面检索。
+ * 云端技能端口：本会话可用的云端技能包，以及技能包内文件的列举、按行段读取与正则检索。
+ * 同一会话对一个技能包的全部访问使用同一版本，由实现保证：任务中途发布新版本时，前后取得的规则不混用。
  *
  * 本机不持有技能原文。读取返回标记（`@qywork/ai` 的 `parseSkillMarker` 可解析的一行文本）与该行段的文本特征计数，
  * 标记在请求经过云端网关时被替换为该行段；工具把它放在 `outcome.data.texts` 中（`@qywork/agent` 的 `textsOf`）。
@@ -28,13 +29,17 @@ export interface CloudSkillPort {
     end?: number,
     version?: number,
   ): Promise<CloudSkillResult<CloudSkillSegment>>
-  /** 按字面文本检索；`prefix` 限定路径前缀，空串为整个技能包。 */
-  search(pkg: string, query: string, prefix: string): Promise<CloudSkillResult<CloudSkillMatches>>
+  /** 逐行匹配正则表达式，返回命中的位置与其前后行段的标记。 */
+  search(pkg: string, query: CloudSkillQuery): Promise<CloudSkillResult<CloudSkillMatches>>
   /**
-   * 运行可运行的脚本（`scripts/` 下的 Python 文件）所需的原文：入口与同目录的全部可运行脚本。
+   * 运行可运行的脚本（`scripts/` 下的 Python 文件）所需的原文：入口、同目录的全部可运行脚本与数据文件。
    * 只交给解释器的标准输入，不写成文件、不放入工具结果。
    */
   script(pkg: string, path: string): Promise<CloudSkillResult<CloudSkillScript>>
+  /**
+   * 报告一次在本机拒绝、没有到达云端的技能操作，只含类别。仅用于统计：立即返回，发送失败不影响工具结果。
+   */
+  refused(pkg: string, action: 'read' | 'script', code: string): void
 }
 
 /** 运行内置技能脚本所需的原文。 */
@@ -43,6 +48,8 @@ export interface CloudSkillScript {
   main: string
   /** 同一版本 `scripts/` 下全部可运行脚本，文件名 → 原文，含入口。 */
   modules: Record<string, string>
+  /** `scripts/data/` 下的文本文件，相对 `scripts/` 的路径 → 原文。 */
+  data: Record<string, string>
 }
 
 export const CloudSkillPort = definePort<CloudSkillPort>('cloudSkills')
@@ -68,6 +75,8 @@ export interface CloudSkillFile {
 export interface CloudSkillSegment {
   /** 读取时的技能包版本，切换账号后仍使用同一版本。 */
   version?: number
+  /** 该版本的发行版本号，如 `1.2`。 */
+  release?: string
   path: string
   /** 文件的总行数。 */
   lines: number
@@ -79,9 +88,23 @@ export interface CloudSkillSegment {
   features: TextFeatureCounts
 }
 
+export interface CloudSkillQuery {
+  /** RE2 语法的表达式，不支持环视与反向引用。 */
+  pattern: string
+  ignoreCase: boolean
+  /** 技能包内的文件或目录，空串为整个技能包。 */
+  prefix: string
+  /** 匹配文件名的 glob，不含 `/`。 */
+  glob?: string
+  /** 行段包含命中行前后各多少行。 */
+  context: number
+}
+
 export interface CloudSkillMatches {
-  /** 含检索文本的行号（从 1 起计），按文件分组。 */
+  /** 命中的行号（从 1 起计），按文件分组。 */
   matches: { path: string; lines: number[] }[]
+  /** 命中行连同前后各行的标记，按文件与行号排序。云端限制段数，靠后的命中没有对应的行段。 */
+  snippets: Omit<CloudSkillSegment, 'lines'>[]
   /** 命中行数超过云端的单次上限，其余未返回。 */
   truncated: boolean
 }

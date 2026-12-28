@@ -84,17 +84,37 @@ export function startFakeCloud(opts: {
       })
     }
     if (action === 'search') {
-      const query = q.get('q') ?? ''
-      if (!query) return gatewayError(400, 'invalid_request', 'q 须为单行文本')
+      const pattern = q.get('pattern') ?? ''
+      if (!pattern) return gatewayError(400, 'invalid_request', 'pattern 须为单行文本')
+      const re = new RegExp(pattern, q.get('ci') === '1' ? 'i' : '')
+      const prefix = q.get('prefix') ?? ''
+      const context = Number(q.get('context') ?? 0)
       const matches = Object.keys(files)
         .sort()
-        .filter((p) => p.startsWith(q.get('prefix') ?? ''))
+        .filter((p) => !prefix || p === prefix || p.startsWith(`${prefix}/`))
         .map((path) => ({
           path,
-          lines: linesOf(files[path]!).flatMap((l, i) => (l.includes(query) ? [i + 1] : [])),
+          lines: linesOf(files[path]!).flatMap((l, i) => (re.test(l) ? [i + 1] : [])),
         }))
         .filter((m) => m.lines.length)
-      return Response.json({ package: pkg, version: 1, matches, truncated: false })
+      const snippets = matches.flatMap(({ path, lines }) =>
+        lines.map((line) => {
+          const all = linesOf(files[path]!)
+          const start = Math.max(1, line - context)
+          const end = Math.min(all.length, line + context)
+          const ref = { pkg, path, hash: hashOf(files[path]!), start, end }
+          const body = all.slice(start - 1, end).join('\n')
+          const marker = issueSkillMarker(ref, body, opts.account, opts.signingKey).text
+          return { path, start, end, marker }
+        }),
+      )
+      return Response.json({
+        package: pkg,
+        version: 1,
+        matches,
+        snippets: snippets.slice(0, 12),
+        truncated: false,
+      })
     }
     const path = q.get('path') ?? ''
     const text = files[path]

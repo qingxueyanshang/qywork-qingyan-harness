@@ -509,13 +509,6 @@ export const readFileTool: ToolSpec = withSubject(
       const selection = parsed.value
       const focus = selection.line as number | undefined
       const cloud = cloudTarget(ctx, args.path)
-      if (cloud && focus != null)
-        return {
-          status: 'failure',
-          executed: false,
-          errorKind: 'invalid_tool_arguments',
-          message: '云端文件请用 range.offset 和 range.limit 指定范围',
-        }
       if (cloud) return 'status' in cloud ? cloud : readCloudFile(ctx, cloud, selection)
       const abs = await resolveInWorkspace(rootsOf(ctx), String(args.path), { mustExist: true })
       const info = await stat(abs)

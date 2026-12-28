@@ -19,6 +19,7 @@
 import type { DelegatePort, SubagentHandoff, SubagentSummary } from '@qywork/agent'
 import { applySpecOverride, lookupModel, type TokenDensity } from '@qywork/ai'
 import {
+  CLOUD_PROVIDER,
   type Conversation,
   type ConversationId,
   type DispatchUsage,
@@ -72,7 +73,7 @@ import {
   runCli,
   validatePlan,
 } from '@qywork/team'
-import { deliverAgentOutput, MAX_TIMEOUT_MS, openChangeWindow } from '@qywork/tools'
+import { cloudSkillDir, deliverAgentOutput, MAX_TIMEOUT_MS, openChangeWindow } from '@qywork/tools'
 import { cliHistoryHandoff } from './conversations/cli-history.ts'
 import { prepareSubagentHandoff } from './delegate-handoff.ts'
 import type { CommandDeps } from './deps.ts'
@@ -328,6 +329,27 @@ export function makeDelegate(ctx: {
       return joined ? { note: joined } : {}
     }
 
+    /**
+     * 内置技能只能由经云端接口发送的子 agent 读取。任务写明了内置技能的地址时拒绝派发：照常派发时，子 agent 执行到读取
+     * 才失败，此前的费用已经产生。只提到名称时附一句说明：同名的本地技能仍可使用。
+     */
+    const checkSkills = (executor: string): { note?: string } | { error: string } => {
+      if (executor === CLOUD_PROVIDER) return {}
+      const packages = deps.builtinSkills?.(conversationId)?.packages ?? []
+      const addressed = packages.find((p) => task.includes(cloudSkillDir(p.id)))
+      if (addressed) {
+        return {
+          error: `任务要求读取内置技能 ${addressed.name}（${cloudSkillDir(addressed.id)}），而该子 agent 使用的不是账号提供的对话模型，无法读取。请改派账号提供的模型，或去掉任务中的该地址`,
+        }
+      }
+      const named = packages.filter((p) => task.includes(p.name)).map((p) => p.name)
+      return named.length
+        ? {
+            note: `该子 agent 使用的不是账号提供的对话模型，无法读取内置技能 ${named.join('、')}，只能使用同名的本地技能`,
+          }
+        : {}
+    }
+
     if ('subagent' in target) {
       if (model || provider) {
         return { error: '续接已有子 agent 时不能另行指定模型，子 agent 沿用其原有会话' }
@@ -336,6 +358,8 @@ export function makeDelegate(ctx: {
       if (!child || child.parentConversationId !== conversationId) {
         return { error: `本会话中没有子 agent ${target.subagent}` }
       }
+      const skills = checkSkills(child.provider)
+      if ('error' in skills) return skills
       if (child.source === 'cli') {
         const cli = child.sourceRef ? findDetected(child.sourceRef) : null
         if (!cli) return { error: `本机未识别到 ${child.sourceRef}` }
@@ -395,18 +419,23 @@ export function makeDelegate(ctx: {
         ...effort,
         ...(checked.prompt ? { prompt: checked.prompt } : {}),
       }
-      if (found) return { ...base, role: found, ...joinNotes(checked.note) }
+      if (found) return { ...base, role: found, ...joinNotes(skills.note, checked.note) }
       if (conversation.source === 'role') {
         return {
           ...base,
           role: tempRole(conversation.title),
           ...joinNotes(
             `角色 ${conversation.sourceRef} 已不在 team.json，本次按临时子 agent 运行（无系统提示词与工具限制）`,
+            skills.note,
             checked.note,
           ),
         }
       }
-      return { ...base, role: tempRole(conversation.title), ...joinNotes(checked.note) }
+      return {
+        ...base,
+        role: tempRole(conversation.title),
+        ...joinNotes(skills.note, checked.note),
+      }
     }
 
     if (target.kind === 'cli') {
@@ -420,6 +449,8 @@ export function makeDelegate(ctx: {
       if (!cli) return { error: `本机未识别到 ${target.cli}` }
       const effort = cliEffortOf(cli)
       if ('error' in effort) return effort
+      const skills = checkSkills('cli')
+      if ('error' in skills) return skills
       const title = target.name ?? `${cli.vendor} ${cli.id}`
       const checked = await checkHandoff({
         workspaceId: parent.workspaceId,
@@ -448,7 +479,7 @@ export function makeDelegate(ctx: {
         created: true,
         ...effort,
         ...(checked.prompt ? { prompt: checked.prompt } : {}),
-        ...joinNotes(checked.note),
+        ...joinNotes(skills.note, checked.note),
       }
     }
 
@@ -466,6 +497,8 @@ export function makeDelegate(ctx: {
     if ('error' in active) return active
     const effort = effortOf(active, role)
     if ('error' in effort) return effort
+    const skills = checkSkills(active.provider)
+    if ('error' in skills) return skills
     const title = target.name ?? role.name
     const checked = await checkHandoff({
       workspaceId: parent.workspaceId,
@@ -494,7 +527,7 @@ export function makeDelegate(ctx: {
       created: true,
       ...effort,
       ...(checked.prompt ? { prompt: checked.prompt } : {}),
-      ...joinNotes(checked.note),
+      ...joinNotes(skills.note, checked.note),
     }
   }
 

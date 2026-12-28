@@ -60,5 +60,14 @@ export function ShadowTag(props: { by: Scope }) {
   // 内置层不在 `WRITABLE_SCOPES` 中（不可写），但可以覆盖其他层，因此此处需要识别它。
   const label = () =>
     props.by === 'builtin' ? '内置' : (WRITABLE_SCOPES.find((s) => s.id === props.by)?.label ?? '')
-  return <span class="shadow-tag">被{label()}层覆盖</span>
+  // 内置层只在使用账号提供的对话模型时生效，其余层的覆盖与模型无关。
+  const tip = () =>
+    props.by === 'builtin'
+      ? '使用账号提供的对话模型时，生效的是同名的内置技能。在输入框用 # 选择本项，可指定使用它'
+      : undefined
+  return (
+    <span class="shadow-tag" data-tip={tip()}>
+      被{label()}层覆盖
+    </span>
+  )
 }

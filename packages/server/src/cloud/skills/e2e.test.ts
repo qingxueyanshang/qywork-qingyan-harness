@@ -37,7 +37,7 @@ import {
   textReply,
   toolCallReply,
 } from './fake-cloud.test-helper.ts'
-import { cloudSkillPort } from './port.ts'
+import { cloudSkillPort, usedSkillVersions } from './port.ts'
 
 const PKG = 'flow-demo'
 const KEY = 'qyd_device'
@@ -127,6 +127,8 @@ async function ask(
           config: live,
           origin: cloud.origin,
           account: login.account,
+          usedVersions: () =>
+            conversationId ? usedSkillVersions(store, conversationId) : new Map(),
           packages: [{ id: PKG, name: '短剧流程', description: '按步骤生成短剧' }],
         }),
       ),
@@ -265,6 +267,35 @@ test('会话中途权益被取消：本轮以 skill_rejected 结束，不重发�
     cloud.granted.add(PKG)
   }
   expectNoProtectedText()
+}, 60_000)
+
+test('同一会话的后续轮次沿用已读取的技能版本，新会话取最新版本', async () => {
+  const earlier = conversationId
+  const versions = () => cloud.skillCalls.splice(0).map((c) => /version=(\d+)/.exec(c)?.[1] ?? null)
+  const readOnce = async () => {
+    cloud.respond = (body) =>
+      lastToolResult(body)?.startLine
+        ? textReply(body, '已读取。')
+        : toolCallReply(body, `c_${crypto.randomUUID()}`, 'read_file', { path: SKILL_PATH })
+    let called = false
+    const respond = cloud.respond
+    cloud.respond = (body, index) => {
+      if (called) return textReply(body, '已读取。')
+      called = true
+      return respond({ ...body, messages: [] }, index)
+    }
+    await ask('读取技能')
+  }
+  conversationId = undefined
+  versions()
+  await readOnce()
+  expect(versions()).toEqual([null])
+  await readOnce()
+  expect(versions()).toEqual(['1'])
+  conversationId = undefined
+  await readOnce()
+  expect(versions()).toEqual([null])
+  conversationId = earlier
 }, 60_000)
 
 test('含标记的请求被容量拒绝后压缩一次再重发，重发的请求中较早的标记已移除', async () => {

@@ -78,7 +78,7 @@ import { RemoteAccess } from './cloud/remote.ts'
 import { remoteTransfer } from './cloud/remote-transfer.ts'
 import { renameCloudConversations } from './cloud/rename.ts'
 import { watchRequestProgress } from './cloud/request-progress.ts'
-import { cloudSkillPort } from './cloud/skills/port.ts'
+import { cloudSkillPort, usedSkillVersions } from './cloud/skills/port.ts'
 import { CommandTaskTable } from './command-tasks/table.ts'
 import { handleCommand, reject } from './commands.ts'
 import { forkWithAttachments } from './conversations/fork.ts'
@@ -454,7 +454,7 @@ export function serve(opts: ServeOptions) {
     cloud && origin
       ? {
           syncCloudPrices: () => cloud.syncModels(),
-          builtinSkills: () => {
+          builtinSkills: (conversationId: ConversationId) => {
             const packages = cloud.builtinSkills()
             return cloud.hasKey()
               ? cloudSkillPort({
@@ -462,6 +462,7 @@ export function serve(opts: ServeOptions) {
                   origin,
                   packages,
                   account: cloud.skillAccount(),
+                  usedVersions: () => usedSkillVersions(opts.store, conversationId),
                 })
               : null
           },

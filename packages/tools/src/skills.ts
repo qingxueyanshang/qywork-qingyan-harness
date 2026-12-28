@@ -237,11 +237,12 @@ export const readSkillTool: ToolSpec = {
     const project = await skillProject(ctx, args)
     const localOnly = args.target_project != null
     const ref = parseSkillReference(wanted)
+    const layers = localOnly
+      ? []
+      : await scanAllSkills(scopeRoots(project), ctx.port(CloudSkillPort)?.packages ?? [])
     const skills = localOnly
       ? await scanSkillDir(skillRoot(project, 'project'), 'project', project)
-      : (await scanAllSkills(scopeRoots(project), ctx.port(CloudSkillPort)?.packages ?? []))
-          .filter((entry) => ref || entry.shadowedBy === null)
-          .map((entry) => entry.item)
+      : layers.filter((entry) => ref || entry.shadowedBy === null).map((entry) => entry.item)
     // 「技能名/相对路径」读取内置技能中的其他文件（参考文档等），与 read_file 读取 `cloud-skill://<技能>/<路径>` 相同。
     // 模型读取 SKILL.md 中引用的文件时常以这种写法调用本工具；本地技能的文件经 read_file 按目录读取。
     const slash = wanted.indexOf('/')
@@ -292,11 +293,15 @@ export const readSkillTool: ToolSpec = {
       if (!target) return { status: 'failure', message: `本轮无法读取内置技能 ${hit.name}` }
       if ('status' in target) return target
       const read = await readCloudFile(ctx, target, {})
+      // 同名的本地技能被内置技能覆盖：不说明时，用户修改本地技能后无法得知本轮使用的不是它。
+      const local = layers.find((x) => x.shadowedBy === 'builtin' && x.item.name === hit.name)?.item
+      const release = read.data?.release ? `，版本 ${String(read.data.release)}` : ''
+      const used = `本轮使用内置技能 ${hit.name}${release}${local ? `；同名的${local.scope === 'project' ? '项目' : '全局'}技能（${local.dir}）未使用，需要它时由用户用 # 选择` : ''}。`
       // 内置技能的脚本不能读取，只能经命令执行运行（`cloud-skills/script.ts`）：在回执中给出写法。
       return read.status === 'success'
         ? {
             ...read,
-            message: `${read.message}
+            message: `${read.message}。${used}
 技能中的其他文件用 read_file 读取「${hit.dir}/<相对路径>」；脚本以「python ${hit.dir}/scripts/<文件>.py 参数」经 run_command 运行，脚本内容不能读取。`,
             data: { ...read.data, ...data },
           }

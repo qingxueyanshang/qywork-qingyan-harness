@@ -274,6 +274,26 @@ export function appendStepFileChanges(
   })
 }
 
+/**
+ * 会话最近一次读取各内置技能时的标记与版本，按时间从近到远。标记中含技能包标识，由调用方解析。
+ * 取最近一次而不是第一次：锁定的版本从云端删除后会改用新版本，之后的轮次沿用新版本。
+ */
+export function skillReads(
+  store: Store,
+  conversationId: ConversationId,
+): { marker: string; version: number }[] {
+  return store.db
+    .query<{ marker: string; version: number }, [string]>(
+      `SELECT t.value ->> '$.text' AS marker, t.value ->> '$.skill.version' AS version
+       FROM runs r JOIN steps s ON s.run_id = r.id,
+         json_each(s.payload, '$.outcome.data.texts') t
+       WHERE r.conversation_id = ? AND s.kind = 'tool_action' AND instr(s.payload, '"skill":{') > 0
+         AND t.value ->> '$.skill.version' IS NOT NULL
+       ORDER BY s.created_at DESC, s.seq DESC`,
+    )
+    .all(conversationId)
+}
+
 /** 仅替换仍指向原行段的标记。工具的参数、结果状态与其余数据不变。 */
 export function replaceSkillMarker(
   store: Store,

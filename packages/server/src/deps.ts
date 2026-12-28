@@ -6,7 +6,7 @@
  */
 
 import { type PortEntry, provide } from '@qywork/agent'
-import { CLOUD_PROVIDER } from '@qywork/core'
+import { CLOUD_PROVIDER, type ConversationId } from '@qywork/core'
 import { type OfficeHost, OfficeStatusPort, type QyConfig } from '@qywork/runtime'
 import type { ContentStore, Store } from '@qywork/store'
 import { CloudSkillPort, LockedSkillsPort, OfficePort, RenderPort, SquarePort } from '@qywork/tools'
@@ -60,8 +60,8 @@ export interface CommandDeps {
   renders?: RenderQueue
   /** 从云端读取当前的型号与倍率并写入配置。未配置云端地址时不传入。 */
   syncCloudPrices?: () => Promise<void>
-  /** 内置技能的读取端口；未登录时为 null，空清单仍需处理其他账号的历史标记。 */
-  builtinSkills?: () => CloudSkillPort | null
+  /** 会话的内置技能读取端口，沿用该会话已用过的技能版本；未登录时为 null，空清单仍需处理其他账号的历史标记。 */
+  builtinSkills?: (conversationId: ConversationId) => CloudSkillPort | null
   /** 工作区 `workspaceRoot` 的创作广场端口；未登录时为 null。未配置云端地址时不传入。 */
   squarePort?: (workspaceRoot: string) => SquarePort | null
 }
@@ -96,8 +96,9 @@ export async function officePortsOf(
 export function builtinSkillPortOf(
   deps: Pick<CommandDeps, 'builtinSkills'>,
   provider: string | undefined,
+  conversationId: ConversationId,
 ): PortEntry[] {
-  const port = deps.builtinSkills?.()
+  const port = deps.builtinSkills?.(conversationId)
   if (!port) return []
   return provider === CLOUD_PROVIDER
     ? [provide(CloudSkillPort, port)]

@@ -1,18 +1,21 @@
 /**
  * 云端技能端口（`@qywork/agent` 的 `CloudSkillPort`）的实现：以设备密钥调用云端的技能读取接口
- * `GET /v1/skills/<技能包>/files|read|search`。
+ * `GET /v1/skills/<技能包>/files|read|search|script`。
  *
  * 不变量：
  * - 设备密钥在每次调用时从配置的云端接口读取（`cloudProviderOf`），没有第二份；退出登录后下一次调用即失败。
  * - 云端只返回路径、行号与标记，本实现不请求也不持有正文。标记按 `parseSkillMarker` 解析，与请求的技能包、路径、
  *   行段不一致时按失败处理；特征计数取标记中的计数，不另取响应中的同名字段。
+ * - 每个技能包锁定一个版本：取本会话用过的版本（`usedVersions`），没有时取第一次响应中的版本，之后的列举、读取、检索与
+ *   脚本都使用该版本。锁定的版本已从云端删除时改用最新版本。
  * - 云端读取接口的六个错误码原样作为失败类别，其余失败（未登录、设备密钥无效、连接失败、云端故障、响应无法解析）
  *   归为 `unavailable`，说明取云端的错误说明或本地的一句话。
  */
 
-import { fetchWithIdle, httpStatusName, parseSkillMarker } from '@qywork/ai'
-import type { CloudSkill } from '@qywork/core'
+import { fetchWithIdle, httpStatusName, parseSkillMarker, type TextFeatureCounts } from '@qywork/ai'
+import type { CloudSkill, ConversationId } from '@qywork/core'
 import type { QyConfig } from '@qywork/runtime'
+import { type Store, skillReads } from '@qywork/store'
 import type { CloudSkillErrorCode, CloudSkillPort, CloudSkillResult } from '@qywork/tools'
 import { cloudProviderOf } from '../account.ts'
 
@@ -32,8 +35,10 @@ export interface CloudSkillPortOptions {
   origin: string
   /** 当前设备已确认的云端账号。 */
   account?: string | null
-  /** 本会话可用的技能包；`version` 缺省时读取最新版本。 */
-  packages: readonly (CloudSkill & { version?: number })[]
+  /** 本会话可用的技能包。 */
+  packages: readonly CloudSkill[]
+  /** 本会话已用过的版本，技能包 → 版本。第一次访问技能时才读取：多数轮次不使用技能。 */
+  usedVersions?: () => ReadonlyMap<string, number>
   /** 等待响应头或下一块正文的时限，默认 20 秒；持续接收数据时不限制总时长。 */
   timeoutMs?: number
 }
@@ -44,6 +49,47 @@ const unavailable = (message: string) => ({
   message,
 })
 
+/** 会话用过的内置技能版本，技能包 → 版本，取自执行记录中的读取结果。 */
+export function usedSkillVersions(
+  store: Store,
+  conversationId: ConversationId,
+): ReadonlyMap<string, number> {
+  const versions = new Map<string, number>()
+  for (const { marker, version } of skillReads(store, conversationId)) {
+    const pkg = parseSkillMarker(marker)?.pkg
+    if (pkg && !versions.has(pkg)) versions.set(pkg, version)
+  }
+  return versions
+}
+
+/** 「文件名 → 原文」；不是该形状时为 null。 */
+function textFiles(value: unknown): Record<string, string> | null {
+  if (!value || typeof value !== 'object') return null
+  return Object.values(value).every((text) => typeof text === 'string')
+    ? (value as Record<string, string>)
+    : null
+}
+
+/** 检索结果中的行段，路径与行号取标记中的值；任一标记无法解析或不属于该技能包时为 null。 */
+function snippetsOf(value: unknown, pkg: string) {
+  if (!Array.isArray(value)) return null
+  const out: {
+    path: string
+    start: number
+    end: number
+    marker: string
+    features: TextFeatureCounts
+  }[] = []
+  for (const item of value) {
+    const marker: unknown = item?.marker
+    const parsed = typeof marker === 'string' ? parseSkillMarker(marker) : null
+    if (!parsed || parsed.pkg !== pkg) return null
+    const { path, start, end, features } = parsed
+    out.push({ path, start, end, marker: marker as string, features })
+  }
+  return out
+}
+
 export function cloudSkillPort(opts: CloudSkillPortOptions): CloudSkillPort {
   const timeoutMs = opts.timeoutMs ?? 20_000
   const login = cloudProviderOf(opts.config, opts.origin)?.apiKey
@@ -51,20 +97,41 @@ export function cloudSkillPort(opts: CloudSkillPortOptions): CloudSkillPort {
   const identity = opts.account ? `account:${opts.account}` : `device:${login}`
   const scope = Bun.SHA256.hash(`qywork:skill:${opts.origin}:${identity}`, 'hex')
 
-  /** 按传输进展计时，完整接收正文后再解析云端结果。 */
+  let versions: Map<string, number> | null = null
+
+  /** 按锁定的版本访问。`params` 指定版本时（恢复历史行段）使用指定的版本，不改变锁定。 */
   async function call(
     pkg: string,
     action: 'files' | 'read' | 'search' | 'script',
     params: Record<string, string>,
   ): Promise<CloudSkillResult<Record<string, unknown>>> {
+    if (params.version !== undefined) return request(pkg, action, params)
+    versions ??= new Map(opts.usedVersions?.())
+    const locked = versions.get(pkg)
+    let r = await request(pkg, action, {
+      ...params,
+      ...(locked === undefined ? {} : { version: String(locked) }),
+    })
+    if (locked !== undefined && !r.ok && r.code === 'skill_version_not_found') {
+      versions.delete(pkg)
+      r = await request(pkg, action, params)
+    }
+    if (r.ok && typeof r.value.version === 'number' && !versions.has(pkg)) {
+      versions.set(pkg, r.value.version)
+    }
+    return r
+  }
+
+  /** 按传输进展计时，完整接收正文后再解析云端结果。 */
+  async function request(
+    pkg: string,
+    action: string,
+    params: Record<string, string>,
+  ): Promise<CloudSkillResult<Record<string, unknown>>> {
     const key = cloudProviderOf(opts.config, opts.origin)?.apiKey
     if (!key) return unavailable('未登录云端账号')
     if (key !== login) return unavailable('云端账号已切换，请重新读取技能')
-    const version = params.version ?? opts.packages.find((p) => p.id === pkg)?.version
-    const query = new URLSearchParams({
-      ...params,
-      ...(version === undefined ? {} : { version: String(version) }),
-    })
+    const query = new URLSearchParams(params)
     let res: Response
     try {
       res = await fetchWithIdle(
@@ -104,18 +171,27 @@ export function cloudSkillPort(opts: CloudSkillPortOptions): CloudSkillPort {
     scope,
     packages: opts.packages.map(({ id, name, description }) => ({ id, name, description })),
 
+    refused(pkg, action, code) {
+      const key = cloudProviderOf(opts.config, opts.origin)?.apiKey
+      if (!key || key !== login) return
+      const query = new URLSearchParams({ package: pkg, action, code })
+      void fetch(`${opts.origin}/v1/skill-refused?${query}`, {
+        headers: { authorization: `Bearer ${key}` },
+        signal: AbortSignal.timeout(timeoutMs),
+      }).then(
+        (res) => res.body?.cancel(),
+        () => {},
+      )
+    },
+
     async script(pkg, path) {
       const r = await call(pkg, 'script', { path })
       if (!r.ok) return r
-      const { main, modules } = r.value
-      const sources =
-        modules && typeof modules === 'object' ? (modules as Record<string, unknown>) : {}
-      const valid =
-        typeof main === 'string' &&
-        typeof sources[main] === 'string' &&
-        Object.values(sources).every((text) => typeof text === 'string')
-      return valid
-        ? { ok: true, value: { main, modules: sources as Record<string, string> } }
+      const { main } = r.value
+      const modules = textFiles(r.value.modules)
+      const data = textFiles(r.value.data ?? {})
+      return typeof main === 'string' && modules && data && modules[main] !== undefined
+        ? { ok: true, value: { main, modules, data } }
         : unavailable('云端技能接口的响应无法解析')
     },
 
@@ -164,16 +240,24 @@ export function cloudSkillPort(opts: CloudSkillPortOptions): CloudSkillPort {
           start: parsed.start,
           end: parsed.end,
           ...(typeof r.value.version === 'number' ? { version: r.value.version } : {}),
+          ...(typeof r.value.release === 'string' ? { release: r.value.release } : {}),
           marker: marker as string,
           features: parsed.features,
         },
       }
     },
 
-    async search(pkg, query, prefix) {
-      const r = await call(pkg, 'search', { q: query, prefix })
+    async search(pkg, { pattern, ignoreCase, prefix, glob, context }) {
+      const r = await call(pkg, 'search', {
+        pattern,
+        prefix,
+        context: String(context),
+        ...(ignoreCase ? { ci: '1' } : {}),
+        ...(glob ? { glob } : {}),
+      })
       if (!r.ok) return r
-      const { matches, truncated } = r.value
+      const { matches, truncated, version } = r.value
+      const snippets = snippetsOf(r.value.snippets, pkg)
       if (
         !Array.isArray(matches) ||
         !matches.every(
@@ -181,7 +265,8 @@ export function cloudSkillPort(opts: CloudSkillPortOptions): CloudSkillPort {
             typeof m?.path === 'string' &&
             Array.isArray(m.lines) &&
             m.lines.every((n: unknown) => Number.isSafeInteger(n)),
-        )
+        ) ||
+        !snippets
       ) {
         return unavailable('云端技能接口的响应无法解析')
       }
@@ -191,6 +276,10 @@ export function cloudSkillPort(opts: CloudSkillPortOptions): CloudSkillPort {
           matches: matches.map((m: { path: string; lines: number[] }) => ({
             path: m.path,
             lines: m.lines,
+          })),
+          snippets: snippets.map((s) => ({
+            ...s,
+            ...(typeof version === 'number' ? { version } : {}),
           })),
           truncated: truncated === true,
         },
