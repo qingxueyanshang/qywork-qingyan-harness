@@ -9,7 +9,14 @@
  * 金额取云端回报的扣费（`billed`，积分）：云端按请求参数计量，本地不另行计算。
  */
 
-import { log, type MediaPhase, type RetryWait } from '@qywork/core'
+import {
+  cloudMediaParams,
+  log,
+  type MediaPhase,
+  mediaParamValues,
+  type RetryWait,
+  resolveMediaParam,
+} from '@qywork/core'
 import type { MediaModelSpec } from '../catalog.ts'
 import {
   confirmedRejected,
@@ -238,6 +245,11 @@ export class CloudMediaAdapter implements MediaAdapter {
   ): Promise<string> {
     const id = newCloudJobId()
     const form = new FormData()
+    const images = req.inputs.filter((i) => i.role === 'reference').length
+    const values = mediaParamValues(this.spec.params, req.params)
+    const resolved = this.spec.params.map((p) =>
+      resolveMediaParam(p, req.operation, values, images),
+    )
     // 素材类型随请求正文提交，与 `input.<用途>` 文件按顺序对应：Bun 1.4.2 解析 multipart 时不读取各部分的
     // Content-Type，只按文件名扩展名与 PNG / JPEG 文件头判定，WAV、MP3 等素材的类型为空。
     form.set(
@@ -247,7 +259,7 @@ export class CloudMediaAdapter implements MediaAdapter {
         model: this.profile.model,
         operation: req.operation,
         prompt: req.prompt,
-        params: req.params,
+        params: cloudMediaParams(resolved, req.params),
         mimes: req.inputs.map((i) => i.mime),
       }),
     )

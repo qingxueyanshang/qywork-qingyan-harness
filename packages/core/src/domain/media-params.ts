@@ -146,6 +146,17 @@ export function mediaParamValues(
   }
 }
 
+/** 云端报价与提交使用相同的基础参数。按当前操作解析后再取默认值，未选的高级参数和源链接保持省略。 */
+export function cloudMediaParams(
+  resolved: readonly MediaParamDefinition[],
+  params: Record<string, unknown>,
+): Record<string, unknown> {
+  return mediaParamValues(
+    resolved.filter((p) => p.available !== false && !p.advanced && !p.inputUrl),
+    params,
+  )
+}
+
 /** 只解析控件和约束，不修改调用方的参数、不向请求补充默认值。 */
 export function resolveMediaParam<T extends MediaParamDefinition>(
   spec: T,

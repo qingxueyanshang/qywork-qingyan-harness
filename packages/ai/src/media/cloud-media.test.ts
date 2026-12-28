@@ -10,6 +10,7 @@ import { CLOUD_JOB_ID } from './adapters/qywork.ts'
 import { cloudModelSpec, lookupMediaModel, quoteMedia } from './catalog.ts'
 import { buildMediaAdapter } from './index.ts'
 import { MediaError, type MediaRunOptions } from './types.ts'
+import { meterMedia, unitAmount } from './units.ts'
 
 const submitted: { request: unknown; files: string[] }[] = []
 /** `mj_progress` 的三次查询：云端在等待重试、上游报告排队、上游拒绝后失败。 */
@@ -206,7 +207,7 @@ test('提交到云端任务接口，任务号由本机生成；取回全部结�
       model: 'cloud-image',
       operation: 'generate',
       prompt: '猫',
-      params: { n: 2 },
+      params: { n: 2, size: 'auto', quality: 'auto' },
       mimes: ['image/png'],
     },
     files: ['input.reference'],
@@ -214,6 +215,58 @@ test('提交到云端任务接口，任务号由本机生成；取回全部结�
   expect(result.files).toHaveLength(2)
   expect(result.files[0]?.mime).toBe('image/png')
   expect(result.usage).toEqual({ images: 2, billed: { amount: 0.4, currency: 'CREDIT' } })
+})
+
+test('云端分辨率默认值变更后，未填分辨率的原卡片按客户端报价档位提交', async () => {
+  const model = 'cloud-video'
+  const kind = 'qywork_videos'
+  const saved = (resolution: string): StoredMediaSpec => ({
+    cloud: {
+      unit: 'request',
+      unitPrice: { '480p': 4.48, '1080p': 7.59 },
+      spec: {
+        operations: ['text_to_video'],
+        inputs: { maxImages: 0, maxVideos: 0, transport: 'json' },
+        meter: { resolution: 'resolution' },
+        params: [
+          {
+            name: 'resolution',
+            label: '分辨率',
+            type: 'enum',
+            values: ['480p', '1080p'],
+            default: resolution,
+            description: '输出分辨率',
+          },
+          { name: 'seconds', label: '时长', type: 'integer', default: 5, description: '秒' },
+          { name: 'ratio', label: '画幅', type: 'string', default: '16:9', description: '画幅' },
+        ],
+      },
+    },
+  })
+  const client = saved('480p')
+  const video = buildMediaAdapter({
+    kind,
+    model,
+    spec: client,
+    apiKey: 'device-key',
+    baseUrl: server.url.origin,
+  })
+  const params = { seconds: 45 }
+  const quote = quoteMedia(lookupMediaModel(model, kind, client), params, { images: 0, videos: 0 })
+  await video.run(
+    { operation: 'text_to_video', prompt: '湖面', inputs: [], params },
+    { signal: AbortSignal.timeout(5000) },
+  )
+  const sent = submitted.at(-1)!.request as { params: Record<string, unknown> }
+  const prices = { '480p': 4480000, '1080p': 7590000 }
+  const meter = meterMedia({ id: model, kind, spec: saved('1080p') }, 'request', prices, {
+    prompt: '湖面',
+    params: sent.params,
+  })
+  expect(quote?.cost).toBe(4.48)
+  expect(quote?.cost).toBe(unitAmount(prices, meter!) / 1_000_000)
+  expect(sent.params).toEqual({ seconds: 45, resolution: '480p', ratio: '16:9' })
+  expect(params).toEqual({ seconds: 45 })
 })
 
 test('云端任务结果不明时以终态失败返回原因，不带任务号（云端已退回，不再接续）', async () => {

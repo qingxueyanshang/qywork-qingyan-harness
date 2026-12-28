@@ -29,12 +29,14 @@ import {
   CHAT_MENTION,
   canvasFileKind,
   canvasGenerationParams,
+  cloudMediaParams,
   compilePrompt,
   displayNameOf,
   emptyCanvas,
   type GenerateOutput,
   inputsOf,
   isChatOutput,
+  isCloudMediaKind,
   isTextCard,
   type MediaOutput,
   type MediaParamDefinition,
@@ -327,6 +329,10 @@ export class CanvasDocs {
     )
     return {
       ...params,
+      active:
+        spec && isCloudMediaKind(spec.kind)
+          ? cloudMediaParams(params.resolved, params.active)
+          : params.active,
       spec,
       edges,
       style: isChatOutput(node.output) ? CHAT_MENTION : (spec?.mention ?? {}),

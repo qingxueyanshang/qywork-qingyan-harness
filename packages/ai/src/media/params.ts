@@ -79,7 +79,7 @@ export const mediaInputInfo = (i: MediaInput): MediaInputInfo => ({
 /**
  * 按目录校验一次调用。返回问题清单，空数组表示可以发送。
  *
- * 不补充默认值，不改写取值：参数原样发给接口，默认值由接口决定。
+ * 校验不改写调用参数。云端协议另按本机目录确定本次提交的基础参数。
  */
 export function validateMediaCall(
   spec: MediaModelSpec,

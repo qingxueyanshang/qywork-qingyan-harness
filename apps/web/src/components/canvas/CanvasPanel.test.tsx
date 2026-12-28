@@ -182,6 +182,7 @@ interface Server {
   setView(next: Partial<CanvasView>): void
   broken: boolean
   quote: MediaQuote | null
+  quoteParams?: Record<string, unknown>
   quotes: number
   /** 上传请求的查询字符串，按请求顺序记录。 */
   uploads: URLSearchParams[]
@@ -356,6 +357,7 @@ async function mount(
       return reply
     }
     if (path.startsWith('/api/canvas/quote')) {
+      server.quoteParams = body.params
       server.quotes++
       return { quote: server.quote }
     }
@@ -3414,6 +3416,69 @@ describe('画布：生成卡与生成面板', () => {
     expect(server.doc().nodes[0]).toMatchObject({ prompt })
     const card = server.doc().nodes[0]!
     expect(card.type === 'generate' && card.params).toEqual({ note: source })
+  })
+
+  test('云端视频的报价与提交均使用面板档位，选择默认分辨率后仍保留该值', async () => {
+    const { host, server, refs } = await mount(
+      [{ op: 'add_generate', ref: '$g', output: 'video', prompt: '湖面', params: { seconds: 45 } }],
+      {},
+      {
+        ...MODELS,
+        media: [
+          {
+            ...MODELS.media[0],
+            kind: 'qywork_videos',
+            params: [
+              { name: 'seconds', label: '时长', type: 'integer', min: 5, max: 45, default: 5 },
+              {
+                name: 'ratio',
+                label: '画幅',
+                type: 'enum',
+                values: ['16:9', '9:16'],
+                default: '16:9',
+              },
+              {
+                name: 'resolution',
+                label: '分辨率',
+                type: 'enum',
+                values: ['480p', '1080p'],
+                default: '480p',
+              },
+            ],
+          },
+        ],
+      },
+    )
+    await select(host, refs.$g!)
+    await waitFor(
+      () => server.quotes > 0,
+      () => host.textContent ?? '',
+    )
+    const params = { seconds: 45, resolution: '480p', ratio: '16:9' }
+    expect(server.quoteParams).toEqual(params)
+    const chip = host.querySelector<HTMLButtonElement>('.canvas-bar .mode-chip.params')!
+    expect(chip.textContent).toContain('480p')
+    chip.click()
+    const choice = () =>
+      [...document.querySelectorAll<HTMLButtonElement>('.canvas-params-panel button')].find(
+        (b) => b.textContent === '480p',
+      )
+    await waitFor(
+      () => !!choice(),
+      () => host.textContent ?? '',
+    )
+    choice()!.click()
+    await waitFor(
+      () => server.ops.length > 0,
+      () => JSON.stringify(server.ops),
+    )
+    expect(server.doc().nodes[0]).toMatchObject({ params: { resolution: '480p' } })
+    host.querySelector<HTMLButtonElement>('.canvas-panel .send-btn')!.click()
+    await waitFor(
+      () => server.runs.length > 0,
+      () => JSON.stringify(server.runs),
+    )
+    expect(server.doc().nodes[0]).toMatchObject({ params })
   })
 
   test('所有参数固定时不显示参数入口，已有固定参数仍用于提交', async () => {

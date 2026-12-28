@@ -18,6 +18,7 @@ import {
   canvasGenerationParams,
   canvasInputSlot,
   canvasMediaOf,
+  cloudMediaParams,
   displayNameOf,
   excerptOf,
   fitBox,
@@ -25,6 +26,7 @@ import {
   type GenerateOutput,
   hasGenerationInput,
   isChatOutput,
+  isCloudMediaKind,
   isInlineAudio,
   isInlineImage,
   isInlineVideo,
@@ -473,6 +475,13 @@ export function GeneratePanel(props: {
   const operation = () => settings().operation
   const activeParams = () => settings().active
   const resolvedParams = () => settings().resolved
+  const cloud = () => {
+    const m = model()
+    return m && 'kind' in m && isCloudMediaKind(m.kind)
+  }
+  const requestParams = createMemo(() =>
+    cloud() ? cloudMediaParams(resolvedParams(), activeParams()) : activeParams(),
+  )
   const hasInput = () => hasGenerationInput(draft(), activeParams(), resolvedParams())
   // 草稿改动后旧提示不再适用。发送时服务端先保存草稿，再以同一套规则复核。
   const inputIssue = () =>
@@ -619,6 +628,11 @@ export function GeneratePanel(props: {
     const m = model()
     if (!props.node.model && m && !m.isDefault)
       ops.push({ op: 'update', id: props.node.id, provider: m.provider, model: m.id })
+    // 将本次报价使用的档位与草稿一同提交，保留其他模式的参数偏好。
+    const params = requestParams()
+    if (cloud() && Object.keys(params).some((key) => props.node.params[key] !== params[key])) {
+      ops.push({ op: 'update', id: props.node.id, params: { ...props.node.params, ...params } })
+    }
     props.run(ops)
   }
 
@@ -788,7 +802,8 @@ export function GeneratePanel(props: {
   /** 设置一个参数；`undefined` 表示删除该参数，使用接口的缺省值。 */
   const setParam = (p: MediaParamOption, value: string | number | boolean | undefined) => {
     const next = { ...props.node.params }
-    if (value === undefined || value === '' || value === p.default) delete next[p.name]
+    if (value === undefined || value === '' || (value === p.default && (p.advanced || !cloud())))
+      delete next[p.name]
     else next[p.name] = value
     // 切换清晰度等条件时，将越界的连续时长收至新范围，与所选参数一次提交。
     for (const spec of modelParams()) {
@@ -805,7 +820,7 @@ export function GeneratePanel(props: {
       if (!mediaParamProblem(resolved, previous)) continue
       const adjusted = numericValue(resolved, Number(previous))
       if (adjusted === undefined || mediaParamProblem(resolved, adjusted)) continue
-      if (adjusted === resolved.default) delete next[spec.name]
+      if (adjusted === resolved.default && !cloud()) delete next[spec.name]
       else next[spec.name] = adjusted
     }
     void props.apply([
@@ -1108,7 +1123,7 @@ export function GeneratePanel(props: {
 
   // 只在计价条件变化时查询，平移、缩放与文档刷新不重复询价。
   const quoteKey = createMemo(() =>
-    JSON.stringify([model()?.provider, model()?.id, props.node.output, activeParams(), roles()]),
+    JSON.stringify([model()?.provider, model()?.id, props.node.output, requestParams(), roles()]),
   )
   let quoteSeq = 0
   createEffect(
@@ -1128,7 +1143,7 @@ export function GeneratePanel(props: {
           output,
           provider: m.provider,
           model: m.id,
-          params: activeParams(),
+          params: requestParams(),
           inputs: {
             images: roles.filter((r) => r !== 'video' && r !== 'audio').length,
             videos: roles.filter((r) => r === 'video').length,

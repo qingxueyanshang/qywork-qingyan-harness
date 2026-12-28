@@ -263,6 +263,7 @@ export { mediaBoxAt, movieMetadataOf, videoMetadataOf } from './domain/media-con
 export {
   activeMediaParams,
   alignSizeSeparator,
+  cloudMediaParams,
   hasGenerationInput,
   type MediaOperation,
   type MediaParamDefinition,
