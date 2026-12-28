@@ -1,6 +1,6 @@
 import type { JSX } from 'solid-js'
 import { Show } from 'solid-js'
-import { IconChevron, IconFile } from '../Icons.tsx'
+import { IconFile } from '../Icons.tsx'
 
 /**
  * 设置页的版面构件：页头、分区、条目卡、空态框。
@@ -9,8 +9,7 @@ import { IconChevron, IconFile } from '../Icons.tsx'
  * 即「该层有哪些条目、如何新增」。各页分别实现版面时，同一个「暂无内容」
  * 会出现五种高度与底色。
  *
- * 页头整体固定在滚动区顶部：标题、说明与右上角的动作属于同一块。只固定标题时，滚动后标题与
- * 动作按钮会错开。
+ * 宽屏页头固定在滚动区上方。窄屏由选中的类目标明当前页，说明随正文滚动。
  */
 
 /**
@@ -20,27 +19,10 @@ import { IconChevron, IconFile } from '../Icons.tsx'
  * 说明与标题位于同一行：页头固定在顶部，另起一行会使每一页多占一行高度，
  * 而说明的信息量不足以占用一行。超出宽度时截断（`.page-desc`）。
  */
-export function PageHead(props: {
-  title: string
-  desc?: string
-  actions?: JSX.Element
-  onBack?: () => void
-}) {
+export function PageHead(props: { title: string; desc?: string; actions?: JSX.Element }) {
   return (
     <header class="page-head">
       <div class="page-head-row">
-        <Show when={props.onBack}>
-          {(back) => (
-            <button
-              class="icon-btn settings-mobile-back"
-              type="button"
-              aria-label="返回"
-              onClick={() => back()()}
-            >
-              <IconChevron dir="left" size={16} stroke={1.8} />
-            </button>
-          )}
-        </Show>
         <h2 class="page-title">{props.title}</h2>
         <Show when={props.desc}>
           {(d) => (

@@ -1,5 +1,10 @@
-import { For, type JSX } from 'solid-js'
-import { type SettingsPage, setSettingsPage, settingsPage } from '../../lib/store/index.ts'
+import { createEffect, For, type JSX, on, onCleanup, onMount } from 'solid-js'
+import {
+  narrowScreen,
+  type SettingsPage,
+  setSettingsPage,
+  settingsPage,
+} from '../../lib/store/index.ts'
 import {
   IconActivity,
   IconBrain,
@@ -15,8 +20,7 @@ import {
 } from '../Icons.tsx'
 
 /**
- * 设置的类目导航，即弹窗左侧一栏。它不提供关闭入口：关闭由弹窗右上角的 × 负责，
- * 一个浮层只应有一个关闭按钮。
+ * 设置的类目导航。弹窗负责关闭入口，类目栏只切换页面。
  *
  * 分两组，以分隔线隔开，判据是该页用于查看还是用于配置：
  * 上组回答「这个 agent 是什么、花费多少」：外观、使用的模型、由哪些模块组成、
@@ -99,8 +103,22 @@ export function pageMeta(id: SettingsPage | null): { label: string; desc: string
 }
 
 export function SettingsNav() {
+  let nav!: HTMLElement
+  // 窄屏以当前类目代替标题，跨页跳转或屏幕旋转后须保持该项可见。
+  const revealCurrent = () => {
+    if (narrowScreen()) {
+      nav.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    }
+  }
+  createEffect(on(settingsPage, revealCurrent))
+  onMount(() => {
+    const observer = new ResizeObserver(revealCurrent)
+    observer.observe(nav)
+    onCleanup(() => observer.disconnect())
+  })
+
   return (
-    <nav class="settings-nav">
+    <nav class="settings-nav" ref={nav}>
       <For each={GROUPS}>
         {(group, i) => (
           <ul class="nav-list" classList={{ 'nav-group-split': i() > 0 }}>
@@ -110,6 +128,7 @@ export function SettingsNav() {
                   <button
                     class="nav-item"
                     classList={{ active: settingsPage() === item.id }}
+                    aria-current={settingsPage() === item.id ? 'page' : undefined}
                     type="button"
                     onClick={() => setSettingsPage(item.id)}
                   >

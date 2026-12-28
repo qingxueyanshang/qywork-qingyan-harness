@@ -37,12 +37,14 @@
      左对齐；分别定义时，只修改其中一处（如窄屏断点下的取值）会使两者错位。 */
   --settings-inset: var(--s-6);
 }
-/* 关闭按钮固定在右上角，**不占用标题行**：它关闭整个弹窗，不属于当前页的操作。
-   定位基准是内容区而不是弹窗，因此窄屏时（类目栏位于顶部）它随内容区位于
-   类目栏下方，不会覆盖最后一个类目。 */
-.settings-mobile-back {
+.settings-navigation {
+  display: contents;
+}
+.settings-mobile-back,
+.settings-mobile-desc {
   display: none;
 }
+/* 宽屏关闭按钮固定在右上角，不占用标题行。 */
 .settings-close {
   position: absolute;
   top: var(--dialog-close-inset);
@@ -1106,7 +1108,7 @@ textarea.code-area::placeholder {
  * 页头 + 作用域标签页 + 分区 + 条目卡 + 空态框。记忆 / 技能 / MCP / 插件 /
  * Agent Team 五页共用这套版面：它们是同一类页面的五个实例。 */
 
-/* 页头位于滚动区**外部**（`.settings-pane` 的第一个子节点），因此本身不随内容滚动，
+/* 宽屏页头位于滚动区外部，因此本身不随内容滚动，
    无需 `sticky`，滚动条轨道也不会延伸到页头旁。
    左内距取 `--settings-inset`，与 `.settings-inner` 取值相同，标题才能与下方
    内容左对齐。
@@ -1982,9 +1984,7 @@ textarea.code-area::placeholder {
     height: 100%;
     min-width: 0;
     min-height: 0;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: var(--header-h) var(--header-h) minmax(0, 1fr);
+    flex-direction: column;
     border: 0;
     border-radius: 0;
     box-shadow: none;
@@ -1992,50 +1992,43 @@ textarea.code-area::placeholder {
     padding-bottom: var(--safe-bottom);
   }
   .settings-pane {
-    display: contents;
     --settings-inset: var(--s-3);
   }
-  .settings-close {
+  .settings-close,
+  .settings-pane .page-head {
     display: none;
+  }
+  .settings-navigation {
+    flex: none;
+    display: flex;
+    align-items: center;
+    height: var(--header-h);
+    gap: var(--s-1);
+    padding-left: var(--s-3);
+    background: var(--bg-sunken);
+    border-bottom: 1px solid var(--border-subtle);
   }
   .settings-mobile-back {
     display: grid;
     margin-left: -6px;
   }
-  .page-head {
-    grid-row: 1;
-    display: flex;
-    align-items: center;
-    height: var(--header-h);
-    padding: 0 var(--settings-inset);
-    background: var(--bg-sunken);
-    border-bottom: 1px solid var(--border-subtle);
-  }
-  .page-head-row {
-    width: 100%;
-    min-width: 0;
-    gap: var(--s-1);
-  }
-  .page-title {
-    flex: none;
-    font-size: var(--fs-md);
-    transform: none;
-  }
-  .page-desc {
+  .settings-mobile-desc {
+    display: block;
+    margin: 0;
+    color: var(--text-tertiary);
     font-size: var(--fs-xs);
   }
   .settings-nav {
-    grid-row: 2;
-    width: auto;
-    height: var(--header-h);
+    flex: 1;
+    min-width: 0;
+    align-self: stretch;
     flex-direction: row;
     align-items: center;
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: none;
-    padding: 0 var(--settings-inset);
+    padding: 0 var(--s-3) 0 0;
     border-right: none;
-    border-bottom: 1px solid var(--border-subtle);
   }
   .settings-nav::-webkit-scrollbar {
     display: none;
@@ -2058,7 +2051,6 @@ textarea.code-area::placeholder {
     border-left: 1px solid var(--border-subtle);
   }
   .settings-scroll {
-    grid-row: 3;
     scrollbar-gutter: auto;
   }
   .settings-inner {
