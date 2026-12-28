@@ -6,7 +6,7 @@
  * 客户端只订阅当前会话的 run 事件，其他会话的终态不会到达。
  *
  * 「未查看结果」只记录用户是否查看过，与运行状态不重叠：用户正在查看该会话时不记录，
- * 打开该会话或在宠物列表中点击它时移除。
+ * 打开该会话、在宠物列表中点击它或归档该会话时移除。
  *
  * 桌面端共用一份宠物状态。停靠时由输入框直接显示，独立窗口只显示主窗口推送的结果，
  * 不建立第二条事件连接，否则两处各有一份未查看结果，在一处打开会话后另一处无从得知。
@@ -255,7 +255,8 @@ export function petEntries(): PetEntry[] {
   return rows
 }
 
-function dropResult(id: string): void {
+/** 移除一条会话的未查看结果与气泡。 */
+export function dropResult(id: string): void {
   setResults((list) => list.filter((r) => r.conversationId !== id))
   if (bubble()?.conversationId === id) setBubble(null)
 }

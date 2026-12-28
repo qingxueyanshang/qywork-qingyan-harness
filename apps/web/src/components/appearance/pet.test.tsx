@@ -269,6 +269,42 @@ describe('宠物状态推导', () => {
     }
   })
 
+  /** 原始失败形状：闲时压缩完成的提示在会话归档之后仍留在列表中，点击后打开已归档的会话。 */
+  test('归档会话即移除其结果与气泡，其他会话的结果不变；其他项目的会话同样处理', async () => {
+    const store = await import('../../lib/store/index.ts')
+    serveLedger()
+    const now = Date.now()
+    const runs = [{ status: 'done', createdAt: now, finishedAt: now }]
+    ledger.set('cv_kept', { title: '保留', runs })
+    ledger.set('cv_archived', { title: '归档', runs })
+    store.setState({ activeConversation: 'cv_elsewhere', busyConversations: [] })
+    const stop = store.observePet()
+    const has = (id: string) => store.petEntries().some((e) => e.conversationId === id)
+    try {
+      for (const id of ['cv_kept', 'cv_archived']) {
+        store.setState('busyConversations', [id])
+        await until(() => has(id))
+        store.setState('busyConversations', [])
+        await until(() => store.petResults().some((r) => r.conversationId === id))
+      }
+      expect(store.petBubble()?.conversationId).toBe('cv_archived')
+      store.applyEvent({
+        seq: 1,
+        at: now,
+        event: {
+          type: 'conversation.archived',
+          workspaceId: 'ws_x',
+          conversationIds: ['cv_archived'],
+        },
+      } as never)
+      expect(has('cv_archived')).toBe(false)
+      expect(store.petBubble()).toBeNull()
+      expect(has('cv_kept')).toBe(true)
+    } finally {
+      stop()
+    }
+  })
+
   test('偏好保存在本机', async () => {
     const store = await import('../../lib/store/index.ts')
     store.setPetPrefs({ place: 'hidden' })

@@ -6,7 +6,7 @@
  * - `load_tool` 前后与跨轮重建时，系统提示词与工具表逐字节不变；
  * - `load_tool` 仅经工具结果返回完整参数与模型清单，不改写工具表；
  * - Anthropic 协议下每次请求显式 `cache_control` 不超过 4 个，且工具定义不含 `defer_loading` 与 `strict`；
- * - 未显式配置压缩比例时触发线为窗口的默认 60%，阶梯价不调低触发线；显式配置时以用户设置为准。
+ * - 未显式配置压缩比例时触发线为窗口的默认 45%，阶梯价不调低触发线；显式配置时以用户设置为准。
  */
 
 import { afterAll, beforeAll, expect, test } from 'bun:test'
@@ -378,7 +378,7 @@ test('完整工具目录在三种协议下 load_tool 前后及跨轮重建时 sy
   }
 }, 60_000)
 
-test('阶梯价模型未显式配置比例时按默认 60% 触发，不按阶梯价调低；显式配置时以用户设置为准', async () => {
+test('阶梯价模型未显式配置比例时按默认 45% 触发，不按阶梯价调低；显式配置时以用户设置为准', async () => {
   const ws = await mkdtemp(join(root, 'ws-econ-'))
   const store = new Store({ path: ':memory:' })
   const content = new ContentStore(':memory:')
@@ -418,7 +418,7 @@ test('阶梯价模型未显式配置比例时按默认 60% 触发，不按阶梯
   const defaulted = await runOnce()
   expect(defaulted?.contextWindow).toBe(1_050_000)
   // 阶梯价阈值 272,001 不影响触发线。
-  expect(defaulted?.compactAt).toBe(630_000)
+  expect(defaulted?.compactAt).toBe(472_500)
 
   const explicit = await runOnce({ large: 50 })
   expect(explicit?.contextWindow).toBe(1_050_000)

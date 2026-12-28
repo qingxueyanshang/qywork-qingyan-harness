@@ -1,11 +1,13 @@
 /**
  * 后台闲时压缩调度。
  *
- * 用户在系统设置中开启 `idleCompaction` 后生效（默认关闭）。
+ * 默认开启，用户在系统设置中关闭（`idleCompaction` 为 false）后不执行。
  * 定时扫描近期活跃、当前空闲的主会话：当该会话最近一次已完成主请求距今超过缓存有效期
  * （1 小时缓存档取 65 分钟，5 分钟缓存档取 6 分钟）且上下文占用超过门槛、请求未被既有压缩覆盖时，
  * 经由 `compactConversation` 在后台执行同一套压缩与广播流程，前台界面直接显示
  * 既有的压缩状态与完成文案，不新增状态或第二套压缩路径。
+ *
+ * 已归档的会话不参与：选取时排除，压缩进行中归档时经信号撤销，不再发送摘要请求，也不写入结果。
  */
 
 import {
@@ -18,6 +20,7 @@ import {
 } from '@qywork/core'
 import type { QyConfig } from '@qywork/runtime'
 import type { Store } from '@qywork/store'
+import type { EventBus } from './bus.ts'
 
 /** 后台扫描周期：每 60 秒检查一次。 */
 export const IDLE_COMPACTION_TICK_MS = 60_000
@@ -33,9 +36,11 @@ export interface IdleCompactionDeps {
   config: QyConfig
   canStart?: () => boolean
   isBusy: (conversationId: ConversationId) => boolean
+  /** `signal` 中止表示撤销这次压缩（会话已归档）。 */
   compact: (
     conversationId: ConversationId,
-  ) => Promise<{ ok: true } | { ok: false; message: string }>
+    signal: AbortSignal,
+  ) => Promise<{ ok: true } | { ok: false; message: string; reasonCode?: string }>
   now?: () => number
 }
 
@@ -81,11 +86,13 @@ export interface IdleCompactionState {
   attempted: Set<string>
   /** 当前开启窗口的起始时刻（服务启动时已开启，或开关从未开启变为开启时记录）；关闭时置为 null。 */
   enabledSince: number | null
+  /** 进行中的压缩及其撤销句柄；每次只执行一条。 */
+  active: { conversationId: ConversationId; controller: AbortController } | null
 }
 
 /** 创建后台闲时压缩运行态。启动时若已开启开关，以当前时刻作为起点，不回扫启动前已闲置的旧会话。 */
 export function createIdleCompactionState(enabled = false, now = Date.now()): IdleCompactionState {
-  return { attempted: new Set(), enabledSince: enabled ? now : null }
+  return { attempted: new Set(), enabledSince: enabled ? now : null, active: null }
 }
 
 /** 选出一条满足闲时压缩条件的候选会话，每次最多返回一条，避免并发压缩冲击接口。 */
@@ -151,7 +158,7 @@ export async function tickIdleCompaction(
   state: IdleCompactionState,
 ): Promise<boolean> {
   const now = deps.now ? deps.now() : Date.now()
-  if (deps.config.idleCompaction !== true) {
+  if (deps.config.idleCompaction === false) {
     state.enabledSince = null
     return false
   }
@@ -180,11 +187,14 @@ export async function tickIdleCompaction(
     const oldest = state.attempted.values().next().value
     if (oldest) state.attempted.delete(oldest)
   }
+  const controller = new AbortController()
+  state.active = { conversationId: hit.conversationId, controller }
   try {
-    const res = await deps.compact(hit.conversationId)
+    const res = await deps.compact(hit.conversationId, controller.signal)
     if (!res.ok) {
-      // 会话恰好刚变为忙碌时退回登记，等本次运行结束后再按最新请求重新评估。
-      state.attempted.delete(hit.requestId)
+      // 会话恰好刚变为忙碌时退回登记，等本次运行结束后再按最新请求重新评估。其他失败保留登记：
+      // 接口不可用时退回登记会使每个扫描周期都重试并报错一次。
+      if (res.reasonCode === 'busy') state.attempted.delete(hit.requestId)
       return false
     }
     return true
@@ -195,18 +205,30 @@ export async function tickIdleCompaction(
       { conversationId: hit.conversationId },
     )
     return false
+  } finally {
+    state.active = null
   }
 }
 
-/** 启动后台闲时压缩定时器，`unref()` 使其不阻止进程退出。 */
+/** 启动后台闲时压缩定时器，`unref()` 使其不阻止进程退出。监听归档事件，撤销该会话进行中的压缩。 */
 export function startIdleCompaction(
-  deps: IdleCompactionDeps,
+  deps: IdleCompactionDeps & { bus: Pick<EventBus, 'subscribe'> },
   tickMs = IDLE_COMPACTION_TICK_MS,
 ): { stop(): void } {
   const state = createIdleCompactionState(
-    deps.config.idleCompaction === true,
+    deps.config.idleCompaction !== false,
     deps.now ? deps.now() : Date.now(),
   )
+  const off = deps.bus.subscribe({
+    id: `idle-compaction-${crypto.randomUUID()}`,
+    origin: 'cli',
+    conversations: null,
+    send({ event }) {
+      if (event.type !== 'conversation.archived' || !state.active) return
+      const { conversationId, controller } = state.active
+      if (event.conversationIds.includes(conversationId)) controller.abort()
+    },
+  })
   let running = false
   const timer = setInterval(() => {
     if (running) return
@@ -226,6 +248,7 @@ export function startIdleCompaction(
   return {
     stop() {
       clearInterval(timer)
+      off()
     },
   }
 }

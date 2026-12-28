@@ -147,9 +147,9 @@ export interface RedactedConfig {
   officeEnabled?: boolean
   /** 是否允许 agent 使用画布与生成工具。字段缺失视为启用，仅显式 `false` 表示关闭。 */
   mediaEnabled?: boolean
-  /** 自动压缩的触发比例，按窗口分三档（`COMPACT_TIERS`）；1M 档缺省 40，其余档缺省 80。 */
+  /** 自动压缩的触发比例，按窗口分三档（`COMPACT_TIERS`）；1M 档缺省 45，其余档缺省 80。 */
   compactPercent?: CompactPercentSetting
-  /** 是否在会话闲置超过缓存有效期且占用超过触发阈值时后台自动压缩。默认关闭。 */
+  /** 是否在会话闲置超过缓存有效期且占用超过触发阈值时后台自动压缩。字段缺失视为开启，仅显式 `false` 表示关闭。 */
   idleCompaction?: boolean
   /** 闲时自动压缩的触发阈值（token），缺省为 200,000（20 万）。 */
   idleCompactionMinTokens?: number

@@ -8,7 +8,7 @@ import { produce } from 'solid-js/store'
 import { dropConversations } from '../actions.ts'
 import { loadAnnouncements } from '../announcements.ts'
 import { setPersonalizationChange } from '../appearance/personalization.ts'
-import { setPetsChange } from '../appearance/pet.ts'
+import { dropResult, setPetsChange } from '../appearance/pet.ts'
 import { receivePreferences } from '../appearance/preferences.ts'
 import { projectRemoteTabs } from '../browser.ts'
 import { readCanvas, setExportRequests } from '../canvas.ts'
@@ -67,6 +67,8 @@ export const globalEvents = handlers({
   'conversation.archived': {
     process(ev, seq) {
       noteListChange(seq, ev)
+      // 宠物列表包含其他项目的会话，须在项目判定之前移除。
+      for (const id of ev.conversationIds) dropResult(id)
       if (ev.workspaceId !== workspace()?.id) return
       void dropConversations(ev.conversationIds).catch((e: unknown) => {
         setState('notice', {

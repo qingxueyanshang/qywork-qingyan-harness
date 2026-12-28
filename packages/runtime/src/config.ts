@@ -205,11 +205,11 @@ export interface QyConfig {
   envAllowList?: string[]
   /**
    * 自动压缩的触发比例，按模型窗口分三档（`core` 的 `COMPACT_TIERS`），整数百分比；
-   * 缺省取各档默认值（1M 档为 40，500K 与 256K 档为 80）。下一轮开始时生效，一轮之内不变。
+   * 缺省取各档默认值（1M 档为 45，500K 与 256K 档为 80）。下一轮开始时生效，一轮之内不变。
    */
   compactPercent?: CompactPercentSetting
   /**
-   * 闲时压缩开关。默认关闭（缺省或 false）。开启后，会话闲置超过缓存有效期且占用超过触发阈值时在后台自动压缩。
+   * 闲时压缩开关。字段缺失视为开启，仅显式 `false` 表示关闭。会话闲置超过缓存有效期且占用超过触发阈值时在后台自动压缩。
    */
   idleCompaction?: boolean
   /**

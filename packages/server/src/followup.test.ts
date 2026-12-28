@@ -1441,6 +1441,34 @@ describe('手动压缩占用会话', () => {
     }
   }, 30_000)
 
+  test('后台压缩被外部信号撤销时，期间排队的消息照常发起下一轮', async () => {
+    const cv = longConversation()
+    script = [ok(textTurn('撤销之后的回答。'))]
+    const withdraw = new AbortController()
+    let compacting: Promise<unknown> = Promise.resolve()
+    try {
+      // 占用、入队与撤销位于同一个同步块中：撤销先于压缩的占用判定，结果不取决于历史长度。
+      compacting = compactConversation(cv, deps(), {
+        trigger: 'automatic',
+        signal: withdraw.signal,
+      })
+      runs.enqueue(cv, { id: 'after-withdraw', content: '压缩期间发的一句', steer: false })
+      withdraw.abort()
+      expect(await compacting).toMatchObject({ ok: false, reasonCode: 'aborted' })
+      const started = await waitFor((e) => e.type === 'run.started')
+      expect(started?.type === 'run.started' && started.userMessage?.content).toBe(
+        '压缩期间发的一句',
+      )
+      await idle(cv)
+      expect(runs.queueOf(cv)).toEqual([])
+      expect(bodies).toHaveLength(1)
+      expect(getConversation(store, cv)?.compactionManifest).toBeNull()
+    } finally {
+      await compacting
+      await idle(cv)
+    }
+  }, 30_000)
+
   /**
    * 原始失败形状：目标自动继续到期时会话正被手动压缩占用，`startRun` 占位失败、该轮被丢弃；
    * 压缩收尾不处理目标，目标保持 active 与自动继续标记，此后不再发起任何一轮。

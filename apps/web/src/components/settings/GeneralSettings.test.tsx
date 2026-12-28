@@ -219,7 +219,7 @@ test('上下文压缩：三档自动压缩比例滑块与闲时自动压缩开�
       return [label, input.min, input.max, input.step, input.value]
     })
     expect(ranges).toEqual([
-      ['1M', '30', '80', '5', '60'],
+      ['1M', '30', '80', '5', '45'],
       ['500K', '30', '80', '5', '80'],
       ['256K', '60', '80', '5', '70'],
     ])
@@ -241,15 +241,18 @@ test('上下文压缩：三档自动压缩比例滑块与闲时自动压缩开�
       'input[role="switch"][aria-label="闲时自动压缩"]',
     )
     expect(idleSwitch).not.toBeNull()
+    // 未配置时默认开启；关闭须写入显式的 false，否则重新加载后恢复为开启。
+    expect(stored.idleCompaction).toBeUndefined()
+    expect(idleSwitch!.checked).toBe(true)
+    idleSwitch!.checked = false
+    idleSwitch!.dispatchEvent(new Event('change', { bubbles: true }))
+    await until(() => puts === 2 && !configStore.configBusy())
+    expect(stored.idleCompaction).toBe(false)
     expect(idleSwitch!.checked).toBe(false)
     idleSwitch!.checked = true
     idleSwitch!.dispatchEvent(new Event('change', { bubbles: true }))
-    await until(() => puts === 2 && !configStore.configBusy())
-    expect(stored.idleCompaction).toBe(true)
-    idleSwitch!.checked = false
-    idleSwitch!.dispatchEvent(new Event('change', { bubbles: true }))
     await until(() => puts === 3 && !configStore.configBusy())
-    expect(stored.idleCompaction).toBe(false)
+    expect(stored.idleCompaction).toBe(true)
 
     const idleTokens = ui.host.querySelector<HTMLInputElement>(
       'input[type="range"][aria-label="闲时压缩触发阈值"]',

@@ -932,7 +932,8 @@ function runErrorOf(err: unknown): { code: ErrorCode; message: string } {
  * 第二次压缩、设立目标与应用更新被拒绝，停止指令中止摘要请求。释放之后按 `startRun` 收尾的同一规则
  * 处理队列与目标：正常结束时发起队首，被停止或失败时条目留在队列；目标经 `settleGoalAfterRun` 收尾，
  * 占用期间到期而被拒绝的目标自动继续（`fireGoalRound`）由此重新发起。
- * 返回 `ok: false` 表示该会话已被占用，未执行压缩。
+ * 后台压缩（`trigger: 'automatic'`）的 `signal` 只撤销这次压缩，不是停止会话：队列与目标按正常结束处理。
+ * 返回 `ok: false` 且 `reasonCode` 为 `busy` 表示该会话已被占用，未执行压缩。
  */
 export async function compactConversation(
   conversationId: ConversationId,
@@ -954,7 +955,10 @@ export async function compactConversation(
     stopReason = finished.stopReason
     return finished.receipt
   } finally {
-    const interrupted = controller.signal.aborted || options?.signal?.aborted === true
+    const withdrawn = recordTrigger === 'automatic' && options?.signal?.aborted === true
+    if (withdrawn) stopReason = 'completed'
+    const interrupted =
+      controller.signal.aborted || (options?.signal?.aborted === true && !withdrawn)
     const fired = releaseAndFollowUp(conversationId, deps, interrupted ? null : stopReason)
     settleGoalAfterRun({
       conversationId,

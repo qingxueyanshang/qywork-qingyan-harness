@@ -523,14 +523,15 @@ export function serve(opts: ServeOptions) {
     opts.schedulerTickMs,
   )
 
-  /* 后台闲时压缩调度。开关默认关闭，开启后经由同一个 `compactConversation` 执行并向前台广播。 */
+  /* 后台闲时压缩调度。开关默认开启，经由同一个 `compactConversation` 执行并向前台广播。 */
   const idleCompaction = startIdleCompaction(
     {
       store: opts.store,
       config: opts.config,
       canStart: () => !runs.updating,
+      bus,
       isBusy: (id) => runs.isBusy(id),
-      compact: (id) =>
+      compact: (id, signal) =>
         compactConversation(
           id,
           {
@@ -548,7 +549,7 @@ export function serve(opts: ServeOptions) {
             ...(desktop ? { desktop } : {}),
             ...cloudDeps,
           },
-          { trigger: 'automatic' },
+          { trigger: 'automatic', signal },
         ),
     },
     opts.idleCompactionTickMs,
