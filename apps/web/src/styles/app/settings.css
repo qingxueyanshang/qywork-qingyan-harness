@@ -1467,7 +1467,7 @@ textarea.code-area::placeholder {
   text-align: left;
 }
 .pet-pick-trigger[aria-expanded="true"],
-.pet-pick-trigger:focus-visible {
+:where(html:not([data-pointer-focus])) .pet-pick-trigger:focus-visible {
   outline: none;
   border-color: var(--border-focus);
 }

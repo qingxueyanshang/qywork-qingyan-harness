@@ -633,6 +633,8 @@
   /* 宽度按最长的一行确定（「工作区与状态 948.3k 94.8%」），不留多余空间：
      各行本身较短，多出的宽度会全部成为名称与数字之间的空白。 */
   width: 240px;
+  max-height: var(--popup-room);
+  overflow-y: auto;
   padding: var(--s-3);
   border: 1px solid var(--border-default);
   border-radius: var(--r-md);
@@ -981,19 +983,6 @@
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
-  }
-  /* 菜单以输入框为定位基准、右边沿对齐：以选择器为基准时菜单从选择器左边沿向右展开，
-     选择器位于输入框右半部时菜单超出窗口右边沿。 */
-  .model-picker {
-    position: static;
-  }
-  .model-menu {
-    left: auto;
-    right: 0;
-  }
-  /* 上下文占用弹层同理，以输入框为基准、左边沿对齐。 */
-  .ctx-wrap {
-    position: static;
   }
 
   /* 两栏并排在该宽度下会超出窗口。改为叠放在一级面板正上方，左边沿对齐。 */

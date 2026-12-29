@@ -18,6 +18,7 @@ import {
   state,
 } from '../lib/store/index.ts'
 import { chatGroups } from './account/format.ts'
+import { fitComposerPopup } from './composer-popup.ts'
 import { IconChevron } from './Icons.tsx'
 
 /**
@@ -187,7 +188,7 @@ export function ModelPicker() {
       </button>
 
       <Show when={open()}>
-        <div class="model-menu">
+        <div class="model-menu" ref={fitComposerPopup}>
           <button
             class="model-entry"
             classList={{ open: sub() === 'model' }}

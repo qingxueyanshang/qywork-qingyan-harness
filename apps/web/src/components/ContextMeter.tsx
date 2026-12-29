@@ -4,6 +4,7 @@ import { CONTEXT_GROUPS } from '@qywork/core'
 import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js'
 import { FREE_COLOR, GROUP_COLOR, GROUP_LABEL } from '../lib/context-groups.ts'
 import { explainApiError, state } from '../lib/store/index.ts'
+import { fitComposerPopup } from './composer-popup.ts'
 
 /** 紧凑记法：823 / 19.7k / 916.3k / 1M。数字用于快速比较大小，无需精确到个位。 */
 function fmtTok(n: number): string {
@@ -139,7 +140,7 @@ export function ContextMeter() {
             <span class="ctx-meter-num">{c().percent}%</span>
           </button>
           <Show when={open()}>
-            <div class="ctx-pop" role="dialog" aria-label="上下文占用明细">
+            <div class="ctx-pop" role="dialog" aria-label="上下文占用明细" ref={fitComposerPopup}>
               <div class="ctx-head">
                 <span>
                   上下文

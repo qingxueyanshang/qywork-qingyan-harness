@@ -5,6 +5,7 @@ import './styles/icons.css'
 import './styles/app.css'
 import { App } from './App.tsx'
 import { installCaret } from './lib/input/caret.ts'
+import { installFocusNavigation } from './lib/input/focus.ts'
 import { installStrandedPressFix } from './lib/input/stranded-press.ts'
 import { initFontScale, initTheme } from './lib/store/index.ts'
 
@@ -12,6 +13,7 @@ import { initFontScale, initTheme } from './lib/store/index.ts'
 initTheme()
 initFontScale()
 installCaret()
+installFocusNavigation(document)
 // 顶栏的拖动区以 `start_dragging` 移动窗口，移动之后的第一次按下需要补发，见 stranded-press.ts。
 installStrandedPressFix(window)
 

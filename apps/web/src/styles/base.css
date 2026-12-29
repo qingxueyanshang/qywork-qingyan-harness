@@ -28,6 +28,8 @@ body {
   overscroll-behavior: none;
   /* 禁用双击缩放：在高密度界面上双击缩放均为误触。 */
   touch-action: manipulation;
+  /* 点按反馈由控件绘制，避免浏览器只在行内的按钮上叠加高亮。 */
+  -webkit-tap-highlight-color: transparent;
 }
 
 button,
@@ -181,12 +183,12 @@ input[type="search"]::-webkit-search-cancel-button:hover {
  * 不要在此处设置 `border-radius`。outline 会随元素自身的圆角绘制；在此设置圆角会在
  * 元素获得焦点时改变元素形状：圆形的 `.send-btn` 获得键盘焦点后会变为圆角方块。
  */
-:focus-visible {
+:focus {
+  outline: none;
+}
+:where(html:not([data-pointer-focus])) :focus-visible {
   outline: 1px solid var(--text-secondary);
   outline-offset: -1px;
-}
-:focus:not(:focus-visible) {
-  outline: none;
 }
 
 /* 滚动条：细、无箭头、悬停时加深。WebKit 与 Firefox 各写一套。

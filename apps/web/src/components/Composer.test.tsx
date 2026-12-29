@@ -1,5 +1,5 @@
 /**
- * 覆盖目标栏（GoalChip）、输入区自动伸缩、触屏提交与右侧面板放大时的输入区停靠交互。
+ * 覆盖目标栏（GoalChip）、输入区自动伸缩、工具栏浮层定位、触屏提交与右侧面板放大时的输入区停靠交互。
  *
  * CSS 负责「隐藏位置与浮出方式」，本文件锁定状态边界：空输入默认收起、悬浮时展开并延迟
  * 收起；草稿属于用户未提交的数据，鼠标离开时也不得替用户隐藏。悬停或聚焦而展开的输入区按浮层计数，
@@ -10,9 +10,10 @@
  * 草稿、待发送附件与异步上传按会话隔离，切回与刷新后均恢复所属会话的内容。
  * 视频附件只在模型既不接受视频也不接受图片时拦截。
  */
-import { afterAll, afterEach, beforeAll, describe, expect, jest, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, describe, expect, jest, spyOn, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
+import { emptyBreakdown, emptyOmitted } from '@qywork/core'
 import { until } from '@qywork/core/until.test-helper'
 
 beforeAll(() => {
@@ -749,6 +750,59 @@ test('选中 /new 只填入命令；写下要求后提交，新建会话并把�
       followUps: [],
       conversations: conversationsBefore,
     })
+  }
+})
+
+test('平板上模型菜单和上下文详情对齐各自按钮，手机上仅移回超出工具栏的部分', async () => {
+  const { host, dispose } = await mountComposer(false)
+  const store = await import('../lib/store/index.ts')
+  const { happyDOM } = window as unknown as import('happy-dom').Window
+  const originalWidth = window.innerWidth
+  const style = document.createElement('style')
+  style.textContent = readFileSync(new URL('../styles/app/composer.css', import.meta.url), 'utf8')
+  const bounds = spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    if (this.matches('.composer-bar')) return new DOMRect(13, 300, window.innerWidth - 26, 38)
+    if (this.matches('.model-picker')) return new DOMRect(138, 306, 123, 21)
+    if (this.matches('.ctx-wrap')) return new DOMRect(77, 306, 61, 21)
+    if (this.matches('.model-menu')) return new DOMRect(138, 214, 212, 86)
+    if (this.matches('.ctx-pop')) return new DOMRect(77, -12, 240, 312)
+    return new DOMRect()
+  })
+  try {
+    store.setState('context', {
+      tokens: 0,
+      limit: 1000,
+      percent: 0,
+      compactAt: 800,
+      breakdown: emptyBreakdown(),
+      omitted: emptyOmitted(),
+    })
+    for (const width of [711, 320]) {
+      happyDOM.setViewport({ width })
+      document.head.append(style)
+      for (const [anchor, panel, shift] of [
+        ['.model-picker', '.model-menu', -43],
+        ['.ctx-wrap', '.ctx-pop', -10],
+      ] as const) {
+        const wrapper = host.querySelector<HTMLElement>(anchor)!
+        expect(getComputedStyle(wrapper).position).toBe('relative')
+        const trigger = wrapper.querySelector('button')!
+        click(trigger)
+        const popup = wrapper.querySelector<HTMLElement>(panel)!
+        expect(popup.style.left).toBe(width === 711 ? '0px' : `${shift}px`)
+        if (panel === '.ctx-pop') expect(popup.style.getPropertyValue('--popup-room')).toBe('292px')
+        click(trigger)
+        expect(wrapper.querySelector(panel)).toBeNull()
+      }
+      style.remove()
+    }
+  } finally {
+    bounds.mockRestore()
+    style.remove()
+    happyDOM.setViewport({ width: originalWidth })
+    dispose()
   }
 })
 

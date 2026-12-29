@@ -1,6 +1,6 @@
 /**
  * 覆盖 `lib/store/theme.ts`（外观权威：主题、个性化变量与强调色派生）、`lib/store/appearance/personalization.ts`
- * （个性化的读取、编辑与变更）、`lib/color.ts`、`PersonalBackdrop.tsx`、`styles/base.css` 的滚动条底色，
+ * （个性化的读取、编辑与变更）、`lib/color.ts`、`PersonalBackdrop.tsx`、`styles/base.css` 的点按反馈与滚动条底色，
  * 以及 `styles/tokens.css`、`styles/app/shell.css`、`styles/app/panel.css` 中骨架底色的绘制位置
  * 与 `styles/app/appearance.css` 中图片遮罩的底色。
  *
@@ -65,6 +65,28 @@ describe('color', () => {
     expect(dark.r).toBe(255)
     expect(over((12 + 12 + 13) / 3, dark)).toBeCloseTo((32 + 32 + 36) / 3, 6)
   })
+})
+
+test('点按会话标题不叠加浏览器高亮，选中底色仍覆盖整行', () => {
+  const style = document.createElement('style')
+  style.textContent = ['base.css', 'app/shell.css']
+    .map((file) => readFileSync(new URL(`../../styles/${file}`, import.meta.url), 'utf8'))
+    .join('\n')
+  const row = document.createElement('div')
+  row.className = 'conv-row active'
+  row.style.setProperty('--bg-active', 'rgb(40, 40, 43)')
+  row.innerHTML = '<button class="conv-open">会话</button><span class="conv-time">12:00</span>'
+  document.head.append(style)
+  document.body.append(row)
+  try {
+    expect(getComputedStyle(document.body).getPropertyValue('-webkit-tap-highlight-color')).toBe(
+      'transparent',
+    )
+    expect(getComputedStyle(row).backgroundColor).toBe('rgb(40, 40, 43)')
+  } finally {
+    row.remove()
+    style.remove()
+  }
 })
 
 test('横向和纵向滚动条同时出现时，交角与轨道均透出容器底色', () => {

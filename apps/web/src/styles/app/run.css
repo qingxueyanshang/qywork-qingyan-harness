@@ -267,7 +267,7 @@
 .run-trend {
   display: block;
 }
-.run-trend:focus-visible {
+:where(html:not([data-pointer-focus])) .run-trend:focus-visible {
   outline: 2px solid var(--border-focus);
   outline-offset: 2px;
   border-radius: var(--r-xs);
