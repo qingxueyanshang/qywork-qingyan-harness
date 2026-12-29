@@ -13,9 +13,11 @@ import { afterAll, beforeAll, describe, expect, jest, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { until } from '@qywork/core/until.test-helper'
 
-beforeAll(() => {
+beforeAll(async () => {
   GlobalRegistrator.register({ url: 'http://localhost/' })
-})
+  // 应用组件的首次编译使用独立的准备时限，避免超时的点击操作影响下一项测试。
+  await import('./App.tsx')
+}, 30_000)
 afterAll(async () => {
   await GlobalRegistrator.unregister()
 })
