@@ -22,8 +22,8 @@ import {
 import { refreshLatestChangeTurn } from '../views/changes.ts'
 import {
   latestCompaction,
+  recordPageDelta,
   recordPageSettlement,
-  recordPageThinking,
   updateThinkingProgress,
 } from '../views/history.ts'
 import { handlers } from './handler.ts'
@@ -134,7 +134,7 @@ export const runEvents = handlers({
             const hit = localId && v.transcript.findLast((t) => t.id === localId)
             if (hit) {
               hit.id = ev.userMessageId
-            } else {
+            } else if (!v.transcript.some((t) => t.id === ev.userMessageId)) {
               v.transcript.push(
                 origin
                   ? { id: ev.userMessageId, kind, text: content, origin }
@@ -304,7 +304,9 @@ export const runEvents = handlers({
   'text.delta': {
     flush: false,
     conversation(ev, cid, seq) {
+      if (seq <= viewOf(cid).runSeq) return
       flushThinking()
+      recordPageDelta(cid, ev.stepId, seq, ev.delta)
       pushText(cid, ev.stepId, ev.delta)
       if (ev.delta.length) writeContent(cid, seq, ev.at, 'text', true)
     },
@@ -312,8 +314,9 @@ export const runEvents = handlers({
   'thinking.delta': {
     flush: false,
     conversation(ev, cid, seq) {
+      if (seq <= viewOf(cid).runSeq) return
       flushText()
-      recordPageThinking(cid, ev.stepId, seq, ev.delta)
+      recordPageDelta(cid, ev.stepId, seq, ev.delta)
       pushThinking(cid, ev.stepId, ev.delta)
       if (ev.delta.length) writeContent(cid, seq, ev.at, 'thinking', true, ev.stepId)
     },

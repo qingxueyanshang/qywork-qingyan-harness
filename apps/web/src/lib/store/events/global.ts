@@ -20,7 +20,7 @@ import { setConfigChange } from '../settings.ts'
 import { setState, settleBusy, state } from '../state.ts'
 import { supportChanged } from '../support.ts'
 import { applySharedTab, workspace } from '../ui.ts'
-import { handlers } from './handler.ts'
+import { type EventOf, handlers } from './handler.ts'
 import { flushText } from './pace.ts'
 
 let routeRevision = 0
@@ -50,6 +50,22 @@ async function refreshRoutePanel(id: string, provider: string | null, model: str
   }
 }
 
+function removeFromList(
+  ev: EventOf<'conversation.archived' | 'conversation.deleted'>,
+  seq: number,
+) {
+  noteListChange(seq, ev)
+  // 宠物列表包含其他项目的会话，须在项目判定之前移除。
+  for (const id of ev.conversationIds) dropResult(id)
+  if (ev.workspaceId !== workspace()?.id) return
+  void dropConversations(ev.conversationIds).catch((e: unknown) => {
+    setState('notice', {
+      reason: 'restore_failed',
+      message: `无法读取会话列表：${e instanceof Error ? e.message : String(e)}`,
+    })
+  })
+}
+
 export const globalEvents = handlers({
   /*
    * 服务端创建的会话：列表中尚无该会话，按信封归属路由必然整帧丢弃，
@@ -64,20 +80,8 @@ export const globalEvents = handlers({
     },
   },
 
-  'conversation.archived': {
-    process(ev, seq) {
-      noteListChange(seq, ev)
-      // 宠物列表包含其他项目的会话，须在项目判定之前移除。
-      for (const id of ev.conversationIds) dropResult(id)
-      if (ev.workspaceId !== workspace()?.id) return
-      void dropConversations(ev.conversationIds).catch((e: unknown) => {
-        setState('notice', {
-          reason: 'restore_failed',
-          message: `归档后无法读取会话列表：${e instanceof Error ? e.message : String(e)}`,
-        })
-      })
-    },
-  },
+  'conversation.archived': { process: removeFromList },
+  'conversation.deleted': { process: removeFromList },
 
   /*
    * 会话属性变更与忙闲修改的是左栏的会话列表，不是某条会话的内容，对后台会话同样有意义

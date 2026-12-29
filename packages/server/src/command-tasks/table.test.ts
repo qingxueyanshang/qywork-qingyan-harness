@@ -816,6 +816,7 @@ describe('删除会话', () => {
     const url = `http://127.0.0.1/api/conversations/${cv}`
     const res = await handleConversationsApi(new URL(url), new Request(url, { method: 'DELETE' }), {
       store,
+      bus,
       runs,
       commands,
       closeBrowserPages: async () => {},

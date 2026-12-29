@@ -3,7 +3,13 @@ import type { AgentEvent, ConversationSummary } from '@qywork/core'
 
 type ListEvent = Extract<
   AgentEvent,
-  { type: 'conversation.created' | 'conversation.updated' | 'conversation.archived' }
+  {
+    type:
+      | 'conversation.created'
+      | 'conversation.updated'
+      | 'conversation.archived'
+      | 'conversation.deleted'
+  }
 >
 type Change = { seq: number; event: ListEvent }
 const pending = new Set<Change[]>()
@@ -22,7 +28,7 @@ export function applyListChange(
     if (c.workspaceId === ws && !list.some((v) => v.id === c.id)) list.unshift(c)
     return
   }
-  if (ev.type === 'conversation.archived') {
+  if (ev.type === 'conversation.archived' || ev.type === 'conversation.deleted') {
     if (ws !== ev.workspaceId) return
     const removed = new Set(ev.conversationIds)
     for (let i = list.length - 1; i >= 0; i--) if (removed.has(list[i]!.id)) list.splice(i, 1)

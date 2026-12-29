@@ -58,6 +58,7 @@ export type AgentEvent =
   // ── 会话 ──
   | ConversationCreatedEvent
   | ConversationArchivedEvent
+  | ConversationDeletedEvent
   | ConversationUpdatedEvent
   | ConversationBusyEvent
   // ── run 生命周期 ──
@@ -130,6 +131,13 @@ export interface ConversationCreatedEvent {
 /** 归档影响所有页面的会话列表。信封不带会话归属，只传此次实际归档的标识。 */
 export interface ConversationArchivedEvent {
   type: 'conversation.archived'
+  workspaceId: string
+  conversationIds: ConversationId[]
+}
+
+/** 删除提交后通知全部页面，包含随主会话一并删除的子会话。 */
+export interface ConversationDeletedEvent {
+  type: 'conversation.deleted'
   workspaceId: string
   conversationIds: ConversationId[]
 }

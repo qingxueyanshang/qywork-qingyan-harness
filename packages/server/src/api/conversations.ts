@@ -651,7 +651,9 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
         },
         id,
       )
-      return json(changingModel ? frame : { conversation: conversationSummary(conv) })
+      return json(
+        changingModel ? frame : { conversation: conversationSummary(conv), seq: d.bus.currentSeq },
+      )
     }
 
     /*
@@ -677,7 +679,13 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
       // 临时目录在删除账本记录之前删除：子会话随父会话级联删除后无法再列出它们的目录。
       const root = getWorkspace(d.store, conversation.workspaceId)?.rootPath
       if (root) await removeConversationTemp(d.store, root, id)
-      deleteConversation(d.store, id)
+      if (deleteConversation(d.store, id)) {
+        d.bus.publish({
+          type: 'conversation.deleted',
+          workspaceId: conversation.workspaceId,
+          conversationIds: tree,
+        })
+      }
       /*
        * 附件目录随会话一并删除。只删除该目录，不按 `Attachment.path` 逐条删除：
        * 路径型附件指向用户自己的文件（拖入的原图、项目中的文档），逐条删除即删除用户数据。

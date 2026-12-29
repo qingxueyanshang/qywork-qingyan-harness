@@ -23,10 +23,11 @@ import { produce } from 'solid-js/store'
 import { hasModelUsage } from '../../step-view.ts'
 import { client } from '../client.ts'
 import { report } from '../client-log.ts'
-import { discardPace, flushThinking } from '../events/pace.ts'
+import { discardPace, flushText, flushThinking } from '../events/pace.ts'
 import { panelTargetOf } from '../files.ts'
 import {
   type ConversationView,
+  LOCAL_ID_PREFIX,
   openView,
   type RequestProjection,
   setState,
@@ -176,11 +177,14 @@ function foldPage(page: HistoryPage, lease: HistoryLease): TranscriptItem[] {
   )
   for (const item of items) {
     if (item.kind === 'tool') item.toolSnapshotSeq = page.live.seq
-    else if (item.kind === 'thinking') {
+    else if (item.kind === 'thinking' || item.kind === 'text') {
       const display = progress.get(item.id)
       if (display) applyProgress(item, display)
       // 快照之后到达的增量将按序补入，不能再由下一帧重复追加。
-      if (lease.itemUpdates.has(item.id)) flushThinking()
+      if (lease.itemUpdates.has(item.id)) {
+        if (item.kind === 'text') flushText()
+        else flushThinking()
+      }
     } else if (!item.run) continue
     for (const change of lease.itemUpdates.get(item.id) ?? []) {
       if (change.seq > page.live.seq) change.write(item)
@@ -199,15 +203,43 @@ export function latestCompaction(
   return current && rank(current) > rank(incoming) ? current : incoming
 }
 
-function mergeHistoryItems(items: TranscriptItem[], current: TranscriptItem[]): TranscriptItem[] {
+/** 翻页只前插。重载以新页首条消息为边界，保留连续的旧前缀及其游标；不相接时从新页向前翻。 */
+function mergeHistoryPage(
+  v: ConversationView,
+  page: HistoryPage,
+  items: TranscriptItem[],
+  lease: HistoryLease,
+): void {
+  const current = v.transcript
+  const older = v.history.loading === 'older'
+  const start =
+    !older && page.nextCursor && lease.existing.has(page.nextCursor)
+      ? current.findIndex((t) => t.id === page.nextCursor)
+      : -1
+  const prefix = start > 0 ? current.slice(0, start) : []
   const byId = new Map(current.map((item) => [item.id, item]))
-  const merged = items.map((item) =>
-    item.compaction
-      ? { ...item, compaction: latestCompaction(byId.get(item.id)?.compaction, item.compaction) }
-      : item,
+  const known = new Set(prefix.map((item) => item.id))
+  // 跨页引用的工作流首次派发保留在所属轮次中。
+  const merged = items.filter((item) => !known.has(item.id))
+  for (const item of merged) {
+    known.add(item.id)
+    if (item.compaction)
+      item.compaction = latestCompaction(byId.get(item.id)?.compaction, item.compaction)
+  }
+  for (const run of page.runs) known.add(`${LOCAL_ID_PREFIX}${run.clientRequestId}`)
+  // 首页只追加请求期间的新条目和未确认的本地消息，不把未覆盖的旧轮次当作增量。
+  const tail = current.filter(
+    (item) =>
+      !known.has(item.id) &&
+      (older || !lease.existing.has(item.id) || item.id.startsWith(LOCAL_ID_PREFIX)),
   )
-  const known = new Set(items.map((item) => item.id))
-  return [...merged, ...current.filter((item) => !known.has(item.id))]
+  v.transcript = [...prefix, ...merged, ...tail]
+  v.history = {
+    loading: null,
+    nextCursor: start > 0 ? v.history.nextCursor : page.nextCursor,
+    earlierTurns: start > 0 ? v.history.earlierTurns : page.earlierTurns,
+    error: null,
+  }
 }
 
 // 每页最多十轮；服务端还按步骤预算收缩轮次数，避免工具密集的会话一次加载过多记录。
@@ -219,6 +251,8 @@ interface HistoryLease {
   controller: AbortController
   timer: ReturnType<typeof setTimeout> | null
   timedOut: boolean
+  /** 本次请求前已显示的条目，供重载时区分旧页与实时追加。 */
+  existing: Set<string>
   /** 只保留加载期间的条目更新，供尚未发布的历史页按快照序号合并。 */
   itemUpdates: Map<string, { seq: number; write: (item: TranscriptItem) => void }[]>
 }
@@ -241,7 +275,7 @@ function recordPageUpdate(
 }
 
 /** 加载期间只按快照之后的增量恢复原文，否则随后到达的展示区间会错位。 */
-export function recordPageThinking(id: string, stepId: string, seq: number, delta: string): void {
+export function recordPageDelta(id: string, stepId: string, seq: number, delta: string): void {
   if (historyLoads.has(id))
     recordPageUpdate(id, stepId, seq, (item) => {
       item.text += delta
@@ -293,6 +327,7 @@ function beginHistoryLoad(id: string): HistoryLease {
     controller: new AbortController(),
     timer: null,
     timedOut: false,
+    existing: new Set(state.views[id]?.transcript.map((item) => item.id)),
     itemUpdates: new Map(),
   }
   lease.timer = setTimeout(() => {
@@ -439,12 +474,7 @@ function foldTranscript({ messages, runs, stepsByRun }: Folded): TranscriptItem[
  */
 export async function loadConversationView(id: string): Promise<void> {
   openView(id)
-  setState('views', id, 'history', {
-    loading: 'initial',
-    nextCursor: null,
-    earlierTurns: [],
-    error: null,
-  })
+  setState('views', id, 'history', { loading: 'initial', error: null })
   const lease = beginHistoryLoad(id)
   try {
     const page = await fetchConversationPage(id, null, lease.controller.signal)
@@ -454,14 +484,7 @@ export async function loadConversationView(id: string): Promise<void> {
       produce((s) => {
         const v = s.views[id]
         if (!v) return
-        // 按 id 合并加载期间到达的事件；正文以账本为准，压缩保留较新的阶段。
-        v.transcript = mergeHistoryItems(items, v.transcript)
-        v.history = {
-          loading: null,
-          nextCursor: page.nextCursor,
-          earlierTurns: page.earlierTurns,
-          error: null,
-        }
+        mergeHistoryPage(v, page, items, lease)
         restoreLive(v, page.live, page.runs)
       }),
     )
@@ -500,13 +523,7 @@ export async function loadOlderConversation(id: string): Promise<boolean> {
       produce((s) => {
         const v = s.views[id]
         if (!v) return
-        v.transcript = mergeHistoryItems(items, v.transcript)
-        v.history = {
-          loading: null,
-          nextCursor: page.nextCursor,
-          earlierTurns: page.earlierTurns,
-          error: null,
-        }
+        mergeHistoryPage(v, page, items, lease)
       }),
     )
     return true
@@ -565,12 +582,7 @@ export async function reloadActiveConversation(): Promise<void> {
     state.activeConversation === id &&
     activeHistoryLease === lease &&
     !lease.controller.signal.aborted
-  setState('views', id, 'history', {
-    loading: 'initial',
-    nextCursor: null,
-    earlierTurns: [],
-    error: null,
-  })
+  setState('views', id, 'history', { loading: 'initial', error: null })
 
   try {
     // 各份投影并行读取、分别发布。正文只依赖历史，辅助接口缓慢或失败不阻塞它。
@@ -589,13 +601,7 @@ export async function reloadActiveConversation(): Promise<void> {
               s.lastRunId = folded.live.runId
               s.fileChanges = liveFileChanges(folded)
             }
-            v.transcript = mergeHistoryItems(items, v.transcript)
-            v.history = {
-              loading: null,
-              nextCursor: folded.nextCursor,
-              earlierTurns: folded.earlierTurns,
-              error: null,
-            }
+            mergeHistoryPage(v, folded, items, lease)
             v.error = null
             if (folded.live.seq >= s.todosSeq) {
               s.todos = folded.todos

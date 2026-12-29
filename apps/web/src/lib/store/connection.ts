@@ -13,7 +13,7 @@ import { flushPace } from './events/pace.ts'
 import { EVENT_HANDLERS } from './events/table.ts'
 import { refundBusy, setState, state, syncBusy } from './state.ts'
 import { syncSharedTabs } from './ui.ts'
-import { reloadActiveConversation } from './views/history.ts'
+import { loadConversationView, reloadActiveConversation } from './views/history.ts'
 
 /**
  * 连接状态写入 `state`。嵌入云端网页时，入口页报告正在连接，`App` 在会话可展示时报告就绪。
@@ -63,7 +63,7 @@ wireClient({
   onBusy: (ids) => syncBusy(ids),
   onPanelTabs: syncSharedTabs,
   onResync: () => {
-    // 无法补齐缺口：清空本地投影并重新获取，不在不完整的 transcript 上继续。
+    // 无法补齐缺口时，主会话和仍订阅的子会话均从账本恢复。
     // 缺口两侧或新旧两段事件流的序号不可比较，实时读数的序号归零，由重新获取的快照重新确定；
     // 不归零时，服务端重启后序号从头开始，新事件与新快照都会被判为旧数据而丢弃。
     setState(
@@ -83,6 +83,9 @@ wireClient({
       }),
     )
     void reloadActiveConversation()
+    for (const id of Object.keys(state.views)) {
+      if (id !== state.activeConversation) void loadConversationView(id)
+    }
   },
   onStreamChanged: () => {
     /*

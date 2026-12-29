@@ -162,17 +162,25 @@ export async function activateWorkspace(target: WorkspaceTarget): Promise<void> 
     void switchTo({ id: target.id, root: target.rootPath, name: target.name }, [], saved)
   }
   // 新建与切换共用这一次 upsert；服务端同时保证至少有一条用户会话并返回完整列表。
-  let result: Awaited<ReturnType<typeof addWorkspace>>
-  try {
-    result = await readListSnapshot(
-      () => addWorkspace('id' in target ? { id: target.id } : target),
-      (r) => r.workspace.id,
-    )
-  } catch (e) {
+  const result = await readListSnapshot(
+    () =>
+      addWorkspace('id' in target ? { id: target.id } : target).catch((error: unknown) => ({
+        // 恢复原项目时也须合并请求期间的通知，不能恢复已移除的会话。
+        error,
+        workspace: previous,
+        conversations: previousConversations.map((c) => ({ ...c })),
+        seq: 0,
+      })),
+    (r) => r.workspace?.id,
+  )
+  if ('error' in result) {
     if (seq === activation && preview) {
-      void switchTo(previous, previousConversations, previousActive)
+      const list = result.conversations
+      const pick = list.find((c) => c.id === previousActive) ?? list[0]
+      await switchTo(previous, list, pick?.id ?? null)
+      if (previous && !pick && seq === activation) await loadConversations()
     }
-    throw e
+    throw result.error
   }
   if (seq !== activation) return
   await openSnapshot(result)
@@ -477,12 +485,26 @@ export function activeModelRow(): ModelOption | null {
   return owner?.models.find((m) => m.id === ref.model) ?? null
 }
 
+/** 单条写入与列表读取共用通知合并。新建标识不会复用，创建期间的通知均适用。 */
+function writeConversation(path: string, init: RequestInit) {
+  return readListSnapshot(
+    async () => {
+      const { conversation, seq = 0 } = await client.api<{
+        conversation: ConversationSummary
+        seq?: number
+      }>(path, init)
+      return { conversation, conversations: [conversation], seq }
+    },
+    (r) => r.conversation.workspaceId,
+  )
+}
+
 /** 重命名。空标题的校验只在服务端进行（返回 422 且不落盘），两端各写一份必然出现不一致。 */
 export async function renameConversation(id: string, title: string): Promise<void> {
-  const { conversation } = await client.api<{ conversation: ConversationSummary }>(
-    `/api/conversations/${encodeURIComponent(id)}`,
-    { method: 'PATCH', body: JSON.stringify({ title }) },
-  )
+  const { conversation } = await writeConversation(`/api/conversations/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ title }),
+  })
   setState(
     produce((s) => {
       const conv = s.conversations.find((c) => c.id === id)
@@ -551,7 +573,7 @@ export async function deleteConversation(id: string): Promise<string | null> {
   return res.reclaimError ?? null
 }
 
-/** 归档通知与发起页的响应共用移除操作。只有移除当前会话时才重新选择。 */
+/** 归档、删除通知与发起页的响应共用移除操作。只有移除当前会话时才重新选择。 */
 export async function dropConversations(ids: readonly string[]): Promise<void> {
   const removed = new Set(ids)
   const remaining = state.conversations.filter((c) => !removed.has(c.id))
@@ -566,20 +588,10 @@ export async function dropConversations(ids: readonly string[]): Promise<void> {
 export async function newConversation(ifEmpty = false): Promise<void> {
   const project = activation
   const from = selection
-  // 创建响应没有快照序号，须合并请求期间的全部通知；会话标识不会复用。
-  const { conversation, conversations } = await readListSnapshot(
-    async () => {
-      const { conversation } = await client.api<{ conversation: ConversationSummary }>(
-        '/api/conversations',
-        {
-          method: 'POST',
-          body: JSON.stringify(ifEmpty ? { ifEmpty: true } : {}),
-        },
-      )
-      return { conversation, conversations: [conversation], seq: 0 }
-    },
-    (r) => r.conversation.workspaceId,
-  )
+  const { conversation, conversations } = await writeConversation('/api/conversations', {
+    method: 'POST',
+    body: JSON.stringify(ifEmpty ? { ifEmpty: true } : {}),
+  })
   if (project !== activation || workspace()?.id !== conversation.workspaceId) return
   if (!conversations.some((c) => c.id === conversation.id)) {
     if (!state.activeConversation) await loadConversations()
@@ -605,12 +617,13 @@ export async function forkConversation(title: string): Promise<string | null> {
   const ws = workspace()?.id
   const project = activation
   const from = selection
-  const { conversation } = await client.api<{ conversation: ConversationSummary }>(
+  const { conversation, conversations } = await writeConversation(
     `/api/conversations/${encodeURIComponent(source)}/fork`,
     { method: 'POST', body: JSON.stringify({ title }) },
   )
   const id = conversation?.id
   if (!id || id === source) throw new Error('未返回新的会话标识')
+  if (!conversations.some((c) => c.id === id)) throw new Error('分支已不在会话列表中')
   if (workspace()?.id === ws && !state.conversations.some((c) => c.id === id)) {
     setState('conversations', (list) => [conversation, ...list])
   }

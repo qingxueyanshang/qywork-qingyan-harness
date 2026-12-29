@@ -41,7 +41,9 @@ export const sessionEvents = handlers({
           // id 使用 stepId：与刷新后 `stepToItems` 重建的条目同源，不会短暂出现重复。
           // 形态也按 `origin` 区分，与 `stepToItems` 规则相同：只在一处区分时，实时渲染为气泡、
           // 刷新后同一条变为回执行。
-          s.views[cid]?.transcript.push(
+          const items = s.views[cid]?.transcript
+          if (!items || items.some((item) => item.id === ev.stepId)) return
+          items.push(
             ev.origin
               ? { id: ev.stepId, kind: 'receipt', text: ev.content, origin: ev.origin }
               : {

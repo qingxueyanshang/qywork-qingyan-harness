@@ -676,6 +676,35 @@ describe('WebSocket 协议与一轮完整 run', () => {
     }
   })
 
+  test('删除成功后其他页面无需订阅该会话即可移除列表项，断线期间的删除可补发', async () => {
+    const created = await fetch(`${base()}/api/conversations`, { method: 'POST', headers: auth() })
+    const { conversation } = (await created.json()) as { conversation: ConversationSummary }
+    const events: AgentEvent[] = []
+    const peer = {
+      id: 'desktop-list',
+      origin: 'desktop' as const,
+      conversations: new Set<never>(),
+      send: (frame: EventEnvelope) => events.push(frame.event),
+    }
+    const unsubscribe = handle.bus.subscribe(peer)
+    const from = { streamId: handle.bus.streamId, lastSeq: handle.bus.currentSeq }
+    const remove = () =>
+      fetch(`${base()}/api/conversations/${conversation.id}`, { method: 'DELETE', headers: auth() })
+    try {
+      expect((await remove()).status).toBe(200)
+      expect((await remove()).status).toBe(404)
+      const expected: AgentEvent = {
+        type: 'conversation.deleted',
+        workspaceId: conversation.workspaceId,
+        conversationIds: [conversation.id],
+      }
+      expect(events.filter((ev) => ev.type === expected.type)).toEqual([expected])
+      expect(handle.bus.replayFrom(from, peer)?.map((f) => f.event)).toContainEqual(expected)
+    } finally {
+      unsubscribe()
+    }
+  })
+
   test('未发送 hello 的连接不会收到任何事件，指令被忽略', async () => {
     const idle = new WebSocket(`ws://127.0.0.1:${handle.port}/stream?origin=desktop`)
     const frames: unknown[] = []
