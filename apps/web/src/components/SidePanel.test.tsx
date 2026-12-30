@@ -2041,7 +2041,10 @@ describe('文件预览的 Markdown 与归档', () => {
   async function mount(result: Record<string, unknown>, refresh = () => 0) {
     const store = await import('../lib/store/index.ts')
     const originalApi = store.client.api
-    ;(store.client as unknown as { api: () => Promise<unknown> }).api = async () => ({ ...result })
+    store.client.api = async <T,>(path: string) => {
+      if (path === '/api/browser/pages') throw new Error('打开远程浏览器')
+      return { ...result } as T
+    }
     restoreApi = () => {
       ;(store.client as unknown as { api: typeof originalApi }).api = originalApi
     }
@@ -2297,12 +2300,12 @@ describe('文件预览的 Markdown 与归档', () => {
     expect(labels).toEqual(['缩小', '放大'])
   })
 
-  test('浏览器宿主断开时 HTML 仍默认预览，切换源码会卸载隔离页面', async () => {
+  test.each([false, true])('独立 HTML 在当前设备预览，宿主连接：%s', async (connected) => {
     const store = await import('../lib/store/index.ts')
     const previous = store.state.capabilities
     store.setState('capabilities', {
       sandbox: { backend: 'none', active: false, reason: '' },
-      browser: { connected: false, runtimeSupported: false },
+      browser: { connected, runtimeSupported: connected },
     })
     try {
       const host = await mount({
@@ -2310,7 +2313,8 @@ describe('文件预览的 Markdown 与归档', () => {
         kind: 'text',
         language: 'html',
         mtime: 1,
-        content: '<h1>演示</h1>',
+        content:
+          '<style>g {fill:url(#色板)}</style><svg><use href="#图形"/></svg><script>requestAnimationFrame(draw)</script>',
         truncated: false,
       })
       const frame = () => host.querySelector<HTMLIFrameElement>('.preview-body iframe')
@@ -2341,6 +2345,35 @@ describe('文件预览的 Markdown 与归档', () => {
       store.setState('capabilities', previous)
     }
   })
+
+  test.each(['<script src="./main.js"></script>', '<style>@import "./theme.css";</style>'])(
+    '引用其他项目文件的 HTML 仍由已连接的浏览器打开：%s',
+    async (content) => {
+      const store = await import('../lib/store/index.ts')
+      const previous = store.state.capabilities
+      store.setState('capabilities', {
+        sandbox: { backend: 'none', active: false, reason: '' },
+        browser: { connected: true, runtimeSupported: true },
+      })
+      try {
+        const host = await mount({
+          path: '演示.html',
+          language: 'html',
+          kind: 'text',
+          content,
+          mtime: 1,
+        })
+        await waitFor(
+          () => !!host.querySelector('.preview-note'),
+          () => host.innerHTML,
+        )
+        expect(host.querySelector('.preview-note')?.textContent).toBe('打开远程浏览器')
+        expect(host.querySelector('iframe')).toBeNull()
+      } finally {
+        store.setState('capabilities', previous)
+      }
+    },
+  )
 
   /** 原始失败形状：点击 HTML 文件后跳转到内置浏览器，文件页中没有与 Markdown 相同的预览与源码切换。 */
   test('HTML 在文件页中预览：打开隐藏页并摆放在预览区域，切换到源码时关闭该页', async () => {

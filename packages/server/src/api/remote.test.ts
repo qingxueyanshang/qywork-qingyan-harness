@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { Workspace } from '@qywork/core'
-import { configDir } from '@qywork/runtime'
+import { configDir, savePet } from '@qywork/runtime'
 import {
   createConversation,
   listWorkspaces,
@@ -13,6 +13,7 @@ import {
   Store,
   upsertWorkspace,
 } from '@qywork/store'
+import { EventBus } from '../bus.ts'
 import { remoteBrowserUrl } from '../cloud/remote-browser.ts'
 import { type ApiDeps, handleApi } from './index.ts'
 
@@ -47,6 +48,50 @@ async function call(path: string, method = 'GET', payload?: unknown) {
   if (!response) throw new Error(`未处理：${path}`)
   return response
 }
+
+test('远程页面只读取执行端已选宠物及其引用帧，不能修改选择或浏览其他宠物', async () => {
+  const previous = process.env.QYWORK_HOME
+  process.env.QYWORK_HOME = await mkdtemp(join(tmpdir(), 'pet-device-'))
+  const path = '/api/personalization/pet'
+  const anim = { frames: ['a.png'], fps: 1 }
+  const pack = {
+    name: '蓝鲸',
+    size: 100,
+    states: { idle: anim, working: anim, done: anim, desktop: anim, failed: anim },
+  }
+  const image = { name: 'a.png', bytes: new Uint8Array([2, 7]) }
+  try {
+    const first = await savePet(null, pack, [image])
+    const second = await savePet(null, pack, [image])
+    if (!first.ok || !second.ok) throw new Error('无法保存测试宠物')
+    const id = first.entry.id
+    expect(await (await call(path)).json()).toBeNull()
+    expect((await call(path, 'PUT', { id })).status).toBe(403)
+    deps.remoteClient = false
+    deps.bus = new EventBus()
+    expect((await call(path, 'PUT', { id: 'missing' })).status).toBe(404)
+    expect(await (await call(path, 'PUT', { id, initialize: true })).json()).toMatchObject({ id })
+    expect(
+      await (await call(path, 'PUT', { id: second.entry.id, initialize: true })).json(),
+    ).toMatchObject({ id })
+    deps.remoteClient = true
+    expect(await (await call(path)).json()).toMatchObject({ id, pack })
+    expect((await call('/api/pets')).status).toBe(403)
+    expect((await call(`/api/pets/${id}`, 'DELETE')).status).toBe(403)
+    expect((await call(`${path}/${second.entry.id}/files/a.png`)).status).toBe(404)
+    expect(new Uint8Array(await (await call(`${path}/${id}/files/a.png`)).arrayBuffer())).toEqual(
+      image.bytes,
+    )
+    expect((await call(path, 'PUT', { id: null })).status).toBe(403)
+    deps.remoteClient = false
+    expect(await (await call(path, 'PUT', { id: null })).json()).toBeNull()
+    expect(await (await call(path, 'PUT', { id, initialize: true })).json()).toBeNull()
+    expect((await call(`${path}/${id}/files/a.png`)).status).toBe(404)
+  } finally {
+    if (previous === undefined) delete process.env.QYWORK_HOME
+    else process.env.QYWORK_HOME = previous
+  }
+})
 
 describe('执行端项目边界', () => {
   test('本机尚无项目且当前窗口携带远程项目号时仍能管理本机', async () => {

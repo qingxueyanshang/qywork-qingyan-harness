@@ -73,7 +73,11 @@ function openMain(id?: string): void {
 }
 
 /** 两种显示位置共用任务列表的内容和操作，只有独立窗口需要异步调整尺寸。 */
-export function petMenu(view: Accessor<PetWindowState | null>, open: (id?: string) => void) {
+export function petMenu(
+  view: Accessor<PetWindowState | null>,
+  open: (id?: string) => void,
+  mobile?: Accessor<boolean>,
+) {
   const [menuOpen, setMenuOpen] = createSignal(false)
   const entryCount = () => view()?.entries.length ?? 0
 
@@ -91,8 +95,8 @@ export function petMenu(view: Accessor<PetWindowState | null>, open: (id?: strin
   const wanted = createMemo<Box | null>(
     () => {
       const rows = menuOpen() ? Math.min(entryCount(), MENU_MAX_ROWS) : 0
-      if (rows) return { kind: 'menu', height: rows * ROW_H + MENU_CHROME }
-      return view()?.bubble ? { kind: 'bubble', height: BUBBLE_H } : null
+      if (rows) return { kind: 'menu', height: rows * (mobile?.() ? 40 : ROW_H) + MENU_CHROME }
+      return view()?.bubble ? { kind: 'bubble', height: mobile?.() ? 40 : BUBBLE_H } : null
     },
     null,
     { equals: (a, b) => a?.kind === b?.kind && a?.height === b?.height },

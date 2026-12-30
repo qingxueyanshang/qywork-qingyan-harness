@@ -85,6 +85,31 @@ export async function readPet(id: string): Promise<PetEntry | null> {
   return r && 'entry' in r ? r.entry : null
 }
 
+/** 选择记录属于设备。未初始化时可从本机界面迁入，明确选择内置宠物后不再导入。 */
+export async function selectedPet(): Promise<PetEntry | null | undefined> {
+  const file = join(petsDir(), 'selected.json')
+  const raw = await readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error
+    return undefined
+  })
+  if (raw === undefined) return undefined
+  const id: unknown = JSON.parse(raw)
+  return typeof id === 'string' ? readPet(id) : null
+}
+
+export async function selectPet(id: string | null): Promise<void> {
+  const dir = petsDir()
+  await mkdir(dir, { recursive: true })
+  const file = join(dir, 'selected.json')
+  const temp = `${file}.${crypto.randomUUID()}.tmp`
+  try {
+    await writeFile(temp, JSON.stringify(id), 'utf8')
+    await renameWithRetry(temp, file)
+  } finally {
+    await unlink(temp).catch(() => undefined)
+  }
+}
+
 export async function petImagePath(id: string, name: string): Promise<string | null> {
   if (!isPetId(id) || !isPetImageName(name)) return null
   const file = join(petsDir(), id, name)

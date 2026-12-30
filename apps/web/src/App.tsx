@@ -9,6 +9,7 @@ import {
   Show,
   Suspense,
 } from 'solid-js'
+import { AppPet } from './components/appearance/AppPet.tsx'
 import { activePet } from './components/appearance/active-pet.ts'
 import { PersonalBackdrop } from './components/appearance/PersonalBackdrop.tsx'
 import { Composer } from './components/Composer.tsx'
@@ -63,6 +64,7 @@ import {
   closeSettings,
   composerSeed,
   exportActiveConversation,
+  inAppPet,
   isDesktopShell,
   narrowScreen,
   observeModelCatalog,
@@ -76,6 +78,7 @@ import {
   PANEL_MIN,
   panelMaximized,
   panelWidth,
+  petPrefs,
   restoreWorkspaceSession,
   setAccountOpen,
   setCanvasPickerOpen,
@@ -160,8 +163,19 @@ export function App() {
     if (current.history.loading !== null || current.history.error !== null) return previous
     return true
   }, true)
-  // 嵌入时，握手后还要读取项目、会话列表和首批历史。按正文的加载状态交接，
-  // 不等待上下文等辅助请求。空会话与失败提示同样是可以展示的结果。
+  // 切换项目时可能先恢复会话编号，再取得所属项目的列表。列表与正文都就绪后才能编辑。
+  const selected = createMemo(() =>
+    state.conversations.find((c) => c.id === state.activeConversation),
+  )
+  const loadingHistory = () => {
+    const loading = view().history.loading
+    return loading === 'unloaded' || loading === 'initial'
+  }
+  const waitingForConversation = () =>
+    !selected() ||
+    (!view().transcript.length && (loadingHistory() || view().history.error?.phase === 'initial'))
+
+  // 各入口均在首批历史或失败提示可展示时结束首屏加载，不等待上下文等辅助请求。
   const [booted, setBooted] = createSignal(false)
   const [restored, setRestored] = createSignal(false)
   const needsProject = () => awaitingDevice() || (restored() && !workspace())
@@ -171,19 +185,16 @@ export function App() {
       state.connection === 'offline' || (isRemoteWorkspace() && state.connection === 'reconnecting')
     if (!booted() && (awaitingDevice() || unreachable)) setBooted(true)
     if (booted() || state.connection !== 'ready') return
-    if (window.parent !== window) {
-      const current = view()
-      const loading = current.history.loading
-      if (
-        (loading === 'unloaded' || loading === 'initial') &&
-        !current.error &&
-        !needsProject() &&
-        state.notice?.reason !== 'restore_failed' &&
-        state.notice?.reason !== 'workspace_restore_failed'
-      )
-        return
+    if (
+      loadingHistory() &&
+      !view().error &&
+      !needsProject() &&
+      state.notice?.reason !== 'restore_failed' &&
+      state.notice?.reason !== 'workspace_restore_failed'
+    )
+      return
+    if (window.parent !== window)
       window.parent.postMessage({ type: 'qywork.connection', state: 'ready' }, '*')
-    }
     setBooted(true)
   })
 
@@ -341,8 +352,7 @@ export function App() {
     onCleanup(observePreferences())
     onCleanup(observeModelCatalog())
     onCleanup(observeClientErrors())
-    // 仅桌面端推导宠物状态，其他端无需在会话转为空闲时读取轮次。
-    if (pet) onCleanup(observePet())
+    if (pet || inAppPet) onCleanup(observePet())
 
     /*
      * 空闲时预先加载面板模块的代码。
@@ -437,7 +447,11 @@ export function App() {
             <IconPanel size={15} />
           </button>
         </Show>
-        <h1 class="title truncate">{needsProject() ? '未选择工作区' : activeTitle()}</h1>
+        <h1 class="title truncate">
+          {needsProject()
+            ? '未选择工作区'
+            : selected()?.title || (waitingForConversation() ? '' : '新对话')}
+        </h1>
         <span class="spacer" />
         <div class="topbar-tools">
           <button
@@ -477,8 +491,11 @@ export function App() {
         <Show when={!panelMaximized()}>
           <Transcript />
         </Show>
-        <Show when={!needsProject()}>
-          <Composer empty={emptyLayout()} pet={pet} />
+        <Show when={booted() && !needsProject()}>
+          <Composer empty={emptyLayout()} waiting={waitingForConversation()} pet={pet} />
+          <Show when={inAppPet && petPrefs().place === 'app' && !panelMaximized()}>
+            <AppPet />
+          </Show>
         </Show>
       </main>
 
@@ -537,11 +554,6 @@ export function App() {
       <LoginGate />
     </div>
   )
-}
-
-function activeTitle(): string {
-  const id = state.activeConversation
-  return state.conversations.find((c) => c.id === id)?.title || '新对话'
 }
 
 function connLabel(): string {

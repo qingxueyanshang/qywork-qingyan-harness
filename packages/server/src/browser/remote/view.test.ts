@@ -525,6 +525,36 @@ async function attached() {
   return { handle, devtools, h, v, notices }
 }
 
+test('浏览器连续送帧时只传两帧，确认后直接显示最新画面，输入无需等待确认', async () => {
+  const { devtools, v } = await attached()
+  for (const id of [1, 2, 3, 4]) devtools.frame(id, [0xff, 0xd8, id])
+  // 以同一调试连接上的后续通知作为收到全部帧的依据。
+  devtools.event('Page.javascriptDialogOpening', { type: 'alert', message: '完成' })
+  await until(() => v.messages.some((m) => typeof m === 'string'), '收到后续通知')
+  const images = () =>
+    v.messages
+      .filter((m): m is ArrayBuffer => typeof m !== 'string')
+      .map((m) => new Uint8Array(m).at(-1))
+  expect(images()).toEqual([1, 2])
+  v.socket.send(JSON.stringify({ type: 'key', code: 'Enter', held: [] }))
+  await until(() => devtools.sent('Input.dispatchKeyEvent').length > 0, '输入独立传递')
+  await until(() => devtools.sent('Page.screencastFrameAck').length === 4, '操作后立即恢复取帧')
+  devtools.frame(5, [0xff, 0xd8, 5])
+  devtools.event('Page.javascriptDialogClosed', {})
+  await until(
+    () => v.messages.some((m) => typeof m === 'string' && m.includes('dismiss')),
+    '收到操作后的画面',
+  )
+  expect(images()).toEqual([1, 2])
+  v.socket.send(JSON.stringify({ type: 'ack' }))
+  await until(() => images().length === 3, '发送最新画面')
+  expect(images()).toEqual([1, 2, 5])
+  v.socket.send(JSON.stringify({ type: 'ack' }))
+  v.socket.send(JSON.stringify({ type: 'ack' }))
+  await until(() => devtools.sent('Page.screencastFrameAck').length === 5, '确认每个浏览器帧')
+  expect(images()).toEqual([1, 2, 5])
+})
+
 /**
  * 原始失败形状：下拉框的弹出层不在画面中，远程查看时点击下拉框不显示选项。
  * 按下落在下拉框上时不交给网页（弹出层不打开），客户端得到选项；回答写入该元素。

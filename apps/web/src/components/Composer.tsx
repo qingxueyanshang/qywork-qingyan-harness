@@ -68,6 +68,7 @@ type PickerOption = { kind: 'command'; command: Command } | { kind: 'mention'; i
  */
 export function Composer(props: {
   empty: boolean
+  waiting?: boolean
   pet?: ReturnType<typeof observePetWindow> | undefined
 }) {
   // 草稿按会话保存（`store/drafts.ts`）；异步附件完成后仍写入发起时的会话。
@@ -104,8 +105,10 @@ export function Composer(props: {
   const [targetLoadNote, setTargetLoadNote] = createSignal<string | null>(null)
   /** 输入框中是否有可发送的内容。主按钮的四种状态与 `submit()` 共用此判据。 */
   const hasInput = () => text().trim().length > 0 || pending().length > 0
+  // 切换时保留挂载中的上传和草稿。已创建的分支允许编辑，但首条消息仍由分支命令提交。
+  const locked = () => switchingDevice() || (!!props.waiting && !awaitingForkMessage())
   const submitPending = () =>
-    awaitingForkMessage() || savingModel() || switchingDevice() || uploading().length > 0
+    locked() || awaitingForkMessage() || savingModel() || uploading().length > 0
   /**
    * 面板放大时输入区默认收起，但不能收起正在编辑的草稿。
    * 上传中的附件也算作草稿：它尚未进入 `pending`，此时收起会使上传看起来已丢失。
@@ -304,6 +307,7 @@ export function Composer(props: {
   onMount(() => {
     const unregister = registerDropSink({
       hit: (pos) => {
+        if (locked()) return false
         const r = wrap?.getBoundingClientRect()
         return !!r && pos.x >= r.left && pos.x <= r.right && pos.y >= r.top && pos.y <= r.bottom
       },
@@ -492,6 +496,7 @@ export function Composer(props: {
   return (
     <div
       class="composer-wrap"
+      inert={locked()}
       classList={{
         'drag-over': dragOver(),
         'panel-dock-open': panelDockVisible(),
@@ -632,6 +637,7 @@ export function Composer(props: {
             <textarea
               ref={ta}
               class="composer-input"
+              disabled={locked()}
               rows={1}
               placeholder="随心输入，可粘贴图片"
               onPaste={(e) => {

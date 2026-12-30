@@ -54,6 +54,7 @@ export {
   setPersonalImage,
 } from './appearance/personalization.ts'
 export {
+  inAppPet,
   observePet,
   openPetEntry,
   PET_BUBBLE_MS,
@@ -74,7 +75,7 @@ export {
   setPetPrefs,
   stopPetEntry,
 } from './appearance/pet.ts'
-export { observePetWindow } from './appearance/pet-window.ts'
+export { observePetWindow, petSnapshot } from './appearance/pet-window.ts'
 export {
   editPreferences,
   hideChatCredits,

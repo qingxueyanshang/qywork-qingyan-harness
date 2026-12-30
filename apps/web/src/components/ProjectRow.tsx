@@ -275,7 +275,7 @@ export function ProjectRow(props: {
               disabled={offline()}
               onClick={() => void run(() => pinProject(props.workspace, !pinned()))}
             >
-              <IconPin size={14} />
+              <IconPin size={14} class="project-menu-pin" />
               {pinned() ? '取消置顶' : '置顶项目'}
             </button>
 
@@ -288,7 +288,7 @@ export function ProjectRow(props: {
                 setRenaming(true)
               }}
             >
-              <IconPencil size={14} />
+              <IconPencil size={14} class="project-menu-pencil" />
               重命名项目
             </button>
 

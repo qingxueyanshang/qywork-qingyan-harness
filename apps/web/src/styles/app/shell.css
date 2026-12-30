@@ -600,9 +600,28 @@
   height: 22px;
 }
 
-/* 卡片与菜单项的样式由 `.anchored-menu`（controls.css）提供，此处只设置宽度。 */
+/* 卡片的外框与菜单项间距由 `.anchored-menu` 提供。 */
 .project-menu {
   min-width: 168px;
+}
+@media (pointer: coarse) {
+  /* 图标与文字共用基线。14px 图标的中心对齐基线上方 0.38em 的汉字字面中心，保持原行高。 */
+  .project-menu > button {
+    align-items: baseline;
+  }
+  .project-menu > button > svg {
+    flex: none;
+    margin-top: -7px;
+    position: relative;
+    top: calc(7px - 0.38em);
+  }
+  /* 仅校正本列表中图钉和铅笔笔画相对 SVG 中心的偏移。 */
+  .project-menu-pin {
+    translate: -0.4px 0.4px;
+  }
+  .project-menu-pencil {
+    translate: -0.4px 0.25px;
+  }
 }
 /* 菜单首行的设备名：说明以下操作发往哪台设备，不是菜单项。 */
 .project-menu-device {

@@ -28,7 +28,6 @@ import { loaded, suspendUntil } from '../lib/resource.ts'
 import {
   absPath,
   browserPresentation,
-  browserReady,
   client,
   explainApiError,
   fileSelectRequest,
@@ -38,13 +37,12 @@ import {
 import FileImageView from './FileImageView.tsx'
 import { HoldBoundary } from './HoldSwitch.tsx'
 import HtmlPreview from './preview/HtmlPreview.tsx'
-import HtmlSandbox from './preview/HtmlSandbox.tsx'
+import HtmlFilePreview from './preview/HtmlSandbox.tsx'
 import { MediaView } from './preview/MediaView.tsx'
 import { type PreviewTools, PreviewToolsContext, type ToolsRender } from './preview/tools.ts'
 import { fileViews } from './preview/view-state.ts'
 import ZoomControl from './preview/ZoomControl.tsx'
 import { bindZoomInputs, ZOOM_STEP } from './preview/zoom-input.ts'
-import RemoteHtmlPreview from './remote-browser/RemoteHtmlPreview.tsx'
 
 // 懒加载：表格、演示文稿、文档与 PDF（桌面外壳以外）的解析与绘制代码只在打开对应文件时下载。使用处以 `HoldBoundary` 包裹，
 // 不要换成 Suspense：代码下载与首次解析要挂起到文件页的 `HoldSwitch`，切换文件时保留上一个文件；换成 Suspense 时先显示加载条。
@@ -242,11 +240,8 @@ export default function FileView(props: { path: string; refresh?: number }) {
                 >
                   <HtmlPreview path={r().path} mtime={r().mtime} />
                 </Match>
-                <Match when={html() && !source() && browserReady()}>
-                  <RemoteHtmlPreview path={r().path} mtime={r().mtime} />
-                </Match>
                 <Match when={html() && !source()}>
-                  <HtmlSandbox
+                  <HtmlFilePreview
                     path={r().path}
                     mtime={r().mtime}
                     content={r().truncated ? undefined : r().content}

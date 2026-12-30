@@ -354,7 +354,6 @@ describe('宠物状态推导', () => {
     store.setPetPrefs({ place: 'hidden' })
     expect(JSON.parse(localStorage.getItem('qywork.pet') ?? '{}')).toEqual({
       place: 'hidden',
-      pack: null,
     })
     store.setPetPrefs({ place: 'desktop' })
     expect(store.petPrefs().place).toBe('desktop')

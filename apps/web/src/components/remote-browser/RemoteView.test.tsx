@@ -106,6 +106,35 @@ async function mount() {
   return { socket, canvas, zoom, setZoom }
 }
 
+test('两帧解码顺序相反时不回绘旧帧，迟到的帧仍释放和确认', async () => {
+  const { socket, canvas } = await mount()
+  const before = socket.sent.filter((m) => m.type === 'ack').length
+  const original = globalThis.createImageBitmap
+  const first = Promise.withResolvers<ImageBitmap>()
+  const second = Promise.withResolvers<ImageBitmap>()
+  const frames = [first, second]
+  const drawn: number[] = []
+  const closed: number[] = []
+  const image = (id: number) =>
+    ({ width: id, close: () => closed.push(id) }) as unknown as ImageBitmap
+  Object.assign(canvas, {
+    getContext: () => ({ clearRect() {}, drawImage: (i: ImageBitmap) => drawn.push(i.width) }),
+  })
+  globalThis.createImageBitmap = () => frames.shift()!.promise
+  try {
+    socket.frame(390, 700)
+    socket.frame(390, 700)
+    second.resolve(image(2))
+    await until(() => drawn.length === 1, '绘制新帧')
+    first.resolve(image(1))
+    await until(() => socket.sent.filter((m) => m.type === 'ack').length === before + 2, '确认两帧')
+    expect(drawn).toEqual([2])
+    expect(closed).toEqual([2, 1])
+  } finally {
+    globalThis.createImageBitmap = original
+  }
+})
+
 test('显示区域随缩放比例报告；工具栏改比例时重新报告', async () => {
   const { socket, setZoom } = await mount()
   expect(socket.sizes()[0]).toMatchObject({ zoom: 1 })

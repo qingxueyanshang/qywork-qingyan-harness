@@ -2,8 +2,7 @@
  * 一条远程查看连接：桌面外壳以外的客户端查看并操作内置浏览器中的一个页面，协议见 `@qywork/core` 的 `browser-view.ts`。
  *
  * - 画面：每条查看连接建立一个 CDP 连接，按标记附加到该页（`CdpClient.attachViewer`），`Page.startScreencast` 的帧经连接发出。
- *   客户端每显示一帧回复一次 `ack`；在途达到 `BROWSER_VIEW_INFLIGHT` 时暂缓确认浏览器的帧，浏览器随之停止产生新帧，
- *   画面不在线路上排队。
+ *   在途达到 `BROWSER_VIEW_INFLIGHT` 时暂缓确认浏览器的帧。浏览器仍可能交付已编码的画面，只保留最新一帧。
  * - 页面不可见时（独立窗口中的后台标签页）浏览器不为 screencast 产生画面，改用截图取帧（`#captureLoop`），
  *   可见后恢复 screencast。
  * - 缩放比例（`size.zoom`）按页面缩放的定义模拟：视口宽高除以比例、像素比乘以比例，网页重新排版，点击坐标仍为视口的
@@ -102,8 +101,8 @@ export class BrowserView {
   #client: CdpClient | null = null
   #session = ''
   #inflight = 0
-  /** 已收到、尚未确认的浏览器帧：在途达到上限时暂缓确认。 */
-  #heldFrame: number | null = null
+  /** 浏览器可同时交付多帧。每帧均需确认，但不必向客户端补发中间画面。 */
+  #held: { ids: number[]; latest?: { data: string; meta: BrowserViewFrame } } | null = null
   /** 客户端的显示区域（`size`），收到之前为 `null`。可能在附加完成之前收到，附加后设定。 */
   #viewport: Viewport | null = null
   #quality = FRAME_QUALITY
@@ -214,11 +213,10 @@ export class BrowserView {
     }
     if (msg.type === 'ack') {
       this.#inflight = Math.max(0, this.#inflight - 1)
-      if (this.#heldFrame !== null) {
-        const id = this.#heldFrame
-        this.#heldFrame = null
-        this.#command('Page.screencastFrameAck', { sessionId: id })
-      }
+      const latest = this.#held?.latest
+      if (latest && this.#viewport && !this.#hidden) this.#push(latest.data, latest.meta)
+      this.#resumeFrames()
+      this.#held = null
       for (const resume of this.#ackWaiters.splice(0)) resume()
       return
     }
@@ -226,7 +224,17 @@ export class BrowserView {
     this.#queue = this.#queue
       .then(() => this.#handle(msg))
       .catch(() => {})
-      .then(() => this.#wake?.())
+      .then(() => {
+        // 操作后立即恢复取帧，使待发画面能更新，不必等客户端确认后才开始采集。
+        this.#resumeFrames()
+        this.#wake?.()
+      })
+  }
+
+  #resumeFrames(): void {
+    if (!this.#held) return
+    for (const sessionId of this.#held.ids) this.#command('Page.screencastFrameAck', { sessionId })
+    this.#held.ids.length = 0
   }
 
   /** 连接已关闭。 */
@@ -381,9 +389,9 @@ export class BrowserView {
     if (!client || !this.#session) return
     const view = this.#viewport
     await client.send('Page.stopScreencast', {}, { sessionId: this.#session })
-    this.#inflight = 0
-    this.#heldFrame = null
-    if (!view) return
+    // 更换视口不会撤回已经发往客户端的画面，仍须等待这些帧的确认。
+    this.#held = null
+    if (!view || view !== this.#viewport) return
     const layout = layoutOf(view)
     await client.send(
       'Emulation.setDeviceMetricsOverride',
@@ -488,11 +496,17 @@ export class BrowserView {
             { sessionId: this.#session },
           )
           .catch(() => null)
-        if (shot && shot.data !== last && this.#hidden && !this.#closed) {
+        if (
+          shot &&
+          shot.data !== last &&
+          this.#hidden &&
+          !this.#closed &&
+          view === this.#viewport &&
+          this.#inflight < BROWSER_VIEW_INFLIGHT
+        ) {
           last = shot.data
           this.#captureIdle = CAPTURE_MIN_MS
           this.#push(shot.data, layoutOf(view))
-          this.#inflight += 1
         } else {
           this.#captureIdle = Math.min(this.#captureIdle * 2, CAPTURE_MAX_MS)
         }
@@ -597,16 +611,21 @@ export class BrowserView {
       sessionId: number
       metadata: { deviceWidth: number; deviceHeight: number }
     }
-    this.#push(params.data, {
-      width: params.metadata.deviceWidth,
-      height: params.metadata.deviceHeight,
-    })
-    this.#inflight += 1
-    if (this.#inflight < BROWSER_VIEW_INFLIGHT) {
-      this.#command('Page.screencastFrameAck', { sessionId: params.sessionId })
-    } else {
-      this.#heldFrame = params.sessionId
+    const { data, sessionId, metadata } = params
+    const meta = { width: metadata.deviceWidth, height: metadata.deviceHeight }
+    if (!this.#viewport || this.#hidden) {
+      this.#command('Page.screencastFrameAck', { sessionId })
+      return
     }
+    const full = this.#inflight >= BROWSER_VIEW_INFLIGHT
+    if (!full) this.#push(data, meta)
+    if (this.#inflight < BROWSER_VIEW_INFLIGHT) {
+      this.#command('Page.screencastFrameAck', { sessionId })
+      return
+    }
+    this.#held ??= { ids: [] }
+    this.#held.ids.push(sessionId)
+    if (full) this.#held.latest = { data, meta }
   }
 
   /** 发出一帧：元数据与 JPEG（base64）按协议拼成一条二进制消息。 */
@@ -618,6 +637,7 @@ export class BrowserView {
     message.set(head, 4)
     message.set(jpeg, 4 + head.length)
     this.#ws.send(message)
+    this.#inflight += 1
   }
 
   #notify(notice: BrowserViewNotice): void {

@@ -22,6 +22,7 @@ import {
   followUpMode,
   fontScale,
   hideChatCredits,
+  inAppPet,
   isDesktopShell,
   petPrefs,
   preferencesError,
@@ -331,7 +332,17 @@ export function GeneralSettings() {
               </button>
             </Row>
           </Show>
-          {/* 宠物只显示在桌面外壳的透明窗口中，其他端没有可承载它的窗口，不显示这两行（B5）。 */}
+          <Show when={inAppPet}>
+            <Row label="应用内宠物">
+              <span class="petw-setting">
+                <OnOff
+                  label="应用内宠物"
+                  on={petPrefs().place === 'app'}
+                  onPick={(on) => setPetPrefs({ place: on ? 'app' : 'hidden' })}
+                />
+              </span>
+            </Row>
+          </Show>
           <Show when={isDesktopShell()}>
             <Row label="桌面宠物">
               <OnOff

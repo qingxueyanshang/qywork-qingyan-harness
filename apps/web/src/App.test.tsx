@@ -267,106 +267,130 @@ describe('连接恢复', () => {
     }
   })
 
-  test.each(['正文', '空会话', '历史失败', '项目失败', '目录全部不可用'])(
-    '嵌入时首次展示等待会话首页，不等待辅助请求：%s',
-    async (result) => {
-      const { render } = await import('solid-js/web')
-      const { App } = await import('./App.tsx')
-      const store = await import('./lib/store/index.ts')
-      const { client, state, setState } = store
-      const { api, connect } = client
-      const before = { connection: state.connection, notice: state.notice }
-      const ws = store.workspace()
-      const parent = Object.getOwnPropertyDescriptor(window, 'parent')
-      const sent: unknown[] = []
-      Object.defineProperty(window, 'parent', {
-        configurable: true,
-        value: {
-          postMessage: (message: { type: string }) => {
-            if (message.type === 'qywork.connection') sent.push(message)
+  const firstViews = [
+    '正文',
+    '空会话',
+    '历史失败',
+    '项目失败',
+    '目录全部不可用',
+    '独立页面',
+    '独立页面空会话',
+  ]
+  test.each(firstViews)('首次展示等待会话首页，不等待辅助请求：%s', async (result) => {
+    const { render } = await import('solid-js/web')
+    const { App } = await import('./App.tsx')
+    const store = await import('./lib/store/index.ts')
+    const { client, state, setState } = store
+    const { api, connect } = client
+    const before = { connection: state.connection, notice: state.notice }
+    const ws = store.workspace()
+    const parent = Object.getOwnPropertyDescriptor(window, 'parent')
+    const sent: unknown[] = []
+    const standalone = result.startsWith('独立页面')
+    const empty = result.endsWith('空会话')
+    Object.defineProperty(window, 'parent', {
+      configurable: true,
+      value: standalone
+        ? window
+        : {
+            postMessage: (message: { type: string }) => {
+              if (message.type === 'qywork.connection') sent.push(message)
+            },
           },
-        },
-      })
-      const project = Promise.withResolvers<unknown>()
-      const history = Promise.withResolvers<unknown>()
-      const context = Promise.withResolvers<unknown>()
-      const id = 'cv_first'
-      client.connect = () => {}
-      client.api = (async (path: string) => {
-        if (path === '/api/workspaces') return { workspaces: [] }
-        if (path === '/api/models') return { providers: [], library: [] }
-        if (path === '/api/workspace') return project.promise
-        if (path === '/api/conversations')
-          return { conversations: [{ id, title: '第一条' }], seq: 0 }
-        if (path.includes('/history?')) return history.promise
-        if (path.endsWith('/context')) return context.promise
-        if (path.endsWith('/queue')) return { commands: [], goal: null, queue: [] }
-        throw new Error(path)
-      }) as typeof client.api
-      store.setWorkspace(null)
-      setState({
-        connection: 'connecting',
-        activeConversation: null,
-        views: {},
-        conversations: [],
-        notice: null,
-      })
-      const host = document.createElement('div')
-      const dispose = render(App, host)
-      try {
-        setState('connection', 'ready')
+    })
+    const project = Promise.withResolvers<unknown>()
+    const list = Promise.withResolvers<unknown>()
+    const history = Promise.withResolvers<unknown>()
+    const context = Promise.withResolvers<unknown>()
+    const id = 'cv_first'
+    client.connect = () => {}
+    client.api = (async (path: string) => {
+      if (path === '/api/workspaces') return { workspaces: [] }
+      if (path === '/api/models') return { providers: [], library: [] }
+      if (path === '/api/workspace') return project.promise
+      if (path === '/api/conversations') return list.promise
+      if (path.includes('/history?')) return history.promise
+      if (path.endsWith('/context')) return context.promise
+      if (path.endsWith('/queue')) return { commands: [], goal: null, queue: [] }
+      throw new Error(path)
+    }) as typeof client.api
+    store.setWorkspace(null)
+    setState({
+      connection: 'connecting',
+      activeConversation: null,
+      views: {},
+      conversations: [],
+      notice: null,
+    })
+    const host = document.createElement('div')
+    const dispose = render(App, host)
+    try {
+      setState('connection', 'ready')
+      const expectLoading = () => {
         expect(host.querySelector('.boot-screen')?.textContent).toContain('正在连接服务器')
+        expect(host.querySelector('.title')?.textContent).not.toBe('新对话')
+        expect(host.querySelector('.composer-input')).toBeNull()
         expect(sent).toEqual([])
-        if (result === '项目失败') project.reject(new Error('项目不可用'))
-        else if (result === '目录全部不可用') project.resolve(null)
-        else {
-          project.resolve({ id: 'ws_first', name: '测试', root: '/test' })
-          await until(() => store.view().history.loading === 'initial', '开始读取会话历史')
-          expect(host.querySelector('.boot-screen')).not.toBeNull()
-          expect(sent).toEqual([])
-          if (result === '历史失败') history.reject(new Error('历史不可用'))
-          else
-            history.resolve({
-              messages: result === '正文' ? [{ id: 'u', role: 'user', content: '第一条正文' }] : [],
-              runs: [],
-              steps: [],
-              todos: [],
-              workflowStarts: [],
-              earlierTurns: [],
-              nextCursor: null,
-              live: { runId: null, seq: 0, request: null },
-            })
-        }
-        await until(() => !host.querySelector('.boot-screen'), '首次展示会话')
-        expect(sent).toEqual([{ type: 'qywork.connection', state: 'ready' }])
-        if (result === '正文') {
-          expect(host.textContent).toContain('第一条正文')
-          setState('connection', 'reconnecting')
-          expect(host.querySelector('.boot-screen')).toBeNull()
-          expect(host.querySelector('.conn-bar')).not.toBeNull()
-          expect(host.textContent).toContain('第一条正文')
-        }
-        if (result === '目录全部不可用') {
-          expect(host.querySelector('.new-project')).not.toBeNull()
-          expect(host.querySelector('.composer-input')).toBeNull()
-          expect(host.querySelector('.title')?.textContent).toBe('未选择工作区')
-          expect(store.workspace()).toBeNull()
-        }
-        if (result === '空会话') expect(host.querySelector('.main.empty')).not.toBeNull()
-        if (result === '项目失败') expect(host.textContent).toContain('项目不可用')
-        if (result === '历史失败') expect(host.textContent).toContain('历史不可用')
-      } finally {
-        context.resolve({ context: null })
-        dispose()
-        client.api = api
-        client.connect = connect
-        if (parent) Object.defineProperty(window, 'parent', parent)
-        else Reflect.deleteProperty(window, 'parent')
-        store.setWorkspace(ws)
-        setState({ ...before, activeConversation: null, views: {}, conversations: [] })
       }
-    },
-  )
+      expectLoading()
+      if (result === '项目失败') project.reject(new Error('项目不可用'))
+      else if (result === '目录全部不可用') project.resolve(null)
+      else {
+        project.resolve({ id: 'ws_first', name: '测试', root: '/test' })
+        await until(() => store.workspace()?.id === 'ws_first', '等待会话列表')
+        expectLoading()
+        list.resolve({ conversations: [{ id, title: empty ? '' : '第一条' }], seq: 0 })
+        await until(() => store.view().history.loading === 'initial', '开始读取会话历史')
+        expectLoading()
+        if (result === '历史失败') history.reject(new Error('历史不可用'))
+        else
+          history.resolve({
+            messages: empty ? [] : [{ id: 'u', role: 'user', content: '第一条正文' }],
+            runs: [],
+            steps: [],
+            todos: [],
+            workflowStarts: [],
+            earlierTurns: [],
+            nextCursor: null,
+            live: { runId: null, seq: 0, request: null },
+          })
+      }
+      await until(() => !host.querySelector('.boot-screen'), '首次展示会话')
+      expect(sent).toEqual(standalone ? [] : [{ type: 'qywork.connection', state: 'ready' }])
+      if (standalone) {
+        expect(host.querySelector('.title')?.textContent).toBe(empty ? '新对话' : '第一条')
+        expect(host.querySelector<HTMLTextAreaElement>('.composer-input')?.disabled).toBe(false)
+      }
+      if (result === '正文' || result === '独立页面') {
+        expect(host.textContent).toContain('第一条正文')
+        setState('connection', 'reconnecting')
+        expect(host.querySelector('.boot-screen')).toBeNull()
+        expect(host.querySelector('.conn-bar')).not.toBeNull()
+        expect(host.textContent).toContain('第一条正文')
+      }
+      if (result === '目录全部不可用') {
+        expect(host.querySelector('.new-project')).not.toBeNull()
+        expect(host.querySelector('.composer-input')).toBeNull()
+        expect(host.querySelector('.title')?.textContent).toBe('未选择工作区')
+        expect(store.workspace()).toBeNull()
+      }
+      if (empty) expect(host.querySelector('.main.empty')).not.toBeNull()
+      if (result === '项目失败') expect(host.textContent).toContain('项目不可用')
+      if (result === '历史失败') {
+        expect(host.textContent).toContain('历史不可用')
+        expect(host.querySelector<HTMLTextAreaElement>('.composer-input')?.disabled).toBe(true)
+      }
+    } finally {
+      context.resolve({ context: null })
+      dispose()
+      client.api = api
+      client.connect = connect
+      if (parent) Object.defineProperty(window, 'parent', parent)
+      else Reflect.deleteProperty(window, 'parent')
+      store.setWorkspace(ws)
+      setState({ ...before, activeConversation: null, views: {}, conversations: [] })
+    }
+  })
 
   test('已有会话的临时恢复提示按时收起，恢复成功立即清除，不误清其他回执', async () => {
     const { render } = await import('solid-js/web')
@@ -598,18 +622,26 @@ test('快速切换会话时保持已确认的布局，重复选择不重新获�
   }
   store.setWorkspace(null)
   store.setPanelMaximized(false)
-  store.setState({ activeConversation: null, conversations: [], views: {}, connection: 'closed' })
+  store.setState({ activeConversation: null, conversations: [], views: {}, connection: 'offline' })
   const host = document.createElement('div')
   document.body.append(host)
   const dispose = render(App, host)
   const main = host.querySelector('.main')!
-  const input = host.querySelector('.composer-input')!
+  const input = host.querySelector<HTMLTextAreaElement>('.composer-input')!
   const expectLayout = (empty: boolean) => {
     expect(main.classList.contains('empty')).toBe(empty)
     expect(host.querySelector('.run-context') !== null).toBe(empty)
   }
   try {
     expectLayout(true)
+    expect(input.disabled).toBe(true)
+    store.setState(
+      'conversations',
+      ['a', 'b', 'content', 'next', 'last'].map((name) => ({
+        id: `cv_layout_${name}`,
+        title: name,
+      })) as never,
+    )
     store.setState('activeConversation', 'cv_layout_a')
     expect(store.view().history.loading).toBe('unloaded')
     const a = store.selectConversation('cv_layout_a')
@@ -620,15 +652,18 @@ test('快速切换会话时保持已确认的布局，重复选择不重新获�
     expect(signals.get('cv_layout_a')?.aborted).toBe(false)
 
     const b = store.selectConversation('cv_layout_b')
+    expect(input.disabled).toBe(true)
     expectLayout(true)
     pending.get('cv_layout_a')!(page('cv_layout_a', '迟到的 A'))
     await a
     expectLayout(true)
     expect(host.textContent).not.toContain('迟到的 A')
+    expect(input.disabled).toBe(true)
     pending.get('cv_layout_b')!(page('cv_layout_b'))
     await b
     expectLayout(true)
     expect(host.querySelector('.composer-input')).toBe(input)
+    expect(input.disabled).toBe(false)
     await store.selectConversation('cv_layout_b')
     expect(requests.filter((id) => id === 'cv_layout_b')).toHaveLength(1)
     expect(store.view().history.loading).toBeNull()
@@ -649,6 +684,7 @@ test('快速切换会话时保持已确认的布局，重复选择不重新获�
       jest.advanceTimersByTime(SLOW_MS * 5)
       expect(host.textContent).toContain('已有聊天内容')
       expect(host.querySelector<HTMLElement>('.transcript')?.inert).toBe(true)
+      expect(input.disabled).toBe(true)
       expect(host.querySelector('[role="progressbar"][aria-label="正在加载会话"]')).not.toBeNull()
     } finally {
       jest.useRealTimers()
@@ -661,6 +697,7 @@ test('快速切换会话时保持已确认的布局，重复选择不重新获�
     await last
     expectLayout(false)
     expect(host.textContent).toContain('另一会话正文')
+    expect(input.disabled).toBe(false)
     expect(host.textContent).not.toContain('已有聊天内容')
     expect(host.querySelector<HTMLElement>('.transcript')?.inert).toBe(false)
     expect(host.querySelector('[role="progressbar"][aria-label="正在加载会话"]')).toBeNull()

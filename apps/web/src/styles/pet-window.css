@@ -7,6 +7,31 @@
   user-select: none;
 }
 
+/* 应用内只在会话区域绘制，面板、抽屉和弹窗仍可覆盖宠物。 */
+.petw-layer {
+  position: absolute;
+  inset: 0 env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
+  z-index: 2;
+  overflow: clip;
+  pointer-events: none;
+  font-size: var(--fs-sm);
+  line-height: normal;
+}
+.petw-layer .petw-dock,
+.petw-app-box {
+  margin-top: var(--pet-inset, 0px);
+}
+.petw-layer .petw-dock {
+  top: 0;
+  left: 0;
+}
+.petw-app-box {
+  position: absolute;
+  z-index: 3;
+  pointer-events: auto;
+  user-select: none;
+}
+
 /* 只让裁切后的宠物接受指针，头顶的透明区域仍可选择会话正文。 */
 .petw-grab {
   position: absolute;
@@ -224,4 +249,23 @@
   width: 24px;
   height: 24px;
   border-radius: var(--r-xs);
+}
+
+.petw-layer .petw-grab {
+  pointer-events: auto;
+  cursor: grab;
+  -webkit-touch-callout: none;
+}
+.petw-layer .dragging .petw-grab {
+  cursor: grabbing;
+}
+.petw-app-box .petw-list {
+  overscroll-behavior: contain;
+}
+.petw-app-box.mobile .petw-row-main {
+  height: 40px;
+}
+.petw-app-box.mobile .petw-stop {
+  width: 36px;
+  height: 36px;
 }

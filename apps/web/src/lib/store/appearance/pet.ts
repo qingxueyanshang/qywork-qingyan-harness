@@ -21,11 +21,12 @@ import {
   type PetState,
   todoProgress,
 } from '@qywork/core'
-import { createEffect, createRoot, createSignal, on, onCleanup } from 'solid-js'
-import { ApiError } from '../../client.ts'
+import { batch, createEffect, createMemo, createRoot, createSignal, on, onCleanup } from 'solid-js'
+import { androidHost, host, remoteTarget } from '../../devices/target.ts'
 import { activateWorkspace, selectConversation } from '../actions.ts'
 import { client } from '../client.ts'
 import { homeClient } from '../devices.ts'
+import { isDesktopShell } from '../shell.ts'
 import { setState, state, transcript } from '../state.ts'
 import { workspace } from '../ui.ts'
 
@@ -42,8 +43,9 @@ export const [petsChange, setPetsChange] = createSignal<{
  */
 export const [petApply, setPetApply] = createSignal<{ id: string | null; seq: number } | null>(null)
 
-/** 桌面宠物显示偏好。停靠位置由拖动决定。 */
-export type PetPlace = 'desktop' | 'hidden'
+/** 显示位置取决于查看端，不随项目所在设备改变。 */
+export const inAppPet = !isDesktopShell() && (androidHost || host !== 'local')
+export type PetPlace = 'desktop' | 'app' | 'hidden'
 
 export interface PetResult {
   conversationId: string
@@ -74,7 +76,7 @@ export const PET_BUBBLE_MS = 6000
 
 /**
  * 判定「自变忙以来的新轮次」时容许的时钟偏差。变忙时刻取自本机时钟，轮次的创建时刻取自服务端时钟，
- * 桌面端两者是同一台机器；该值覆盖事件到达的延迟。
+ * 使用握手时的时钟差换算为查看端时刻，该值覆盖事件到达的延迟。
  */
 const CLOCK_SLACK_MS = 10_000
 
@@ -85,16 +87,22 @@ interface PetPrefs {
 }
 
 function readPrefs(): PetPrefs {
+  const visible = inAppPet ? 'app' : 'desktop'
   try {
     const v = JSON.parse(localStorage.getItem(PREFS_KEY) ?? 'null') as Partial<PetPrefs> | null
-    const place = v?.place === 'hidden' ? 'hidden' : 'desktop'
-    return { place, pack: typeof v?.pack === 'string' ? v.pack : null }
+    const place = v?.place === 'hidden' ? 'hidden' : visible
+    const local = host === 'local' && (!inAppPet || !remoteTarget)
+    return { place, pack: local && typeof v?.pack === 'string' ? v.pack : null }
   } catch {
-    return { place: 'desktop', pack: null }
+    return { place: visible, pack: null }
   }
 }
 
 const [prefs, setPrefsSignal] = createSignal<PetPrefs>(readPrefs())
+// 只迁移本机曾选用的包。网页和远程项目不能把查看端的选择写入目标设备。
+let initialPack = prefs().pack
+const petClient = inAppPet ? client : homeClient
+const CURRENT = '/api/personalization/pet'
 const [results, setResults] = createSignal<readonly PetResult[]>([])
 const [bubble, setBubble] = createSignal<PetResult | null>(null)
 const [metas, setMetas] = createSignal<ReadonlyMap<string, ConversationMeta>>(new Map())
@@ -103,8 +111,10 @@ export const petPrefs = prefs
 export const petResults = results
 export const petBubble = bubble
 
-/** 选用的宠物包。null 表示内置宠物，或选用的宠物包尚未读取。 */
-const [pack, setPack] = createSignal<PetPackEntry | null>(null)
+/** 桌面端首次读取前为 undefined，避免已停靠的宠物短暂打开独立窗口。null 表示内置宠物。 */
+const [pack, setPack] = createSignal<PetPackEntry | null | undefined>(
+  isDesktopShell() ? undefined : null,
+)
 export const petPack = pack
 
 /** 设置页显示的宠物列表。未读取时为 null。 */
@@ -113,8 +123,9 @@ export const petLibrary = library
 
 /** 用户宠物包某一帧的直链。`v` 取修改时间，理由同 `skinImageUrl`。 */
 export function petFrameUrl(entry: PetPackEntry, name: string): string {
-  const path = `/api/pets/${encodeURIComponent(entry.id)}/files/${encodeURIComponent(name)}`
-  return homeClient.assetUrl(`${path}?v=${Math.round(entry.updatedAt)}`)
+  const prefix = inAppPet ? CURRENT : '/api/pets'
+  const path = `${prefix}/${encodeURIComponent(entry.id)}/files/${encodeURIComponent(name)}`
+  return petClient.assetUrl(`${path}?v=${Math.round(entry.updatedAt)}`)
 }
 
 export async function refreshPetLibrary(): Promise<void> {
@@ -125,31 +136,61 @@ export async function removePet(id: string): Promise<void> {
   await homeClient.api(`/api/pets/${encodeURIComponent(id)}`, { method: 'DELETE' })
 }
 
-/**
- * 读取选用的宠物包。已不存在（404）时切回内置宠物；其他错误保留当前显示，连接恢复后再次读取。
- */
-async function loadPack(): Promise<void> {
-  const id = prefs().pack
-  if (!id) {
-    setPack(null)
-    return
-  }
+function savePlace(): void {
   try {
-    const entry = await homeClient.api<PetPackEntry>(`/api/pets/${encodeURIComponent(id)}`)
-    if (prefs().pack === id) setPack(entry)
-  } catch (e) {
-    if (e instanceof ApiError && e.status === 404 && prefs().pack === id)
-      setPetPrefs({ pack: null })
+    const place = prefs().place
+    localStorage.setItem(
+      PREFS_KEY,
+      JSON.stringify(initialPack ? { place, pack: initialPack } : { place }),
+    )
+  } catch {
+    // 保存失败只影响下次启动时恢复，本次修改已生效。
   }
 }
 
-export function setPetPrefs(next: Partial<PetPrefs>): void {
-  const merged = { ...prefs(), ...next }
-  setPrefsSignal(merged)
+/** 本机选择和已授权查看端读取同一份设备记录。晚到的响应不能覆盖较新的选择。 */
+let revision = 0
+async function loadPack(pick?: string | null): Promise<void> {
+  const current = ++revision
+  const id = pick === undefined ? (initialPack ?? undefined) : pick
+  const initialize = pick === undefined
   try {
-    localStorage.setItem(PREFS_KEY, JSON.stringify(merged))
-  } catch {
-    // 保存失败只影响下次启动时恢复，本次修改已生效。
+    const entry = await petClient.api<PetPackEntry | null>(
+      CURRENT,
+      id === undefined
+        ? { cache: 'no-store' }
+        : { method: 'PUT', body: JSON.stringify({ id, initialize }) },
+    )
+    if (current !== revision) return
+    if (initialPack) {
+      initialPack = null
+      savePlace()
+    }
+    batch(() => {
+      setPack(entry)
+      const selected = entry?.id ?? null
+      setPrefsSignal((p) => (p.pack === selected ? p : { ...p, pack: selected }))
+    })
+  } catch (e) {
+    if (current !== revision) return
+    if (id !== undefined) {
+      setPrefsSignal((p) => ({ ...p, pack: pack()?.id ?? initialPack }))
+      setState('notice', {
+        reason: 'restore_failed',
+        message: e instanceof Error ? e.message : '无法选择宠物',
+      })
+    } else if (pack() === undefined) setPack(null)
+  }
+}
+
+export function setPetPrefs({ place, pack }: Partial<PetPrefs>): void {
+  if (place) {
+    setPrefsSignal((p) => ({ ...p, place }))
+    savePlace()
+  }
+  if (pack !== undefined && !inAppPet) {
+    setPrefsSignal((p) => ({ ...p, pack }))
+    void loadPack(pack)
   }
 }
 
@@ -310,7 +351,11 @@ async function settle(id: string, since: number): Promise<void> {
   if (state.busyConversations.includes(id)) return
   const from = since - CLOCK_SLACK_MS
   const latest = runs.runs
-    .filter((r) => r.createdAt >= from || (r.finishedAt !== null && r.finishedAt >= from))
+    .filter(
+      (r) =>
+        client.localTime(r.createdAt) >= from ||
+        (r.finishedAt !== null && client.localTime(r.finishedAt) >= from),
+    )
     .reduce<(typeof runs.runs)[number] | null>(
       (a, r) => (!a || r.createdAt > a.createdAt ? r : a),
       null,
@@ -355,8 +400,12 @@ export function observePet(): () => void {
     )
     createEffect(
       on(
-        () => [...state.busyConversations],
+        () => (inAppPet && prefs().place === 'hidden' ? null : [...state.busyConversations]),
         (ids) => {
+          if (!ids) {
+            since.clear()
+            return
+          }
           const now = Date.now()
           for (const id of ids) {
             if (!since.has(id)) {
@@ -374,35 +423,42 @@ export function observePet(): () => void {
       ),
     )
 
-    // 选用的宠物包：连接就绪或改选时读取；库中该宠物被修改时重新读取，被删除时切回内置宠物。
+    const visible = createMemo(() => !inAppPet || prefs().place === 'app')
     createEffect(
-      on([() => state.connection === 'ready', () => prefs().pack], ([ready]) => {
-        if (ready) void loadPack()
-      }),
+      on(
+        () => state.connection === 'ready' && visible(),
+        (ready) => {
+          if (ready) void loadPack()
+        },
+      ),
     )
     createEffect(
       on(
         petsChange,
         (change) => {
-          if (!change) return
-          if (change.id === prefs().pack) {
-            if (change.removed) setPetPrefs({ pack: null })
-            else void loadPack()
-          }
+          if (!change || !visible()) return
+          if (change.removed && change.id === prefs().pack) {
+            revision++
+            setPack(null)
+            setPrefsSignal((p) => ({ ...p, pack: null }))
+          } else if (!change.removed) void loadPack()
           if (library() !== null) void refreshPetLibrary().catch(() => undefined)
         },
         { defer: true },
       ),
     )
-    createEffect(
-      on(
-        petApply,
-        (req) => {
-          if (req) setPetPrefs({ pack: req.id })
-        },
-        { defer: true },
-      ),
-    )
+    // 远程项目的工具结果不能更换桌面端的本机宠物。
+    if (!inAppPet && !remoteTarget) {
+      createEffect(
+        on(
+          petApply,
+          (req) => {
+            if (req) setPetPrefs({ pack: req.id })
+          },
+          { defer: true },
+        ),
+      )
+    }
 
     // 用户回到窗口并正在查看某条会话时，它的结果视为已查看。
     const [attending, setAttending] = createSignal(!document.hidden && document.hasFocus())

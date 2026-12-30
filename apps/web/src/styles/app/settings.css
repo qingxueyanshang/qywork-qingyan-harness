@@ -283,6 +283,14 @@
   align-items: center;
   min-width: 0;
 }
+/* 应用内宠物开关沿用开关尺寸，不采用窄屏文本框的宽度。 */
+.petw-setting {
+  display: flex;
+}
+.petw-setting .switch {
+  max-width: 30px;
+  border-radius: var(--r-full);
+}
 /* 行内下拉框保持紧凑的固定宽度，切换选项时不改变位置。 */
 .setting-row-control select,
 .model-access select {

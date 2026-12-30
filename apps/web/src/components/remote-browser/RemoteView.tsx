@@ -3,7 +3,7 @@
  * 协议见 `@qywork/core` 的 `browser-view.ts`。
  *
  * - 画面按比例缩放到显示区域内、居中显示；输入坐标按显示的位置换算为页面视口的 CSS 像素。
- * - 每显示一帧回复一次 `ack`。显示区域的尺寸经 `size` 报告，页面视口按它设定，画面铺满显示区域；尺寸变化时重新报告。
+ * - 每处理一帧回复一次 `ack`。显示区域的尺寸经 `size` 报告，页面视口按它设定，画面铺满显示区域；尺寸变化时重新报告。
  * - 鼠标的按下、移动、抬起与滚轮原样转发，移动每帧最多一次。触屏：轻点为一次点击，拖动为滚动（转为滚轮）；
  *   长按（`lib/long-press.ts`）后拖动为按住左键拖动（选择文字、拖动滑块），开始时设备振动一次（支持时）。
  *   不把单指拖动直接转为按住拖动：网页按鼠标处理，单指拖动在网页中是选择文字，页面无法滚动。
@@ -158,7 +158,11 @@ export default function RemoteView(props: {
     },
   })
 
-  const draw = async (data: ArrayBuffer) => {
+  // JPEG 并行解码，较慢的旧帧不得覆盖已绘制的新画面及其点击坐标。
+  let received = 0
+  let displayed = 0
+  const draw = async (data: ArrayBuffer, socket: WebSocket) => {
+    const order = ++received
     const head = new DataView(data).getUint32(0)
     const meta = JSON.parse(
       new TextDecoder().decode(new Uint8Array(data, 4, head)),
@@ -166,6 +170,11 @@ export default function RemoteView(props: {
     const image = await createImageBitmap(
       new Blob([new Uint8Array(data, 4 + head)], { type: 'image/jpeg' }),
     )
+    if (socket !== ws || order < displayed) {
+      image.close()
+      return
+    }
+    displayed = order
     const dpr = window.devicePixelRatio || 1
     const cw = box.clientWidth
     const ch = box.clientHeight
@@ -217,7 +226,11 @@ export default function RemoteView(props: {
       setState('open')
       reportSize()
     }
+    const ack = () => {
+      if (socket === ws) send({ type: 'ack' })
+    }
     socket.onmessage = (e) => {
+      if (socket !== ws) return
       if (typeof e.data === 'string') {
         const notice = JSON.parse(e.data) as BrowserViewNotice
         if (notice.type === 'closed') setState('closed')
@@ -229,10 +242,7 @@ export default function RemoteView(props: {
         } else setPrompt(notice)
         return
       }
-      draw(e.data as ArrayBuffer).then(
-        () => send({ type: 'ack' }),
-        () => send({ type: 'ack' }),
-      )
+      draw(e.data as ArrayBuffer, socket).then(ack, ack)
     }
     socket.onclose = () => {
       if (ws !== socket) return

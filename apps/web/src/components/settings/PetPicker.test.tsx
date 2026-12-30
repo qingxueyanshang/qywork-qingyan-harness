@@ -30,6 +30,10 @@ beforeAll(async () => {
   store = await import('../../lib/store/index.ts')
   originalApi = store.client.api
   store.client.api = (async (path: string, init?: RequestInit) => {
+    if (path === '/api/personalization/pet' && init?.method === 'PUT') {
+      const { id } = JSON.parse(String(init.body))
+      return pets.find((p) => p.id === id) ?? null
+    }
     if (path === '/api/pets') {
       if (gate) await gate
       return { pets }

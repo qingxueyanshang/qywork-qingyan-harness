@@ -8,7 +8,7 @@ import { produce } from 'solid-js/store'
 import { dropConversations } from '../actions.ts'
 import { loadAnnouncements } from '../announcements.ts'
 import { setPersonalizationChange } from '../appearance/personalization.ts'
-import { dropResult, setPetsChange } from '../appearance/pet.ts'
+import { dropResult, inAppPet, setPetsChange } from '../appearance/pet.ts'
 import { receivePreferences } from '../appearance/preferences.ts'
 import { projectRemoteTabs } from '../browser.ts'
 import { readCanvas, setExportRequests } from '../canvas.ts'
@@ -172,7 +172,7 @@ export const globalEvents = handlers({
   },
   'pets.changed': {
     process(ev, seq) {
-      if (!isRemoteWorkspace()) setPetsChange({ id: ev.id, removed: ev.removed, seq })
+      if (inAppPet || !isRemoteWorkspace()) setPetsChange({ id: ev.id, removed: ev.removed, seq })
     },
   },
 

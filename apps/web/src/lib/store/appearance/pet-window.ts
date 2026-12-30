@@ -66,6 +66,31 @@ function savedPosition(): PetAnchor | null {
   }
 }
 
+/** 应用内与桌面窗口从当前连接取得同一份任务状态。 */
+export function petSnapshot(
+  { pack, frameUrl }: { pack: PetPack; frameUrl: (name: string) => string },
+  pinned: boolean,
+): PetWindowState {
+  const frames: Record<string, string> = {}
+  for (const a of Object.values(pack.states)) for (const f of a.frames) frames[f] = frameUrl(f)
+  const b = petBubble()
+  const pref = theme()
+  return {
+    mood: petMood(),
+    pinned,
+    badge: petBadge(),
+    bubble: b ? { conversationId: b.conversationId, title: b.title, outcome: b.outcome } : null,
+    entries: petEntries(),
+    pack,
+    frames,
+    dark:
+      pref === 'system'
+        ? window.matchMedia('(prefers-color-scheme: dark)').matches
+        : pref === 'dark',
+    accent: personalAccent(paintedPersonalization()?.personalization ?? null),
+  }
+}
+
 /** 仅由桌面端主窗口创建。两个桌面窗口只接收快照，不建立服务连接。 */
 export function observePetWindow(
   active: () => { pack: PetPack; frameUrl: (name: string) => string },
@@ -81,31 +106,12 @@ export function observePetWindow(
         // 保存失败只影响下次显示的位置。
       }
     }
-    const snapshot = createMemo((): PetWindowState => {
-      const { pack, frameUrl } = active()
-      const frames: Record<string, string> = {}
-      for (const a of Object.values(pack.states)) for (const f of a.frames) frames[f] = frameUrl(f)
-      const b = petBubble()
-      const pref = theme()
-      return {
-        mood: petMood(),
-        pinned: pinned(),
-        badge: petBadge(),
-        bubble: b ? { conversationId: b.conversationId, title: b.title, outcome: b.outcome } : null,
-        entries: petEntries(),
-        pack,
-        frames,
-        dark:
-          pref === 'system'
-            ? window.matchMedia('(prefers-color-scheme: dark)').matches
-            : pref === 'dark',
-        accent: personalAccent(paintedPersonalization()?.personalization ?? null),
-      }
-    })
+    const snapshot = createMemo(() => petSnapshot(active(), pinned()))
     const docked = createMemo(() => pinned() && !!active().pack.states.perch)
     // 已停靠的自定义宠物在首次加载期间不能以默认宠物在桌面显示。
     const enabled = () =>
-      petPrefs().place === 'desktop' && !(pinned() && petPrefs().pack && !petPack())
+      petPrefs().place === 'desktop' &&
+      !(pinned() && (petPack() === undefined || (petPrefs().pack && !petPack())))
     const [drag, setDrag] = createSignal<PetDrag | null>(null)
     const [ready, setReady] = createSignal(false)
     const floating = createMemo(() => enabled() && (!docked() || !!drag()))

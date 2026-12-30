@@ -30,6 +30,8 @@ export {
   petsDir,
   readPet,
   savePet,
+  selectedPet,
+  selectPet,
 } from './appearance/pets.ts'
 // 界面偏好：server 的界面偏好接口读写
 export { readUiPreferences, saveUiPreferences } from './appearance/preferences.ts'

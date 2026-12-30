@@ -2,14 +2,14 @@
  * 外观：个性化、界面偏好与宠物库的读写与图片。
  *
  * 三者都是本机级数据（`<configDir>/personalization/`、`<configDir>/preferences.json`、`<configDir>/pets/`），
- * 与项目无关，接口忽略 `?ws=`。选用哪只宠物不在服务端记录，见界面的 `appearance/pet.ts`。
+ * 与项目无关，接口忽略 `?ws=`。设备只向远程查看端提供当前选用的宠物和它引用的帧。
  *
  * 每次保存与恢复默认都经 `announcePersonalization` 广播 `personalization.changed`：设置页与
  * `personalize` 工具修改同一份个性化，其他屏幕据此重新读取。界面偏好保存后经 `announcePreferences`
  * 广播 `preferences.changed`，携带保存后的内容。
  */
 
-import { isPersonalImageName, revealBackdrop } from '@qywork/core'
+import { isPersonalImageName, petFrameFiles, revealBackdrop } from '@qywork/core'
 import {
   deletePet,
   listPets,
@@ -23,6 +23,8 @@ import {
   resetPersonalization,
   savePersonalization,
   saveUiPreferences,
+  selectedPet,
+  selectPet,
 } from '@qywork/runtime'
 import { announcePersonalization, announcePet, announcePreferences } from '../appearance.ts'
 import type { EventBus } from '../bus.ts'
@@ -100,6 +102,25 @@ export const handleAppearanceApi: ApiHandler = async (url, req, d) => {
     return new Response(Bun.file(path), { headers: { 'cache-control': 'no-cache' } })
   }
 
+  if (p === '/api/personalization/pet') {
+    if (req.method === 'GET') return json((await selectedPet()) ?? null)
+    if (req.method !== 'PUT' || d.remoteClient) return json({ error: '请在设备本机选择宠物' }, 403)
+    const body = (await req.json().catch(() => null)) as {
+      id?: unknown
+      initialize?: boolean
+    } | null
+    const id = body?.id
+    if (id !== null && typeof id !== 'string') return json({ error: '请选择宠物' }, 422)
+    const current = await selectedPet()
+    if (body?.initialize && current !== undefined) return json(current)
+    const entry = id === null ? null : await readPet(id)
+    if (id !== null && !entry && !body?.initialize) return json({ error: '宠物不存在' }, 404)
+    await selectPet(entry?.id ?? null)
+    const changed = entry ?? current
+    if (changed) announcePet(d.bus, changed.id, false)
+    return json(entry)
+  }
+
   /*
    * 宠物库。帧图片随宠物包一起由 `pet` 工具写入；界面只读取、选用与删除，
    * 设置页不提供逐帧编辑，因此没有写接口。
@@ -116,12 +137,16 @@ export const handleAppearanceApi: ApiHandler = async (url, req, d) => {
     const entry = await readPet(id)
     return entry ? json(entry) : json({ error: `宠物不存在：${id}` }, 404)
   }
-  const petFile = /^\/api\/pets\/([^/]+)\/files\/([^/]+)$/.exec(p)
-  if (petFile) {
-    const path = await petImagePath(
-      decodeURIComponent(petFile[1] as string),
-      decodeURIComponent(petFile[2] as string),
-    )
+  const petFile = /^\/api\/(pets|personalization\/pet)\/([^/]+)\/files\/([^/]+)$/.exec(p)
+  if (petFile && req.method === 'GET') {
+    const id = decodeURIComponent(petFile[2] as string)
+    const name = decodeURIComponent(petFile[3] as string)
+    if (petFile[1] === 'personalization/pet') {
+      const selected = await selectedPet()
+      if (!selected || selected.id !== id || !petFrameFiles(selected.pack).includes(name))
+        return json({ error: '图片不存在' }, 404)
+    }
+    const path = await petImagePath(id, name)
     if (!path) return json({ error: '图片不存在' }, 404)
     return new Response(Bun.file(path), { headers: { 'cache-control': 'no-cache' } })
   }
