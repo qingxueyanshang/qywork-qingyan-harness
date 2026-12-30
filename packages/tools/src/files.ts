@@ -6,8 +6,9 @@
  */
 
 import { createReadStream } from 'node:fs'
-import { lstat, mkdir, open, readdir, readFile, stat, writeFile } from 'node:fs/promises'
-import { dirname, join, parse } from 'node:path'
+import { lstat, mkdir, open, readFile, writeFile } from 'node:fs/promises'
+import { platform } from 'node:os'
+import { dirname, join, parse, resolve } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import {
   audioCause,
@@ -47,8 +48,9 @@ import { FileReadPort } from './files/port.ts'
 import { matchQuoteStyle, quoteInsensitive, straightQuotes } from './files/quotes.ts'
 import { parseReadRange, readRangeSchema } from './files/read-range.ts'
 import { readTokens } from './files/read-size.ts'
-import { fitBudget, SCAN_LIMITS, truncationNote } from './files/scan.ts'
+import { fileInfo, fitBudget, readEntries, SCAN_LIMITS, truncationNote } from './files/scan.ts'
 import { previousSearchLines } from './files/search-handoff.ts'
+import { treeFs } from './files/tree-fs.ts'
 import {
   downscaleNote,
   type ImageRegion,
@@ -103,8 +105,8 @@ export function readHashes(ctx: ToolContext): ReadHashes {
  * 读取一侧边读取边计算（`scanLines`），写入与编辑一侧对整份正文计算，两侧必须使用同一个函数。
  * 不要换成只能一次性计算的哈希：流式读取时整份正文不在内存中。
  */
-function hash(text: string): string {
-  return new Bun.CryptoHasher('sha256').update(text).digest('hex')
+function hash(content: string | Uint8Array): string {
+  return new Bun.CryptoHasher('sha256').update(content).digest('hex')
 }
 
 /** PDF 解析时须将整份文件读入内存。 */
@@ -120,10 +122,14 @@ const PDF_STATE_KEY = 'files.pdfText'
  * 而翻页正是模型收到「已截断」之后必然执行的操作（实测一页约 550 ms，
  * 两百页的文档每翻一页都要付出解析整份文档的开销）。
  *
- * 键中包含 `mtimeMs:size`：文件被修改后即为另一份内容，缓存不会命中。
- * 判据与图像块的指纹（`ai` 的 `ImageSource.stamp`）使用同一组字段，不另设规则。
+ * 本机文件以 `mtimeMs:size` 为指纹。授权目录的提供方不一定报告修改时间，按实际字节的摘要判定。
  */
-async function pdfText(ctx: ToolContext, abs: string, stamp: string): Promise<string> {
+async function pdfText(
+  ctx: ToolContext,
+  abs: string,
+  stamp: string,
+  source?: Uint8Array,
+): Promise<string> {
   let cache = ctx.state.get(PDF_STATE_KEY) as Map<string, string> | undefined
   if (!cache) {
     cache = new Map()
@@ -136,7 +142,7 @@ async function pdfText(ctx: ToolContext, abs: string, stamp: string): Promise<st
   // 动态 import：`unpdf` 大小为 2.4 MB，绝大多数会话不读取任何 PDF，
   // 顶层引入会使每次启动进程都付出一次解析开销。
   const { extractText, getDocumentProxy } = await import('unpdf')
-  const bytes = new Uint8Array(await readFile(abs))
+  const bytes = new Uint8Array(source ?? (await readFile(abs)))
   const doc = await getDocumentProxy(bytes)
   // `mergePages: true` 时返回单个字符串；类型上仍是联合类型，此处收窄一次。
   const { text } = await extractText(doc, { mergePages: true })
@@ -332,13 +338,20 @@ const OFFICE_FILE = /\.(docx|dotx|xlsx|xltx|pptx|potx)$/i
  * 及 `read_office` 写入 `file_reads` 的规则一致，供写入校验与同模型父子交接共用。
  */
 export async function fileVersionHash(abs: string): Promise<string> {
-  if (OFFICE_FILE.test(abs)) {
-    const hasher = new Bun.CryptoHasher('sha256')
-    for await (const chunk of createReadStream(abs)) {
-      hasher.update(chunk as Buffer)
-    }
-    return hasher.digest('hex')
-  }
+  const office = OFFICE_FILE.test(abs)
+  return treeFs.owns(abs)
+    ? treeFs.withFile(abs, (file) => localVersionHash(file, office))
+    : localVersionHash(abs, office)
+}
+
+async function byteHash(file: string): Promise<string> {
+  const hasher = new Bun.CryptoHasher('sha256')
+  for await (const chunk of createReadStream(file)) hasher.update(chunk as Buffer)
+  return hasher.digest('hex')
+}
+
+async function localVersionHash(abs: string, office: boolean): Promise<string> {
+  if (office) return byteHash(abs)
   const hashStream = async (chunks: AsyncIterable<string>): Promise<string> => {
     const hasher = new Bun.CryptoHasher('sha256')
     for await (const text of chunks) hasher.update(text)
@@ -355,7 +368,7 @@ export async function fileVersionHash(abs: string): Promise<string> {
 }
 
 /**
- * 读取一段视频。使用原生视频还是抽帧由 `agent` 的 `videoDelivery` 按本轮密度（`ctx.density.video`）判定，与发送时使用同一判据：
+ * 读取音视频。使用原生视频还是抽帧由 `agent` 的 `videoDelivery` 按本轮密度（`ctx.density.video`）判定，与发送时使用同一判据：
  * 原生时返回路径引用，由请求装配在发出前内联或上传（`videosOf` 与 `materialize`），
  * 按时长与画面尺寸扣除投递额度（`chargeVideo`）。
  *
@@ -363,14 +376,32 @@ export async function fileVersionHash(abs: string): Promise<string> {
  * `start` / `end` 指定区间。无法读取时在此处直接拒绝并说明下一步：若返回路径，
  * 发送时会被替换为一句说明，本次读取没有产出，而回执显示成功。
  */
-async function readVideo(
+async function readMedia(
   ctx: ToolContext,
   abs: string,
-  info: import('node:fs').Stats,
+  info: Awaited<ReturnType<typeof fileInfo>>,
   args: Record<string, unknown>,
+  source: string,
 ): Promise<ToolOutcome> {
   const shown = displayPath(ctx.workspaceRoot, abs)
-  const meta = videoMetaOf(abs) ?? { bytes: info.size, seconds: null, size: null, audio: false }
+  const mime = mimeOf(abs)
+  // 交接文件仅在本次读取期间存在。发送前按原路径重新核对同一份字节摘要。
+  const version = async () =>
+    'kind' in info ? `sha256:${await byteHash(source)}` : mediaFileVersion(info)
+  if (!isInlineVideo(abs)) {
+    const rule = ctx.density.audio
+    const meta = rule ? audioMetaOf(source, mime) : null
+    const cause = audioCause(meta, mime, rule)
+    if (cause) return { status: 'failure', message: `${shown} 未发送音频内容：${cause}。` }
+    const result = {
+      status: 'success' as const,
+      message: `读取 ${shown}（音频）`,
+      data: { audios: [{ path: abs, mime, meta, version: await version() }] },
+    }
+    recordBatchSpent(ctx, outcomeTokens(result, ctx.density))
+    return result
+  }
+  const meta = videoMetaOf(source) ?? { bytes: info.size, seconds: null, size: null, audio: false }
   const rule = ctx.density.video
   if (videoDelivery(meta, rule, ctx.videoUploadAbove) === 'frames') {
     // 模型接受原生视频、但该视频超出原生发送范围或接口拒绝过视频时同样抽帧，并写明原因。
@@ -396,16 +427,17 @@ async function readVideo(
     }
     const range = timeRange(args)
     if (typeof range === 'string') return { status: 'failure', message: range }
-    const read = await readVideoFrames(ctx, office, abs, shown, range)
+    const read = await readVideoFrames(ctx, office, source, shown, range)
     return cause && read.status === 'success'
       ? { ...read, message: `${cause}，改为按时间抽帧。\n${read.message}` }
       : read
   }
+  const record = { path: abs, mime, meta, version: await version() }
   chargeVideo(ctx, meta)
   return {
     status: 'success',
     message: `读取 ${shown}（视频）`,
-    data: { videos: [{ path: abs, mime: mimeOf(abs), meta, version: mediaFileVersion(info) }] },
+    data: { videos: [record] },
   }
 }
 
@@ -511,7 +543,7 @@ export const readFileTool: ToolSpec = withSubject(
       const cloud = cloudTarget(ctx, args.path)
       if (cloud) return 'status' in cloud ? cloud : readCloudFile(ctx, cloud, selection)
       const abs = await resolveInWorkspace(rootsOf(ctx), String(args.path), { mustExist: true })
-      const info = await stat(abs)
+      const info = await fileInfo(abs)
       if (info.isDirectory()) {
         return { status: 'failure', message: `${args.path} 是目录，请用 list_dir` }
       }
@@ -520,8 +552,7 @@ export const readFileTool: ToolSpec = withSubject(
        * 图片与 PDF 在二进制检测之前分派：它们开头的字节中有 NUL，放在按行读取之后会先被判定为
        * 二进制而拒绝。这两类各有上限。
        */
-      // PDF 提取缓存的键：文件修改后即为另一份内容，缓存不会命中。
-      const fingerprint = `${Math.trunc(info.mtimeMs)}:${info.size}`
+      const tree = treeFs.owns(abs)
       const audio = mimeOf(abs).startsWith('audio/')
       const region = regionArg(selection.region)
       if (typeof region === 'string') {
@@ -571,12 +602,17 @@ export const readFileTool: ToolSpec = withSubject(
          * 按 `decodeText` 解码后再计算哈希，不按原始字节计算。判据是与校验方计算的值是否相同：
          * `write_file` 一侧按 `decodeText` 解码。对二进制而言该解码有损，但它是确定性的，两侧计算结果一致即可。
          */
-        readHashes(ctx).set(abs, hash(decodeText(new Uint8Array(await readFile(abs))).text))
+        const raw = tree
+          ? await treeFs.read(abs, 0, MAX_IMAGE_BYTES + 1)
+          : new Uint8Array(await readFile(abs))
+        if (tree && raw.length > MAX_IMAGE_BYTES) {
+          return { status: 'failure', message: '图片过大，上限 10 MB' }
+        }
+        readHashes(ctx).set(abs, hash(decodeText(raw).text))
         /*
          * 超出上限时才缩放，在上限内原样通过，不要读取图像后无条件重编码：
          * 一张 1440×900 的网页截图重编码后体积增大到 2.4 倍（实测，见 `image.ts`）。
          */
-        const raw = new Uint8Array(await readFile(abs))
         const shown = displayPath(ctx.workspaceRoot, abs)
         if (region) {
           let zoom: ZoomedImage
@@ -622,21 +658,9 @@ export const readFileTool: ToolSpec = withSubject(
         }
       }
 
-      if (isInlineVideo(abs)) return readVideo(ctx, abs, info, selection)
-      if (audio) {
-        const shown = displayPath(ctx.workspaceRoot, abs)
-        const mime = mimeOf(abs)
-        const rule = ctx.density.audio
-        const meta = rule ? audioMetaOf(abs) : null
-        const cause = audioCause(meta, mime, rule)
-        if (cause) return { status: 'failure', message: `${shown} 未发送音频内容：${cause}。` }
-        const result = {
-          status: 'success' as const,
-          message: `读取 ${shown}（音频）`,
-          data: { audios: [{ path: abs, mime, meta, version: mediaFileVersion(info) }] },
-        }
-        recordBatchSpent(ctx, outcomeTokens(result, ctx.density))
-        return result
+      if (isInlineVideo(abs) || audio) {
+        const read = (source: string) => readMedia(ctx, abs, info, selection, source)
+        return tree ? treeFs.withFile(abs, read) : read(abs)
       }
 
       let pdf: string | null = null
@@ -647,7 +671,12 @@ export const readFileTool: ToolSpec = withSubject(
             message: `PDF 过大（${Math.round(info.size / 1024 / 1024)} MB），上限 20 MB`,
           }
         }
-        pdf = await pdfText(ctx, abs, fingerprint).catch(() => null)
+        const raw = tree ? await treeFs.read(abs, 0, MAX_PDF_BYTES + 1) : undefined
+        if (raw && raw.length > MAX_PDF_BYTES) {
+          return { status: 'failure', message: 'PDF 过大，上限 20 MB' }
+        }
+        const stamp = raw ? hash(raw) : `${Math.trunc(info.mtimeMs)}:${info.size}`
+        pdf = await pdfText(ctx, abs, stamp, raw).catch(() => null)
         if (pdf === null) {
           return { status: 'failure', message: `${args.path} 解析失败，可能不是有效的 PDF` }
         }
@@ -705,10 +734,10 @@ export const readFileTool: ToolSpec = withSubject(
       const defaultPage = focus == null && selection.offset == null && selection.limit == null
       const defaultInlineCap = defaultPage || focus != null ? firstPageCap(ctx) : cap
       const keepBytes = Math.max(MIN_DELIVERY_BYTES, tokensToMaxBytes(defaultInlineCap))
-      const readRange = async () => {
+      const scanRange = async (file: string) => {
         const invalid = { found: false }
         const result = await scanLines(
-          pdf === null ? decodeFile(abs, invalid) : oneChunk(pdf),
+          pdf === null ? decodeFile(file, invalid) : oneChunk(pdf),
           offset,
           limit,
           keepBytes,
@@ -716,7 +745,7 @@ export const readFileTool: ToolSpec = withSubject(
         const charset = localCharset()
         if (result !== 'binary' && invalid.found && charset !== 'utf-8') {
           const again = await scanLines(
-            decodeCodePage(abs, charset),
+            decodeCodePage(file, charset),
             offset,
             limit,
             keepBytes,
@@ -726,6 +755,8 @@ export const readFileTool: ToolSpec = withSubject(
         }
         return { scan: result, encodingNote: '' } as const
       }
+      const readRange = () =>
+        pdf === null && tree ? treeFs.withFile(abs, scanRange) : scanRange(abs)
       let { scan, encodingNote } = await readRange()
       // 在搜索与读取之间变化的文件不能继续沿用已经失效的位置。
       if (anchor && (scan === 'binary' || scan.lines[0]?.trim() !== anchor.text)) {
@@ -1001,19 +1032,41 @@ export async function writeWholeFile(
       ctx.signal.throwIfAborted()
       const candidate = suffix === 1 ? requested : join(dir, `${name}-${suffix}${ext}`)
       abs = await resolveWritablePath(rootsOf(ctx), candidate, { followFinalSymlink: false })
-      await mkdir(dirname(abs), { recursive: true })
+      const tree = treeFs.owns(abs)
+      if (tree) {
+        if (abs === resolve(ctx.workspaceRoot))
+          return { status: 'failure', message: '不能覆盖项目根目录' }
+        await treeFs.mkdir(dirname(abs), true)
+      } else await mkdir(dirname(abs), { recursive: true })
       // 悬空符号链接同样占用名称，不能只依赖 wx 对目标存在性的检查。
-      const occupied = await lstat(abs).then(
-        () => true,
-        (err: NodeJS.ErrnoException) => {
-          if (err.code === 'ENOENT') return false
-          throw err
-        },
-      )
+      const occupied =
+        !tree &&
+        (await lstat(abs).then(
+          () => true,
+          (err: NodeJS.ErrnoException) => {
+            if (err.code === 'ENOENT') return false
+            throw err
+          },
+        ))
       if (!occupied) {
         try {
           // 独占创建（`wx`）处理检查名称之后被其他创建者占用的情况；内容在本次调用内复用。
-          await writeFile(abs, content, { encoding: 'utf8', flag: 'wx' })
+          if (tree) {
+            await withFileLocks([abs], async () => {
+              ctx.signal.throwIfAborted()
+              await treeFs.write(abs, content)
+            })
+          } else if (platform() === 'android') {
+            // 新文件的内容和目录项都同步后才可向远端报告创建成功。
+            const file = await open(abs, 'wx')
+            try {
+              await file.writeFile(content, 'utf8')
+              await file.sync()
+            } finally {
+              await file.close()
+            }
+            await syncAndroidPath(dirname(abs))
+          } else await writeFile(abs, content, { encoding: 'utf8', flag: 'wx' })
           created = true
           renamed = suffix > 1
           break
@@ -1060,6 +1113,17 @@ async function canvasNote(ctx: ToolContext, path: string): Promise<string> {
   if (!canvas || !/\.(md|txt)$/i.test(path)) return ''
   const lines = await canvas.textReferences(path).catch(() => [])
   return lines.length ? `\n${lines.join('\n')}` : ''
+}
+
+/** 安卓私有目录中的文件或目录项提交后，同步至设备存储。 */
+export async function syncAndroidPath(path: string): Promise<void> {
+  if (platform() !== 'android') return
+  const file = await open(path, 'r')
+  try {
+    await file.sync()
+  } finally {
+    await file.close()
+  }
 }
 
 export const editFileTool: ToolSpec = {
@@ -1120,7 +1184,8 @@ async function modifyExisting(
   const abs = await resolveWritablePath(rootsOf(ctx), requested, { mustExist: true })
   return withFileLocks([abs], async (): Promise<ToolOutcome> => {
     ctx.signal.throwIfAborted()
-    const source = await readFile(abs)
+    const tree = treeFs.owns(abs)
+    const source = tree ? await treeFs.read(abs) : await readFile(abs)
     const { text: current, codec } = decodeText(source)
     const reads = readHashes(ctx)
     const seen = reads.get(abs)
@@ -1165,26 +1230,42 @@ async function modifyExisting(
         errorKind: 'unencodable_text',
       }
     }
-    // 外部程序不受进程内锁约束，提交前核对实际字节。r+ 不会重建已删除的文件。
-    const file = await open(abs, 'r+')
-    try {
-      if (!source.equals(await file.readFile())) {
-        return {
-          status: 'failure',
-          executed: false,
-          errorKind: 'stale_write',
-          message: `${requested} 在写入前发生变化，本次未写入。请使用 read_file 重新核对相关内容。`,
-        }
-      }
+    // 外部程序不受进程内锁约束，提交前核对实际字节。宿主在原文件描述符上校验字节摘要。
+    const stale = (): ToolOutcome => ({
+      status: 'failure',
+      executed: false,
+      errorKind: 'stale_write',
+      message: `${requested} 在写入前发生变化，本次未写入。请使用 read_file 重新核对相关内容。`,
+    })
+    if (tree) {
       ctx.signal.throwIfAborted()
-      for (let offset = 0; offset < encoded.length; ) {
-        const { bytesWritten } = await file.write(encoded, offset, encoded.length - offset, offset)
-        if (!bytesWritten) throw new Error(`无法继续写入 ${requested}`)
-        offset += bytesWritten
+      try {
+        await treeFs.write(abs, encoded, hash(source))
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ESTALE') return stale()
+        throw err
       }
-      await file.truncate(encoded.length)
-    } finally {
-      await file.close()
+    } else {
+      // r+ 不会重建已删除的文件。
+      const file = await open(abs, 'r+')
+      try {
+        if (!source.equals(await file.readFile())) return stale()
+        ctx.signal.throwIfAborted()
+        for (let offset = 0; offset < encoded.length; ) {
+          const { bytesWritten } = await file.write(
+            encoded,
+            offset,
+            encoded.length - offset,
+            offset,
+          )
+          if (!bytesWritten) throw new Error(`无法继续写入 ${requested}`)
+          offset += bytesWritten
+        }
+        await file.truncate(encoded.length)
+        if (platform() === 'android') await file.sync()
+      } finally {
+        await file.close()
+      }
     }
     // 局部匹配不能证明会话已读取其余内容，只有已核对的版本可随写入更新。
     if (!versionError) reads.set(abs, hash(next))
@@ -1331,7 +1412,7 @@ export const listDirTool: ToolSpec = {
       mustExist: true,
     })
     // 一次 readdir 读取整个目录，无法中途停止；条数上限限制的是返回量，读取之后检查停止信号。
-    const entries = await readdir(abs, { withFileTypes: true })
+    const entries = await readEntries(abs)
     ctx.signal.throwIfAborted()
     const rows = entries
       .filter((e) => !(e.isDirectory() && IGNORED_DIRS.has(e.name)))

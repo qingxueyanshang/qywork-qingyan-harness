@@ -15,7 +15,7 @@
  *   上传的文件见 `uploads.ts`。
  * - 选中的文字在鼠标抬起与按键之后读取，变化时发给客户端（`selection`），客户端复制时写入系统剪贴板：
  *   浏览器自身的剪贴板与系统剪贴板不相通。鼠标所在元素的指针样式（`cursor`）按 `CURSOR_MS` 的间隔读取。
- * - 不另作本机文件的裁决，也不启用受控页会话的拦截：查看连接由持有配对令牌的用户操作，与用户在桌面上浏览相同。
+ * - 隧道连接只允许查看所属项目的本机文件；本机查看连接不附加文件限制。
  * - 页面关闭或宿主断开时通知客户端（`closed`）并关闭连接；附加失败时通知 `error`，原因写入日志。
  */
 
@@ -28,7 +28,9 @@ import {
   type BrowserViewNotice,
   log,
 } from '@qywork/core'
+import type { LocalFileCheck } from '@qywork/tools'
 import type { ServerWebSocket } from 'bun'
+import { checkViewFiles } from '../../cloud/remote-browser.ts'
 import type { SocketData } from '../../deps.ts'
 import type { BrowserBridge } from '../bridge.ts'
 import { CdpClient as Cdp, type CdpClient, type CdpEvent } from '../cdp.ts'
@@ -138,7 +140,7 @@ export class BrowserView {
     this.#tabId = tabId
   }
 
-  async start(): Promise<void> {
+  async start(check?: LocalFileCheck): Promise<void> {
     const host = this.#bridge.host()
     const tab = this.#bridge.tab(this.#tabId)
     if (!host || !tab) {
@@ -154,7 +156,7 @@ export class BrowserView {
       }),
     )
     try {
-      const client = await Cdp.connect(host.debugPort, async () => null)
+      const client = await Cdp.connect(host.debugPort, check ?? (async () => null))
       this.#client = client
       if (this.#closed) {
         client.close()
@@ -162,6 +164,8 @@ export class BrowserView {
       }
       client.onDisconnect(() => this.#end({ type: 'closed' }))
       const sessionId = await client.attachViewer(tab.marker)
+      if (check) await checkViewFiles(client, sessionId, check)
+      if (this.#closed) return
       this.#offs.push(client.onSessionEvent(sessionId, (e) => this.#onEvent(e)))
       await client.send('Page.enable', {}, { sessionId })
       // 不支持拦截时网页的文件对话框照常在电脑上打开，查看本身不受影响。

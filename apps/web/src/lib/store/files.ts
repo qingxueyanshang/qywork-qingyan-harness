@@ -1,6 +1,7 @@
 /** 文件打开入口与文件树定位。定位请求只传递一次操作，选中状态仍由文件树持有。 */
 import { sharedPanelTabId } from '@qywork/core'
 import { createSignal } from 'solid-js'
+import { hasWorkbench } from '../devices/features.ts'
 import { forgetViewing, openCanvasTab, openWorkbenchTab } from './panel-share.ts'
 import { state } from './state.ts'
 import {
@@ -45,6 +46,7 @@ export const [fileSelectRequest, setFileSelectRequest] = createSignal<{
  */
 export function panelTargetOf(data: Record<string, unknown> | undefined): (() => void) | null {
   if (typeof data?.workbench === 'string') {
+    if (!hasWorkbench()) return null
     const key = data.workbench
     const title = typeof data.title === 'string' ? data.title : key
     return () => openWorkbenchTab(key, title)

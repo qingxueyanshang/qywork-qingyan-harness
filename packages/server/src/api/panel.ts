@@ -9,7 +9,12 @@
  * - `DELETE /api/panel/viewing?path=`：最近查看的是该文件时清空。
  */
 
-import { type ConversationId, type SharedPanelTab, sharedPanelTabId } from '@qywork/core'
+import {
+  type ConversationId,
+  deviceFeatures,
+  type SharedPanelTab,
+  sharedPanelTabId,
+} from '@qywork/core'
 import {
   clearViewing,
   closePanelTab,
@@ -53,6 +58,8 @@ export const handlePanelApi: ApiHandler = async (url, req, d) => {
     if (req.method === 'POST') {
       const tab = tabOf((await req.json().catch(() => null)) as Record<string, unknown> | null)
       if (!tab) return invalid()
+      if (tab.kind === 'plugin' && (d.remoteClient || !deviceFeatures(process.platform).extensions))
+        return json({ error: 'forbidden', message: '当前设备不支持打开插件工作台' }, 403)
       const opened: SharedPanelTab = { ...tab, conversationId, workspaceId: d.workspaceId }
       if (openPanelTab(d.store, conversationId, tab)) d.bus.publish({ type: 'panel.tabs', opened })
       return json(opened)

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">QyWork</string>
+    <string name="engine_starting">正在启动</string>
+    <string name="engine_failed">本机服务启动失败</string>
+    <string name="webview_outdated">请更新 Android System WebView 后重新打开</string>
+    <string name="retry">重试</string>
+    <string name="save_done">已保存</string>
+    <string name="save_failed">保存失败</string>
+    <string name="task_channel">任务运行状态</string>
+    <string name="task_running">任务运行中</string>
+    <string name="task_finished">任务已结束</string>
+    <string name="task_stop">停止</string>
+</resources>

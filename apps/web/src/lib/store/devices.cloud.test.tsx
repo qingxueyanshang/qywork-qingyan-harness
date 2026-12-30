@@ -3,6 +3,7 @@
  * 覆盖 `devices/target.ts`、`devices/directory.ts` 的初始选择、`store/devices.ts` 与没有本机时的入口。
  */
 import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { deviceFeatures } from '@qywork/core'
 import { until } from '@qywork/core/until.test-helper'
 import {
   FakeSocket,
@@ -58,10 +59,39 @@ beforeAll(async () => {
         defaultEnvAllowList: [],
       })
     if (r.path === '/api/models') return json({ providers: [], library: [] })
-    if (r.path === '/api/preferences')
+    if (r.path === '/api/team') return json({ roles: [{ id: 'writer', name: '写作' }] })
+    if (r.path === '/api/team/raw') return json({ raw: '', path: '.qy/team.json' })
+    if (r.path === '/api/tools')
+      return json({
+        tools: [
+          'browser',
+          'desktop',
+          'code',
+          'office',
+          'mcp',
+          'plugins',
+          'canvas',
+          'generate',
+          'web',
+        ].map((category) => ({
+          category,
+          name: `${category}_demo`,
+          summary: category,
+          permissionEffect: 'read',
+          params: [],
+        })),
+      })
+    if (r.path === '/api/square/items') return json({ items: [], next: null })
+    if (r.path === '/api/me/ui-preferences')
       return json({
         updatedAt: 1,
-        preferences: { theme: 'dark', fontScale: 1, followUpMode: 'queue', hideChatCredits: true },
+        preferences: {
+          theme: 'light',
+          fontScale: 1,
+          followUpMode: 'queue',
+          hideChatCredits: false,
+          ...(r.body as object),
+        },
       })
     if (r.path === '/api/cloud/state')
       return json({ state: 'signed_in', name: '本人', email: 'owner@example.com' })
@@ -141,17 +171,21 @@ test('网页工作区同时保留账号、设备管理和目标设备支持的�
   }
 })
 
-test('网页连接安卓后向执行端读取配置、提交偏好，不请求电脑运行环境', async () => {
+test('网页连接安卓后向执行端读取配置，向主站读写本人偏好，不请求电脑运行环境', async () => {
   const { render } = await import('solid-js/web')
   const { SettingsDialog } = await import('../../components/settings/SettingsDialog.tsx')
   const host = document.createElement('div')
   document.body.append(host)
   requests.length = 0
   store.setState('capabilities', 'hostTools', false)
+  const stop = store.observePreferences()
   store.openSettings('general')
   const dispose = render(() => <SettingsDialog />, host)
   try {
-    await until(() => host.querySelector('.setting-rows') !== null, '显示通用设置')
+    await until(
+      () => host.querySelector('.setting-rows') !== null && store.theme() === 'light',
+      '显示通用设置与主站偏好',
+    )
     const button = (text: string) =>
       [...host.querySelectorAll('button')].find((b) => b.textContent === text)
     button('深色')!.click()
@@ -160,19 +194,139 @@ test('网页连接安卓后向执行端读取配置、提交偏好，不请求�
     expect([store.theme(), store.hideChatCredits()]).toEqual(['dark', true])
     await until(() => requests.some((r) => r.method === 'PUT'), '提交偏好')
     expect(requests.find((r) => r.method === 'PUT')).toMatchObject({
-      path: '/api/preferences',
+      path: '/api/me/ui-preferences',
       body: { theme: 'dark', hideChatCredits: true },
     })
     expect(requests.some((r) => r.path === '/api/config')).toBe(true)
     expect(requests.some((r) => r.path === '/api/host/environment')).toBe(false)
     expect(
-      requests.every(
-        (r) => r.origin === PHONE && r.ws === 'ws_phone' && r.auth === 'Bearer phone-token',
+      requests.every((r) =>
+        r.path === '/api/me/ui-preferences'
+          ? r.origin === SITE && r.ws === null && r.auth === null
+          : r.origin === PHONE && r.ws === 'ws_phone' && r.auth === 'Bearer phone-token',
       ),
     ).toBe(true)
     expect(host.textContent).toContain('上下文压缩')
     expect(host.querySelector('.settings-error')).toBeNull()
     expect(host.textContent).not.toContain('新对话默认权限')
+    expect(requests.some((r) => r.path === '/api/preferences')).toBe(false)
+  } finally {
+    stop()
+    dispose()
+    host.remove()
+    store.closeSettings()
+  }
+})
+
+test('网页按握手分项显示安卓设置与广场；再次握手缺少分项时淘汰旧能力', async () => {
+  const { render } = await import('solid-js/web')
+  const { SettingsDialog } = await import('../../components/settings/SettingsDialog.tsx')
+  const { SquareEntry } = await import('../../components/square/SquareEntry.tsx')
+  const { listSquare, squareAvailable } = await import('./square.ts')
+  const { settingsAvailable } = await import('../../components/settings/pages.ts')
+  const renew = (fields: object, token: string) => {
+    store.client.renew({ base: PHONE, token, origin: store.client.origin })
+    const socket = FakeSocket.all.at(-1)!
+    socket.start()
+    socket.deliver({
+      type: 'hello.ok',
+      streamId: 'stream-1',
+      currentSeq: 1,
+      serverTime: Date.now(),
+      busyConversations: [],
+      panelTabs: [],
+      resync: false,
+      capabilities: { browser: { connected: false }, desktop: {}, ...fields },
+    })
+  }
+  requests.length = 0
+  renew({ features: deviceFeatures('android'), hostTools: false }, 'mobile')
+  store.openSettings('plugins')
+  const host = document.createElement('div')
+  document.body.append(host)
+  const dispose = render(
+    () => (
+      <>
+        <SquareEntry />
+        <SettingsDialog />
+      </>
+    ),
+    host,
+  )
+  const button = (label: string) =>
+    [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)
+  try {
+    await until(() => !!button('模型') && !!button('创作广场'), '显示安卓设置和创作广场')
+    expect(host.querySelector('.settings-nav .active')?.textContent).toBe('通用')
+    expect(squareAvailable()).toBe(true)
+    await listSquare('work', '', null)
+    expect(requests.find((r) => r.path === '/api/square/items')).toMatchObject({
+      origin: PHONE,
+      ws: 'ws_phone',
+      auth: 'Bearer mobile',
+    })
+    for (const label of ['记忆', '技能', '用量', '定时任务', 'Agent Team'])
+      expect(button(label)).toBeDefined()
+    for (const label of ['权限', '插件', 'MCP']) expect(button(label)).toBeUndefined()
+    button('模型')!.click()
+    await until(() => !!button('添加接口') && !!button('模型库'), '显示模型设置')
+    button('Agent Team')!.click()
+    await until(() => host.textContent!.includes('写作'), '显示项目角色')
+    expect(host.textContent).not.toContain('外部 CLI')
+    button('模块')!.click()
+    await until(() => host.textContent!.includes('canvas_demo'), '显示模块')
+    expect(host.textContent).toContain('generate_demo')
+    expect(host.textContent).toContain('web_demo')
+    expect(host.textContent).not.toMatch(
+      /desktop_demo|browser_demo|code_demo|mcp_demo|plugins_demo|office_demo|sandboxNetwork|版本控制/,
+    )
+    expect(
+      requests.some((r) =>
+        ['/api/team/cli', '/api/plugins', '/api/host/environment'].includes(r.path),
+      ),
+    ).toBe(false)
+    renew({ features: { ...deviceFeatures('android'), browser: true, square: false } }, 'mixed')
+    expect(button('权限')).toBeDefined()
+    expect(button('创作广场')).toBeUndefined()
+    expect(host.textContent).toContain('browser_demo')
+    button('权限')!.click()
+    await until(() => host.textContent!.includes('浏览器控制'), '仅显示可用权限')
+    expect(host.textContent).not.toMatch(/电脑控制|完全访问|环境变量白名单/)
+    const { syncSharedTabs, applySharedTab } = await import('./ui.ts')
+    const { panelTargetOf } = await import('./files.ts')
+    const workspaceId = 'ws_phone'
+    const conversationId = 'cv_workbench'
+    store.setState('activeConversation', conversationId)
+    const plugin = {
+      kind: 'plugin' as const,
+      workbench: 'demo/board',
+      id: 'plugin-demo/board',
+      title: '工作台',
+      workspaceId,
+      conversationId,
+    }
+    const file = {
+      kind: 'file' as const,
+      id: 'file-a.txt',
+      title: 'a.txt',
+      path: 'a.txt',
+      workspaceId,
+      conversationId,
+    }
+    syncSharedTabs([plugin, file])
+    applySharedTab({ type: 'panel.tabs', opened: plugin })
+    expect(store.panelTabs().map((tab) => tab.kind)).toEqual(['file'])
+    expect(panelTargetOf({ workbench: plugin.workbench })).toBeNull()
+    store.setState('activeConversation', null)
+    renew({ hostTools: false }, 'legacy-mobile')
+    expect(settingsAvailable('access')).toBe(false)
+    expect(squareAvailable()).toBe(false)
+    renew({}, 'legacy-desktop')
+    expect(settingsAvailable('access') && settingsAvailable('plugins') && squareAvailable()).toBe(
+      true,
+    )
+    await store.refreshWorkbenches()
+    expect(requests.some((r) => r.path === '/api/plugins')).toBe(false)
   } finally {
     dispose()
     host.remove()

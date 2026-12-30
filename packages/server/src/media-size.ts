@@ -10,6 +10,7 @@
 import { open } from 'node:fs/promises'
 import { movieMetadataOfFile } from '@qywork/agent'
 import { artViewportOf, type CanvasPixels, imageSizeOf, isInlineImage } from '@qywork/core'
+import { treeFs } from '@qywork/tools'
 
 /** JPEG 的尺寸位于第一个 SOF 段中，其前可能有带缩略图的 EXIF（上限 64 KB），读取该长度即足够。 */
 const IMAGE_HEAD = 256 * 1024
@@ -19,6 +20,14 @@ const HTML_RE = /\.html?$/i
 const HTML_HEAD = 64 * 1024
 
 export async function mediaSizeOf(abs: string): Promise<CanvasPixels | null> {
+  if (treeFs.owns(abs)) {
+    if (isInlineImage(abs)) return imagePixels(await treeFs.read(abs, 0, IMAGE_HEAD))
+    if (VIDEO_RE.test(abs))
+      return treeFs.withFile(abs, async (file) => movieMetadataOfFile(file)?.pixels ?? null)
+    if (HTML_RE.test(abs))
+      return artViewportOf(new TextDecoder().decode(await treeFs.read(abs, 0, HTML_HEAD)))
+    return null
+  }
   try {
     if (isInlineImage(abs)) return await imageHead(abs)
     if (VIDEO_RE.test(abs)) return movieMetadataOfFile(abs)?.pixels ?? null
@@ -29,13 +38,17 @@ export async function mediaSizeOf(abs: string): Promise<CanvasPixels | null> {
   return null
 }
 
+function imagePixels(bytes: Uint8Array): CanvasPixels | null {
+  const size = imageSizeOf(bytes)
+  return size && size.width > 0 && size.height > 0 ? { w: size.width, h: size.height } : null
+}
+
 async function imageHead(abs: string): Promise<CanvasPixels | null> {
   const fh = await open(abs, 'r')
   try {
     const buf = new Uint8Array(IMAGE_HEAD)
     const { bytesRead } = await fh.read(buf, 0, IMAGE_HEAD, 0)
-    const size = imageSizeOf(buf.subarray(0, bytesRead))
-    return size && size.width > 0 && size.height > 0 ? { w: size.width, h: size.height } : null
+    return imagePixels(buf.subarray(0, bytesRead))
   } finally {
     await fh.close()
   }

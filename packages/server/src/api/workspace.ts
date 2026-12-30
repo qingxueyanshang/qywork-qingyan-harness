@@ -1,6 +1,6 @@
 /** 项目：本机打开过的项目、添加项目，以及某个项目上安装的扩展。 */
 
-import { mkdir, opendir, stat } from 'node:fs/promises'
+import { mkdir, opendir } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import type { ToolSpec } from '@qywork/agent'
 import { conversationSummary, MEDIA_OUTPUTS, TOOL_CATEGORIES, type WorkspaceId } from '@qywork/core'
@@ -14,10 +14,12 @@ import {
   listConversations,
   listWorkspaces,
   removeWorkspace,
+  renameWorkspace,
   setWorkspacePinned,
   upsertWorkspace,
   workspaceOf,
 } from '@qywork/store'
+import { treeFs } from '@qywork/tools'
 import { type ApiHandler, type ApiRequestDeps, json } from './types.ts'
 
 /**
@@ -56,9 +58,15 @@ function folderNameFrom(name: string): string | null {
 
 /** 重名时添加后缀。不复用已有目录：该目录可能是上一个同名项目留下的内容。 */
 async function freshDir(root: string, folder: string): Promise<string> {
+  await mkdir(root, { recursive: true })
   for (let i = 1; ; i++) {
     const candidate = join(root, i === 1 ? folder : `${folder}-${i}`)
-    if (!(await stat(candidate).catch(() => null))) return candidate
+    try {
+      await mkdir(candidate)
+      return candidate
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    }
   }
 }
 
@@ -100,6 +108,13 @@ function toolRow(s: Omit<ToolSpec, 'fn'>, source: string) {
 
 /** 打开目录但不遍历。目录项存在不代表进程有权读取目录。 */
 async function directoryError(path: string): Promise<string | null> {
+  if (treeFs.owns(path)) {
+    try {
+      return (await treeFs.stat(path)).kind === 'dir' ? null : '已授权的文件夹不可用'
+    } catch {
+      return '文件夹已移走或授权已失效，请在安卓设备重新选择文件夹'
+    }
+  }
   try {
     const dir = await opendir(path)
     await dir.close()
@@ -127,13 +142,31 @@ function activate(d: ApiRequestDeps, path: string, name: string) {
       }),
     )
   }
-  return { workspace, conversations: conversations.map(conversationSummary), seq: d.bus.currentSeq }
+  return {
+    workspace: treeFs.owns(path) ? { ...workspace, rootPath: '' } : workspace,
+    conversations: conversations.map(conversationSummary),
+    seq: d.bus.currentSeq,
+  }
+}
+
+/** 系统查询可能比页面等待时间长。同一授权的登记、取消和移除按接收顺序处理。 */
+const grants = new Map<string, Promise<Response>>()
+async function withGrant(path: string, action: () => Promise<Response>): Promise<Response> {
+  const previous = grants.get(path) ?? Promise.resolve()
+  const next = previous.then(action, action)
+  grants.set(path, next)
+  try {
+    return await next
+  } finally {
+    if (grants.get(path) === next) grants.delete(path)
+  }
 }
 
 /** 文件系统检查不占用写锁。提交时重新核对项目和运行状态，不能恢复并发移除的项目。 */
 async function removeProject(d: ApiRequestDeps, id: WorkspaceId) {
   const projects = listWorkspaces(d.store, 'recent')
-  if (!projects.some((w) => w.id === id)) return json({ error: '项目不存在' }, 404)
+  const project = projects.find((w) => w.id === id)
+  if (!project) return json({ error: '项目不存在' }, 404)
   const candidates = projects.filter((w) => w.id !== id)
   const available = new Set<WorkspaceId>()
   await Promise.all(
@@ -161,7 +194,22 @@ async function removeProject(d: ApiRequestDeps, id: WorkspaceId) {
       next: id === d.workspaceId ? activate(d, next.rootPath, next.name) : null,
     })
   })
-  if (response.ok) d.watchGit()
+  if (response.ok) {
+    d.watchGit()
+    if (treeFs.owns(project.rootPath)) {
+      try {
+        await treeFs.release(project.rootPath)
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code
+        if (code !== 'EACCES' && code !== 'ENOENT') {
+          return json(
+            { error: '项目已移除，但未能释放系统授权，请在安卓设置中检查文件夹权限' },
+            503,
+          )
+        }
+      }
+    }
+  }
   return response
 }
 
@@ -169,6 +217,25 @@ export const handleWorkspaceApi: ApiHandler = async (url, req, d) => {
   const p = url.pathname
 
   if (p === '/api/workspaces') {
+    // 只释放在本机取消选择的授权。重复选择已登记的文件夹时，不改变项目现有的系统权限。
+    if (req.method === 'DELETE') {
+      if (d.remoteClient || process.platform !== 'android')
+        return json({ error: '请在安卓本机取消选择' }, 403)
+      const input = (await req.json().catch(() => null)) as { treeId?: unknown } | null
+      if (typeof input?.treeId !== 'string' || Object.keys(input).length !== 1)
+        return json({ error: '文件夹参数无效' }, 422)
+      try {
+        const path = treeFs.root(input.treeId)
+        return await withGrant(path, async () => {
+          if (!listWorkspaces(d.store).some((w) => w.rootPath === path)) await treeFs.release(path)
+          return json({ ok: true })
+        })
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'EINVAL')
+          return json({ error: '文件夹标识无效' }, 422)
+        return json({ error: '未能释放文件夹授权' }, 503)
+      }
+    }
     /*
      * 添加项目。
      *
@@ -176,7 +243,9 @@ export const handleWorkspaceApi: ApiHandler = async (url, req, d) => {
      * `last_opened_at`，不存在时插入一行。为切换另设一个端点等于两条路径写同一个
      * 字段，而该字段正是分支监听与缺省 `?ws=` 的判据。
      *
-     * 选择已登记项目时只接受仍在列表内的 id。用户主动添加项目时有两种入参：
+     * 选择已登记项目时只接受仍在列表内的 id。用户主动添加项目时有三种入参：
+     *
+     * - **提供 `treeId`**：仅限安卓本机。目录身份和读写授权均由系统选择器确定。
      *
      * - **提供 `path`**：只接受本机已存在的目录（CLAUDE.md E）。此处不做
      *   `git clone <URL>`：那等于从网络获取一段代码并在下次加载时运行。
@@ -195,7 +264,58 @@ export const handleWorkspaceApi: ApiHandler = async (url, req, d) => {
       const body = (await req.json().catch(() => ({}))) as {
         id?: WorkspaceId
         path?: string
+        treeId?: string
         name?: string
+      }
+      if (!body || typeof body !== 'object' || Array.isArray(body))
+        return json({ error: '项目参数无效' }, 422)
+      if ('treeId' in body) {
+        if (d.remoteClient || process.platform !== 'android')
+          return json({ error: '请在安卓本机选择文件夹' }, 403)
+        if (
+          typeof body.treeId !== 'string' ||
+          ('name' in body && typeof body.name !== 'string') ||
+          Object.keys(body).some((k) => k !== 'treeId' && k !== 'name')
+        )
+          return json({ error: '文件夹参数无效' }, 422)
+        let path: string
+        try {
+          path = treeFs.root(body.treeId)
+        } catch {
+          return json({ error: '文件夹标识无效' }, 422)
+        }
+        return withGrant(path, async () => {
+          let label: string
+          try {
+            const entry = await treeFs.stat(path)
+            if (entry.kind !== 'dir') return json({ error: '请选择文件夹' }, 422)
+            label = entry.name
+            // 仅供会话临时目录和项目配置使用。工作文件不导入此处。
+            await mkdir(path, { recursive: true, mode: 0o700 })
+          } catch {
+            return json({ error: '文件夹不可用，请重新选择并授予读写权限' }, 403)
+          }
+          // 重新授权时选择器自动填入目录名，不能覆盖已有的项目显示名。
+          const input = body.name?.trim()
+          const name =
+            input && input !== label ? input : getWorkspaceByPath(d.store, path)?.name || label
+          const result = d.store.tx(() => activate(d, path, name))
+          d.watchGit()
+          return json(result)
+        })
+      }
+      if (d.remoteClient || process.platform === 'android') {
+        if ('path' in body) return json({ error: '不能指定项目路径' }, 403)
+        if (Object.keys(body).length !== 1 || (!('id' in body) && !('name' in body))) {
+          return json({ error: '请选择已有项目或指定新项目名称' }, 422)
+        }
+      }
+      if (
+        ('id' in body && (typeof body.id !== 'string' || !body.id)) ||
+        ('name' in body && typeof body.name !== 'string') ||
+        ('path' in body && typeof body.path !== 'string')
+      ) {
+        return json({ error: '项目参数无效' }, 422)
       }
       const rawPath = body.path?.trim()
       const rawName = body.name?.trim()
@@ -222,8 +342,6 @@ export const handleWorkspaceApi: ApiHandler = async (url, req, d) => {
       }
       const root = defaultWorkspacesRoot()
       const path = await freshDir(root, folder)
-      // 先创建目录再写账本：顺序相反时，创建失败会留下一条指向不存在目录的记录。
-      await mkdir(path, { recursive: true })
       const result = d.store.tx(() => activate(d, path, rawName))
       d.watchGit()
       return json(result)
@@ -233,11 +351,19 @@ export const handleWorkspaceApi: ApiHandler = async (url, req, d) => {
      */
     return json({
       workspaces: await Promise.all(
-        listWorkspaces(d.store).map(async (w) => ({
-          ...w,
-          conversations: countConversations(d.store, w.id),
-          unavailable: Boolean(await directoryError(w.rootPath)),
-        })),
+        listWorkspaces(d.store).map(async (w) => {
+          const unavailable = Boolean(await directoryError(w.rootPath))
+          if (d.remoteClient) {
+            const { id, name, pinnedAt, createdAt } = w
+            return { id, name, pinnedAt, createdAt, unavailable }
+          }
+          return {
+            ...w,
+            rootPath: treeFs.owns(w.rootPath) ? '' : w.rootPath,
+            conversations: countConversations(d.store, w.id),
+            unavailable,
+          }
+        }),
       ),
     })
   }
@@ -250,21 +376,33 @@ export const handleWorkspaceApi: ApiHandler = async (url, req, d) => {
    */
   const one = /^\/api\/workspaces\/([^/]+)$/.exec(p)
   if (one && req.method === 'DELETE') {
-    return removeProject(d, decodeURIComponent(one[1] as string) as WorkspaceId)
+    const id = decodeURIComponent(one[1] as string) as WorkspaceId
+    const path = getWorkspace(d.store, id, 'listed')?.rootPath
+    if (path && treeFs.owns(path)) return withGrant(path, () => removeProject(d, id))
+    return removeProject(d, id)
   }
 
   /*
-   * 置顶与取消置顶。
+   * 按项目编号修改显示名或置顶状态。显示名不参与路径解析，不更改原文件夹。
    *
    * 使用 PATCH 而不是两个 POST（`/pin` + `/unpin`）：修改的是同一行上的同一个字段，
    * 两条路径写同一个字段即形成两本账。目标状态由 body 给出，而不是翻转当前状态：
    * 并发时翻转会得到错误的方向，且客户端无法安全重试。
    */
   if (one && req.method === 'PATCH') {
-    const id = decodeURIComponent(one[1] as string)
-    const body = (await req.json().catch(() => null)) as { pinned?: unknown } | null
-    if (typeof body?.pinned !== 'boolean') return json({ error: '缺少 pinned（布尔）' }, 422)
-    if (!setWorkspacePinned(d.store, id as never, body.pinned)) {
+    const id = decodeURIComponent(one[1] as string) as WorkspaceId
+    const body = (await req.json().catch(() => null)) as { pinned?: unknown; name?: unknown } | null
+    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length !== 1)
+      return json({ error: '请指定项目名称或置顶状态' }, 422)
+    if ('name' in body) {
+      const name = typeof body.name === 'string' ? body.name.trim() : ''
+      if (!name || [...name].some((ch) => (ch.codePointAt(0) ?? 0) < 32))
+        return json({ error: '项目名称不能为空或包含控制字符' }, 422)
+      if (!renameWorkspace(d.store, id, name)) return json({ error: '项目不存在' }, 404)
+      return json({ ok: true, name })
+    }
+    if (typeof body.pinned !== 'boolean') return json({ error: '缺少 pinned（布尔）' }, 422)
+    if (!setWorkspacePinned(d.store, id, body.pinned)) {
       return json({ error: '项目不存在，或已处于该状态' }, 404)
     }
     return json({ ok: true })
@@ -287,14 +425,16 @@ export const handleWorkspaceApi: ApiHandler = async (url, req, d) => {
   }
 
   // 本次请求所指的项目（`?ws=` 的解析结果，见 api/index.ts）。
-  // 名称取目录名；无法取得时（根目录）回退到完整路径，不返回空串。
+  // 统一使用账本中的显示名，刷新、重启或从其他设备打开时均不以目录名覆盖。
   if (p === '/api/workspace') {
     const explicit = url.searchParams.has('ws')
     for (const w of listWorkspaces(d.store, 'recent')) {
       if (explicit && w.id !== d.workspaceId) continue
       if (await directoryError(w.rootPath)) continue
       if (!getWorkspace(d.store, w.id, 'listed')) continue
-      return json({ id: w.id, root: w.rootPath, name: basename(w.rootPath) || w.rootPath })
+      if (treeFs.owns(w.rootPath) || (d.remoteClient && !explicit))
+        return json({ id: w.id, root: '', name: w.name })
+      return json({ id: w.id, root: w.rootPath, name: w.name })
     }
     return explicit ? json({ error: '项目目录不可用' }, 404) : json(null)
   }

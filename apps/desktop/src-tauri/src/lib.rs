@@ -15,6 +15,7 @@
 //! 无法提供给另一端，而不只是在本层实现更简单。
 //! 安装更新（`updater.rs`）由外壳校验安装包并退出当前进程，远程 Web 不提供此入口。
 
+mod attachments;
 mod browser;
 /// 对外可见：端到端夹具（`examples/desktop-host.rs`）必须链接本宿主实现。
 /// 测试一份副本等于测试另一段代码。
@@ -37,6 +38,7 @@ mod support;
 mod tcc;
 mod terminal;
 mod updater;
+mod web_patch;
 mod ws;
 
 use std::path::PathBuf;
@@ -733,10 +735,22 @@ pub fn run() {
         .plugin(WithoutScript(tauri_plugin_opener::init()))
         .manage(sidecar::SidecarHandle::default())
         .manage(terminal::TerminalHandle::default())
+        .manage(attachments::DroppedFiles::default())
+        .on_page_load(attachments::release_on_reload)
+        .on_webview_event(|webview, event| {
+            if let tauri::WebviewEvent::DragDrop(drop) = event {
+                attachments::record_drop(webview.app_handle(), webview.label(), drop);
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             updater::app_update,
             pick_workspace,
             pick_files,
+            attachments::open_dropped_file,
+            attachments::read_dropped_file,
+            attachments::begin_file_save,
+            attachments::write_file_chunk,
+            attachments::finish_file_save,
             skill_source::list_skill_sources,
             save_session_export,
             support::save_support_file,
@@ -779,10 +793,10 @@ pub fn run() {
             // setup 必须返回，使启动窗口可以重绘、关闭。后台创建进程或等待回执耗时再长，
             // 也不占用 UI 线程；关闭窗口通过 SidecarHandle 的 stopping 终态取消启动。
             tauri::async_runtime::spawn(async move {
-                // 后端与页面必须来自同一次构建。devUrl 模式下页面是 Vite 中的源码，
+                // devUrl 模式下页面是 Vite 中的源码，
                 // 后端只能是 dev.ts 从同一源码树启动的进程；`bin/qy` 是上一次
                 // build:agent 的产物，在此处 spawn 它会使源码页面连接上一次构建的后端。
-                // release 下页面与 `bin/qy` 由 tauri:build 一次生成，只 spawn，不读取环境变量。
+                // 安装版只启动内置服务，界面补丁须与本机构建号一致。
                 let info = if tauri::is_dev() {
                     dev_sidecar.ok_or_else(|| {
                         anyhow::anyhow!(
@@ -797,6 +811,9 @@ pub fn run() {
                         .unwrap_or_default();
                     sidecar::spawn(&handle, &arg, host_key.as_deref()).await
                 };
+                if info.is_ok() && !sidecar::stopping(&handle) {
+                    web_patch::load(&handle);
+                }
                 let ui = handle.clone();
                 if let Err(error) = handle.run_on_main_thread(move || {
                     if sidecar::stopping(&ui) {
@@ -817,6 +834,9 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if let WindowEvent::DragDrop(drop) = event {
+                attachments::record_drop(window.app_handle(), window.label(), drop);
+            }
             // 宠物窗口：移动后把位置交给宠物页面换算并保存，任务框随之移动。两个窗口的系统关闭请求
             // （Alt+F4 等）一律拒绝：显示与否只由设置页的开关决定，记录在主窗口；`pet_window_hide` 用
             // `destroy()`，不经过此处。
@@ -857,7 +877,7 @@ pub fn run() {
         })
         // 插件初始化、上下文生成等失败经由 build() 的 Result 返回；不能使用 `.expect(...)`，
         // 理由与 setup 钩子相同，见 `fatal_exit`。
-        .build(tauri::generate_context!())
+        .build(web_patch::context(tauri::generate_context!()))
         .unwrap_or_else(|e| fatal_exit(&e))
         .run(|app, event| match event {
             // Windows 上父进程退出不会结束子进程：残留的 qy serve 会占用端口与 SQLite 的 WAL 锁，

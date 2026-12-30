@@ -1,5 +1,6 @@
 import { createEffect, onCleanup, onMount } from 'solid-js'
 import { browserViewBounds } from '../lib/browser.ts'
+import { attachLongPress } from '../lib/long-press.ts'
 
 /** 提示与触发元素之间的间距。 */
 const GAP = 6
@@ -11,6 +12,11 @@ const DELAY = 350
 /** 交互元素：触屏轻点它们执行其操作，不显示提示。 */
 const INTERACTIVE =
   'button, a, input, select, textarea, label, [role="button"], [role="tab"], [role="menuitem"]'
+
+/** 轻点已有操作的元素可通过长按查看提示，松开时不执行轻点操作。 */
+export function tipOnLongPress(el: HTMLElement) {
+  attachLongPress(el, () => el.dispatchEvent(new Event('qywork:show-tip', { bubbles: true })))
+}
 
 /**
  * 悬停提示。整个应用只有一个实例，读取触发元素上的 `data-tip`。
@@ -106,8 +112,10 @@ export function Tooltip() {
   }
 
   const onFocus = (e: FocusEvent) => {
-    hide()
     const t = pick(e)
+    // 触屏松开后按钮才获得焦点，保留该按钮长按时已显示的提示。
+    if (t && t === target && lastPointer === 'touch') return
+    hide()
     // 只响应键盘产生的焦点：鼠标点击按钮同样会触发 focus，此时提示多余，
     // 且鼠标移开后仍会显示，直到焦点转移才消失。
     if (!t?.dataset.tip || !t.matches(':focus-visible')) return
@@ -115,9 +123,20 @@ export function Tooltip() {
     show(t)
   }
 
+  const onFocusOut = (e: FocusEvent) => {
+    if (pick(e) === target) hide()
+  }
+
   const onDown = (e: PointerEvent) => {
     lastPointer = e.pointerType
     hide()
+  }
+
+  const onLongPress = (e: Event) => {
+    const t = pick(e)
+    if (!t) return
+    target = t
+    show(t)
   }
 
   const onTap = (e: MouseEvent) => {
@@ -125,7 +144,8 @@ export function Tooltip() {
     const t = pick(e)
     const text = t?.dataset.tip
     if (!t || !text || t.closest(INTERACTIVE)) return
-    if (text === t.textContent?.trim() && t.scrollWidth <= t.clientWidth) return
+    const label = t.querySelector('.truncate') ?? t
+    if (text === t.textContent?.trim() && label.scrollWidth <= label.clientWidth) return
     target = t
     show(t)
   }
@@ -134,8 +154,9 @@ export function Tooltip() {
     document.addEventListener('pointerover', onOver)
     document.addEventListener('pointerdown', onDown)
     document.addEventListener('click', onTap)
+    document.addEventListener('qywork:show-tip', onLongPress)
     document.addEventListener('focusin', onFocus)
-    document.addEventListener('focusout', hide)
+    document.addEventListener('focusout', onFocusOut)
     // 在捕获阶段监听：scroll 不冒泡，容器内的滚动只能在捕获阶段接收。
     document.addEventListener('scroll', hide, true)
     window.addEventListener('blur', hide)
@@ -147,8 +168,9 @@ export function Tooltip() {
     document.removeEventListener('pointerover', onOver)
     document.removeEventListener('pointerdown', onDown)
     document.removeEventListener('click', onTap)
+    document.removeEventListener('qywork:show-tip', onLongPress)
     document.removeEventListener('focusin', onFocus)
-    document.removeEventListener('focusout', hide)
+    document.removeEventListener('focusout', onFocusOut)
     document.removeEventListener('scroll', hide, true)
     window.removeEventListener('blur', hide)
   })

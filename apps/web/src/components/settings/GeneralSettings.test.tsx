@@ -134,6 +134,8 @@ test('位置中的当前工作区随项目更新，未选择时不保留旧路�
     expect(paths()).toEqual(['config.json', 'C:/workspaces/默认工作区'])
     store.setWorkspace({ id: 'ws_next', root: 'D:/设计项目', name: '设计项目' })
     expect(paths()).toEqual(['config.json', 'D:/设计项目'])
+    store.setWorkspace({ id: 'ws_tree', root: '', name: '旅行笔记' })
+    expect(paths()).toEqual(['config.json', '旅行笔记'])
     store.setWorkspace(null)
     expect(paths()).toEqual(['config.json', '未选择'])
   } finally {

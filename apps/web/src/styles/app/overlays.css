@@ -402,6 +402,10 @@
   overflow-wrap: anywhere;
   color: var(--text-primary);
 }
+.np-actions {
+  flex: none;
+  display: flex;
+}
 .np-clear {
   flex: none;
   padding: 2px 6px;
@@ -411,6 +415,19 @@
 }
 .np-clear:hover {
   background: var(--bg-hover);
+}
+/* 触屏上已选文件夹的两个操作上下排列：并排时占去窄屏上目录名的大部分宽度。
+   两个按钮的高度之和不得超过 `.np-folder` 的内部高度。 */
+@media (pointer: coarse) {
+  .np-pick {
+    min-height: 36px;
+  }
+  .np-actions {
+    flex-direction: column;
+  }
+  .np-clear {
+    min-height: 32px;
+  }
 }
 /*
  * 新建项目对话框的报错行。常驻且高度固定（min-height 与 max-height 相同）：按条件插入时，

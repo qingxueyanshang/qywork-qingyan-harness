@@ -1,172 +1,271 @@
-/**
- * 附件。
- *
- * 只有无法取得源路径时才写入磁盘。附件在消息中只有一条路径（`core` 的 `Attachment.path`）。桌面端拖
- * 入与原生选择器提供的是源文件的绝对路径，此时前端直接组装 `Attachment`，不经过此处，
- * 不复制任何字节。
- *
- * 经由此上传接口的只有两种情况：剪贴板中只有位图（截图没有源文件），以及浏览器出于安全原因
- * 不提供绝对路径。这两种情况下唯一的副本位于内存中，写入磁盘是第一次存储而不是第二次。
- *
- * 存放在 `~/.qywork/attachments/<会话id>/`，与会话库（`~/.qywork/qywork.sqlite3`）位于同一目录树。
- * 「附件属于会话」完全由此实现：删除会话时按目录删除（`api/conversations.ts`），无需扫描目录
- * 回收无人引用的孤儿文件。
- *
- * 不能放在工作区中（`.qy/attachments/`）：会话位于全局库而附件位于项目中，删除项目目录
- * 或更换工作区之后会话仍存在而附件全部失效，历史中显示为「附件已不存在」。
- *
- * 请求体直接流式写入同目录的临时文件，完成后原子重命名。不要先读入 ArrayBuffer：浏览器后备上传
- * 的文件大小不应决定模型协议的媒体限制，且整块缓冲会使大视频占用等量内存。
- */
-
-import { mkdir, rename, rm, stat } from 'node:fs/promises'
-import { isAbsolute, join, resolve } from 'node:path'
-import { type Attachment, attachmentTypeOf, isInlineImage, toPosixPath } from '@qywork/core'
+/** 会话附件：接收原始字节，完整写入后在同目录原子提交。对话删除时回收整个目录。 */
+import { createWriteStream } from 'node:fs'
+import { lstat, mkdir, realpath, rename, rm, stat } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+import { isOutsideRelative } from '@qywork/agent'
+import {
+  type Attachment,
+  attachmentTypeOf,
+  type ConversationId,
+  isInlineImage,
+  mimeOf,
+  toPosixPath,
+} from '@qywork/core'
 import { configDir } from '@qywork/runtime'
-import type { ApiHandler } from './types.ts'
-import { json } from './types.ts'
+import { getWorkspace, type Store, workspaceOf } from '@qywork/store'
+import { syncAndroidPath, treeFs } from '@qywork/tools'
+import { treeResponse } from '../files.ts'
+import { resolvePanelPath, treeFileError } from './preview-file.ts'
+import { protectedRemoteFile } from './remote-file.ts'
+import { type ApiHandler, type ApiRequestDeps, json } from './types.ts'
 
-/**
- * 缩略图读取的上限，4 MB。
- *
- * 该值不是模型输入上限，只约束 `attachmentBlobUrl()` 为一张缩略图在浏览器内存中
- * 创建的 Blob 大小。原始附件照常保留，发送时由 Provider 协议决定内联或上传。
- */
+/** 仅限制缩略图的浏览器内存，不限制上传或另存原件。 */
 const MAX_PREVIEW_BYTES = 4 * 1024 * 1024
 
-/** 该会话的附件目录。删除会话时整个目录一并删除。 */
 export function attachmentsDirOf(conversationId: string): string {
   return join(configDir(), 'attachments', conversationId)
 }
 
-/**
- * 会话 id 会写入路径，按外部输入校验。
- *
- * 分隔符与 `..` 一律拒绝：它们能使写入位置越出目录，而该值由客户端提供。
- */
-function safeConversationId(raw: string | null): string | null {
-  if (!raw) return null
-  if (raw.includes('/') || raw.includes('\\') || raw.includes('..')) return null
-  return raw
+/** 网页不能以自报的平台取得本机桌面选择器的路径权限。 */
+export function scopedAttachments(remote: boolean | undefined): boolean {
+  return remote === true || process.platform === 'android'
 }
 
-/** 仅安全化存储名；从尾部截取以保留扩展名，显示名称不使用此结果。 */
+function safeConversationId(raw: string | null): raw is ConversationId {
+  return !!raw && /^[a-zA-Z0-9_-]+$/.test(raw)
+}
+
+/** 存储名为 UUID 加安全文件名，按 Unicode 码点从尾部保留扩展名，最多占用 253 个 UTF-8 字节。 */
 function safeName(name: string): string {
-  const cleaned = name
-    .replace(/[^\p{L}\p{N}._-]+/gu, '-')
-    .replace(/^[.-]+/, '')
-    .slice(-80)
-  return cleaned || 'attachment'
+  const cleaned = name.replace(/[^\p{L}\p{N}._-]+/gu, '-').replace(/^[.-]+/, '')
+  return Array.from(cleaned).slice(-54).join('') || 'attachment'
 }
 
-/**
- * 将附件路径解析为绝对路径。
- *
- * 不做工作区归属判定。工作区边界约束的是模型，它拦截模型自行构造的路径；
- * 附件路径来自用户在界面上的拖放、选择或粘贴，是一次显式授权，与系统文件选择器性质相同。
- * 判据是「字节是否会被发出」，而执行拖放的用户正是对此作出决定的人。
- *
- * 前提是模型不得构造附件：附件只能来自客户端操作，不能由任何工具调用产出。
- * 该前提一旦不成立，上述理由随之失效。
- */
-function resolveAttachmentPath(workspaceRoot: string, p: string): string {
-  return isAbsolute(p) ? resolve(p) : resolve(workspaceRoot, p)
+/** 允许配置目录本身经符号链接指定；其下的附件目录与会话目录不能被重定向。 */
+async function sessionDirectory(id: ConversationId, create: boolean): Promise<string | null> {
+  const home = await realpath(configDir())
+  const parent = join(home, 'attachments')
+  const dir = join(parent, id)
+  for (const path of [parent, dir]) {
+    if (create) await mkdir(path, { recursive: true })
+    if (!(await lstat(path)).isDirectory()) return null
+  }
+  return dir
+}
+
+/** 上传目录与项目树是两种来源。即使项目包含数据目录，也不能把别的会话的附件作为项目文件提交。 */
+async function scopedFile(root: string, id: ConversationId, path: string) {
+  if (!path || path.includes('\0') || (process.platform !== 'win32' && path.includes('\\')))
+    return null
+  const abs = resolve(root, path)
+  // 树上的相对名称只指向原件。上传回执使用当前会话目录中的绝对路径。
+  const tree = treeFs.owns(root)
+  if (tree && (!isAbsolute(path) || treeFs.owns(abs))) {
+    const source = await resolvePanelPath(root, path)
+    if (await protectedRemoteFile(source, 'read')) return null
+    const info = await treeFs.stat(source)
+    return info.kind === 'file' ? { source, size: info.size, uploaded: false } : null
+  }
+  const home = await realpath(configDir())
+  const uploads = join(home, 'attachments')
+  const own = attachmentsDirOf(id)
+  const file = basename(abs)
+  if (!relative(dirname(abs), own) || !relative(dirname(abs), join(uploads, id))) {
+    if (file.startsWith('.')) return null
+    const dir = await sessionDirectory(id, false)
+    if (!dir) return null
+    const source = join(dir, file)
+    const info = await lstat(source)
+    return info.isFile() ? { source, size: info.size, uploaded: true } : null
+  }
+  if (
+    tree ||
+    (isOutsideRelative(relative(root, abs)) &&
+      isOutsideRelative(relative(await realpath(root), abs)))
+  )
+    return null
+  const source = await resolvePanelPath(root, abs, { mustExist: true })
+  if (await protectedRemoteFile(source, 'read')) return null
+  const info = await stat(source)
+  return info.isFile() ? { source, size: info.size, uploaded: false } : null
+}
+
+/** 重新按目标会话验证路径，包括队列编辑或刷新后重新提交的附件。只将核准的真实路径交给运行时。 */
+export async function checkedAttachments(
+  store: Store,
+  id: ConversationId,
+  input: Attachment[],
+): Promise<Attachment[] | null> {
+  if (!Array.isArray(input) || !input.length || !safeConversationId(id)) return null
+  const ws = workspaceOf(store, id)
+  if (!ws || !getWorkspace(store, ws.id, 'listed')) return null
+  const result: Attachment[] = []
+  for (const a of input) {
+    if (
+      !a ||
+      typeof a.path !== 'string' ||
+      typeof a.name !== 'string' ||
+      !a.name ||
+      /[/\\]/.test(a.name) ||
+      typeof a.mime !== 'string' ||
+      !Number.isSafeInteger(a.size) ||
+      a.size < 0
+    )
+      return null
+    const file = await scopedFile(ws.rootPath, id, a.path).catch(() => null)
+    if (!file || !file.size || ((file.uploaded || a.size > 0) && a.size !== file.size)) return null
+    const type = attachmentTypeOf(file.source)
+    if (a.type !== type) return null
+    result.push({
+      type,
+      path: toPosixPath(file.source),
+      name: a.name,
+      mime: a.mime,
+      size: file.size,
+    })
+  }
+  return workspaceOf(store, id)?.id === ws.id && getWorkspace(store, ws.id, 'listed')
+    ? result
+    : null
 }
 
 export const handleAttachmentsApi: ApiHandler = async (url, req, d) => {
-  if (url.pathname === '/api/attachments/raw' && req.method === 'GET') {
-    return serveRaw(url, d.workspaceRoot)
+  const upload = url.pathname === '/api/attachments' && req.method === 'POST'
+  const raw = url.pathname === '/api/attachments/raw' && req.method === 'GET'
+  if (!upload && !raw) return null
+  const q = url.searchParams
+  const scoped = scopedAttachments(d.remoteClient)
+  const download = q.get('download') === '1'
+  if (scoped && (q.getAll('ws').length !== 1 || q.get('ws') !== d.workspaceId)) return missing()
+  const id = q.get('conversation')
+  if (raw && !download && id === null) {
+    if (!scoped) return serveRaw(req, q, d, null, false)
+    // 仅带路径的缩略图请求必须指向本项目的会话上传目录。原件始终要求显式会话号。
+    const dir = dirname(resolve(d.workspaceRoot, q.get('path') ?? ''))
+    const owner = basename(dir)
+    if (
+      !safeConversationId(owner) ||
+      relative(dir, attachmentsDirOf(owner)) ||
+      workspaceOf(d.store, owner)?.id !== d.workspaceId
+    )
+      return missing()
+    return serveRaw(req, q, d, owner, false)
   }
-  if (url.pathname !== '/api/attachments' || req.method !== 'POST') return null
-
-  const conversationId = safeConversationId(url.searchParams.get('conversation'))
-  if (!conversationId) {
+  if (!safeConversationId(id) || q.getAll('conversation').length !== 1) {
     return json({ error: 'invalid', message: '附件必须属于一个会话' }, 422)
   }
+  if (workspaceOf(d.store, id)?.id !== d.workspaceId) return missing()
+  if (raw) return serveRaw(req, q, d, id, download)
 
-  const mime = req.headers.get('content-type') ?? 'application/octet-stream'
-  const name =
-    decodeURIComponent(req.headers.get('x-attachment-name') ?? '')
-      .split(/[/\\]/)
-      .pop() || 'attachment'
-
-  // 加前缀去重：多次粘贴同名文件时不得互相覆盖，否则上一条消息引用的图片会被下一条替换。
-  const dir = attachmentsDirOf(conversationId)
-  const id = crypto.randomUUID()
-  const fileName = `${id.slice(0, 8)}-${safeName(name)}`
-  const path = join(dir, fileName)
-  const pending = join(dir, `.${id}.part`)
-  await mkdir(dir, { recursive: true })
-  if (!req.body) return json({ error: 'invalid', message: '空文件' }, 422)
-  const reader = req.body.getReader()
-  const writer = Bun.file(pending).writer({ highWaterMark: 1024 * 1024 })
-  let size = 0
-  let writerClosed = false
+  const expected = q.get('size') ?? req.headers.get('content-length')
+  if (
+    !req.body ||
+    (expected !== null && (!Number.isSafeInteger(Number(expected)) || Number(expected) <= 0)) ||
+    (scoped && expected === null)
+  ) {
+    return json({ error: 'invalid', message: '文件大小无效' }, 422)
+  }
+  let name: string
   try {
-    while (true) {
-      const chunk = await reader.read()
-      if (chunk.done) break
-      size += chunk.value.byteLength
-      writer.write(chunk.value)
+    name =
+      decodeURIComponent(req.headers.get('x-attachment-name') ?? '')
+        .split(/[/\\]/)
+        .pop() || 'attachment'
+  } catch {
+    return json({ error: 'invalid', message: '文件名无效' }, 422)
+  }
+  let pending: string | null = null
+  try {
+    const dir = await sessionDirectory(id, true)
+    if (!dir) return missing()
+    const uuid = crypto.randomUUID()
+    const path = join(dir, `${uuid}-${safeName(name)}`)
+    pending = join(dir, `.${uuid}.part`)
+    const writer = createWriteStream(pending, { flags: 'wx' })
+    // 直接传入 Web 流时，取消不会中止等待下一段字节的读取。
+    await pipeline(Readable.fromWeb(req.body), writer, { signal: req.signal })
+    const size = writer.bytesWritten
+    if (!size || (expected !== null && size !== Number(expected))) {
+      return json({ error: 'invalid', message: '附件上传不完整' }, 422)
     }
-    await writer.end()
-    writerClosed = true
-    if (size === 0) {
-      await rm(pending, { force: true })
-      return json({ error: 'invalid', message: '空文件' }, 422)
-    }
+    if (
+      workspaceOf(d.store, id)?.id !== d.workspaceId ||
+      !getWorkspace(d.store, d.workspaceId as never, 'listed')
+    )
+      return missing()
+    await syncAndroidPath(pending)
+    req.signal.throwIfAborted()
     await rename(pending, path)
-  } catch (error) {
-    if (!writerClosed) {
-      await Promise.resolve(
-        writer.end(error instanceof Error ? error : new Error(String(error))),
-      ).catch(() => {})
+    pending = path
+    await syncAndroidPath(dir)
+    pending = null
+    const attachment: Attachment = {
+      type: attachmentTypeOf(name),
+      name,
+      mime: req.headers.get('content-type') ?? 'application/octet-stream',
+      size,
+      path: toPosixPath(path),
     }
-    await rm(pending, { force: true }).catch(() => {})
-    throw error
+    return json({ attachment })
+  } catch (error) {
+    if (req.signal.aborted) return json({ error: 'aborted', message: '上传已取消' }, 400)
+    if ((error as NodeJS.ErrnoException).code === 'ENOSPC')
+      return json({ error: 'no_space', message: '设备存储空间不足' }, 507)
+    return json({ error: 'upload_failed', message: '附件上传失败' }, 500)
   } finally {
-    reader.releaseLock()
+    if (pending) await rm(pending, { force: true })
   }
-
-  const attachment: Attachment = {
-    // 按扩展名分类，与发送时判定是否内联使用同一判据（`core` 的 `attachmentTypeOf`）。
-    // 不按上传时的 mime 分类：路径型附件没有 mime，两个入口必须给出相同的结果。
-    type: attachmentTypeOf(name),
-    name,
-    mime,
-    size,
-    path: toPosixPath(path),
-  }
-  return json({ attachment })
 }
 
-/**
- * 按路径返回原始字节，供界面显示缩略图。
- *
- * 只返回内联图片：唯一的调用方是缩略图（`AttachmentThumb`），它只为 `isInlineImage` 为真的附件请求字节。
- * 接口不提供消费者不需要的能力，类型判定位于 `stat` 之前，其他文件不访问文件系统。
- *
- * 返回字节而不是 base64 JSON：体积不增加三分之一，浏览器自行管理缓存，前端取得后即可调用
- * `createObjectURL`。`/api/files/preview` 只接受工作区相对路径且不返回字节，
- * 无法访问工作区外的源文件。
- */
-async function serveRaw(url: URL, workspaceRoot: string): Promise<Response> {
-  const rel = url.searchParams.get('path')
-  if (!rel) return json({ error: 'invalid', message: '缺少要读取的路径' }, 422)
-  if (!isInlineImage(rel)) return json({ error: 'unsupported', message: '只能读取图片' }, 415)
+function missing() {
+  return json({ error: 'not_found', message: '附件或会话不存在' }, 404)
+}
 
-  const abs = resolveAttachmentPath(workspaceRoot, rel)
-  const info = await stat(abs).catch(() => null)
-  if (!info?.isFile()) return json({ error: 'not_found', message: '文件不存在' }, 404)
-  if (info.size > MAX_PREVIEW_BYTES)
+/** 本机桌面选择器的外部路径只供本机图片预览。另存为与远程读取共用归属校验。 */
+async function serveRaw(
+  req: Request,
+  q: URLSearchParams,
+  d: ApiRequestDeps,
+  id: ConversationId | null,
+  download: boolean,
+) {
+  const path = q.get('path')
+  if (!path) return json({ error: 'invalid', message: '缺少要读取的路径' }, 422)
+  if (!download && !isInlineImage(path))
+    return json({ error: 'unsupported', message: '只能读取图片' }, 415)
+  let abs: string
+  let size: number
+  if (id && (download || scopedAttachments(d.remoteClient))) {
+    const file = await scopedFile(d.workspaceRoot, id, path).catch((error) =>
+      treeFs.owns(d.workspaceRoot) ? treeFileError(error) : null,
+    )
+    if (file instanceof Response) return file
+    if (!file || workspaceOf(d.store, id)?.id !== d.workspaceId) return missing()
+    abs = file.source
+    size = file.size
+  } else {
+    abs = resolve(d.workspaceRoot, path)
+    const info = await stat(abs).catch(() => null)
+    if (!info?.isFile()) return missing()
+    size = info.size
+  }
+  if (!download && size > MAX_PREVIEW_BYTES)
     return json({ error: 'too_large', message: '文件超出预览大小上限' }, 413)
-
-  const file = Bun.file(abs)
-  return new Response(file, {
-    headers: {
-      'content-type': file.type || 'application/octet-stream',
-      // 附件内容按路径寻址且不会原地重命名，缓存一小时可避免切换会话时重复读取。
-      'cache-control': 'private, max-age=3600',
-    },
-  })
+  const headers = {
+    'content-type': download ? 'application/octet-stream' : mimeOf(abs),
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+    ...(download
+      ? {
+          'content-disposition': 'attachment',
+          'x-attachment-size': String(size),
+          'access-control-expose-headers': 'x-attachment-size',
+        }
+      : {}),
+  }
+  return treeFs.owns(abs)
+    ? treeResponse(abs, size, req, headers)
+    : new Response(Bun.file(abs), { headers })
 }

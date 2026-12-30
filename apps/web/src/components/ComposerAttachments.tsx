@@ -211,9 +211,15 @@ export function AttachButton(props: Pick<AttachmentIntake, 'takePaths' | 'takeFi
 function TransferChip(props: { job: Transfer; count: number }) {
   let picker!: HTMLInputElement
   return (
-    <span class="attach-chip busy" data-tip={props.job.error ?? props.job.name}>
-      <span class="truncate">{props.job.name}</span>
-      <Show when={props.job.error} fallback={`上传中 ${props.count}`}>
+    <span
+      class="attach-chip busy"
+      data-tip={props.job.error ? `${props.job.name}：${props.job.error}` : props.job.name}
+    >
+      <span class="attach-name truncate">{props.job.name}</span>
+      <Show
+        when={props.job.error}
+        fallback={<span class="attach-status">上传中 {props.count}</span>}
+      >
         <input
           ref={picker}
           type="file"
@@ -258,14 +264,14 @@ export function PendingAttachments(props: {
             <Show
               when={isInlineImage(a.path)}
               fallback={
-                <span class="attach-chip file" data-tip={a.path}>
+                <span class="attach-chip file" data-tip={a.name}>
                   <AttachmentThumb
                     path={a.path}
                     name={a.name}
                     box={20}
                     {...props.thumbProps(a.path)}
                   />
-                  <span class="truncate">{a.name}</span>
+                  <span class="attach-name truncate">{a.name}</span>
                   <button
                     class="attach-x"
                     type="button"
@@ -277,7 +283,7 @@ export function PendingAttachments(props: {
                 </span>
               }
             >
-              <span class="attach-image" data-tip={a.path}>
+              <span class="attach-image" data-tip={a.name}>
                 <AttachmentThumb
                   path={a.path}
                   name={a.name}

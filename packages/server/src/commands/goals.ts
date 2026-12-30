@@ -3,6 +3,7 @@
 import { deleteGoal } from '@qywork/store'
 import { resumeGoal, setGoal } from '../run-control.ts'
 import { handlers } from './handler.ts'
+import { messageOperator } from './operation.ts'
 import { reject, rejectChildConversation } from './reject.ts'
 
 export const goalCommands = handlers({
@@ -11,7 +12,12 @@ export const goalCommands = handlers({
       // 设立目标的唯一入口：模型没有 create_goal 工具。空正文等校验在账本中执行，
       // 此处只将拒绝理由原样返回。
       if (rejectChildConversation(deps, cmd.type, cmd.conversationId)) return
-      const result = setGoal(cmd.conversationId, cmd.objective, deps)
+      const result = setGoal(
+        cmd.conversationId,
+        cmd.objective,
+        deps,
+        messageOperator(cmd.entry, deps.ws.data),
+      )
       if (!result.ok) reject(deps.ws, cmd.type, 'conflict', result.message)
     },
   },
@@ -37,7 +43,7 @@ export const goalCommands = handlers({
       // 没有对应的 pause 指令：运行之后停止目标的方式是中断该会话（`conversation.interrupt`），
       // run 收尾时会将目标置回 paused。
       if (rejectChildConversation(deps, cmd.type, cmd.conversationId)) return
-      const result = resumeGoal(cmd.conversationId, deps)
+      const result = resumeGoal(cmd.conversationId, deps, messageOperator(cmd.entry, deps.ws.data))
       if (!result.ok) reject(deps.ws, cmd.type, 'conflict', result.message)
     },
   },

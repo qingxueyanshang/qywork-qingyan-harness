@@ -103,11 +103,16 @@ function topLevelPorts(
   runProvider: string | undefined,
   officePorts: Awaited<ReturnType<typeof officePortsOf>>,
   viewing: (previous: number) => FollowUp['viewing'] = () => undefined,
+  operator: () => FollowUp['operator'] = () => undefined,
 ): Ports {
+  function fromCurrentUser(item: FollowUp): FollowUp {
+    const source = operator()
+    return source ? { ...item, operator: source } : item
+  }
   // 子 agent 与后台命令的回执可能在本轮结束较长时间之后才到达，此时该 Session 已经 dispose：
   // 投递经由会话级路径，与用户发送消息使用同一个函数。
   const deliverReceipt = (followUp: FollowUp): void => {
-    void submitMessage(conversationId, followUp, deps).catch((err) => {
+    void submitMessage(conversationId, fromCurrentUser(followUp), deps).catch((err) => {
       deps.bus.publish(
         {
           type: 'run.error',
@@ -130,6 +135,7 @@ function topLevelPorts(
         workspaceRoot: ws.rootPath,
         conversationId,
         deliver: deliverReceipt,
+        operator,
         compact: (child, signal) => compactConversation(child, deps, { signal }),
       }),
     ),
@@ -150,7 +156,11 @@ function topLevelPorts(
     provide(
       ConversationPort,
       conversationPortOf(deps, conversationId, (to, text) =>
-        submitMessage(to, { id: crypto.randomUUID(), content: text, steer: false }, deps),
+        submitMessage(
+          to,
+          fromCurrentUser({ id: crypto.randomUUID(), content: text, steer: false }),
+          deps,
+        ),
       ),
     ),
     /*
@@ -284,7 +294,7 @@ export async function startRun(
   content: string,
   model: string | undefined,
   deps: Omit<CommandDeps, 'ws'>,
-  message?: Pick<FollowUp, 'id' | 'attachments' | 'viewing'>,
+  message?: Pick<FollowUp, 'id' | 'attachments' | 'viewing' | 'operator'>,
   source?: RoundSource,
 ): Promise<void> {
   /*
@@ -424,6 +434,7 @@ export async function startRun(
         })
       }
       const views: FollowUp['viewing'][] = source ? [] : [message?.viewing]
+      let operator = source?.kind === 'goal' ? source.arm.operator : message?.operator
       session = new Session({
         store: deps.store,
         config: deps.config,
@@ -437,12 +448,17 @@ export async function startRun(
           runProvider,
           await officePortsOf(deps),
           (previous) => views[views.length - 1 - previous],
+          () => operator,
         ),
         followUps: {
           takeSteered: (id) => {
             const taken = deps.runs.takeSteered(id)
             // 多条消息可能同时送达。没有文件的用户消息也占一位，防止错取上一条的文件。
-            for (const item of taken) if (!item.origin) views.push(item.viewing)
+            for (const item of taken) {
+              if (item.origin) continue
+              views.push(item.viewing)
+              operator = item.operator
+            }
             return taken
           },
           hasUserSteer: (id) => deps.runs.queueOf(id).some(isUserSteer),
@@ -450,6 +466,7 @@ export async function startRun(
       })
 
       for await (const ev of session.ask(content, conversationId, {
+        operator,
         ...(model ? { model } : {}),
         ...(message ? { clientRequestId: message.id } : {}),
         ...(message?.attachments?.length ? { attachments: message.attachments } : {}),
@@ -494,7 +511,11 @@ export async function startRun(
          */
         if (ev.type === 'goal') {
           if (ev.goal?.status === 'active') {
-            deps.runs.arm(conversationId, { goalId: ev.goal.id, revision: ev.goal.revision })
+            deps.runs.arm(conversationId, {
+              goalId: ev.goal.id,
+              revision: ev.goal.revision,
+              operator,
+            })
           } else {
             deps.runs.disarm(conversationId)
           }
@@ -767,7 +788,7 @@ async function fireGoalRound(
    */
   await startRun(conversationId, goalRoundPrompt(goal), undefined, deps, undefined, {
     kind: 'goal',
-    arm: { goalId: goal.id, revision: goal.revision },
+    arm: armed,
   })
 }
 
@@ -783,6 +804,7 @@ export function setGoal(
   conversationId: ConversationId,
   objective: string,
   deps: Omit<CommandDeps, 'ws'>,
+  operator?: FollowUp['operator'],
 ): { ok: true } | { ok: false; message: string } {
   // 启动一轮只检查 run：子 agent 运行中不阻止设立目标，新一轮与子 agent 并行，规则与发送消息相同。
   if (deps.runs.hasRun(conversationId)) {
@@ -805,7 +827,7 @@ export function setGoal(
     // 服务端再复制一份判定会形成两处可能不一致的规则。
     if (!written.ok) return { ok: false, message: written.message }
     publishGoal(deps, written.goal)
-    return resumeGoal(conversationId, deps)
+    return resumeGoal(conversationId, deps, operator)
   } catch (err) {
     abortGoalLoop(conversationId, deps, err)
     return { ok: false, message: err instanceof Error ? err.message : String(err) }
@@ -821,6 +843,7 @@ export function setGoal(
 export function resumeGoal(
   conversationId: ConversationId,
   deps: Omit<CommandDeps, 'ws'>,
+  operator?: FollowUp['operator'],
 ): { ok: true } | { ok: false; message: string } {
   if (deps.runs.hasRun(conversationId)) {
     return { ok: false, message: '该会话已有任务在执行' }
@@ -842,7 +865,7 @@ export function resumeGoal(
       publishGoal(deps, live)
     }
 
-    const arm: GoalArm = { goalId: live.id, revision: live.revision }
+    const arm: GoalArm = { goalId: live.id, revision: live.revision, operator }
     deps.runs.arm(conversationId, arm)
     queueGoalRound(conversationId, deps, arm)
     return { ok: true }

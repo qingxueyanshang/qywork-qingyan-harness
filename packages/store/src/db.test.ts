@@ -3,8 +3,23 @@ import { expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Store } from './db.ts'
+import { enableWal, Store } from './db.ts'
 import { MIGRATIONS, SCHEMA_VERSION } from './migrations/index.ts'
+
+test('安卓的 WAL 在事务提交时同步，桌面端仍使用 NORMAL', () => {
+  const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')!
+  const db = new Database(':memory:')
+  try {
+    for (const platform of ['android', 'win32']) {
+      Object.defineProperty(process, 'platform', { value: platform })
+      enableWal(db)
+      expect(db.query('PRAGMA synchronous').values()[0]?.[0]).toBe(platform === 'android' ? 2 : 1)
+    }
+  } finally {
+    Object.defineProperty(process, 'platform', descriptor)
+    db.close()
+  }
+})
 
 test('写事务在回调前取得写锁，不从读事务升级后直接返回 SQLITE_BUSY', () => {
   const dir = mkdtempSync(join(tmpdir(), 'qywork-store-tx-'))

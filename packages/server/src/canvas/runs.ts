@@ -3,7 +3,7 @@
  * 运行状态记在 `CanvasStates`，画布的写入经 `CanvasDocs`。
  */
 
-import { readFile, rm, stat } from 'node:fs/promises'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { mediaDurationOfFile } from '@qywork/agent'
 import { CLOUD_JOB_ID, taskPhase } from '@qywork/ai'
@@ -46,6 +46,7 @@ import {
   recordTask,
   resumeMedia,
   taskHeldElsewhere,
+  treeFs,
 } from '@qywork/tools'
 import { mediaSizeOf } from '../media-size.ts'
 import {
@@ -56,6 +57,7 @@ import {
   pickOf,
   sizeField,
 } from './docs.ts'
+import { fileInfo, readTextFile } from './files.ts'
 import {
   type CanvasStates,
   type CanvasTask,
@@ -246,8 +248,14 @@ export class CanvasRuns {
       try {
         for (const ws of workspaces) {
           // 删除失败的临时文件留待下次启动时再删除，不影响接续任务。
-          await this.sweepExports(ws.root).catch(() => {})
-          for (const path of await this.docs.list(ws.root)) {
+          if (!treeFs.owns(ws.root)) await this.sweepExports(ws.root).catch(() => {})
+          const paths = await this.docs.list(ws.root).catch((err: unknown) => {
+            if (!treeFs.owns(ws.root)) throw err
+            // 单个项目的授权失效不应阻断其余项目的恢复。
+            log.warn('canvas', `无法读取授权目录中的画布：${String(err)}`, { workspaceId: ws.id })
+            return []
+          })
+          for (const path of paths) {
             if (this.shutdown.aborted) return
             const view = await this.docs.read(ws.root, path).catch(() => null)
             if (!view) continue
@@ -369,7 +377,7 @@ export class CanvasRuns {
           () => false,
         )
       if (added) restored.push(version)
-      else await rm(join(root, record), { force: true })
+      else await this.removeTask(root, record, taskId)
     }
     return restored
   }
@@ -553,8 +561,8 @@ export class CanvasRuns {
       if (!file || file.endsWith(TASK_SUFFIX)) {
         throw new CanvasFailure(`「${displayNameOf(source)}」尚无结果`, 422)
       }
-      const info = await stat(join(ws.root, file)).catch(() => null)
-      if (!info?.isFile()) {
+      const info = await fileInfo(join(ws.root, file)).catch(() => null)
+      if (!info) {
         throw new CanvasFailure(`「${displayNameOf(source)}」的文件不存在：${file}`, 422)
       }
       sizes.set(file, info.size)
@@ -1082,6 +1090,16 @@ export class CanvasRuns {
     return ended(result?.ok ? 'ended' : entry.cancelled ? 'cancelled' : 'stopped', remote)
   }
 
+  /** 授权目录的删除可作用于整棵子树，只清理仍属于该任务的记录文件。 */
+  private async removeTask(root: string, record: string, taskId: string) {
+    const abs = join(root, record)
+    if (!treeFs.owns(abs)) return rm(abs, { force: true })
+    if ((await this.docs.readTask(root, record))?.taskId !== taskId) return
+    await treeFs.remove(abs).catch((err: NodeJS.ErrnoException) => {
+      if (err.code !== 'ENOENT') throw err
+    })
+  }
+
   /** 收尾：清除运行标记、记录失败、发送结束事件。`work` 抛出异常时同样记为失败，`done` 不会拒绝。 */
   private async settleRun(
     key: string,
@@ -1098,16 +1116,30 @@ export class CanvasRuns {
       result = { ok: false, message: (err as Error).message, pending: false }
     }
     const entry = this.states.running.get(key)
-    // 远端已撤销：删除任务记录，占位版本随后删除，卡片恢复到本次生成之前的状态，不记录失败。
-    if (!result.ok && entry?.cancelled && entry.task) {
-      await rm(join(ws.root, entry.task.record), { force: true })
-      if (entry.stop.signal.aborted) result = { ok: false, message: '已取消生成', pending: false }
+    // 只有确认记录已不存在才删除占位版本。工作区被撤权时保留原件与引用，仍须结束本地运行状态。
+    let hasRecord = false
+    if (!result.ok && entry) {
+      try {
+        if (entry.cancelled && entry.task) {
+          await this.removeTask(ws.root, entry.task.record, entry.task.taskId)
+          if (entry.stop.signal.aborted)
+            result = { ok: false, message: '已取消生成', pending: false }
+        }
+        if (entry.record) {
+          hasRecord = await this.isFile(ws.root, entry.record.path)
+          if (!hasRecord) entry.cards = await this.dropTask(ws.root, entry.record.path)
+        }
+      } catch (err) {
+        if (!treeFs.owns(ws.root)) throw err
+        hasRecord = result.pending || !!entry.task
+        result = { ...result, message: (err as Error).message, pending: hasRecord }
+      }
     }
     // 无回执时停止等待：远端仍可能完成。任务记录只在能取回时保留（`generateMedia`），已成功的结果照常保留。
     const stopped = !result.ok && !entry?.cancelled && entry?.stop.signal.aborted === true
     const unsent = stopped && entry.requestSent === false
     if (stopped) {
-      const pending = !!entry.record && (await this.isFile(ws.root, entry.record.path))
+      const pending = hasRecord
       result = {
         ok: false,
         message: unsent
@@ -1117,14 +1149,6 @@ export class CanvasRuns {
             : '已停止等待；远端结果未知',
         pending,
       }
-    }
-    /*
-     * 任务记录已不存在即没有可取回的结果（远端失败、撤销、停止等待时记录不能取回、提交之前被拒绝、记录已被删除）：
-     * 删除引用该记录的占位版本，它此刻所在的每张画布都删除。生成、取回、撤销与停止只在此处删除，不在各自的分支中另行处理。
-     * 判据是记录是否仍在，不是 `pending`：服务退出时等待被中止，记录能取回而结果不标为待取回，占位版本须留给启动恢复。
-     */
-    if (!result.ok && entry?.record && !(await this.isFile(ws.root, entry.record.path))) {
-      entry.cards = await this.dropTask(ws.root, entry.record.path)
     }
     const task = entry?.task
     const provider = facts.provider ?? task?.provider
@@ -1256,16 +1280,15 @@ export class CanvasRuns {
       }
     }
     if (shown && !failed.length) {
-      const outputs = await Promise.all(
-        paths.map(async (path) => {
-          const duration = mediaDurationOfFile(join(root, path))
-          return {
-            path,
-            ...sizeField(made.sizes.get(path)),
-            ...(duration === null ? {} : { duration }),
-          }
-        }),
-      )
+      const outputs = made.files.map((file) => {
+        const abs = join(root, file.path)
+        const duration = treeFs.owns(abs) ? (file.duration ?? null) : mediaDurationOfFile(abs)
+        return {
+          path: file.path,
+          ...sizeField(made.sizes.get(file.path)),
+          ...(duration === null ? {} : { duration }),
+        }
+      })
       const result: CanvasRunResult = {
         ok: true,
         outputs,
@@ -1322,7 +1345,7 @@ export class CanvasRuns {
     root: string,
     page: string | undefined,
   ): Promise<{ found: string[]; missing: string[] }> {
-    const html = page ? await readFile(join(root, page), 'utf8').catch(() => '') : ''
+    const html = page ? await readTextFile(join(root, page)).catch(() => '') : ''
     const found: string[] = []
     const missing: string[] = []
     for (const ref of artMediaRefs(html)) {
@@ -1334,9 +1357,12 @@ export class CanvasRuns {
   }
 
   private isFile(root: string, path: string): Promise<boolean> {
-    return stat(join(root, path)).then(
-      (s) => s.isFile(),
-      () => false,
+    return fileInfo(join(root, path)).then(
+      (info) => info !== null,
+      (err: NodeJS.ErrnoException) => {
+        if (treeFs.owns(root) && err.code !== 'ENOENT') throw err
+        return false
+      },
     )
   }
 

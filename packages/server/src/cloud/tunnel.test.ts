@@ -5,15 +5,18 @@
  */
 
 import { afterAll, afterEach, describe, expect, test } from 'bun:test'
-import { mkdtemp } from 'node:fs/promises'
+import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import {
+  BROWSER_VIEW_PATH,
   CLOUD_PROVIDER,
   decodeData,
   encodeData,
   type LogRecord,
+  NATIVE_BROWSER_PATH,
+  NATIVE_HOST_KEY_HEADER,
   setLogSink,
   TUNNEL_CLOSE,
   TUNNEL_CONNECTION_WINDOW,
@@ -24,9 +27,16 @@ import {
   type TunnelControl,
 } from '@qywork/core'
 import { loadConfig, type QyConfig, saveConfig } from '@qywork/runtime'
-import { ContentStore, contentPathFor, Store } from '@qywork/store'
+import {
+  ContentStore,
+  contentPathFor,
+  createConversation,
+  getConversation,
+  Store,
+} from '@qywork/store'
 import type { ServerWebSocket } from 'bun'
 import { EventBus } from '../bus.ts'
+import { Pairing } from '../pairing.ts'
 import { serve } from '../server.ts'
 import { RemoteAccess } from './remote.ts'
 import { watchRequestProgress } from './request-progress.ts'
@@ -169,6 +179,34 @@ class FakeCloud {
     return { status: head.status, headers: head.headers, body: Buffer.concat(chunks) }
   }
 
+  sendJson(sid: number, frame: unknown): void {
+    this.ws?.send(
+      encodeData(TUNNEL_DATA.text, sid, new TextEncoder().encode(JSON.stringify(frame))),
+    )
+  }
+
+  async readJson(sid: number, type: string) {
+    return this.next((r) => {
+      if (!('data' in r) || r.data.sid !== sid) return
+      const frame = JSON.parse(new TextDecoder().decode(r.data.payload))
+      if (frame.type === type) return frame
+    })
+  }
+
+  async stream(token: string, type = 'hello.ok'): Promise<number> {
+    const sid = this.newSid()
+    this.send({
+      type: 'ws.open',
+      sid,
+      path: '/stream?origin=desktop',
+      headers: [['origin', 'http://localhost']],
+    })
+    await this.control('ws.accept', sid)
+    this.sendJson(sid, { type: 'hello', token, origin: 'desktop' })
+    await this.readJson(sid, type)
+    return sid
+  }
+
   newSid(): number {
     return this.sid++
   }
@@ -226,13 +264,13 @@ describe('隧道客户端', () => {
   /** 本机 WebSocket 服务上已关闭的连接数。 */
   let localClosed = 0
 
-  const start = (pairing = { token: 'tok', deviceName: '电脑' }) => {
+  const start = (pairing = new Pairing()) => {
     statuses.length = 0
     client = new TunnelClient({
       apiOrigin: cloud.origin,
       key: 'qyd_key',
       localPort: local.port ?? 0,
-      pairing: () => pairing,
+      pairing,
       onStatus: (s) => statuses.push(s),
       backoffMs: () => 20,
     })
@@ -259,6 +297,7 @@ describe('隧道客户端', () => {
       protocol: TUNNEL_PROTOCOL_VERSION,
       key: 'qyd_key',
       remote: true,
+      scopedPairing: true,
       window: TUNNEL_STREAM_WINDOW,
       connectionWindow: TUNNEL_CONNECTION_WINDOW,
     } as never)
@@ -343,7 +382,7 @@ describe('隧道客户端', () => {
         apiOrigin: cloud.origin,
         key: 'qyd_key',
         localPort: local.port ?? 0,
-        pairing: () => ({ token: 'tok', deviceName: '电脑' }),
+        pairing: new Pairing(),
         onStatus: (s) => statuses.push(s),
         backoffMs: () => 20,
         slowRequestMs: 0,
@@ -392,16 +431,62 @@ describe('隧道客户端', () => {
     }
   })
 
-  test('应答 pair.request：返回当前进程的令牌与设备名', async () => {
-    const c = start({ token: 'process-token', deviceName: '我的电脑' })
+  test('逐次签发独立远程令牌，按来源撤销，普通断线重连不撤销其余令牌', async () => {
+    const pairing = new Pairing({ token: 'process-token', deviceName: '电脑' })
+    const c = start(pairing)
     await until(() => c.status.state === 'online')
     cloud.send({ type: 'pair.request', rid: 'r1' })
-    expect(await cloud.control('pair.reply')).toEqual({
-      type: 'pair.reply',
-      rid: 'r1',
-      token: 'process-token',
-      deviceName: '我的电脑',
+    const first = await cloud.control('pair.reply')
+    expect(first).toMatchObject({ rid: 'r1', deviceName: '电脑' })
+    expect(first.token).not.toBe(pairing.token)
+    expect(pairing.verify(first.token)).toBe(false)
+    expect(pairing.verify(first.token, true)).toBe(true)
+    cloud.send({ type: 'pair.request', rid: 'r2' })
+    const second = await cloud.control('pair.reply')
+    expect(second.token).not.toBe(first.token)
+    cloud.send({ type: 'pair.revoke', token: first.token })
+    await until(() => !pairing.verify(first.token, true))
+    cloud.ws?.terminate()
+    await until(() => statuses.length >= 3)
+    expect(pairing.verify(second.token, true)).toBe(true)
+    cloud.ws?.close(TUNNEL_CLOSE.accountBanned)
+    await until(() => !pairing.verify(second.token, true))
+    expect(pairing.verify(pairing.token)).toBe(true)
+  })
+
+  test('设备密钥变更时已发放的凭据全部失效，重复同步不影响已打开的设备', async () => {
+    const pairing = new Pairing()
+    const profile = {
+      kind: 'anthropic_messages' as const,
+      apiKey: 'qyd_a',
+      baseUrl: cloud.origin,
+      models: {},
+    }
+    const access = new RemoteAccess({
+      config: { providers: { [CLOUD_PROVIDER]: profile }, remote: true },
+      origin: cloud.origin,
+      tunnel: true,
+      listener: { start: () => local.port ?? 0, stop: () => {} },
+      pairing,
+      onRevoked: async () => {},
     })
+    try {
+      access.sync()
+      await until(() => access.snapshot().tunnel?.state === 'online')
+      cloud.send({ type: 'pair.request', rid: 'a' })
+      const { token } = await cloud.control('pair.reply')
+      access.sync()
+      access.reconnect()
+      expect(pairing.verify(token, true)).toBe(true)
+      profile.apiKey = 'qyd_b'
+      access.sync()
+      expect(pairing.verify(token, true)).toBe(false)
+      await until(() => access.snapshot().tunnel?.state === 'online')
+      expect(cloud.hellos.at(-1)?.key).toBe('qyd_b')
+      expect(pairing.verify(token, true)).toBe(false)
+    } finally {
+      access.stop()
+    }
   })
 
   test('隧道意外中断时自动重连，不将暂时离线报告为明确的错误', async () => {
@@ -462,7 +547,7 @@ describe('隧道客户端', () => {
       apiOrigin: cloud.origin,
       key: 'qyd_key',
       localPort: null,
-      pairing: () => ({ token: 'tok', deviceName: '电脑' }),
+      pairing: new Pairing(),
       onStatus: (status) => {
         if (status.state !== 'online') tracking.disconnected()
       },
@@ -550,7 +635,7 @@ describe('隧道客户端', () => {
       origin: cloud.origin,
       tunnel: true,
       listener: { start: () => local.port ?? 0, stop: () => {} },
-      pairing: () => ({ token: 'tok', deviceName: '电脑' }),
+      pairing: new Pairing(),
       onRevoked: async () => {},
       onPushChannel: (online) => channel.push(online),
       onPush: (type) => pushes.push(type),
@@ -595,7 +680,7 @@ describe('隧道客户端', () => {
         },
         stop: () => {},
       },
-      pairing: () => ({ token: 'tok', deviceName: '电脑' }),
+      pairing: new Pairing(),
       onRevoked: async () => {},
       onPushChannel: (online) => channel.push(online),
       onPush: (type) => pushes.push(type),
@@ -627,18 +712,18 @@ describe('隧道客户端', () => {
 
       access.notify('run.finished', 'cv_1', '标题')
       cloud.send({ type: 'pair.request', rid: 'after-notify' })
-      // 控制帧按顺序上送：pair.reply 之前没有 notify，说明通知未发送。
+      const sid = cloud.newSid()
+      cloud.send({ type: 'ws.open', sid, path: '/stream', headers: [] })
+      // 关闭监听时不签发配对令牌，也不发送通知。
       const first = await cloud.next((r) =>
         'control' in r &&
         (r.control.type === 'notify' ||
-          (r.control.type === 'pair.reply' && r.control.rid === 'after-notify'))
+          r.control.type === 'pair.reply' ||
+          (r.control.type === 'close' && r.control.sid === sid))
           ? r.control
           : undefined,
       )
-      expect(first).toMatchObject({
-        type: 'pair.reply',
-        rid: 'after-notify',
-      })
+      expect(first).toEqual({ type: 'close', sid })
     } finally {
       access.stop()
     }
@@ -665,7 +750,7 @@ describe('隧道客户端', () => {
       origin: cloud.origin,
       tunnel: true,
       listener: { start: () => local.port ?? 0, stop: () => {} },
-      pairing: () => ({ token: 'tok', deviceName: '电脑' }),
+      pairing: new Pairing(),
       onRevoked: async () => {
         attempts++
         throw new Error('注入的配置写入失败')
@@ -685,6 +770,89 @@ describe('隧道客户端', () => {
     }
   })
 })
+
+/** 由本机宿主登记页面。隧道中只有正确项目和临时令牌的查看连接可以接收画面。 */
+async function checkBrowserRevoke(
+  cloud: FakeCloud,
+  handle: ReturnType<typeof serve>,
+  workspaceId: string,
+) {
+  const seen = new Set<string>()
+  const devtools = Bun.serve<undefined>({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(req, srv) {
+      if (new URL(req.url).pathname === '/json/version')
+        return Response.json({
+          webSocketDebuggerUrl: `ws://127.0.0.1:${srv.port}/devtools/browser/x`,
+        })
+      return srv.upgrade(req) ? undefined : new Response('bad request', { status: 400 })
+    },
+    websocket: {
+      message(socket, raw) {
+        const { id, method } = JSON.parse(String(raw))
+        seen.add(method)
+        const results: Record<string, unknown> = {
+          'Target.getTargets': { targetInfos: [{ targetId: 'page', type: 'page' }] },
+          'Target.attachToTarget': { sessionId: 'ss_1' },
+          'Runtime.evaluate': { result: { value: 'marker' } },
+          'Page.getResourceTree': { frameTree: { frame: { url: 'https://example.com' } } },
+        }
+        socket.send(JSON.stringify({ id, result: results[method] ?? {} }))
+      },
+    },
+  })
+  const host = new WebSocket(`ws://127.0.0.1:${handle.port}${NATIVE_BROWSER_PATH}`, {
+    headers: { [NATIVE_HOST_KEY_HEADER]: 'host-key' },
+  })
+  try {
+    await until(() => host.readyState === WebSocket.OPEN)
+    host.send(
+      JSON.stringify({
+        type: 'host.ready',
+        hostInstanceId: 'fixture',
+        connectionEpoch: 1,
+        platform: 'windows',
+        presentation: 'embedded',
+        runtimeVersion: '152',
+        debugPort: devtools.port,
+        tabs: [
+          {
+            tabId: 'view',
+            url: 'https://example.com',
+            title: 'page',
+            workspaceId,
+            conversationId: null,
+            marker: 'marker',
+            controlled: false,
+            hidden: false,
+          },
+        ],
+      }),
+    )
+    await until(() => handle.browser?.available() === true)
+    cloud.send({ type: 'pair.request', rid: 'browser' })
+    const { token } = await cloud.control('pair.reply')
+    const view = (id: string, t: string) => `${BROWSER_VIEW_PATH}?tabId=view&token=${t}&ws=${id}`
+    expect((await cloud.request('GET', view(workspaceId, handle.token))).status).toBe(401)
+    expect((await cloud.request('GET', view('other', token))).status).toBe(404)
+    expect((await fetch(`http://127.0.0.1:${handle.port}${view(workspaceId, token)}`)).status).toBe(
+      401,
+    )
+    const sid = cloud.newSid()
+    cloud.send({ type: 'ws.open', sid, path: view(workspaceId, token), headers: [] })
+    await cloud.control('ws.accept', sid)
+    await until(() => seen.has('Page.setInterceptFileChooserDialog'))
+    expect(seen.has('Fetch.enable')).toBe(true)
+    cloud.send({ type: 'pair.revoke', token })
+    expect((await cloud.control('close', sid)).code).toBe(4401)
+    expect((await cloud.request('GET', view(workspaceId, token))).status).toBe(401)
+    expect(host.readyState).toBe(WebSocket.OPEN)
+  } finally {
+    host.close()
+    await devtools.stop(true)
+  }
+}
 
 describe('远程访问经 serve() 装配', () => {
   const cloud = new FakeCloud()
@@ -752,6 +920,7 @@ describe('远程访问经 serve() 装配', () => {
       port: 0,
       host: '127.0.0.1',
       updateHostKey: 'update-key',
+      hostKey: 'host-key',
       remote: true,
     })
     await until(() => handle?.remote.snapshot().tunnel?.state === 'online')
@@ -766,8 +935,11 @@ describe('远程访问经 serve() 装配', () => {
 
     cloud.send({ type: 'pair.request', rid: 'r' })
     const { token } = await cloud.control('pair.reply')
-    expect(token).toBe(handle.token)
-    const authed = await cloud.request('GET', '/api/workspace', [
+    expect(token).not.toBe(handle.token)
+    const directory = await cloud.request('GET', `/api/workspaces?token=${token}`)
+    const { workspaces } = JSON.parse(Buffer.from(directory.body).toString())
+    const ws = workspaces[0].id
+    const authed = await cloud.request('GET', `/api/workspace?ws=${ws}`, [
       ['authorization', `Bearer ${token}`],
     ])
     expect(authed.status).toBe(200)
@@ -776,23 +948,137 @@ describe('远程访问经 serve() 装配', () => {
     const header = (r: { headers: [string, string][] }, name: string) =>
       r.headers.find(([k]) => k.toLowerCase() === name)?.[1] ?? null
     const bearer: [string, string] = ['authorization', `Bearer ${token}`]
-    const plain = await cloud.request('GET', '/api/tools', [bearer])
+    const fakeOrigin: [string, string] = ['origin', 'http://tauri.localhost']
+    const options = await cloud.request('OPTIONS', '/api/attachments', [
+      fakeOrigin,
+      ['access-control-request-headers', 'authorization,x-attachment-name'],
+    ])
+    expect(options.status).toBe(204)
+    expect(header(options, 'access-control-allow-headers')).toContain('x-attachment-name')
+    expect(header(authed, 'access-control-allow-origin')).toBe('*')
+    expect(
+      (await cloud.request('GET', `/api/workspaces?token=${handle.token}`, [fakeOrigin])).status,
+    ).toBe(401)
+    expect(
+      (await fetch(`http://127.0.0.1:${handle.port}/api/workspaces?token=${token}`)).status,
+    ).toBe(401)
+    for (const [method, path] of [
+      ['GET', 'cloud/devices'],
+      ['POST', 'cloud/devices/c/open'],
+      ['POST', 'cloud/login'],
+      ['POST', 'cloud/logout'],
+      ['POST', 'cloud/verify'],
+      ['POST', 'cloud/register'],
+      ['POST', 'pairing/reconnect'],
+      ['POST', 'pairing/remote'],
+      ['GET', 'pairing'],
+      ['GET', 'render/next'],
+      ['POST', 'canvas/import'],
+      ['POST', 'mcp/import'],
+      ['POST', 'skills/import'],
+      ['POST', 'plugins/install'],
+      ['POST', 'plugins/sample/call'],
+    ] as const) {
+      const denied = await cloud.request(method, `/api/${path}?origin=desktop&ws=${ws}`, [
+        bearer,
+        fakeOrigin,
+      ])
+      expect(denied.status).toBe(403)
+      expect(header(denied, 'access-control-allow-origin')).toBe('*')
+    }
+    expect((await cloud.request('GET', `/api/files/raw?path=owner.txt`, [bearer])).status).toBe(404)
+    const path = `/api/config?ws=${ws}`
+    const reply = await cloud.request('GET', path, [bearer])
+    expect(reply.status).toBe(200)
+    const text = Buffer.from(reply.body).toString()
+    expect(text).not.toContain('qyd_device')
+    const { config: edit, version: baseVersion } = JSON.parse(text)
+    edit.providers[CLOUD_PROVIDER].models['claude-sonnet-5-5'].effort = 'high'
+    const save = () =>
+      cloud.request(
+        'PUT',
+        path,
+        [bearer],
+        Buffer.from(JSON.stringify({ config: edit, baseVersion })),
+      )
+    edit.remote = false
+    expect((await save()).status).toBe(403)
+    edit.remote = true
+    expect((await save()).status).toBe(200)
+    expect((await save()).status).toBe(409)
+    expect((await loadConfig()).providers[CLOUD_PROVIDER]).toMatchObject({
+      apiKey: 'qyd_device',
+      models: { 'claude-sonnet-5-5': { effort: 'high' } },
+    })
+    for (const page of ['team/raw', 'schedules', 'memory', 'skills', 'mcp', 'plugins', 'usage']) {
+      expect((await cloud.request('GET', `/api/${page}?ws=${ws}`, [bearer])).status).toBe(200)
+    }
+    const plain = await cloud.request('GET', `/api/tools?ws=${ws}`, [bearer])
     expect(header(plain, 'content-encoding')).toBeNull()
     expect(plain.body.length).toBeGreaterThan(1024)
-    const packed = await cloud.request('GET', '/api/tools', [bearer, ['accept-encoding', 'gzip']])
+    const packed = await cloud.request('GET', `/api/tools?ws=${ws}`, [
+      bearer,
+      ['accept-encoding', 'gzip'],
+    ])
     expect(header(packed, 'content-encoding')).toBe('gzip')
     expect(packed.body.length).toBeLessThan(plain.body.length)
     expect(Buffer.from(gunzipSync(packed.body)).equals(Buffer.from(plain.body))).toBe(true)
     const etag = header(packed, 'etag')
     expect(etag).toBe(header(plain, 'etag'))
     expect(header(packed, 'cache-control')).toBe('private, no-cache')
-    const unchanged = await cloud.request('GET', '/api/tools', [
+    const unchanged = await cloud.request('GET', `/api/tools?ws=${ws}`, [
       bearer,
       ['accept-encoding', 'gzip'],
       ['if-none-match', etag ?? ''],
     ])
     expect(unchanged.status).toBe(304)
     expect(unchanged.body.length).toBe(0)
+
+    const local = new WebSocket(`ws://127.0.0.1:${handle.port}/stream?origin=mobile`)
+    const first = await new Promise<string>((resolve, reject) => {
+      local.onopen = () => local.send(JSON.stringify({ type: 'hello', token, origin: 'mobile' }))
+      local.onmessage = (event) => resolve(JSON.parse(event.data).type)
+      local.onclose = () => reject(new Error('本机连接未返回握手结果'))
+    })
+    expect(first).toBe('hello.err')
+    // 同一来源多个存量连接一起撤销，其他来源与本机不受影响。
+    const one = await cloud.stream(token)
+    const two = await cloud.stream(token)
+    cloud.send({ type: 'pair.request', rid: 'other' })
+    const other = await cloud.control('pair.reply')
+    const kept = await cloud.stream(other.token)
+    await checkBrowserRevoke(cloud, handle, ws)
+    const mediaPath = `/api/files/raw?ws=${ws}&path=clip.bin&v=1&token=${token}`
+    await writeFile(join(dir, 'clip.bin'), new Uint8Array(TUNNEL_WINDOW * 2))
+    const download = cloud.newSid()
+    cloud.send({ type: 'http.open', sid: download, path: mediaPath, method: 'GET', headers: [] })
+    cloud.send({ type: 'end', sid: download })
+    const head = await cloud.control('http.head', download)
+    expect(head.status).toBe(200)
+    expect(header(head, 'cache-control')).toBe('no-store')
+    cloud.send({ type: 'pair.revoke', token })
+    await cloud.control('close', download)
+    expect((await cloud.request('GET', mediaPath)).status).toBe(401)
+    expect((await cloud.control('close', one)).code).toBe(4401)
+    expect((await cloud.control('close', two)).code).toBe(4401)
+    expect((await cloud.request('GET', '/api/workspaces', [bearer])).status).toBe(401)
+    expect((await cloud.request('GET', `/api/workspaces?token=${other.token}`)).status).toBe(200)
+    cloud.sendJson(kept, { type: 'conversation.setMode', conversationId: 'cv_a', mode: 'full' })
+    expect(await cloud.readJson(kept, 'command.rejected')).toMatchObject({
+      reason: 'invalid_payload',
+    })
+    const cv = createConversation(store, {
+      workspaceId: ws,
+      provider: CLOUD_PROVIDER,
+      model: 'claude-sonnet-5-5',
+      mode: 'auto',
+    })
+    for (const mode of ['full', 'auto'] as const) {
+      cloud.sendJson(kept, { type: 'conversation.setMode', conversationId: cv.id, mode })
+      await until(() => getConversation(store!, cv.id)?.mode === mode)
+    }
+    await cloud.stream(token, 'hello.err')
+    await cloud.stream(handle.token, 'hello.err')
 
     // 另一个进程接管了隧道：状态为 replaced，重新连接后恢复在线。
     const base = `http://127.0.0.1:${handle.port}`
@@ -803,6 +1089,10 @@ describe('远程访问经 serve() 装配', () => {
     expect(again.status).toBe(200)
     await until(() => handle?.remote.snapshot().tunnel?.state === 'online')
 
+    expect((await cloud.request('GET', `/api/workspaces?token=${other.token}`)).status).toBe(401)
+    cloud.send({ type: 'pair.request', rid: 'before-disable' })
+    const before = await cloud.control('pair.reply')
+    await cloud.stream(before.token)
     // 关闭开关：隧道以 remote 为 false 重新连接（仍是推送通道），开关写入配置，设备页面的请求不再转发。
     const off = await fetch(`${base}/api/pairing/remote`, {
       method: 'POST',
@@ -829,6 +1119,8 @@ describe('远程访问经 serve() 装配', () => {
       body: JSON.stringify({ enabled: true }),
     })
     await until(() => cloud.hellos.at(-1)?.remote === true && cloud.ws !== null)
+    expect((await cloud.request('GET', `/api/workspaces?token=${before.token}`)).status).toBe(401)
+    expect((await fetch(`${base}/api/workspace`, { headers: auth })).status).toBe(200)
     cloud.ws?.close(TUNNEL_CLOSE.deviceRevoked)
     await until(() => handle?.remote.snapshot().available === false)
     const saved = await loadConfig()

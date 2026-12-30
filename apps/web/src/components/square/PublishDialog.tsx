@@ -2,6 +2,7 @@ import type { SquareKind } from '@qywork/core'
 import { For, type JSX, Match, onCleanup, onMount, Show, Switch } from 'solid-js'
 import { closeOnBack } from '../../lib/back-stack.ts'
 import { loaded } from '../../lib/resource.ts'
+import { targetFeatures } from '../../lib/store/devices.ts'
 import { explainApiError } from '../../lib/store/index.ts'
 import {
   cancelSquarePublish,
@@ -90,7 +91,9 @@ export function PublishDialog(props: {
     dialog.close()
   })
 
-  const workHits = () => [...ctrl.media.hits(), ...ctrl.decks.hits()]
+  const workHits = () =>
+    targetFeatures().office ? [...ctrl.media.hits(), ...ctrl.decks.hits()] : ctrl.media.hits()
+  const workTypes = () => (targetFeatures().office ? '图片、视频或 PPTX' : '图片或视频')
 
   return (
     <dialog
@@ -159,7 +162,7 @@ export function PublishDialog(props: {
                       <input
                         type="search"
                         aria-label="搜索文件"
-                        placeholder="搜索工作区中的图片、视频或 PPTX"
+                        placeholder={`搜索工作区中的${workTypes()}`}
                         spellcheck={false}
                         onInput={(e) => {
                           ctrl.pickSource('')
@@ -175,7 +178,7 @@ export function PublishDialog(props: {
                             label={
                               ctrl.workQuery().trim()
                                 ? '未找到匹配的作品文件'
-                                : '工作区暂无图片、视频或 PPTX 文件'
+                                : `工作区暂无${workTypes()}文件`
                             }
                           />
                         </Show>

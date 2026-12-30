@@ -2,11 +2,12 @@
  * 客户端到服务端的指令协议，以及连接握手。
  *
  * 桌面 WebView 与手机浏览器发送同一组指令，服务端不按来源分支业务逻辑；
- * 只有 `origin` 字段用于审计以及「由哪一端批准了权限」等跨端提示。
+ * 握手的 origin 供审计，消息的 entry 描述本次操作入口；两者均不参与鉴权。
  */
 
 import type { ConversationId, GoalId } from '../domain/ids.ts'
 import type { Attachment, FollowUp, PermissionMode } from '../domain/model.ts'
+import type { DeviceFeatures } from './device-features.ts'
 import type { SharedPanelTab } from './events.ts'
 import type { BrowserPresentation, BrowserUnavailableReason } from './native-browser.ts'
 import type { DesktopGrant } from './native-desktop.ts'
@@ -98,11 +99,12 @@ export interface HelloOkFrame {
 }
 
 export interface ServerCapabilities {
-  /** 宿主不支持执行外部程序时，关闭相应工具与安装入口。 */
+  /** 执行端的平台支持范围，不代表某个程序已安装或已经获得系统授权。 */
+  features?: DeviceFeatures
+  /** 未识别分项能力的客户端仍按此字段关闭外部程序入口。 */
   hostTools?: boolean
   // 不要在此添加无人读取的布尔值：声明一个没有消费者的能力位等于没有声明。
-  // `git` 与 `fileWatch` 均不应加入：git 面板依据 `/api/git/status` 的返回判断，
-  // 全仓也没有文件监视器。
+  // git 面板依据 `/api/git/status` 的返回判断仓库状态；平台支持不代表该项目是仓库。
   //
   // 终端能力（`pty`）同样不在此声明：PTY 在桌面外壳的 Rust 侧
   // （`apps/desktop/src-tauri/src/terminal.rs`），服务端不参与，
@@ -252,7 +254,12 @@ export type ClientCommand =
   | CommandStopCommand
   | SubagentStopCommand
 
-export interface SendMessageCommand {
+interface UserEntry {
+  /** 不含设备标识、路径或凭据。未声明时不能按执行端推断发送端。 */
+  entry?: NonNullable<FollowUp['operator']>['entry']
+}
+
+export interface SendMessageCommand extends UserEntry {
   type: 'message.send'
   /** 幂等键。同一 (conversationId, clientRequestId) 重复发送不会启动两个 run。 */
   clientRequestId: string
@@ -363,7 +370,7 @@ export interface CompactCommand {
  * （`conversation.interrupt`），run 收尾时会将目标置回 `paused` 并清除自动继续标记；
  * 再增加一条指令等于为同一操作提供第二个入口。
  */
-export interface GoalResumeCommand {
+export interface GoalResumeCommand extends UserEntry {
   type: 'goal.resume'
   conversationId: ConversationId
 }
@@ -380,7 +387,7 @@ export interface GoalResumeCommand {
  * 只有 `objective` 一个参数：该循环没有轮数上限（见 `Goal` 的注释），
  * 退出条件是模型自检与用户点击停止，因此无需用户填写第二个数值。
  */
-export interface GoalSetCommand {
+export interface GoalSetCommand extends UserEntry {
   type: 'goal.set'
   conversationId: ConversationId
   /** 目标内容。空字符串由服务端拒绝，不静默忽略。 */

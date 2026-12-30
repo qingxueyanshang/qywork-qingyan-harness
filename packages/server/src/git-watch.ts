@@ -17,6 +17,7 @@
 
 import { existsSync, type FSWatcher, watch } from 'node:fs'
 import { join } from 'node:path'
+import { deviceFeatures } from '@qywork/core'
 import type { QyConfig } from '@qywork/runtime'
 import { mostRecentWorkspace, type Store } from '@qywork/store'
 import type { EventBus } from './bus.ts'
@@ -108,6 +109,7 @@ export function createGitWatch(store: Store, bus: EventBus, config: QyConfig): G
   }
 
   const retarget = () => {
+    if (!deviceFeatures(process.platform).git) return
     const recent = mostRecentWorkspace(store)
     if (!recent || recent.rootPath === root) return
     root = recent.rootPath

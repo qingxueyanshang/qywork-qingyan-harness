@@ -24,6 +24,8 @@ import type { RenderQueue } from '../render/queue.ts'
 import type { RunManager } from '../runs.ts'
 
 export interface ApiDeps {
+  /** 仅由实际接收请求的监听器决定，不采信客户端提交的字段。 */
+  remoteClient: boolean
   store: Store
   config: QyConfig
   bus: EventBus
@@ -82,6 +84,7 @@ export interface ApiDeps {
   closeBrowserPages(conversationId: ConversationId): Promise<void>
   /** 桌面外壳以外的客户端新建、关闭与导航内置浏览器的页面（`/api/browser/pages`）；没有宿主凭据时为 null。 */
   browserPages: BrowserPages | null
+  remotePages?(workspaceId: string, root: string): BrowserPages
   /** 请求浏览器宿主重新查找浏览器并重启（运行环境安装专用 Chromium 之后）；没有宿主凭据时为 null。 */
   restartBrowser: (() => Promise<void>) | null
   /** Office 执行程序的宿主。「运行环境」中 Python 与文档库两行读取它的探测结果。 */
@@ -94,7 +97,7 @@ export interface ApiDeps {
  * 处理器可见的依赖 = `ApiDeps` + 本次请求所指的项目。
  *
  * 两个字段由派发器按 `?ws=<workspaceId>` 实时解析（见 `api/index.ts`），
- * 未带参数时回退到最近打开的项目。它们不是进程常量：进程常量会使一个进程只能服务
+ * 本机未带参数时回退到最近打开的项目。它们不是进程常量：进程常量会使一个进程只能服务
  * 一个项目，切换项目必须重启。
  */
 export interface ApiRequestDeps extends ApiDeps {

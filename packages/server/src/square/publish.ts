@@ -11,7 +11,7 @@
  * - 画布不含生成记录与待取回的版本（`.task.json`）。
  */
 
-import { readdir, readFile, rm } from 'node:fs/promises'
+import { readdir, rm } from 'node:fs/promises'
 import { extname, join, relative, sep } from 'node:path'
 import { type MultipartField, multipartBody, UPLOAD_IDLE_MS } from '@qywork/ai'
 import {
@@ -57,7 +57,9 @@ import {
   resolveInWorkspace,
   scanAllSkills,
   scopeRoots,
+  treeFs,
 } from '@qywork/tools'
+import { readTextFile } from '../canvas/files.ts'
 import type { CloudAccount } from '../cloud/account.ts'
 import { scaleImageBytes } from '../media-jobs.ts'
 
@@ -87,10 +89,17 @@ export interface PublishContext {
   office: OfficeHost | undefined
 }
 
-/** 打包得到的文件：磁盘上的文件（`Bun.file`），或打包时生成的内容（定义文件、封面）。 */
+/** 授权目录的素材预检只取大小。提交时由宿主交接原件，不能以授权标识读取私有目录。 */
 interface PackedFile {
   path: string
-  file: Blob
+  file: Blob | { treePath: string; size: number }
+}
+
+async function projectMedia(abs: string): Promise<PackedFile['file']> {
+  if (!treeFs.owns(abs)) return Bun.file(abs)
+  const entry = await treeFs.stat(abs)
+  if (entry.kind !== 'file') throw new Error('素材不是文件')
+  return { treePath: abs, size: entry.size }
 }
 
 /** `cleanup` 删除打包时生成的临时文件，在上传结束之后调用。 */
@@ -185,7 +194,7 @@ const PACKERS: Packers = {
     const abs = await resolveInWorkspace(ctx.workspaceRoot, src.path, { mustExist: true })
     const ext = extname(abs).toLowerCase()
     const meta = { ...(src.prompt?.trim() ? { prompt: src.prompt } : {}) }
-    const file = Bun.file(abs)
+    const file = await projectMedia(abs)
     if (IMAGE_EXT.has(ext)) {
       const cover = input.cover ? packCover(input.cover, '封面') : null
       if (cover && 'ok' in cover) return cover
@@ -360,7 +369,7 @@ async function collectCanvasFiles(
     () => null,
   )
   if (!abs) return fail(`画布文件不存在：${canvasPath}`)
-  const parsed = parseCanvas(await readFile(abs, 'utf8'))
+  const parsed = parseCanvas(await readTextFile(abs))
   if (!parsed.ok) return fail(parsed.error)
   const { runs: _runs, ...rest } = parsed.doc
   const doc: CanvasDoc = {
@@ -381,7 +390,7 @@ async function collectCanvasFiles(
   for (const ref of [...refs]) {
     if (!ref.toLowerCase().endsWith('.html')) continue
     const page = await resolveInWorkspace(workspaceRoot, ref, { mustExist: true }).catch(() => null)
-    const html = page ? await readFile(page, 'utf8').catch(() => null) : null
+    const html = page ? await readTextFile(page).catch(() => null) : null
     if (html === null) continue
     for (const rel of artMediaRefs(html)) {
       const target = resolveArtRef(ref, rel)
@@ -392,7 +401,7 @@ async function collectCanvasFiles(
   for (const ref of refs) {
     const file = await resolveInWorkspace(workspaceRoot, ref, { mustExist: true }).catch(() => null)
     if (!file) return fail(`画布引用的文件不存在：${ref}`)
-    files.push({ path: `files/${ref}`, file: Bun.file(file) })
+    files.push({ path: `files/${ref}`, file: await projectMedia(file) })
   }
   const images = primaryRefs.filter((r) => IMAGE_EXT.has(extname(r).toLowerCase()))
   return { ok: true, files, images }
@@ -425,7 +434,7 @@ export async function inspectPublishSource(
       }).catch(() => null)
       if (!abs) return fail(`作品文件不存在：${source.path}`)
       const ext = extname(abs).toLowerCase()
-      const file = Bun.file(abs)
+      const file = await projectMedia(abs)
       if (IMAGE_EXT.has(ext)) {
         if (file.size > SQUARE_LIMITS.image) {
           return fail(`图片超过 ${SQUARE_LIMITS.image / 1024 / 1024} MB`)
@@ -606,11 +615,18 @@ async function upload(
   input: PublishInput,
   ctx: PublishContext,
   meta: unknown,
-  files: readonly PackedFile[],
+  packed: readonly PackedFile[],
   icon: Uint8Array | null,
   opts?: PublishOptions,
 ): Promise<PublishResult> {
   const kind = input.source.kind
+  await using transfer = new AsyncDisposableStack()
+  const files: { path: string; file: Blob }[] = []
+  for (const { path, file } of packed) {
+    opts?.signal?.throwIfAborted()
+    const blob = 'treePath' in file ? Bun.file(await treeFs.stage(file.treePath, transfer)) : file
+    files.push({ path, file: blob })
+  }
   const snapshot = await Promise.all(
     files.map(async (f) => ({
       path: f.path,

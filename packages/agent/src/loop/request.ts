@@ -1527,6 +1527,7 @@ export async function materialize(
   capabilities: InputMediaCapabilities,
   sink: SinkPort | null,
   resolveMedia?: MediaPathPort | null,
+  files?: AsyncDisposableStack,
 ): Promise<ChatRequest> {
   if (!req.messages.some((m) => typeof m.content !== 'string')) return req
   const messages = await Promise.all(
@@ -1534,7 +1535,7 @@ export async function materialize(
       if (typeof m.content === 'string') return m
       const blocks = await Promise.all(
         m.content.map(async (b) => {
-          const loaded = await loadBlock(b, capabilities, sink, resolveMedia)
+          const loaded = await loadBlock(b, capabilities, sink, resolveMedia, files)
           return capabilities.mediaRecovery !== undefined ? recompressLoaded(b, loaded) : loaded
         }),
       )
@@ -1613,6 +1614,7 @@ async function loadBlock(
   capabilities: InputMediaCapabilities,
   sink: SinkPort | null,
   resolveMedia?: MediaPathPort | null,
+  files?: AsyncDisposableStack,
 ): Promise<ContentBlock> {
   if (b.type === 'text') return b
   const label = b.type === 'image' ? '图片' : b.type === 'audio' ? '音频' : '视频'
@@ -1674,18 +1676,28 @@ async function loadBlock(
     return { ...b, source: { kind: 'base64', data: Buffer.from(body).toString('base64') } }
   }
   if (b.source.kind !== 'path') return b
-  const { path } = b.source
+  const original = b.source.path
+  let path = original
   let version = b.source.version
   const changed = () => note('文件已变化或无权读取，请用 read_file 重新读取')
-  const check = async () => {
-    const allowed = await resolveMedia?.(path).catch(() => null)
-    if (!allowed || relative(path, allowed)) return false
+  const check = async (scope?: AsyncDisposableStack) => {
+    const allowed = await resolveMedia?.(original, scope, version).catch(() => null)
+    if (!allowed) return false
+    if (typeof allowed !== 'string') {
+      // 宿主已核对原件版本。适配器只读本次请求的副本，复查时仍须重新取得原件访问权。
+      path = allowed.local
+      const info = await stat(path).catch(() => null)
+      if (!info?.isFile()) return false
+      version = mediaFileVersion(info)
+      return true
+    }
+    if (relative(original, allowed)) return false
     if (!version) return true
     const info = await stat(path).catch(() => null)
     return !!info?.isFile() && mediaFileVersion(info) === version
   }
   const guarded = !!version || (!!resolveMedia && b.type !== 'image')
-  if (guarded && !(await check())) return changed()
+  if (guarded && !(await check(files))) return changed()
 
   if (b.type === 'video') {
     const meta = version ? b.meta : videoMetaOf(path)
@@ -1707,7 +1719,12 @@ async function loadBlock(
       version = mediaFileVersion(info)
       return { ...b, source: { ...b.source, version, check } }
     }
-    return guarded ? { ...b, source: { ...b.source, check } } : b
+    return guarded
+      ? {
+          ...b,
+          source: { ...b.source, path, ...(version ? { version } : {}), check: () => check() },
+        }
+      : b
   }
   const file = await open(path, 'r').catch(() => null)
   if (!file) return note('读取失败')

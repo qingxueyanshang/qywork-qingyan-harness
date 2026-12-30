@@ -1,6 +1,7 @@
 /** 输入区工具栏的权限模式开关。 */
 
 import { Show } from 'solid-js'
+import { targetFeatures } from '../lib/store/devices.ts'
 import { activeMode, setMode, state } from '../lib/store/index.ts'
 import { IconShield } from './Icons.tsx'
 
@@ -18,7 +19,7 @@ export function ModeChip() {
   const label = () => (full() ? '完全访问' : '自动审批')
 
   return (
-    <Show when={state.capabilities?.hostTools !== false}>
+    <Show when={targetFeatures().fullAccess}>
       <button
         class="mode-chip access"
         classList={{ full: full() }}

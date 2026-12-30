@@ -6,7 +6,7 @@ import { composing } from '../lib/input/composing.ts'
 import { touchPrimary } from '../lib/long-press.ts'
 import { editSkillMentionText, skillMentionText } from '../lib/skill-mention-text.ts'
 import { slashDispatch } from '../lib/slash.ts'
-import { switchingDevice, targetTools } from '../lib/store/devices.ts'
+import { switchingDevice, targetFeatures } from '../lib/store/devices.ts'
 import { draftOf, restoreDrafts, updateDraft } from '../lib/store/drafts.ts'
 import {
   absPath,
@@ -178,10 +178,12 @@ export function Composer(props: {
    * 结果，`#` / `@` 会显示上一个项目的技能、角色与 MCP。异步请求也绑定发起时的
    * workspace id；切换过程中返回的旧结果直接丢弃。
    */
+  const suggestionKey = () =>
+    `${workspace()?.id ?? ''}:${extensionsRevision()}:${targetFeatures().cli}:${targetFeatures().extensions}`
   let suggestionWorkspace: string | null | undefined
   let suggestionEpoch = 0
   createEffect(() => {
-    const next = `${workspace()?.id ?? ''}:${extensionsRevision()}`
+    const next = suggestionKey()
     if (next === suggestionWorkspace) return
     suggestionWorkspace = next
     suggestionEpoch++
@@ -231,9 +233,9 @@ export function Composer(props: {
      * 一并消失。失败项在面板末尾报告，成功项仍可选择。
      */
     const [toolsResult, teamResult, cliResult] = await Promise.allSettled([
-      loadTools(),
+      targetFeatures().extensions ? loadTools() : { tools: [] },
       loadTeam(),
-      targetTools() ? loadTeamClis() : { agents: [] },
+      targetFeatures().cli ? loadTeamClis() : { agents: [] },
     ])
     if (epoch !== suggestionEpoch || (workspace()?.id ?? null) !== owner) return
 
@@ -269,7 +271,7 @@ export function Composer(props: {
       setTargetLoad('idle')
       return
     }
-    const current = `${workspace()?.id ?? ''}:${extensionsRevision()}:${query.kind}`
+    const current = `${suggestionKey()}:${query.kind}`
     if (mentionKind === current) return
     mentionKind = current
     if (query.kind === 'skill') void ensureSkills()
@@ -387,7 +389,7 @@ export function Composer(props: {
       return hits.length ? null : '没有匹配的技能'
     }
     if (targetLoad() === 'loading' || targetLoad() === 'idle')
-      return '正在读取 MCP、插件与子 Agent…'
+      return targetFeatures().extensions ? '正在读取 MCP、插件与子 Agent…' : '正在读取子 Agent…'
     return targetLoadNote() ?? (hits.length ? null : '没有匹配的调用目标')
   }
 
@@ -549,7 +551,7 @@ export function Composer(props: {
           </Show>
           {/* 分支只在确为 git 仓库时显示：非仓库时显示一个空分支，
               等于提示用户「此处应有分支名」。 */}
-          <Show when={state.git?.branch}>
+          <Show when={targetFeatures().git && state.git?.branch}>
             <BranchPicker />
           </Show>
         </div>

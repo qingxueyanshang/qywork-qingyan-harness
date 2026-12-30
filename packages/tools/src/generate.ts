@@ -24,11 +24,13 @@ import {
   taskPhase,
 } from '@qywork/ai'
 import {
+  audioDurationOf,
   CHECK_SUBMISSION_NOTICE,
   downloadLabel,
   GENERATE_OUTPUTS,
   type GenerateOutput,
   imageSizeOf,
+  isChatOutput,
   isInlineAudio,
   isInlineImage,
   isInlineVideo,
@@ -43,8 +45,10 @@ import {
   retryCauseText,
   TASK_SUFFIX,
   taskPhaseLabel,
+  videoMetadataOf,
 } from '@qywork/core'
 import { jsonArg } from './args.ts'
+import { treeFs } from './files/tree-fs.ts'
 import { type MediaCall, type MediaCallResult, MediaPort } from './generate/port.ts'
 import {
   displayPath,
@@ -109,7 +113,7 @@ function stamp(now = new Date()): string {
 }
 
 async function occupied(abs: string): Promise<boolean> {
-  return lstat(abs).then(
+  return (treeFs.owns(abs) ? treeFs.stat(abs) : lstat(abs)).then(
     () => true,
     (err: NodeJS.ErrnoException) => {
       if (err.code === 'ENOENT') return false
@@ -127,6 +131,8 @@ export interface GeneratedFile {
   path: string
   mime: string
   bytes: number
+  /** 授权目录的音视频按交付的字节取得时长，项目标识不是可直接打开的文件路径。 */
+  duration?: number
 }
 
 /**
@@ -148,8 +154,58 @@ export async function freeLandingPath(
   }
 }
 
+/** 独占新建。仅名称冲突时允许选择下一个编号，拒绝访问和写入失败必须原样报告。 */
+async function createExclusive(abs: string, content: string | Uint8Array): Promise<boolean> {
+  const tree = treeFs.owns(abs)
+  if (tree) await treeFs.mkdir(dirname(abs), true)
+  else await mkdir(dirname(abs), { recursive: true })
+  try {
+    if (tree) await treeFs.write(abs, content)
+    else await writeFile(abs, content, { flag: 'wx' })
+    return true
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false
+    throw err
+  }
+}
+
+/** 本机产物先写入独占的 `.part` 再重命名，授权目录由宿主独占创建并清理未完成的文件。 */
+async function saveFile(abs: string, bytes: Uint8Array): Promise<boolean> {
+  if (treeFs.owns(abs)) return createExclusive(abs, bytes)
+  await mkdir(dirname(abs), { recursive: true })
+  const part = `${abs}.part`
+  const handle = await retryWhileBusy(() => open(part, 'wx')).catch(
+    (err: NodeJS.ErrnoException) => {
+      if (err.code === 'EEXIST') return null
+      throw err
+    },
+  )
+  if (!handle) return false
+  let renamed = false
+  try {
+    try {
+      // 另一任务可能在查询名称与占用之间完成保存，此时继续选择名称，不能覆盖它的结果。
+      if (await occupied(abs)) return false
+      await handle.writeFile(bytes)
+    } finally {
+      await handle.close()
+    }
+    await renameWithRetry(part, abs)
+    renamed = true
+    return true
+  } finally {
+    if (!renamed) await rm(part, { force: true })
+  }
+}
+
+function durationOfBytes({ bytes, mime }: MediaFile): number | null {
+  if (mime.startsWith('video/') || mime === 'audio/mp4')
+    return videoMetadataOf(bytes)?.duration ?? null
+  return mime.startsWith('audio/') ? audioDurationOf(bytes) : null
+}
+
 /**
- * 把产物写入工作区。先写入 `.part` 再重命名：不完整的文件不会出现在工作区中，写入失败时删除 `.part`。
+ * 把产物写入工作区。
  *
  * 多张时自第二张起追加 `-2`、`-3`，重名时序号继续递增（`freeLandingPath`）。
  */
@@ -162,36 +218,15 @@ export async function landFiles(
   for (const [index, file] of files.entries()) {
     for (let suffix = index + 1; ; suffix++) {
       const abs = await freeLandingPath(roots, target, file.mime, suffix)
-      await mkdir(dirname(abs), { recursive: true })
-      const part = `${abs}.part`
-      // 名称未被占用不表示占用成功。只有独占打开成功后才能写入或清理这个临时文件。
-      const handle = await retryWhileBusy(() => open(part, 'wx')).catch(
-        (err: NodeJS.ErrnoException) => {
-          if (err.code === 'EEXIST') return null
-          throw err
-        },
-      )
-      if (!handle) continue
-      let renamed = false
-      try {
-        try {
-          // 另一任务可能在查询名称与占用之间完成保存，此时继续选择名称，不能覆盖它的结果。
-          if (await occupied(abs)) continue
-          await handle.writeFile(file.bytes)
-        } finally {
-          await handle.close()
-        }
-        await renameWithRetry(part, abs)
-        renamed = true
-        landed.push({
-          path: displayPath(workspaceOf(roots), abs),
-          mime: file.mime,
-          bytes: file.bytes.length,
-        })
-        break
-      } finally {
-        if (!renamed) await rm(part, { force: true })
-      }
+      if (!(await saveFile(abs, file.bytes))) continue
+      const duration = treeFs.owns(abs) ? durationOfBytes(file) : null
+      landed.push({
+        path: displayPath(workspaceOf(roots), abs),
+        mime: file.mime,
+        bytes: file.bytes.length,
+        ...(duration === null ? {} : { duration }),
+      })
+      break
     }
   }
   return landed
@@ -209,12 +244,8 @@ async function reserveDefault(roots: RootsInput): Promise<{ target: string; rele
   for (let n = 1; ; n++) {
     const target = n === 1 ? base : `${base}-${n}`
     const abs = await resolveWritablePath(roots, target, { followFinalSymlink: false })
-    if (reserved.has(abs)) continue
+    if ((await occupied(`${abs}${TASK_SUFFIX}`)) || reserved.has(abs)) continue
     reserved.add(abs)
-    if (await occupied(`${abs}${TASK_SUFFIX}`)) {
-      reserved.delete(abs)
-      continue
-    }
     return { target, release: () => reserved.delete(abs) }
   }
 }
@@ -246,12 +277,22 @@ interface TaskRecord {
   landed?: { files: GeneratedFile[]; warning?: string }
 }
 
-/** 写入任务记录，不覆盖已有记录（已有记录属于另一个尚未取回的任务）：重名时追加 `-2` 并依次递增。返回写入的绝对路径。 */
+/** 授权目录中的改写与清理只针对本次创建或开始取回时确认的文件版本。 */
+interface RecordFile {
+  path: string
+  expected: string | null
+}
+
+function recordHash(content: string | Uint8Array): string {
+  return new Bun.CryptoHasher('sha256').update(content).digest('hex')
+}
+
+/** 写入任务记录，不覆盖已有记录（已有记录属于另一个尚未取回的任务）：重名时追加 `-2` 并依次递增。 */
 async function writeRecord(
   roots: RootsInput,
   target: string,
   record: Omit<TaskRecord, 'ownerPid'>,
-): Promise<string> {
+): Promise<RecordFile> {
   const text = `${JSON.stringify({ ...record, ownerPid: process.pid }, null, 2)}\n`
   for (let n = 1; ; n++) {
     const abs = await resolveWritablePath(
@@ -259,35 +300,56 @@ async function writeRecord(
       `${n === 1 ? target : `${target}-${n}`}${TASK_SUFFIX}`,
       { followFinalSymlink: false },
     )
-    await mkdir(dirname(abs), { recursive: true })
-    try {
-      await writeFile(abs, text, { flag: 'wx' })
-      return abs
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
+    if (await createExclusive(abs, text)) {
+      return { path: abs, expected: treeFs.owns(abs) ? recordHash(text) : null }
     }
   }
 }
 
+async function readRecord(abs: string) {
+  const bytes = treeFs.owns(abs) ? await treeFs.read(abs) : await readFile(abs)
+  const record = JSON.parse(bytes.toString('utf8')) as TaskRecord
+  return { record, bytes }
+}
+
+async function removeRecord({ path, expected }: RecordFile): Promise<void> {
+  if (expected === null) return rm(path, { force: true })
+  try {
+    if (recordHash(await treeFs.read(path)) !== expected) return
+    await treeFs.remove(path)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+  }
+}
+
 /** 改写任务记录中的字段，其余字段保留。 */
-async function updateRecord(recordPath: string, patch: Partial<TaskRecord>): Promise<void> {
-  const record = JSON.parse(await readFile(recordPath, 'utf8')) as TaskRecord
+async function updateRecord(file: RecordFile, patch: Partial<TaskRecord>): Promise<void> {
+  const { path: recordPath, expected } = file
+  const { record } = await readRecord(recordPath)
+  const text = `${JSON.stringify({ ...record, ...patch }, null, 2)}\n`
+  if (expected !== null) {
+    // 授权目录由宿主在同一文件描述符上核对原件版本并改写。
+    await treeFs.write(recordPath, text, expected)
+    file.expected = recordHash(text)
+    return
+  }
   // 同目录原子替换：中断写入不得截断已有的查询编号。
   const temp = `${recordPath}.${crypto.randomUUID()}.tmp`
   try {
-    await writeFile(temp, `${JSON.stringify({ ...record, ...patch }, null, 2)}\n`, { flag: 'wx' })
+    await writeFile(temp, text, { flag: 'wx' })
     await renameWithRetry(temp, recordPath)
   } finally {
     await rm(temp, { force: true })
   }
 }
 
-/** 任务记录能否取回结果：已有任务号、图片来源或已落盘的产物。记录不存在或无法读取时为 false。 */
-async function retrievable(recordPath: string): Promise<boolean> {
+/** 任务记录能否取回结果：已有任务号、图片来源或已落盘的产物。授权目录访问失败不能按任务已丢失处理。 */
+async function retrievable({ path: recordPath }: RecordFile): Promise<boolean> {
   try {
-    const record = JSON.parse(await readFile(recordPath, 'utf8')) as TaskRecord
+    const { record } = await readRecord(recordPath)
     return !!(record.taskId || record.imageResult || record.landed?.files.length)
-  } catch {
+  } catch (err) {
+    if (treeFs.owns(recordPath) && (err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
     return false
   }
 }
@@ -300,8 +362,9 @@ async function retrievable(recordPath: string): Promise<boolean> {
 export async function taskHeldElsewhere(recordPath: string): Promise<boolean> {
   let ownerPid: unknown
   try {
-    ownerPid = (JSON.parse(await readFile(recordPath, 'utf8')) as TaskRecord).ownerPid
-  } catch {
+    ownerPid = (await readRecord(recordPath)).record.ownerPid
+  } catch (err) {
+    if (treeFs.owns(recordPath) && (err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
     return false
   }
   if (!Number.isInteger(ownerPid) || (ownerPid as number) <= 0 || ownerPid === process.pid)
@@ -397,9 +460,8 @@ const HTML_RE = /\.html?$/i
  * `art` 的参考输入还可以是 HTML：即要在其上修改的当前页面。
  */
 async function readInputs(
-  roots: RootsInput,
-  type: GenerateOutput,
-  inputs: GenerateRequest['inputs'],
+  { roots, type, inputs }: GenerateRequest,
+  files: AsyncDisposableStack,
 ): Promise<MediaInput[] | GenerateOutcome> {
   const read: MediaInput[] = []
   for (const { role, path } of inputs) {
@@ -422,7 +484,11 @@ async function readInputs(
             : 'png / jpg / gif / webp 图片'
       return refused(`${path} 不是 ${want}`, 'invalid_tool_arguments')
     }
-    read.push({ role, bytes: new Uint8Array(await readFile(abs)), mime: mimeOf(abs), path: abs })
+    const mime = mimeOf(abs)
+    // 上传与视频抽帧可能再次按路径读取，交接文件须保留到调用结束。页面引用图片须保留项目中的相对位置。
+    const local = treeFs.owns(abs) ? await treeFs.stage(abs, files) : abs
+    const source = isChatOutput(type) && role !== 'video' ? abs : local
+    read.push({ role, bytes: new Uint8Array(await readFile(local)), mime, path: source })
   }
   return read
 }
@@ -432,7 +498,8 @@ async function readInputs(
  * 生成结束后按 `settle` 删除或保留记录。等待被中止且记录不能取回时删除记录：没有可取回的结果，保留则无人处理。
  */
 export async function generateMedia(req: GenerateRequest): Promise<GenerateOutcome> {
-  const inputs = await readInputs(req.roots, req.type, req.inputs)
+  await using files = new AsyncDisposableStack()
+  const inputs = await readInputs(req, files)
   if (!Array.isArray(inputs)) return inputs
   if (req.output !== undefined) {
     const abs = await resolveWritablePath(req.roots, req.output, { followFinalSymlink: false })
@@ -447,18 +514,18 @@ export async function generateMedia(req: GenerateRequest): Promise<GenerateOutco
       : await reserveDefault(req.roots)
   try {
     const target = await resolveWritablePath(req.roots, slot.target, { followFinalSymlink: false })
-    const recordPath = await writeRecord(req.roots, slot.target, {
+    const file = await writeRecord(req.roots, slot.target, {
       type: req.type,
       ...(req.pick ?? {}),
       params: req.params,
       output: slot.target,
       submittedAt: new Date().toISOString(),
     })
-    const record = displayPath(workspaceOf(req.roots), recordPath)
+    const record = displayPath(workspaceOf(req.roots), file.path)
     try {
       await req.onRecord?.(record)
     } catch (err) {
-      await rm(recordPath, { force: true })
+      await removeRecord(file)
       return refused(
         `未能登记本次生成，未提交：${err instanceof Error ? err.message : String(err)}`,
         'record_unwritable',
@@ -478,21 +545,21 @@ export async function generateMedia(req: GenerateRequest): Promise<GenerateOutco
     }
     if (req.type === 'image') {
       call.onImageResult = async (result, provider, model) => {
-        await updateRecord(recordPath, { provider, model, imageResult: result })
+        await updateRecord(file, { provider, model, imageResult: result })
         await req.onTask?.({ record, provider, model })
       }
     }
     let acknowledged = false
     call.onTask = async ({ taskId, provider, model }) => {
       acknowledged = true
-      await updateRecord(recordPath, { provider, model, taskId })
+      await updateRecord(file, { provider, model, taskId })
       await req.onTask?.({ record, taskId, provider, model })
     }
     let unsent = false
     call.onSubmit = async (submission) => {
       if (submission) {
         unsent = true
-        await updateRecord(recordPath, submission)
+        await updateRecord(file, submission)
       }
       req.signal.throwIfAborted()
       unsent = false
@@ -509,7 +576,7 @@ export async function generateMedia(req: GenerateRequest): Promise<GenerateOutco
     try {
       result = await req.media.generate(call, req.signal)
     } catch (err) {
-      if (unsent || !(await retrievable(recordPath))) await rm(recordPath, { force: true })
+      if (unsent || !(await retrievable(file))) await removeRecord(file)
       throw err
     }
     return await settle(
@@ -517,7 +584,7 @@ export async function generateMedia(req: GenerateRequest): Promise<GenerateOutco
       req.type,
       result,
       slot.target,
-      recordPath,
+      file,
       req.type === 'image' ? req.params : undefined,
       req.attach,
     )
@@ -536,12 +603,12 @@ export async function recordTask(
 ): Promise<string> {
   const slot = await reserveDefault(roots)
   try {
-    const abs = await writeRecord(roots, slot.target, {
+    const file = await writeRecord(roots, slot.target, {
       ...task,
       output: slot.target,
       submittedAt: new Date().toISOString(),
     })
-    return displayPath(workspaceOf(roots), abs)
+    return displayPath(workspaceOf(roots), file.path)
   } finally {
     slot.release()
   }
@@ -565,12 +632,15 @@ export async function resumeMedia(req: {
   attach?: Attach
 }): Promise<GenerateOutcome> {
   const recordPath = await resolveWritablePath(req.roots, req.record, { mustExist: true })
-  let record: TaskRecord
+  let loaded: Awaited<ReturnType<typeof readRecord>>
   try {
-    record = JSON.parse(await readFile(recordPath, 'utf8')) as TaskRecord
-  } catch {
+    loaded = await readRecord(recordPath)
+  } catch (err) {
+    if (treeFs.owns(recordPath) && !(err instanceof SyntaxError)) throw err
     return refused(`${req.record} 不是任务记录`, 'invalid_tool_arguments')
   }
+  const { record, bytes } = loaded
+  const file = { path: recordPath, expected: treeFs.owns(recordPath) ? recordHash(bytes) : null }
   if (
     !record ||
     typeof record !== 'object' ||
@@ -585,7 +655,7 @@ export async function resumeMedia(req: {
   // 没有任务号、图片来源，也没有仍在原位置的产物：提交之前写入的记录（同步生成或视频尚未取得任务号时应用退出
   // 或停止了等待），或已落盘的产物已被移走。没有可取回的结果，删除记录。
   if (!pending && !present) {
-    await rm(recordPath, { force: true })
+    await removeRecord(file)
     return {
       ok: false,
       executed: true,
@@ -609,7 +679,7 @@ export async function resumeMedia(req: {
   }
   const { provider, model } = record
   const type = record.type ?? (record.imageResult ? 'image' : 'video')
-  await updateRecord(recordPath, { ownerPid: process.pid })
+  await updateRecord(file, { ownerPid: process.pid })
   if (present && landed) {
     return deliver(
       {
@@ -620,7 +690,7 @@ export async function resumeMedia(req: {
         files: landed.files,
         ...(landed.warning ? { warning: landed.warning } : {}),
       },
-      recordPath,
+      file,
       req.attach,
     )
   }
@@ -642,7 +712,7 @@ export async function resumeMedia(req: {
   if (req.onStatus) call.onStatus = req.onStatus
   if (req.onDownload) call.onDownload = req.onDownload
   const result = await req.media.generate(call, req.signal)
-  return settle(req.roots, type, result, record.output, recordPath, record.params, req.attach)
+  return settle(req.roots, type, result, record.output, file, record.params, req.attach)
 }
 
 /**
@@ -651,8 +721,18 @@ export async function resumeMedia(req: {
  */
 async function allPresent(roots: RootsInput, files: GeneratedFile[]): Promise<boolean> {
   for (const file of files) {
-    const abs = await resolveWritablePath(roots, file.path).catch(() => null)
-    if (!abs || !(await occupied(abs))) return false
+    const abs = await resolveWritablePath(roots, file.path).catch((err) => {
+      if (treeFs.owns(workspaceOf(roots))) throw err
+      return null
+    })
+    if (!abs) return false
+    if (treeFs.owns(abs)) {
+      const info = await treeFs.stat(abs).catch((err: NodeJS.ErrnoException) => {
+        if (err.code === 'ENOENT') return null
+        throw err
+      })
+      if (info?.kind !== 'file') return false
+    } else if (!(await occupied(abs))) return false
   }
   return true
 }
@@ -663,22 +743,18 @@ async function allPresent(roots: RootsInput, files: GeneratedFile[]): Promise<bo
  */
 async function deliver(
   landed: GenerateSuccess,
-  recordPath: string | null,
+  file: RecordFile,
   attach: Attach | undefined,
 ): Promise<GenerateSuccess> {
   const accepted = attach ? await attach(landed) : true
-  if (!recordPath) return landed
   if (accepted) {
-    await rm(recordPath, { force: true })
+    await removeRecord(file)
   } else {
-    const record = JSON.parse(await readFile(recordPath, 'utf8')) as TaskRecord
-    const kept: TaskRecord = {
-      ...record,
+    await updateRecord(file, {
       provider: landed.provider,
       model: landed.model,
       landed: { files: landed.files, ...(landed.warning ? { warning: landed.warning } : {}) },
-    }
-    await writeFile(recordPath, `${JSON.stringify(kept, null, 2)}\n`)
+    })
   }
   return landed
 }
@@ -692,25 +768,24 @@ async function settle(
   type: GenerateOutput,
   result: MediaCallResult,
   target: string,
-  recordPath: string | null,
+  file: RecordFile,
   imageParams: Record<string, unknown> | undefined,
   attach: Attach | undefined,
 ): Promise<GenerateOutcome> {
   if (!result.ok) {
     if (
       (result.pendingTaskId || result.recoverable || result.executed === false) &&
-      recordPath &&
-      (await retrievable(recordPath))
+      (await retrievable(file))
     ) {
       return {
         ok: false,
         executed: result.executed ?? true,
         message: result.message,
-        record: displayPath(workspaceOf(roots), recordPath),
+        record: displayPath(workspaceOf(roots), file.path),
         ...(result.diagnostic ? { diagnostic: result.diagnostic } : {}),
       }
     }
-    if (recordPath) await rm(recordPath, { force: true })
+    await removeRecord(file)
     return {
       ok: false,
       executed: result.executed ?? true,
@@ -732,7 +807,7 @@ async function settle(
       files,
       ...(warning ? { warning } : {}),
     },
-    recordPath,
+    file,
     attach,
   )
 }
@@ -826,7 +901,7 @@ function pathList(raw: unknown): string[] {
 }
 
 /**
- * 把生成结果写成供模型读取的回执。音频与视频附上播放时长（`mediaDurationOfFile`，与画布的生成结果同一读取函数）：
+ * 把生成结果写成供模型读取的回执。音视频附上播放时长，本机按文件读取，授权目录使用写入时解析的时长：
  * 时长是验收音色、核对分镜的依据，不附时长时模型只能另写脚本读取文件头。
  */
 function receipt(
@@ -856,7 +931,8 @@ function receipt(
     }
   }
   const files = outcome.files.map((f) => {
-    const duration = mediaDurationOfFile(resolve(workspaceOf(roots), f.path))
+    const abs = resolve(workspaceOf(roots), f.path)
+    const duration = treeFs.owns(abs) ? (f.duration ?? null) : mediaDurationOfFile(abs)
     return {
       path: f.path,
       mime: f.mime,

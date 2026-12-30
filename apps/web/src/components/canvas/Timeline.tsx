@@ -21,6 +21,7 @@ import {
 } from 'solid-js'
 import { attachLongPress } from '../../lib/long-press.ts'
 import { sessionSignal } from '../../lib/session.ts'
+import { targetFeatures } from '../../lib/store/devices.ts'
 import {
   IconDownload,
   IconExpand,
@@ -355,18 +356,20 @@ export function Timeline(props: TimelineProps) {
   })
 
   const exportButton = () => (
-    <button
-      type="button"
-      class="canvas-tl-export"
-      data-tip={props.exporting === null ? '导出' : '取消导出'}
-      aria-label={props.exporting === null ? '导出' : '取消导出'}
-      disabled={!props.node.clips.length}
-      onClick={() => (props.exporting === null ? props.onExport() : props.onCancelExport())}
-    >
-      <Show when={props.exporting !== null} fallback={<IconDownload size={14} />}>
-        <span>{Math.floor((props.exporting ?? 0) * 100)}%</span>
-      </Show>
-    </button>
+    <Show when={targetFeatures().mediaExport}>
+      <button
+        type="button"
+        class="canvas-tl-export"
+        data-tip={props.exporting === null ? '导出' : '取消导出'}
+        aria-label={props.exporting === null ? '导出' : '取消导出'}
+        disabled={!props.node.clips.length}
+        onClick={() => (props.exporting === null ? props.onExport() : props.onCancelExport())}
+      >
+        <Show when={props.exporting !== null} fallback={<IconDownload size={14} />}>
+          <span>{Math.floor((props.exporting ?? 0) * 100)}%</span>
+        </Show>
+      </button>
+    </Show>
   )
 
   return (

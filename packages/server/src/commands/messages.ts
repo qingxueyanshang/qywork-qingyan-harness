@@ -1,8 +1,10 @@
 /** 发送消息与跟进队列：发起轮次、修改排队消息的去向、删除排队消息。 */
 
 import { viewingOf } from '@qywork/store'
+import { checkedAttachments, scopedAttachments } from '../api/attachments.ts'
 import { startRun, submitMessage } from '../run-control.ts'
 import { handlers } from './handler.ts'
+import { messageOperator } from './operation.ts'
 import { reject, rejectChildConversation } from './reject.ts'
 
 export const messageCommands = handlers({
@@ -17,17 +19,34 @@ export const messageCommands = handlers({
        */
       if (rejectChildConversation(deps, cmd.type, cmd.conversationId, cmd.clientRequestId)) return
       if (deps.runs.hasMessage(cmd.conversationId, cmd.clientRequestId)) return
+      let attachments = cmd.attachments
+      if (attachments !== undefined && scopedAttachments(deps.ws.data.remoteClient)) {
+        const checked = await checkedAttachments(deps.store, cmd.conversationId, attachments)
+        if (!deps.ws.data.authed) return
+        if (!checked) {
+          return reject(
+            deps.ws,
+            cmd.type,
+            'invalid_payload',
+            '附件不存在或不属于当前项目和会话',
+            cmd.clientRequestId,
+          )
+        }
+        // 校验文件期间另一端可能已经提交同一个请求。
+        if (deps.runs.hasMessage(cmd.conversationId, cmd.clientRequestId)) return
+        attachments = checked
+      }
       // 在接收消息时确定路径。排队、注入和查询期间切换页签均不改变这条消息的指向。
       const path =
         cmd.viewing === undefined ? viewingOf(deps.store, cmd.conversationId) : cmd.viewing?.path
-      // 附件随消息一同转发。协议、存储与模型侧均已支持，遗漏 `cmd.attachments`
-      // 会使整条链路只有类型而没有数据。
+      const operator = messageOperator(cmd.entry, deps.ws.data)
       await submitMessage(
         cmd.conversationId,
         {
           id: cmd.clientRequestId,
           content: cmd.content,
-          ...(cmd.attachments?.length ? { attachments: cmd.attachments } : {}),
+          ...(operator ? { operator } : {}),
+          ...(attachments?.length ? { attachments } : {}),
           steer: cmd.steer === true,
           ...(typeof path === 'string' && path.length > 0 && path.length <= 500
             ? {

@@ -34,9 +34,9 @@ const PROTOCOLS: { provider: string; kind: ProviderKind; model: string }[] = [
 
 /** 期望值：各协议全部请求体按顺序以换行连接、替换占位后的 SHA-256。 */
 const EXPECTED: Record<string, string> = {
-  anthropic: 'b547676d9cc3a441228eb49fb19991de30967459953da04ea9b01a0a61437a72',
-  chat: '90319c8dfe5aece884b3f511a4ad5e5c8344eeee801d13eae7716bcc23ca6a1d',
-  responses: '935ed19ac0f813ccc9b410eb210ade312e6bfacdc3faee75e5043979fb6a48d4',
+  anthropic: '0d0187731152c3c04e6cee2033f498d977a93398922f1214299566f538fb802a',
+  chat: 'ba36da03f825f664c2ca663e8489a101a60cf867b8def205c718047db3673b82',
+  responses: '29c5c5117b07d8eb8488794ae62509229f045cd31ecd59b114ef001c309ba168',
 }
 
 function sse(events: Record<string, unknown>[], named: boolean): string {
@@ -250,6 +250,8 @@ test('未提供云端技能端口时三种协议的请求体与期望值逐字�
     expect(bodies).toHaveLength(SCRIPT.length + 1)
     const joined = bodies.map((b) => normalize(b, workspace)).join('\n')
     for (const body of bodies) {
+      expect(body).toContain('执行端平台：')
+      expect(body).toContain('操作端：未知')
       expect(body).toContain('不得放弃指定技能、改用其他方案或降低交付标准')
       expect(body).toContain('按 review 等待用户明确同意')
       expect(body).toContain('须先说明原因并取得用户明确同意')

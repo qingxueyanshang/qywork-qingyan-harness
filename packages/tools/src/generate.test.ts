@@ -8,12 +8,13 @@
 
 import { beforeEach, describe, expect, setSystemTime, spyOn, test } from 'bun:test'
 import * as fs from 'node:fs/promises'
-import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Ports, provide, type ToolContext, ToolRegistry } from '@qywork/agent'
 import { DEFAULT_DENSITY } from '@qywork/ai'
 import { canvasRunLabel } from '@qywork/core'
+import { treeFs } from './files/tree-fs.ts'
 import { type MediaCall, type MediaCallResult, MediaPort } from './generate/port.ts'
 import {
   generateAudioTool,
@@ -22,6 +23,7 @@ import {
   generateVideoTool,
   landFiles,
   MEDIA_TOOLS,
+  resumeMedia,
   retrieveMediaTool,
   taskHeldElsewhere,
 } from './generate.ts'
@@ -77,6 +79,302 @@ beforeEach(() => {
     model: 'qwen-image-3.0',
     files: [{ bytes: PNG, mime: 'image/png' }],
   }
+})
+
+/** 只替代安卓宿主端点，沿用生成端口桩。项目标识与授权文件所在的目录不同。 */
+async function authorizedTree(
+  run: (f: { root: string; original: string; revoked: boolean }) => Promise<void>,
+) {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'qy-gen-tree-')))
+  const original = join(home, 'original')
+  const transfer = join(home, 'tree-transfer')
+  await mkdir(original)
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  const savedHome = process.env.QYWORK_HOME!
+  const socket = process.env.QYWORK_HOST_SOCKET
+  const fetch = globalThis.fetch
+  try {
+    Object.defineProperty(process, 'platform', { value: 'android' })
+    process.env.QYWORK_HOME = home
+    process.env.QYWORK_HOST_SOCKET = join(home, 'socket')
+    const id = 'c'.repeat(64)
+    const fixture = { root: treeFs.root(id), original, revoked: false }
+    globalThis.fetch = (async (url, init) => {
+      expect(url).toBe('http://host/tree')
+      const req = JSON.parse(String(init?.body))
+      expect(req.id).toBe(id)
+      expect(req.path).not.toMatch(/(?:^|\/)\.\.(?:\/|$)|^\/|\\/)
+      const error = (code: string) => Response.json({ code, message: code }, { status: 403 })
+      if (fixture.revoked) return error('EACCES')
+      const path = join(original, req.path)
+      const file = join(transfer, req.file ?? '')
+      try {
+        switch (req.op) {
+          case 'stat': {
+            const info = await stat(path)
+            return Response.json({ kind: info.isFile() ? 'file' : 'dir', size: info.size })
+          }
+          case 'read':
+            await writeFile(file, await readFile(path), { flag: 'wx' })
+            break
+          case 'mkdir':
+            await mkdir(path)
+            break
+          case 'write': {
+            const bytes = await readFile(file)
+            if (req.expected === undefined) await writeFile(path, bytes, { flag: 'wx' })
+            else {
+              const current = new Bun.CryptoHasher('sha256')
+                .update(await readFile(path))
+                .digest('hex')
+              if (req.expected !== current) return error('ESTALE')
+              await writeFile(path, bytes)
+            }
+            break
+          }
+          case 'delete':
+            await fs.unlink(path)
+            break
+          default:
+            throw new Error(`未预期的目录请求：${req.op}`)
+        }
+        return Response.json({})
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code
+        if (!code) throw err
+        return error(code)
+      }
+    }) as typeof fetch
+    await run(fixture)
+    if (await fs.stat(transfer).catch(() => null)) expect(await readdir(transfer)).toEqual([])
+  } finally {
+    globalThis.fetch = fetch
+    Object.defineProperty(process, 'platform', platform)
+    process.env.QYWORK_HOME = savedHome
+    if (socket === undefined) delete process.env.QYWORK_HOST_SOCKET
+    else process.env.QYWORK_HOST_SOCKET = socket
+  }
+}
+
+describe('安卓授权目录生成与取回', () => {
+  test('多种参考文件使用原件，生成端口可按路径重新读取，结束即释放交接文件', async () => {
+    await authorizedTree(async ({ root, original }) => {
+      await mkdir(root, { recursive: true })
+      const inputs = ['首帧.jpg', '参考.png', '片段.mp4', '旁白.wav']
+      const source = [JPEG, PNG, Buffer.from('video'), Buffer.from('RIFF')]
+      for (const [index, name] of inputs.entries()) {
+        await writeFile(join(original, name), source[index]!)
+        await writeFile(join(root, name), '私有文件')
+      }
+      during = async (call) => {
+        expect(call.inputs.map((i) => i.role)).toEqual([
+          'first_frame',
+          'reference',
+          'video',
+          'audio',
+        ])
+        expect(call.inputs.map((i) => i.mime)).toEqual([
+          'image/jpeg',
+          'image/png',
+          'video/mp4',
+          'audio/wav',
+        ])
+        for (const [i, input] of call.inputs.entries()) {
+          expect(input.bytes).toEqual(new Uint8Array(source[i]!))
+          expect(await readFile(input.path)).toEqual(Buffer.from(source[i]!))
+        }
+      }
+      const out = await generateVideoTool.fn(
+        {
+          prompt: '测试',
+          first_frame: inputs[0],
+          images: [inputs[1]],
+          videos: [inputs[2]],
+          audios: [inputs[3]],
+          output: '结果.png',
+        },
+        ctx(root),
+      )
+      expect(out.status).toBe('success')
+      expect(calls).toHaveLength(1)
+      for (const input of calls[0]!.inputs) expect(await Bun.file(input.path).exists()).toBe(false)
+      expect(await readFile(join(original, '结果.png'))).toEqual(Buffer.from(PNG))
+      expect((await readdir(root)).sort()).toEqual(inputs.sort())
+    })
+  })
+
+  test('任务号与产物保存在授权子目录，重名不覆盖，取回沿用同一任务', async () => {
+    await authorizedTree(async ({ root, original }) => {
+      const dir = join(original, '作品', '片段')
+      await mkdir(dir, { recursive: true })
+      await writeFile(join(dir, '镜头.task.json'), '已有任务')
+      const path = '作品/片段/镜头-2.task.json'
+      const task = { taskId: 'queued', provider: 'demo', model: 'clip' }
+      during = async (call) => {
+        await call.onSubmit?.(task)
+        expect(JSON.parse(await readFile(join(original, path), 'utf8'))).toMatchObject(task)
+        await call.onTask?.({ ...task, taskId: 'accepted' })
+      }
+      answer = { ok: false, pendingTaskId: 'accepted', message: '等待中断' }
+      const pending = await generateVideoTool.fn(
+        { prompt: '测试', output: '作品/片段/镜头' },
+        ctx(root),
+      )
+      expect(pending.data).toMatchObject({ record: path })
+      expect(JSON.parse(await readFile(join(original, path), 'utf8'))).toMatchObject({
+        taskId: 'accepted',
+        ownerPid: process.pid,
+        output: '作品/片段/镜头',
+      })
+      expect(await taskHeldElsewhere(join(root, path))).toBe(false)
+      await writeFile(join(dir, '镜头.mp4'), '保留')
+      during = async () => {}
+      answer = {
+        ok: true,
+        provider: 'demo',
+        model: 'clip',
+        files: [{ mime: 'video/mp4', bytes: Uint8Array.of(1, 2, 3) }],
+      }
+      const out = await retrieveMediaTool.fn({ path }, ctx(root))
+      expect(calls.map((call) => call.resumeTaskId)).toEqual([undefined, 'accepted'])
+      expect(out.fileChanges?.map((f) => f.path)).toEqual(['作品/片段/镜头-2.mp4'])
+      expect(await readFile(join(dir, '镜头.mp4'), 'utf8')).toBe('保留')
+      expect(await readFile(join(dir, '镜头.task.json'), 'utf8')).toBe('已有任务')
+      expect(await readFile(join(dir, '镜头-2.mp4'))).toEqual(Buffer.from([1, 2, 3]))
+      expect(await Bun.file(join(original, path)).exists()).toBe(false)
+      expect(await fs.stat(root).catch(() => null)).toBeNull()
+    })
+  })
+
+  test('拒绝覆盖已存在的目标，并发新建的产物各自保留原字节', async () => {
+    await authorizedTree(async ({ root, original }) => {
+      await writeFile(join(original, '海报.png'), '保留')
+      expect(await run(root, { prompt: '测试', output: '海报.png' })).toMatchObject({
+        status: 'failure',
+        errorKind: 'file_exists',
+      })
+      expect(calls).toHaveLength(0)
+      const values = [1, 2, 3].map((n) => Uint8Array.of(n))
+      const files = await Promise.all(
+        values.map(
+          async (bytes) => (await landFiles(root, [{ bytes, mime: 'image/png' }], '海报'))[0]!,
+        ),
+      )
+      expect(files.map((f) => f.path).sort()).toEqual(['海报-2.png', '海报-3.png', '海报-4.png'])
+      for (const [index, file] of files.entries())
+        expect(await readFile(join(original, file.path))).toEqual(Buffer.from(values[index]!))
+      expect(await readFile(join(original, '海报.png'), 'utf8')).toBe('保留')
+      expect(await fs.stat(root).catch(() => null)).toBeNull()
+    })
+  })
+
+  test('未接收的画布产物按原记录再次交付，页面素材路径仍相对项目，不重复下载', async () => {
+    await authorizedTree(async ({ root, original }) => {
+      await writeFile(join(original, '原图.jpg'), JPEG)
+      const c = ctx(root)
+      const common = { roots: root, media: c.port(MediaPort)!, signal: c.signal }
+      const data = Buffer.from('<html></html>')
+      answer = {
+        ok: true,
+        provider: 'demo',
+        model: 'art',
+        files: [{ bytes: data, mime: 'text/html' }],
+      }
+      const result = await generateMedia({
+        ...common,
+        type: 'art',
+        prompt: '测试',
+        inputs: [{ role: 'reference', path: '原图.jpg' }],
+        params: {},
+        output: '页面/示例',
+        attach: async () => false,
+      })
+      expect(result.ok).toBe(true)
+      expect(calls[0]?.inputs[0]).toMatchObject({ path: join(root, '原图.jpg'), bytes: JPEG })
+      expect(calls[0]?.outputDir).toBe(join(root, '页面'))
+      const record = '页面/示例.task.json'
+      expect(JSON.parse(await readFile(join(original, record), 'utf8')).landed.files[0].path).toBe(
+        '页面/示例.html',
+      )
+      expect(await resumeMedia({ ...common, record })).toEqual(result)
+      expect(calls).toHaveLength(1)
+      expect(await readdir(join(original, '页面'))).toEqual(['示例.html'])
+      expect(await readFile(join(original, '页面', '示例.html'))).toEqual(data)
+    })
+  })
+
+  test('提交后撤销授权不会在私有目录落盘，恢复授权后仍可按原编号取回', async () => {
+    await authorizedTree(async (f) => {
+      const { root, original } = f
+      during = async (call) => {
+        await call.onTask?.({ provider: 'demo', model: 'm', taskId: 'saved' })
+        f.revoked = true
+      }
+      await expect(run(root, { prompt: '海报', output: '图集/猫' })).rejects.toThrow('EACCES')
+      const path = '图集/猫.task.json'
+      expect(JSON.parse(await readFile(join(original, path), 'utf8')).taskId).toBe('saved')
+      await expect(retrieveMediaTool.fn({ path }, ctx(root))).rejects.toThrow('EACCES')
+      expect(calls).toHaveLength(1)
+      expect(await readdir(join(original, '图集'))).toEqual(['猫.task.json'])
+      expect(await fs.stat(root).catch(() => null)).toBeNull()
+      f.revoked = false
+      during = async () => {}
+      const out = await retrieveMediaTool.fn({ path }, ctx(root))
+      expect(calls[1]?.resumeTaskId).toBe('saved')
+      expect(out.status).toBe('success')
+      expect(await readFile(join(original, '图集', '猫.png'))).toEqual(Buffer.from(PNG))
+      expect(await readdir(join(original, '图集'))).toEqual(['猫.png'])
+    })
+  })
+
+  test('按编号取回默认写入授权目录，安卓私有项目不经过授权目录接口', async () => {
+    await authorizedTree(async (f) => {
+      const args = { task: 'queued', type: 'image', provider: 'demo', model: 'm' }
+      const result = await retrieveMediaTool.fn(args, ctx(f.root))
+      const path = result.fileChanges![0]!.path
+      expect(path).toMatch(/^generated\/.+\.png$/)
+      expect(await readFile(join(f.original, path))).toEqual(Buffer.from(PNG))
+      expect(await fs.stat(f.root).catch(() => null)).toBeNull()
+      f.revoked = true
+      const local = await mkdtemp(join(tmpdir(), 'qy-gen-private-'))
+      await writeFile(join(local, '输入.jpg'), JPEG)
+      expect(
+        (await run(local, { images: ['输入.jpg'], prompt: '编辑', output: '图片' })).status,
+      ).toBe('success')
+      expect(await readFile(join(local, '图片.png'))).toEqual(Buffer.from(PNG))
+    })
+  })
+
+  test('提交前任务记录发生并发修改时拒绝保存，不清理其他写入者的文件', async () => {
+    await authorizedTree(async ({ root, original }) => {
+      const path = join(original, '海报.task.json')
+      const write = treeFs.write
+      const mocked = spyOn(treeFs, 'write').mockImplementation(async (abs, bytes, expected) => {
+        if (expected) await writeFile(path, '其他内容')
+        await write(abs, bytes, expected)
+      })
+      try {
+        during = async (call) => {
+          await call.onSubmit?.({ provider: 'demo', model: 'm', taskId: 'new-task' })
+        }
+        await expect(run(root, { prompt: '测试', output: '海报' })).rejects.toThrow('ESTALE')
+        expect(await readFile(path, 'utf8')).toBe('其他内容')
+      } finally {
+        mocked.mockRestore()
+      }
+    })
+  })
+
+  test('撤销目录授权后拒绝读取，不使用同名私有文件，不提交生成', async () => {
+    await authorizedTree(async (f) => {
+      await mkdir(f.root, { recursive: true })
+      await writeFile(join(f.root, '原图.jpg'), JPEG)
+      f.revoked = true
+      await expect(run(f.root, { prompt: '修改', images: ['原图.jpg'] })).rejects.toThrow('EACCES')
+      expect(calls).toHaveLength(0)
+      expect(await readdir(f.root)).toEqual(['原图.jpg'])
+    })
+  })
 })
 
 describe('generate_image', () => {
@@ -581,20 +879,25 @@ describe('generate_audio', () => {
     Buffer.from([0xff, 0xf3, 0x40, 0xc0]).copy(frame)
     const mp3 = Buffer.concat([id3, ...Array.from({ length: 192 }, () => frame)])
     const { generateAudioTool } = await import('./generate.ts')
-    const said = async (bytes: Buffer, mime: string) => {
+    const said = async (bytes: Buffer, mime: string, workspace = root) => {
       answer = {
         ok: true,
         provider: 'qwen',
         model: 'qwen-audio-3.1-tts-flash',
         files: [{ bytes: new Uint8Array(bytes), mime }],
       }
-      return generateAudioTool.fn({ text: '你好' }, ctx(root))
+      return generateAudioTool.fn({ text: '你好' }, ctx(workspace))
     }
     const a = await said(wav, 'audio/wav')
     expect(a.message).toMatch(/generated\/\d{8}-\d{6}(-\d+)?\.wav（3\.68 秒）$/)
     expect((a.data as { files: { duration?: number }[] }).files[0]?.duration).toBe(3.68)
     const b = await said(mp3, 'audio/mpeg')
     expect(b.message).toMatch(/\.mp3（5\.02 秒）$/)
+    await authorizedTree(async ({ root, original }) => {
+      const audio = await said(wav, 'audio/wav', root)
+      expect(audio.message).toMatch(/\.wav（3\.68 秒）$/)
+      expect(await readFile(join(original, audio.fileChanges![0]!.path))).toEqual(wav)
+    })
   })
 })
 

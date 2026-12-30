@@ -12,6 +12,11 @@ const APP_COMMANDS: &[&str] = &[
     "app_update",
     "pick_workspace",
     "pick_files",
+    "open_dropped_file",
+    "read_dropped_file",
+    "begin_file_save",
+    "write_file_chunk",
+    "finish_file_save",
     "list_skill_sources",
     "save_session_export",
     "save_support_file",
@@ -127,6 +132,17 @@ fn main() {
     build_worker(&manifest_dir, &target);
 
     println!("cargo:rerun-if-env-changed=QYWORK_UPDATER_PUBLIC_KEY");
+    println!("cargo:rerun-if-env-changed=QYWORK_UPDATE_CHANNEL");
+    println!("cargo:rerun-if-env-changed=QYWORK_BUILD_NUMBER");
+    println!("cargo:rerun-if-env-changed=QYWORK_PREVIEW_TOKEN");
+    println!("cargo:rerun-if-env-changed=QYWORK_WEB_PUBLIC_KEY");
+    // Tauri 只为应用程序链接资源。库测试使用相同的清单加载 Windows 通用控件。
+    if target.ends_with("windows-msvc") {
+        println!(
+            "cargo:rustc-link-search=native={}",
+            std::env::var("OUT_DIR").expect("OUT_DIR")
+        );
+    }
     // tauri_build 不为图标声明 rerun-if-changed。缺少此行时，修改 icons/ 不会触发构建脚本重新运行，
     // exe 资源段中仍是上次编译时嵌入的 icon.ico。
     println!("cargo:rerun-if-changed=icons/icon.ico");

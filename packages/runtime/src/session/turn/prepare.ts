@@ -8,13 +8,13 @@ import { join } from 'node:path'
 import { DelegatePort, softLimit } from '@qywork/agent'
 import { buildAdapter } from '@qywork/ai'
 import type { ConversationId, WorkflowProjection } from '@qywork/core'
-import { foldWorkflow } from '@qywork/core'
+import { deviceFeatures, foldWorkflow } from '@qywork/core'
 import {
   createConversation,
   getConversation,
+  getWorkspace,
   latestTodos,
   listWorkflowRecords,
-  permissionModeOf,
   type Store,
   setConversationModel,
   workflowIdsOf,
@@ -29,6 +29,7 @@ import {
   OfficePort,
   scanSkills,
   scopeRoots,
+  treeFs,
 } from '@qywork/tools'
 import {
   compactPercentFor,
@@ -45,6 +46,7 @@ import { describeEnvironment, ensureWorkspacePython } from '../../environment.ts
 import { findPython, OfficeStatusPort } from '../../office.ts'
 import { type AssignableModel, assignmentCatalog, buildTailNotes } from '../../prompt.ts'
 import { loadExtensionTools } from '../extension-tools.ts'
+import { executionMode } from '../permission.ts'
 import type { AskOptions, SessionState } from '../types.ts'
 import { videoReaderFor } from '../video-reader.ts'
 import { type KnownContext, registeredMediaCatalog } from './known-context.ts'
@@ -82,6 +84,15 @@ export async function prepareTurn(
   // 下一轮又会被配置文件中的默认值静默覆盖。使用 `||` 而不是 `??`：未配置模型的会话
   // provider/model 存储为空串，空串须视为未设置并继续回退。
   const prior = existing ? getConversation(store, existing) : undefined
+  const features = deviceFeatures(process.platform)
+  let treeName: string | undefined
+  if (treeFs.owns(session.opts.workspaceRoot)) {
+    const project = getWorkspace(store, session.workspaceId as never, 'listed')
+    if (!project || (await treeFs.stat(project.rootPath).catch(() => null))?.kind !== 'dir') {
+      throw new Error('授权文件夹不可用，请在执行设备上重新选择')
+    }
+    treeName = project.name
+  }
   const model = options?.model || prior?.model || config.active?.model
   // 三处均无法取得模型表示用户尚未配置模型：在启动 run 之前于此处拒绝，不创建会话、不发送请求。
   // 服务端已在 `run-control` 中预先拦截并返回结构化的 `no_model`；此处是 CLI 与直接调用的后备处理。
@@ -127,7 +138,7 @@ export async function prepareTurn(
       ...(options?.sourceRef ? { sourceRef: options.sourceRef } : {}),
       ...(options?.parentConversationId
         ? { parentConversationId: options.parentConversationId }
-        : { mode: config.mode ?? 'auto' }),
+        : { mode: features.fullAccess ? (config.mode ?? 'auto') : 'auto' }),
     }).id
   /*
    * 创建时没有默认模型的会话没有记录接口与模型，本轮按默认模型发送。写回本轮的接口与模型：上下文面板与手动压缩
@@ -160,7 +171,9 @@ export async function prepareTurn(
   // 只读目录只含本机路径：内置技能的目录是虚拟路径，由读取工具按云端技能路径识别。
   session.skillDirs = skills.filter((s) => !isCloudSkillDir(s.dir)).map((s) => s.dir)
   const memories = await listScopedEntries(roots).catch(() => [])
-  const projectInstructions = await projectInstructionFiles(session.opts.workspaceRoot)
+  const projectInstructions = session.registry.has('read_file')
+    ? await projectInstructionFiles(session.opts.workspaceRoot)
+    : []
   const assignmentTools = ['subagent', 'workflow', 'define_role'].filter((name) =>
     session.registry.has(name),
   )
@@ -174,10 +187,6 @@ export async function prepareTurn(
       )
     : undefined
   const media = registeredMediaCatalog(session)
-  // 跟进消息注入时的比较基准：本轮快照中的生成模型（`changedContext`）。
-  const known: KnownContext = {
-    mediaVersion: media?.version,
-  }
   // 角色、外部 CLI、本会话已有的子 agent：模型据此按 id 引用，不推测名称。
   // 所用模型按名称写出（`modelLabel`）：云端型号的 id 是编号，只写 id 时无法判断是哪一个模型。
   const delegate = canAssignModels ? session.ports.get(DelegatePort) : undefined
@@ -202,19 +211,24 @@ export async function prepareTurn(
       : {}
   // 运行环境随快照冻结。auto 模式下工作区 Python 环境在此确保存在，命令中的 python 与 pip 指向它
   // （tools `commandEnv`）；完全访问模式不创建，装入全局还是工作区由模型选择。
-  const mode = permissionModeOf(store, conversationId)
-  const python = findPython(config)
+  const mode = executionMode(store, conversationId)
+  // 跟进消息注入时与本轮快照比较，见 changedContext。
+  const known: KnownContext = { mediaVersion: media?.version, operator: options?.operator, mode }
+  const shell = features.shell && session.registry.has('run_command')
+  const python = shell ? findPython(config) : null
   const venvError =
     python && mode === 'auto'
       ? await ensureWorkspacePython(session.opts.workspaceRoot, python)
       : null
-  const environment = await describeEnvironment(
-    session.opts.workspaceRoot,
-    python,
-    venvError,
-    mode,
-    session.ports.get(OfficeStatusPort)?.status(),
-  )
+  const environment = shell
+    ? await describeEnvironment(
+        session.opts.workspaceRoot,
+        python,
+        venvError,
+        mode,
+        features.office ? session.ports.get(OfficeStatusPort)?.status() : undefined,
+      )
+    : ''
   // 本轮开始时的上下文占用：与面板、运行中读数和压缩触发同一口径，不另行估算。
   const context = await contextPanel(
     store,
@@ -236,6 +250,9 @@ export async function prepareTurn(
   )
   const contextSnapshot = buildTailNotes({
     workspaceRoot: session.opts.workspaceRoot,
+    operator: known.operator,
+    tools: session.registry,
+    ...(treeName !== undefined ? { treeName } : {}),
     environment,
     // 触发线按本轮的比例计算，不取面板的值：面板显示的是上一轮请求行的触发线，设置修改后两者不同。
     context: {
@@ -246,10 +263,14 @@ export async function prepareTurn(
         compactPercent,
       }),
     },
-    tempDir: displayPath(
-      session.opts.workspaceRoot,
-      conversationTempDir(session.opts.workspaceRoot, conversationId),
-    ),
+    ...(shell
+      ? {
+          tempDir: displayPath(
+            session.opts.workspaceRoot,
+            conversationTempDir(session.opts.workspaceRoot, conversationId),
+          ),
+        }
+      : {}),
     platform: process.platform,
     mode,
     ...(projectInstructions.length ? { projectInstructions } : {}),
@@ -308,7 +329,11 @@ export async function projectInstructionFiles(
 ): Promise<{ file: string; lines: number }[]> {
   const found: { file: string; lines: number }[] = []
   for (const file of PROJECT_INSTRUCTION_FILES) {
-    const text = await readFile(join(workspaceRoot, file), 'utf8').catch(() => null)
+    const path = join(workspaceRoot, file)
+    const bytes = await (treeFs.owns(workspaceRoot) ? treeFs.read(path) : readFile(path)).catch(
+      () => null,
+    )
+    const text = bytes?.toString('utf8') ?? null
     if (text === null) continue
     // 末尾的换行不另计一行。
     const lines = text === '' ? 0 : text.replace(/\r?\n$/, '').split('\n').length

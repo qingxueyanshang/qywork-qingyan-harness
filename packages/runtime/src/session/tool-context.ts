@@ -40,6 +40,7 @@ import {
   SearchPort,
   SkillSourcePaths,
   TodoBroadcast,
+  treeFs,
 } from '@qywork/tools'
 import { readPendingCharge } from '../billing/charges.ts'
 import { collectSecrets, listMediaModels, type ModelRef } from '../config.ts'
@@ -107,13 +108,13 @@ export function makeToolContext(
         seen: (path) => fileReadHash(store, conversationId, path),
         mark: (path, hash) => recordFileRead(store, conversationId, path, hash),
       }),
-      provide(MediaPathPort, async (path) => {
+      provide(MediaPathPort, async (path, files, version) => {
         const permission = await decide(session, conversationId, {
           toolName: 'read_file',
           args: { path },
         })
         if (!permission.allowed) return null
-        return resolveInWorkspace(
+        const abs = await resolveInWorkspace(
           rootsOf({
             workspaceRoot: session.opts.workspaceRoot,
             additionalDirectories: session.extraDirs,
@@ -123,6 +124,14 @@ export function makeToolContext(
           path,
           { mustExist: true, literal: true },
         )
+        if (!files || !treeFs.owns(abs)) return abs
+        const local = await treeFs.stage(abs, files)
+        if (version) {
+          const hash = new Bun.CryptoHasher('sha256')
+          for await (const part of Bun.file(local).stream()) hash.update(part)
+          if (`sha256:${hash.digest('hex')}` !== version) return null
+        }
+        return { local }
       }),
       /*
        * 待办同样绑定到会话，且只读：父会话的整表提交与子任务的待验收回执

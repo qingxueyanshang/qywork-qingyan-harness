@@ -13,6 +13,7 @@ import { RuntimeSink } from '../../sink.ts'
 import { makeSummarizer } from '../../summarizer.ts'
 import { withAttachments } from '../attachments.ts'
 import { loadExtensionTools } from '../extension-tools.ts'
+import { executionMode } from '../permission.ts'
 import { makePersistence } from '../persistence.ts'
 import { makeToolContext } from '../tool-context.ts'
 import type { SessionState } from '../types.ts'
@@ -191,7 +192,9 @@ export function makeLoop(
           followUps: async () => {
             const taken = session.opts.followUps?.takeSteered(conversationId) ?? []
             // 按注入顺序逐条比较：同一变化只随第一条消息告知，之后的消息以更新后的值为基准。
-            const facts = taken.map(() => changedContext(session, known))
+            if (!taken.length) return []
+            const mode = executionMode(session.opts.store, conversationId)
+            const facts = taken.map((item) => changedContext(session, known, item, mode))
             return Promise.all(
               taken.map(async (f, i) => ({
                 id: f.id,

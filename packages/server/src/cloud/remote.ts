@@ -39,7 +39,7 @@ export interface RemoteAccessDeps {
   /** 为 false 时不连接云端隧道，开关仍可读写。 */
   tunnel: boolean
   listener: RemoteListener
-  pairing: () => { token: string; deviceName: string }
+  pairing: TunnelClientOptions['pairing']
   onRevoked: () => Promise<void>
   /** 推送通道连上（true）或断开、停止（false）。 */
   onPushChannel?: (online: boolean) => void
@@ -119,6 +119,7 @@ export class RemoteAccess {
 
   /** 丢弃当前隧道并按配置重新连接；用于被另一个进程替换之后。 */
   reconnect(): void {
+    if (this.status?.state === 'online' || this.status?.state === 'connecting') return
     this.halt()
     this.sync()
   }
@@ -139,6 +140,7 @@ export class RemoteAccess {
     this.key = null
     this.remote = false
     this.status = null
+    this.deps.pairing.revokeAll()
     this.deps.listener.stop()
   }
 

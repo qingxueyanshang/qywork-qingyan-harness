@@ -5,6 +5,7 @@ import { basename, join } from 'node:path'
 import { artPageSize, canvasFileKind, canvasMediaOf, displayNameOf } from '@qywork/core'
 import { type CanvasRender, landFiles } from '@qywork/tools'
 import { type CanvasDocs, CanvasFailure } from './docs.ts'
+import { readTextFile } from './files.ts'
 
 /** PNG 文件头。取帧只接受 PNG：浏览器导出的格式即为 PNG，其他格式表明请求并非来自取帧。 */
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
@@ -54,7 +55,7 @@ export class CanvasAssets {
         continue
       }
       const pagePath = join(workspaceRoot, page)
-      const html = await readFile(pagePath, 'utf8').catch(() => null)
+      const html = await readTextFile(pagePath).catch(() => null)
       if (html === null) {
         out.push({ name, failure: `页面文件不存在：${page}` })
         continue

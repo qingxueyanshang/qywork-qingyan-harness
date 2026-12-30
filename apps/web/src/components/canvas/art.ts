@@ -324,6 +324,24 @@ export interface ArtHandle {
 /** 页面加载的时限：超过即视为失败，封面显示失败图标。 */
 const LOAD_MS = 15_000
 
+/** 文件预览与画布共用不透明源的引导页。普通文件不注入画布的录制时钟。 */
+export function mountSandboxPage(frame: HTMLIFrameElement, page: ArtPage, ready: () => void) {
+  const receive = (event: MessageEvent) => {
+    if (
+      !frame.contentWindow ||
+      event.source !== frame.contentWindow ||
+      event.data?.type !== 'qywork-art-host'
+    )
+      return
+    removeEventListener('message', receive)
+    frame.contentWindow.postMessage({ type: 'qywork-art-load', ...page }, '*')
+    ready()
+  }
+  addEventListener('message', receive)
+  frame.src = hostUrl()
+  return () => removeEventListener('message', receive)
+}
+
 /**
  * 把页面放入 `frame` 运行。`frame` 必须已带 `sandbox="allow-scripts"` 并已挂载；此处设置地址并处理消息。
  * 页面脚本的错误经 `onError` 报告。
@@ -354,11 +372,6 @@ export function connectArt(
       bitmap?: ImageBitmap
       error?: string
     }
-    if (d.type === 'qywork-art-host') {
-      const html = prepareArt(page.html, { lib: libUrl(), manual: opts.manual })
-      frame.contentWindow?.postMessage({ type: 'qywork-art-load', html, media: page.media }, '*')
-      return
-    }
     if (d.type !== 'qywork-art') return
     if (d.op === 'ready') {
       clearTimeout(timer)
@@ -373,7 +386,8 @@ export function connectArt(
     }
   }
   addEventListener('message', onMessage)
-  frame.src = hostUrl()
+  const html = prepareArt(page.html, { lib: libUrl(), manual: opts.manual })
+  const detach = mountSandboxPage(frame, { html, media: page.media }, () => {})
   return {
     ready,
     manual: (on) => send({ op: 'manual', on }),
@@ -386,6 +400,7 @@ export function connectArt(
       }),
     dispose: () => {
       clearTimeout(timer)
+      detach()
       removeEventListener('message', onMessage)
       for (const w of waiters.values()) w.reject(new Error('页面已关闭'))
       waiters.clear()

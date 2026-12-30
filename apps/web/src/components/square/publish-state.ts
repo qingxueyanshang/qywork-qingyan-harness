@@ -20,6 +20,7 @@ import { ApiError, rawFilePath, scaledFileUrl } from '../../lib/client.ts'
 import { createFileSearch } from '../../lib/file-search.ts'
 import { loaded } from '../../lib/resource.ts'
 import { client } from '../../lib/store/client.ts'
+import { targetFeatures } from '../../lib/store/devices.ts'
 import { explainApiError, paintedPersonalization, petFrameUrl } from '../../lib/store/index.ts'
 import {
   dismissSquarePublish,
@@ -274,7 +275,7 @@ export function createPublishController(props: PublishControllerProps) {
     setWorkQuery(text)
     setWorkReady(false)
     media.search(text)
-    decks.search(text)
+    if (targetFeatures().office) decks.search(text)
     clearTimeout(readyTimer)
     readyTimer = setTimeout(() => setWorkReady(true), 220)
   }

@@ -37,6 +37,7 @@ import {
 } from '@qywork/core'
 import { jsonArg } from './args.ts'
 import { type CanvasEditResult, CanvasPort, type CanvasRender } from './canvas/port.ts'
+import { treeFs } from './files/tree-fs.ts'
 import { MediaPort } from './generate/port.ts'
 import { shrinkImage } from './image.ts'
 import { OfficePort } from './office/port.ts'
@@ -677,12 +678,12 @@ export const editCanvasTool: ToolSpec = {
     try {
       // 脚本写好的操作文件直接读取：由模型转写数十 KB 的 JSON 时会出现错写、截断或只选取部分条目；
       // 遗漏删除旧连线的条目时，其后的 order_inputs 全部被拒绝。
-      const source = opsPath
-        ? await readFile(
-            await resolveInWorkspace(rootsOf(ctx), opsPath, { mustExist: true }),
-            'utf8',
-          )
-        : args.ops_json
+      let source = args.ops_json
+      if (opsPath) {
+        const abs = await resolveInWorkspace(rootsOf(ctx), opsPath, { mustExist: true })
+        const bytes = treeFs.owns(abs) ? await treeFs.read(abs) : await readFile(abs)
+        source = bytes.toString('utf8')
+      }
       const name = opsPath ? 'ops_path 文件' : 'ops_json'
       const raw = jsonArg(source, 'array', name)
       if (!raw.ok) return failure(raw.error, 'invalid_tool_arguments')

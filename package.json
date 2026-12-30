@@ -34,6 +34,8 @@
     "test:computer-host": "cargo test --quiet --locked --manifest-path apps/desktop/native/computer-host/Cargo.toml",
     "check": "biome check --write .",
     "version:sync": "bun run scripts/sync-version.ts && bun run scripts/config-sample.ts",
+    "release:plan": "bun run scripts/release/plan.ts",
+    "release:local": "python -B scripts/release/delivery/main.py",
     "smoke:serve": "bun run scripts/smoke-serve.ts",
     "smoke:responses": "bun run scripts/smoke-responses.ts",
     "smoke:compaction": "bun run scripts/compaction-fidelity.ts",

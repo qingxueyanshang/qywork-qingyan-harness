@@ -15,6 +15,7 @@ import { readFileSync } from 'node:fs'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { emptyBreakdown, emptyOmitted } from '@qywork/core'
 import { until } from '@qywork/core/until.test-helper'
+import { capabilitiesFor } from '../lib/devices/page.test-helper.ts'
 
 beforeAll(() => {
   GlobalRegistrator.register({ url: 'http://localhost/' })
@@ -516,9 +517,9 @@ test('从文件树拖入输入框的文件以绝对路径加入附件，松开�
     expect(clicks).toBe(0)
     expect(document.querySelector('.tree-drag-ghost')).toBeNull()
     expect(wrap.classList.contains('drag-over')).toBe(false)
-    expect(host.querySelector('.attach-chip.file')?.getAttribute('data-tip')).toBe(
-      'C:/work/output/成品.pptx',
-    )
+    const { draftOf } = await import('../lib/store/drafts.ts')
+    expect(draftOf('cv_tree_drag').attachments[0]?.path).toBe('C:/work/output/成品.pptx')
+    expect(host.querySelector('.attach-chip.file')?.getAttribute('data-tip')).toBe('成品.pptx')
 
     // 移动不超过阈值按点击处理，不加入附件。
     at('pointerdown', 100, 100)
@@ -532,6 +533,65 @@ test('从文件树拖入输入框的文件以绝对路径加入附件，松开�
     dispose()
     store.setWorkspace(previous)
     store.setState('activeConversation', null)
+  }
+})
+
+test('执行端能力变更时权限、分支和 @ 候选同步更新，迟到的扩展不能替代项目角色', async () => {
+  const store = await import('../lib/store/index.ts')
+  const { dispose, host, textarea } = await mountComposer(false)
+  const previous = { capabilities: store.state.capabilities, git: store.state.git }
+  const send = store.client.send
+  const commands: unknown[] = []
+  const calls: string[] = []
+  const pending = Promise.withResolvers<unknown>()
+  store.client.send = (cmd) => {
+    commands.push(cmd)
+    return true
+  }
+  store.client.api = async <T,>(path: string) => {
+    calls.push(path)
+    if (path === '/api/team') return { roles: [{ id: 'writer', name: '写作' }] } as T
+    if (path === '/api/team/cli')
+      return { agents: [{ id: 'demo', vendor: 'demo', connected: true }] } as T
+    if (path === '/api/tools') return pending.promise as Promise<T>
+    throw new Error(path)
+  }
+  const device = (platform: string) =>
+    store.setState({
+      capabilities: { ...capabilitiesFor(platform), hostTools: false },
+      git: { workspaceId: store.workspace()!.id, branch: 'main' },
+    })
+  const options = () => host.querySelector('[role="listbox"]')?.textContent ?? ''
+  const permission = () => host.querySelector<HTMLButtonElement>('.mode-chip.access')
+  try {
+    device('win32')
+    click(permission()!)
+    expect(commands.pop()).toMatchObject({ type: 'conversation.setMode', mode: 'full' })
+    expect(host.querySelector('.branch-picker')).not.toBeNull()
+    input(textarea, '@')
+    await until(() => calls.includes('/api/tools'), '读取电脑扩展')
+    calls.length = 0
+    device('android')
+    await until(() => options().includes('writer'), '显示项目角色')
+    expect(permission()).toBeNull()
+    expect(host.querySelector('.branch-picker')).toBeNull()
+    expect(calls).toEqual(['/api/team'])
+    store.setMode('full')
+    expect(commands).toEqual([])
+    pending.resolve({ tools: [{ name: 'demo_tool', source: 'plugin:demo' }] })
+    await new Promise((done) => setTimeout(done, 0))
+    expect(options()).not.toContain('demo')
+    device('linux')
+    await until(
+      () => options().includes('demo_tool') && options().includes('cli:demo'),
+      '恢复电脑候选',
+    )
+    expect(permission()).not.toBeNull()
+  } finally {
+    input(textarea, '')
+    store.client.send = send
+    dispose()
+    store.setState(previous)
   }
 })
 

@@ -33,6 +33,8 @@ Thumbs.db
 
 # 构建产物
 apps/desktop/src-tauri/bin/
+# 构建产物由专用渠道分发，内测包不进入源码仓库。
+/generated/android/*.apk
 apps/web/dist/
 packages/*/dist/
 # tauri-build 每次构建重生成；`capabilities/default.json` 只把它当 IDE 的 $schema 指针用。

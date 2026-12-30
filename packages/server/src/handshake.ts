@@ -16,7 +16,7 @@ import type {
   HelloFrame,
   HelloOkFrame,
 } from '@qywork/core'
-import { log } from '@qywork/core'
+import { deviceFeatures, log } from '@qywork/core'
 import type { OfficeHost, QyConfig } from '@qywork/runtime'
 import { detectSandbox } from '@qywork/tools'
 import type { ServerWebSocket } from 'bun'
@@ -71,14 +71,21 @@ export function handleHello(
     panelTabs(): HelloOkFrame['panelTabs']
   },
 ) {
-  if (!deps.verify(frame.token)) {
-    log.warn('ws', '握手被拒绝：令牌无效', { id: ws.data.id, origin: frame.origin })
+  const origin = ws.data.remoteClient ? 'external' : frame.origin
+  // 同一连接只接受一次握手，避免重新绑定令牌或重复登记订阅。
+  if (ws.data.authed || !deps.verify(frame.token)) {
+    log.warn('ws', '握手被拒绝：令牌无效', { id: ws.data.id, origin })
     ws.send(JSON.stringify({ type: 'hello.err', reason: 'bad_token', message: '令牌无效' }))
     ws.close(1008, 'unauthorized')
     return
   }
+  if (frame.subscribe != null && !Array.isArray(frame.subscribe)) {
+    ws.close(1008, 'invalid subscription')
+    return
+  }
+  if (ws.data.remoteClient) ws.data.remoteToken = frame.token
   ws.data.authed = true
-  ws.data.origin = frame.origin
+  ws.data.origin = origin
 
   /*
    * **先建立订阅，再计算补发。** 顺序不是风格问题：补发要按该客户端订阅的会话
@@ -90,7 +97,7 @@ export function handleHello(
    */
   const subscriber: Subscriber = {
     id: ws.data.id,
-    origin: frame.origin,
+    origin,
     conversations: frame.subscribe ? new Set(frame.subscribe) : null,
     canvas: frame.canvas,
     send: (f) => sendOrClose(ws, f),
@@ -111,12 +118,13 @@ export function handleHello(
   }
   log.info('ws', '握手成功', {
     id: ws.data.id,
-    origin: frame.origin,
+    origin,
     resume: frame.resume ? (resync ? 'resync' : `replay ${backlog.length}`) : 'none',
     sameStream: frame.resume ? frame.resume.streamId === deps.bus.streamId : null,
     subscribe: frame.subscribe ? frame.subscribe.length : null,
   })
 
+  const features = deviceFeatures(process.platform)
   const ok: HelloOkFrame = {
     type: 'hello.ok',
     serverVersion: PKG_VERSION,
@@ -137,6 +145,8 @@ export function handleHello(
      * 且只有重连时才会更新。它们由各自的设置页按项目实时读取。
      */
     capabilities: {
+      features,
+      ...(!features.shell ? { hostTools: false } : {}),
       sandbox: sandboxCapability(),
       browser: deps.browser(),
       desktop: deps.desktop(),

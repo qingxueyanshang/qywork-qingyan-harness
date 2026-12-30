@@ -571,9 +571,10 @@ export function loadKnownWorkspaces(
 }
 
 /** 远程监听器要求显式给出项目，且须与路径中的项目相同，不能使用自动附带的当前项目。 */
-const projectPath = (id: string, action = '') => {
-  const path = `/api/workspaces/${encodeURIComponent(id)}${action}`
-  return isLocalExecution() ? path : `${path}?ws=${encodeURIComponent(id)}`
+const projectPath = (id: string, action = '', explicit = !isLocalExecution()) => {
+  const target = encodeURIComponent(id)
+  const path = `/api/workspaces/${target}${action}`
+  return explicit ? `${path}?ws=${target}` : path
 }
 
 /**
@@ -607,6 +608,31 @@ export function pinKnownWorkspace(
     method: 'PATCH',
     body: JSON.stringify({ pinned }),
   })
+}
+
+/** 重命名时显式指定目标项目，不使用当前打开的项目。旧设备的 PATCH 只接受置顶状态。 */
+export async function renameKnownWorkspace(
+  id: string,
+  name: string,
+  via: QyClient,
+): Promise<string> {
+  const unsupported = '此设备不支持重命名项目，请更新 QyWork'
+  try {
+    const result = await via.api<{ ok: true; name: string }>(projectPath(id, '', true), {
+      method: 'PATCH',
+      body: JSON.stringify({ name }),
+    })
+    if (result?.ok !== true || typeof result.name !== 'string' || !result.name.trim())
+      throw new Error(unsupported)
+    return result.name
+  } catch (e) {
+    if (
+      e instanceof ApiError &&
+      (e.status === 405 || (e.status === 422 && e.message.includes('pinned')))
+    )
+      throw new Error(unsupported)
+    throw e
+  }
 }
 
 /**
@@ -646,9 +672,11 @@ export function revealFile(path: string): Promise<void> {
  * 拆分为两个端点会形成两条写入同一字段的路径，而该字段正是分支监听与缺省 `?ws=` 的判据。
  */
 export interface WorkspaceInput {
-  /** 本机已存在的目录。省略时在 `~/.qywork/workspaces/<name>/` 新建目录。 */
+  /** 本机已存在的目录。与 `treeId` 均省略时在 `~/.qywork/workspaces/<name>/` 新建目录。 */
   path?: string
-  /** 显示名。省略且提供了 `path` 时取目录名。两者均省略时返回 422。 */
+  /** 安卓系统目录授权的标识，只在授权所在的设备上有效。不与 `path` 同时给出。 */
+  treeId?: string
+  /** 显示名。省略且提供了 `path` 或 `treeId` 时沿用原项目名或取目录名。均省略时返回 422。 */
   name?: string
 }
 

@@ -81,7 +81,6 @@ export class ContentStore {
      */
     this.db.exec('PRAGMA auto_vacuum = INCREMENTAL')
     enableWal(this.db)
-    this.db.exec('PRAGMA synchronous = NORMAL')
     this.db.exec('PRAGMA foreign_keys = ON')
     /*
      * 头部已写成其他模式的库只能通过 VACUUM 转换：VACUUM 按当前连接的 auto_vacuum

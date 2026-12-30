@@ -21,7 +21,7 @@ import { readSession, writeSession } from '../session.ts'
 import { client } from './client.ts'
 import { report } from './client-log.ts'
 import { readListSnapshot } from './conversation-list.ts'
-import { isLocalExecution } from './devices.ts'
+import { isLocalExecution, targetFeatures } from './devices.ts'
 import { noteSent } from './drafts.ts'
 import { discardPace } from './events/pace.ts'
 import {
@@ -368,6 +368,7 @@ export async function setModel(provider: string, model: string): Promise<void> {
 
 /** 切换当前会话的权限模式，等服务端广播 `conversation.updated` 后再更新显示。 */
 export function setMode(mode: PermissionMode): void {
+  if (mode === 'full' && !targetFeatures().fullAccess) return
   const id = state.activeConversation
   if (!id) return
   client.send({ type: 'conversation.setMode', conversationId: id as never, mode })

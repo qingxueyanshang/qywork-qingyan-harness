@@ -127,6 +127,106 @@ test('重新获取项目清单后项目行不重建，名称变化与移除照�
   }
 })
 
+test('侧栏重命名只修改指定的同名项目，当前项目与文件树标题同步，刷新后保留会话', async () => {
+  const store = await import('../lib/store/index.ts')
+  const { flushSession } = await import('../lib/session.ts')
+  const { render } = await import('solid-js/web')
+  const { Sidebar } = await import('./Sidebar.tsx')
+  const { FileBrowser } = await import('./side-panel/FileBrowser.tsx')
+  const api = store.client.api
+  const before = store.workspace()
+  const previous = {
+    connection: store.state.connection,
+    conversations: store.state.conversations,
+    activeConversation: store.state.activeConversation,
+  }
+  const current = { id: 'ws_main', name: '设计', root: 'C:/work/main' }
+  const peer = { id: 'ws_peer', name: '设计', root: 'D:/work/peer' }
+  const conversation = { id: 'cv_main', workspaceId: current.id, title: '原会话', updatedAt: 1 }
+  const writes: unknown[] = []
+  let reads = 0
+  store.client.api = (async (path: string, init?: RequestInit) => {
+    if (init?.method === 'PATCH') {
+      const body = JSON.parse(String(init.body))
+      writes.push({ path, body })
+      const target = path.includes(peer.id) ? peer : current
+      target.name = body.name
+      return { ok: true, name: target.name }
+    }
+    if (path === '/api/workspaces' && !init?.method)
+      return {
+        workspaces: [current, peer].map(({ id, name, root }) => ({ id, name, rootPath: root })),
+      }
+    if (path === '/api/workspace') return { ...current }
+    if (path === '/api/files/tree?depth=2') return { nodes: [] }
+    if (path === '/api/conversations') {
+      reads++
+      return { conversations: [conversation], seq: 1 }
+    }
+    throw new Error(`意外请求：${path}`)
+  }) as typeof api
+  store.setWorkspace({ ...current })
+  store.setState({
+    connection: 'ready',
+    activeConversation: conversation.id,
+    conversations: [conversation] as never,
+  })
+  const host = document.createElement('div')
+  document.body.append(host)
+  const dispose = render(
+    () => (
+      <>
+        <Sidebar />
+        <FileBrowser />
+      </>
+    ),
+    host,
+  )
+  const names = () => [...host.querySelectorAll('.project-name')].map((el) => el.textContent)
+  const title = () => host.querySelector('.tree-root-name')?.textContent
+  const rename = (row: number, value: string) => {
+    host.querySelectorAll<HTMLButtonElement>('.project-more')[row]!.click()
+    const items = host.querySelectorAll<HTMLButtonElement>('.project-menu button')
+    ;[...items].find((item) => item.textContent?.trim() === '重命名项目')!.click()
+    const input = host.querySelector<HTMLInputElement>('.project-rename')!
+    expect(document.activeElement).toBe(input)
+    input.value = value
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    input.dispatchEvent(new FocusEvent('blur'))
+  }
+  try {
+    await until(() => names().length === 2, '读取同名项目')
+    rename(1, '手稿')
+    await until(() => names()[1] === '手稿', '更新非当前项目')
+    expect(title()).toBe('设计')
+    expect(store.workspace()).toEqual(current)
+    rename(0, '  设计 / 定稿  ')
+    await until(() => names()[0] === '设计 / 定稿', '更新当前项目')
+    expect(title()).toBe('设计 / 定稿')
+    expect(writes).toEqual([
+      { path: '/api/workspaces/ws_peer?ws=ws_peer', body: { name: '手稿' } },
+      { path: '/api/workspaces/ws_main?ws=ws_main', body: { name: '设计 / 定稿' } },
+    ])
+    expect(store.workspace()).toEqual({ ...current, root: 'C:/work/main' })
+    expect(store.state.activeConversation).toBe(conversation.id)
+    expect(host.querySelector('.conv-open')?.textContent).toBe('原会话')
+    expect(reads).toBe(0)
+    flushSession()
+    expect(JSON.parse(sessionStorage.getItem('qywork.workspace')!)).toEqual(current)
+    store.setWorkspace({ ...current, name: '旧记录' })
+    await store.restoreWorkspaceSession()
+    expect(title()).toBe('设计 / 定稿')
+    expect(store.state.activeConversation).toBe(conversation.id)
+  } finally {
+    dispose()
+    host.remove()
+    store.client.api = api
+    store.setWorkspace(before)
+    store.setState(previous)
+    flushSession()
+  }
+})
+
 test('侧栏移除当前项目：取消、拒绝、重复确认与成功切换均保持工作区和会话一致', async () => {
   const store = await import('../lib/store/index.ts')
   const { render } = await import('solid-js/web')

@@ -17,6 +17,7 @@ import type {
   SquarePublishEvent,
 } from '@qywork/core'
 import type { JSX } from 'solid-js'
+import { capabilitiesFor } from '../../lib/devices/page.test-helper.ts'
 
 let store: typeof import('../../lib/store/index.ts')
 let cloudStore: typeof import('../../lib/store/cloud.ts')
@@ -610,6 +611,52 @@ test('安装进行中关闭弹窗后在后台完成，全局通知送达且重�
   expect(again.querySelector('.square-status-text')?.textContent).toBe('已安装全局技能 发版流程')
   reopened.close()
   notices.close()
+})
+
+test('安卓可以浏览全部分类，插件、MCP 和宠物不提供本机操作，技能和图片仍可用', async () => {
+  const { default: SquareDialog } = await import('./SquareDialog.tsx')
+  const { SquareEntry } = await import('./SquareEntry.tsx')
+  const previous = store.state.capabilities
+  store.setState({ capabilities: capabilitiesFor('android') })
+  installedIds.add('sq_mcp')
+  mineItems.push({ ...mineItems[0]!, kind: 'plugin', id: 'sq_mine_plugin' })
+  const view = await mount(() => (
+    <>
+      <SquareEntry />
+      <SquareDialog />
+    </>
+  ))
+  try {
+    view.button('创作广场')!.click()
+    expect(squareStore.squareOpen() && squareStore.squareAvailable()).toBe(true)
+    const plugin = await rowOf(view.host, '插件', '插件一')
+    expect(plugin.querySelector('.btn-ghost')).toBeNull()
+    expect(view.button('发布')).toBeUndefined()
+    plugin.querySelector<HTMLButtonElement>('.square-row-main')!.click()
+    await until(() => view.host.querySelector('.square-detail-title')?.textContent === '插件一')
+    expect(view.button('安装')).toBeUndefined()
+    const mcp = await rowOf(view.host, 'MCP', '本机记忆')
+    expect(mcp.querySelector('.btn-ghost')).toBeNull()
+    navItem(view.host, '宠物').click()
+    expect(view.button('发布')).toBeUndefined()
+    navItem(view.host, '发布记录').click()
+    await until(() => view.host.querySelectorAll('.square-mine-item').length === 2)
+    const revisions = view.host.querySelectorAll(
+      '.square-mine-actions .btn-ghost:not(.danger-text)',
+    )
+    expect(revisions).toHaveLength(1)
+    expect(calls.some((p) => p.includes('/api/square/install'))).toBe(false)
+    const skill = await rowOf(view.host, '技能', '发版流程')
+    skill.querySelector<HTMLButtonElement>('.btn-ghost')!.click()
+    await until(() => view.button('卸载') !== undefined)
+    const dialog = await openPublish(view.host, '作品')
+    expect(control(dialog, '搜索文件').placeholder).toBe('搜索工作区中的图片或视频')
+    await until(() => calls.some((p) => p.includes('kinds=image')))
+    expect(calls.some((p) => p.includes('office=pptx'))).toBe(false)
+  } finally {
+    view.close()
+    store.setState({ capabilities: previous })
+  }
 })
 
 test('插件安装给出醒目重启提醒；MCP 安装后可直接前往配置；画布导入不自动关窗并提供打开画布入口', async () => {

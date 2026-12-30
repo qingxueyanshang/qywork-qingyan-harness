@@ -42,14 +42,10 @@ export const hasOwnProjects = (): boolean => host !== 'cloud'
 /** 当前项目是否在另一台设备上。 */
 export const isRemoteWorkspace = (): boolean => remoteTarget !== null
 
-/** 当前项目是否由本机执行。 */
-export const isLocalExecution = (): boolean => hasLocalHost() && !isRemoteWorkspace()
+export { isLocalExecution, targetFeatures } from '../devices/features.ts'
 
 /** 网页工作区还没有可以打开的项目：没有连接，只显示设备上的项目。 */
 export const awaitingDevice = (): boolean => host === 'cloud' && remoteTarget === null
-
-/** 项目设置以执行端握手声明的能力为准，不能用控制端的平台代替。 */
-export const targetTools = (): boolean => state.capabilities?.hostTools !== false
 
 /** 原生客户端保留本机账号与显示偏好，网页使用已授权的设备。 */
 export const interfaceClient = hasLocalHost() ? homeClient : client

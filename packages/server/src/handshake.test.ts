@@ -13,7 +13,7 @@
 
 import { describe, expect, test } from 'bun:test'
 import { connect, type Socket } from 'node:net'
-import type { AgentEvent, ConversationId, HelloFrame } from '@qywork/core'
+import type { AgentEvent, ConversationId, HelloFrame, HelloOkFrame } from '@qywork/core'
 import type { CommandShell } from '@qywork/tools'
 import type { ServerWebSocket } from 'bun'
 import { probeEnvironment, resolveBashRow } from './api/host.ts'
@@ -28,15 +28,6 @@ const c1 = 'cv_one' as ConversationId
 const delta = (s: string): AgentEvent =>
   ({ type: 'text.delta', runId: 'run_x', stepId: 'st_x', delta: s }) as AgentEvent
 
-interface HelloOk {
-  type: string
-  streamId: string
-  currentSeq: number
-  resync: boolean
-  busyConversations: string[]
-  serverTime: number
-}
-
 /** 最小的假 socket：只需要 `data` / `send` / `close`。 */
 function fakeSocket() {
   const sent: string[] = []
@@ -48,7 +39,7 @@ function fakeSocket() {
   return {
     ws,
     sent,
-    ok: () => JSON.parse(sent[0]!) as HelloOk,
+    ok: () => JSON.parse(sent[0]!) as HelloOkFrame,
     backlog: () => sent.slice(1).map((s) => JSON.parse(s) as { seq: number }),
   }
 }
@@ -116,7 +107,7 @@ test('重连只向新连接发送页签快照，补发不再先关闭后打开�
 
 function shake(
   bus: EventBus,
-  frame: Omit<HelloFrame, 'type' | 'token' | 'origin'>,
+  frame: Partial<Omit<HelloFrame, 'type' | 'token'>>,
   runs = new RunManager(null as never, bus, new SubagentRegistry()),
 ) {
   const sock = fakeSocket()
@@ -136,6 +127,29 @@ function shake(
  * 该快照是唯一的纠正机会。
  */
 describe('握手报告当前运行中的会话', () => {
+  test('安卓允许浏览广场但不允许宿主执行，桌面操作能力不随客户端来源改变', () => {
+    const platform = process.platform
+    try {
+      Object.defineProperty(process, 'platform', { value: 'android' })
+      expect(shake(new EventBus(), {}).ok().capabilities).toMatchObject({
+        hostTools: false,
+        features: {
+          fullAccess: false,
+          shell: false,
+          desktop: false,
+          square: true,
+          extensions: false,
+        },
+      })
+      Object.defineProperty(process, 'platform', { value: 'win32' })
+      const desktop = shake(new EventBus(), { origin: 'mobile' }).ok().capabilities
+      expect(desktop).not.toHaveProperty('hostTools')
+      expect(desktop.features).toMatchObject({ fullAccess: true, shell: true, square: true })
+    } finally {
+      Object.defineProperty(process, 'platform', { value: platform })
+    }
+  })
+
   test('报告的是 RunManager 持有的状态，不是账本', () => {
     const bus = new EventBus()
     const runs = new RunManager(null as never, bus, new SubagentRegistry())

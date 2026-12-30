@@ -15,7 +15,7 @@ import {
 import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js'
 import { suspendUntil } from '../../lib/resource.ts'
 import { client } from '../../lib/store/client.ts'
-import { awaitingDevice, hasLocalHost, targetTools } from '../../lib/store/devices.ts'
+import { awaitingDevice, hasLocalHost, targetFeatures } from '../../lib/store/devices.ts'
 import {
   currentPersonalization,
   editPreferences,
@@ -261,7 +261,7 @@ function EnvironmentRows() {
 export function GeneralSettings() {
   if (!awaitingDevice()) {
     ensureConfig()
-    suspendUntil(() => configSettled() && (!targetTools() || environmentSettled()))
+    suspendUntil(() => configSettled() && (!targetFeatures().shell || environmentSettled()))
   }
   const [personalOpen, setPersonalOpen] = createSignal(false)
   const [petError, setPetError] = createSignal<string | null>(null)
@@ -365,7 +365,7 @@ export function GeneralSettings() {
               </For>
             </div>
           </Row>
-          <Show when={!awaitingDevice() && targetTools()}>
+          <Show when={!awaitingDevice() && targetFeatures().fullAccess}>
             <Row label="新对话默认权限">
               <fieldset class="seg" aria-label="新对话默认权限">
                 <For each={PERMISSION_MODES}>
@@ -421,7 +421,7 @@ export function GeneralSettings() {
         {/* 不嵌套在 `config()` 内部。配置无法读取时本节仍须显示：
           模型为何没有 run_command 与配置能否加载是两件事，
           两者绑定时，配置一旦出错，用户将无法得知原因。 */}
-        <Show when={targetTools()}>
+        <Show when={targetFeatures().shell}>
           <section class="settings-block">
             <h3 class="settings-block-head">运行环境</h3>
             <div class="setting-rows">
@@ -438,7 +438,10 @@ export function GeneralSettings() {
             <h3 class="settings-block-head">位置</h3>
             <div class="setting-rows">
               <PathRow label="配置文件" value={configPath()} />
-              <PathRow label="当前工作区" value={workspace()?.root || '未选择'} />
+              <PathRow
+                label="当前工作区"
+                value={workspace()?.root || workspace()?.name || '未选择'}
+              />
             </div>
           </section>
         </Show>

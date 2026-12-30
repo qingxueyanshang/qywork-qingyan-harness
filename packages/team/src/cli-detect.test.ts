@@ -20,6 +20,19 @@ async function fakeBin(name: string): Promise<string> {
 }
 
 describe('外部 CLI 识别', () => {
+  test('安卓不复用电脑的外部 CLI 识别结果', async () => {
+    const env = { PATH: await fakeBin('claude'), PATHEXT: '.CMD' }
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    expect(await findCli('claude', env)).toBeDefined()
+    try {
+      Object.defineProperty(process, 'platform', { value: 'android' })
+      expect(await detectClis(env)).toEqual([])
+      expect(await findCli('claude', env)).toBeUndefined()
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+    }
+  })
+
   test('三种结构化协议随探测结果传递，Codex 首次和续接均使用工作区写入沙箱', async () => {
     for (const id of ['claude', 'codex', 'grok'] as const) {
       const dir = await fakeBin(id)

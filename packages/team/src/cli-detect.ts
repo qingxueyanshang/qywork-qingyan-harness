@@ -19,6 +19,7 @@ import { access, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { currentEnv } from '@qywork/agent'
+import { deviceFeatures } from '@qywork/core'
 import type { CliAgent } from './types.ts'
 
 interface KnownCli extends Omit<CliAgent, 'command'> {
@@ -226,6 +227,7 @@ let detected: { path: string; at: number; value: DetectedCli[] } | null = null
  * `env` 可注入用于测试；生产环境中为 `currentEnv()`，本进程启动后安装的 CLI 同样可识别。
  */
 export async function detectClis(env: NodeJS.ProcessEnv = currentEnv()): Promise<DetectedCli[]> {
+  if (!deviceFeatures(process.platform).cli) return []
   const path = env.PATH ?? env.Path ?? ''
   if (detected && detected.path === path && Date.now() - detected.at < DETECT_CACHE_MS) {
     return detected.value

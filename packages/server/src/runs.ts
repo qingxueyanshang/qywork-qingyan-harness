@@ -56,6 +56,7 @@ interface Occupancy {
 export interface GoalArm {
   goalId: string
   revision: number
+  operator?: FollowUp['operator']
 }
 
 export class RunManager {

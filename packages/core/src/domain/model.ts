@@ -1266,6 +1266,11 @@ export interface FollowUp {
    * `payload.origin`，开始新一轮时写入 `messages.origin`。
    */
   origin?: 'subagent' | 'workflow' | 'command'
+  /** 消息提交时的操作入口。远程标志由接收监听器确定，均不授予任何权限。 */
+  operator?: {
+    entry: 'desktop' | 'android' | 'ios-web' | 'android-web' | 'desktop-web' | 'web' | 'unknown'
+    remote: boolean
+  }
   /** 发送时的会话面板快照，只供 get_viewing 读取。 */
   viewing?: { path: string; source: 'visible' | 'recent' }
 }

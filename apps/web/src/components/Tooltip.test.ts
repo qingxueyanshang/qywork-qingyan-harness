@@ -153,6 +153,45 @@ describe('提示的位置', () => {
     }
   })
 
+  test('长按显示附件提示，松开不保存，后续轻点仍执行保存', async () => {
+    const { render } = await import('solid-js/web')
+    const { Tooltip, tipOnLongPress } = await import('./Tooltip.tsx')
+    const host = document.createElement('div')
+    const target = document.createElement('button')
+    document.body.append(host, target)
+    const dispose = render(Tooltip, host as unknown as HTMLElement)
+    const name = '另存为 手机与电脑的附件交付记录.pdf'
+    target.dataset.tip = name
+    tipOnLongPress(target)
+    let saves = 0
+    target.onclick = () => saves++
+    const touch = (type: string) =>
+      target.dispatchEvent(
+        new PointerEvent(type, { bubbles: true, pointerType: 'touch', pointerId: 1 }),
+      )
+    try {
+      jest.useFakeTimers()
+      touch('pointerdown')
+      jest.advanceTimersByTime(500)
+      touch('pointerup')
+      host.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: target }))
+      target.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+      target.click()
+      expect(host.querySelector('.tooltip.show')?.textContent).toBe(name)
+      expect(saves).toBe(0)
+      touch('pointerdown')
+      touch('pointerup')
+      target.click()
+      expect(host.querySelector('.tooltip.show')).toBeNull()
+      expect(saves).toBe(1)
+    } finally {
+      jest.useRealTimers()
+      dispose()
+      host.remove()
+      target.remove()
+    }
+  })
+
   /** 触屏轻点一个元素，返回提示是否显示。 */
   async function tapShows(tag: string, text: string, tip: string): Promise<boolean> {
     const { render } = await import('solid-js/web')

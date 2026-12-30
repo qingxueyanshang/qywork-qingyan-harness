@@ -1,4 +1,5 @@
 import { createEffect, For, type JSX, on, onCleanup, onMount } from 'solid-js'
+import { targetFeatures } from '../../lib/store/devices.ts'
 import { narrowScreen, type SettingsPage, setSettingsPage } from '../../lib/store/index.ts'
 import {
   IconActivity,
@@ -95,7 +96,8 @@ const GROUPS: Item[][] = [
  */
 export function pageMeta(id: SettingsPage | null): { label: string; desc: string } {
   const hit = GROUPS.flat().find((i) => i.id === id)
-  return { label: hit?.label ?? '', desc: hit?.desc ?? '' }
+  const desc = id === 'access' && !targetFeatures().fullAccess ? '' : (hit?.desc ?? '')
+  return { label: hit?.label ?? '', desc }
 }
 
 export function SettingsNav() {

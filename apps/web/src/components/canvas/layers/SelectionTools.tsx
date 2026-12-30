@@ -1,5 +1,6 @@
 import type { CanvasNode } from '@qywork/core'
 import { For, Show } from 'solid-js'
+import { targetFeatures } from '../../../lib/store/devices.ts'
 import { useCanvas } from '../board/context.ts'
 import type { Menu } from '../board/controller.ts'
 import { mediaOf } from '../GeneratePanel.tsx'
@@ -44,19 +45,20 @@ export function SelectionTools() {
     ) {
       const progress = canvas.exports()[n.id]
       items.push({ label: '截图', run: () => void shoot(canvas, n.id) })
-      items.push(
-        progress === undefined
-          ? {
-              label: '录制',
-              menu: 'record',
-              run: (anchor) => canvas.setMenu({ kind: 'record', anchor, nodeId: n.id }),
-            }
-          : {
-              label: `${Math.floor(progress * 100)}%`,
-              tip: '取消录制',
-              run: () => canvas.exportAborts.get(n.id)?.abort(),
-            },
-      )
+      if (targetFeatures().mediaExport)
+        items.push(
+          progress === undefined
+            ? {
+                label: '录制',
+                menu: 'record',
+                run: (anchor) => canvas.setMenu({ kind: 'record', anchor, nodeId: n.id }),
+              }
+            : {
+                label: `${Math.floor(progress * 100)}%`,
+                tip: '取消录制',
+                run: () => canvas.exportAborts.get(n.id)?.abort(),
+              },
+        )
     }
     if (!items.length) return null
     const p = canvas.pos(n)

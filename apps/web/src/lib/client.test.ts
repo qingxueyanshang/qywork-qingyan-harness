@@ -196,6 +196,16 @@ describe('握手被拒是终态', () => {
     sockets[0]!.fire('open')
     sockets[0]!.deliver({ type: 'hello.err', reason: 'bad_token', message: '令牌无效' })
     expect(c.terminated).toBe(true)
+    // 浏览器尚未派发 close 时 socket 仍显示为 OPEN，也不能接收新消息。
+    expect(
+      c.send({
+        type: 'message.send',
+        conversationId: 'cv_1' as never,
+        clientRequestId: 'revoked',
+        content: '不会发出',
+      }),
+    ).toBe(false)
+    expect(sockets[0]!.sent).toHaveLength(1)
 
     // close 到达时不能再安排重连，否则界面显示永远不会成功的「N 秒后重试」。
     sockets[0]!.fire('close')
@@ -307,6 +317,43 @@ test('切换模型的响应先到不跳过实时事件，广播先到不以迟�
   await write
   expect(frames.slice(2)).toEqual([second, mode])
   c.close()
+})
+
+test('网页发送与目标执行端无关，使用网页系统信息，不能把旧握手或窗口尺寸当作宿主', () => {
+  const { c, sockets } = client()
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const conversationId = 'cv_1' as ConversationId
+  try {
+    c.connect()
+    const socket = sockets[0]!
+    socket.fire('open')
+    for (const [userAgent, platform, maxTouchPoints, entry] of [
+      ['Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X)', 'iPhone', 1, 'ios-web'],
+      ['Mozilla/5.0 (Macintosh; Intel Mac OS X)', 'MacIntel', 5, 'ios-web'],
+      ['Mozilla/5.0 (Linux; Android 14)', 'Linux', 5, 'android-web'],
+      ['Mozilla/5.0 (Windows NT 10.0; Win64)', 'Win32', 5, 'desktop-web'],
+      ['未知环境', '', 0, 'web'],
+    ]) {
+      Object.defineProperty(globalThis, 'navigator', {
+        value: { userAgent, platform, maxTouchPoints },
+        configurable: true,
+      })
+      expect(
+        c.send({ type: 'message.send', conversationId, clientRequestId: 'key', content: '正文' }),
+      ).toBe(true)
+      expect(JSON.parse(socket.sent.at(-1)!)).toMatchObject({ entry, content: '正文' })
+      expect(c.send({ type: 'goal.resume', conversationId })).toBe(true)
+      expect(JSON.parse(socket.sent.at(-1)!)).toEqual({
+        type: 'goal.resume',
+        conversationId,
+        entry,
+      })
+    }
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'navigator', original)
+    else Reflect.deleteProperty(globalThis, 'navigator')
+    c.close()
+  }
 })
 
 describe('指令无法发送时返回回执', () => {

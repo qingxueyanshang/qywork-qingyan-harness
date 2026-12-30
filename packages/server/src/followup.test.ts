@@ -15,8 +15,8 @@
  * 假 provider 保留每次请求的原始 body，前缀断言直接基于它比较。
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AgentEvent, ConversationId, EventEnvelope } from '@qywork/core'
@@ -31,14 +31,18 @@ import {
   createGoal,
   currentGoal,
   getConversation,
+  getWorkspace,
   listMessages,
   listRuns,
   listSteps,
+  removeWorkspace,
   Store,
+  setConversationMode,
   setStepNodeState,
   setViewing,
   upsertWorkspace,
 } from '@qywork/store'
+import { treeFs } from '@qywork/tools'
 import { EventBus } from './bus.ts'
 import { handleCommand } from './commands.ts'
 import { compactConversation, resumeGoal, startRun, submitMessage } from './run-control.ts'
@@ -204,12 +208,12 @@ function deps() {
 }
 
 /** 接收指令的假连接：只记录回执，不打开真实的 socket。 */
-function socket() {
+function socket(remoteClient = false) {
   const sent: Record<string, unknown>[] = []
   return {
     sent,
     ws: {
-      data: { authed: true, id: 'c1', origin: 'cli' },
+      data: { authed: true, id: 'c1', origin: 'cli', remoteClient },
       send: (raw: string) => sent.push(JSON.parse(raw)),
     } as never,
   }
@@ -266,6 +270,59 @@ function sentMessages(body: string): { role: string; content: unknown }[] {
 // ───────────────────────── 用例 ─────────────────────────
 
 describe('会话运行中发送消息', () => {
+  test('同一会话在多个入口投递，排队随消息，追问按注入顺序更新，回执不改变操作端', async () => {
+    const cv = conversation()
+    const held = gate(toolTurn('call_switch'))
+    script = [held.turn, ok(textTurn('第一轮结束。')), ok(textTurn('下一轮结束。'))]
+    const send = (content: string, entry: string | undefined, remote: boolean, steer = false) =>
+      handleCommand(
+        {
+          type: 'message.send',
+          clientRequestId: content,
+          conversationId: cv,
+          content,
+          steer,
+          entry,
+          remote: !remote,
+        } as never,
+        { ...deps(), ws: socket(remote).ws },
+      )
+    try {
+      await send('开始执行', 'ios-web', true)
+      await waitFor((e) => e.type === 'run.started')
+      await send('下一轮', 'android', true)
+      await send('本机追问', 'desktop', false, true)
+      await submitMessage(
+        cv,
+        { id: 'rc', content: '后台完成', origin: 'command', steer: true },
+        deps(),
+      )
+      await send('旧版追问', undefined, true, true)
+      await send('伪造来源', '假冒执行设备', true, true)
+      expect(runs.queueOf(cv)[0]?.operator).toEqual({ entry: 'android', remote: true })
+    } finally {
+      held.release()
+    }
+    await idle(cv)
+    expect(bodies).toHaveLength(3)
+    const [first, follow, next] = bodies as [string, string, string]
+    expect(first).toContain('操作端：iOS 网页（远程接入）')
+    expect(first).toContain('权限模式：自动审批')
+    expect(first).toContain('执行命令')
+    expect(first).toContain('run_command')
+    expect(first).not.toContain('执行端平台：iOS')
+    expect(first).not.toContain('操作端：桌面')
+    const diff = sentMessages(follow).slice(sentMessages(first).length)
+    const text = JSON.stringify(diff)
+    expect(text).toContain('本条消息的操作端：桌面客户端（本机接入）')
+    expect(text).toContain('本条消息的操作端：未知（远程接入）')
+    expect(text.match(/本条消息的操作端/g)).toHaveLength(2)
+    expect(text).not.toContain('假冒执行设备')
+    expect(text).not.toContain('操作端：Android')
+    expect(next).toContain('操作端：Android 客户端（远程接入）')
+    expect(listMessages(store, cv).map((m) => m.content)).toEqual(['开始执行', '下一轮'])
+  }, 30_000)
+
   test('不拒绝，排入队列，且不写入磁盘', async () => {
     const cv = conversation()
     const held = gate(textTurn('第一轮做完了。'))
@@ -465,6 +522,132 @@ describe('子会话不接受直接消息', () => {
     expect(listMessages(store, child)).toEqual([])
     runs.removeFollowUp(child, 'req-child-q')
   })
+})
+
+describe('操作端与执行设备', () => {
+  test('安卓操作电脑沿用电脑已有的权限，降权后的追问更新说明，拒绝后续投递', async () => {
+    const cv = conversation()
+    setConversationMode(store, cv, 'full')
+    const held = gate(toolTurn('access'))
+    script = [held.turn, ok(textTurn('结束。'))]
+    const remote = { data: { authed: true, remoteClient: true } }
+    const send = (content: string) =>
+      handleCommand(
+        {
+          type: 'message.send',
+          conversationId: cv,
+          clientRequestId: content,
+          content,
+          entry: 'android',
+          steer: true,
+        },
+        { ...deps(), ws: remote as never },
+      )
+    try {
+      await send('查看当前项目')
+      await until(() => bodies.length === 1, '等待第一轮请求')
+      setConversationMode(store, cv, 'auto')
+      await send('继续查看')
+      remote.data.authed = false
+      await send('拒绝投递')
+    } finally {
+      held.release()
+    }
+    await idle(cv)
+    expect(bodies).toHaveLength(2)
+    expect(bodies[0]).toContain('操作端：Android 客户端（远程接入）')
+    expect(bodies[0]).toContain('权限模式：完全访问')
+    expect(bodies[0]).toContain('run_command')
+    expect(bodies[0]).not.toContain('当前项目位于应用私有目录')
+    const extra = JSON.stringify(sentMessages(bodies[1]!).slice(sentMessages(bodies[0]!).length))
+    expect(extra.includes('权限模式：自动审批')).toBe(true)
+    expect(extra).not.toContain('拒绝投递')
+  }, 30_000)
+
+  test('电脑操作安卓授权目录：只报原件、实际注册的工具和有效权限；撤权不换项目', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    const id = 'f'.repeat(64)
+    const root = treeFs.root(id)
+    const project = upsertWorkspace(store, root, '原件目录')
+    // 内部目录存在同名项目说明时仍只读取原目录。
+    await mkdir(root, { recursive: true })
+    await writeFile(join(root, 'CLAUDE.md'), '内部副本')
+    const stat = spyOn(treeFs, 'stat').mockResolvedValue({
+      name: project.name,
+      kind: 'dir',
+      size: 0,
+      mtimeMs: 0,
+    })
+    const read = spyOn(treeFs, 'read').mockImplementation(async (path) => {
+      if (path === join(root, 'AGENTS.md')) return Buffer.from('甲\n乙\n')
+      throw new Error('不存在')
+    })
+    const cv = createConversation(store, {
+      workspaceId: project.id,
+      mode: 'full',
+      provider: 'fake',
+      model: 'deepseek-v4-flash',
+    }).id
+    const send = async (content: string) => {
+      await handleCommand(
+        {
+          type: 'message.send',
+          entry: 'desktop',
+          clientRequestId: content,
+          conversationId: cv,
+          content,
+        },
+        { ...deps(), ws: socket(true).ws },
+      )
+      await idle(cv)
+    }
+    try {
+      Object.defineProperty(process, 'platform', { value: 'android' })
+      bodies = []
+      events = []
+      script = [ok(textTurn('已核实。'))]
+      await send('查看目录说明')
+      expect(bodies).toHaveLength(1)
+      const body = bodies[0]!
+      expect(body).toContain('操作端：桌面客户端（远程接入）')
+      expect(body).toContain('执行端平台：Android')
+      expect(body).toContain('系统授权的原目录「原件目录」')
+      expect(body).toContain('AGENTS.md（2 行）')
+      expect(body).not.toContain('CLAUDE.md')
+      expect(body).not.toContain(id)
+      expect(body).toContain('执行端可用能力包括：读取文件、写入文件')
+      for (const name of [
+        '完全访问',
+        'Python',
+        '桌面安装',
+        'run_command',
+        'desktop_windows',
+        'install_plugin',
+        'write_office',
+        'write_mcp_server',
+      ]) {
+        expect(body.includes(name)).toBe(false)
+      }
+      expect(read).toHaveBeenCalledTimes(2)
+      expect(getWorkspace(store, project.id)?.name).toBe(project.name)
+      stat.mockRejectedValue(new Error('授权已撤销'))
+      await send('失去授权后的消息')
+      expect(
+        events.some(
+          ({ event }) => event.type === 'run.error' && event.message.includes('授权文件夹不可用'),
+        ),
+      ).toBe(true)
+      stat.mockResolvedValue({ name: project.name, kind: 'dir', size: 0, mtimeMs: 0 })
+      removeWorkspace(store, project.id)
+      await send('项目已移除')
+      expect(getWorkspace(store, project.id, 'listed')).toBeNull()
+      expect(bodies).toHaveLength(1)
+    } finally {
+      stat.mockRestore()
+      read.mockRestore()
+      Object.defineProperty(process, 'platform', platform)
+    }
+  }, 30_000)
 })
 
 describe('收尾之后发起下一轮', () => {

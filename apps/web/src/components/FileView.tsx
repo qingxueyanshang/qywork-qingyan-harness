@@ -38,6 +38,7 @@ import {
 import FileImageView from './FileImageView.tsx'
 import { HoldBoundary } from './HoldSwitch.tsx'
 import HtmlPreview from './preview/HtmlPreview.tsx'
+import HtmlSandbox from './preview/HtmlSandbox.tsx'
 import { MediaView } from './preview/MediaView.tsx'
 import { type PreviewTools, PreviewToolsContext, type ToolsRender } from './preview/tools.ts'
 import { fileViews } from './preview/view-state.ts'
@@ -109,11 +110,8 @@ export default function FileView(props: { path: string; refresh?: number }) {
   const [source, setSource] = createSignal(false)
   const markdown = () => loaded(result)?.language === 'markdown'
   const svg = () => loaded(result)?.kind === 'image' && /\.svg$/i.test(props.path)
-  /**
-   * HTML 的预览由内置浏览器的引擎显示：桌面外壳中为 `HtmlPreview`；其他客户端在宿主连接时，以及桌面外壳中浏览器无头运行时
-   * （显示方式 `view`）为远程画面（`RemoteHtmlPreview`）；宿主未连接时只显示源码。
-   */
-  const html = () => loaded(result)?.language === 'html' && (nativeProject() || browserReady())
+  // 文件类型决定是否提供预览。宿主连接只决定是否能使用电脑上的浏览器。
+  const html = () => loaded(result)?.language === 'html'
   // 选中请求（画布摘录卡）按源码位置计算，只能在源码视图中执行；请求可能先于预览结果到达，两者都就绪后再判断。
   createEffect(() => {
     const req = fileSelectRequest()
@@ -244,8 +242,15 @@ export default function FileView(props: { path: string; refresh?: number }) {
                 >
                   <HtmlPreview path={r().path} mtime={r().mtime} />
                 </Match>
-                <Match when={html() && !source()}>
+                <Match when={html() && !source() && browserReady()}>
                   <RemoteHtmlPreview path={r().path} mtime={r().mtime} />
+                </Match>
+                <Match when={html() && !source()}>
+                  <HtmlSandbox
+                    path={r().path}
+                    mtime={r().mtime}
+                    content={r().truncated ? undefined : r().content}
+                  />
                 </Match>
                 <Match when={r().kind === 'text' || r().kind === 'tabular'}>
                   <CodeView
@@ -304,7 +309,7 @@ export default function FileView(props: { path: string; refresh?: number }) {
         </div>
       </PreviewToolsContext.Provider>
 
-      <Show when={loaded(result)?.truncated}>
+      <Show when={loaded(result)?.truncated && (!html() || source())}>
         <footer class="preview-foot">内容已截断</footer>
       </Show>
     </div>

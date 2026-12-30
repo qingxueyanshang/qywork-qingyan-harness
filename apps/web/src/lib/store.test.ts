@@ -32,6 +32,7 @@ const g = globalThis as Record<string, unknown>
 g.location = {
   hash: '',
   href: 'http://127.0.0.1:5180/',
+  hostname: '127.0.0.1',
   search: '',
   pathname: '/',
   origin: 'http://127.0.0.1:5180',

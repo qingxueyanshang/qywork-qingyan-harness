@@ -6,8 +6,7 @@
  * 不要并入 `runs.ts`：`docs.ts` 依赖本模块，而 `runs.ts` 依赖 `docs.ts`，并入后形成引用环。
  */
 
-import { stat } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { resolve } from 'node:path'
 import type { TaskPhase } from '@qywork/ai'
 import {
   type CanvasNode,
@@ -120,25 +119,20 @@ export class CanvasStates {
     return [...this.running.values()].find((e) => e.record && records.has(e.record.key))
   }
 
-  /** 一个节点的状态，次序见 `CanvasNodeState`。`canvasKey` 见 `keyOf`。 */
-  async stateOf(
+  /** 文件状态与版本共用本次读取的文件属性，不为同一素材再次访问宿主。 */
+  stateOf(
     workspaceRoot: string,
     canvasKey: string,
     node: CanvasNode,
+    sizes: ReadonlyMap<string, number>,
     lastRun?: CanvasRunRecord,
     newest?: string,
-  ): Promise<CanvasNodeState> {
-    const exists = (path: string) =>
-      stat(join(workspaceRoot, path)).then(
-        (s) => s.isFile(),
-        () => false,
-      )
+  ): CanvasNodeState {
     if (node.type === 'file') {
-      return (await exists(node.path)) ? { state: 'normal' } : { state: 'missing' }
+      return sizes.has(node.path) ? { state: 'normal' } : { state: 'missing' }
     }
     if (node.type === 'timeline') {
-      const found = await Promise.all(node.clips.map((c) => exists(c.path)))
-      return found.every(Boolean) ? { state: 'normal' } : { state: 'missing' }
+      return node.clips.every((c) => sizes.has(c.path)) ? { state: 'normal' } : { state: 'missing' }
     }
     const key = `${canvasKey}#${node.id}`
     const run = this.entryOf(workspaceRoot, canvasKey, node)
@@ -164,6 +158,6 @@ export class CanvasStates {
     if (relevant && failure !== undefined) return { state: 'failed', message: failure }
     const current = node.versions.find((v) => v.id === node.current)
     if (!current) return { state: 'empty' }
-    return (await exists(current.path)) ? { state: 'normal' } : { state: 'missing' }
+    return sizes.has(current.path) ? { state: 'normal' } : { state: 'missing' }
   }
 }

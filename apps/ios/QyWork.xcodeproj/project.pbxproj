@@ -1,0 +1,550 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		04DEB2CB6E7CF0FF64A03906 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A74EF0F746706E0D64FFE3BE /* AppDelegate.swift */; };
+		143448555AEE4061F23C4FBB /* DownloadFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 748D76B79A7942FEB3FF21EB /* DownloadFile.swift */; };
+		27FA20C1A2063DF5AB7F5B36 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B2E9D222C8D03F10DCFA3D36 /* Foundation.framework */; };
+		2D3455A561B94F672BB411A5 /* ProbeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2154D65F1C09129E09978C82 /* ProbeTests.swift */; };
+		3E14D36F9B7F3D221C8D7737 /* ProbeFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 380B117073826517E0067721 /* ProbeFiles.swift */; };
+		429511B437DAA44A2105F7C1 /* FileTransfers.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECDF503CEADF75087BB57AE4 /* FileTransfers.swift */; };
+		4A60704A8222F1B8A735414A /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B2E9D222C8D03F10DCFA3D36 /* Foundation.framework */; };
+		4CB1F2747FE7BEBAA5DEA610 /* JavaScriptCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = BEDBD9495BDFEFF4EFDA940E /* JavaScriptCore.framework */; };
+		541EB5FE2017C652A3D9B7A3 /* RuntimeProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89664BDA64291CDE9F68F1D2 /* RuntimeProbe.swift */; };
+		6E8890876195317FB00FB48A /* RecoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E2726C840A1383C320B4102 /* RecoveryTests.swift */; };
+		7721A79630E6C0ADA432AFDD /* WebKitTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6DA9C100B3197807336D9824 /* WebKitTests.swift */; };
+		7BEA400224C17491B4B87A45 /* PageRecovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7DBACFC24E65A3F9C5FCE28A /* PageRecovery.swift */; };
+		9A6C2C7EC88082C527CC8B77 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B0808D9E15FF1B2E3A157892 /* Assets.xcassets */; };
+		9DDF7B196777B0B7F11A71FA /* WorkspaceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 771FE639B9253E563120262F /* WorkspaceTests.swift */; };
+		AC4A9CC6E376A3FFE3BE6E15 /* WebKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5FEFCAFD8BF7F72B8D4233DE /* WebKit.framework */; };
+		C5CAF09461AB7ED0B908C8E8 /* WorkspaceController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 99CA3F8BCA8EDF16871F80C0 /* WorkspaceController.swift */; };
+		E45AB4D631292A3E0B0C0AB9 /* WorkspaceOrigin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 631C718E3D370D9C5C8A9CDC /* WorkspaceOrigin.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		713DC66CB91F2C4F9FB461F9 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = E2C2E24AC455E0C5F30BC926 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 254F2FFD0152D7EAFF4C3CE3;
+			remoteInfo = QyWork;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		2154D65F1C09129E09978C82 /* ProbeTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ProbeTests.swift; sourceTree = "<group>"; };
+		380B117073826517E0067721 /* ProbeFiles.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ProbeFiles.swift; sourceTree = "<group>"; };
+		5FEFCAFD8BF7F72B8D4233DE /* WebKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WebKit.framework; path = System/Library/Frameworks/WebKit.framework; sourceTree = SDKROOT; };
+		61A9988E5B721DCC6CAB4BE1 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		631C718E3D370D9C5C8A9CDC /* WorkspaceOrigin.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WorkspaceOrigin.swift; sourceTree = "<group>"; };
+		65FC82B8FC80EEDCAB2802A0 /* QyWork.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = QyWork.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		6DA9C100B3197807336D9824 /* WebKitTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WebKitTests.swift; sourceTree = "<group>"; };
+		748D76B79A7942FEB3FF21EB /* DownloadFile.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DownloadFile.swift; sourceTree = "<group>"; };
+		771FE639B9253E563120262F /* WorkspaceTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WorkspaceTests.swift; sourceTree = "<group>"; };
+		7DBACFC24E65A3F9C5FCE28A /* PageRecovery.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PageRecovery.swift; sourceTree = "<group>"; };
+		7E2726C840A1383C320B4102 /* RecoveryTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RecoveryTests.swift; sourceTree = "<group>"; };
+		89664BDA64291CDE9F68F1D2 /* RuntimeProbe.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RuntimeProbe.swift; sourceTree = "<group>"; };
+		99CA3F8BCA8EDF16871F80C0 /* WorkspaceController.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WorkspaceController.swift; sourceTree = "<group>"; };
+		A74EF0F746706E0D64FFE3BE /* AppDelegate.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
+		B0808D9E15FF1B2E3A157892 /* Assets.xcassets */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		B2E9D222C8D03F10DCFA3D36 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT; };
+		BEDBD9495BDFEFF4EFDA940E /* JavaScriptCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = JavaScriptCore.framework; path = System/Library/Frameworks/JavaScriptCore.framework; sourceTree = SDKROOT; };
+		C6CFCB35A38BAF2766DCEBCB /* QyWorkTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = QyWorkTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		ECDF503CEADF75087BB57AE4 /* FileTransfers.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = FileTransfers.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		04FF8A85D1DF0540F37C99E2 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				27FA20C1A2063DF5AB7F5B36 /* Foundation.framework in Frameworks */,
+				4CB1F2747FE7BEBAA5DEA610 /* JavaScriptCore.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		98C6980FBF9F04202944F8AD /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4A60704A8222F1B8A735414A /* Foundation.framework in Frameworks */,
+				AC4A9CC6E376A3FFE3BE6E15 /* WebKit.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		180AF2EF3392046AE54C3E02 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				96C26C58BC112DCD47C52EA3 /* iOS */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		851E6733C11A5336BEC04577 = {
+			isa = PBXGroup;
+			children = (
+				FF9F92646620A26BC67EE03E /* Products */,
+				180AF2EF3392046AE54C3E02 /* Frameworks */,
+				C86030927C79353ED6D0AE13 /* Controller */,
+				CDA7DC3FC82FB6DBC9696EA3 /* Probe */,
+				918850CF37E9374B6230D77C /* Tests */,
+			);
+			sourceTree = "<group>";
+		};
+		918850CF37E9374B6230D77C /* Tests */ = {
+			isa = PBXGroup;
+			children = (
+				2154D65F1C09129E09978C82 /* ProbeTests.swift */,
+				7E2726C840A1383C320B4102 /* RecoveryTests.swift */,
+				6DA9C100B3197807336D9824 /* WebKitTests.swift */,
+				771FE639B9253E563120262F /* WorkspaceTests.swift */,
+			);
+			name = Tests;
+			path = Tests;
+			sourceTree = "<group>";
+		};
+		96C26C58BC112DCD47C52EA3 /* iOS */ = {
+			isa = PBXGroup;
+			children = (
+				B2E9D222C8D03F10DCFA3D36 /* Foundation.framework */,
+				5FEFCAFD8BF7F72B8D4233DE /* WebKit.framework */,
+				BEDBD9495BDFEFF4EFDA940E /* JavaScriptCore.framework */,
+			);
+			name = iOS;
+			sourceTree = "<group>";
+		};
+		C86030927C79353ED6D0AE13 /* Controller */ = {
+			isa = PBXGroup;
+			children = (
+				A74EF0F746706E0D64FFE3BE /* AppDelegate.swift */,
+				748D76B79A7942FEB3FF21EB /* DownloadFile.swift */,
+				ECDF503CEADF75087BB57AE4 /* FileTransfers.swift */,
+				7DBACFC24E65A3F9C5FCE28A /* PageRecovery.swift */,
+				99CA3F8BCA8EDF16871F80C0 /* WorkspaceController.swift */,
+				631C718E3D370D9C5C8A9CDC /* WorkspaceOrigin.swift */,
+				61A9988E5B721DCC6CAB4BE1 /* Info.plist */,
+				B0808D9E15FF1B2E3A157892 /* Assets.xcassets */,
+			);
+			name = Controller;
+			path = Controller;
+			sourceTree = "<group>";
+		};
+		CDA7DC3FC82FB6DBC9696EA3 /* Probe */ = {
+			isa = PBXGroup;
+			children = (
+				380B117073826517E0067721 /* ProbeFiles.swift */,
+				89664BDA64291CDE9F68F1D2 /* RuntimeProbe.swift */,
+			);
+			name = Probe;
+			path = Probe;
+			sourceTree = "<group>";
+		};
+		FF9F92646620A26BC67EE03E /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				65FC82B8FC80EEDCAB2802A0 /* QyWork.app */,
+				C6CFCB35A38BAF2766DCEBCB /* QyWorkTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		254F2FFD0152D7EAFF4C3CE3 /* QyWork */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 325F070A5604A06C1398ABAB /* Build configuration list for PBXNativeTarget "QyWork" */;
+			buildPhases = (
+				EC5E616558A8172F40703AF1 /* Read version from VERSION */,
+				411755F03EA89C4B5C46C172 /* Sources */,
+				98C6980FBF9F04202944F8AD /* Frameworks */,
+				2F72605B203D57F8CEB15E1A /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = QyWork;
+			productName = QyWork;
+			productReference = 65FC82B8FC80EEDCAB2802A0 /* QyWork.app */;
+			productType = "com.apple.product-type.application";
+		};
+		DCC6A542934AEAC76E596E06 /* QyWorkTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = DD59B09BB429536BFC7E9136 /* Build configuration list for PBXNativeTarget "QyWorkTests" */;
+			buildPhases = (
+				8F4AF55E8E4730F8F3B9D312 /* Sources */,
+				04FF8A85D1DF0540F37C99E2 /* Frameworks */,
+				7440312293DFCB0E612332CE /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				CE606EE645031946E2A73A75 /* PBXTargetDependency */,
+			);
+			name = QyWorkTests;
+			productName = QyWorkTests;
+			productReference = C6CFCB35A38BAF2766DCEBCB /* QyWorkTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		E2C2E24AC455E0C5F30BC926 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					254F2FFD0152D7EAFF4C3CE3 = {
+						CreatedOnToolsVersion = 16.3;
+					};
+					DCC6A542934AEAC76E596E06 = {
+						CreatedOnToolsVersion = 16.3;
+						TestTargetID = 254F2FFD0152D7EAFF4C3CE3;
+					};
+				};
+			};
+			buildConfigurationList = A5280669693ADE7FD6B04285 /* Build configuration list for PBXProject "QyWork" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = "zh-Hans";
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				"zh-Hans",
+				Base,
+			);
+			mainGroup = 851E6733C11A5336BEC04577;
+			minimizedProjectReferenceProxies = 0;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = FF9F92646620A26BC67EE03E /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				254F2FFD0152D7EAFF4C3CE3 /* QyWork */,
+				DCC6A542934AEAC76E596E06 /* QyWorkTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		2F72605B203D57F8CEB15E1A /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				9A6C2C7EC88082C527CC8B77 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		7440312293DFCB0E612332CE /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		EC5E616558A8172F40703AF1 /* Read version from VERSION */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/../../VERSION",
+				"$(SRCROOT)/Controller/Info.plist",
+				"$(SRCROOT)/version.py",
+			);
+			name = "Read version from VERSION";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(DERIVED_FILE_DIR)/QyWork-Info.plist",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "exec /usr/bin/python3 -B \"$SCRIPT_INPUT_FILE_2\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		411755F03EA89C4B5C46C172 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				04DEB2CB6E7CF0FF64A03906 /* AppDelegate.swift in Sources */,
+				143448555AEE4061F23C4FBB /* DownloadFile.swift in Sources */,
+				429511B437DAA44A2105F7C1 /* FileTransfers.swift in Sources */,
+				7BEA400224C17491B4B87A45 /* PageRecovery.swift in Sources */,
+				C5CAF09461AB7ED0B908C8E8 /* WorkspaceController.swift in Sources */,
+				E45AB4D631292A3E0B0C0AB9 /* WorkspaceOrigin.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		8F4AF55E8E4730F8F3B9D312 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				3E14D36F9B7F3D221C8D7737 /* ProbeFiles.swift in Sources */,
+				541EB5FE2017C652A3D9B7A3 /* RuntimeProbe.swift in Sources */,
+				2D3455A561B94F672BB411A5 /* ProbeTests.swift in Sources */,
+				6E8890876195317FB00FB48A /* RecoveryTests.swift in Sources */,
+				7721A79630E6C0ADA432AFDD /* WebKitTests.swift in Sources */,
+				9DDF7B196777B0B7F11A71FA /* WorkspaceTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		CE606EE645031946E2A73A75 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = QyWork;
+			target = 254F2FFD0152D7EAFF4C3CE3 /* QyWork */;
+			targetProxy = 713DC66CB91F2C4F9FB461F9 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		018C17C231E00D1598071E3E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_FILE = "$(DERIVED_FILE_DIR)/QyWork-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.qywork.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Debug;
+		};
+		33A335CE98B77B9774726310 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lsqlite3",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.qywork.ios.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/QyWork.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/QyWork";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		37E234205DE474C0D81BABE6 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.4;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_STRICT_CONCURRENCY = minimal;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		C4C580C8754B933259CC53BA /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_FILE = "$(DERIVED_FILE_DIR)/QyWork-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.qywork.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		D69F733C6153B68B23A48119 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lsqlite3",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.qywork.ios.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/QyWork.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/QyWork";
+			};
+			name = Debug;
+		};
+		D789A34622996E433C37E7E8 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.4;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_STRICT_CONCURRENCY = minimal;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		325F070A5604A06C1398ABAB /* Build configuration list for PBXNativeTarget "QyWork" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C4C580C8754B933259CC53BA /* Release */,
+				018C17C231E00D1598071E3E /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A5280669693ADE7FD6B04285 /* Build configuration list for PBXProject "QyWork" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				37E234205DE474C0D81BABE6 /* Debug */,
+				D789A34622996E433C37E7E8 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		DD59B09BB429536BFC7E9136 /* Build configuration list for PBXNativeTarget "QyWorkTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				33A335CE98B77B9774726310 /* Release */,
+				D69F733C6153B68B23A48119 /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = E2C2E24AC455E0C5F30BC926 /* Project object */;
+}

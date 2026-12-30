@@ -76,6 +76,12 @@ export function observeAppUpdate(): () => void {
   }
 }
 
+export function installedVersion(value: UpdateSnapshot): string {
+  const build = value.currentBuild ? ` · 构建 ${value.currentBuild}` : ''
+  const revision = value.revision ? ` · 界面 ${value.revision}` : ''
+  return `${value.currentVersion}${build}${revision}`
+}
+
 export function updatePresentation(value: UpdateSnapshot): {
   text: string
   action: UpdateAction
@@ -85,18 +91,29 @@ export function updatePresentation(value: UpdateSnapshot): {
   // 安卓由系统安装，完成后应用关闭，不自动重新打开。
   const installed = androidHost ? '安装更新' : '重启并更新'
   const ready = value.mode.startsWith('source') ? '更新源码并重启' : installed
+  const patch =
+    value.kind === 'web'
+      ? `界面补丁 ${value.availableRevision}`
+      : value.kind === 'patch' && value.version === value.currentVersion
+        ? `补丁 ${value.build}`
+        : null
   const values: Record<UpdateSnapshot['stage'], [string, UpdateAction, string, boolean]> = {
     idle: ['尚未检查', 'check', '检查更新', false],
     checking: ['正在检查更新…', 'check', '检查中…', true],
     latest: ['已是最新版本', 'check', '检查更新', false],
-    available: [`发现新版本 ${value.version}`, 'download', '下载更新', false],
+    available: [`发现${patch ?? `新版本 ${value.version}`}`, 'download', '下载更新', false],
     downloading: [
       value.progress === null ? '正在下载…' : `正在下载 · ${Math.floor(value.progress)}%`,
       'cancel',
       '取消下载',
       false,
     ],
-    ready: [`${value.version} 已下载`, 'install', ready, false],
+    ready: [
+      `${patch ?? value.version} 已下载`,
+      'install',
+      value.kind === 'web' ? '应用补丁' : ready,
+      false,
+    ],
     waiting: ['等待任务结束', 'cancel', '取消等待', false],
     installing: ['正在更新…', 'install', '更新中…', true],
     error: [value.error ?? '更新失败', value.retry, '重试', false],

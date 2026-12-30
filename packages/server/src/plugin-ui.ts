@@ -10,7 +10,7 @@
 
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
-import { PLUGIN_UI_SANDBOX, parseManifest } from '@qywork/core'
+import { deviceFeatures, PLUGIN_UI_SANDBOX, parseManifest } from '@qywork/core'
 import { globalPluginsDir } from '@qywork/runtime'
 
 export const PLUGIN_UI_PREFIX = '/plugin-ui/'
@@ -31,6 +31,7 @@ export interface Workbench {
  * 它们的失败原因由插件页（`/api/plugins` 的 failures）报告，此处只列出能打开的页面。
  */
 export async function listWorkbenches(key: string): Promise<Workbench[]> {
+  if (!deviceFeatures(process.platform).extensions) return []
   const root = globalPluginsDir()
   const dirs = (await readdir(root, { withFileTypes: true }).catch(() => []))
     .filter((e) => e.isDirectory())
@@ -73,6 +74,7 @@ export async function listWorkbenches(key: string): Promise<Workbench[]> {
 export async function servePluginUi(pathname: string, key: string): Promise<Response | null> {
   if (!pathname.startsWith(PLUGIN_UI_PREFIX)) return null
   const notFound = () => new Response('not found', { status: 404 })
+  if (!deviceFeatures(process.platform).extensions) return notFound()
   const [given, plugin, ...rest] = pathname.slice(PLUGIN_UI_PREFIX.length).split('/')
   if (given !== key || !plugin || !PLUGIN_ID.test(plugin) || rest.length === 0) return notFound()
   let segments: string[]

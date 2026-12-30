@@ -44,11 +44,15 @@ import {
   type CloudSkill,
   type CloudState,
   type CloudUsage,
+  DEFAULT_UI_PREFERENCES,
   log,
   type MediaOutput,
+  mergeUiPreferences,
   PROVIDER_KINDS,
   type ProviderKind,
+  parseUiPreferences,
   type ReleaseNotes,
+  type UiPreferencesEntry,
 } from '@qywork/core'
 import {
   catalogKey,
@@ -60,6 +64,7 @@ import {
 } from '@qywork/runtime'
 import { writeConfig } from '../api/config.ts'
 import { hostLabel } from '../http-util.ts'
+import { DeviceControl } from './control.ts'
 
 /** 读取型号清单的请求（`/v1/catalog`、`/v1/account`）声明本机支持的对话协议，云端只下发其中协议的型号。 */
 const PROTOCOLS_DECLARED = { [CLOUD_PROTOCOLS_HEADER]: PROVIDER_KINDS.join(',') }
@@ -285,6 +290,8 @@ function toRequest({ status, errorCode, failure: label, ...r }: GatewayRequest):
 
 /** 云端 `/v1/me` 的应答；云端未返回的可选字段取缺省值（`meOf`）。 */
 interface MeReply {
+  deviceControl?: boolean
+  deviceId?: string
   email: string
   name?: string
   credits: number
@@ -299,6 +306,8 @@ type Me = Required<MeReply>
 
 function meOf(me: MeReply): Me {
   return {
+    deviceControl: me.deviceControl === true,
+    deviceId: me.deviceId ?? '',
     email: me.email,
     name: me.name ?? '',
     credits: me.credits,
@@ -402,7 +411,12 @@ function unreachable(err: unknown): CloudAccountError {
   return new CloudAccountError(`无法连接账号服务${kind ? UNREACHABLE_REASON[kind] : ''}`)
 }
 
+function controlDenied(): CloudAccountError {
+  return new CloudAccountError('请在账号中验证身份', { status: 401, message: '请验证身份' })
+}
+
 export class CloudAccount {
+  private readonly control: DeviceControl
   private wasRevoked = false
   private email: string | null = null
   /** 上一次从云端取得的用户名，云端暂时无法访问时沿用；退出或设备被移除时清除。 */
@@ -433,6 +447,7 @@ export class CloudAccount {
     private readonly origin: string,
     options: CloudAccountOptions = {},
   ) {
+    this.control = new DeviceControl(origin)
     this.onChange = options.onChange ?? (() => {})
     this.onModelsRenamed = options.onModelsRenamed ?? (() => {})
     this.timeoutMs = options.timeoutMs ?? 20_000
@@ -472,6 +487,7 @@ export class CloudAccount {
       return this.wasRevoked ? { state: 'signed_out', reason: 'revoked' } : { state: 'signed_out' }
     }
     const me = await this.me(provider.apiKey)
+    if (provider.apiKey !== cloudProviderOf(this.live, this.origin)?.apiKey) return this.state()
     if (me === 'revoked') {
       await this.revoked()
       return { state: 'signed_out', reason: 'revoked' }
@@ -479,7 +495,7 @@ export class CloudAccount {
     if (me) {
       this.remember(me, provider.apiKey)
       if (!this.fresh()) void this.refresh()
-      return this.signedIn(me)
+      return this.signedIn(me, provider.apiKey)
     }
     // 云端暂时无法访问：仍视为已登录，余额与头像未知；用户名与公告已读位置沿用本设备上一次取得的值，
     // 公告已读位置未取得过时缺省。
@@ -505,9 +521,23 @@ export class CloudAccount {
     this.seen = { key, read: me.announcementRead }
   }
 
-  private signedIn(me: Me): Extract<CloudState, { state: 'signed_in' }> {
+  private async signedIn(
+    me: Me,
+    key: string,
+  ): Promise<Extract<CloudState, { state: 'signed_in' }>> {
+    const pending = me.deviceControl && me.deviceId ? this.control.get(key) : null
+    const control = await pending
+    if (key !== cloudProviderOf(this.live, this.origin)?.apiKey)
+      throw new CloudAccountError('账号已变更')
+    if (control && control.deviceId !== me.deviceId && pending === this.control.get(key)) {
+      void this.control.set(key, null)
+    }
     return {
       state: 'signed_in',
+      ...(me.deviceId ? { deviceId: me.deviceId } : {}),
+      ...(me.deviceControl && me.deviceId
+        ? { verifyDevice: control?.deviceId !== me.deviceId }
+        : {}),
       email: me.email,
       name: me.name,
       credits: me.credits,
@@ -548,9 +578,11 @@ export class CloudAccount {
     }>(`/v1/account?${query}`, { headers: PROTOCOLS_DECLARED })
     await this.applyModels(reply.catalog)
     const me = meOf(reply.me)
-    if (key && key === cloudProviderOf(this.live, this.origin)?.apiKey) this.remember(me, key)
+    if (!key || key !== cloudProviderOf(this.live, this.origin)?.apiKey)
+      throw new CloudAccountError('账号已变更')
+    this.remember(me, key)
     return {
-      state: this.signedIn(me),
+      state: await this.signedIn(me, key),
       usage: reply.usage,
       models: cloudModels(reply.catalog),
       skills: reply.catalog.skills,
@@ -700,6 +732,132 @@ export class CloudAccount {
     await this.remove()
   }
 
+  /** 已登记的设备仅补充本人验证，不更换密钥，不重新登记。 */
+  async verifyDevice(password: string): Promise<CloudState> {
+    const key = cloudProviderOf(this.live, this.origin)?.apiKey
+    if (!key) throw new CloudAccountError('未登录')
+    const email = this.skillAccount()
+    if (!email) throw new CloudAccountError('请先刷新账号资料')
+    return this.signIn('/v1/login', email, password, undefined, key)
+  }
+
+  /** 控制凭据只发往主站。读取请求体和接收答复期间若已退出、换账号或重新验证，原请求失效。 */
+  private async controlRequest(
+    path: string,
+    prepare: (deviceId: string) => RequestInit | Promise<RequestInit>,
+  ) {
+    const key = cloudProviderOf(this.live, this.origin)?.apiKey
+    if (!key) return null
+    // 同一设备补验证也会更换会话。比较凭据服务返回的同一 Promise，避免迟到的 401 清除新会话。
+    const pending = this.control.get(key)
+    const current = () =>
+      key === cloudProviderOf(this.live, this.origin)?.apiKey && pending === this.control.get(key)
+    const session = await pending
+    if (!session || !current()) return null
+    const init = await prepare(session.deviceId)
+    if (!current()) throw controlDenied()
+    let res: Response
+    let data: unknown
+    try {
+      res = await fetch(this.origin + path, {
+        ...init,
+        headers: { ...init.headers, authorization: `Bearer ${session.controlToken}` },
+        redirect: 'error',
+        signal: this.timeout(),
+      })
+      data = await res.json().catch(() => null)
+    } catch (error) {
+      throw unreachable(error)
+    }
+    if (!current()) throw controlDenied()
+    if (res.status === 401) {
+      await this.control.set(key, null)
+      throw controlDenied()
+    }
+    return { res, data, deviceId: session.deviceId }
+  }
+
+  /** 校验只使用默认值补全字段，实际提交的仍是本次修改。偏好不在本机服务中缓存。 */
+  async uiPreferences(req: Request): Promise<UiPreferencesEntry> {
+    const result = await this.controlRequest('/api/me/ui-preferences', async (deviceId) => {
+      const expected = req.headers.get('x-qywork-device-id')
+      if (expected !== null && expected !== deviceId) throw controlDenied()
+      if (req.method === 'GET') return { method: 'GET' }
+      const condition = req.headers.get('if-none-match')
+      if (condition !== null && condition !== '*')
+        throw new CloudAccountError('If-None-Match 仅支持 *')
+      const patch: unknown = await req.json().catch(() => null)
+      const parsed = mergeUiPreferences(DEFAULT_UI_PREFERENCES, patch)
+      if (!parsed.ok || !Object.keys(patch as object).length) {
+        const message = parsed.ok ? '请指定要修改的界面偏好' : parsed.error
+        throw new CloudAccountError(message, { status: 422, message })
+      }
+      return {
+        method: 'PUT',
+        headers: {
+          'content-type': 'application/json',
+          ...(condition === '*' ? { 'if-none-match': '*' } : {}),
+        },
+        body: JSON.stringify(patch),
+      }
+    })
+    if (!result) throw controlDenied()
+    const { res, data } = result
+    if (!res.ok) {
+      const message = '无法访问云端界面偏好'
+      throw new CloudAccountError(message, { status: res.status, message })
+    }
+    const entry = data as Partial<UiPreferencesEntry> | null
+    const parsed = parseUiPreferences(entry?.preferences)
+    const updatedAt = entry?.updatedAt
+    if (
+      !parsed.ok ||
+      typeof updatedAt !== 'number' ||
+      !Number.isFinite(updatedAt) ||
+      updatedAt < 0
+    ) {
+      throw new CloudAccountError('云端界面偏好无效')
+    }
+    return { preferences: parsed.value, updatedAt }
+  }
+
+  async devices(id?: string): Promise<unknown> {
+    const path = id ? `/api/devices/${encodeURIComponent(id)}/open` : '/api/devices?projects=1'
+    const result = await this.controlRequest(path, (deviceId) => {
+      if (id === deviceId) throw new CloudAccountError('不能远程打开本机')
+      return { method: id ? 'POST' : 'GET' }
+    })
+    if (!result) {
+      if (id) throw controlDenied()
+      return { deviceId: null, devices: [] }
+    }
+    const { res, data, deviceId } = result
+    if (!res.ok) {
+      const message =
+        res.status === 409
+          ? '设备已离线'
+          : res.status === 404
+            ? '设备不存在'
+            : res.status === 504
+              ? '设备未响应'
+              : '无法访问设备'
+      throw new CloudAccountError(message, { status: res.status, message })
+    }
+    if (!id && Array.isArray(data)) return { deviceId, devices: data }
+    if (id && data && typeof data === 'object' && 'url' in data && typeof data.url === 'string') {
+      const url = URL.parse(data.url)
+      if (
+        url &&
+        url.protocol === new URL(this.origin).protocol &&
+        !url.username &&
+        !url.password &&
+        url.hash
+      )
+        return { url: url.href }
+    }
+    throw new CloudAccountError('设备信息无效')
+  }
+
   /**
    * 登录或注册：云端在一次请求中完成登录与登记本设备，返回设备密钥（`/v1/login`、`/v1/register`）。
    * 失败抛出 `CloudAccountError`，状态仍为未登录。
@@ -712,10 +870,11 @@ export class CloudAccount {
     email: string,
     password: string,
     inviteCode?: string,
+    verifiedKey?: string,
   ): Promise<CloudState> {
-    if (cloudProviderOf(this.live, this.origin)) return this.state()
+    if (!verifiedKey && cloudProviderOf(this.live, this.origin)) return this.state()
     const existing = this.live.providers[CLOUD_PROVIDER]
-    if (existing) {
+    if (!verifiedKey && existing) {
       throw new CloudAccountError(
         `已有名为「${CLOUD_PROVIDER}」的接口（${existing.baseUrl}），请先在模型设置中改名或删除`,
       )
@@ -723,13 +882,17 @@ export class CloudAccount {
     let res: Response
     try {
       res = await fetch(`${this.origin}${path}`, {
-        ...json({
-          email,
-          password,
-          name: hostLabel(),
-          platform: process.platform,
-          ...(inviteCode ? { inviteCode } : {}),
-        }),
+        ...json(
+          {
+            email,
+            password,
+            ...(!verifiedKey ? { name: hostLabel(), platform: process.platform } : {}),
+            control: true,
+            ...(inviteCode ? { inviteCode } : {}),
+          },
+          verifiedKey,
+        ),
+        redirect: 'error',
         signal: this.timeout(),
       })
     } catch (err) {
@@ -737,9 +900,12 @@ export class CloudAccount {
     }
     const reply = (await res.json().catch(() => ({}))) as {
       key?: string
+      controlToken?: string
+      deviceId?: string
       error?: { code?: string; message?: string }
     }
-    if (!res.ok || !reply.key) {
+    const key = verifiedKey ?? reply.key
+    if (!res.ok || !key) {
       const known = reply.error?.code ? AUTH_ERRORS[reply.error.code] : undefined
       if (known) throw new CloudAccountError(known)
       if (res.status === 429) throw new CloudAccountError('尝试次数过多，请稍后再试')
@@ -747,8 +913,15 @@ export class CloudAccount {
         `账号服务返回 ${res.status}${reply.error?.message ? `：${reply.error.message}` : ''}`,
       )
     }
+    if (verifiedKey && (!reply.controlToken || !reply.deviceId))
+      throw new CloudAccountError('账号服务未提供设备授权')
     try {
-      await this.complete(reply.key)
+      if (!verifiedKey) await this.complete(key)
+      if (key !== cloudProviderOf(this.live, this.origin)?.apiKey)
+        throw new CloudAccountError('账号已变更')
+      if (reply.controlToken && reply.deviceId) {
+        await this.control.set(key, { controlToken: reply.controlToken, deviceId: reply.deviceId })
+      }
     } catch (err) {
       throw new CloudAccountError(err instanceof Error ? err.message : String(err))
     }
@@ -1045,6 +1218,8 @@ export class CloudAccount {
    * 模型库覆盖层中由云端同步写入的字段按空清单清除（`withSpecs`），否则退出后模型库仍列出云端型号。
    */
   private async remove(): Promise<void> {
+    const key = cloudProviderOf(this.live, this.origin)?.apiKey
+    if (key) await this.control.set(key, null)
     setCloudEncoding(this.origin, '', null)
     this.builtin = []
     const result = await writeConfig(this.live, (current) => {

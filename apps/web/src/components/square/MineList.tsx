@@ -8,6 +8,7 @@ import { createEffect, createResource, createSignal, For, Show } from 'solid-js'
 import { loaded, suspendUntil } from '../../lib/resource.ts'
 import { explainApiError } from '../../lib/store/index.ts'
 import {
+  canPublishSquare,
   mineHighlight,
   mySquareItems,
   removeSquareItem,
@@ -96,7 +97,7 @@ export function MineList(props: {
                         desc={`${SQUARE_KIND_LABEL[item.kind]} · 版本 ${item.version}`}
                         actions={
                           <span class="square-mine-actions">
-                            <Show when={item.status !== 'pending'}>
+                            <Show when={item.status !== 'pending' && canPublishSquare(item.kind)}>
                               <button
                                 type="button"
                                 class="btn-ghost"

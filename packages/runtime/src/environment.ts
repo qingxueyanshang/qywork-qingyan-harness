@@ -12,7 +12,7 @@ import { readdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import { availableParallelism, homedir, totalmem } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { whichCurrent } from '@qywork/agent'
-import type { PermissionMode } from '@qywork/core'
+import { deviceFeatures, type PermissionMode } from '@qywork/core'
 import { displayPath, withFileLocks, workspacePythonBin, workspacePythonDir } from '@qywork/tools'
 import { type OfficeStatus, officeDir, officeInstallCommand } from './office.ts'
 
@@ -270,6 +270,7 @@ export async function describeEnvironment(
   mode: PermissionMode,
   office?: OfficeStatus,
 ): Promise<string> {
+  if (!deviceFeatures(process.platform).shell) return ''
   const lines: string[] = ['## 运行环境（本轮开始时读取本机目录）']
   const shown = (p: string) => displayPath(workspaceRoot, p)
   const tmp = join(workspaceRoot, '.tmp')

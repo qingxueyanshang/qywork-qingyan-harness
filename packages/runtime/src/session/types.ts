@@ -62,6 +62,8 @@ export interface SessionOptions {
 }
 
 export interface AskOptions {
+  /** 本次用户指令的操作入口，不是工具授权或执行设备。 */
+  operator?: FollowUp['operator']
   /** 本轮强制使用该模型；未传入时使用会话当前模型。 */
   model?: string
   /** 幂等键。同一 (conversationId, clientRequestId) 不会启动两个 run。 */

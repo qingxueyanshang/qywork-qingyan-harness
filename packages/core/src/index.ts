@@ -569,6 +569,8 @@ export {
   type BrowserViewPrompt,
   type BrowserViewRect,
 } from './protocol/browser-view.ts'
+// 两条宿主连接共用的凭据头
+export { type DeviceFeatures, deviceFeatures } from './protocol/device-features.ts'
 // 服务端 → 客户端的事件
 export type {
   ActionDescriptor,
@@ -693,7 +695,6 @@ export {
   type NativeDesktopUpFrame,
   screenPointToImage,
 } from './protocol/native-desktop.ts'
-// 两条宿主连接共用的凭据头
 export { NATIVE_HOST_KEY_HEADER } from './protocol/native-host.ts'
 export { remoteOperation } from './protocol/remote.ts'
 // 客户端 → 服务端的指令、握手与配对

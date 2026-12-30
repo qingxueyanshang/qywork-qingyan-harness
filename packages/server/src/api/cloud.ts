@@ -1,12 +1,12 @@
 /**
  * 云端账号：`/api/cloud/state`、`login`、`register`、`logout`、`avatar`、`name`，账号界面的 `account`（一次取得全部内容）
- * 与 `requests`（使用记录的后续分页），
+ * 与 `requests`（使用记录的后续分页），本机以控制会话访问的设备目录与界面偏好 `ui-preferences`，
  * 充值的 `recharge`（下单）与 `recharge/:orderNo`（状态），兑换码的 `redeem`，
  * 不需要登录的本版说明 `release-notes` 与公告列表 `announcements`，以及公告已读位置的写入 `announcements/seen`，
  * 客服对话的 `support`（读取与发送）、`support/read`（已读位置）与 `support/files/:id`（附件）。
  *
  * 账号对象由 `server.ts` 按进程创建一个。未配置云端地址时（`cloud/origin.ts`）为 null：带 `offline` 的路由以它答复，
- * 界面据此不显示账号入口；其余路径答复 404。登录、注册与读取失败以 400 返回可直接显示的原因。
+ * 界面据此不显示账号入口；界面偏好答复 401，其余路径答复 404。控制会话接口保留云端错误状态码。
  */
 
 import { CLOUD_PROVIDER, type CloudRequest } from '@qywork/core'
@@ -62,6 +62,11 @@ const signIn =
     return json(await account.register(email, body.password, invite || undefined))
   }
 
+const uiPreferences: Route = {
+  run: async (account, req) =>
+    Response.json(await account.uiPreferences(req), { headers: { 'cache-control': 'no-store' } }),
+}
+
 /** 按 `方法 路径` 查找的路由。 */
 const ROUTES: Record<string, Route> = {
   'GET /api/cloud/state': {
@@ -76,6 +81,20 @@ const ROUTES: Record<string, Route> = {
   'GET /api/cloud/announcements': {
     run: async (account) => json(await account.announcements()),
     offline: [],
+  },
+  'GET /api/cloud/ui-preferences': uiPreferences,
+  'PUT /api/cloud/ui-preferences': uiPreferences,
+  'GET /api/cloud/devices': {
+    run: async (account) => json(await account.devices()),
+    offline: { deviceId: null, devices: [] },
+  },
+  'POST /api/cloud/verify': {
+    run: async (account, req) => {
+      const { password } = await bodyOf(req)
+      return typeof password === 'string' && password
+        ? json(await account.verifyDevice(password))
+        : invalid('请输入密码')
+    },
   },
   'POST /api/cloud/login': { run: signIn('login') },
   'POST /api/cloud/register': { run: signIn('register') },
@@ -168,6 +187,9 @@ const PARAM_ROUTES: Record<string, (account: CloudAccount, param: string) => Pro
 function routeOf(method: string, path: string): Route | null {
   const exact = ROUTES[`${method} ${path}`]
   if (exact) return exact
+  const device = /^\/api\/cloud\/devices\/([a-zA-Z0-9_-]+)\/open$/.exec(path)?.[1]
+  if (device && method === 'POST')
+    return { run: async (account) => json(await account.devices(device)) }
   const cut = path.lastIndexOf('/') + 1
   const param = PARAM_ROUTES[`${method} ${path.slice(0, cut)}`]
   const value = path.slice(cut)
@@ -178,6 +200,10 @@ export const handleCloudApi: ApiHandler = async (url, req, d) => {
   if (!url.pathname.startsWith('/api/cloud/')) return null
   const route = routeOf(req.method, url.pathname)
   const account = d.cloud
+  if (route === uiPreferences) {
+    if (d.remoteClient) return json({ error: 'forbidden', message: '请在本机操作' }, 403)
+    if (!account) return json({ error: 'cloud', message: '未登录' }, 401)
+  }
   if (!account) {
     return route?.offline !== undefined
       ? json(route.offline)
@@ -188,7 +214,11 @@ export const handleCloudApi: ApiHandler = async (url, req, d) => {
     return await route.run(account, req, url, d.store)
   } catch (err) {
     if (err instanceof CloudAccountError) {
-      return json({ error: 'cloud', message: err.message }, 400)
+      const status =
+        route === uiPreferences || url.pathname.startsWith('/api/cloud/devices')
+          ? (err.reply?.status ?? 400)
+          : 400
+      return json({ error: 'cloud', message: err.message }, status)
     }
     throw err
   }

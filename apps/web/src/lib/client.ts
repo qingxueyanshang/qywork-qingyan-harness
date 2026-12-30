@@ -1,9 +1,9 @@
 /**
  * 与 `qy serve` 的连接层。
  *
- * 桌面 WebView 与手机浏览器使用同一份代码，区别只有两处：
+ * 各端共用连接层：
  * - 令牌来源：桌面从注入的全局变量读取，远程页面从云端打开设备时地址的 fragment 读取。
- * - `origin` 字段：仅用于审计与「谁批准了权限」的跨端提示，不影响能力。
+ * - 握手的 origin 用于审计，指令的 entry 标识操作入口。均不授予权限。
  *
  * 主要复杂度在重连。移动网络断线是常态，因此：
  * - 使用指数退避加抖动，避免服务端恢复时全部客户端同时重连造成过载。
@@ -22,6 +22,7 @@ import type {
   CommandRejectedFrame,
   ConversationId,
   EventEnvelope,
+  FollowUp,
   HelloErrFrame,
   HelloFrame,
   HelloOkFrame,
@@ -29,6 +30,7 @@ import type {
 } from '@qywork/core'
 import { BROWSER_VIEW_PATH, decodePairingUrl } from '@qywork/core'
 import { createSignal } from 'solid-js'
+import { androidHost, host } from './devices/target.ts'
 import { workspace } from './store/ui.ts'
 
 /** `offline` 只用于另一台设备：设备当前无法打开，恢复后由 `store/devices.ts` 重新连接。 */
@@ -193,12 +195,12 @@ export function resolveEndpoint(): Endpoint {
       } catch {
         // 隐私模式下 sessionStorage 可能不可用；影响仅限于刷新后需要重新扫码。
       }
-      return { base: decoded.url || location.origin, token: decoded.token, origin: 'mobile' }
+      return { base: decoded.url || location.origin, token: decoded.token, origin: clientOrigin() }
     }
   }
 
   if (injected?.token) {
-    return { base: injected.base ?? location.origin, token: injected.token, origin: 'desktop' }
+    return { base: injected.base ?? location.origin, token: injected.token, origin: clientOrigin() }
   }
 
   let stored = ''
@@ -210,12 +212,31 @@ export function resolveEndpoint(): Endpoint {
   return {
     base: location.origin,
     token: stored,
-    origin: isMobileViewport() ? 'mobile' : 'desktop',
+    origin: clientOrigin(),
   }
 }
 
-function isMobileViewport(): boolean {
-  return matchMedia('(max-width: 820px)').matches
+/** 描述当前页面而非所选设备。网页的系统信息仅用于提示，不等同于本机宿主。 */
+function operationEntry(): NonNullable<FollowUp['operator']>['entry'] {
+  if (androidHost) return 'android'
+  if (host === 'local' && (globalThis as { __QYWORK__?: { token?: string } }).__QYWORK__?.token)
+    return 'desktop'
+  if (typeof navigator === 'undefined') return 'web'
+  const ua = navigator.userAgent
+  if (
+    /iPhone|iPad|iPod/i.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  )
+    return 'ios-web'
+  if (/Android/i.test(ua)) return 'android-web'
+  if (/Windows NT|Macintosh|X11|CrOS/i.test(ua)) return 'desktop-web'
+  return 'web'
+}
+
+function clientOrigin(): ClientOrigin {
+  const entry = operationEntry()
+  if (entry === 'desktop' || entry === 'desktop-web') return 'desktop'
+  return entry === 'web' ? 'external' : 'mobile'
 }
 
 /**
@@ -466,7 +487,6 @@ export class QyClient {
         return
       }
       if (msg.type === 'hello.err') {
-        this.opts.onState('unauthorized', (msg as HelloErrFrame).message)
         this.terminalReported = true
         // 握手被拒是终态，不按 reason 分支。
         //
@@ -475,6 +495,7 @@ export class QyClient {
         // 若出现可稍后恢复的原因（如连接数超限），在此处按 reason
         // 分支。此处不预留该分支：没有生产者的分支会被误认为生效的逻辑。
         this.closed = true
+        this.opts.onState('unauthorized', (msg as HelloErrFrame).message)
         return
       }
       if (msg.type === 'command.rejected') {
@@ -549,8 +570,10 @@ export class QyClient {
    * 发生连接错误时通过已有的拒绝回执通道报告；返回值仅表示本次是否已写入连接，不代表服务端已经受理。
    */
   send(cmd: ClientCommand): boolean {
-    if (!this.frozen && this.ws?.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify(cmd))
+    if (!this.closed && !this.frozen && this.ws?.readyState === WebSocket.OPEN) {
+      const user =
+        cmd.type === 'message.send' || cmd.type === 'goal.set' || cmd.type === 'goal.resume'
+      this.ws.send(JSON.stringify(user ? { ...cmd, entry: operationEntry() } : cmd))
       return true
     }
     this.opts.onRejected({

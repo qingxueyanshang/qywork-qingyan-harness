@@ -18,7 +18,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import type {
   AgentEvent,
   ConversationBoardResponse,
@@ -93,7 +93,7 @@ function deps(root = '/ws/demo'): ApiDeps & { wsId: string; content: ContentStor
   }
   const store = new Store({ path: ':memory:' })
   const content = new ContentStore(':memory:')
-  const ws = upsertWorkspace(store, root, root.split(/[/]/).filter(Boolean).pop() ?? root)
+  const ws = upsertWorkspace(store, root, basename(root) || resolve(root))
   return {
     store,
     content,
@@ -152,7 +152,7 @@ describe('派发', () => {
     expect(res?.status).toBe(200)
   })
 
-  test('工作区接口返回本次请求所指的项目，名称取目录名', async () => {
+  test('工作区接口返回本次请求所指的项目，未指定名称时登记目录名', async () => {
     const d = deps(import.meta.dir)
     const res = await call('/api/workspace', undefined, d)
     expect(await res?.json()).toEqual({
@@ -1539,7 +1539,7 @@ describe('按 ?ws= 解析项目', () => {
     const { d, a, b } = twoProjects()
     // b 后 upsert，缺省时会选中它，因此本用例能证明参数生效。
     const res = await call(`/api/workspace?ws=${a.id}`, undefined, d)
-    expect(await res?.json()).toEqual({ id: a.id, root: import.meta.dir, name: 'api' })
+    expect(await res?.json()).toEqual({ id: a.id, root: import.meta.dir, name: 'a' })
     const fallback = await call('/api/workspace', undefined, d)
     expect(((await fallback?.json()) as { id: string }).id).toBe(b.id)
   })

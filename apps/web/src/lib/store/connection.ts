@@ -66,7 +66,8 @@ wireClient({
     s === 'unauthorized' && recoverAccess()
       ? onConnectionState('reconnecting')
       : onConnectionState(s, detail),
-  onCapabilities: (caps) => setState('capabilities', caps),
+  // 握手是完整快照，不能合并保留前次握手的可选能力字段。
+  onCapabilities: (capabilities) => setState({ capabilities }),
   // 握手携带的忙闲快照直接整表替换：它是服务端当前的完整状态，不是增量。
   onBusy: (ids) => syncBusy(ids),
   onPanelTabs: syncSharedTabs,

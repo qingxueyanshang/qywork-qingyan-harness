@@ -200,7 +200,8 @@ test('离线设备保留最近一次的项目，不能打开，菜单操作不�
   openButton(1).click()
   expect(requests).toEqual([])
   const items = await menu(1)
-  expect(items.map((b) => b.disabled)).toEqual([true, true, true])
+  expect(items.map((b) => b.textContent?.trim())).toContain('重命名项目')
+  expect(items.every((b) => b.disabled)).toBe(true)
   expect(document.querySelector('.project-menu-device')?.textContent).toBe('Pocket')
 })
 
@@ -233,6 +234,95 @@ test('较早的目录响应晚到时不覆盖较晚的结果', async () => {
   slow.resolve(json({ deviceId: 'dev_pc', devices: [phone()] }))
   await first
   expect(rows()).toHaveLength(1)
+})
+
+async function editName(row: number) {
+  const items = await menu(row)
+  items.find((b) => b.textContent?.trim() === '重命名项目')!.click()
+  const input = rows()[row]!.querySelector<HTMLInputElement>('.project-rename')!
+  expect(input.value).toBe(REMOTE.name)
+  return input
+}
+
+async function editPhoneName() {
+  const input = await editName(1)
+  input.value = '手机项目'
+  input.blur()
+}
+
+test('项目名称为空、未变化或按 Esc 时取消，输入法选词不提交', async () => {
+  requests.length = 0
+  for (const value of ['', '  ', LOCAL.name]) {
+    const input = await editName(0)
+    input.value = value
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    expect(host.querySelector('.project-rename')).toBeNull()
+  }
+  const input = await editName(1)
+  input.value = '未确认'
+  input.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true }),
+  )
+  expect(document.activeElement).toBe(input)
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  input.dispatchEvent(new FocusEvent('blur'))
+  await Bun.sleep(0)
+  expect(host.querySelector('.project-rename')).toBeNull()
+  expect(requests).toEqual([])
+  expect(openButton(1).textContent).toBe(REMOTE.name)
+})
+
+test('重命名其他设备上的同名同 id 项目，失焦只向所属设备提交名称，不切换项目', async () => {
+  requests.length = 0
+  const before = store.workspace()
+  let project = REMOTE
+  respond((r) => {
+    if (r.path === '/api/cloud/devices/dev_phone/open') return open()
+    if (r.path === '/api/cloud/devices')
+      return json({ deviceId: 'dev_pc', devices: [phone({ projects: [project] })] })
+    if (r.path === '/api/workspaces') return json({ workspaces: [LOCAL] })
+    if (r.method === 'PATCH') {
+      project = { ...REMOTE, name: (r.body as { name: string }).name }
+      return json({ ok: true, name: project.name })
+    }
+    return undefined
+  })
+  await editPhoneName()
+  await until(() => openButton(1).textContent === '手机项目', '更新手机上的项目名')
+  expect(requests.filter((r) => r.method === 'PATCH')).toEqual([
+    {
+      origin: PHONE,
+      path: '/api/workspaces/ws_same',
+      method: 'PATCH',
+      ws: REMOTE.id,
+      body: { name: '手机项目' },
+      auth: 'Bearer phone-token',
+    },
+  ])
+  expect(openButton(0).textContent).toBe(LOCAL.name)
+  expect(openButton(1).getAttribute('aria-label')).toBe('手机项目，Pocket，切换项目')
+  expect(store.workspace()).toBe(before)
+  expect([store.state.activeConversation, reloads]).toEqual(['cv_1', 0])
+})
+
+test.each([
+  [422, { error: '缺少 pinned（布尔）' }, '不支持重命名项目'],
+  [200, { ok: true }, '不支持重命名项目'],
+  [422, { error: '项目名称包含控制字符' }, '项目名称包含控制字符'],
+  [404, { error: '项目不存在' }, '项目不存在'],
+] as const)('重命名失败时明确提示旧设备或保留服务端原因：%s %j', async (status, body, reason) => {
+  respond((r) => {
+    if (r.path === '/api/cloud/devices/dev_phone/open') return open()
+    if (r.path === '/api/cloud/devices') return directory()
+    if (r.path === '/api/workspaces') return json({ workspaces: [LOCAL] })
+    if (r.method === 'PATCH') return json(body, status)
+    return undefined
+  })
+  await editPhoneName()
+  await until(() => !!host.querySelector('.side-error'), '显示重命名失败原因')
+  expect(host.querySelector('.side-error')?.textContent).toContain(reason)
+  expect(openButton(1).textContent).toBe(REMOTE.name)
+  expect(toPhone()).toHaveLength(1)
 })
 
 test('其他设备上的项目菜单发往该设备并带该项目的 ws，本机同 id 项目不受影响', async () => {

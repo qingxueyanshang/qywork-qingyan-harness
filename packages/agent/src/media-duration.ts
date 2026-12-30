@@ -24,14 +24,13 @@ export function mediaDurationOfFile(abs: string): number | null {
 }
 
 /** 历史消息反复投影时只复用同一文件版本的时长，不缓存音频字节。 */
-export function audioMetaOf(abs: string): AudioMeta | null {
+export function audioMetaOf(abs: string, mime = mimeOf(abs)): AudioMeta | null {
   try {
     const info = statSync(abs)
     if (!info.isFile()) return null
-    const key = `${abs}|${info.mtimeMs}|${info.size}`
+    const key = `${abs}|${info.mtimeMs}|${info.size}|${mime}`
     const hit = cache.get(key)
     if (hit) return hit
-    const mime = mimeOf(abs)
     let seconds: number | null = null
     if (mime === 'audio/mp4') seconds = movieMetadataOfFile(abs)?.duration ?? null
     else if (mime.startsWith('audio/') && mime !== 'audio/pcm' && info.size <= MAX_AUDIO) {

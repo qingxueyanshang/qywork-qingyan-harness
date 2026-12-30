@@ -247,6 +247,24 @@ describe('HTTP 接口', () => {
     expect(bad.status).toBe(401)
   })
 
+  test('桌面端跨源读取账号偏好并按设备有条件地初始化', async () => {
+    for (const method of ['GET', 'PUT']) {
+      const requested = ['authorization', 'x-qywork-device-id']
+      if (method === 'PUT') requested.push('content-type', 'if-none-match')
+      const response = await fetch(`${base()}/api/cloud/ui-preferences`, {
+        method: 'OPTIONS',
+        headers: {
+          origin: 'http://localhost:5180',
+          'access-control-request-method': method,
+          'access-control-request-headers': requested.join(','),
+        },
+      })
+      expect(response.status).toBe(204)
+      const allowed = response.headers.get('access-control-allow-headers')?.split(/,\s*/)
+      for (const header of requested) expect(allowed).toContain(header)
+    }
+  })
+
   test('跨源预检在鉴权之前响应，正常响应带 CORS 头', async () => {
     // 桌面端的页面与本服务不同源（开发时是 vite 的 5180，安装版是 tauri 的 asset 协议）。
     // 预检不带 Authorization：对其校验令牌会返回 401，而预检返回 401 意味着真正的请求

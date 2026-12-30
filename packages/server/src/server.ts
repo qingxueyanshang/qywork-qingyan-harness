@@ -47,6 +47,7 @@ import {
   ContentStore,
   contentPathFor,
   getConversation,
+  getWorkspace,
   getWorkspaceByPath,
   listPanelTabs,
   listWorkspaces,
@@ -75,6 +76,7 @@ import { watchCharges } from './cloud/charges.ts'
 import { watchRunEnds } from './cloud/notify.ts'
 import { cloudOrigin } from './cloud/origin.ts'
 import { RemoteAccess } from './cloud/remote.ts'
+import { remoteBrowserPages, remoteBrowserUrl, remoteFileCheck } from './cloud/remote-browser.ts'
 import { remoteTransfer } from './cloud/remote-transfer.ts'
 import { renameCloudConversations } from './cloud/rename.ts'
 import { watchRequestProgress } from './cloud/request-progress.ts'
@@ -223,7 +225,10 @@ function bootstrapWorkspace(store: Store, explicitRoot?: string): string | null 
 
 export function serve(opts: ServeOptions) {
   const bus = new EventBus()
-  watchConfig(opts.config, () => bus.publish({ type: 'config.changed' }))
+  watchConfig(opts.config, () => {
+    remote.sync()
+    bus.publish({ type: 'config.changed' })
+  })
   // 运行中的子 agent 与 run 同级：它们的生命周期跟随会话，而非派发它们的那一轮。
   const subagents = new SubagentRegistry()
   const runs = new RunManager(opts.store, bus, subagents)
@@ -594,8 +599,16 @@ export function serve(opts: ServeOptions) {
           ) {
             return new Response('not found', { status: 404 })
           }
-          const res = await handlers.fetch(req, srv)
-          return res && remoteTransfer(req, res)
+          const res = await handlers.fetch(req, srv, true)
+          if (!res) return
+          const response = await remoteTransfer(req, res)
+          if (pathname.startsWith('/api/')) {
+            response.headers.set('referrer-policy', 'no-referrer')
+            response.headers.set('x-content-type-options', 'nosniff')
+            response.headers.set('content-security-policy', "sandbox; default-src 'none'")
+            if (!response.headers.has('etag')) response.headers.set('cache-control', 'no-store')
+          }
+          return response
         },
         port: 0,
         hostname: '127.0.0.1',
@@ -620,7 +633,7 @@ export function serve(opts: ServeOptions) {
     origin,
     tunnel: opts.remote === true,
     listener: remoteListener,
-    pairing: () => ({ token: pairing.token, deviceName: pairing.deviceName }),
+    pairing,
     onRevoked: () => cloud?.revoked() ?? Promise.resolve(),
     // 隧道是云端的推送通道（`PUSH`）。重新连上时界面重新读取公告与客服对话：断开期间的变化没有推送。
     onPushChannel: (online) => {
@@ -644,6 +657,20 @@ export function serve(opts: ServeOptions) {
     remote.notify(event, conversationId, title),
   )
 
+  function bindGrant(ws: ServerWebSocket<SocketData>): boolean {
+    const credential = ws.data.remoteToken
+    if (!ws.data.remoteClient) return true
+    if (!pairing.verify(credential, true)) {
+      ws.close(4401, 'unauthorized')
+      return false
+    }
+    ws.data.releaseGrant = pairing.onRevoke(credential, () => {
+      ws.data.authed = false
+      ws.close(4401, 'unauthorized')
+    })
+    return true
+  }
+
   // handler 单独定义，供两个监听器共用。
   // 只写第一个类型参数：Bun 的签名是 serve<WebSocketData, R extends string>，
   // 第二个参数是路由表的路径键，此处经由 fetch 手动分派，没有路由表。
@@ -652,7 +679,7 @@ export function serve(opts: ServeOptions) {
     idleTimeout: 255,
     maxRequestBodySize: MAX_HTTP_REQUEST_BODY_BYTES,
 
-    async fetch(req: Request, srv: Bun.Server<SocketData>) {
+    async fetch(req: Request, srv: Bun.Server<SocketData>, remoteClient = false) {
       const url = new URL(req.url)
 
       if (url.pathname === '/internal/app-update') {
@@ -726,7 +753,10 @@ export function serve(opts: ServeOptions) {
           data: {
             id: crypto.randomUUID(),
             authed: false,
-            origin: (url.searchParams.get('origin') as SocketData['origin']) ?? 'external',
+            remoteClient,
+            origin: remoteClient
+              ? 'external'
+              : ((url.searchParams.get('origin') as SocketData['origin']) ?? 'external'),
             native: null,
             view: null,
             openedAt: Date.now(),
@@ -742,10 +772,23 @@ export function serve(opts: ServeOptions) {
        */
       if (url.pathname === BROWSER_VIEW_PATH) {
         const tabId = url.searchParams.get('tabId') ?? ''
-        if (!pairing.verify(url.searchParams.get('token') ?? '')) {
+        const credential = url.searchParams.get('token')
+        if (!pairing.verify(credential, remoteClient)) {
           return new Response('unauthorized', { status: 401 })
         }
-        if (!browserBridge?.tab(tabId)) return new Response('not found', { status: 404 })
+        const tab = browserBridge?.tab(tabId)
+        if (!tab) return new Response('not found', { status: 404 })
+        if (remoteClient) {
+          const project = getWorkspace(opts.store, tab.workspaceId as never, 'listed')
+          if (
+            !project ||
+            url.searchParams.getAll('ws').length !== 1 ||
+            project.id !== url.searchParams.get('ws') ||
+            !(await remoteBrowserUrl(project.rootPath, tab.url))
+          ) {
+            return new Response('not found', { status: 404 })
+          }
+        }
         const ok = srv.upgrade(req, {
           data: {
             id: crypto.randomUUID(),
@@ -753,6 +796,8 @@ export function serve(opts: ServeOptions) {
             origin: 'external' as const,
             native: null,
             view: tabId,
+            remoteClient,
+            ...(remoteClient ? { remoteToken: credential } : {}),
             openedAt: Date.now(),
           },
         })
@@ -772,7 +817,8 @@ export function serve(opts: ServeOptions) {
       }
 
       if (url.pathname.startsWith('/api/')) {
-        if (!pairing.verify(extractToken(req))) {
+        const credential = extractToken(req)
+        if (!pairing.verify(credential, remoteClient)) {
           return withCors(json({ error: 'unauthorized', message: '令牌无效' }, 401))
         }
         try {
@@ -784,8 +830,9 @@ export function serve(opts: ServeOptions) {
             commands,
             canvas,
             renders,
+            remoteClient,
             pairing,
-            token,
+            token: credential,
             port: srv.port ?? opts.port,
             cloud,
             remote,
@@ -815,7 +862,13 @@ export function serve(opts: ServeOptions) {
             loadToolImages: (steps) => loadToolImages(opts.store, content, steps),
             closeBrowserPages: (conversationId) =>
               browser?.closeConversation(conversationId) ?? Promise.resolve(),
-            browserPages: browserBridge ? browserPages(browserBridge) : null,
+            browserPages: browserBridge && !remoteClient ? browserPages(browserBridge) : null,
+            ...(browserBridge && remoteClient
+              ? {
+                  remotePages: (id: string, root: string) =>
+                    remoteBrowserPages(browserBridge, id, root),
+                }
+              : {}),
             restartBrowser: browserBridge
               ? () => browserBridge.request('restart').then(() => {})
               : null,
@@ -834,7 +887,7 @@ export function serve(opts: ServeOptions) {
       if (art) return art
 
       // ── 工作台页面：已安装插件目录中的文件，地址带启动时生成的随机段（见 plugin-ui.ts） ──
-      const workbench = await servePluginUi(url.pathname, pluginUiKey)
+      const workbench = !remoteClient && (await servePluginUi(url.pathname, pluginUiKey))
       if (workbench) return workbench
 
       // ── 静态资源 ──
@@ -847,6 +900,7 @@ export function serve(opts: ServeOptions) {
 
     websocket: {
       async message(ws: ServerWebSocket<SocketData>, raw: string | Buffer) {
+        if (ws.data.remoteToken && !pairing.verify(ws.data.remoteToken, true)) return
         if (ws.data.view !== null) {
           browserViews.get(ws.data.id)?.input(String(raw))
           return
@@ -863,6 +917,7 @@ export function serve(opts: ServeOptions) {
         let frame: HelloFrame | ClientCommand
         try {
           frame = JSON.parse(String(raw))
+          if (!frame || typeof frame.type !== 'string') throw new Error('invalid frame')
         } catch {
           ws.send(JSON.stringify({ type: 'error', message: 'bad json' }))
           return
@@ -871,7 +926,7 @@ export function serve(opts: ServeOptions) {
         if (frame.type === 'hello') {
           handleHello(ws, frame, {
             bus,
-            verify: (candidate) => pairing.verify(candidate),
+            verify: (candidate) => pairing.verify(candidate, ws.data.remoteClient),
             unsubscribers,
             config: opts.config,
             runs,
@@ -887,6 +942,7 @@ export function serve(opts: ServeOptions) {
             },
             panelTabs: () => listPanelTabs(opts.store),
           })
+          if (ws.data.authed && !ws.data.releaseGrant) bindGrant(ws)
           return
         }
 
@@ -899,6 +955,20 @@ export function serve(opts: ServeOptions) {
          * 只回执并记录日志，不重试：重试会把一次故障放大为一连串相同的失败。
          */
         try {
+          if (ws.data.remoteClient && ws.data.authed && cmd.type !== 'subscribe') {
+            const conv =
+              typeof cmd.conversationId === 'string' &&
+              getConversation(opts.store, cmd.conversationId)
+            if (!conv || !getWorkspace(opts.store, conv.workspaceId, 'listed')) {
+              return reject(
+                ws,
+                cmd.type,
+                'invalid_payload',
+                '会话或项目不存在',
+                'clientRequestId' in cmd ? cmd.clientRequestId : undefined,
+              )
+            }
+          }
           await handleCommand(cmd, {
             ws,
             ...sessionDeps,
@@ -917,9 +987,16 @@ export function serve(opts: ServeOptions) {
       },
       open(ws: ServerWebSocket<SocketData>) {
         if (ws.data.view !== null && browserBridge) {
+          if (!bindGrant(ws)) return
           const view = new BrowserView(ws, browserBridge, ws.data.view)
+          const tab = browserBridge.tab(ws.data.view)
+          const project =
+            ws.data.remoteClient &&
+            tab &&
+            getWorkspace(opts.store, tab.workspaceId as never, 'listed')
+          if (ws.data.remoteClient && !project) return ws.close(4404, 'not found')
           browserViews.set(ws.data.id, view)
-          void view.start()
+          void view.start(project ? remoteFileCheck(project.rootPath) : undefined)
           log.info('ws', 'open', { id: ws.data.id, origin: 'browser-view' })
           return
         }
@@ -938,11 +1015,12 @@ export function serve(opts: ServeOptions) {
        * 「连接后立即断开」与「连接数小时后断开」。
        */
       close(ws: ServerWebSocket<SocketData>, code: number, reason: string) {
+        ws.data.releaseGrant?.()
         log.info('ws', 'close', {
           id: ws.data.id,
           origin: ws.data.origin,
           code,
-          reason,
+          reason: ws.data.remoteClient ? undefined : reason,
           seconds: Math.round((Date.now() - ws.data.openedAt) / 1000),
         })
         if (ws.data.view !== null) {

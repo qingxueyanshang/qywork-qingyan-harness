@@ -50,7 +50,8 @@ export const CORS_HEADERS: Record<string, string> = {
    * 不要改为 `*`：它在带凭证的请求中不生效，且会使「该接口接受哪些请求头」
    * 无法从代码中判断。
    */
-  'access-control-allow-headers': 'authorization, content-type, x-attachment-name',
+  'access-control-allow-headers':
+    'authorization, content-type, x-attachment-name, x-qywork-device-id, if-none-match',
   'access-control-max-age': '86400',
 }
 
@@ -63,10 +64,19 @@ export function bytesResponse(
   bytes: Uint8Array,
   headers: Record<string, string>,
 ): Response {
+  return rangeResponse(req, bytes.length, (start, end) => bytes.subarray(start, end), headers)
+}
+
+/** 内存内容和授权文件共用单段 Range 判定，end 为不含在响应内的末端位置。 */
+export function rangeResponse(
+  req: Request | undefined,
+  size: number,
+  read: (start: number, end: number) => Uint8Array | ReadableStream<Uint8Array>,
+  headers: Record<string, string>,
+): Response {
   const all = { ...headers, 'accept-ranges': 'bytes' }
-  const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.get('range') ?? '')
-  if (!m || (!m[1] && !m[2])) return new Response(bytes, { headers: all })
-  const size = bytes.length
+  const m = /^bytes=(\d*)-(\d*)$/.exec(req?.headers.get('range') ?? '')
+  if (!m || (!m[1] && !m[2])) return new Response(read(0, size), { headers: all })
   const from = m[1] ? Number(m[1]) : Math.max(0, size - Number(m[2]))
   const to = m[1] && m[2] ? Math.min(Number(m[2]), size - 1) : size - 1
   if (from >= size || from > to) {
@@ -75,7 +85,7 @@ export function bytesResponse(
       headers: { ...all, 'content-range': `bytes */${size}` },
     })
   }
-  return new Response(bytes.subarray(from, to + 1), {
+  return new Response(read(from, to + 1), {
     status: 206,
     headers: { ...all, 'content-range': `bytes ${from}-${to}/${size}` },
   })
@@ -146,5 +156,8 @@ export async function serveStatic(web: WebAssets, pathname: string): Promise<Res
  * macOS 与 Linux 上从图形界面启动的进程中没有它。
  */
 export function hostLabel(): string {
+  // 安卓的系统主机名通常为 localhost。设备名由宿主提供，设备身份仍以云端登记为准。
+  if (process.platform === 'android')
+    return process.env.QYWORK_DEVICE_MODEL?.trim().slice(0, 100) || 'Android'
   return hostname() || 'QyWork'
 }

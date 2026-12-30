@@ -790,6 +790,7 @@
 }
 .attach-row.sent {
   justify-content: flex-end;
+  max-width: 100%;
   margin-bottom: 4px;
 }
 .attach-row.pending {
@@ -804,7 +805,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  max-width: 220px;
+  max-width: min(220px, 100%);
   min-width: 0;
   padding: 2px var(--s-2);
   border: 1px solid var(--border-subtle);
@@ -812,6 +813,14 @@
   background: var(--bg-raised);
   color: var(--text-secondary);
   font-size: var(--fs-xs);
+}
+.attach-name {
+  max-width: 10em;
+}
+.attach-status,
+.attach-chip.busy button {
+  flex: none;
+  white-space: nowrap;
 }
 .attach-chip.busy {
   color: var(--text-tertiary);
@@ -864,10 +873,6 @@
 .attach-image-x:hover {
   background: var(--danger);
 }
-/* 已发送的 chip 纵向排列：缩略图较大，一行无法横向容纳两张。 */
-.attach-row.sent .attach-chip {
-  max-width: 260px;
-}
 .attach-x {
   display: grid;
   place-items: center;
@@ -917,9 +922,9 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  min-width: 0;
-  /* 同 `.icon-btn`：其中只有一个按钮，不参与工具栏挤压。 */
+  /* 限制提示宽度，避免与长模型名相互挤压或将发送按钮移出工具栏。 */
   flex: none;
+  max-width: 36%;
 }
 .icon-btn.bad {
   color: var(--danger);
@@ -927,11 +932,9 @@
 /* 失败原因就近显示。它只与该按钮有关，放入全局提示条会遮挡用户正在输入的文字。 */
 .voice-error {
   max-width: 200px;
+  margin-right: 4px;
   color: var(--danger);
   font-size: var(--fs-xs);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* ── 窄屏的输入区工具栏 ──

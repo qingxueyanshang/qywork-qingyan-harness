@@ -13,9 +13,9 @@
  */
 
 import { realpath } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { CANVAS_FILE_KINDS, canvasFileKind } from '@qywork/core'
-import { resolveInWorkspace } from '@qywork/tools'
+import { treeFs } from '@qywork/tools'
 import {
   classify,
   createEntry,
@@ -29,10 +29,11 @@ import {
   renameEntry,
 } from '../files.ts'
 import { bytesResponse } from '../http-util.ts'
-import { scaledImage } from '../media-jobs.ts'
+import { scaledImage, scaleImageBytes } from '../media-jobs.ts'
 import { frameClipOf } from '../video/frame-clip.ts'
 import { videoPreview } from '../video/preview.ts'
-import { resolvePreviewFile } from './preview-file.ts'
+import { resolvePanelPath, resolvePreviewFile, treeFileError } from './preview-file.ts'
+import { protectedRemoteFile } from './remote-file.ts'
 import { type ApiHandler, json } from './types.ts'
 
 /** `/api/files/raw` 的 `w` 可缩小的位图类型；GIF 只取第一帧，SVG 无需缩小，均原样返回。 */
@@ -46,20 +47,49 @@ const MAX_SCALED_WIDTH = 16384
  */
 async function isWorkspaceRoot(root: string, abs: string): Promise<boolean> {
   const literal = resolve(root)
+  if (treeFs.owns(root)) return relative(literal, abs) === ''
   const parent = await realpath(dirname(literal)).catch(() => dirname(literal))
   return relative(resolve(parent, basename(literal)), abs) === ''
 }
 
 export const handleWorkspaceFsApi: ApiHandler = async (url, req, d) => {
+  if (!url.pathname.startsWith('/api/files/')) return null
+  // 未指定项目时派发器可给出最近的私有项目。安卓文件操作不能因此改用该项目。
+  if (process.platform === 'android') {
+    const ids = url.searchParams.getAll('ws')
+    if (ids.length !== 1 || ids[0] !== d.workspaceId)
+      return json({ error: 'not_found', message: '项目不存在' }, 404)
+  }
+  const response = handleFiles(url, req, d)
+  return treeFs.owns(d.workspaceRoot) ? response.catch(treeFileError) : response
+}
+
+const handleFiles: ApiHandler = async (url, req, d) => {
   const p = url.pathname
   const q = url.searchParams
+  const forbidden = () => json({ error: 'forbidden', message: '文件不可远程访问' }, 403)
+  // 原目录中可能同时存在带空格和不带空格的名称，写操作不能改动目标名称。
+  const literal = (value: unknown) => {
+    if (typeof value !== 'string' || !value.trim()) return ''
+    return treeFs.owns(d.workspaceRoot) ? value : value.trim()
+  }
+  const displayPath = (abs: string, rel: string) =>
+    treeFs.owns(abs) ? relative(d.workspaceRoot, abs) : rel
 
   if (p === '/api/files/tree') {
     const rel = q.get('path') ?? '.'
     // 使用同一套路径约束：HTTP 入口与工具入口不能有两套安全策略。
-    const dir = await resolveInWorkspace(d.workspaceRoot, rel, { mustExist: true, literal: true })
+    let dir: string
+    try {
+      dir = await resolvePanelPath(d.workspaceRoot, rel, { mustExist: true })
+    } catch (error) {
+      if (treeFs.owns(d.workspaceRoot)) throw error
+      return json({ error: 'invalid', message: '项目目录不可用' }, 422)
+    }
+    if (d.remoteClient && (await protectedRemoteFile(dir, 'read'))) return forbidden()
     const depth = Math.min(6, Math.max(1, Number(q.get('depth') ?? 2)))
-    return json({ nodes: await listTree(dir, rel === '.' ? '' : rel, depth) })
+    const path = displayPath(dir, rel === '.' ? '' : rel)
+    return json({ nodes: await listTree(dir, path, depth) })
   }
 
   if (p === '/api/files/find') {
@@ -100,22 +130,23 @@ export const handleWorkspaceFsApi: ApiHandler = async (url, req, d) => {
    */
   if (p === '/api/files/create' && req.method === 'POST') {
     const body = (await req.json().catch(() => null)) as { path?: string; kind?: string } | null
-    const rel = body?.path?.trim()
+    const rel = literal(body?.path)
     const kind = body?.kind
     if (!rel || (kind !== 'file' && kind !== 'dir')) {
       return json({ error: 'invalid', message: '缺少路径或类型' }, 422)
     }
     let abs: string
     try {
-      abs = await resolveInWorkspace(d.workspaceRoot, rel, {
-        literal: true,
-        followFinalSymlink: false,
-      })
-    } catch {
+      abs = await resolvePanelPath(d.workspaceRoot, rel, { followFinalSymlink: false })
+    } catch (error) {
+      if (treeFs.owns(d.workspaceRoot)) throw error
       return json({ error: 'invalid', message: `${rel} 不在当前项目中` }, 422)
     }
     try {
-      return json({ node: await createEntry(abs, rel, kind) })
+      if (treeFs.owns(d.workspaceRoot) && (await isWorkspaceRoot(d.workspaceRoot, abs)))
+        return json({ error: 'invalid', message: '不能新建项目根目录' }, 422)
+      if (d.remoteClient && (await protectedRemoteFile(abs, 'modify'))) return forbidden()
+      return json({ node: await createEntry(abs, displayPath(abs, rel), kind) })
     } catch (err) {
       if (err instanceof EntryExistsError)
         return json({ error: 'exists', message: err.message }, 409)
@@ -129,20 +160,20 @@ export const handleWorkspaceFsApi: ApiHandler = async (url, req, d) => {
    */
   if (p === '/api/files/rename' && req.method === 'POST') {
     const body = (await req.json().catch(() => null)) as { path?: string; name?: string } | null
-    const rel = body?.path?.trim()
-    const name = body?.name?.trim()
+    const rel = literal(body?.path)
+    const name = literal(body?.name)
     if (!rel || !name) return json({ error: 'invalid', message: '缺少路径或新名称' }, 422)
-    if (/[/\\]/.test(name) || name === '.' || name === '..') {
+    if (/[/\\\0]/.test(name) || name === '.' || name === '..') {
       return json({ error: 'invalid', message: '名称中不能包含路径分隔符' }, 422)
     }
     let abs: string
     try {
-      abs = await resolveInWorkspace(d.workspaceRoot, rel, {
+      abs = await resolvePanelPath(d.workspaceRoot, rel, {
         mustExist: true,
-        literal: true,
         followFinalSymlink: false,
       })
-    } catch {
+    } catch (error) {
+      if (treeFs.owns(d.workspaceRoot)) throw error
       return json({ error: 'invalid', message: `${rel} 不在当前项目中` }, 422)
     }
     // 根目录改名即把整个项目文件夹移到别处。
@@ -150,7 +181,13 @@ export const handleWorkspaceFsApi: ApiHandler = async (url, req, d) => {
       return json({ error: 'invalid', message: '不能重命名项目根目录' }, 422)
     }
     try {
-      return json({ node: await renameEntry(abs, rel, name) })
+      if (
+        d.remoteClient &&
+        ((await protectedRemoteFile(abs, 'modify')) ||
+          (await protectedRemoteFile(join(dirname(abs), name), 'modify')))
+      )
+        return forbidden()
+      return json({ node: await renameEntry(abs, displayPath(abs, rel), name) })
     } catch (err) {
       if (err instanceof EntryExistsError)
         return json({ error: 'exists', message: err.message }, 409)
@@ -164,21 +201,22 @@ export const handleWorkspaceFsApi: ApiHandler = async (url, req, d) => {
    */
   if (p === '/api/files/delete' && req.method === 'POST') {
     const body = (await req.json().catch(() => null)) as { path?: string } | null
-    const rel = body?.path?.trim()
+    const rel = literal(body?.path)
     if (!rel) return json({ error: 'invalid', message: '缺少要删除的路径' }, 422)
     let abs: string
     try {
-      abs = await resolveInWorkspace(d.workspaceRoot, rel, {
+      abs = await resolvePanelPath(d.workspaceRoot, rel, {
         mustExist: true,
-        literal: true,
         followFinalSymlink: false,
       })
-    } catch {
+    } catch (error) {
+      if (treeFs.owns(d.workspaceRoot)) throw error
       return json({ error: 'invalid', message: `${rel} 不在当前项目中` }, 422)
     }
     if (await isWorkspaceRoot(d.workspaceRoot, abs)) {
       return json({ error: 'invalid', message: '不能删除项目根目录' }, 422)
     }
+    if (d.remoteClient && (await protectedRemoteFile(abs, 'modify'))) return forbidden()
     await deleteEntry(abs)
     return json({ ok: true })
   }
@@ -188,12 +226,14 @@ export const handleWorkspaceFsApi: ApiHandler = async (url, req, d) => {
     if (!rel) return json({ error: 'path required', message: '缺少路径' }, 400)
     const source = await resolvePreviewFile(d, rel)
     if (source instanceof Response) return source
+    if (treeFs.owns(source.abs))
+      return json(await preview(source.abs, relative(source.root, source.abs)))
     const result = await preview(source.abs, rel)
     return json(isAbsolute(rel) ? { ...result, root: source.root } : result)
   }
 
   /*
-   * 原始字节。带非空的版本 `v`（界面传入修改时间或画布记录的版本）时地址随内容变化，按一年缓存并标为不可变：
+   * 授权文件每次都要检查授权，不能使用不可变缓存。普通文件带非空的版本 `v` 时地址随内容变化，按一年缓存并标为不可变：
    * 远程访问时再次打开同一文件不再经隧道传输。不带版本时同一地址在文件改写后对应另一份内容，禁止浏览器缓存。
    * 带宽度 `w` 的位图返回缩小到该宽度的版本（`scaledImage`，在计算线程中执行并缓存），界面按显示尺寸取图，原图只在放大查看时传输。
    * 带时刻 `frame`（秒）的视频返回呈现该时刻所需的帧组成的 MP4（`frameClipOf`），画布卡片的封面据此解码，不载入原视频；
@@ -213,19 +253,20 @@ export const handleWorkspaceFsApi: ApiHandler = async (url, req, d) => {
     const source = await resolvePreviewFile(d, rel)
     if (source instanceof Response) return source
     const { abs } = source
-    const raw = await openRaw(abs, rel)
+    const raw = await openRaw(abs, rel, req)
     if (!raw) return json({ error: 'not_found', message: '文件不存在' }, 404)
-    const cache = q.get('v') ? 'private, max-age=31536000, immutable' : 'no-store'
+    const tree = treeFs.owns(abs)
+    const cache = q.get('v') && !tree ? 'private, max-age=31536000, immutable' : 'no-store'
+    const withSource = <T>(use: (path: string) => Promise<T>) =>
+      tree ? treeFs.withFile(abs, use) : use(abs)
     if (frame !== null) {
       if (width !== null && raw.mime.startsWith('video/')) {
-        const preview = await videoPreview(
-          d.office?.port(),
-          source.root,
-          abs,
-          frame,
-          width,
-          req.signal,
-        )
+        const port = d.office?.port()
+        const preview = port?.videoDecoder
+          ? await withSource((path) =>
+              videoPreview(port, source.root, path, frame, width, req.signal),
+            )
+          : null
         if (!preview)
           return new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } })
         return new Response(preview.jpeg, {
@@ -236,19 +277,23 @@ export const handleWorkspaceFsApi: ApiHandler = async (url, req, d) => {
           },
         })
       }
-      const clip = raw.mime.startsWith('video/') ? await frameClipOf(abs, frame) : null
+      const clip = raw.mime.startsWith('video/')
+        ? await withSource((path) => frameClipOf(path, frame))
+        : null
       if (!clip) return json({ error: 'unsupported', message: '无法从该文件取帧' }, 415)
       return bytesResponse(req, clip, { 'content-type': 'video/mp4', 'cache-control': cache })
     }
     if (width !== null && SCALABLE.has(raw.mime)) {
-      const out = await scaledImage(abs, raw.mime, width)
+      const out = tree
+        ? await scaleImageBytes(await treeFs.read(abs), raw.mime, width)
+        : await scaledImage(abs, raw.mime, width)
       return new Response(out.bytes, {
         headers: { 'content-type': out.mime, 'cache-control': cache },
       })
     }
-    return new Response(raw.body, {
-      headers: { 'content-type': raw.mime, 'cache-control': cache },
-    })
+    const response = raw.body
+    response.headers.set('cache-control', cache)
+    return response
   }
 
   return null

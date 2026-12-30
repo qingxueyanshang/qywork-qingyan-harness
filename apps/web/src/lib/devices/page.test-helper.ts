@@ -6,6 +6,19 @@
  */
 
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
+import { deviceFeatures, type ServerCapabilities } from '@qywork/core'
+
+/** 未连接桌面组件的执行端握手。 */
+export function capabilitiesFor(platform: string): ServerCapabilities {
+  const features = deviceFeatures(platform)
+  return {
+    features,
+    ...(!features.shell ? { hostTools: false } : {}),
+    browser: { connected: false, runtimeSupported: false },
+    desktop: { connected: false, workerReady: false, authorized: false, missing: [] },
+    sandbox: { backend: 'none', active: false, reason: '' },
+  }
+}
 
 export const HOME = 'http://127.0.0.1:7717'
 export const PHONE = 'https://phone.qywork.io'

@@ -9,7 +9,7 @@
  */
 
 import { createHash } from 'node:crypto'
-import { log } from '@qywork/core'
+import { type DeviceFeatures, deviceFeatures, log } from '@qywork/core'
 import {
   configNotices,
   configPath,
@@ -53,7 +53,13 @@ export function redactConfig(cfg: QyConfig): RedactedConfig {
     const { apiKey, headers: _headers, ...rest } = p
     providers[name] = { ...rest, hasApiKey: Boolean(apiKey) }
   }
-  return { ...cfg, providers }
+  const config = { ...cfg, providers }
+  // 整份回传时不能让旧设备的权限阻止保存模型。读取不修改磁盘，写入仍须校验请求。
+  if (!deviceFeatures(process.platform).fullAccess) {
+    if (config.mode === 'full') config.mode = 'auto'
+    if (config.additionalDirectories !== undefined) config.additionalDirectories = []
+  }
+  return config
 }
 
 /**
@@ -145,6 +151,17 @@ async function refreshConfig(live: QyConfig): Promise<void> {
   }
 }
 
+/** 配置按整份提交。旧配置中没有修改的宿主选项不应阻止保存模型。 */
+const HOST_FIELDS: Partial<Record<keyof QyConfig, keyof DeviceFeatures>> = {
+  desktopEnabled: 'desktop',
+  desktopForeground: 'desktop',
+  browserEnabled: 'browser',
+  officeEnabled: 'office',
+  officePython: 'office',
+  sandboxNetwork: 'shell',
+  envAllowList: 'shell',
+}
+
 export const handleConfigApi: ApiHandler = async (url, req, d) => {
   const p = url.pathname
 
@@ -189,6 +206,7 @@ export const handleConfigApi: ApiHandler = async (url, req, d) => {
       return json({ error: 'bad request', message: '缺少 config' }, 400)
     }
     const incoming = body.config
+    const features = deviceFeatures(process.platform)
     const result = await writeConfig(d.config, (current) => {
       /*
        * 乐观并发校验：多个客户端同时修改时，后发起的写入基于修改前的完整配置，整体回写
@@ -208,6 +226,10 @@ export const handleConfigApi: ApiHandler = async (url, req, d) => {
       if (typeof body.baseVersion === 'string' && body.baseVersion !== configVersion(current)) {
         reject(409, '版本冲突')
         return json({ error: 'conflict', message: '配置已在其他位置修改，已基于最新内容重试' }, 409)
+      }
+      // 接入开关只经配对接口变更，配置保存不得替代该操作。
+      if (d.remoteClient && incoming.remote !== undefined && incoming.remote !== current.remote) {
+        return json({ error: 'forbidden', message: '请在设备上修改远程访问开关' }, 403)
       }
       const rename = body.renameProvider
       if (
@@ -242,7 +264,23 @@ export const handleConfigApi: ApiHandler = async (url, req, d) => {
         reject(422, '无法保留接口密钥')
         return json({ error: 'invalid', message: '无法保留接口密钥，请重新加载设置后重试' }, 422)
       }
-      return mergeConfig(current, incoming, rename)
+      const next = mergeConfig(current, incoming, rename)
+      if (
+        !features.fullAccess &&
+        (next.mode === 'full' ||
+          (next.additionalDirectories !== undefined &&
+            (!Array.isArray(next.additionalDirectories) || next.additionalDirectories.length > 0)))
+      ) {
+        return json({ error: 'invalid_config', message: '仅可访问当前项目和已授权的文件' }, 422)
+      }
+      for (const key of Object.keys(HOST_FIELDS) as (keyof QyConfig)[]) {
+        if (
+          !features[HOST_FIELDS[key]!] &&
+          JSON.stringify(current[key]) !== JSON.stringify(next[key])
+        )
+          return json({ error: 'invalid_config', message: '当前设备不支持此设置' }, 422)
+      }
+      return next
     })
     if (result instanceof Response) return result
     if ('problems' in result) return json({ error: 'invalid', problems: result.problems }, 422)

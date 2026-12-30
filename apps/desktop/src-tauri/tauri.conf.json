@@ -15,11 +15,11 @@
       "csp": {
         "default-src": "'self'",
         "script-src": "'self' 'wasm-unsafe-eval'",
-        "img-src": "'self' data: blob: http://127.0.0.1:* http://localhost:*",
-        "media-src": "'self' data: blob: http://127.0.0.1:* http://localhost:* https://g-adoc.alcasset.com",
+        "img-src": "'self' data: blob: http://127.0.0.1:* http://localhost:* https://*.qywork.io",
+        "media-src": "'self' data: blob: http://127.0.0.1:* http://localhost:* https://*.qywork.io https://g-adoc.alcasset.com",
         "style-src": "'self' 'unsafe-inline'",
         "font-src": "'self' data:",
-        "connect-src": "'self' http://127.0.0.1:* ws://127.0.0.1:* http://localhost:* ws://localhost:*",
+        "connect-src": "'self' http://127.0.0.1:* ws://127.0.0.1:* http://localhost:* ws://localhost:* https://*.qywork.io wss://*.qywork.io",
         "frame-src": "'self' http: https: blob:"
       }
     }

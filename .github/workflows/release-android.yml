@@ -1,0 +1,100 @@
+name: Android Release
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'qingxueyanshang/qywork-qingyan-harness' && github.ref == 'refs/heads/master'
+    name: Build signed Android packages
+    environment: android-release
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CI: true
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Check signing configuration
+        shell: pwsh
+        env:
+          CERT_SHA256: ${{ vars.QYWORK_ANDROID_CERT_SHA256 }}
+          HAS_SIGNING: ${{ secrets.QYWORK_ANDROID_KEYSTORE_BASE64 != '' && secrets.QYWORK_ANDROID_STORE_PASSWORD != '' && secrets.QYWORK_ANDROID_KEY_ALIAS != '' && secrets.QYWORK_ANDROID_KEY_PASSWORD != '' }}
+        run: |
+          if ($env:HAS_SIGNING -ne 'true' -or $env:CERT_SHA256 -notmatch '\A[0-9a-f]{64}\z') {
+            throw 'Configure the Android signing secrets and QYWORK_ANDROID_CERT_SHA256 before releasing.'
+          }
+          if (-not $env:JAVA_HOME_21_X64) { throw 'JDK 21 is required.' }
+          "JAVA_HOME=$env:JAVA_HOME_21_X64" >> $env:GITHUB_ENV
+          "QYWORK_ANDROID_CERT_SHA256=$env:CERT_SHA256" >> $env:GITHUB_ENV
+
+      - name: Set up build
+        uses: ./.github/actions/setup-build
+
+      - name: Run release gate
+        run: bun run gate
+
+      - name: Build signed APKs
+        shell: pwsh
+        env:
+          KEYSTORE_BASE64: ${{ secrets.QYWORK_ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.QYWORK_ANDROID_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.QYWORK_ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.QYWORK_ANDROID_KEY_PASSWORD }}
+        run: |
+          # Properties.load(InputStream) 按 ISO-8859-1 解码，并解释空白和反斜杠。
+          function Escape-Property([string]$value) {
+            if ([string]::IsNullOrWhiteSpace($value)) { throw 'Empty signing property.' }
+            -join ($value.ToCharArray() | ForEach-Object { '\u{0:x4}' -f [int]$_ })
+          }
+          $dir = Join-Path $env:RUNNER_TEMP ('qywork-signing-' + [guid]::NewGuid())
+          New-Item -Path $dir -ItemType Directory -ErrorAction Stop | Out-Null
+          try {
+            $store = Join-Path $dir 'release.p12'
+            $cert = Join-Path $dir 'signer.der'
+            [IO.File]::WriteAllBytes($store, [Convert]::FromBase64String($env:KEYSTORE_BASE64))
+            & "$env:JAVA_HOME/bin/keytool.exe" -exportcert -keystore $store -storetype PKCS12 -storepass:env STORE_PASSWORD -alias $env:KEY_ALIAS -file $cert
+            if ($LASTEXITCODE -ne 0 -or (Get-FileHash $cert -Algorithm SHA256).Hash -ne $env:QYWORK_ANDROID_CERT_SHA256) {
+              throw 'Android signing certificate mismatch.'
+            }
+            $env:QYWORK_ANDROID_SIGNING = Join-Path $dir 'signing.properties'
+            [IO.File]::WriteAllLines($env:QYWORK_ANDROID_SIGNING, [string[]]@(
+              'storeFile=' + (Escape-Property $store)
+              'storePassword=' + (Escape-Property $env:STORE_PASSWORD)
+              'keyAlias=' + (Escape-Property $env:KEY_ALIAS)
+              'keyPassword=' + (Escape-Property $env:KEY_PASSWORD)
+            ), [Text.Encoding]::ASCII)
+            Remove-Item Env:KEYSTORE_BASE64, Env:STORE_PASSWORD, Env:KEY_ALIAS, Env:KEY_PASSWORD
+            bun run apps/android/scripts/build.ts --distribution
+            if ($LASTEXITCODE -ne 0) { throw 'Android build failed.' }
+          } finally {
+            if ($dir -and (Split-Path -Parent $dir) -eq $env:RUNNER_TEMP) {
+              Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Stop
+            }
+          }
+
+      - name: Create Android release files
+        run: bun run apps/android/scripts/release.ts create generated/android .tmp/android-release
+
+      - name: Verify Android release files
+        run: bun run apps/android/scripts/release.ts verify .tmp/android-release
+
+      - name: Stage Android release files
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: android-release
+          path: .tmp/android-release/
+          if-no-files-found: error
+          compression-level: 0

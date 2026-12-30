@@ -38,13 +38,17 @@ export function enableWal(db: Database): void {
   for (;;) {
     try {
       db.exec('PRAGMA journal_mode = WAL')
-      return
+      break
     } catch (err) {
       const code = String((err as { code?: unknown }).code ?? '')
       if (!code.startsWith('SQLITE_BUSY') || Date.now() >= deadline) throw err
       Bun.sleepSync(10)
     }
   }
+  // 安卓设备突然断电时，NORMAL 允许回退尚未同步的 WAL 提交。两份库必须在回执前同步。
+  db.exec(
+    process.platform === 'android' ? 'PRAGMA synchronous = FULL' : 'PRAGMA synchronous = NORMAL',
+  )
 }
 
 /**
@@ -119,9 +123,6 @@ export class Store {
     this.db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`)
     // WAL：读写互不阻塞。agent 写入 step 的同时界面在读取，没有 WAL 时两者互相阻塞。
     enableWal(this.db)
-    // NORMAL：WAL 下已足够安全（崩溃不丢失已提交事务，只可能丢失最后一次 checkpoint），
-    // 比 FULL 快一个数量级。agent 每一步都写入磁盘，该差别可被感知。
-    this.db.exec('PRAGMA synchronous = NORMAL')
     // 必须开启外键：schema 中的 ON DELETE CASCADE 依赖它，SQLite 默认关闭外键。
     this.db.exec('PRAGMA foreign_keys = ON')
   }

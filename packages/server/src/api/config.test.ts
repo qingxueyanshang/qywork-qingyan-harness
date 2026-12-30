@@ -347,6 +347,80 @@ describe('落盘门禁', () => {
     return (await res!.json()) as { config: RedactedConfig; problems: string[]; version: string }
   }
 
+  test('安卓本机与远程均可保存模型、压缩及生成设置，不能写入完全访问或原生程序设置', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'qy-device-config-'))
+    const prev = process.env.QYWORK_HOME
+    const platform = process.platform
+    const file = join(home, 'config.json')
+    try {
+      process.env.QYWORK_HOME = home
+      Object.defineProperty(process, 'platform', { value: 'android' })
+      for (const remoteClient of [true, false]) {
+        const initial = { ...cfg(), remote: true, officeEnabled: false }
+        const d = { config: cfg(), remoteClient } as unknown as ApiDeps
+        await writeFile(file, JSON.stringify(initial))
+        const { config, version } = await get(d)
+        const next = {
+          ...config,
+          active: { provider: 'local', model: 'qwen' },
+          mediaEnabled: false,
+          idleCompaction: false,
+        }
+        for (const edit of [
+          { mode: 'full' },
+          { additionalDirectories: [home] },
+          { additionalDirectories: {} },
+          { desktopEnabled: true },
+          { desktopForeground: true },
+          { browserEnabled: true },
+          { officeEnabled: true },
+          { officePython: file },
+          { envAllowList: ['TEMP'] },
+          { sandboxNetwork: 'allow' },
+        ]) {
+          expect((await put(d, { ...next, ...edit }, version))!.status).toBe(422)
+        }
+        if (remoteClient)
+          expect((await put(d, { ...next, remote: false }, version))!.status).toBe(403)
+        expect(JSON.parse(await readFile(file, 'utf8'))).toEqual(initial)
+        expect((await put(d, next, version))!.status).toBe(200)
+        expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({
+          ...initial,
+          active: next.active,
+          mediaEnabled: false,
+          idleCompaction: false,
+        })
+      }
+      const mobile = { config: cfg(), remoteClient: true } as unknown as ApiDeps
+      await writeFile(
+        file,
+        JSON.stringify({ ...cfg(), mode: 'full', additionalDirectories: [home] }),
+      )
+      const legacy = await get(mobile)
+      expect(legacy.config.mode).toBe('auto')
+      expect(legacy.config.additionalDirectories).toEqual([])
+      const changed = { ...legacy.config, active: { provider: 'local', model: 'qwen' } }
+      expect((await put(mobile, { ...changed, mode: 'full' }, legacy.version))!.status).toBe(422)
+      expect((await put(mobile, changed, legacy.version))!.status).toBe(200)
+      expect(mobile.config).toMatchObject({
+        mode: 'auto',
+        additionalDirectories: [],
+        active: changed.active,
+      })
+      Object.defineProperty(process, 'platform', { value: 'win32' })
+      const desktop = { config: cfg(), remoteClient: true } as unknown as ApiDeps
+      const { config, version } = await get(desktop)
+      expect(
+        (await put(desktop, { ...config, mode: 'full', desktopEnabled: true }, version))!.status,
+      ).toBe(200)
+      expect(desktop.config.mode).toBe('full')
+    } finally {
+      Object.defineProperty(process, 'platform', { value: platform })
+      if (prev === undefined) delete process.env.QYWORK_HOME
+      else process.env.QYWORK_HOME = prev
+    }
+  })
+
   /**
    * 原始失败形状：文件损坏时打开设置页，GET 以默认配置替换运行中的配置；随后保存任意一项，
    * PUT 以默认配置覆盖原文件。

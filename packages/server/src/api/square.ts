@@ -14,15 +14,36 @@
  * 未配置云端地址时 404；云端返回的失败按云端的状态码与说明返回，未取得云端答复时 400；安装失败以 409 或 422 返回原因。
  */
 
-import type { SquareCard, SquareDetail, SquareInstallEvent, SquarePublishEvent } from '@qywork/core'
+import {
+  deviceFeatures,
+  type SquareCard,
+  type SquareDetail,
+  type SquareInstallEvent,
+  type SquarePublishEvent,
+  type SquarePublishSource,
+} from '@qywork/core'
 import { CanvasFailure } from '../canvas/docs.ts'
 import { CloudAccountError } from '../cloud/account.ts'
 import { SquareFileError, squareFileResponse } from '../square/files.ts'
-import { installSquareItem, markInstalled, uninstallSquareItem } from '../square/install.ts'
+import {
+  installSquareItem,
+  markInstalled,
+  supportsSquareKind,
+  uninstallSquareItem,
+} from '../square/install.ts'
 import { inspectPublishSource, parsePublishSource, publishToSquare } from '../square/publish.ts'
 import { type ApiHandler, json } from './types.ts'
 
 const PREFIX = '/api/square/'
+
+/** 预检与发布均在读取来源之前裁决。演示文稿需要本机渲染，图片和视频不需要。 */
+function canPublish(source: SquarePublishSource, remote: boolean): boolean {
+  if (source.kind === 'pet' && remote) return false
+  if (source.kind === 'work' && /\.pptx$/i.test(source.path))
+    return deviceFeatures(process.platform).office
+  return supportsSquareKind(source.kind)
+}
+
 /** multipart 字段中的 JSON；不是字符串或无法解析时为 null。 */
 function parseJson(field: unknown): unknown {
   if (typeof field !== 'string') return null
@@ -148,6 +169,8 @@ export const handleSquareApi: ApiHandler = async (url, req, d) => {
       if (typeof source === 'string') {
         return json({ error: 'invalid_request', message: source }, 400)
       }
+      if (!canPublish(source, d.remoteClient))
+        return json({ error: 'forbidden', message: '当前设备不支持此操作' }, 403)
       const inspected = await inspectPublishSource(source, {
         config: d.config,
         workspaceRoot: d.workspaceRoot,
@@ -176,6 +199,8 @@ export const handleSquareApi: ApiHandler = async (url, req, d) => {
           400,
         )
       }
+      if (!canPublish(source, d.remoteClient))
+        return json({ error: 'forbidden', message: '当前设备不支持此操作' }, 403)
       const cover = form?.get('cover')
       const coverBytes = cover instanceof Blob ? new Uint8Array(await cover.arrayBuffer()) : null
       const input = {

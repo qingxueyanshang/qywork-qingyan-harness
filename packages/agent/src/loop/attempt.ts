@@ -483,7 +483,8 @@ export async function* sendTurn(
       release = await sendLimiter.acquire(sendLane(adapter), input.signal)
       // 同一次适配器调用可续接多个 HTTP 请求，发送时读取对应的新请求号。
       const request = run.cloud ? { ...prepared.request, cloudAttempt } : prepared.request
-      const opened = await host.openStream(run, request)
+      await using files = new AsyncDisposableStack()
+      const opened = await host.openStream(run, request, files)
       sent = opened.media
       yield markSent(run, turn, resends)
       yield* consumeStream(host, run, turn, opened.stream, probe, resends, ledger)

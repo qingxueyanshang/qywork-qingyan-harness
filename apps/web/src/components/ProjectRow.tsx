@@ -1,11 +1,13 @@
-import { createSignal, onCleanup, Show } from 'solid-js'
+import { createSignal, onCleanup, onMount, Show } from 'solid-js'
 import { deviceKind } from '../lib/devices/directory.ts'
+import { composing } from '../lib/input/composing.ts'
 import { isDesktopShell, revealWorkspace } from '../lib/store/index.ts'
 import {
   archiveProject,
   type ProjectEntry,
   pinProject,
   removeProjectEntry,
+  renameProject,
 } from '../lib/store/projects.ts'
 import { AnchoredMenu } from './AnchoredMenu.tsx'
 import { ConfirmDialog } from './ConfirmDialog.tsx'
@@ -17,6 +19,7 @@ import {
   IconGlobe,
   IconMore,
   IconNewChat,
+  IconPencil,
   IconPhone,
   IconPin,
   IconSpinner,
@@ -66,6 +69,7 @@ export function ProjectRow(props: {
   onError?: (message: string) => void
 }) {
   const [menuOpen, setMenuOpen] = createSignal(false)
+  const [renaming, setRenaming] = createSignal(false)
   /** 等待确认的操作。null 表示没有。同一时刻最多一个。 */
   const [armed, setArmed] = createSignal<'remove' | 'archive' | null>(null)
 
@@ -139,6 +143,14 @@ export function ProjectRow(props: {
     }
   }
 
+  // 手机键盘的「完成」可能只触发失焦。回车或 Esc 已经结束编辑时，不再处理失焦。
+  const finishRename = (value: string) => {
+    if (!renaming()) return
+    setRenaming(false)
+    const name = value.trim()
+    if (name && name !== props.workspace.name) void run(() => renameProject(props.workspace, name))
+  }
+
   const pinned = () => props.workspace.pinnedAt != null
   const device = () => props.workspace.device
   const offline = () => !props.workspace.online
@@ -150,8 +162,30 @@ export function ProjectRow(props: {
 
   return (
     <div class="project-head">
+      <Show when={renaming()}>
+        <input
+          class="project-rename conv-rename"
+          style={{ 'font-size': 'inherit', 'padding-block': '3px' }}
+          aria-label="项目名称"
+          enterkeyhint="done"
+          ref={(el) => {
+            el.value = props.workspace.name
+            onMount(() => {
+              el.focus()
+              el.select()
+            })
+          }}
+          onKeyDown={(e) => {
+            if (composing(e)) return
+            if (e.key === 'Escape') setRenaming(false)
+            if (e.key === 'Enter') finishRename(e.currentTarget.value)
+          }}
+          onBlur={(e) => finishRename(e.currentTarget.value)}
+        />
+      </Show>
       <button
         class="project-open"
+        style={{ display: renaming() ? 'none' : undefined }}
         type="button"
         // 不使用 disabled：禁用的按钮不派发指针事件，离线项目的设备名无法经悬停查看。
         aria-disabled={offline() && !props.current}
@@ -216,6 +250,7 @@ export function ProjectRow(props: {
           type="button"
           aria-label={`${props.workspace.name} 的更多操作`}
           aria-expanded={menuOpen()}
+          disabled={pending()}
           onClick={() => {
             setMenuOpen(!menuOpen())
             setArmed(null)
@@ -242,6 +277,19 @@ export function ProjectRow(props: {
             >
               <IconPin size={14} />
               {pinned() ? '取消置顶' : '置顶项目'}
+            </button>
+
+            <button
+              type="button"
+              role="menuitem"
+              disabled={offline()}
+              onClick={() => {
+                setMenuOpen(false)
+                setRenaming(true)
+              }}
+            >
+              <IconPencil size={14} />
+              重命名项目
             </button>
 
             {/* 只有桌面外壳能调用系统文件管理器，且只能打开本机的目录。 */}

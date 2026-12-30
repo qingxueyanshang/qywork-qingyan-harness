@@ -8,6 +8,7 @@
 
 import type { SquareKind } from '@qywork/core'
 import { createSignal, Show } from 'solid-js'
+import { squareActionAvailable } from '../../lib/store/square.ts'
 import { ConfirmDialog } from '../ConfirmDialog.tsx'
 import type { ActionRunner } from './actions.ts'
 
@@ -47,7 +48,7 @@ export function ActionButton(props: {
 }) {
   const [confirming, setConfirming] = createSignal(false)
   return (
-    <>
+    <Show when={squareActionAvailable(props.kind)}>
       <button
         type="button"
         class={props.primary && !props.runner.canUninstall() ? 'btn-primary' : 'btn-ghost'}
@@ -68,7 +69,7 @@ export function ActionButton(props: {
         }}
         onCancel={() => setConfirming(false)}
       />
-    </>
+    </Show>
   )
 }
 
@@ -90,7 +91,7 @@ export function ActionStatus(props: { runner: ActionRunner; onRetry: () => void 
                   {r().actionLabel}
                 </button>
               </Show>
-              <Show when={!r().ok}>
+              <Show when={!r().ok && squareActionAvailable(op()!.kind)}>
                 <button type="button" class="square-status-link" onClick={retry}>
                   重试
                 </button>

@@ -1,0 +1,151 @@
+"""验证分渠道构建记录、版本边界、模块绑定和离线复核。"""
+
+import base64
+import json
+from pathlib import Path
+import tempfile
+import unittest
+import zipfile
+
+import ledger
+import main
+import web_patch
+
+
+class Delivery(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.db = ledger.open_ledger(self.home)
+        self.addCleanup(self.db.close)
+        self.config = dict(
+            system="android",
+            channel="preview",
+            kind="patch",
+            version="1.1.0",
+            source="a" * 40,
+            notes="补丁",
+            module_key="pub",
+        )
+
+    def reserve(self, **options):
+        return ledger.reserve(self.db, **{**self.config, **options})
+
+    def test_version(self):
+        ledger.check_version("patch", "1.1.0", "v1.1.0")
+        ledger.check_version("release", "1.2.0", "v1.1.0")
+        for args in [("release", "1.1.0"), ("web", "1.2.0"), ("patch", "1.0.0"), ("patch", "1.1.00")]:
+            with self.assertRaises(ValueError):
+                ledger.check_version(*args, "v1.1.0")
+
+    def test_sequence(self):
+        a = self.reserve()
+        ledger.finish(self.db, a["id"], None)
+        with self.assertRaises(ValueError):
+            ledger.published(self.db, a["id"])
+        b = self.reserve(channel="stable")
+        self.assertEqual(b["build"], a["build"] + 1)
+        self.assertEqual(self.reserve(system="linux")["build"], a["build"])
+        with self.assertRaises(ValueError):
+            self.reserve(floor=ledger.LIMIT)
+        self.assertEqual(self.reserve()["build"], b["build"] + 1)
+
+    def test_bind(self):
+        a = self.reserve()
+        module = dict(kind="web", base=a["build"])
+        ledger.finish(self.db, a["id"], {"latest.json": "hash"})
+        with self.assertRaises(ValueError):
+            self.reserve(**module)
+        ledger.published(self.db, a["id"])
+        for override in [
+            dict(channel="stable"),
+            dict(module_key="other"),
+            dict(system="linux"),
+            dict(version="1.1.1"),
+        ]:
+            with self.assertRaises(ValueError):
+                self.reserve(**module, **override)
+        self.assertEqual(self.reserve(**module)["revision"], 1)
+        self.assertEqual(self.reserve(**module)["revision"], 2)
+        b = self.reserve()
+        ledger.finish(self.db, b["id"], {"latest.json": "another hash"})
+        ledger.published(self.db, b["id"])
+        with self.assertRaises(ValueError):
+            self.reserve(**module)
+
+    def test_verify_apk(self):
+        a = self.reserve()
+        folder = main.directory(self.home, a)
+        folder.mkdir(parents=True)
+        info = dict(
+            channel=a["channel"],
+            version=a["version"],
+            kind="patch",
+            notes=a["notes"],
+            build=a["build"],
+            versionCode=a["build"],
+            commit=a["source"],
+            packages={},
+        )
+        for abi in ("arm64-v8a", "x86_64"):
+            file = folder / f"qywork-{a['version']}-android-{abi}.apk"
+            file.write_bytes(b"content")
+            info["packages"][abi] = dict(
+                bytes=file.stat().st_size,
+                sha256=web_patch.digest(file),
+                url=f"{main.endpoint(a)}/{a['build']}/{file.name}",
+            )
+        feed = folder / "latest.json"
+        feed.write_text(json.dumps(info), "utf8")
+        ledger.finish(self.db, a["id"], main.verify(folder, a))
+        saved = ledger.get(self.db, a["id"])
+        self.assertEqual(len(main.verify(folder, saved)), 3)
+        for patch in (
+            dict(channel="stable"),
+            dict(versionCode=1),
+            dict(commit="b" * 40),
+            dict(kind="release"),
+        ):
+            feed.write_text(json.dumps({**info, **patch}), "utf8")
+            with self.assertRaises(ValueError):
+                main.verify(folder, saved)
+        feed.write_text(json.dumps(info), "utf8")
+        file.write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            main.verify(folder, saved)
+
+    def test_web(self):
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.hazmat.primitives import serialization as ser
+
+        key = ec.generate_private_key(ec.SECP256R1())
+        pub = base64.b64encode(
+            key.public_key().public_bytes(ser.Encoding.DER, ser.PublicFormat.SubjectPublicKeyInfo)
+        ).decode()
+        private = base64.b64encode(
+            key.private_bytes(ser.Encoding.DER, ser.PrivateFormat.PKCS8, ser.NoEncryption())
+        ).decode()
+        parent = self.reserve(module_key=pub)
+        ledger.finish(self.db, parent["id"], {"latest.json": "hash"})
+        ledger.published(self.db, parent["id"])
+        row = self.reserve(kind="web", base=parent["build"], module_key=pub)
+        folder = main.directory(self.home, row)
+        folder.mkdir(parents=True)
+        assets = self.home / "dist"
+        (assets / "assets").mkdir(parents=True)
+        (assets / "index.html").write_text("hello", "utf8")
+        (assets / "assets" / "ui.css").write_text("body{}", "utf8")
+        web_patch.bundle(assets, folder, row, private)
+        archive = folder / "web.zip"
+        with zipfile.ZipFile(archive) as z:
+            self.assertEqual(z.read("index.html"), b"hello")
+        self.assertEqual(len(main.verify(folder, row)), 2)
+        data = json.loads((folder / "latest.json").read_text("utf8"))
+        for k, value in dict(channel="stable", revision=2, build=1, os="windows", version="1.1.1").items():
+            with self.assertRaises(InvalidSignature):
+                web_patch.verify_web(archive, {**data, k: value}, pub)
+        archive.write_bytes(b"bad")
+        with self.assertRaises(ValueError):
+            main.verify(folder, row)

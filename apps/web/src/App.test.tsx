@@ -368,6 +368,82 @@ describe('连接恢复', () => {
     },
   )
 
+  test('已有会话的临时恢复提示按时收起，恢复成功立即清除，不误清其他回执', async () => {
+    const { render } = await import('solid-js/web')
+    const { App } = await import('./App.tsx')
+    const { ApiError } = await import('./lib/client.ts')
+    const { client, state, setState, workspace, setWorkspace } = await import(
+      './lib/store/index.ts'
+    )
+    const { api, connect } = client
+    const before = {
+      connection: state.connection,
+      notice: state.notice,
+      activeConversation: state.activeConversation,
+      conversations: state.conversations,
+    }
+    const ws = workspace()
+    const project = { id: 'ws_reconnect', root: '/demo', name: '测试' }
+    const id = 'cv_reconnect'
+    const offline = () => new ApiError(0, '/api/conversations', '')
+    let list = Promise.withResolvers<unknown>()
+    client.connect = () => {}
+    client.api = (async (path: string) => {
+      if (path === '/api/workspace') return project
+      if (path === '/api/workspaces') return { workspaces: [] }
+      if (path === '/api/models') return { providers: [], library: [] }
+      if (path === '/api/conversations') return list.promise
+      throw new Error(path)
+    }) as typeof client.api
+    setWorkspace(project)
+    setState({ connection: 'connecting', activeConversation: id, notice: null })
+    const host = document.createElement('div')
+    const dispose = render(App, host)
+    const reconnect = async () => {
+      setState('connection', 'reconnecting')
+      list = Promise.withResolvers<unknown>()
+      setState('connection', 'ready')
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      return list
+    }
+    const settle = () => new Promise<void>((resolve) => setImmediate(resolve))
+    try {
+      jest.useFakeTimers()
+      const stale = await reconnect()
+      ;(await reconnect()).reject(offline())
+      await settle()
+      expect(host.textContent).toContain('恢复项目与会话失败：未收到服务响应')
+      ;(await reconnect()).resolve({ conversations: [{ id, title: '测试' }], seq: 0 })
+      await settle()
+      expect(state.notice).toBeNull()
+      stale.reject(offline())
+      await settle()
+      expect(state.notice).toBeNull()
+      ;(await reconnect()).reject(offline())
+      await settle()
+      jest.advanceTimersByTime(4999)
+      expect(state.notice?.message).toContain('未收到服务响应')
+      jest.advanceTimersByTime(1)
+      expect(state.notice).toBeNull()
+      ;(await reconnect()).reject(offline())
+      await settle()
+      const other = { reason: 'restore_failed', message: '无法继续访问设备' }
+      setState('notice', other)
+      jest.advanceTimersByTime(5000)
+      expect(state.notice).toEqual(other)
+      ;(await reconnect()).resolve({ conversations: [{ id, title: '测试' }], seq: 0 })
+      await settle()
+      expect(state.notice).toEqual(other)
+    } finally {
+      dispose()
+      jest.useRealTimers()
+      client.api = api
+      client.connect = connect
+      setWorkspace(ws)
+      setState(before)
+    }
+  })
+
   test('重新连接时旧项目已移除：先清除旧会话，再从最近可用的项目恢复', async () => {
     const store = await import('./lib/store/index.ts')
     const { ApiError } = await import('./lib/client.ts')

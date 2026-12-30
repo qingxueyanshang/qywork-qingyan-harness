@@ -27,6 +27,7 @@ import {
 import { nativeProject } from '../devices/native.ts'
 import { localHtmlUrl } from '../links.ts'
 import { client } from './client.ts'
+import { targetFeatures } from './devices.ts'
 import { setState, state } from './state.ts'
 import {
   adoptBrowserTab,
@@ -56,7 +57,7 @@ export function browserTab(tabId: string): NativeTab | undefined {
  * 其他客户端经服务端远程查看。宿主未连接时不降级为 iframe：iframe 是另一种能力，不是同一功能的备用路径。
  */
 export function browserReady(): boolean {
-  return state.capabilities?.browser.connected === true
+  return targetFeatures().browser && state.capabilities?.browser.connected === true
 }
 
 /**

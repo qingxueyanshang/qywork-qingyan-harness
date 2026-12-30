@@ -140,6 +140,7 @@ export {
   mostRecentWorkspace,
   normalizeWorkspaceRoot,
   removeWorkspace,
+  renameWorkspace,
   setWorkspacePinned,
   upsertWorkspace,
   workspaceOf,

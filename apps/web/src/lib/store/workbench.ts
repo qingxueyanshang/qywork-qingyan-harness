@@ -3,6 +3,7 @@
  */
 
 import { createSignal } from 'solid-js'
+import { hasWorkbench } from '../devices/features.ts'
 import { client } from './client.ts'
 
 export interface Workbench {
@@ -22,7 +23,7 @@ export interface WorkbenchOutcome {
 }
 
 const [list, setList] = createSignal<readonly Workbench[]>([])
-export const workbenches = list
+export const workbenches = () => (hasWorkbench() ? list() : [])
 
 export function workbenchKey(w: Pick<Workbench, 'plugin' | 'id'>): string {
   return `${w.plugin}/${w.id}`
@@ -33,6 +34,7 @@ export function workbenchUrl(w: Workbench): string {
 }
 
 export async function refreshWorkbenches(): Promise<void> {
+  if (!hasWorkbench()) return
   const r = await client.api<{ workbenches?: Workbench[] }>('/api/plugins')
   setList(r.workbenches ?? [])
 }

@@ -9,6 +9,7 @@
  */
 
 import { openZip } from '@qywork/ooxml/zip'
+import { treeFs } from '@qywork/tools'
 
 /**
  * 不出现在文档中、由分页、字段与编号生成的字符所在的范围。编号格式的前后缀（`lvlText`）、项目符号与字段的上次结果
@@ -51,7 +52,7 @@ export function documentCodePoints(
 }
 
 async function collect(abs: string): Promise<ReadonlySet<number> | null> {
-  const zip = openZip(new Uint8Array(await Bun.file(abs).arrayBuffer()))
+  const zip = openZip(treeFs.owns(abs) ? await treeFs.read(abs) : await Bun.file(abs).bytes())
   if (!zip.ok) return null
   const archive = zip.value
   if (archive.paths.some((p) => /\.(emf|wmf)$/i.test(p))) return null

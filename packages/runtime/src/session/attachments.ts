@@ -4,12 +4,12 @@
  */
 
 import { open, readFile, stat } from 'node:fs/promises'
-import { isAbsolute, resolve } from 'node:path'
-import { audioMetaOf, videoMetaOf } from '@qywork/agent'
-import { type ContentBlock, DEFAULT_DENSITY } from '@qywork/ai'
-import type { Attachment } from '@qywork/core'
+import { isAbsolute, relative, resolve } from 'node:path'
+import { audioMetaOf, isOutsideRelative, videoMetaOf } from '@qywork/agent'
+import { type AudioMeta, type ContentBlock, DEFAULT_DENSITY, type VideoMeta } from '@qywork/ai'
+import type { Attachment, ImageSize } from '@qywork/core'
 import { canvasFileKind, imageSizeOf, mimeOf, toPosixPath } from '@qywork/core'
-import { downscaleNote, readTokens, shrinkImage } from '@qywork/tools'
+import { downscaleNote, readTokens, shrinkImage, treeFs } from '@qywork/tools'
 
 const NEWLINE = String.fromCharCode(10)
 
@@ -23,6 +23,15 @@ const NEWLINE = String.fromCharCode(10)
 const ATTACHMENT_CACHE_LIMIT = 64
 const attachmentCache = new Map<string, { data: string; mime: string; note: string }>()
 
+/** 同步估算不能直接打开系统目录。仅复用最近一次装配取得的媒体尺寸和时长，不留存原件。 */
+const treeMetadata = new Map<
+  string,
+  { image?: ImageSize | null; audio?: AudioMeta | null; video?: VideoMeta | null }
+>()
+export function treeAttachmentMeta(path: string) {
+  return treeMetadata.get(path)
+}
+
 async function encodedAttachment(
   path: string,
   mtimeMs: number,
@@ -30,15 +39,20 @@ async function encodedAttachment(
   mime: string,
 ): Promise<{ data: string; mime: string; note: string } | null> {
   const key = `${path}|${mtimeMs}|${size}`
-  const hit = attachmentCache.get(key)
+  const tree = treeFs.owns(path)
+  const hit = !tree && attachmentCache.get(key)
   if (hit) return hit
-  const bytes = await readFile(path).catch(() => null)
+  const bytes = await (tree ? treeFs.read(path) : readFile(path)).catch(() => null)
   if (!bytes) return null
   const raw = new Uint8Array(bytes)
   const fit = await shrinkImage(raw, mime)
   // 缩小发送的截图写明原图尺寸：模型只取得缩小图，不说明时会把无法看清的描边、残影判为不存在。
   const note = downscaleNote(imageSizeOf(raw), imageSizeOf(fit.bytes))
   const out = { data: Buffer.from(fit.bytes).toString('base64'), mime: fit.mime, note }
+  if (tree) {
+    treeMetadata.set(path, { image: imageSizeOf(fit.bytes) })
+    return out
+  }
   if (attachmentCache.size >= ATTACHMENT_CACHE_LIMIT) {
     const oldest = attachmentCache.keys().next().value
     if (oldest !== undefined) attachmentCache.delete(oldest)
@@ -63,12 +77,14 @@ const sizeCache = new Map<string, number | null>()
  */
 async function textTokens(path: string, mtimeMs: number, size: number): Promise<number | null> {
   const key = `${path}|${mtimeMs}|${size}`
-  if (sizeCache.has(key)) return sizeCache.get(key) ?? null
-  const handle = await open(path, 'r').catch(() => null)
-  if (!handle) return null
-  const buf = Buffer.alloc(Math.min(size, SIZE_SAMPLE_BYTES))
-  const { bytesRead } = await handle.read(buf, 0, buf.length, 0).finally(() => handle.close())
-  const sample = buf.subarray(0, bytesRead)
+  const tree = treeFs.owns(path)
+  if (!tree && sizeCache.has(key)) return sizeCache.get(key) ?? null
+  const sample = await (tree
+    ? treeFs.read(path, 0, SIZE_SAMPLE_BYTES)
+    : sampleText(path, size)
+  ).catch(() => null)
+  if (!sample) return null
+  const bytesRead = sample.length
   let tokens: number | null = null
   if (bytesRead > 0 && !sample.includes(0)) {
     const lines = sample.toString('utf8').split(NEWLINE)
@@ -79,12 +95,20 @@ async function textTokens(path: string, mtimeMs: number, size: number): Promise<
     const totalLines = bytesRead < size ? Math.round((kept.length * size) / keptBytes) : kept.length
     tokens = readTokens(kept, size, totalLines, DEFAULT_DENSITY)
   }
+  if (tree) return tokens
   if (sizeCache.size >= ATTACHMENT_CACHE_LIMIT) {
     const oldest = sizeCache.keys().next().value
     if (oldest !== undefined) sizeCache.delete(oldest)
   }
   sizeCache.set(key, tokens)
   return tokens
+}
+
+async function sampleText(path: string, size: number) {
+  const handle = await open(path, 'r')
+  const buf = Buffer.alloc(Math.min(size, SIZE_SAMPLE_BYTES))
+  const { bytesRead } = await handle.read(buf, 0, buf.length, 0).finally(() => handle.close())
+  return buf.subarray(0, bytesRead)
 }
 
 /**
@@ -120,32 +144,51 @@ export async function withAttachments(
 
   for (const a of attachments) {
     const abs = isAbsolute(a.path) ? resolve(a.path) : resolve(workspaceRoot, a.path)
-    const info = await stat(abs).catch(() => null)
-    if (!info?.isFile()) {
+    const tree = treeFs.owns(abs)
+    if (tree) {
+      treeMetadata.delete(abs)
+      if (isOutsideRelative(relative(workspaceRoot, abs))) {
+        notes.push(`（附件 ${a.name} 不属于当前项目，跳过）`)
+        continue
+      }
+      if (treeMetadata.size >= 256) treeMetadata.delete(treeMetadata.keys().next().value!)
+    }
+    const info = await (tree ? treeFs.stat(abs) : stat(abs)).catch(() => null)
+    if (!info || ('kind' in info ? info.kind !== 'file' : !info.isFile())) {
       notes.push(`（附件 ${a.name} 已不存在，跳过）`)
       continue
     }
     // 提供路径：模型无法读取时 `read_file` 会明确报告越界或不存在，而不是静默失败。
     // 附件路径在本会话中可由 `read_file` 读取（`readOnlyRoots`），缩小发送的截图据此截取局部放大。
-    const line = notes.push(`（附件 ${a.name}：${toPosixPath(abs)}）`) - 1
+    const shown = toPosixPath(tree ? relative(workspaceRoot, abs) : abs)
+    const line = notes.push(`（附件 ${a.name}：${shown}）`) - 1
     // 旧附件分类可能来自浏览器的 MIME，按路径与 read_file 使用相同判据。
     const kind = canvasFileKind(a.path)
     if (mimeOf(a.path).startsWith('audio/')) {
       const path = toPosixPath(abs)
+      const mimeType = mimeOf(path)
+      const meta = tree
+        ? await treeFs.withFile(abs, async (file) => audioMetaOf(file, mimeType)).catch(() => null)
+        : audioMetaOf(path)
+      if (tree) treeMetadata.set(abs, { audio: meta })
       blocks.push({
         type: 'audio',
-        mimeType: mimeOf(path),
+        mimeType,
         source: { kind: 'path', path },
-        meta: audioMetaOf(path),
+        meta,
       })
       continue
     }
     if (kind === 'video') {
+      const meta = tree
+        ? await treeFs.withFile(abs, async (file) => videoMetaOf(file)).catch(() => null)
+        : videoMetaOf(abs)
+      if (tree) treeMetadata.set(abs, { video: meta })
       blocks.push({
         type: 'video',
         mimeType: mimeOf(a.path),
         source: { kind: 'path', path: toPosixPath(abs) },
-        meta: videoMetaOf(abs),
+        meta,
       })
       continue
     }
@@ -153,8 +196,7 @@ export async function withAttachments(
       // 1 万 token 以下的附件不写：大小不影响读取方式，写入只增加每轮重复发送的字节。
       const tokens = await textTokens(abs, info.mtimeMs, info.size)
       if (tokens !== null && tokens >= 10_000) {
-        notes[line] =
-          `（附件 ${a.name}：${toPosixPath(abs)}，约 ${Math.round(tokens / 1000) / 10} 万 token）`
+        notes[line] = `（附件 ${a.name}：${shown}，约 ${Math.round(tokens / 1000) / 10} 万 token）`
       }
       continue
     }
@@ -163,7 +205,7 @@ export async function withAttachments(
       notes.push(`（附件 ${a.name} 读取失败，跳过）`)
       continue
     }
-    if (fit.note) notes[line] = `（附件 ${a.name}：${toPosixPath(abs)}${fit.note}）`
+    if (fit.note) notes[line] = `（附件 ${a.name}：${shown}${fit.note}）`
     blocks.push({
       type: 'image',
       mimeType: fit.mime,

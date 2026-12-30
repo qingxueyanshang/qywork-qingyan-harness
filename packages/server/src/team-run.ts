@@ -217,6 +217,7 @@ export async function runBuiltinMember(
     deps: Omit<CommandDeps, 'ws'>
     /** 父会话所在的项目目录。成员会话运行在同一根目录下：一轮编排不跨项目。 */
     workspaceRoot: string
+    operator?: FollowUp['operator']
     /** team.json 中追加给所有内置子 agent 的公共约束。 */
     shared?: string
     /** 子会话的每一条事件，附带其自身的会话 id。见本文件头部说明。 */
@@ -270,6 +271,7 @@ export async function runBuiltinMember(
       getConversation(deps.store, input.conversationId)?.parentConversationId ??
       input.conversationId
     const workspaceId = ownerWorkspace(deps.store, ownerConversation)
+    let operator = ctx.operator
     const officePorts = await officePortsOf(deps)
 
     session = new Session({
@@ -354,7 +356,13 @@ export async function runBuiltinMember(
           : []),
       ]),
       // 父会话的补充指令与命令回执按入队顺序在成员的工具步骤结束后注入。
-      followUps: { takeSteered: (id) => deps.runs.takeSteered(id) },
+      followUps: {
+        takeSteered: (id) => {
+          const taken = deps.runs.takeSteered(id)
+          for (const item of taken) if (!item.origin) operator = item.operator
+          return taken
+        },
+      },
     })
 
     // 会话已存在，接口与模型记录在该会话行上；此处不再传递模型名。
@@ -362,6 +370,7 @@ export async function runBuiltinMember(
     let origin: { origin?: 'command' } = {}
     for (;;) {
       for await (const ev of session.ask(message, conversationId, {
+        operator,
         ...(input.dispatch ? { dispatch: input.dispatch } : {}),
         ...(input.effort ? { effort: input.effort } : {}),
         transientResend: true,

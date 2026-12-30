@@ -1,7 +1,8 @@
-import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js'
+import { createEffect, createSignal, For, on, onCleanup, Show } from 'solid-js'
 import { closeOnBack } from '../lib/back-stack.ts'
 import { type Device, deviceLabel } from '../lib/devices/directory.ts'
-import { holdOverlay, pickWorkspace, type WorkspaceInput } from '../lib/store/index.ts'
+import { holdGrants, pickFolder, type SourceFolder, selectFolder } from '../lib/devices/folder.ts'
+import { holdOverlay, type WorkspaceInput } from '../lib/store/index.ts'
 import { IconFolder, IconPlus } from './Icons.tsx'
 
 /**
@@ -14,14 +15,14 @@ import { IconFolder, IconPlus } from './Icons.tsx'
  * **源文件夹可以留空。** 留空时在 `~/.qywork/workspaces/<名称>/` 新建目录。会话关联的是项目 id，
  * 而不是路径，因此日后修改名称不会丢失会话。
  *
- * **只有桌面端可以选择目录。** 系统目录选择器是外壳能力，浏览器无法调用。浏览器端不渲染该按钮（B5），
+ * **只有桌面端与安卓应用可以选择目录。** 系统目录选择器是外壳能力，浏览器无法调用。浏览器端不渲染该按钮（B5），
  * 但输入名称新建默认工作区仍然可用。
  *
  * **网页工作区没有本机，须选择一台设备**（`devices` 不为 null），目录由该设备分配，因此以设备代替源文件夹。
  */
 export function NewProjectDialog(props: {
   open: boolean
-  /** 桌面外壳才有系统目录选择器。 */
+  /** 桌面与安卓外壳才有系统目录选择器。 */
   canPickFolder: boolean
   /** 可以新建项目的设备；null 表示新建在本机，不显示选择。 */
   devices: readonly Device[] | null
@@ -29,13 +30,18 @@ export function NewProjectDialog(props: {
   onClose: () => void
 }) {
   const [name, setName] = createSignal('')
-  const [folder, setFolder] = createSignal<string | null>(null)
+  const [folder, setFolder] = createSignal<SourceFolder | null>(null)
+  const [picking, setPicking] = createSignal(false)
   const [picked, setPicked] = createSignal<string | null>(null)
   /** 所选设备离线后改为第一台可用的设备。 */
   const deviceId = () =>
     (props.devices?.find((d) => d.id === picked()) ?? props.devices?.[0])?.id ?? null
   const [busy, setBusy] = createSignal(false)
   const [error, setError] = createSignal<string | null>(null)
+  /** 每次打开与关闭时递增。选择或创建期间关闭弹窗后，其结果不再写入表单。 */
+  let form = 0
+  /** 由所选文件夹填入的名称。 */
+  let suggested = ''
 
   // 内置浏览器页是原生子视图，渲染在所有 DOM 之上；浮层打开时需先将其移出可视区。
   holdOverlay(() => props.open)
@@ -44,15 +50,20 @@ export function NewProjectDialog(props: {
     () => props.onClose(),
   )
 
+  const reset = () => {
+    form++
+    suggested = ''
+    setName('')
+    setFolder(null)
+    selectFolder(null)
+    setError(null)
+    setBusy(false)
+    setPicking(false)
+  }
   // 每次打开都使用空白表单：保留上一次的输入会被误认为弹窗记住了某些设置。
-  createEffect(() => {
-    if (props.open) {
-      setName('')
-      setFolder(null)
-      setError(null)
-      setBusy(false)
-    }
-  })
+  // 关闭时同样清空，所选文件夹未登记的授权随之释放。
+  createEffect(on(() => props.open, reset))
+  onCleanup(reset)
 
   createEffect(() => {
     if (!props.open) return
@@ -67,36 +78,47 @@ export function NewProjectDialog(props: {
   })
 
   /** 选择了文件夹而未填写名称时，名称取该文件夹名，无需用户重复填写。 */
-  const effectiveName = () =>
-    name().trim() || (folder() ? (folder() as string).split(/[/\\]/).pop() : '')
+  const effectiveName = () => name().trim() || folder()?.name
+
+  /** 更换源文件夹。名称随之更新，用户修改过的名称不改动。 */
+  const choose = (next: SourceFolder | null) => {
+    const following = name() === suggested
+    suggested = next?.input.name ?? ''
+    if (following) setName(suggested)
+    setFolder(next)
+    selectFolder(next)
+  }
 
   const pick = async () => {
+    if (picking() || busy()) return
+    const opened = form
     setError(null)
+    setPicking(true)
     try {
-      const path = await pickWorkspace()
-      // 取消不是错误。
-      if (path) setFolder(path)
+      await holdGrants(async () => {
+        const next = await pickFolder()
+        // 取消不是错误，保留已选择的文件夹。
+        if (next && opened === form) choose(next)
+      })
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      if (opened === form) setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      if (opened === form) setPicking(false)
     }
   }
 
   const create = async () => {
+    const opened = form
     setError(null)
     setBusy(true)
     try {
-      await props.onCreate(
-        {
-          ...(folder() ? { path: folder() as string } : {}),
-          ...(name().trim() ? { name: name().trim() } : {}),
-        },
-        deviceId(),
-      )
-      props.onClose()
+      const input = { ...folder()?.input, ...(name().trim() ? { name: name().trim() } : {}) }
+      await holdGrants(() => props.onCreate(input, deviceId()))
+      if (opened === form) props.onClose()
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      if (opened === form) setError(e instanceof Error ? e.message : String(e))
     } finally {
-      setBusy(false)
+      if (opened === form) setBusy(false)
     }
   }
 
@@ -159,10 +181,17 @@ export function NewProjectDialog(props: {
                 {(f) => (
                   <div class="np-folder">
                     <IconFolder size={15} />
-                    <span class="np-path">{f()}</span>
-                    <button class="np-clear" type="button" onClick={() => setFolder(null)}>
-                      改用新建
-                    </button>
+                    <span class="np-path">{f().label}</span>
+                    <div class="np-actions">
+                      <Show when={f().input.treeId}>
+                        <button class="np-clear" type="button" onClick={() => void pick()}>
+                          重新选择
+                        </button>
+                      </Show>
+                      <button class="np-clear" type="button" onClick={() => choose(null)}>
+                        改用新建
+                      </button>
+                    </div>
                   </div>
                 )}
               </Show>
@@ -182,7 +211,7 @@ export function NewProjectDialog(props: {
             <button
               class="btn-primary"
               type="button"
-              disabled={busy() || !effectiveName() || props.devices?.length === 0}
+              disabled={busy() || picking() || !effectiveName() || props.devices?.length === 0}
               onClick={() => void create()}
             >
               {busy() ? '创建中…' : '创建项目'}

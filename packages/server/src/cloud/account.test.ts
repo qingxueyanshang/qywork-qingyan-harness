@@ -101,7 +101,13 @@ const cloud = {
   key: 'qyd_device_key',
   revoked: 0,
   /** 云端收到的登录与注册请求。 */
-  logins: [] as { email: string; password: string; name: string; platform: string }[],
+  logins: [] as {
+    email: string
+    password: string
+    name: string
+    platform: string
+    control?: boolean
+  }[],
   /** 云端收到的最后一次 `/v1/usage` 查询串、`/v1/requests` 查询串与 `/v1/account` 查询串。 */
   usageQuery: '',
   requestsQuery: '',
@@ -565,6 +571,7 @@ test('登录后写入云端接口：设备密钥只在该接口中，型号带�
       password: PASSWORD,
       name: expect.any(String),
       platform: process.platform,
+      control: true,
     },
   ])
   // 写入的是磁盘上的配置，而不只是内存中的对象。

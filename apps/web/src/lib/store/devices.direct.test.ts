@@ -57,6 +57,12 @@ test('设备页面不使用安卓宿主的更新入口', async () => {
   expect([called, appUpdate()]).toEqual([[], null])
 })
 
+test('设备页面不使用安卓的目录选择器：授权标识只在手机本机有效', async () => {
+  const { canPickFolder } = await import('../devices/folder.ts')
+  Object.assign(globalThis, { __QYWORK_PICK_TREE__: async () => null })
+  expect(canPickFolder()).toBe(false)
+})
+
 test('没有项目记录时打开设备上第一个可用的项目，不发送缺少 ws 的请求', async () => {
   const store = await import('./index.ts')
   await store.restoreWorkspaceSession()

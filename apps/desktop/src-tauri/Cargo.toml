@@ -37,6 +37,16 @@ tauri-plugin-shell = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-updater = "2.11"
+# Web 模块沿用内嵌页面的 HTML 处理与 CSP 哈希算法。
+tauri-utils = { version = "2.9", features = ["html-manipulation-2"] }
+cssparser = "0.36"
+base64 = "0.22"
+sha2 = "0.10"
+ring = "0.17"
+zip = { version = "4.6", default-features = false, features = ["deflate-flate2"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# 更新插件的客户端构造器使用 reqwest 0.13；本机服务仍使用 0.12。
+reqwest-updater = { package = "reqwest", version = "0.13", default-features = false }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 # 用于 sidecar 输出通道与握手/恢复计时。tokio 已在依赖树中（tauri 的运行时即 tokio），
@@ -55,6 +65,7 @@ log = "0.4"
 dunce = "1"
 
 [dev-dependencies]
+tauri = { version = "2", features = ["test"] }
 # 回归测试以虚拟时间模拟超过 20 秒的慢启动，不实际等待。
 tokio = { version = "1", features = ["test-util"] }
 

@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createResource, createSignal, For, Show } from 'solid-js'
+import { canPickFolder } from '../lib/devices/folder.ts'
 import { embedded, postBack } from '../lib/embed.ts'
 import { createHeld, loaded } from '../lib/resource.ts'
 import { sessionSignal } from '../lib/session.ts'
@@ -6,7 +7,6 @@ import { devices, hasOwnProjects, reachable, refreshDevices } from '../lib/store
 import {
   canvasPickerOpen,
   explainApiError,
-  isDesktopShell,
   loadConversations,
   loadKnownWorkspaces,
   newConversation,
@@ -67,13 +67,6 @@ import { SquareEntry } from './square/SquareEntry.tsx'
  * 修改了什么，不是导航目标），已安装归入插件页，站点与通知没有数据源。
  */
 export function Sidebar(props: { needsProject?: boolean; onClose?: () => void }) {
-  /**
-   * **切换项目与新建项目都不需要桌面外壳**：服务端同时服务多个项目，
-   * 切换只是更换 `?ws=`；新建时只填写名称则由服务端创建目录。
-   * 只有选择已存在的本机目录需要外壳（浏览器无法调用系统对话框），
-   * 因此弹窗中只有该按钮按 `canPickFolder` 隐藏（B5）。
-   */
-  const desktop = isDesktopShell()
   // 返回入口随侧栏渲染，此时告知云端网页（约定见 `embed.ts`）。
   if (embedded) postBack('available')
   const [known, { refetch: refetchWorkspaces }] = createResource(hasOwnProjects, () =>
@@ -339,7 +332,7 @@ export function Sidebar(props: { needsProject?: boolean; onClose?: () => void })
       {/* 新建 work：项目名称 + 源文件夹（可留空，留空时新建默认工作区）。 */}
       <NewProjectDialog
         open={creating()}
-        canPickFolder={desktop}
+        canPickFolder={canPickFolder()}
         devices={targets()}
         onCreate={async (input, deviceId) => {
           await createProject(deviceId, input)

@@ -23,6 +23,7 @@ import {
   squareInstallName,
 } from '@qywork/core'
 import { globalPluginsDir, listPets, type QyConfig, readPersonalization } from '@qywork/runtime'
+import { treeFs } from '@qywork/tools'
 import { handleSquareApi } from '../api/square.ts'
 import type { ApiRequestDeps } from '../api/types.ts'
 import { CanvasService } from '../canvas/service.ts'
@@ -524,6 +525,140 @@ async function publishLocal(
     }),
   )
 }
+
+test('安卓浏览插件与 MCP，按云端详情拒绝原生安装、卸载和发布，仍能安装技能和发布图片', async () => {
+  const platform = process.platform
+  try {
+    Object.defineProperty(process, 'platform', { value: 'android' })
+    const plugin = publish(
+      'sq_native',
+      'plugin',
+      {},
+      {
+        'qywork.plugin.json': JSON.stringify({
+          id: 'native.example',
+          name: '扩展',
+          version: '1.0.0',
+          description: '示例',
+          manifestVersion: 1,
+          permissions: [],
+          contributes: {},
+        }),
+      },
+    )
+    publish('sq_process', 'mcp', { name: 'example', server: { command: 'demo' } }, {})
+    const preview = await call(`/api/square/files/${plugin.files[0]!.hash}`)
+    expect(await preview.text()).toContain('native.example')
+    const before = fileRanges.length
+    for (const id of ['sq_native', 'sq_process']) {
+      const detail = await call(`/api/square/items/${id}`)
+      expect(await detail.json()).toMatchObject({ id, installed: false })
+      const request = { method: 'POST', body: JSON.stringify({ id, kind: 'skill' }) }
+      const result = await readEvents<SquareInstallEvent>(
+        await call('/api/square/install', request),
+      )
+      expect(result.status).toBe(403)
+      expect(result.events.map((e) => e.type)).toEqual(['stage', 'error'])
+      expect((await call('/api/square/uninstall', request)).status).toBe(403)
+    }
+    expect(fileRanges.length).toBe(before)
+    for (const source of [
+      { kind: 'plugin', id: 'native.example' },
+      { kind: 'mcp', name: 'example' },
+      { kind: 'pet', id: 'sample' },
+      { kind: 'work', path: 'slides.PPTX' },
+    ]) {
+      expect(
+        (await call('/api/square/inspect', { method: 'POST', body: JSON.stringify({ source }) }))
+          .status,
+      ).toBe(403)
+      expect((await publishLocal({ source, title: '示例' })).status).toBe(403)
+      expect(uploaded).toBeNull()
+    }
+    publish(
+      'sq_text',
+      'skill',
+      {},
+      { 'SKILL.md': '---\nname: 文字技能\ndescription: 移动端示例\n---\n正文。' },
+    )
+    expect((await install('sq_text')).status).toBe(200)
+    expect(await (await call('/api/square/items/sq_text')).json()).toMatchObject({
+      installed: true,
+    })
+    await writeFile(join(workspaceRoot, '作品.png'), PNG)
+    const image = await publishLocal({ title: '示例', source: { kind: 'work', path: '作品.png' } })
+    expect(image.status).toBe(200)
+    expect(uploaded!.manifest).toMatchObject({ kind: 'work', title: '示例' })
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform })
+  }
+})
+
+test('授权目录的广场预检和发布读取系统原件，不采用私有目录中的同名文件', async () => {
+  const platform = process.platform
+  const previous = deps.workspaceRoot
+  const socket = process.env.QYWORK_HOST_SOCKET
+  const fetch = globalThis.fetch
+  const transfer = join(process.env.QYWORK_HOME!, 'tree-transfer')
+  const id = 'c'.repeat(64)
+  const doc = JSON.stringify({
+    version: 1,
+    edges: [],
+    nodes: [{ id: 'f', type: 'file', path: 'photo.png', x: 0, y: 0, w: 100, h: 100 }],
+  })
+  const files = new Map([
+    ['photo.png', PNG],
+    ['demo.canvas.json', enc(doc)],
+  ])
+  const reads: string[] = []
+  try {
+    Object.defineProperty(process, 'platform', { value: 'android' })
+    process.env.QYWORK_HOST_SOCKET = 'square-test'
+    deps.workspaceRoot = treeFs.root(id)
+    await mkdir(deps.workspaceRoot, { recursive: true })
+    await writeFile(join(deps.workspaceRoot, 'photo.png'), '非原件')
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      if (url !== 'http://host/tree') return fetch(url, init)
+      const req = JSON.parse(String(init?.body))
+      expect(req.id).toBe(id)
+      const bytes = files.get(req.path)
+      if (!bytes) return Response.json({ code: 'ENOENT' }, { status: 404 })
+      if (req.op === 'stat')
+        return Response.json({ kind: 'file', name: req.path, size: bytes.length, mtimeMs: 1 })
+      expect(req.op).toBe('read')
+      expect(req.file).toMatch(/^[a-f0-9-]{36}$/)
+      reads.push(req.path)
+      await writeFile(join(transfer, req.file), bytes, { flag: 'wx' })
+      return Response.json({})
+    }) as typeof fetch
+    for (const [kind, path, uploadedPath] of [
+      ['work', 'photo.png', 'image.png'],
+      ['canvas', 'demo.canvas.json', 'files/photo.png'],
+    ] as const) {
+      const source = { kind, path }
+      reads.length = 0
+      const inspected = await call('/api/square/inspect', {
+        method: 'POST',
+        body: JSON.stringify({ source }),
+      })
+      expect(inspected.status).toBe(200)
+      const checked = (await inspected.json()) as { files: number; bytes: number }
+      expect(checked.files).toBe(kind === 'canvas' ? 2 : 1)
+      if (kind === 'work') expect(checked.bytes).toBe(PNG.length)
+      expect(reads).not.toContain('photo.png')
+      const result = await publishLocal({ source, title: '示例', summary: '' })
+      expect(result.status).toBe(200)
+      expect(uploaded!.files.get(uploadedPath)).toEqual(PNG)
+      expect(await readdir(transfer)).toEqual([])
+    }
+  } finally {
+    deps.workspaceRoot = previous
+    globalThis.fetch = fetch
+    if (socket === undefined) delete process.env.QYWORK_HOST_SOCKET
+    else process.env.QYWORK_HOST_SOCKET = socket
+    Object.defineProperty(process, 'platform', { value: platform })
+  }
+})
 
 describe('发布', () => {
   test('标题为空时 422 且不上传；通过时上传清单', async () => {

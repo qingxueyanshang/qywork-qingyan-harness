@@ -44,6 +44,21 @@ test('本机名称取系统主机名，进程环境中没有 COMPUTERNAME 与 HO
   }
 })
 
+test('安卓设备使用宿主提供的机型而不是回环主机名', () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  const model = process.env.QYWORK_DEVICE_MODEL
+  try {
+    Object.defineProperty(process, 'platform', { value: 'android' })
+    process.env.QYWORK_DEVICE_MODEL = 'Pixel 9'
+    expect(hostLabel()).toBe('Pixel 9')
+    delete process.env.QYWORK_DEVICE_MODEL
+    expect(hostLabel()).toBe('Android')
+  } finally {
+    Object.defineProperty(process, 'platform', platform)
+    if (model !== undefined) process.env.QYWORK_DEVICE_MODEL = model
+  }
+})
+
 test('嵌入的构建产物按相对路径的扩展名带 Content-Type', async () => {
   const web = embeddedAssets(embedded)
   const script = await serveStatic(web, '/assets/app.js')

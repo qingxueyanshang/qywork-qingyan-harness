@@ -68,6 +68,20 @@ describe('工作台', () => {
     ])
   })
 
+  test('安卓不列出或提供已安装的插件页面', async () => {
+    await install('dev.demo', [{ id: 'board', title: '看板', entry: 'ui/index.html' }], {
+      'ui/index.html': '<h1>看板</h1>',
+    })
+    const platform = process.platform
+    try {
+      Object.defineProperty(process, 'platform', { value: 'android' })
+      expect(await listWorkbenches('k1')).toEqual([])
+      expect((await servePluginUi('/plugin-ui/k1/dev.demo/ui/index.html', 'k1'))?.status).toBe(404)
+    } finally {
+      Object.defineProperty(process, 'platform', { value: platform })
+    }
+  })
+
   test('提供页面文件；随机段不符、越界路径、不存在的文件返回 404', async () => {
     await install('dev.demo', [{ id: 'board', title: '看板', entry: 'ui/index.html' }], {
       'ui/index.html': '<h1>看板</h1>',

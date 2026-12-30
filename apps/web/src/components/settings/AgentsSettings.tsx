@@ -1,6 +1,7 @@
 import { ROLE_COMMAND } from '@qywork/core'
 import { createResource, createSignal, For, Show } from 'solid-js'
 import { loaded, suspendUntil } from '../../lib/resource.ts'
+import { targetFeatures } from '../../lib/store/devices.ts'
 import {
   askInChat,
   extensionsRevision,
@@ -50,7 +51,7 @@ interface TeamJson {
 export default function AgentsSettings() {
   // 会话中的 `define_role` 写入角色后 `extensionsRevision` 递增，角色与配置原文随之重新读取。
   const [team, { refetch: refetchTeam }] = createResource(extensionsRevision, loadTeam)
-  const [clis, { refetch: refetchClis }] = createResource(loadTeamClis)
+  const [clis, { refetch: refetchClis }] = createResource(() => targetFeatures().cli, loadTeamClis)
   const [file, { refetch: refetchRaw }] = createResource(extensionsRevision, loadTeamRaw)
   suspendUntil(() => !team.loading && !clis.loading && !file.loading)
   const [error, setError] = createSignal<string | null>(null)
@@ -164,38 +165,40 @@ export default function AgentsSettings() {
 
           {/* 外部 CLI 区段不提供增删改：其内容全部来自本机探测。
                 可显示的只有安装位置与接入状态，两者都不由用户在此填写。 */}
-          <Section title="外部 CLI" desc="本机独立进程，凭证与沙箱各自独立。">
-            <Show
-              when={loaded(clis)}
-              fallback={<LoadState error={clis.error} onRetry={() => void refetchClis()} />}
-            >
-              {(c) => (
-                <Show
-                  when={c().agents.length > 0}
-                  fallback={<EmptyBox label="本机未识别到外部 CLI" />}
-                >
-                  <div class="entry-list">
-                    <For each={c().agents}>
-                      {(a) => (
-                        <EntryCard
-                          name={a.id}
-                          desc={a.path}
-                          badge={<span class="entry-tag">{a.vendor}</span>}
-                        >
-                          {/* 「已登录」判断的是登录信息（环境变量中的 key 或 CLI 的登录文件）是否存在，而不是实际执行是否成功：
+          <Show when={targetFeatures().cli}>
+            <Section title="外部 CLI" desc="本机独立进程，凭证与沙箱各自独立。">
+              <Show
+                when={loaded(clis)}
+                fallback={<LoadState error={clis.error} onRetry={() => void refetchClis()} />}
+              >
+                {(c) => (
+                  <Show
+                    when={c().agents.length > 0}
+                    fallback={<EmptyBox label="本机未识别到外部 CLI" />}
+                  >
+                    <div class="entry-list">
+                      <For each={c().agents}>
+                        {(a) => (
+                          <EntryCard
+                            name={a.id}
+                            desc={a.path}
+                            badge={<span class="entry-tag">{a.vendor}</span>}
+                          >
+                            {/* 「已登录」判断的是登录信息（环境变量中的 key 或 CLI 的登录文件）是否存在，而不是实际执行是否成功：
                                 实际执行一次需要付费且耗时数十秒，而该结果应在打开页面时即给出。
                                 用词与各 CLI 自己的提示一致（`grok login`、Codex 的 Logged in using an API key），不使用「凭证」「凭据」。 */}
-                          <div class="entry-extra" classList={{ bad: !a.connected }}>
-                            {a.connected ? '已登录' : '未登录'}
-                          </div>
-                        </EntryCard>
-                      )}
-                    </For>
-                  </div>
-                </Show>
-              )}
-            </Show>
-          </Section>
+                            <div class="entry-extra" classList={{ bad: !a.connected }}>
+                              {a.connected ? '已登录' : '未登录'}
+                            </div>
+                          </EntryCard>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
+                )}
+              </Show>
+            </Section>
+          </Show>
 
           {/* 删除角色被拒绝时的原因。 */}
           <Show when={error()}>{(e) => <p class="settings-notices bad">{e()}</p>}</Show>

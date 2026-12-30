@@ -17,6 +17,7 @@ import { SquareNotices } from './components/square/SquareNotices.tsx'
 import { Tooltip } from './components/Tooltip.tsx'
 import { Transcript } from './components/Transcript.tsx'
 import { closeOnBack } from './lib/back-stack.ts'
+import { ApiError } from './lib/client.ts'
 import { absoluteFilePath, fileLinkTarget, localHtmlUrl } from './lib/links.ts'
 import { appUpdate, observeAppUpdate } from './lib/store/app-update.ts'
 
@@ -129,6 +130,7 @@ export function openLink(e: MouseEvent): void {
 
 /** 完成状态的停留时长。短于此值时图标切换难以察觉，过长则会延续到下一次点击。 */
 const COPY_DONE_MS = 1200
+const RESTORE_NOTICE_MS = 5_000
 
 /**
  * 代码块右上角的复制按钮。
@@ -176,7 +178,8 @@ export function App() {
         (loading === 'unloaded' || loading === 'initial') &&
         !current.error &&
         !needsProject() &&
-        state.notice?.reason !== 'restore_failed'
+        state.notice?.reason !== 'restore_failed' &&
+        state.notice?.reason !== 'workspace_restore_failed'
       )
         return
       window.parent.postMessage({ type: 'qywork.connection', state: 'ready' }, '*')
@@ -230,6 +233,14 @@ export function App() {
     if (exportReceipt) clearTimeout(exportReceipt)
   })
 
+  // 仅收起本次恢复的提示，不清除撤权通知或用户操作失败的回执。
+  let restoreReceipt: ReturnType<typeof setTimeout> | undefined
+  const clearRestoreFailure = () => {
+    clearTimeout(restoreReceipt)
+    if (state.notice?.reason === 'workspace_restore_failed') setState('notice', null)
+  }
+  onCleanup(() => clearTimeout(restoreReceipt))
+
   /*
    * 每次连接进入可用状态时，从服务端恢复当前项目与会话。
    *
@@ -241,29 +252,42 @@ export function App() {
    * 的第一份会话可能仍按上一个项目查询。失败由下一次连接状态变化重试，不在此处另建
    * 一套定时器：连接是否可用只以 WebSocket 为唯一权威。
    */
-  createEffect((wasReady: boolean) => {
-    const ready = state.connection === 'ready'
-    if (ready && !wasReady) {
-      setRestored(false)
-      void restoreWorkspaceSession()
-        .then(() => {
-          setRestored(true)
-          if (!workspace()) {
-            if (sidebarCollapsed()) toggleSidebar()
-            if (narrowScreen()) setDrawer(true)
-          }
+  createEffect(
+    on(
+      () => state.connection === 'ready',
+      (ready) => {
+        if (!ready) return
+        let current = true
+        onCleanup(() => {
+          current = false
         })
-        .catch((error) => {
-          const message = `恢复项目与会话失败：${error instanceof Error ? error.message : String(error)}`
-          setState('notice', { reason: 'restore_failed', message })
-          report('warn', message)
-        })
-      // 侧栏的账号入口与首次启动的登录页依据账号状态显示，同样在每次连接可用时读取。
-      void refreshCloudState().catch(() => {})
-      void loadAnnouncements()
-    }
-    return ready
-  }, false)
+        setRestored(false)
+        void restoreWorkspaceSession()
+          .then(() => {
+            if (!current) return
+            clearRestoreFailure()
+            setRestored(true)
+            if (!workspace()) {
+              if (sidebarCollapsed()) toggleSidebar()
+              if (narrowScreen()) setDrawer(true)
+            }
+          })
+          .catch((error) => {
+            const message = `恢复项目与会话失败：${error instanceof Error ? error.message : String(error)}`
+            report('warn', message)
+            if (!current) return
+            clearTimeout(restoreReceipt)
+            setState('notice', { reason: 'workspace_restore_failed', message })
+            // 已打开会话时，临时网络提示不应持续遮挡正文。首次加载失败仍需保留原因。
+            if (state.activeConversation && error instanceof ApiError && error.status === 0)
+              restoreReceipt = setTimeout(clearRestoreFailure, RESTORE_NOTICE_MS)
+          })
+        // 侧栏的账号入口与首次启动的登录页依据账号状态显示，同样在每次连接可用时读取。
+        void refreshCloudState().catch(() => {})
+        void loadAnnouncements()
+      },
+    ),
+  )
 
   // 本版说明：当前版本取自更新状态，连接可用后读取一次（`release-notes.ts`）。读取后不再订阅。
   createEffect((done: boolean) => {

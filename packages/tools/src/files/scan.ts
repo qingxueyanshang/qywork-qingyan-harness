@@ -10,7 +10,7 @@
  */
 
 import type { Dirent } from 'node:fs'
-import { readdir } from 'node:fs/promises'
+import { readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   chargeBatchBudget,
@@ -18,6 +18,7 @@ import {
   recordBatchSpent,
   type ToolContext,
 } from '@qywork/agent'
+import { type TreeEntry, treeFs } from './tree-fs.ts'
 
 export const SCAN_LIMITS = {
   /** glob 与 grep 单页返回的最多条数。 */
@@ -84,11 +85,31 @@ export function startScan(
 }
 
 /** 遍历使用的目录读取，与 `readdir(dir, { withFileTypes: true })` 的结果形状相同。 */
-export type ReadDir = (
-  dir: string,
-) => Promise<readonly Pick<Dirent, 'name' | 'isDirectory' | 'isFile' | 'isSymbolicLink'>[]>
+type Entry = Pick<Dirent, 'name' | 'isDirectory' | 'isFile' | 'isSymbolicLink'> & {
+  mtimeMs?: number
+}
+export type ReadDir = (dir: string) => Promise<readonly Entry[]>
 
-const readEntries: ReadDir = (dir) => readdir(dir, { withFileTypes: true })
+function treeEntry(entry: TreeEntry) {
+  return {
+    ...entry,
+    isDirectory: () => entry.kind === 'dir',
+    isFile: () => entry.kind === 'file',
+    isSymbolicLink: () => false,
+  }
+}
+
+export async function fileInfo(path: string) {
+  return treeFs.owns(path) ? treeEntry(await treeFs.stat(path)) : stat(path)
+}
+
+export const readEntries: ReadDir = async (dir) => {
+  if (!treeFs.owns(dir)) return readdir(dir, { withFileTypes: true })
+  const entries = await treeFs.list(dir)
+  return entries
+    .filter(({ name }) => name && name !== '.' && name !== '..' && !/[\\/\0]/.test(name))
+    .map(treeEntry)
+}
 
 export interface ScanEntry {
   abs: string
@@ -99,6 +120,8 @@ export interface ScanEntry {
   depth: number
   /** 符号链接或目录联接。遍历不进入链接指向的目录。 */
   link: boolean
+  /** 授权目录列举时已返回修改时间，无须为排序逐个查询。 */
+  mtimeMs?: number
 }
 
 /**
@@ -126,6 +149,7 @@ async function* walkDir(
 ): AsyncGenerator<ScanEntry> {
   if (!scan.next()) return
   const entries = await readDir(dir).catch((err: NodeJS.ErrnoException) => {
+    if (treeFs.owns(dir) && (err.code === 'EACCES' || err.code === 'EPERM')) throw err
     if (err.code !== 'ENOENT') scan.skip()
     return null
   })
@@ -141,7 +165,14 @@ async function* walkDir(
       continue
     }
     if (e.isFile() || e.isSymbolicLink()) {
-      yield { abs, rel: childRel, name: e.name, depth: depth + 1, link: e.isSymbolicLink() }
+      yield {
+        abs,
+        rel: childRel,
+        name: e.name,
+        depth: depth + 1,
+        link: e.isSymbolicLink(),
+        ...(e.mtimeMs !== undefined ? { mtimeMs: e.mtimeMs } : {}),
+      }
     }
   }
 }

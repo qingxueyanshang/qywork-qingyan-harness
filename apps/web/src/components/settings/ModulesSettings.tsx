@@ -1,7 +1,7 @@
-import { TOOL_CATEGORY_HEADS, type ToolCategory } from '@qywork/core'
-import { createResource, For, Show } from 'solid-js'
+import { type DeviceFeatures, TOOL_CATEGORY_HEADS, type ToolCategory } from '@qywork/core'
+import { createEffect, createResource, For, Show } from 'solid-js'
 import { loaded, suspendUntil } from '../../lib/resource.ts'
-import { targetTools } from '../../lib/store/devices.ts'
+import { targetFeatures } from '../../lib/store/devices.ts'
 import {
   client,
   explainApiError,
@@ -58,6 +58,25 @@ interface Module {
   environment?: () => { text: string | null; missing: boolean }
   /** 不由工具承担的部分。文案取自实时状态，因此是函数。 */
   notes?: { label: string; text: () => string | null; warn?: () => boolean }[]
+}
+
+const FEATURE: Record<string, keyof DeviceFeatures> = {
+  code: 'shell',
+  permission: 'fullAccess',
+  vcs: 'git',
+  desktop: 'desktop',
+  browser: 'browser',
+  office: 'office',
+  mcp: 'extensions',
+  mcp_call: 'extensions',
+  plugins: 'extensions',
+  plugin_call: 'extensions',
+  square: 'square',
+}
+
+function supported(id: string): boolean {
+  const key = FEATURE[id]
+  return !key || targetFeatures()[key]
 }
 
 const sandbox = () => state.capabilities?.sandbox ?? null
@@ -374,7 +393,9 @@ interface ToolRow {
 export function ModulesSettings() {
   // 分组标题的开关读写同一份服务端配置，与各设置页共用（见 `configStore.ts`）。
   ensureConfig()
-  if (targetTools()) void reloadEnvironment()
+  createEffect(() => {
+    if (targetFeatures().shell) void reloadEnvironment()
+  })
   // 技能、MCP 服务与插件变更后工具列表随之变化，按 `extensionsRevision` 重新读取。
   const [data, { refetch }] = createResource(extensionsRevision, () =>
     client.api<{ tools: ToolRow[] }>('/api/tools'),
@@ -385,6 +406,7 @@ export function ModulesSettings() {
   const groups = () => {
     const out: { mod: Module; rows: ToolRow[] }[] = []
     for (const row of loaded(data)?.tools ?? []) {
+      if (!supported(row.category)) continue
       let g = out[out.length - 1]
       if (!g || g.mod.id !== row.category) {
         g = {
@@ -399,8 +421,7 @@ export function ModulesSettings() {
       g.rows.push(row)
     }
     for (const m of MODULES) {
-      if (!m.notes) continue
-      if (!targetTools() && ['code', 'permission', 'office', 'vcs'].includes(m.id)) continue
+      if (!m.notes || !supported(m.id)) continue
       if (!out.some((g) => g.mod.id === m.id)) out.push({ mod: m, rows: [] })
     }
     /*
@@ -492,7 +513,12 @@ export function ModulesSettings() {
                 )}
               </For>
               {/* 说明行的名称取自代码中的标识符（`mode`、`sandbox` 等），因此与工具名同样使用等宽字体。 */}
-              <For each={g.mod.notes}>
+              <For
+                each={g.mod.notes?.filter(
+                  (n) =>
+                    targetFeatures().shell || !['sandboxNetwork', 'envAllowList'].includes(n.label),
+                )}
+              >
                 {(n) => (
                   <div class="setting-row stack" classList={{ warn: n.warn?.() === true }}>
                     <code class="module-name">{n.label}</code>

@@ -7238,6 +7238,29 @@ describe('画布：时间线', () => {
     ])
   })
 
+  test('安卓执行端保留时间线编辑，普通和全屏界面均不提供成片导出', async () => {
+    const { capabilitiesFor } = await import('../../lib/devices/page.test-helper.ts')
+    const store = await import('../../lib/store/index.ts')
+    const capabilities = store.state.capabilities
+    try {
+      store.setState({ capabilities: capabilitiesFor('android') })
+      const { host, refs } = await mount(TIMELINE)
+      const tl = node(host, refs.$t!)
+      expect(tl.querySelector('.canvas-tl-export')).toBeNull()
+      tl.querySelector<HTMLButtonElement>('.canvas-tl-full-btn')!.click()
+      await waitFor(
+        () => !!document.querySelector('.canvas-tl-layer .canvas-tl.full'),
+        () => tl.innerHTML,
+      )
+      expect(document.querySelector('.canvas-tl-layer .canvas-tl-export')).toBeNull()
+      expect(document.querySelector('.canvas-tl-layer [aria-label="分割"]')).not.toBeNull()
+      store.setState({ capabilities: capabilitiesFor('linux') })
+      expect(document.querySelector('.canvas-tl-layer .canvas-tl-export')).not.toBeNull()
+    } finally {
+      store.setState({ capabilities })
+    }
+  })
+
   test('全屏编辑覆盖应用，预览移入全屏；全屏中 Delete 不删除节点，Esc 退出且预览回到节点', async () => {
     const { host, server, refs } = await mount(TIMELINE)
     const tl = node(host, refs.$t!)
@@ -7441,6 +7464,14 @@ describe('画布：Art', () => {
 
       const tools = () => [...host.querySelectorAll<HTMLButtonElement>('.canvas-tools button')]
       expect(tools().map((b) => b.textContent)).toEqual(['截图', '录制'])
+      const { capabilitiesFor } = await import('../../lib/devices/page.test-helper.ts')
+      const capabilities = store.state.capabilities
+      try {
+        store.setState({ capabilities: capabilitiesFor('android') })
+        expect(tools().map((b) => b.textContent)).toEqual(['截图'])
+      } finally {
+        store.setState({ capabilities })
+      }
       tools()[1]!.click()
       await waitFor(
         () => !!document.querySelector('.canvas-menu'),

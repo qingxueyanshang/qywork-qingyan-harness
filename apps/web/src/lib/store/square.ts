@@ -18,16 +18,32 @@ import { ApiError } from '../client.ts'
 import { sessionSignal } from '../session.ts'
 import { client } from './client.ts'
 import { cloudState } from './cloud.ts'
+import { awaitingDevice, isLocalExecution, targetFeatures } from './devices.ts'
 import { explainApiError } from './settings.ts'
 import { workspace } from './ui.ts'
 
 /** 创作广场弹窗是否打开。与账号弹窗相同，整页刷新后恢复。 */
 export const [squareOpen, setSquareOpen] = sessionSignal<boolean>('qywork.square.open', false)
 
+/** 刷新恢复弹窗与侧栏入口使用相同的执行端判断。 */
+export const squareSupported = () => !awaitingDevice() && targetFeatures().square
+
 /** 创作广场可以打开：已登录。未登录时入口打开登录窗口，弹窗不显示。 */
 export function squareAvailable(): boolean {
-  return cloudState()?.state === 'signed_in'
+  return squareSupported() && cloudState()?.state === 'signed_in'
 }
+
+/** 浏览不依赖本机程序。安装、卸载及发布需要执行端支持对应条目。 */
+export function squareActionAvailable(kind: SquareKind): boolean {
+  if (!squareSupported()) return false
+  if (kind === 'plugin' || kind === 'mcp') return targetFeatures().extensions
+  if (kind === 'pet') return targetFeatures().pet
+  return true
+}
+
+/** 宠物发布需要读取仅在本机开放的宠物库。 */
+export const canPublishSquare = (kind: SquareKind) =>
+  squareActionAvailable(kind) && (kind !== 'pet' || isLocalExecution())
 
 export interface SquarePage {
   items: SquareLocal[]

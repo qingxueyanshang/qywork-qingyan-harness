@@ -1,5 +1,9 @@
-//! 安装包的检查、验签下载与更新退出；任务退出时机由 Sidecar 裁决。
+//! 安装包与界面补丁共用检查、下载和更新退出流程；任务退出时机由 Sidecar 裁决。
 
+mod native;
+mod package;
+
+use package::Package;
 use parking_lot::Mutex;
 use serde::Serialize;
 use std::sync::{
@@ -8,11 +12,7 @@ use std::sync::{
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
-use tauri_plugin_updater::{Update, UpdaterExt};
 
-/// 官网服务器同步的 GitHub 最新正式版本的更新清单，其中的下载地址指向同一服务器。
-/// 公开发布后最多 10 分钟才同步到该服务器，同步之前清单中仍是上一次同步的版本。
-const ENDPOINT: &str = "https://qywork.io/download/latest.json";
 const CHECK_INTERVAL: u64 = 6 * 60 * 60 * 1000;
 
 #[derive(Clone, Serialize)]
@@ -20,6 +20,12 @@ const CHECK_INTERVAL: u64 = 6 * 60 * 60 * 1000;
 pub struct Snapshot {
     mode: &'static str,
     current_version: String,
+    current_build: u32,
+    channel: &'static str,
+    revision: u32,
+    kind: Option<&'static str>,
+    build: Option<u32>,
+    available_revision: Option<u32>,
     stage: &'static str,
     version: Option<String>,
     notes: String,
@@ -31,8 +37,7 @@ pub struct Snapshot {
 
 struct Inner {
     snapshot: Snapshot,
-    update: Option<Update>,
-    bytes: Option<Vec<u8>>,
+    update: Option<Package>,
     working: bool,
 }
 
@@ -151,14 +156,19 @@ pub fn owner() -> UpdateOwner {
     } else {
         String::new()
     };
-    let enabled = INSTALLS
-        && !tauri::is_dev()
-        && option_env!("QYWORK_UPDATER_PUBLIC_KEY").is_some_and(|s| !s.trim().is_empty());
+    let enabled =
+        INSTALLS && !tauri::is_dev() && native::PUBLIC_KEY.is_some_and(|s| !s.trim().is_empty());
     Arc::new(Owner {
         inner: Mutex::new(Inner {
             snapshot: Snapshot {
                 mode: if enabled { "installed" } else { "manual" },
                 current_version: env!("CARGO_PKG_VERSION").into(),
+                current_build: native::source().map_or(0, |source| source.build),
+                channel: native::CHANNEL,
+                revision: 0,
+                kind: None,
+                build: None,
+                available_revision: None,
                 stage: "idle",
                 version: None,
                 notes: String::new(),
@@ -168,7 +178,6 @@ pub fn owner() -> UpdateOwner {
                 retry: "check",
             },
             update: None,
-            bytes: None,
             working: false,
         }),
         cancelled: AtomicBool::new(false),
@@ -208,7 +217,10 @@ async fn preferences(owner: &Owner) -> Result<Preferences, String> {
 fn begin(app: &AppHandle, owner: &UpdateOwner, action: &'static str) {
     {
         let mut inner = owner.inner.lock();
-        if inner.working || inner.snapshot.mode != "installed" {
+        if inner.working
+            || inner.snapshot.mode != "installed"
+            || inner.snapshot.stage == "installing"
+        {
             return;
         }
         inner.working = true;
@@ -233,7 +245,8 @@ fn begin(app: &AppHandle, owner: &UpdateOwner, action: &'static str) {
         inner.working = false;
         if let Err(error) = result {
             if owner.cancelled.load(Ordering::SeqCst) {
-                inner.snapshot.stage = if inner.bytes.is_some() {
+                inner.snapshot.stage = if inner.update.as_ref().is_some_and(Package::ready) {
+                    inner.snapshot.progress = Some(100.0);
                     "ready"
                 } else if inner.update.is_some() {
                     "available"
@@ -248,136 +261,95 @@ fn begin(app: &AppHandle, owner: &UpdateOwner, action: &'static str) {
     });
 }
 
-/// 更新清单中没有本平台。发布时先完成的平台先同步到官网（`latest.json` 只含已完成的平台），本平台的安装包随后补入；
-/// 期间按「已是最新」处理。不要改为报错：插件在比较版本之前就查找本平台，已是最新版的应用同样会进入错误状态。
-fn platform_absent(error: &tauri_plugin_updater::Error) -> bool {
-    matches!(
-        error,
-        tauri_plugin_updater::Error::TargetNotFound(_)
-            | tauri_plugin_updater::Error::TargetsNotFound(_)
-    )
+impl Inner {
+    fn select(&mut self, mut latest: Option<Package>, action: &str) -> Option<Package> {
+        let snapshot = &mut self.snapshot;
+        if let Some(package) = latest.as_mut() {
+            snapshot.stage = package.select(self.update.as_ref(), action);
+            package.describe(snapshot);
+            snapshot.progress = package.ready().then_some(100.0);
+        } else {
+            snapshot.version = None;
+            snapshot.build = None;
+            snapshot.kind = None;
+            snapshot.available_revision = None;
+            snapshot.notes.clear();
+            snapshot.progress = None;
+            snapshot.stage = "latest";
+        }
+        self.update = latest;
+        // 只有复核前已下载且仍为同一份文件时，安装确认才有效。
+        if action == "install" && snapshot.stage == "ready" {
+            snapshot.stage = "waiting";
+            snapshot.retry = "install";
+            return self.update.clone();
+        }
+        None
+    }
 }
 
-/// 版本说明可单独更新；只有版本和签名都未变时，已验签的字节才属于当前清单。
-fn select_package(
-    bytes: &mut Option<Vec<u8>>,
-    cached: Option<(&str, &str)>,
-    latest: (&str, &str),
+/// 原生更新会替换补丁对应的宿主。原生清单返回 204 仍需检查当前宿主的界面补丁。
+async fn latest_package(
+    native: Result<Option<Package>, String>,
+    web: impl std::future::Future<Output = Result<Option<crate::web_patch::Patch>, String>>,
+) -> Result<Option<Package>, String> {
+    match native? {
+        Some(package) => Ok(Some(package)),
+        None => Ok(web.await?.map(|patch| Package::Web {
+            patch,
+            ready: false,
+        })),
+    }
+}
+
+async fn prepare(
+    app: &AppHandle,
+    owner: &UpdateOwner,
     action: &str,
-) -> &'static str {
-    if cached != Some(latest) {
-        *bytes = None;
-    }
-    if bytes.is_some() {
-        "ready"
-    } else if action == "check" {
-        "available"
-    } else {
-        "downloading"
-    }
-}
-
-async fn prepare(app: &AppHandle, owner: &UpdateOwner, action: &str) -> Result<(), String> {
+) -> Result<Option<Package>, String> {
     let pending = {
         let mut inner = owner.inner.lock();
         if action != "check" && inner.update.is_none() {
             return Err("请先检查更新".into());
         }
-        if action == "install" && inner.bytes.is_none() {
+        if action == "install" && !inner.update.as_ref().is_some_and(Package::ready) {
             return Err("请先下载更新".into());
         }
         inner.snapshot.checked_at = Some(now());
-        inner.snapshot.version.clone()
+        inner
+            .snapshot
+            .version
+            .clone()
+            .map(|version| (version, inner.snapshot.build.unwrap_or(0)))
     };
-    let update = app
-        .updater_builder()
-        .version_comparator(move |installed, release| {
-            release.version > installed
-                && pending.as_ref().map_or(true, |version| {
-                    version.parse().is_ok_and(|known| release.version >= known)
-                })
-        })
-        .pubkey(
-            option_env!("QYWORK_UPDATER_PUBLIC_KEY")
-                .unwrap_or_default()
-                .trim(),
-        )
-        .endpoints(vec![ENDPOINT.parse().map_err(|_| "更新地址无效")?])
-        .map_err(|e| e.to_string())?
-        // 不要改用 `.timeout`：它覆盖安装包下载的全过程，慢速网络下下载必然超时。
-        // `read_timeout` 是两次读取之间的间隔，数据仍在到达时不中止。
-        .configure_client(|client| {
-            client
-                .connect_timeout(Duration::from_secs(30))
-                .read_timeout(Duration::from_secs(60))
-        })
-        .build()
-        .map_err(|e| e.to_string())?
-        .check()
-        .await;
-    let update = match update {
-        Ok(update) => update,
-        Err(error) if platform_absent(&error) => None,
-        Err(error) => return Err(error.to_string()),
-    };
-    let update = {
+    let latest = latest_package(
+        native::check(app, pending).await,
+        crate::web_patch::check(app),
+    )
+    .await?;
+    let mut package = {
         let mut inner = owner.inner.lock();
-        let Some(update) = update else {
-            inner.update = None;
-            inner.bytes = None;
-            inner.snapshot.version = None;
-            inner.snapshot.notes.clear();
-            inner.snapshot.stage = "latest";
-            return Ok(());
-        };
-        let previous = inner.update.take();
-        let cached = previous
-            .as_ref()
-            .map(|old| (old.version.as_str(), old.signature.as_str()));
-        let stage = select_package(
-            &mut inner.bytes,
-            cached,
-            (&update.version, &update.signature),
-            action,
-        );
-        inner.snapshot.version = Some(update.version.clone());
-        inner.snapshot.notes = update.body.clone().unwrap_or_default();
-        inner.update = Some(update.clone());
-        inner.snapshot.stage = stage;
-        inner.snapshot.progress = inner.bytes.as_ref().map(|_| 100.0);
-        if stage != "downloading" {
-            return Ok(());
+        let confirmed = inner.select(latest, action);
+        if inner.snapshot.stage != "downloading" {
+            return Ok(confirmed);
         }
         inner.snapshot.retry = "download";
-        update
+        inner.update.clone().ok_or("请先检查更新")?
     };
-    if let Some(error) = install_location_error() {
-        return Err(error.into());
-    }
-    let mut received: u64 = 0;
-    let downloaded = update.download(
-        |chunk, total| {
-            received += chunk as u64;
-            owner.inner.lock().snapshot.progress = total
-                .filter(|t| *t > 0)
-                .map(|t| (received as f64 / t as f64 * 100.0).min(100.0));
-        },
-        || {},
-    );
-    let bytes = downloaded.await.map_err(|e| e.to_string())?;
+    package.download(app, owner).await?;
+    let mut inner = owner.inner.lock();
     if owner.cancelled.load(Ordering::SeqCst) {
         return Err("下载已取消".into());
     }
-    let mut inner = owner.inner.lock();
-    inner.bytes = Some(bytes);
+    inner.update = Some(package);
     inner.snapshot.stage = "ready";
     inner.snapshot.progress = Some(100.0);
-    Ok(())
+    Ok(None)
 }
 
 async fn execute(app: &AppHandle, owner: &UpdateOwner, action: &str) -> Result<(), String> {
     // 从首次发现版本到点击更新可能相隔数天。先复核清单和签名，下载期间不占用退出时机。
-    tokio::select! {
+    let confirmed = tokio::select! {
         biased;
         _ = async {
             while !owner.cancelled.load(Ordering::SeqCst) {
@@ -385,54 +357,24 @@ async fn execute(app: &AppHandle, owner: &UpdateOwner, action: &str) -> Result<(
             }
         } => return Err("更新已取消".into()),
         result = prepare(app, owner, action) => result?,
-    }
-    if action == "install" {
-        let (update, bytes) = {
-            let mut inner = owner.inner.lock();
-            if inner.snapshot.stage == "latest" {
-                return Ok(());
-            }
-            inner.snapshot.retry = "install";
-            inner.snapshot.stage = "waiting";
-            (
-                inner.update.clone().ok_or("请先检查更新")?,
-                inner.bytes.clone().ok_or("请先下载更新")?,
-            )
-        };
-        loop {
-            if owner.cancelled.load(Ordering::SeqCst) {
-                return Err("更新已取消".into());
-            }
-            let claimed = claim(owner, "claim").await?;
-            if owner.cancelled.load(Ordering::SeqCst) {
-                if claimed {
-                    claim(owner, "cancel").await?;
+    };
+    if let Some(package) = confirmed {
+        wait_for_tasks(owner).await?;
+        // 激活会复核本地文件，失败时保留当前进程及服务，允许重新下载。
+        if let Package::Web { patch, .. } = &package {
+            if let Err(error) = crate::web_patch::activate(app, patch) {
+                {
+                    let mut inner = owner.inner.lock();
+                    if let Some(Package::Web { ready, .. }) = inner.update.as_mut() {
+                        *ready = false;
+                    }
+                    inner.snapshot.retry = "download";
                 }
-                return Err("更新已取消".into());
+                claim(owner, "cancel").await?;
+                return Err(error);
             }
-            if claimed {
-                break;
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
         }
-        let cancelled = {
-            let mut inner = owner.inner.lock();
-            let cancelled = owner.cancelled.load(Ordering::SeqCst);
-            if !cancelled {
-                inner.snapshot.stage = "installing";
-            }
-            cancelled
-        };
-        if cancelled {
-            claim(owner, "cancel").await?;
-            return Err("更新已取消".into());
-        }
-        // 安装替换 qy 的可执行文件。sidecar 在此之前自行停止，运行中的命令进程树、MCP 与插件随之结束；
-        // 安装态期间监督器不恢复它。
         crate::sidecar::stop_for_update(app).await;
-        // 在替换应用包之前判定：按当前运行的版本是否经 Apple 签名决定其授权是否随更新失效。
-        #[cfg(target_os = "macos")]
-        let grants_lost = crate::tcc::grants_lost_on_update();
         // 桌面 worker 是独立进程，安装会替换其可执行文件，必须先结算进行中的请求再终止它。
         // 边界：安装失败时电脑控制不再恢复，能力发布为不可用，由用户重启应用恢复。
         // 不要移到安装之后：macOS 与 Linux 上随后的重启不等待退出收尾（`exit.rs`），终端与 worker 会成为孤儿进程。
@@ -443,7 +385,14 @@ async fn execute(app: &AppHandle, owner: &UpdateOwner, action: &str) -> Result<(
             crate::desktop::shutdown();
         })
         .await;
-        if let Err(error) = update.install(bytes) {
+        let Package::Native { update, bytes, .. } = package else {
+            app.request_restart();
+            return Ok(());
+        };
+        // 只有替换原生应用包才可能使系统授权失效。
+        #[cfg(target_os = "macos")]
+        let grants_lost = crate::tcc::grants_lost_on_update();
+        if let Err(error) = update.install(bytes.ok_or("请先下载更新")?.as_slice()) {
             // 安装可能在清理子进程后失败；解除安装态，原监督器恢复服务。
             owner.inner.lock().snapshot.stage = "error";
             let _ = claim(owner, "cancel").await;
@@ -461,6 +410,24 @@ async fn execute(app: &AppHandle, owner: &UpdateOwner, action: &str) -> Result<(
         app.request_restart();
     }
     Ok(())
+}
+
+async fn wait_for_tasks(owner: &Owner) -> Result<(), String> {
+    while !owner.cancelled.load(Ordering::SeqCst) {
+        if claim(owner, "claim").await? {
+            {
+                let mut inner = owner.inner.lock();
+                if !owner.cancelled.load(Ordering::SeqCst) {
+                    inner.snapshot.stage = "installing";
+                    return Ok(());
+                }
+            }
+            claim(owner, "cancel").await?;
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    Err("更新已取消".into())
 }
 
 #[tauri::command]
@@ -489,6 +456,7 @@ pub fn app_update(app: AppHandle, action: String) -> Result<Snapshot, String> {
 pub fn start(app: &AppHandle, info: &crate::sidecar::SidecarInfo) {
     let owner = app.state::<UpdateOwner>().inner().clone();
     *owner.sidecar.lock() = Some(info.clone());
+    owner.inner.lock().snapshot.revision = crate::web_patch::current(app);
     if owner.inner.lock().snapshot.mode != "installed" {
         return;
     }
@@ -525,18 +493,6 @@ pub fn start(app: &AppHandle, info: &crate::sidecar::SidecarInfo) {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn missing_platform_in_manifest_is_not_an_error() {
-        use tauri_plugin_updater::Error;
-        assert!(super::platform_absent(&Error::TargetNotFound(
-            "darwin-aarch64".into()
-        )));
-        assert!(super::platform_absent(&Error::TargetsNotFound(vec![
-            "darwin-aarch64-app".into()
-        ])));
-        assert!(!super::platform_absent(&Error::ReleaseNotFound));
-    }
-
     /// 原始失败形状：从下载位置直接打开的应用运行在 `/private/var/folders/…/AppTranslocation/…/QyWork.app`，
     /// 安装无法替换它；从磁盘映像中打开时位于只读的挂载卷。
     #[cfg(target_os = "macos")]
@@ -575,7 +531,17 @@ mod tests {
     }
 
     /// 只应答一次的 HTTP 服务：读完请求后返回 `body`，请求原文经通道交给测试。
-    fn serve_once(body: &'static str) -> (String, std::sync::mpsc::Receiver<String>) {
+    pub(super) fn serve_once(
+        body: impl Into<String>,
+    ) -> (String, std::sync::mpsc::Receiver<String>) {
+        serve("200 OK", body)
+    }
+
+    pub(super) fn serve(
+        status: &'static str,
+        body: impl Into<String>,
+    ) -> (String, std::sync::mpsc::Receiver<String>) {
+        let body = body.into();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let (tx, rx) = std::sync::mpsc::channel();
@@ -606,11 +572,41 @@ mod tests {
             let _ = tx.send(String::from_utf8_lossy(&request).into_owned());
             let _ = write!(
                 stream,
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
             );
         });
         (base, rx)
+    }
+
+    #[tokio::test]
+    async fn only_an_idle_sidecar_can_start_installation() {
+        let (busy, request) = serve_once(r#"{"claimed":false,"busy":1}"#);
+        let (idle, second) = serve_once(r#"{"claimed":true,"busy":0}"#);
+        let owner = owner_at(&busy);
+        owner.inner.lock().snapshot.stage = "waiting";
+        let waiting = wait_for_tasks(&owner);
+        tokio::pin!(waiting);
+        tokio::select! {
+            result = &mut waiting => panic!("任务运行期间不得开始安装：{result:?}"),
+            received = tokio::task::spawn_blocking(move || request.recv().unwrap()) => {
+                assert!(received.unwrap().ends_with(r#"{"action":"claim"}"#));
+            }
+        }
+        assert_eq!(owner.inner.lock().snapshot.stage, "waiting");
+        owner.sidecar.lock().as_mut().unwrap().base = idle;
+        waiting.await.unwrap();
+        assert!(second.recv().unwrap().ends_with(r#"{"action":"claim"}"#));
+        assert_eq!(owner.inner.lock().snapshot.stage, "installing");
+    }
+
+    #[tokio::test]
+    async fn cancelled_wait_never_installs() {
+        let owner = owner();
+        owner.inner.lock().snapshot.stage = "waiting";
+        owner.cancelled.store(true, Ordering::SeqCst);
+        assert_eq!(wait_for_tasks(&owner).await.unwrap_err(), "更新已取消");
+        assert_ne!(owner.inner.lock().snapshot.stage, "installing");
     }
 
     /// 配置中 `updates` 缺省时，sidecar 返回两项均开启：到期即检查，有可用版本即下载。
@@ -665,28 +661,6 @@ mod tests {
                 assert!(decision.check);
                 assert!(!decision.download);
                 assert!(!decision.unpause);
-            }
-        }
-    }
-
-    #[test]
-    fn downloaded_package_must_match_the_current_release_and_signature() {
-        let old = ("0.4.19", "signature1");
-        let mut bytes = Some(vec![19]);
-        assert_eq!(
-            select_package(&mut bytes, Some(old), old, "install"),
-            "ready"
-        );
-        assert_eq!(bytes, Some(vec![19]));
-        for latest in [("0.4.22", "signature2"), ("0.4.19", "signature2")] {
-            for (action, stage) in [
-                ("check", "available"),
-                ("install", "downloading"),
-                ("download", "downloading"),
-            ] {
-                let mut bytes = Some(vec![19]);
-                assert_eq!(select_package(&mut bytes, Some(old), latest, action), stage);
-                assert!(bytes.is_none());
             }
         }
     }

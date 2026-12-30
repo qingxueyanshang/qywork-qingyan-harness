@@ -3,8 +3,7 @@
  *
  * 只改变文字，不改变控件、间距与窗口布局。不要改为缩放整个 WebView：窗口最小尺寸、弹窗尺寸与
  * 原生子视图的摆放都按 100% 的布局推导。
- * 权威是电脑上的界面偏好，读取、推送与修改都经 `preferences.ts`；本机记录只用于连接之前的首次渲染，
- * 理由同主题（`../theme.ts`）。
+ * 读取、推送与修改都经 `preferences.ts`。账号偏好不覆盖首次渲染使用的本机记录。
  * 终端使用固定字号，不随之变化：其列数由字符宽度推导。
  */
 
@@ -13,7 +12,7 @@ import { createSignal } from 'solid-js'
 
 const FONT_SCALE_KEY = 'qywork.fontScale'
 
-function readFontScale(): number {
+export function readFontScale(): number {
   try {
     const saved = Number(localStorage.getItem(FONT_SCALE_KEY))
     return saved >= FONT_SCALE_RANGE[0] && saved <= FONT_SCALE_RANGE[1] ? saved : 1
@@ -37,10 +36,11 @@ export function initFontScale(): void {
   apply(fontScale())
 }
 
-/** 应用一个比例并写入本机记录。只由 `preferences.ts` 调用。 */
-export function applyFontScale(scale: number): void {
+/** 应用比例。仅设备偏好写入本机记录。 */
+export function applyFontScale(scale: number, persist = true): void {
   apply(scale)
   setFontScaleSignal(scale)
+  if (!persist) return
   try {
     localStorage.setItem(FONT_SCALE_KEY, String(scale))
   } catch {

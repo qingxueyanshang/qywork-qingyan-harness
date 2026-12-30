@@ -7,6 +7,7 @@
 import { createSignal } from 'solid-js'
 import type { QyClient } from '../client.ts'
 import { compareProjects, type Device, deviceLabel, projectKey } from '../devices/directory.ts'
+import { grantRegistered } from '../devices/folder.ts'
 import { remoteTarget } from '../devices/target.ts'
 import { activateWorkspace, removeProject } from './actions.ts'
 import { client } from './client.ts'
@@ -23,9 +24,10 @@ import {
   type KnownWorkspace,
   pinKnownWorkspace,
   removeKnownWorkspace,
+  renameKnownWorkspace,
   type WorkspaceInput,
 } from './settings.ts'
-import { workspace } from './ui.ts'
+import { setWorkspace, workspace } from './ui.ts'
 
 export interface ProjectEntry {
   key: string
@@ -106,8 +108,12 @@ async function switchTo(
   }
 }
 
+/** 每次改选或新建项目时递增。 */
+let choice = 0
+
 /** 留在当前项目，放弃正在进行的设备切换。没有进行中的切换时返回假。 */
 export function stayInProject(): boolean {
+  choice++
   if (openingProject() === null) return false
   setOpeningProject(null)
   cancelSwitch()
@@ -121,11 +127,18 @@ export async function openProject(entry: ProjectEntry): Promise<void> {
   return activateWorkspace({ id, name, rootPath, unavailable })
 }
 
-/** 在指定设备上新建项目，`deviceId` 为 null 时在本机。其他设备只接受名称。 */
+/**
+ * 在指定设备上新建项目，`deviceId` 为 null 时在本机，与当前项目所在的设备无关。
+ * 其他设备只接受名称；本机的目录授权标识（`treeId`）不得发给其他设备。
+ */
 export async function createProject(deviceId: string | null, input: WorkspaceInput): Promise<void> {
+  if (deviceId !== null && input.treeId !== undefined) throw new Error('只能在本机使用所选文件夹')
   stayInProject()
-  if (deviceId === currentDevice) return activateWorkspace(input)
-  return switchTo(deviceId, input, projectKey(deviceId, ''))
+  const seq = choice
+  if (deviceId === currentDevice) await activateWorkspace(input)
+  else await switchTo(deviceId, input, projectKey(deviceId, ''))
+  // 期间改选其他项目后，`switchDevice` 不再报告失败，不能据此认定已登记。
+  if (seq === choice) grantRegistered(input)
 }
 
 /** 向项目所属的设备发请求。 */
@@ -137,6 +150,13 @@ async function ownerOf(entry: ProjectEntry): Promise<QyClient> {
 
 export async function pinProject(entry: ProjectEntry, pinned: boolean): Promise<void> {
   await pinKnownWorkspace(entry.id, pinned, await ownerOf(entry))
+}
+
+/** 请求期间可能已切换项目，按响应到达时的设备与项目更新当前名称。 */
+export async function renameProject(entry: ProjectEntry, name: string): Promise<void> {
+  const saved = await renameKnownWorkspace(entry.id, name, await ownerOf(entry))
+  const current = workspace()
+  if (current && isCurrentProject(entry)) setWorkspace({ ...current, name: saved })
 }
 
 export async function archiveProject(entry: ProjectEntry): Promise<void> {

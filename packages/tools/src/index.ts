@@ -253,7 +253,7 @@ export { type RoutedSearch, SearchRouter } from './web/router.ts'
 export { fetchPageFrom, type SearchSource } from './web/sources.ts'
 export { type ChangeWindow, openChangeWindow, settleEvents } from './workspace-watch.ts'
 
-import type { MediaOutput } from '@qywork/core'
+import { deviceFeatures, type MediaOutput } from '@qywork/core'
 import { personalizeTool } from './appearance/personalize.ts'
 import { petTool } from './appearance/pet.ts'
 import {
@@ -347,6 +347,7 @@ function withDeferredControl(spec: ToolSpec): ToolSpec {
 
 /** 内置工具的候选：已按会话事实与本机能力筛选，尚未按 `requires` 筛选。 */
 function builtinCandidates(ports: Ports, opts: BuiltinOptions): ToolSpec[] {
+  const features = deviceFeatures(process.platform)
   const shell = commandShell()
   const media = opts.media === undefined ? [] : opts.media
   const user = opts.member !== true
@@ -369,18 +370,16 @@ function builtinCandidates(ports: Ports, opts: BuiltinOptions): ToolSpec[] {
     withDeferredControl(updateGoalTool),
     webFetchTool,
     webSearchTool,
-    ...browserTools.map(withDeferredControl),
-    ...desktopTools.map(withDeferredControl),
-    ...officeTools,
+    ...(features.browser ? browserTools.map(withDeferredControl) : []),
+    ...(features.desktop ? desktopTools.map(withDeferredControl) : []),
+    ...(features.office ? officeTools : []),
     withDeferredControl(readMemoryTool),
     ...(user ? [writeMemoryTool, deleteMemoryTool, moveMemoryTool] : []),
     importSkillTool,
     withDeferredControl(readSkillTool),
     writeSkillTool,
     moveSkillTool,
-    writeMcpServerTool,
-    moveMcpServerTool,
-    enableMcpServerTool,
+    ...(features.extensions ? [writeMcpServerTool, moveMcpServerTool, enableMcpServerTool] : []),
     // 生成工具按类别注册：没有图像模型时，图像生成工具的调用必然失败（B5）。
     ...(media ?? []).map((output) => MEDIA_TOOLS[output]),
     ...(media?.length ? [retrieveMediaTool] : []),
@@ -392,14 +391,18 @@ function builtinCandidates(ports: Ports, opts: BuiltinOptions): ToolSpec[] {
           runCanvasTool,
           retrieveCanvasTool,
           cancelCanvasTool,
-          exportTimelineTool,
+          ...(features.mediaExport ? [exportTimelineTool] : []),
         ]
       : []),
     // 取帧还需要视频解码库：缺少时调用必然失败（B5）。
-    ...(media && ports.get(OfficePort)?.videoDecoder === true ? [captureCanvasFrameTool] : []),
+    ...(features.office && media && ports.get(OfficePort)?.videoDecoder === true
+      ? [captureCanvasFrameTool]
+      : []),
     // 面板由界面打开：没有界面呈现本会话时调用没有效果（B5）。画布端口只由服务端提供给有界面的会话。
     ...(user && ports.has(CanvasPort) ? [openInPanelTool] : []),
-    ...(user ? [withDeferredControl(getViewingTool), personalizeTool, petTool] : []),
+    ...(user
+      ? [withDeferredControl(getViewingTool), personalizeTool, ...(features.pet ? [petTool] : [])]
+      : []),
     createScheduleTool,
     listSchedulesTool,
     deleteScheduleTool,
@@ -409,10 +412,12 @@ function builtinCandidates(ports: Ports, opts: BuiltinOptions): ToolSpec[] {
     withDeferredControl(stopSubagentTool),
     withDeferredControl(waitSubagentsTool),
     workflowTool,
-    installPluginTool,
-    squareTool,
+    ...(features.extensions ? [installPluginTool] : []),
+    ...(features.square && features.extensions ? [squareTool] : []),
   ]
 }
 
 export { withFileLocks } from './file-lock.ts'
+export { type TreeEntry, treeFs } from './files/tree-fs.ts'
+export { syncAndroidPath } from './files.ts'
 export { importSkills, skillDirInLayer, skillNamesInLayer } from './skills/install.ts'

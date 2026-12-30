@@ -1,20 +1,21 @@
 /**
  * 配对与鉴权。
  *
- * 云端账号只决定谁能取得令牌，**不替代令牌**：经隧道转发的请求与本机请求一样由 `verify` 校验。
- * 没有令牌时，任何知道设备页面地址的人都能对本机的工作区执行命令。
- *
- * 设计取舍：
- * - 令牌随进程生成，不落盘。桌面外壳启动 sidecar 时经标准输入交付，手机端经 console 打开设备时由隧道取得（`pair.request`）。
- * - **令牌的有效期即进程的生命周期，没有单独的 TTL。** 不要添加写入二维码
- *   却无人校验的 `expiresAt`；而实际加入校验会使桌面端也无法连接（其 sidecar
- *   连续运行一整天很常见）。实现有效期需要配套的重新配对流程，不在本模块范围内。
- * - 令牌放在 URL fragment（`#t=...`）而不是 query：fragment 不会进入服务端访问日志、
- *   不会进入 Referer 头、不会被中间代理记录。
- * - 比较使用定长时间算法，避免逐字符提前返回而泄露前缀。
+ * 本机令牌随进程有效，不能经隧道分发。远程令牌只在对应设备授权期间有效，不落盘。
+ * 每次打开设备均重新签发，云端按来源会话撤销。访问和重连不延长有效期。
  */
 
+/** 远程控制端须在到期前通过云端重新打开设备。 */
+export const REMOTE_TOKEN_TTL_MS = 15 * 60_000
+
+interface Grant {
+  expiresAt: number
+  timer: ReturnType<typeof setTimeout>
+  connections: Set<() => void>
+}
+
 export class Pairing {
+  private readonly grants = new Map<string, Grant>()
   readonly token: string
   readonly deviceName: string
 
@@ -24,13 +25,43 @@ export class Pairing {
     this.deviceName = opts.deviceName ?? 'QyWork'
   }
 
-  /**
-   * 校验令牌。**这是唯一的鉴权入口**，不要在其他位置另写一份：存在两份实现时，实际被
-   * `/stream` 与 `/api` 调用的只有其中一份，另一份的判断条件全部不生效。
-   */
-  verify(candidate: string | null | undefined): boolean {
-    if (!candidate) return false
-    return timingSafeEqual(candidate, this.token)
+  issueRemote(): { token: string; deviceName: string } {
+    const token = generateToken()
+    const expiresAt = Date.now() + REMOTE_TOKEN_TTL_MS
+    const timer = setTimeout(() => this.revokeRemote(token), REMOTE_TOKEN_TTL_MS)
+    timer.unref()
+    this.grants.set(token, { expiresAt, timer, connections: new Set() })
+    return { token, deviceName: this.deviceName }
+  }
+
+  /** 监听器决定令牌的作用域。休眠恢复时计时器可能尚未执行，验证时也检查绝对期限。 */
+  verify(candidate: string | null | undefined, remote = false): candidate is string {
+    if (typeof candidate !== 'string' || !candidate) return false
+    if (!remote) return timingSafeEqual(candidate, this.token)
+    const grant = this.grants.get(candidate)
+    if (!grant) return false
+    if (Date.now() < grant.expiresAt) return true
+    this.revokeRemote(candidate)
+    return false
+  }
+
+  /** 已通过验证的连接随授权终止；普通断线只移除连接，不撤销同一来源的其他请求。 */
+  onRevoke(token: string, close: () => void): () => void {
+    const connections = this.grants.get(token)?.connections
+    connections?.add(close)
+    return () => connections?.delete(close)
+  }
+
+  revokeRemote(token: string): void {
+    const grant = this.grants.get(token)
+    if (!grant) return
+    this.grants.delete(token)
+    clearTimeout(grant.timer)
+    for (const close of grant.connections) close()
+  }
+
+  revokeAll(): void {
+    for (const token of this.grants.keys()) this.revokeRemote(token)
   }
 }
 
@@ -54,7 +85,7 @@ export function timingSafeEqual(a: string, b: string): boolean {
 }
 
 /** 从请求中读取令牌：Authorization 头优先，其次 query（用于 WebSocket 握手）。 */
-export function extractToken(req: Request): string | null {
+export function extractToken(req: Pick<Request, 'headers' | 'url'>): string | null {
   const auth = req.headers.get('authorization')
   if (auth?.startsWith('Bearer ')) return auth.slice(7)
   const url = new URL(req.url)

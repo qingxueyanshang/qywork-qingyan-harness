@@ -1,0 +1,109 @@
+name: QyWork Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: 构建范围（准备草稿，不自动公开或提审）
+        type: choice
+        default: auto
+        options: [auto, all, desktop, android, ios]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: product-release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: github.repository == 'qingxueyanshang/qywork-qingyan-harness' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      windows: ${{ steps.prepare.outputs.windows }}
+      linux: ${{ steps.prepare.outputs.linux }}
+      macos: ${{ steps.prepare.outputs.macos }}
+      android: ${{ steps.prepare.outputs.android }}
+      ios: ${{ steps.prepare.outputs.ios }}
+      draft: ${{ steps.prepare.outputs.draft }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: package.json
+      - run: bun run scripts/sync-version.ts --check
+      - id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCOPE: ${{ inputs.scope }}
+          IOS_BASE: ${{ vars.QYWORK_IOS_BASE }}
+        run: bun run scripts/release/stage.ts
+
+  windows:
+    needs: plan
+    if: needs.plan.outputs.windows == 'true'
+    uses: ./.github/workflows/release-windows.yml
+    permissions:
+      contents: write
+    secrets: inherit
+
+  linux:
+    needs: plan
+    if: needs.plan.outputs.linux == 'true'
+    uses: ./.github/workflows/release-linux.yml
+    permissions:
+      contents: write
+    secrets: inherit
+
+  macos:
+    needs: plan
+    if: needs.plan.outputs.macos == 'true'
+    uses: ./.github/workflows/release-macos.yml
+    permissions:
+      contents: write
+    secrets: inherit
+
+  ios:
+    needs: plan
+    if: needs.plan.outputs.ios == 'true'
+    uses: ./.github/workflows/ios.yml
+
+  android:
+    needs: plan
+    if: needs.plan.outputs.android == 'true'
+    uses: ./.github/workflows/release-android.yml
+
+  attach:
+    needs: [plan, android]
+    environment: android-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: package.json
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: android-release
+          path: .tmp/android-release
+      - name: Recheck package identity after transfer
+        env:
+          QYWORK_ANDROID_CERT_SHA256: ${{ vars.QYWORK_ANDROID_CERT_SHA256 }}
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;36.0.0'
+          bun run apps/android/scripts/release.ts verify .tmp/android-release
+      - name: Attach verified Android packages to this build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ needs.plan.outputs.draft }}
+        run: bun run scripts/release/attach.ts

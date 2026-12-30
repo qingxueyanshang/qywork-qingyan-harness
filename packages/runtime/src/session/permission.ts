@@ -1,10 +1,17 @@
 /** 权限裁决：本会话工具调用的 `requestPermission`。 */
 
 import { decideCommand, type PermissionVerdict } from '@qywork/agent'
-import type { ConversationId } from '@qywork/core'
-import { permissionModeOf } from '@qywork/store'
+import { type ConversationId, deviceFeatures } from '@qywork/core'
+import { permissionModeOf, type Store } from '@qywork/store'
 import { workspacePythonReady } from '../environment.ts'
 import type { SessionState } from './types.ts'
+
+/** 执行设备不支持的权限模式，即使旧会话曾选中，也不能向模型报告或授予。 */
+export function executionMode(store: Store, conversationId: ConversationId) {
+  return deviceFeatures(process.platform).fullAccess
+    ? permissionModeOf(store, conversationId)
+    : 'auto'
+}
 
 /**
  * 授权裁决。只有两种模式，不弹出确认框。
@@ -50,12 +57,14 @@ export async function decide(
   },
 ): Promise<PermissionVerdict> {
   // 每次裁决从账本读取：运行中切换模式后，下一次调用即按新模式裁决，路径范围随裁决一并给出。
-  if (permissionModeOf(session.opts.store, conversationId) === 'full') {
+  if (executionMode(session.opts.store, conversationId) === 'full') {
     return { allowed: true, unrestrictedPaths: true }
   }
 
   if (call.command === undefined) return { allowed: true }
 
+  if (!deviceFeatures(process.platform).shell)
+    return { allowed: false, reason: '执行设备不支持运行命令' }
   const command = call.command
   // 根目录清单必须与路径层、沙箱层使用同一份。三处分别计算时，
   // 配置只在其中一层生效，且三层的报错互不相关。
@@ -81,7 +90,7 @@ export async function decide(
   return {
     allowed: false,
     permissionNeed: () =>
-      permissionModeOf(session.opts.store, conversationId) === 'full' ? null : need,
+      executionMode(session.opts.store, conversationId) === 'full' ? null : need,
     reason:
       `该命令已被权限规则拒绝，原因：${d.reason}。当前权限模式为「自动审批」。` +
       '如任务需要执行该操作，应调用 write_todos，将对应待办项的状态设为 blocked，blocker 设为 user_only，' +

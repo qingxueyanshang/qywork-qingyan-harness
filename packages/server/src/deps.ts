@@ -118,6 +118,10 @@ export function squarePortOf(
 export interface SocketData {
   id: string
   authed: boolean
+  /** 在升级时由监听器写入，不采信客户端的 origin。 */
+  remoteClient?: boolean
+  remoteToken?: string
+  releaseGrant?: () => void
   origin: 'desktop' | 'mobile' | 'cli' | 'external'
   /**
    * 该连接对应的原生宿主类型。`null` 表示普通配对客户端。

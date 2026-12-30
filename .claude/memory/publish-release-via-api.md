@@ -1,35 +1,25 @@
 ---
 name: publish-release-via-api
-description: 正式发布经 .tmp/scratch/release-api.ps1 调用 GitHub 接口触发三个发布工作流并公开草稿，公开后执行 bun run install:release 装到本机；本机没有 gh；Git Bash 中须设置 MSYS_NO_PATHCONV=1
+description: 按安装平台登记本机构建和补丁；公开发行单独核对，云端部署和苹果分发独立授权
 metadata:
   type: reference
-  modified: 2026-11-27
+  modified: 2026-12-30
 ---
 
 正式发布不需要 `gh`：`.tmp/scratch/release-api.ps1` 从 Git 凭据管理器（`git credential fill`）取得已保存的
 GitHub 令牌，直接调用仓库接口。该脚本在 `.tmp/` 下、不入库；文件丢失时按下方接口自行调用。
 
-**流程**（v0.3.6 实测）：
+**区分补丁与发版**：先执行 `bun run release:plan` 和 `bun run release:local history`。更新操作按 `scripts/release/delivery/README.md`；内测和正式分开。仅界面且与目标安装兼容时使用 `web`，其余同版本修复使用 `patch`，都不改产品版本。`release` 单独递增产品版本。Windows 在本机、Linux 在 WSL 或 Linux 主机、安卓在本机构建；macOS 由苹果构建环境准备，iOS 走独立审核。旧安装首次接入同号补丁需核对当前更新能力。绝不把内测包附到正式发行。
 
-1. 确认前一版本已公开（见 [前一版本未发布时不升版本号](version-bump-only-after-publish.md)）。
-2. 写 `.github/release-notes/v<版本>.md`，修改 `VERSION` 后执行 `bun run version:sync`，`bun run gate` 通过后
-   提交 `chore(release): 发布 <版本>` 并推送 master。不需要手动打标签。
-3. 对 `release-windows.yml`、`release-macos.yml`、`release-linux.yml` 各发送一次
-   `POST /actions/workflows/<文件>/dispatches`，请求体 `{"ref":"master"}`；工作流只接受 master。
-4. 三端成功后各自上传到同一个草稿 Release（0.4.0 起 Mac 只发布通用包，共 14 个附件，含 `latest.json`）。核对附件与 `latest.json` 的版本后，
-   `PATCH /releases/<id>`，请求体 `{"draft":false,"make_latest":"true"}`；公开时 GitHub 按草稿的提交创建标签。
-5. 公开约 10 分钟后官网同步完成，执行 `bun run install:release` 把同一版本装到本机（安装版须已退出）。
-   开发版与安装版共用 `~/.qywork`，不安装时安装版因数据库的结构版本更高而无法启动。这一步是发版的一部分，不等用户提出。
+**GitHub 正式发行入口**：工作流须先进入默认分支。本地改动不代表已推送、已配置签名或已发布。推送、公开、云端部署、苹果分发须在相应授权范围内执行。
 
-整个过程约 40 分钟，macOS 常排队 15 分钟以上。
-
-**先发 Windows 与 Linux**（用户着急时，v0.3.34 实测）：三端同时触发，Windows（约 18 分钟）与 Linux 成功、核对草稿中 10 个附件与
-`latest.json`（版本、两平台、地址）后即公开；macOS 完成后由 tauri-action 按标签找到已公开的同一发布追加 8 个附件，并把 darwin 两个架构
-合并进 `latest.json`，不另建草稿。macOS 完成后核对附件共 18 个、`latest.json` 含 darwin 平台。
-应用内更新读取官网的 `latest.json`（`updater.rs` 的 `ENDPOINT`），官网由云端仓库的 `deploy/mirror-release.sh` 同步。v0.3.34 时同步脚本
-要求五个安装包齐全，官网在 macOS 完成后才同步，用户没有提前收到更新。2026-11-29 起同步脚本按发布中已有的安装包同步、补入新安装包后重新同步，
-尚未构建的平台在官网下载按钮上沿用最近一次同步的安装包；电脑端把清单中没有本平台视为暂无更新（`platform_absent`）。该处理从 0.3.35 起随安装包生效：
-0.3.34 及更早的 macOS 应用在先发的空档期内检查更新会报错（插件在比较版本之前查找本平台，已是最新版同样报错）。
+1. 通过既有代理和凭据检查 GitHub 已公开的各平台安装包及待处理草稿。执行 `bun run release:plan` 预览本机改动；它按同一比较标签估算，不替代正式工作流对各平台最后交付的判断。
+2. 确认前一版已公开。根 `VERSION` 为唯一产品版本，执行 `bun run version:sync`，补齐 `.github/release-notes/v<版本>.md`。运行 `bun run gate`，核对跨平台检查。不要直接修改各清单、复用已公开标签或提前创建标签。
+3. 获准推送且核对主分支后，通过 `POST /actions/workflows/product-release.yml/dispatches` 调用一次，请求体 `{"ref":"master","inputs":{"scope":"auto"}}`。默认 `auto` 按改动选择受影响客户端；`all` 是全部客户端，`desktop`、`android`、`ios` 只用于已明确指定的范围。核对返回的运行和各任务的提交。所有构建使用同一提交；不再次并行触发独立工作流。
+4. 在同一份 `v<版本>` 草稿中核对安装包、附件摘要、清单地址、签名与验收结果。Windows 和 Linux 完成后先公开，不等待 macOS。安卓的两个 APK、独立清单、校验文件属于同一组，不能只发布一部分。迟到的附件在同一运行中追加到同一提交的版本，不覆盖同名异内容的包。尚未完成的任务分别跟进，不以工作流整体状态代替已验收平台。
+5. 从 `GET /releases/<id>` 保存单条原始 JSON，使用 `bun scripts/release/review.ts <草稿JSON> <已核对的完整提交> windows linux`，按实际已验收附件调整末尾的平台名。仅在退出码为零且平台、标签、更新清单及签名已核对后，才将标准输出原样作为 `PATCH /releases/<id>` 的请求体。安卓单发为 `make_latest: "false"`；有桌面端才为 `"true"`。写入前重新核对草稿状态及附件，避免将未核验的新增包同时公开。复核命令本身不发布。
+6. 官网镜像定时同步安装包，查看 `/download/versions.json` 和 `/download/<系统>/latest.json`。桌面原有统一清单 `/download/latest.json` 不能指向安卓。Windows 正式发布后核对本机安装版本，必要时按原流程执行 `bun run install:release`。安卓单发不安装桌面包。
+7. 网页不是安装平台。共用界面影响只作提示，站点部署不作为客户端发版前置条件。iOS 默认只验证，不提交商店；`QYWORK_IOS_BASE` 仅使用已核验的标签。签名归档、上传、外测、提审、手动上线依 `apps/ios/README.md` 分别授权。
 
 **易错点**：
 
@@ -45,15 +35,11 @@ GitHub 令牌，直接调用仓库接口。该脚本在 `.tmp/` 下、不入库�
 - PowerShell 须先把 `[Console]::InputEncoding`、`[Console]::OutputEncoding` 与 `$OutputEncoding` 设为无 BOM 的 UTF-8，
   否则 `git credential fill` 报「missing protocol field」。
 - 触发与公开属于写入请求，失败后先读取 `/actions/runs` 或 `/releases` 确认远端状态，再决定是否重发，避免重复构建。
-- 某一平台失败而其他平台已上传时，修复后只重新触发该平台：工作流按标签找到同一个草稿并追加附件。草稿的
-  `target_commitish` 是最先建立草稿的构建所用的提交，公开时在同一个 `PATCH` 中写入最终提交
-  （`"target_commitish":"<sha>"`），标签才包含全部附件的代码。只在修复不改变其他平台产物时这样做
-  （仅限该平台的代码或测试，例如 `#[cfg(windows)]`）。v0.3.10 实测：Windows 门禁两次因按真实时间断言的用例失败，
-  修复后单独重新触发 Windows，公开时把标签指向最终提交。
+- 同一提交的运行环境失败可以重新执行失败任务。改动构建提交后不得将不同提交的附件标成同一提交；先核对原草稿、产物与受影响平台，再决定重建范围。
 - 公开后不要在前台运行 `verify-desktop-release.ps1`：它下载全部 18 个附件（约 400 MB），本机到 GitHub 下载约 50–70 KB/s，
   需要两小时以上。run_command 只在无输出且进程不占用 CPU、不读写磁盘时才终止，下载持续写入磁盘，命令不会超时；
   输出又重定向到文件时界面没有任何进展，只显示运行中（v0.3.7 停滞了 79 分钟，由用户中断）。
-  公开前后的核对改为不下载安装包：附件清单与前一个公开版本相同、全部 `uploaded`；只下载 `latest.json` 核对版本、链接与签名；
+  公开前后的核对改为不下载安装包：核对每个已验收平台的附件均为 `uploaded`；下载各自的清单与签名核对版本、链接与摘要；
   公开后对各安装包的下载地址发送 HEAD 请求确认可访问。
   2026-11-21（v0.3.24）实测完整下载核对在 15 分钟内完成；网络状况变化时仍按上一条处理。
 - `verify-desktop-release.ps1` 校验更新签名时调用 `.tmp/scratch/release-crypto.py verify <文件> <.sig> <公钥>`（只用公钥，
@@ -75,6 +61,5 @@ GitHub 令牌，直接调用仓库接口。该脚本在 `.tmp/` 下、不入库�
   需要立即同步时经 SSH 执行 `/opt/qywork-cloud/infra/mirror-release.sh >> /opt/qywork-cloud/downloads/mirror.log 2>&1`。
   GitHub 返回的附件清单与 `latest.json` 可能分别是较早的内容（v0.3.39 两种都出现过，附件清单晚 10 分钟以上）；
   同步脚本此时同步能对应的平台、记为未完成并在下次执行时重新同步（云端 c1b8a6e）。核对官网清单的平台数与发布中的 `latest.json` 相同。
-- 本次发版同时修改了云端的同步脚本（`deploy/mirror-release.sh`）时，公开之后部署云端，部署完成后立即手动执行同步脚本：部署之前 cron 以旧脚本
-  同步了新版本，旧脚本不识别新的安装包文件名，该平台缺失（0.4.0 实测：旧脚本同步时没有 Mac）。脚本以 flock 加锁，与 cron 同时执行时直接退出。
+- 下载协议变化时单独核对镜像和服务端是否已支持新增格式。经授权更新同步程序后，核对 `mirror-release.sh`、`mirror-release.py` 同时存在。日常安装包发布无需重新部署网站。
 - 安装之前先读取已安装的版本（卸载注册表项的 `DisplayVersion`）：用户可能已在应用内更新到同一版本，此时不需要安装（0.4.0 实测：只按安装版是否运行判断，用户更新后仍在等待）。版本较低且安装版正在运行时，`install:release` 拒绝执行，不强制结束安装版（进行中的任务随之中断）：后台每 60 秒重试，每次先核对版本（`.tmp/scratch/install-when-closed.sh`）。

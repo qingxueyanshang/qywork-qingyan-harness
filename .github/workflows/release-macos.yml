@@ -4,10 +4,10 @@ name: macOS Release
 #
 # 1. gate：两种芯片各在架构匹配的 runner 上运行门禁，并提供本芯片的 sidecar 运行时。`bin/qy` 是构建机上 Bun 可执行文件的副本，
 #    按 `rustc -vV` 的宿主三元组命名，编译后在本机自检；arm64 runner 既无法生成也无法运行 x86_64 的运行时。
-# 2. universal：以 lipo 把两种芯片的运行时与 computer-host 合并为通用二进制，按 universal-apple-darwin 打包并创建草稿发布。
+# 2. universal 与 delivery 共用通用二进制的合并、签名和检查。只有 universal 可写入草稿发布。
 #    打包需要每个 externalBin 的三份文件：两种芯片的各一份（外壳按芯片分别编译时复制），与合并后的一份（放入安装包）；
 #    Tauri 只合并外壳本身，不合并 externalBin。
-# 3. verify：在两种 runner 上各检查一次安装包：每个可执行文件含两种芯片，sidecar 以本机芯片运行并通过自检，应用能够启动。
+# 3. 两种 runner 分别检查应用启动和 sidecar 的原生执行。本机登记的构建仅通过加密制品交付。
 #
 # 没有 Apple 证书时整个应用包以临时签名（ad-hoc）签名，不使用自签证书（0.4.1、0.4.2 的做法，用户的 macOS 15 上
 # 放行后闪退；同一安装包在没有隔离标记时经 LaunchServices 启动正常，放行之后的情形无法在 runner 上复现，原因未确认）。
@@ -15,10 +15,29 @@ name: macOS Release
 # 用户只需重新打开开关。
 
 on:
+  workflow_call:
   workflow_dispatch:
+    inputs:
+      operation:
+        description: github-release 写入发行草稿；patch 和 release 按本机登记生成加密审核制品
+        type: choice
+        options: [github-release, patch, release]
+        default: github-release
+        required: true
+      build:
+        description: 本机登记的 macOS 构建号（仅 patch 和 release）
+        type: string
+      channel:
+        description: 本机登记的更新渠道（仅 patch 和 release）
+        type: choice
+        options: [preview, stable]
+        default: preview
+      notes:
+        description: 本机登记的更新说明，不含凭据（仅 patch 和 release）
+        type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: macos-release
@@ -26,6 +45,7 @@ concurrency:
 
 jobs:
   gate:
+    if: github.repository == 'qingxueyanshang/qywork-qingyan-harness' && github.ref_type == 'branch' && github.ref_name == 'master'
     name: Gate on macOS ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -43,16 +63,35 @@ jobs:
       CI: true
 
     steps:
-      - name: Check out repository
+      - &checkout
+        name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          fetch-depth: ${{ github.job == 'gate' && (inputs.operation == 'patch' || inputs.operation == 'release') && '0' || '1' }}
 
-      - name: Prepare release
+      - &prepare
+        name: Prepare release
+        id: prepare
         uses: ./.github/actions/release-prepare
         with:
           updater-public-key: ${{ vars.QYWORK_UPDATER_PUBLIC_KEY }}
           updater-private-key: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+
+      - name: Check registered build request
+        if: inputs.operation == 'patch' || inputs.operation == 'release' || inputs.build || inputs.notes
+        shell: bash
+        env:
+          QYWORK_UPDATE_KIND: ${{ inputs.operation }}
+          QYWORK_UPDATE_CHANNEL: ${{ inputs.channel }}
+          QYWORK_UPDATE_COMMIT: ${{ github.sha }}
+          QYWORK_BUILD_NUMBER: ${{ inputs.build }}
+          QYWORK_WEB_PUBLIC_KEY: ${{ vars.QYWORK_WEB_PUBLIC_KEY }}
+          QYWORK_UPDATE_NOTES: ${{ inputs.notes }}
+        run: |
+          # 与本机登记一致，只比较当前提交包含的正式版本标签，不取 GitHub Latest。
+          tag="$(git tag --merged HEAD --list 'v*' --sort=-v:refname | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' | sed -n '1p')"
+          python3 -B scripts/release/delivery/macos.py check "$tag"
 
       - name: Set up build
         uses: ./.github/actions/setup-build
@@ -75,6 +114,9 @@ jobs:
 
   universal:
     name: Build macOS universal installer
+    if: "!inputs.operation || inputs.operation == 'github-release'"
+    permissions:
+      contents: write
     needs: gate
     runs-on: macos-latest
     timeout-minutes: 60
@@ -82,21 +124,13 @@ jobs:
       CI: true
 
     steps:
-      - name: Check out repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-
-      - name: Prepare release
-        id: prepare
-        uses: ./.github/actions/release-prepare
-        with:
-          updater-public-key: ${{ vars.QYWORK_UPDATER_PUBLIC_KEY }}
-          updater-private-key: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      - *checkout
+      - *prepare
 
       # 更新包签名与 Apple 签名相互独立：前者由 release-prepare 强制要求，缺少时直接终止；
       # 后者缺少时仍生成安装包，但产物必须标明未签名，否则下载者无从得知它无法通过 Gatekeeper。
-      - name: Detect Apple signing secrets
+      - &apple
+        name: Detect Apple signing secrets
         id: apple
         shell: bash
         env:
@@ -124,7 +158,8 @@ jobs:
       # 只有链接器生成的签名时（0.4.0 及更早）系统按可执行文件的路径记录，该命令返回成功却不删除任何记录
       #（2026-12-03 在 macOS 26 arm64 与 macOS 15 x86_64 的 runner 上实测）。
       # 不启用 hardened runtime：打包时外部程序一并重新签名，sidecar 的 Bun 在其下缺少 JIT 的授权项时无法运行。
-      - name: Configure ad-hoc signing
+      - &adhoc
+        name: Configure ad-hoc signing
         if: steps.apple.outputs.suffix == '-unsigned'
         shell: bash
         run: |
@@ -132,19 +167,22 @@ jobs:
             .tmp/updater-config.json > .tmp/updater-config.signed.json
           mv .tmp/updater-config.signed.json .tmp/updater-config.json
 
-      - name: Set up build
+      - &setup
+        name: Set up build
         uses: ./.github/actions/setup-build
         with:
           targets: x86_64-apple-darwin,aarch64-apple-darwin
 
-      - name: Download sidecar runtimes
+      - &runtimes
+        name: Download sidecar runtimes
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: sidecar-runtime-*
           path: .tmp/sidecar-runtimes
 
       # computer-host 的编译命令与目录和外壳的构建脚本相同（`build.rs` 的 `build_worker`），随后打包时构建脚本取得同一份产物。
-      - name: Merge external binaries
+      - &merge
+        name: Merge external binaries
         shell: bash
         run: |
           bin=apps/desktop/src-tauri/bin
@@ -161,7 +199,8 @@ jobs:
           done
 
       # DMG 的纯文本许可按 MacRoman 解码。对话框用 RTF，应用资源中仍保留 UTF-8 原文。
-      - name: Prepare DMG license
+      - &license
+        name: Prepare DMG license
         shell: bash
         run: |
           textutil -convert rtf -format txt -inputencoding UTF-8 -output .tmp/LICENSE.rtf LICENSE
@@ -196,7 +235,8 @@ jobs:
           generateReleaseNotes: true
           releaseBody: ${{ steps.prepare.outputs.notes }}
 
-      - name: Check architectures
+      - &architectures
+        name: Check architectures
         shell: bash
         run: |
           app=".tmp/cargo-target/universal-apple-darwin/release/bundle/macos/QyWork.app"
@@ -215,7 +255,8 @@ jobs:
           exit "$status"
 
       # 临时签名须覆盖整个应用包与两种芯片，标识符为应用标识：否则授权按路径记录，更新后无法清除（见 Configure ad-hoc signing）。
-      - name: Check ad-hoc signature
+      - &signature
+        name: Check ad-hoc signature
         if: steps.apple.outputs.suffix == '-unsigned'
         shell: bash
         run: |
@@ -249,7 +290,8 @@ jobs:
           [ "$x64" = "$arm" ] || { echo "darwin-x86_64 and darwin-aarch64 differ." >&2; exit 1; }
           [ "$sigs" = 2 ] || { echo "Missing updater signatures." >&2; exit 1; }
 
-      - name: Create checksum
+      - &checksum
+        name: Create checksum
         shell: bash
         run: |
           bundle=".tmp/cargo-target/universal-apple-darwin/release/bundle/dmg"
@@ -290,7 +332,7 @@ jobs:
     needs: universal
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
-    strategy:
+    strategy: &verify-strategy
       fail-fast: false
       matrix:
         include:
@@ -302,10 +344,7 @@ jobs:
             node_arch: arm64
 
     steps:
-      - name: Check out repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
+      - *checkout
 
       - name: Download app
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -314,7 +353,8 @@ jobs:
           path: .tmp/verify
 
       # 通用二进制按本机芯片运行：在 Rosetta 下运行 x86_64 部分时 `process.arch` 为 x64。
-      - name: Run sidecar natively
+      - &native
+        name: Run sidecar natively
         shell: bash
         run: |
           tar -xzf .tmp/verify/QyWork.app.tar.gz -C .tmp/verify
@@ -330,7 +370,8 @@ jobs:
           [ "$version" = "$expected" ] || exit 1
 
       # 应用启动后由外壳启动 sidecar；60 秒内 sidecar 运行且外壳未退出即通过。
-      - name: Launch app
+      - &launch
+        name: Launch app
         shell: bash
         run: |
           app="$PWD/.tmp/verify/QyWork.app"
@@ -352,3 +393,96 @@ jobs:
           echo "The sidecar did not start within 60 seconds." >&2
           cat .tmp/verify/shell.log >&2
           exit 1
+
+  delivery:
+    name: Build registered macOS ${{ inputs.operation }}
+    if: github.event_name == 'workflow_dispatch' && (inputs.operation == 'patch' || inputs.operation == 'release')
+    needs: gate
+    environment: macos-delivery
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      CI: true
+      QYWORK_UPDATE_KIND: ${{ inputs.operation }}
+      QYWORK_UPDATE_CHANNEL: ${{ inputs.channel }}
+      QYWORK_UPDATE_COMMIT: ${{ github.sha }}
+      QYWORK_BUILD_NUMBER: ${{ inputs.build }}
+      QYWORK_WEB_PUBLIC_KEY: ${{ vars.QYWORK_WEB_PUBLIC_KEY }}
+    steps:
+      - *checkout
+      - *prepare
+      - *apple
+      - *adhoc
+      - *setup
+      - *runtimes
+      - *merge
+      - *license
+
+      - name: Build signed installer without publishing
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          QYWORK_UPDATE_NOTES: ${{ inputs.notes }}
+          QYWORK_PREVIEW_TOKEN: ${{ inputs.channel == 'preview' && secrets.QYWORK_PREVIEW_TOKEN || '' }}
+        run: |
+          if [ "$QYWORK_UPDATE_CHANNEL" = stable ]; then unset QYWORK_PREVIEW_TOKEN; fi
+          bun -e 'import { configuration } from "./scripts/release/local/contract.ts"; configuration(process.env, process.env.GITHUB_SHA)'
+          jq --arg build "$QYWORK_BUILD_NUMBER" '.bundle.macOS.bundleVersion = $build' \
+            .tmp/updater-config.json > .tmp/delivery-config.json
+          bun run --cwd apps/desktop tauri build --ci --target universal-apple-darwin \
+            --bundles app,dmg --config ../../.tmp/delivery-config.json -- --locked
+
+      - *architectures
+      - *signature
+      - *checksum
+      - name: Verify and collect registered build
+        shell: bash
+        env:
+          QYWORK_UPDATE_NOTES: ${{ inputs.notes }}
+        run: python3 -B scripts/release/delivery/macos.py collect "${{ steps.apple.outputs.suffix }}"
+
+      # 公开仓库的工作流制品可由仓库读者下载，包含内测凭据的应用不得以明文跨任务传递。
+      - name: Encrypt build for review
+        shell: bash
+        env:
+          PASSWORD: ${{ secrets.QYWORK_MACOS_ARTIFACT_PASSWORD }}
+        run: |
+          [[ "$PASSWORD" =~ ^[0-9a-f]{64}$ ]] || { echo '缺少有效的审核制品口令。' >&2; exit 1; }
+          COPYFILE_DISABLE=1 tar -cf - -C .tmp/macos-delivery update review | \
+            gpg --batch --pinentry-mode loopback --passphrase-fd 3 --no-symkey-cache \
+              --symmetric --cipher-algo AES256 --compress-algo none --output .tmp/macos-delivery.tar.gpg 3<<< "$PASSWORD"
+
+      - name: Upload encrypted build only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-${{ inputs.operation }}
+          path: .tmp/macos-delivery.tar.gpg
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  verify-delivery:
+    name: Verify registered macOS ${{ inputs.operation }} on ${{ matrix.arch }}
+    needs: delivery
+    environment: macos-delivery
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy: *verify-strategy
+    steps:
+      - *checkout
+      - name: Download encrypted build
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: macos-${{ inputs.operation }}
+          path: .tmp/verify
+      - name: Decrypt and extract the signed updater package
+        shell: bash
+        env:
+          PASSWORD: ${{ secrets.QYWORK_MACOS_ARTIFACT_PASSWORD }}
+        run: |
+          gpg --batch --pinentry-mode loopback --passphrase-fd 3 --no-symkey-cache \
+            --output .tmp/verify/delivery.tar --decrypt .tmp/verify/macos-delivery.tar.gpg 3<<< "$PASSWORD"
+          tar -xOf .tmp/verify/delivery.tar update/QyWork_universal.app.tar.gz > .tmp/verify/QyWork.app.tar.gz
+      - *native
+      - *launch

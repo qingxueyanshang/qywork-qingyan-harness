@@ -11,7 +11,8 @@ import { mkdir, open, readdir, rename, rm, stat, writeFile } from 'node:fs/promi
 import { basename, dirname, extname, join, sep } from 'node:path'
 import type { CanvasPixels } from '@qywork/core'
 import { openZip } from '@qywork/ooxml/zip'
-import { IGNORED_DIRS } from '@qywork/tools'
+import { IGNORED_DIRS, type TreeEntry, treeFs } from '@qywork/tools'
+import { rangeResponse } from './http-util.ts'
 import { mediaSizeOf } from './media-size.ts'
 
 export type PreviewKind =
@@ -266,13 +267,53 @@ export async function listTree(dir: string, relPath: string, depth: number): Pro
 /** 同批提交文件属性查询，避免逐项等待线程调度。子目录在本批完成后展开，并发量不随目录深度增长。 */
 const TREE_STAT_BATCH = 128
 
-async function walk(dir: string, rel: string, depth: number): Promise<FileNode[]> {
+/** 宿主一次枚举已包含属性，不逐项往返。拒绝无法按单一名称定位的条目，不能将其解释为相对路径。 */
+async function entriesOf(dir: string): Promise<(TreeEntry | Pick<TreeEntry, 'name' | 'kind'>)[]> {
+  if (treeFs.owns(dir)) {
+    const entries = await treeFs.list(dir)
+    const names = new Set<string>()
+    for (const { name, kind, size, mtimeMs } of entries) {
+      if (!name || name === '.' || name === '..' || /[/\\\0]/.test(name))
+        throw Object.assign(new Error('文件名无效'), { code: 'EINVAL' })
+      if (
+        (kind !== 'file' && kind !== 'dir') ||
+        !Number.isSafeInteger(size) ||
+        !Number.isFinite(mtimeMs)
+      )
+        throw Object.assign(new Error('缺少授权目录条目的属性'), { code: 'EIO' })
+      if (names.has(name)) throw Object.assign(new Error('目录中存在同名条目'), { code: 'EEXIST' })
+      names.add(name)
+    }
+    return entries
+  }
   const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
+  return entries.map(
+    (e): Pick<TreeEntry, 'name' | 'kind'> => ({
+      name: e.name,
+      kind: e.isDirectory() ? 'dir' : 'file',
+    }),
+  )
+}
+
+function nodeOf(info: TreeEntry, path: string): FileNode {
+  return {
+    name: info.name,
+    path: toPosix(path),
+    kind: info.kind,
+    size: info.size,
+    mtime: info.mtimeMs,
+  }
+}
+
+async function walk(dir: string, rel: string, depth: number): Promise<FileNode[]> {
+  const entries = await entriesOf(dir)
   const out: FileNode[] = []
 
   for (let i = 0; i < entries.length; i += TREE_STAT_BATCH) {
     const batch = entries.slice(i, i + TREE_STAT_BATCH)
-    const stats = await Promise.all(batch.map((e) => stat(join(dir, e.name)).catch(() => null)))
+    const stats = await Promise.all(
+      batch.map((e) => ('mtimeMs' in e ? e : stat(join(dir, e.name)).catch(() => null))),
+    )
     for (const [j, e] of batch.entries()) {
       const info = stats[j]
       if (!info) continue
@@ -280,11 +321,11 @@ async function walk(dir: string, rel: string, depth: number): Promise<FileNode[]
       const node: FileNode = {
         name: e.name,
         path,
-        kind: e.isDirectory() ? 'dir' : 'file',
+        kind: e.kind,
         size: info.size,
         mtime: info.mtimeMs,
       }
-      if (e.isDirectory() && depth > 1) {
+      if (e.kind === 'dir' && depth > 1) {
         node.children = await walk(join(dir, e.name), path, depth - 1)
       }
       out.push(node)
@@ -319,6 +360,12 @@ export async function createEntry(
   relPath: string,
   kind: 'file' | 'dir',
 ): Promise<FileNode> {
+  if (treeFs.owns(abs)) {
+    await treeFs.mkdir(dirname(abs), true)
+    if (kind === 'dir') await treeFs.mkdir(abs)
+    else await treeFs.write(abs, '')
+    return nodeOf(await treeFs.stat(abs), relPath)
+  }
   const taken = await stat(abs).catch(() => null)
   if (taken) throw new EntryExistsError(relPath)
 
@@ -347,6 +394,10 @@ export async function createEntry(
 export async function renameEntry(abs: string, relPath: string, name: string): Promise<FileNode> {
   const nextRel = toPosix(join(dirname(relPath), name))
   const nextAbs = join(dirname(abs), name)
+  if (treeFs.owns(abs)) {
+    if (nextAbs !== abs) await treeFs.rename(abs, nextAbs)
+    return nodeOf(await treeFs.stat(nextAbs), nextRel)
+  }
 
   const taken = await stat(nextAbs).catch(() => null)
   // 改名前后可能指向同一目标：Windows 上不区分大小写，`a.ts` → `A.ts` 会被
@@ -371,6 +422,7 @@ export async function renameEntry(abs: string, relPath: string, name: string): P
  * 「已删除」与「原本不存在」视为同一结果，而用户执行删除操作后需要确认是否已删除。
  */
 export async function deleteEntry(abs: string): Promise<void> {
+  if (treeFs.owns(abs)) return treeFs.remove(abs)
   await rm(abs, { recursive: true, force: false })
 }
 
@@ -431,11 +483,7 @@ export async function findByName(
     const next: string[] = []
     for (let i = 0; i < level.length; i += FIND_CONCURRENCY) {
       const dirs = level.slice(i, i + FIND_CONCURRENCY)
-      const listed = await Promise.all(
-        dirs.map((dir) =>
-          readdir(join(workspaceRoot, dir), { withFileTypes: true }).catch(() => []),
-        ),
-      )
+      const listed = await Promise.all(dirs.map((dir) => entriesOf(join(workspaceRoot, dir))))
       for (const [j, entries] of listed.entries()) {
         const dir = dirs[j]!
         for (const e of entries) {
@@ -445,9 +493,9 @@ export async function findByName(
           scanned++
           const path = dir ? `${dir}/${e.name}` : e.name
           const named = e.name.toLowerCase().includes(needle)
-          const kept = !accept || (!e.isDirectory() && accept(path))
-          if (named && kept) matches.push({ path, kind: e.isDirectory() ? 'dir' : 'file' })
-          if (e.isDirectory() && !IGNORED_DIRS.has(e.name) && !skip.has(path)) next.push(path)
+          const kept = !accept || (e.kind === 'file' && accept(path))
+          if (named && kept) matches.push('mtimeMs' in e ? nodeOf(e, path) : { path, kind: e.kind })
+          if (e.kind === 'dir' && !IGNORED_DIRS.has(e.name) && !skip.has(path)) next.push(path)
         }
       }
     }
@@ -457,7 +505,9 @@ export async function findByName(
 }
 
 export async function preview(abs: string, relPath: string): Promise<PreviewResult> {
-  const info = await stat(abs)
+  const info = treeFs.owns(abs) ? await treeFs.stat(abs) : await stat(abs)
+  if ('kind' in info && info.kind !== 'file')
+    throw Object.assign(new Error('不能预览目录'), { code: 'EISDIR' })
   const { kind, mime, language, office } = classify(relPath)
 
   const base = {
@@ -513,23 +563,60 @@ async function archiveEntries(
   if (size > MAX_ZIP_BYTES || !ZIP_SIGNATURE.every((b, i) => head[i] === b)) {
     return { note: '归档文件' }
   }
-  const zip = openZip(await Bun.file(abs).bytes())
+  const zip = openZip(treeFs.owns(abs) ? await treeFs.read(abs) : await Bun.file(abs).bytes())
   if (!zip.ok) return { note: zip.failure.kind === 'encrypted' ? '归档已加密' : '归档已损坏' }
   const { paths } = zip.value
   return { entries: paths.slice(0, MAX_ZIP_ENTRIES), truncated: paths.length > MAX_ZIP_ENTRIES }
 }
 
-/** 文件的原始字节与类型。目录返回 `null`。字节以流读取，不整份载入内存。 */
-export async function openRaw(
+/** 按需交接单个字节段，避免大文件整体进入内存或返回已失效的交接文件路径。 */
+export function treeResponse(
   abs: string,
-  relPath: string,
-): Promise<{ body: Blob; mime: string } | null> {
-  const info = await stat(abs)
-  if (!info.isFile()) return null
-  return { body: Bun.file(abs), mime: classify(relPath).mime }
+  size: number,
+  req: Request | undefined,
+  headers: Record<string, string>,
+): Response {
+  return rangeResponse(
+    req,
+    size,
+    (start, end) => {
+      let offset = start
+      return new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          req?.signal.throwIfAborted()
+          if (offset === end) return controller.close()
+          const length = Math.min(4 * 1024 * 1024, end - offset)
+          const bytes = await treeFs.read(abs, offset, length)
+          req?.signal.throwIfAborted()
+          if (!bytes.length || bytes.length > length) throw new Error('原文件大小已变化')
+          offset += bytes.length
+          controller.enqueue(bytes)
+        },
+      })
+    },
+    { ...headers, 'cache-control': 'no-store' },
+  )
+}
+
+/** 只在请求原件时打开字节流，缩略图与视频帧请求只使用文件类型。 */
+export async function openRaw(abs: string, relPath: string, req?: Request) {
+  const tree = treeFs.owns(abs)
+  const info = tree ? await treeFs.stat(abs) : await stat(abs)
+  if ('kind' in info ? info.kind !== 'file' : !info.isFile()) return null
+  const mime = classify(relPath).mime
+  return {
+    mime,
+    get body() {
+      const headers = { 'content-type': mime }
+      return tree
+        ? treeResponse(abs, info.size, req, headers)
+        : new Response(Bun.file(abs), { headers })
+    },
+  }
 }
 
 async function readHead(abs: string, limit: number): Promise<Uint8Array> {
+  if (treeFs.owns(abs)) return treeFs.read(abs, 0, limit)
   const handle = await open(abs, 'r')
   try {
     const buf = new Uint8Array(limit)

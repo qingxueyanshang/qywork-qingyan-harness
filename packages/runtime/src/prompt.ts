@@ -1,12 +1,15 @@
 import { createHash } from 'node:crypto'
-import type { SubagentSummary } from '@qywork/agent'
+import type { SubagentSummary, ToolRegistry } from '@qywork/agent'
 import { describeParam, lookupMediaModel, operationLabel } from '@qywork/ai'
 import {
+  deviceFeatures,
   type EffortLevel,
+  type FollowUp,
   MEDIA_OUTPUTS,
   type MediaOutput,
   type MediaScheduleUnit,
   type MentionStyle,
+  type PermissionMode,
   type RunContextSegment,
   retryScheduleText,
   SUBAGENT_KIND_LABEL,
@@ -29,7 +32,7 @@ import { type MediaModelEntry, mediaModelLabel } from './config.ts'
  * 「CRITICAL / YOU MUST / 如有疑问就用 X」式写法会造成过度触发。只需写明应做什么。
  */
 
-export const SYSTEM_LAYER = `你是 QyWork 中的 agent，运行在用户本机，读写用户工作区中的文件，调用工具完成用户交付的任务。
+export const SYSTEM_LAYER = `你是 QyWork 中的 agent，在当前项目所在的设备上执行任务。下文的本机指执行端。操作端只说明消息来源，不授予权限；切换操作端不转移任务。按执行端的工具和权限操作，不把操作端的文件、窗口或程序当作执行端资源。
 
 你的输出渲染在图形界面中，界面显示每一次工具调用及其结果。
 
@@ -249,7 +252,12 @@ const CAPABILITY_LINES: { tool: string; with?: string; line: string }[] = [
   },
   {
     tool: 'subagent',
-    line: '- 子 agent：单项任务用 subagent 委派给一个子 agent；子 agent 在独立会话中运行，执行过程不占用当前上下文。调用在派发后立即返回，子 agent 完成后回执以消息形式送达本会话，不要为等待回执反复调用。首次派发时填 role 按角色新建，只填 name 新建临时子 agent，填 cli 派给外部 CLI；cli 是本机另一个进程，使用其自身的模型和账号，执行过程不可见，仅在用户用 `@cli:id` 点名或明确要求时派发。之后按 subagentId 或名称续接，三种类型均可续接；向正在执行的角色或临时子 agent 派发时，任务作为补充指令在它的下一步生效。用户用 `@角色id` 点名时，委派给该角色。',
+    get line() {
+      const cli = deviceFeatures(process.platform).cli
+        ? '，填 cli 派给外部 CLI；cli 是本机另一个进程，使用其自身的模型和账号，执行过程不可见，仅在用户用 `@cli:id` 点名或明确要求时派发'
+        : ''
+      return `- 子 agent：单项任务用 subagent 委派给一个子 agent；子 agent 在独立会话中运行，执行过程不占用当前上下文。调用在派发后立即返回，子 agent 完成后回执以消息形式送达本会话，不要为等待回执反复调用。首次派发时填 role 按角色新建，只填 name 新建临时子 agent${cli}。之后按 subagentId 或名称续接${cli ? '，三种类型均可续接' : ''}；向正在执行的角色或临时子 agent 派发时，任务作为补充指令在它的下一步生效。用户用 \`@角色id\` 点名时，委派给该角色。`
+    },
   },
   {
     tool: 'subagent',
@@ -397,7 +405,37 @@ function osName(platform: string): string {
   if (platform === 'win32') return 'Windows'
   if (platform === 'darwin') return 'macOS'
   if (platform === 'linux') return 'Linux'
+  if (platform === 'android') return 'Android'
   return platform
+}
+
+const ENTRIES = {
+  desktop: '桌面客户端',
+  android: 'Android 客户端',
+  'ios-web': 'iOS 网页',
+  'android-web': 'Android 网页',
+  'desktop-web': '电脑网页',
+  web: '网页',
+  unknown: '未知',
+} as const
+
+/** 入口只描述用户从哪里发来消息。旧端未报告时，不以运行平台反推。 */
+export function operatorNote(operator: FollowUp['operator']): string {
+  if (!operator) return '操作端：未知'
+  return `操作端：${ENTRIES[operator.entry]}（${operator.remote ? '远程接入' : '本机接入'}）`
+}
+
+/** 电脑会话的快照与轮中变更使用同一份权限说明。 */
+export function permissionNote(mode: PermissionMode, shell: boolean): string {
+  if (mode === 'full')
+    return '权限模式：完全访问。执行端已提供的工具不进行权限审批，访问路径不受限制。'
+  return (
+    '权限模式：自动审批。下列操作将被拒绝：在用户主目录或系统目录中写入、删除文件（工作区及设置中添加的额外目录除外）；' +
+    (shell ? '将 Python 包安装至全局环境；执行修改系统状态的命令；' : '') +
+    '读取或写入凭证文件。' +
+    '如任务需要执行上述被拒绝的操作，应调用 write_todos，将对应待办项的状态设为 blocked，blocker 设为 user_only，' +
+    'need 填写「将权限模式更改为完全访问」，由用户完成更改。'
+  )
 }
 
 /** token 数折算为「万」，保留一位小数，整数不带小数点。 */
@@ -612,6 +650,10 @@ export function assignmentCatalog(models: AssignableModel[], loaders: string[]) 
  */
 export function buildTailNotes(input: {
   workspaceRoot: string
+  operator?: FollowUp['operator']
+  tools?: Pick<ToolRegistry, 'has'>
+  /** 系统选择器登记的目录名，不暴露内部根标识。 */
+  treeName?: string
   /** `process.platform` 的原值。可读名称由 `osName` 在此处转换，调用方无需预先转换。 */
   platform: string
   /** 本会话临时目录，工作区相对路径。只在会话已确定时传入。 */
@@ -689,24 +731,44 @@ export function buildTailNotes(input: {
   const now = new Date()
   const pad = (n: number) => String(n).padStart(2, '0')
   const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+  const features = deviceFeatures(input.platform)
+  const shell = features.shell && (input.tools?.has('run_command') ?? true)
   const lines = [
-    `工作区：${input.workspaceRoot}`,
-    `平台：${osName(input.platform)}`,
+    input.treeName !== undefined
+      ? `工作区：系统授权的原目录「${oneLine(input.treeName)}」`
+      : `工作区：${input.workspaceRoot}`,
+    operatorNote(input.operator),
+    `执行端平台：${osName(input.platform)}（当前项目所在设备）`,
     `当前日期：${today}`,
   ]
   if (input.projectInstructions?.length) {
     const files = input.projectInstructions.map((f) => `${f.file}（${f.lines} 行）`).join('、')
     lines.push(`项目说明：${files}，记录本仓库的构建与测试命令和约定，开始修改前用 read_file 读取`)
   }
-  if (input.tempDir) lines.push(`本会话临时目录：${input.tempDir}`)
-  lines.push(
-    input.mode === 'full'
-      ? '权限模式：完全访问。全部操作均可直接执行，不进行权限审批，访问路径不受限制。'
-      : '权限模式：自动审批。下列操作将被拒绝：在用户主目录或系统目录中写入、删除文件（工作区及设置中添加的额外目录除外）；' +
-          '将 Python 包安装至全局环境；执行修改系统状态的命令；读取或写入凭证文件。其余操作均可直接执行。' +
-          '如任务需要执行上述被拒绝的操作，应调用 write_todos，将对应待办项的状态设为 blocked，blocker 设为 user_only，' +
-          'need 填写「将权限模式更改为完全访问」，由用户完成更改。',
-  )
+  if (input.tempDir && shell) lines.push(`本会话临时目录：${input.tempDir}`)
+  if (input.tools) {
+    const available = [
+      input.tools.has('read_file') && '读取文件',
+      input.tools.has('write_file') && '写入文件',
+      input.tools.has('edit_file') && '编辑文件',
+      input.tools.has('web_search') && '联网搜索',
+      input.tools.has('edit_canvas') && '编辑画布',
+      shell && '执行命令',
+      features.office && input.tools.has('write_office') && '制作 Office 文档',
+      features.browser && input.tools.has('browser_tabs') && '内置浏览器',
+      features.desktop && input.tools.has('desktop_windows') && '电脑控制',
+    ].filter(Boolean)
+    if (available.length)
+      lines.push(`执行端可用能力包括：${available.join('、')}。具体操作以本轮工具和实际授权为准。`)
+  }
+  if (!features.fullAccess) {
+    lines.push(
+      '设备权限：文件操作限当前项目，会话附件可只读访问。使用项目相对路径，不可控制手机屏幕、运行系统命令或安装程序。',
+      input.treeName !== undefined
+        ? '读写直接作用于原目录。授权失效时请用户在执行设备上重新选择该目录，不另建副本。'
+        : '当前项目位于应用私有目录，不能访问手机上的其他目录。',
+    )
+  } else lines.push(permissionNote(input.mode, shell))
   let occupancyLine: string | undefined
   if (input.context) {
     const { used, window, compactAt } = input.context
@@ -721,7 +783,7 @@ export function buildTailNotes(input: {
     ...(input.mediaNote ? [{ content: input.mediaNote, group: 'workspaceState' as const }] : []),
     { content: lines.join('\n'), group: 'workspaceState' },
     ...(occupancyLine ? [{ content: occupancyLine, group: 'workspaceState' as const }] : []),
-    ...(input.environment
+    ...(input.environment && shell
       ? [{ content: input.environment, group: 'workspaceState' as const }]
       : []),
   ]
@@ -735,15 +797,17 @@ export function buildTailNotes(input: {
           role.label ? `「${role.label}」` : '跟随会话'
         }${role.effort ? `，思考强度 ${role.effort}` : ''}`,
     )
-    const clis = input.team.clis.map(
+    const clis = (features.cli ? input.team.clis : []).map(
       (cli) =>
         `- 外部 CLI id \`${cli.id}\`：${cli.vendor}，本机进程，自带模型与账号，${cli.connected ? '已登录' : '未登录'}`,
     )
-    const list = [...roles, ...clis].join('\n') || '- 当前项目没有角色，本机没有外部 CLI'
+    const list =
+      [...roles, ...clis].join('\n') ||
+      (features.cli ? '- 当前项目没有角色，本机没有外部 CLI' : '- 当前项目没有角色')
     notes.push({
       content:
-        `## 当前项目的角色与外部 CLI（本次运行快照）\n${list}\n\n` +
-        '新建子 agent 时 role 填写角色 id，cli 填写外部 CLI 的 id，逐字使用清单中的值。',
+        `## 当前项目的角色${features.cli ? '与外部 CLI' : ''}（本次运行快照）\n${list}\n\n` +
+        `新建子 agent 时 role 填写角色 id${features.cli ? '，cli 填写外部 CLI 的 id' : ''}，逐字使用清单中的值。`,
       group: 'workspaceState',
     })
   }

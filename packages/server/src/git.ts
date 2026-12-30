@@ -12,6 +12,7 @@
  * index.lock，否则用户在终端中执行 `git commit` 会随机失败。
  */
 
+import { deviceFeatures } from '@qywork/core'
 import { collectSecrets, type QyConfig } from '@qywork/runtime'
 import { collectProcess, type ProcessLike, scrubbedEnv, spawnGuarded } from '@qywork/tools'
 
@@ -33,6 +34,8 @@ async function git(
   config: QyConfig,
   timeoutMs = 15_000,
 ): Promise<{ ok: boolean; out: string; err: string }> {
+  if (!deviceFeatures(process.platform).git)
+    return { ok: false, out: '', err: '当前设备不支持 Git' }
   // Windows 创建进程本身可能阻塞数秒。复用 serve 在监听端口前创建的 runner，
   // 避免 Git 探测阻塞就绪回执与 HTTP；同时避免 Git 子进程继承服务端监听句柄。
   let proc: ProcessLike

@@ -6,7 +6,6 @@
  * 关闭标签页不会中断已付费的调用，结果经 `canvas.run` 与 `file.changed` 事件送达。
  */
 
-import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { MediaError } from '@qywork/ai'
 import {
@@ -21,8 +20,11 @@ import {
 } from '@qywork/core'
 import { makeMediaPort, resolveMediaModel } from '@qywork/runtime'
 import { getConversation, recordMediaUsage, rememberMediaTask } from '@qywork/store'
+import { treeFs } from '@qywork/tools'
 import { CanvasFailure, type CanvasStep } from '../canvas/docs.ts'
+import { fileInfo } from '../canvas/files.ts'
 import { canvasMediaQuote } from '../canvas/quote.ts'
+import { treeFileError } from './preview-file.ts'
 import { type ApiHandler, type ApiRequestDeps, json } from './types.ts'
 
 /** `POST /api/canvas/ops` 的响应体：应用后的画布与本批操作的名称对照表。 */
@@ -102,7 +104,12 @@ export const handleCanvasApi: ApiHandler = async (url, req, d) => {
     if (p === '/api/canvas/list' && req.method === 'GET') {
       const entries = await Promise.all(
         (await d.canvas.docs.list(d.workspaceRoot, PICKER_SKIP)).map(async (path) => {
-          const info = await stat(join(d.workspaceRoot, path)).catch(() => null)
+          const info = await fileInfo(join(d.workspaceRoot, path)).catch(
+            (err: NodeJS.ErrnoException) => {
+              if (treeFs.owns(d.workspaceRoot) && err.code !== 'ENOENT') throw err
+              return null
+            },
+          )
           return info ? { path, modifiedAt: info.mtimeMs } : null
         }),
       )
@@ -316,6 +323,7 @@ export const handleCanvasApi: ApiHandler = async (url, req, d) => {
       return json(await d.canvas.docs.read(d.workspaceRoot, path))
     }
   } catch (err) {
+    if (treeFs.owns(d.workspaceRoot) && !(err instanceof CanvasFailure)) return treeFileError(err)
     return failed(err)
   }
   return null

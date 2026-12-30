@@ -61,6 +61,7 @@ export interface LoopHost {
   openStream(
     run: RunState,
     req: ChatRequest,
+    files: AsyncDisposableStack,
   ): Promise<{ stream: AsyncIterable<ProviderEvent>; media: ReadonlySet<string> }>
   buildRequest(run: RunState): ChatRequest
   /** 按 `buildRequest` 的同一装配估算消息部分，投影取 `project`（`CompactionRunInput.measure`）。 */

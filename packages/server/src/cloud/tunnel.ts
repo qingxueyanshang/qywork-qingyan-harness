@@ -5,7 +5,7 @@
  * 不变量：
  * - 未开启远程访问（`localPort` 为 null）时 `hello.remote` 为 false，云端不登记设备页面；仍收到的 `http.open` 与 `ws.open`
  *   以 `close` 应答，不转发。
- * - 本模块不做鉴权：请求原样交给远程监听器，令牌由本机服务校验（`Pairing.verify`）。云端只能经 `pair.request` 取得当前令牌。
+ * - 本模块不做鉴权：请求原样交给远程监听器，令牌由本机服务校验（`Pairing.verify`）。`pair.request` 仅在远程监听开启时签发临时令牌。
  * - `deviceRevoked` 与 `outdated` 是终态，不再重连；前者交由调用方删除本地的云端接口。
  *   `replaced` 也不再重连：同一份配置的另一个进程已经连接，两者交替重连会互相断开。
  *   它以独立的状态报告，界面据此提供重新连接（`RemoteAccess.reconnect`）。
@@ -34,9 +34,9 @@ import {
   type TunnelNotifyEvent,
   TunnelOutbound,
   type TunnelPush,
-  type TunnelSender,
   tunnelHeaders,
 } from '@qywork/core'
+import { extractToken, type Pairing } from '../pairing.ts'
 
 export type TunnelStatus =
   | { state: 'connecting' }
@@ -53,8 +53,7 @@ export interface TunnelClientOptions {
   key: string
   /** 远程监听器的端口；未开启远程访问时为 null。 */
   localPort: number | null
-  /** 当前进程的配对令牌与设备名，应答 `pair.request`。 */
-  pairing: () => { token: string; deviceName: string }
+  pairing: Pick<Pairing, 'issueRemote' | 'revokeRemote' | 'revokeAll' | 'onRevoke'>
   onStatus: (status: TunnelStatus) => void
   /** 第 n 次重连前的等待时长（毫秒）。测试中缩短。 */
   backoffMs?: (attempt: number) => number
@@ -70,6 +69,7 @@ interface HttpStream {
   inbound: TunnelInbound
   credit: TunnelCredit
   abort: AbortController
+  release?: () => void
 }
 
 interface WsStream {
@@ -136,10 +136,6 @@ export class TunnelClient {
   private budget = new TunnelBudget()
   /** 未收到应答的 `ping` 的发出时刻：同一时刻只有一个，往返按它计算。 */
   private pingSentAt: number | null = null
-  private readonly sender: TunnelSender = {
-    data: (frame) => this.outbound?.data(frame) ?? false,
-    control: (frame) => this.send(frame),
-  }
 
   constructor(private readonly opts: TunnelClientOptions) {
     this.backoff = opts.backoffMs ?? defaultBackoff
@@ -211,11 +207,13 @@ export class TunnelClient {
           protocol: TUNNEL_PROTOCOL_VERSION,
           key: this.opts.key,
           remote: this.opts.localPort !== null,
+          scopedPairing: true,
           ...OWN_WINDOWS,
         }),
       )
     }
     ws.onmessage = (e) => {
+      if (this.stopped || this.ws !== ws) return
       lastFrame = Date.now()
       if (typeof e.data === 'string') this.control(e.data)
       else this.data(new Uint8Array(e.data as ArrayBuffer))
@@ -238,6 +236,16 @@ export class TunnelClient {
   private closed(code: number, reason: string, streams: number): void {
     if (this.stopped) return
     const fields = { code, reason, streams }
+    // 普通网络断开与云端重启不改变授权，设备或账号被拒绝时立即收回所有已签发的令牌。
+    if (
+      code === TUNNEL_CLOSE.deviceRevoked ||
+      code === TUNNEL_CLOSE.accountBanned ||
+      code === TUNNEL_CLOSE.invalidKey ||
+      code === TUNNEL_CLOSE.replaced ||
+      code === TUNNEL_CLOSE.outdated
+    ) {
+      this.opts.pairing.revokeAll()
+    }
     if (code === TUNNEL_CLOSE.deviceRevoked) {
       log.warn('tunnel', '设备已被移除，不再重连', fields)
       this.stopped = true
@@ -300,7 +308,12 @@ export class TunnelClient {
         this.pingSentAt = null
         return
       case 'pair.request':
-        this.send({ type: 'pair.reply', rid: frame.rid, ...this.opts.pairing() })
+        if (this.opts.localPort !== null && this.outbound) {
+          this.send({ type: 'pair.reply', rid: frame.rid, ...this.opts.pairing.issueRemote() })
+        }
+        return
+      case 'pair.revoke':
+        this.opts.pairing.revokeRemote(frame.token)
         return
       case 'request.progress':
         this.opts.onProgress?.(frame)
@@ -387,7 +400,17 @@ export class TunnelClient {
       OWN_WINDOWS.window,
       this.budget,
     )
-    this.streams.set(sid, { kind: 'http', inbound, credit, abort })
+    const url = `http://127.0.0.1:${port}${open.path}`
+    const stream: HttpStream = { kind: 'http', inbound, credit, abort }
+    this.streams.set(sid, stream)
+    // 在转发层中止仍在窗口中等待的下载和上传，不依赖回环连接何时关闭。
+    const token = extractToken({ url, headers: new Headers(open.headers) })
+    if (token) {
+      stream.release = this.opts.pairing.onRevoke(token, () => {
+        this.drop(sid)
+        this.send({ type: 'close', sid })
+      })
+    }
     const hasBody = open.method !== 'GET' && open.method !== 'HEAD'
     const init: RequestInit & { decompress: boolean; duplex?: 'half' } = {
       method: open.method,
@@ -398,9 +421,9 @@ export class TunnelClient {
       decompress: false,
       ...(hasBody ? { body: inbound.readable, duplex: 'half' } : {}),
     }
-    void fetch(`http://127.0.0.1:${port}${open.path}`, init)
+    void fetch(url, init)
       .then(async (res) => {
-        if (this.streams.get(sid)?.kind !== 'http') {
+        if (this.streams.get(sid) !== stream) {
           status = res.status
           record('closed')
           await res.body?.cancel()
@@ -423,7 +446,11 @@ export class TunnelClient {
               },
             }),
           ) ?? null
-        const sent = await pumpBody(counted, sid, credit, this.sender)
+        const sent = await pumpBody(counted, sid, credit, {
+          data: (frame) => this.streams.get(sid) === stream && this.outbound?.data(frame),
+          control: (frame) => this.streams.get(sid) === stream && this.send(frame),
+        })
+        if (this.streams.get(sid) !== stream) return record('closed')
         this.outbound?.finish(sid)
         if (sent) {
           this.streams.delete(sid)
@@ -431,11 +458,12 @@ export class TunnelClient {
         } else record('closed')
       })
       .catch(() => {
-        if (!this.streams.has(sid)) return record('closed')
+        if (this.streams.get(sid) !== stream) return record('closed')
         record('failed')
         this.drop(sid)
         this.send({ type: 'close', sid })
       })
+      .finally(() => stream.release?.())
   }
 
   private openWs(open: TunnelControl & { type: 'ws.open' }, port: number): void {
@@ -444,10 +472,13 @@ export class TunnelClient {
       headers: Object.fromEntries(open.headers),
     })
     local.binaryType = 'arraybuffer'
-    this.streams.set(sid, { kind: 'ws', local, path: pathOf(open.path), openedAt: Date.now() })
-    local.onopen = () => this.send({ type: 'ws.accept', sid })
+    const stream: WsStream = { kind: 'ws', local, path: pathOf(open.path), openedAt: Date.now() }
+    this.streams.set(sid, stream)
+    local.onopen = () => {
+      if (this.streams.get(sid) === stream) this.send({ type: 'ws.accept', sid })
+    }
     local.onmessage = (e) => {
-      if (!this.ws) return
+      if (this.streams.get(sid) !== stream || !this.ws) return
       if (typeof e.data === 'string') {
         this.ws.send(encodeData(TUNNEL_DATA.text, sid, new TextEncoder().encode(e.data)))
       } else {
@@ -455,7 +486,7 @@ export class TunnelClient {
       }
     }
     local.onclose = (e) => {
-      if (this.streams.get(sid)?.kind !== 'ws') return
+      if (this.streams.get(sid) !== stream) return
       this.streams.delete(sid)
       this.send({ type: 'close', sid, code: sendableCloseCode(e.code), reason: e.reason })
     }
@@ -467,6 +498,7 @@ export class TunnelClient {
     if (!stream) return
     this.streams.delete(sid)
     if (stream.kind === 'http') {
+      stream.release?.()
       stream.abort.abort()
       stream.credit.close()
       stream.inbound.fail(new Error('流已关闭'))

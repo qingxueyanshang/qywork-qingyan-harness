@@ -17,6 +17,7 @@ import {
   mentionsCredentialFile,
   placePath,
 } from '@qywork/agent'
+import { treeFs } from './files/tree-fs.ts'
 import { defaultMaskPaths, defaultReadablePaths, detectSandbox } from './process/sandbox.ts'
 
 /**
@@ -76,11 +77,13 @@ export class PathEscapeError extends Error {
     param?: string,
   ) {
     super(
-      `${paramPrefix(param)}路径越界，已拒绝：${attempted}\n` +
-        '该路径不在工作区与额外目录之内，且当前为「自动审批」模式。\n' +
-        '可改用工作区内的路径继续；如任务需要访问该路径，应调用 write_todos，将对应待办项的状态设为 blocked，blocker 设为 user_only，' +
-        'need 填写「将权限模式更改为完全访问，或在『设置 → 权限 → 工作区之外额外可读写的目录』中加入该目录」，由用户完成更改。' +
-        '这是本次路径参数的边界；run_command 的命令内容由命令权限规则另行判定。',
+      process.platform === 'android'
+        ? `${paramPrefix(param)}路径超出项目范围。请使用当前项目中的文件或用户已选择的附件。`
+        : `${paramPrefix(param)}路径越界，已拒绝：${attempted}\n` +
+            '该路径不在工作区与额外目录之内，且当前为「自动审批」模式。\n' +
+            '可改用工作区内的路径继续；如任务需要访问该路径，应调用 write_todos，将对应待办项的状态设为 blocked，blocker 设为 user_only，' +
+            'need 填写「将权限模式更改为完全访问，或在『设置 → 权限 → 工作区之外额外可读写的目录』中加入该目录」，由用户完成更改。' +
+            '这是本次路径参数的边界；run_command 的命令内容由命令权限规则另行判定。',
     )
     this.name = 'PathEscapeError'
   }
@@ -181,6 +184,13 @@ export function rootsOf(ctx: {
   readOnlyRoots?: readonly string[]
   unrestrictedPaths?: boolean
 }): WorkspaceRoots {
+  // 安卓只接受当前项目与已授权的只读文件，不以桌面权限模式扩大系统授权。
+  if (process.platform === 'android') {
+    return {
+      workspaceRoot: ctx.workspaceRoot,
+      ...(ctx.readOnlyRoots?.length ? { readOnly: ctx.readOnlyRoots } : {}),
+    }
+  }
   return {
     workspaceRoot: ctx.workspaceRoot,
     ...(ctx.additionalDirectories?.length ? { additional: ctx.additionalDirectories } : {}),
@@ -308,8 +318,10 @@ async function resolveScoped(
    */
   // 独占新建操作的对象是目录项本身：末段软链也占用名称，不能解析到其目标后再创建。
   // 父目录仍解析软链并接受同一套工作区边界检查。
-  const targetReal =
-    opts.followFinalSymlink === false
+  // 授权目录按宿主的相对名称访问，不解析私有目录中的同名项或项目根的父目录。
+  const targetReal = treeFs.owns(joined)
+    ? joined
+    : opts.followFinalSymlink === false
       ? resolve(await resolveForWrite(dirname(joined)), basename(joined))
       : await resolveForWrite(joined)
 
@@ -353,6 +365,8 @@ async function resolveScoped(
   }
   if (granted || (commandScope && (access === 'read' || place === 'other'))) {
     if (opts.mustExist) await assertExists(targetReal, candidate, opts.param)
+    // 新文件及其中间目录允许不存在，但项目本身必须仍有授权。
+    else if (treeFs.owns(workspaceReal) && place === 'root') await treeFs.stat(workspaceReal)
     // 判定与返回使用同一个路径。两者不同时，判定的是 A、写入的是 B，
     // 边界检查失效；调用方按返回值记录读取状态时也会与读取路径不一致
     // （`files.ts` 的本轮已读判定在软链根目录下会始终判为 stale）。
@@ -417,6 +431,15 @@ async function resolveForWrite(target: string): Promise<string> {
 
 /** 确认目标存在。`mustExist` 的调用方由此得到「不存在」而不是「没有权限」。 */
 async function assertExists(target: string, candidate: string, param?: string): Promise<void> {
+  if (treeFs.owns(target)) {
+    try {
+      await treeFs.stat(target)
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+      throw new PathNotFoundError(candidate, param)
+    }
+    return
+  }
   const ok = await stat(target).then(
     () => true,
     () => false,
@@ -468,7 +491,7 @@ async function nearestExisting(target: string): Promise<{ real: string; rest: st
 
 /** 本模块中异步 realpath 的唯一入口；同步的唯一调用方是 `displayPath`。两者的结果都经 `withDriveSep`。 */
 async function realpathOf(p: string): Promise<string> {
-  return withDriveSep(await realpath(p))
+  return treeFs.owns(p) ? resolve(p) : withDriveSep(await realpath(p))
 }
 
 /**
@@ -677,6 +700,7 @@ export function pythonLauncherDir(workspaceRoot: string): string {
 export function displayPath(workspaceRoot: string, absolute: string): string {
   let rel = relative(workspaceRoot, absolute)
   if (isOutsideRelative(rel)) {
+    if (treeFs.owns(workspaceRoot)) return absolute
     let real: string
     try {
       real = withDriveSep(realpathSync(workspaceRoot))

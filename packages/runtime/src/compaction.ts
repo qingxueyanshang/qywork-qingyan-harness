@@ -78,8 +78,9 @@ import {
   setCompactionManifest,
   summaryOutputPercentile,
 } from '@qywork/store'
-import { shrunkSize } from '@qywork/tools'
+import { shrunkSize, treeFs } from '@qywork/tools'
 import { todoListText } from './prompt.ts'
+import { treeAttachmentMeta } from './session/attachments.ts'
 import {
   attachmentsOf,
   latestContextSnapshot,
@@ -185,6 +186,14 @@ function attachmentMediaTokens(
   let total = 0
   for (const a of files) {
     const abs = isAbsolute(a.path) ? resolve(a.path) : resolve(workspaceRoot, a.path)
+    if (treeFs.owns(abs)) {
+      const meta = treeAttachmentMeta(abs)
+      if (isInlineVideo(a.path)) total += estimateVideo(meta?.video ?? null, density)
+      else if (density.audio && mimeOf(a.path).startsWith('audio/'))
+        total += estimateAudio(meta?.audio ?? null, mimeOf(a.path), density)
+      else if (isInlineImage(a.path)) total += estimateImage(meta?.image ?? null, density)
+      continue
+    }
     if (isInlineVideo(a.path)) {
       total += estimateVideo(videoMetaOf(abs), density)
       continue

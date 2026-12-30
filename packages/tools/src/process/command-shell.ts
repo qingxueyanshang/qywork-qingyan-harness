@@ -7,6 +7,7 @@
 import { existsSync } from 'node:fs'
 import { delimiter, join as joinNative } from 'node:path'
 import { currentPath } from '@qywork/agent'
+import { deviceFeatures } from '@qywork/core'
 
 /** 在 `currentPath()` 中查找一个可执行文件（名称须带扩展名）。未找到时返回 null。 */
 export function whichSync(name: string): string | null {
@@ -317,6 +318,8 @@ export function resolveCommandShell(deps: ShellProbeDeps): CommandShell | null {
  * 下一条消息即应可用 `run_command`，无需用户重启服务。
  */
 export function commandShell(): CommandShell | null {
+  // 安卓系统 shell 与应用共用私有数据权限，未提供隔离执行服务时不开放命令。
+  if (!deviceFeatures(process.platform).shell) return null
   return resolveCommandShell({
     bash: probeBash,
     which: whichSync,

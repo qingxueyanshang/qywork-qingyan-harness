@@ -12,7 +12,7 @@ import { basename, relative } from 'node:path'
 import { Ports, provide, ToolRegistry } from '@qywork/agent'
 import type { AgentEvent, ConversationId } from '@qywork/core'
 import { log } from '@qywork/core'
-import { listWorkspaces, type Store, upsertWorkspace } from '@qywork/store'
+import { getWorkspaceByPath, listWorkspaces, type Store, upsertWorkspace } from '@qywork/store'
 import {
   BrowserPort,
   DesktopPort,
@@ -21,6 +21,7 @@ import {
   normalizeAdditionalDirectories,
   ProjectTargetPort,
   registerBuiltinTools,
+  treeFs,
 } from '@qywork/tools'
 import { listMediaModels } from './config.ts'
 import { releaseExtensions } from './extensions.ts'
@@ -155,7 +156,11 @@ export class Session {
       ...(opts.allowedTools !== undefined ? { allowedTools: opts.allowedTools } : {}),
       ...(opts.member !== undefined ? { member: opts.member } : {}),
     })
-    const ws = upsertWorkspace(opts.store, opts.workspaceRoot, basename(opts.workspaceRoot))
+    // 授权目录的根是内部标识，不是目录名。只有系统选择器可以登记或恢复这类项目。
+    const ws = treeFs.owns(opts.workspaceRoot)
+      ? getWorkspaceByPath(opts.store, opts.workspaceRoot)
+      : upsertWorkspace(opts.store, opts.workspaceRoot, basename(opts.workspaceRoot))
+    if (!ws) throw new Error('授权文件夹尚未登记，请在执行设备上重新选择')
     this.state = {
       opts,
       registry,

@@ -139,8 +139,8 @@ export const handlePluginsApi: ApiHandler = async (url, req, d) => {
         dir: globalPluginsDir(),
         plugins: pluginRows(ext.plugins),
         failures: ext.plugins.failures.map((f) => ({ dir: f.dir, reason: f.reason })),
-        // 工作台从磁盘读取，不取自扩展缓存：刚安装的插件在缓存重新加载之前就能打开页面。
-        workbenches: await listWorkbenches(d.pluginUiKey),
+        // 工作台页面只由本机监听器提供，远程插件管理不返回本机页面的访问地址。
+        workbenches: d.remoteClient ? [] : await listWorkbenches(d.pluginUiKey),
       })
     } finally {
       await releaseExtensions(ext)

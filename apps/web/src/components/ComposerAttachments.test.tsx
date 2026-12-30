@@ -1,7 +1,7 @@
 /** 覆盖远程输入框的选择器、系统路径与项目树来源、延迟回执、取消、刷新、重试和消息提交。 */
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
-import type { Attachment } from '@qywork/core'
+import { type Attachment, attachmentTypeOf, mimeOf } from '@qywork/core'
 import { until } from '@qywork/core/until.test-helper'
 
 const A = { id: 'ws_a', root: '/phone/work', name: '同名' }
@@ -67,8 +67,8 @@ beforeAll(async () => {
             attachment: {
               name,
               size,
-              type: 'file',
-              mime: 'text/plain',
+              type: attachmentTypeOf(name),
+              mime: mimeOf(name),
               path: `/phone/attachments/${query.get('conversation')}/file-${name}`,
             },
           } as T),
@@ -144,6 +144,30 @@ test('系统拖放上传实际字节，项目树拖放只引用执行端路径�
     '/phone/attachments/cv_a/file-同名.txt',
   ])
   expect(JSON.stringify(sent)).not.toContain('private')
+})
+
+test('上传状态独立于长名称，图片与文件的提示均使用原名，提交保留实际路径', async () => {
+  const { host, paste, enter } = await mount()
+  const image = `Screenshot_${'0123456789'.repeat(8)}.png`
+  const file = `${'验收记录'.repeat(12)}.pdf`
+  paste(new File(['image'], image), new File(['document'], file))
+  const busy = Array.from(host.querySelectorAll<HTMLElement>('.attach-chip.busy'))
+  expect(busy.map((el) => el.dataset.tip)).toEqual([image, file])
+  expect(busy.map((el) => el.querySelector('.attach-status')?.textContent)).toEqual([
+    '上传中 2',
+    '上传中 2',
+  ])
+  uploads[0]!.reply()
+  await until(() => uploads.length === 2, '图片上传完成')
+  expect(host.querySelector('.attach-image')?.getAttribute('data-tip')).toBe(image)
+  expect(host.querySelector('.attach-status')?.textContent).toBe('上传中 1')
+  uploads[1]!.reply()
+  await until(() => !host.querySelector('.busy'), '文件上传完成')
+  expect(host.querySelector('.attach-chip.file')?.getAttribute('data-tip')).toBe(file)
+  enter()
+  expect(sent[0]?.attachments.map(({ name, path }) => [name, path])).toEqual(
+    [image, file].map((name) => [name, `/phone/attachments/cv_a/file-${name}`]),
+  )
 })
 
 test('选择窗口与同批后续文件固定原项目，失败或错误回执时只在原草稿重试', async () => {

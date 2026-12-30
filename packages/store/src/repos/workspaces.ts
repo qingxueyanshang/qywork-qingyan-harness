@@ -66,6 +66,15 @@ export function mostRecentWorkspace(store: Store): Workspace | null {
   return row ? rowToWorkspace(row) : null
 }
 
+/** 只更改列表中项目的显示名称。重命名不算打开项目。 */
+export function renameWorkspace(store: Store, id: WorkspaceId, name: string): boolean {
+  return (
+    store.db
+      .query('UPDATE workspaces SET name = ? WHERE id = ? AND removed_at IS NULL')
+      .run(name, id).changes > 0
+  )
+}
+
 /**
  * 置顶 / 取消置顶。
  *

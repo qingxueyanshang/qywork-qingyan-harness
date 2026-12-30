@@ -187,6 +187,7 @@ export function makeDelegate(ctx: {
    * 而它需要调用 `startRun`，直接 import 会使 `run-control` ↔ `delegate` 成环。
    */
   deliver: (followUp: FollowUp) => void
+  operator?: () => FollowUp['operator']
   compact: (child: ConversationId, signal: AbortSignal) => ReturnType<DelegatePort['compact']>
 }): DelegatePort {
   const { deps, workspaceRoot, conversationId, deliver } = ctx
@@ -720,9 +721,11 @@ export function makeDelegate(ctx: {
         !at.workflow &&
         deps.subagents.listOf(conversationId).some((entry) => entry.subagentId === id)
       ) {
+        const operator = ctx.operator?.()
         deps.runs.enqueue(id, {
           id: `rc_${crypto.randomUUID()}`,
           content: dispatchTask,
+          ...(operator ? { operator } : {}),
           steer: true,
         })
         return {
@@ -880,6 +883,7 @@ export function makeDelegate(ctx: {
         {
           deps,
           workspaceRoot,
+          operator: ctx.operator?.(),
           ...(rules.shared ? { shared: rules.shared } : {}),
           // 子会话的事件按**子会话自身的 id** 发布；图卡片的进度属于父会话，由上方的 `note` 发布。
           onEvent: (ev, cid) => deps.bus.publish(ev, cid),

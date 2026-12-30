@@ -1,9 +1,8 @@
 /**
  * 外观：主题（跟随系统 / 浅色 / 深色）与正在显示的个性化。两者只由本文件写入 DOM。
  *
- * 主题的权威是电脑上的界面偏好，全部屏幕相同；读取、推送与修改见 `appearance/preferences.ts`。
- * 本文件另在 localStorage 中记录最近应用的主题，只用于连接之前的首次渲染：首屏即需要主题，
- * 等待服务端返回时第一帧只能按推测的主题渲染，返回后再切换，产生明显的闪白。取得电脑上的值后即覆盖该记录。
+ * 主题的读取、推送与修改见 `appearance/preferences.ts`。
+ * 首次渲染使用本机记录以避免闪白。账号偏好只应用到当前页面，不覆盖本机记录。
  *
  * 个性化只有一套，存放在服务端（所有屏幕相同）；读取与保存见 `appearance/personalization.ts`，
  * 本文件只负责把读取到的内容写入骨架变量。
@@ -78,7 +77,7 @@ function save(key: string, value: string): void {
   }
 }
 
-function readTheme(): ThemePref {
+export function readTheme(): ThemePref {
   const v = load(THEME_KEY)
   return v === 'light' || v === 'dark' ? v : 'system'
 }
@@ -211,12 +210,12 @@ export function initTheme(): void {
   })
 }
 
-/** 应用一个主题并写入本机记录。只由 `appearance/preferences.ts` 调用。 */
-export function applyTheme(pref: ThemePref): void {
+/** 应用主题。仅设备偏好写入本机记录。 */
+export function applyTheme(pref: ThemePref, persist = true): void {
   applyDataTheme(pref)
   repaint()
   setThemeSignal(pref)
-  save(THEME_KEY, pref)
+  if (persist) save(THEME_KEY, pref)
 }
 
 /** 应用读取到或正在编辑的个性化；传入 null 清除（连接前与恢复默认之后由调用方传入默认值）。 */

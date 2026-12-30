@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 图形与 scripts/make-icon.mjs 相同，缩小到自适应图标的安全区内。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="1024"
+    android:viewportHeight="1024">
+    <group
+        android:pivotX="512"
+        android:pivotY="512"
+        android:scaleX="0.72"
+        android:scaleY="0.72">
+        <path
+            android:pathData="M202,400 L294,512 L202,624 M394,512 a92,92 0 1,1 184,0 a92,92 0 1,1 -184,0 M546,572 L598,624 M670,420 L746,512 L822,420 M746,512 L746,604"
+            android:strokeWidth="56"
+            android:strokeColor="#F2F2F4"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+    </group>
+</vector>

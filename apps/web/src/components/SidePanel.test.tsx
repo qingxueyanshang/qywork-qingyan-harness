@@ -2297,6 +2297,51 @@ describe('文件预览的 Markdown 与归档', () => {
     expect(labels).toEqual(['缩小', '放大'])
   })
 
+  test('浏览器宿主断开时 HTML 仍默认预览，切换源码会卸载隔离页面', async () => {
+    const store = await import('../lib/store/index.ts')
+    const previous = store.state.capabilities
+    store.setState('capabilities', {
+      sandbox: { backend: 'none', active: false, reason: '' },
+      browser: { connected: false, runtimeSupported: false },
+    })
+    try {
+      const host = await mount({
+        path: '演示.html',
+        kind: 'text',
+        language: 'html',
+        mtime: 1,
+        content: '<h1>演示</h1>',
+        truncated: false,
+      })
+      const frame = () => host.querySelector<HTMLIFrameElement>('.preview-body iframe')
+      const button = (label: string) =>
+        [...host.querySelectorAll<HTMLButtonElement>('.preview-tools button')].find(
+          (b) => b.textContent === label,
+        )!
+      await waitFor(
+        () => !!frame()?.src,
+        () => host.innerHTML,
+      )
+      expect(frame()!.getAttribute('sandbox')).toBe('allow-scripts')
+      expect(frame()!.src).toBe(`${store.client.base}/art/host`)
+      expect(button('预览').getAttribute('aria-pressed')).toBe('true')
+      expect(host.querySelector('.cm-editor')).toBeNull()
+      button('源码').click()
+      await waitFor(
+        () => !!host.querySelector('.cm-editor'),
+        () => host.innerHTML,
+      )
+      expect(frame()).toBeNull()
+      button('预览').click()
+      await waitFor(
+        () => !!frame()?.src,
+        () => host.innerHTML,
+      )
+    } finally {
+      store.setState('capabilities', previous)
+    }
+  })
+
   /** 原始失败形状：点击 HTML 文件后跳转到内置浏览器，文件页中没有与 Markdown 相同的预览与源码切换。 */
   test('HTML 在文件页中预览：打开隐藏页并摆放在预览区域，切换到源码时关闭该页', async () => {
     const store = await import('../lib/store/index.ts')

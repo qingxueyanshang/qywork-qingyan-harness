@@ -4,6 +4,7 @@ name: Linux Release
 # 由 release-prepare 强制要求，缺少时不生成安装包。
 
 on:
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -72,18 +73,18 @@ jobs:
           bundle=".tmp/cargo-target/x86_64-unknown-linux-gnu/release/bundle"
           : > SHA256SUMS-linux-x86_64.txt
           sum_one() {
-            local dir="$1" pattern="$2"
-            local packages=("$dir"/$pattern)
+            local dir="$1" suffix="$2"
+            local packages=("$dir"/*."$suffix")
             # glob 未匹配时原样保留在数组中，先按文件是否存在清除，报告的个数才准确。
             [ -f "${packages[0]}" ] || packages=()
             if [ "${#packages[@]}" -ne 1 ]; then
-              echo "Expected one $pattern in $dir, found ${#packages[@]}." >&2
+              echo "Expected one *.$suffix in $dir, found ${#packages[@]}." >&2
               exit 1
             fi
             ( cd "$dir" && sha256sum "$(basename "${packages[0]}")" ) >> SHA256SUMS-linux-x86_64.txt
           }
-          sum_one "$bundle/deb" "*.deb"
-          sum_one "$bundle/appimage" "*.AppImage"
+          sum_one "$bundle/deb" deb
+          sum_one "$bundle/appimage" AppImage
           dpkg-deb -x "$bundle"/deb/*.deb .tmp/verify-deb
           image=("$PWD/$bundle"/appimage/*.AppImage)
           ( cd .tmp && "${image[0]}" --appimage-extract > /dev/null )

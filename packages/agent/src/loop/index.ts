@@ -92,7 +92,7 @@ export class AgentLoop {
       compaction: this.compaction,
       backoff,
       summaryTrace: (run, turnIndex) => this.summaryTrace(run, turnIndex),
-      openStream: (run, req) => this.openStream(run, req),
+      openStream: (run, req, files) => this.openStream(run, req, files),
       buildRequest: (run) => this.buildRequest(run),
       measure: (run, project) =>
         estimateMessages(this.assemble(run, project).messages, run.density),
@@ -117,10 +117,20 @@ export class AgentLoop {
   }
 
   /** 装配完成的请求按模型能力物化媒体后提供给适配器。工具图片经本轮工具上下文的 `sink` 从正文库读取。 */
-  private async openStream(run: RunState, req: ChatRequest): ReturnType<LoopHost['openStream']> {
+  private async openStream(
+    run: RunState,
+    req: ChatRequest,
+    files: AsyncDisposableStack,
+  ): ReturnType<LoopHost['openStream']> {
     // 超限恢复的图片已在预检前编码，此处只物化其余媒体。
     const { mediaRecovery: _recovery, ...caps } = mediaCapabilitiesOf(this.deps.adapter, run)
-    const materialized = await materialize(req, caps, run.ctx.sink, run.ctx.port(MediaPathPort))
+    const materialized = await materialize(
+      req,
+      caps,
+      run.ctx.sink,
+      run.ctx.port(MediaPathPort),
+      files,
+    )
     const media = new Set<string>()
     for (const m of materialized.messages) {
       if (Array.isArray(m.content))

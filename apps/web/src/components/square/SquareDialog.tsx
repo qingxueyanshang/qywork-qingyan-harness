@@ -3,6 +3,7 @@ import { createEffect, createSignal, For, onCleanup, onMount, Show } from 'solid
 import { closeOnBack } from '../../lib/back-stack.ts'
 import { holdOverlay } from '../../lib/store/index.ts'
 import {
+  canPublishSquare,
   dismissSquarePublish,
   enterSquareDialog,
   mineRevision,
@@ -61,6 +62,10 @@ export default function SquareDialog() {
   const [query, setQuery] = createSignal('')
   const [view, setView] = createSignal<View>({ type: 'list' })
   const [publishing, setPublishing] = createSignal<Publishing | null>(null)
+  const publishTarget = () => {
+    const target = publishing()
+    return target && canPublishSquare(target.kind) ? target : null
+  }
   closeOnBack(
     () => view().type === 'item',
     () => setView({ type: 'list' }),
@@ -307,7 +312,7 @@ export default function SquareDialog() {
                     />
                   </label>
                 </Show>
-                <Show when={view().type !== 'item'}>
+                <Show when={view().type !== 'item' && canPublishSquare(kind())}>
                   <button
                     class="btn-primary square-publish-button"
                     type="button"
@@ -348,7 +353,7 @@ export default function SquareDialog() {
           </div>
         </div>
       </div>
-      <Show when={publishing()} keyed>
+      <Show when={publishTarget()} keyed>
         {(p) => (
           <PublishDialog
             kind={p.kind}

@@ -9,7 +9,13 @@
 import { readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { globalScopeRoot, type ToolSpec } from '@qywork/agent'
-import { EFFORT_ORDER, isEffortLevel, type McpConfig, parseMcpConfig } from '@qywork/core'
+import {
+  deviceFeatures,
+  EFFORT_ORDER,
+  isEffortLevel,
+  type McpConfig,
+  parseMcpConfig,
+} from '@qywork/core'
 import { loadMcpServers, type McpRegistry, toolNamePrefix } from '@qywork/mcp'
 import { loadPlugins, type PluginRegistry, pluginToolPrefix } from '@qywork/plugins'
 import type { Role, TeamRules } from '@qywork/team'
@@ -317,6 +323,16 @@ async function loadInstalledPlugins(
   onLog?: (line: string) => void,
   signal?: AbortSignal,
 ): Promise<PluginRegistry> {
+  if (!deviceFeatures(process.platform).extensions) {
+    return {
+      plugins: [],
+      previewers: new Map(),
+      roles: new Map(),
+      providers: new Map(),
+      toolSpecs: [],
+      failures: [],
+    }
+  }
   const dir = globalPluginsDir()
   const reg = await loadPlugins(dir, {
     ...(onLog ? { onLog } : {}),
@@ -414,6 +430,8 @@ export async function loadScopedMcpConfig(workspaceRoot: string): Promise<Scoped
   const files: { scope: Scope; path: string }[] = []
   const pending: ScopedMcpConfig['pending'] = []
   const errors: string[] = []
+  if (!deviceFeatures(process.platform).extensions)
+    return { servers, scopeOf, files, pending, error: null }
   const { approvals, error: approvalError } = await readApprovals()
   if (approvalError) errors.push(approvalError)
 

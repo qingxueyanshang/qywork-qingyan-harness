@@ -15,6 +15,7 @@ import {
 } from '@qywork/core'
 import { createEffect, createSignal, onCleanup } from 'solid-js'
 import { createStore, unwrap } from 'solid-js/store'
+import { hasWorkbench } from '../devices/features.ts'
 import { nativeProject } from '../devices/native.ts'
 import { absoluteFilePath } from '../links.ts'
 import { readSession, sessionSignal, writeSession } from '../session.ts'
@@ -255,7 +256,9 @@ function restoredPanels(
   for (const [key, panel] of Object.entries(saved)) {
     const ws = key.split('/')[0]!
     const visible = tabsFor(key, panel, saved[ws]?.tabs ?? [])
-    const gone = visible.filter((t) => t.kind === 'terminal' || t.kind === 'cli')
+    const gone = visible.filter(
+      (t) => t.kind === 'terminal' || t.kind === 'cli' || (t.kind === 'plugin' && !hasWorkbench()),
+    )
     const tabs = panel.tabs
       .filter((t) => !gone.includes(t))
       .map((t): PanelTab => {
@@ -695,6 +698,7 @@ export type SharedTabTarget =
  * 只由 `panel-share.ts` 调用：打开须同时通知服务端，重连时按电脑上的记录恢复。
  */
 export function showSharedTab(target: SharedTabTarget): string | null {
+  if (target.kind === 'plugin' && !hasWorkbench()) return null
   const wsId = workspace()?.id
   if (!wsId) return null
   const id = sharedPanelTabId(target)
@@ -719,6 +723,7 @@ export function applySharedTab(change: PanelTabsEvent): void {
   const cur = panelOf(key)
   const existing = cur.tabs.find((t) => t.id === id)
   if ('opened' in change) {
+    if (change.opened.kind === 'plugin' && !hasWorkbench()) return
     if (!existing)
       updatePanel(key, () => ({ ...cur, tabs: [...cur.tabs, localTab(change.opened)] }))
   } else if (existing && SHARED_KINDS.has(existing.kind)) {
@@ -743,6 +748,7 @@ export function syncSharedTabs(tabs: readonly SharedPanelTab[]): void {
     if (panel.tabs.some((t) => SHARED_KINDS.has(t.kind))) groups.set(wsId, [])
   }
   for (const t of tabs) {
+    if (t.kind === 'plugin' && !hasWorkbench()) continue
     const key = panelKey(t.workspaceId, t.conversationId)
     const list = groups.get(key) ?? []
     list.push(t)
@@ -1212,11 +1218,11 @@ const FOLLOWUP_KEY = 'qywork.followUpMode'
 /**
  * 跟进处理方式：会话运行期间发送消息的默认方式（`FollowUpMode`）。
  *
- * 权威是电脑上的界面偏好，读取、推送与修改都经 `appearance/preferences.ts`；本处的值是它的投影。
- * 本机记录只用于连接之前的首次渲染与电脑上尚无记录时的初值。单条消息的意图随 `message.send` 的
+ * 读取、推送与修改都经 `appearance/preferences.ts`。账号偏好不覆盖本机记录。
+ * 本机记录用于首次渲染与设备尚无记录时的初值。单条消息的意图随 `message.send` 的
  * `steer` 字段显式携带，服务端不读取本值。
  */
-function readFollowUpMode(): FollowUpMode {
+export function readFollowUpMode(): FollowUpMode {
   try {
     return localStorage.getItem(FOLLOWUP_KEY) === 'steer' ? 'steer' : 'queue'
   } catch {
@@ -1229,10 +1235,11 @@ const [followUpMode, setFollowUpModeSignal] = createSignal<FollowUpMode>(readFol
 
 export { followUpMode }
 
-/** 应用一个值并写入本机记录。只由 `appearance/preferences.ts` 调用。 */
-export function applyFollowUpMode(next: FollowUpMode): void {
+/** 应用跟进处理方式。仅设备偏好写入本机记录。 */
+export function applyFollowUpMode(next: FollowUpMode, persist = true): void {
   if (next === followUpMode()) return
   setFollowUpModeSignal(next)
+  if (!persist) return
   try {
     localStorage.setItem(FOLLOWUP_KEY, next)
   } catch {

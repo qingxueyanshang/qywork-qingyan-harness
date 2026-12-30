@@ -16,6 +16,7 @@ import { readFile, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import {
   type CanvasDoc,
+  deviceFeatures,
   isSquareNamedKind,
   parseCanvas,
   parsePersonalization,
@@ -43,11 +44,19 @@ import type { CanvasService } from '../canvas/service.ts'
 import type { CloudAccount } from '../cloud/account.ts'
 import { stageSnapshot } from './files.ts'
 
+/** 浏览与使用分开判定。未提供相应宿主功能时，不读取本机安装目录或配置。 */
+export function supportsSquareKind(kind: SquareKind): boolean {
+  const features = deviceFeatures(process.platform)
+  if (kind === 'plugin' || kind === 'mcp') return features.extensions
+  if (kind === 'pet') return features.pet
+  return true
+}
+
 export type InstallableKind = Exclude<SquareKind, 'work'>
 
 export type InstallResult =
   | { ok: true; message: string /** 导入的画布文件，工作区相对路径。 */; canvas?: string }
-  | { ok: false; status: 409 | 422; error: string }
+  | { ok: false; status: 403 | 409 | 422; error: string }
 
 export interface InstallContext {
   account: CloudAccount
@@ -215,6 +224,8 @@ export function installSquareItem(
   if (!isInstallable(detail.kind)) {
     return Promise.resolve({ ok: false, status: 422, error: `${detail.kind} 类型的条目不能安装` })
   }
+  if (!supportsSquareKind(detail.kind))
+    return Promise.resolve({ ok: false, status: 403, error: '当前设备不支持此操作' })
   return INSTALLERS[detail.kind](detail, ctx, opts)
 }
 
@@ -222,7 +233,7 @@ type InstalledNames = (workspaceRoot: string) => Promise<ReadonlySet<string>>
 
 export type UninstallResult =
   | { ok: true; message: string }
-  | { ok: false; status: 404 | 422; error: string }
+  | { ok: false; status: 403 | 404 | 422; error: string }
 
 /**
  * 本机已有项的删除，按类型。各项与 `INSTALLED` 读取同一处：界面显示为已安装的条目，卸载的就是该项。
@@ -257,6 +268,8 @@ export function uninstallSquareItem(
   card: SquareCard,
   workspaceRoot: string,
 ): Promise<UninstallResult> {
+  if (!supportsSquareKind(card.kind))
+    return Promise.resolve({ ok: false, status: 403, error: '当前设备不支持此操作' })
   if (!isSquareNamedKind(card.kind) || !card.installName) {
     return Promise.resolve({ ok: false, status: 422, error: `${card.kind} 类型的条目不能卸载` })
   }
@@ -291,7 +304,10 @@ export async function markInstalled<T extends SquareCard>(
     cards.map(async (card) => {
       const name = card.installName
       const installed =
-        name !== null && isSquareNamedKind(card.kind) && (await namesOf(card.kind)).has(name)
+        name !== null &&
+        isSquareNamedKind(card.kind) &&
+        supportsSquareKind(card.kind) &&
+        (await namesOf(card.kind)).has(name)
       return { ...card, installed }
     }),
   )

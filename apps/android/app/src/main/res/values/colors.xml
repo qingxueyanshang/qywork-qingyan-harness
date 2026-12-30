@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 与网页首屏的亮色缺省值一致，页面加载前后底色不变。 -->
+<resources>
+    <color name="surface">#FFFFFF</color>
+    <color name="on_surface">#1C1C1E</color>
+    <color name="launcher">#1F1F23</color>
+</resources>

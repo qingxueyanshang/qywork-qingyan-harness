@@ -68,6 +68,30 @@ test('不弹出按桌面版本编写的本版说明', async () => {
   expect(requests.filter((r) => r.path.includes('release-notes'))).toEqual([])
 })
 
+test('同版本补丁与界面修订分别显示，跨产品版本仍提示新版本', async () => {
+  const { installedVersion, updatePresentation } = await import('./app-update.ts')
+  const value = {
+    ...snapshot,
+    currentBuild: 14,
+    revision: 2,
+    version: snapshot.currentVersion,
+    channel: 'preview',
+    kind: 'patch',
+    build: 15,
+    stage: 'available',
+  } as const
+  expect(installedVersion(value)).toBe('1.0.0 · 构建 14 · 界面 2')
+  expect(updatePresentation(value).text).toBe('发现补丁 15')
+  expect(updatePresentation({ ...value, version: '1.1.0' }).text).toBe('发现新版本 1.1.0')
+  expect(
+    updatePresentation({ ...value, kind: 'web', availableRevision: 3, stage: 'ready' }),
+  ).toMatchObject({
+    text: '界面补丁 3 已下载',
+    label: '应用补丁',
+    action: 'install',
+  })
+})
+
 test('下载完成后的操作名称不承诺重启', async () => {
   const { updatePresentation } = await import('./app-update.ts')
   expect(updatePresentation({ ...snapshot, stage: 'ready' })).toMatchObject({

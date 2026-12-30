@@ -10,6 +10,7 @@ import {
 } from '../../lib/store/index.ts'
 import { AttachmentThumb } from '../AttachmentThumb.tsx'
 import { IconChevron } from '../Icons.tsx'
+import { tipOnLongPress } from '../Tooltip.tsx'
 
 /** 用户消息行。 */
 export function UserRow(props: { id: string; item: TranscriptItem }) {
@@ -25,15 +26,16 @@ export function UserRow(props: { id: string; item: TranscriptItem }) {
                 <Show
                   when={canSaveHere()}
                   fallback={
-                    <span class="attach-chip" data-tip={a.path}>
+                    <span class="attach-chip" data-tip={a.name}>
                       <AttachmentThumb path={a.path} name={a.name} box={44} />
-                      <span class="truncate">{a.name}</span>
+                      <span class="attach-name truncate">{a.name}</span>
                     </span>
                   }
                 >
                   <button
                     class="attach-chip"
                     type="button"
+                    ref={tipOnLongPress}
                     aria-label={`另存为 ${a.name}`}
                     data-tip={`另存为 ${a.name}`}
                     onClick={() => {
@@ -48,7 +50,7 @@ export function UserRow(props: { id: string; item: TranscriptItem }) {
                     }}
                   >
                     <AttachmentThumb path={a.path} name={a.name} box={44} />
-                    <span class="truncate">{a.name}</span>
+                    <span class="attach-name truncate">{a.name}</span>
                   </button>
                 </Show>
               )}

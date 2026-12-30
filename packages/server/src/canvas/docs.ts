@@ -1,16 +1,16 @@
 /**
  * 画布文档的读取与写入：对 `*.canvas.json` 的写入只经由本类执行，生成、导出与素材都经它读写文档。
  *
- * - 写入次序：同一个画布文件的修改串行执行（读 → 应用 → 写 `.part` → 改名前复读 → 改名）。队列与提交是私有的，
+ * - 写入次序：同一个画布文件的修改串行执行（读取 → 应用 → 核对原件并写入）。队列与提交是私有的，
  *   新的写入方式加在本类中，不要在本类之外另行写入画布文件。
- * - 本服务之外还有其他写入者（Agent 的 `write_file`、CLI 会话、外部编辑器），因此改名前再读取一次：
+ * - 本服务之外还有其他写入者（Agent 的 `write_file`、CLI 会话、外部编辑器），因此改名前复读，授权目录由宿主核对原件哈希：
  *   字节已变化时在新内容上重新应用，不覆盖其他写入者的改动。
  */
 
 import { createHash } from 'node:crypto'
-import { copyFile, mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, relative } from 'node:path'
-import { isOutsideRelative, mediaDurationOfFile } from '@qywork/agent'
+import { isOutsideRelative, mediaDurationOfFile, movieMetadataOfFile } from '@qywork/agent'
 import { type MediaModelSpec, validateMediaCall } from '@qywork/ai'
 import {
   type AgentEvent,
@@ -54,10 +54,11 @@ import {
   toPosixPath,
   validateCanvas,
 } from '@qywork/core'
-import { renameWithRetry, resolveInWorkspace, resolveWritablePath } from '@qywork/tools'
+import { renameWithRetry, resolveInWorkspace, resolveWritablePath, treeFs } from '@qywork/tools'
 import { findByName } from '../files.ts'
 import { mediaSizeOf } from '../media-size.ts'
 import { agentView, checkActiveParams, prepareAgentOps } from './agent-ops.ts'
+import { createDocument, fileInfo, readTextFile } from './files.ts'
 import { type CanvasStates, keyOf } from './states.ts'
 
 /** 画布文件的后缀。文件树按它把文件交给画布页签打开。 */
@@ -80,8 +81,8 @@ export interface CanvasIo {
   rename(from: string, to: string): Promise<void>
 }
 
-const NODE_IO: CanvasIo = {
-  readFile: (path) => readFile(path, 'utf8'),
+const DEFAULT_IO: CanvasIo = {
+  readFile: readTextFile,
   writeFile: (path, text) => writeFile(path, text, 'utf8'),
   rename: renameWithRetry,
 }
@@ -161,7 +162,7 @@ export class CanvasDocs {
     private readonly deps: CanvasDocsDeps,
     private readonly states: CanvasStates,
   ) {
-    this.io = { ...NODE_IO, ...deps.io }
+    this.io = { ...DEFAULT_IO, ...deps.io }
   }
 
   /** 画布文件的绝对路径。不在工作区中、不存在或不是画布文件时，均按参数错误返回 422 / 404。 */
@@ -169,7 +170,8 @@ export class CanvasDocs {
     if (!path.endsWith(CANVAS_SUFFIX)) throw new CanvasFailure(`${path} 不是画布文件`, 422)
     try {
       return await resolveInWorkspace(workspaceRoot, path, { mustExist: true, literal: true })
-    } catch {
+    } catch (err) {
+      if (treeFs.owns(workspaceRoot) && (err as NodeJS.ErrnoException).code) throw err
       throw new CanvasFailure(`${path} 不存在或不在当前项目中`, 404)
     }
   }
@@ -189,9 +191,8 @@ export class CanvasDocs {
         literal: true,
         followFinalSymlink: false,
       })
-      await mkdir(dirname(abs), { recursive: true })
       try {
-        await writeFile(abs, serializeCanvas(emptyCanvas()), { flag: 'wx' })
+        await createDocument(abs, serializeCanvas(emptyCanvas()))
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
           if (opts.path !== undefined)
@@ -221,18 +222,33 @@ export class CanvasDocs {
         .replace(/[\\/:*?"<>|\p{Cc}]+/gu, '-')
         .trim()
         .slice(0, 60) || 'canvas'
+    const tree = treeFs.owns(workspaceRoot)
     let folder = base
-    for (let n = 2; await stat(join(workspaceRoot, folder)).catch(() => null); n++) {
-      folder = `${base}-${n}`
+    let root: string
+    for (let n = 2; ; n++) {
+      root = await resolveWritablePath(workspaceRoot, folder, {
+        literal: true,
+        followFinalSymlink: false,
+      })
+      try {
+        if (tree) await treeFs.mkdir(root)
+        else await mkdir(root)
+        break
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
+        folder = `${base}-${n}`
+      }
     }
-    const root = await resolveWritablePath(workspaceRoot, folder, { literal: true })
     try {
       for (const f of files) {
-        const dest = await resolveWritablePath(workspaceRoot, `${folder}/${f.path}`, {
-          literal: true,
-        })
-        await mkdir(dirname(dest), { recursive: true })
-        await copyFile(f.source, dest)
+        const dest = await resolveWritablePath(root, f.path, { literal: true })
+        if (tree) {
+          await treeFs.mkdir(dirname(dest), true)
+          await treeFs.write(dest, await readFile(f.source))
+        } else {
+          await mkdir(dirname(dest), { recursive: true })
+          await copyFile(f.source, dest)
+        }
       }
       const doc = build(folder)
       const problem = validateCanvas(doc)
@@ -241,13 +257,13 @@ export class CanvasDocs {
         literal: true,
         followFinalSymlink: false,
       })
-      await mkdir(dirname(abs), { recursive: true })
-      await writeFile(abs, serializeCanvas(doc), { flag: 'wx' })
+      await createDocument(abs, serializeCanvas(doc))
       const path = await this.relativeTo(workspaceRoot, abs)
       this.changed(workspaceRoot, path)
       return path
     } catch (err) {
-      await rm(root, { recursive: true, force: true })
+      if (tree) await treeFs.remove(root)
+      else await rm(root, { recursive: true, force: true })
       throw err
     }
   }
@@ -258,7 +274,7 @@ export class CanvasDocs {
     record: string,
   ): Promise<(CanvasTaskInfo & { taskId: string }) | null> {
     try {
-      const r = JSON.parse(await readFile(join(root, record), 'utf8')) as Record<string, unknown>
+      const r = JSON.parse(await readTextFile(join(root, record))) as Record<string, unknown>
       const { taskId, provider, model, output } = r
       return typeof taskId === 'string' &&
         typeof provider === 'string' &&
@@ -409,7 +425,7 @@ export class CanvasDocs {
       const path = source && textPathOf(source)
       if (!source || !path) continue
       if (!cache.has(path)) {
-        cache.set(path, await readFile(join(root, path), 'utf8').catch(() => null))
+        cache.set(path, await readTextFile(join(root, path)).catch(() => null))
       }
       const text = cache.get(path)
       if (typeof text === 'string') texts.set(source.id, text)
@@ -465,7 +481,7 @@ export class CanvasDocs {
     }
     await Promise.all(
       [...textPaths].map(async (p) => {
-        read.set(p, await readFile(join(workspaceRoot, p), 'utf8').catch(() => null))
+        read.set(p, await readTextFile(join(workspaceRoot, p)).catch(() => null))
       }),
     )
     const { revisions, sizes } = await this.revisionsOf(workspaceRoot, doc)
@@ -482,22 +498,22 @@ export class CanvasDocs {
         const texts = (settings ? settings.acceptsPrompt : isTextCard(node))
           ? await this.textsOf(workspaceRoot, doc, node.id, read)
           : null
-        const [state, nodeTasks] = await Promise.all([
-          this.states.stateOf(
-            workspaceRoot,
-            canvasKey,
-            node,
-            lastRuns.get(node.id),
-            newest.get(node.id),
-          ),
+        const state = this.states.stateOf(
+          workspaceRoot,
+          canvasKey,
+          node,
+          sizes,
+          lastRuns.get(node.id),
+          newest.get(node.id),
+        )
+        const nodeTasks =
           node.type === 'generate'
-            ? Promise.all(
+            ? await Promise.all(
                 node.versions
                   .filter((v) => v.path.endsWith(TASK_SUFFIX))
                   .map(async (v) => [v.id, await this.readTask(workspaceRoot, v.path)] as const),
               )
-            : [],
-        ])
+            : []
         const style = settings?.style ?? {}
         const required = settings?.spec?.inputs.requiredMentions
         const broken = texts ? textReferenceProblems(doc, node.id, texts) : []
@@ -553,7 +569,7 @@ export class CanvasDocs {
         shown
           .filter((p) => canvasFileKind(p) === 'art')
           .map(async (page) => {
-            const html = await readFile(join(workspaceRoot, page), 'utf8').catch(() => '')
+            const html = await readTextFile(join(workspaceRoot, page)).catch(() => '')
             const refs = artMediaRefs(html).flatMap((ref) => resolveArtRef(page, ref) ?? [])
             return [page, refs] as const
           }),
@@ -562,9 +578,9 @@ export class CanvasDocs {
     const revisions: Record<string, string> = Object.fromEntries(
       await Promise.all(
         [...new Set([...shown, ...[...media.values()].flat()])].map(async (p) => {
-          const s = await stat(join(workspaceRoot, p)).catch(() => null)
-          if (s?.isFile()) sizes.set(p, s.size)
-          return [p, s?.isFile() ? String(s.mtimeMs) : ''] as const
+          const s = await fileInfo(join(workspaceRoot, p)).catch(() => null)
+          if (s) sizes.set(p, s.size)
+          return [p, s ? String(s.mtimeMs) : ''] as const
         }),
       ),
     )
@@ -728,7 +744,7 @@ export class CanvasDocs {
   }
 
   /**
-   * 读取 → 应用 → 写 `.part` → 改名前复读 → 改名。应用前后字节相同时不写入、不发送通知。
+   * 应用前后字节相同时不写入、不发送通知。原件变化时重新应用。
    * 前后两份均按规范化文本记录，供撤销恢复。
    */
   private async commit(
@@ -744,13 +760,23 @@ export class CanvasDocs {
       const was = this.remember(abs, serializeCanvas(current))
       const text = serializeCanvas(r.doc)
       if (text === before) return { ...r, step: { before: was, after: was } }
-      const part = `${abs}.part`
-      try {
-        await this.io.writeFile(part, text)
-        if ((await this.readText(abs)) !== before) continue
-        await this.io.rename(part, abs)
-      } finally {
-        await rm(part, { force: true })
+      if (treeFs.owns(abs)) {
+        // 核对原件的完整哈希，不能用规范化后的撤销指纹代替。
+        try {
+          await treeFs.write(abs, text, createHash('sha256').update(before).digest('hex'))
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === 'ESTALE') continue
+          throw err
+        }
+      } else {
+        const part = `${abs}.part`
+        try {
+          await this.io.writeFile(part, text)
+          if ((await this.readText(abs)) !== before) continue
+          await this.io.rename(part, abs)
+        } finally {
+          await rm(part, { force: true })
+        }
       }
       const after = this.remember(abs, text)
       this.changed(workspaceRoot, await this.relativeTo(workspaceRoot, abs), after)
@@ -801,7 +827,10 @@ export class CanvasDocs {
   private async normalizeClip(workspaceRoot: string, clip: CanvasClip): Promise<CanvasClip> {
     const abs = await this.existingFile(workspaceRoot, clip.path)
     const path = await this.relativeTo(workspaceRoot, abs)
-    const duration = mediaDurationOfFile(abs)
+    // 授权目录的交接文件只有随机文件名，不能依赖它的扩展名判断视频类型。
+    const duration = treeFs.owns(abs)
+      ? await treeFs.withFile(abs, async (local) => movieMetadataOfFile(local)?.duration ?? null)
+      : mediaDurationOfFile(abs)
     // 容差为一帧：界面按播放器读取的时长裁剪，与 `mvhd` 的取整值可能相差数毫秒。
     if (duration !== null && clip.out > duration + 1 / 30) {
       throw new CanvasFailure(
@@ -813,18 +842,23 @@ export class CanvasDocs {
   }
 
   private async existingFile(workspaceRoot: string, path: string): Promise<string> {
-    let abs: string
     try {
-      abs = await resolveInWorkspace(workspaceRoot, path, { mustExist: true, literal: true })
-    } catch {
+      const abs = await resolveInWorkspace(workspaceRoot, path, { literal: true })
+      if (!(await fileInfo(abs))) throw new CanvasFailure(`${path} 不是文件`, 422)
+      return abs
+    } catch (err) {
+      if (err instanceof CanvasFailure) throw err
+      const code = (err as NodeJS.ErrnoException).code
+      if (treeFs.owns(workspaceRoot) && code && code !== 'ENOENT') throw err
       throw new CanvasFailure(`${path} 不存在或不在当前项目中`, 422)
     }
-    if (!(await stat(abs)).isFile()) throw new CanvasFailure(`${path} 不是文件`, 422)
-    return abs
   }
 
   async relativeTo(workspaceRoot: string, abs: string): Promise<string> {
-    const rel = relative(await realpath(workspaceRoot), abs)
+    const rel = relative(
+      treeFs.owns(workspaceRoot) ? workspaceRoot : await realpath(workspaceRoot),
+      abs,
+    )
     if (!rel || isOutsideRelative(rel)) {
       throw new CanvasFailure(`${abs} 不在工作区中，画布只引用工作区中的文件`, 422)
     }

@@ -568,6 +568,18 @@ button.overview-row:hover {
   flex: 1;
   min-height: 0;
 }
+/* 电脑浏览器画面和隔离页面均占满 HTML 预览区。 */
+.html-preview {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.html-file-frame {
+  display: block;
+  width: 100%;
+  border: none;
+}
 /* 宽屏面板放大时，底部中间是输入框的触发条（`composer.css` 的 `.composer-reveal`，72 × 24 像素、距底 2 像素）。
    原生子视图绘制在全部 DOM 之上，覆盖该处时触发条不可见也无法悬停，因此整页让出这段高度，
    网页下方的错误提示随之上移，不与触发条重叠。 */
@@ -728,13 +740,6 @@ button.overview-row:hover {
   margin: 0;
   font-size: var(--fs-sm);
   color: var(--text-secondary);
-}
-/* 文件页的 HTML 预览：工具栏与网页的占位区域。网页由宿主摆放，理由同 `.web-view`。 */
-.html-preview {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
 }
 .html-preview-view {
   flex: 1;

@@ -1,7 +1,12 @@
 import type { UpdatePreferences } from '@qywork/core'
 import { createResource, Show } from 'solid-js'
 import { sessionSignal } from '../../lib/session.ts'
-import { actOnUpdate, appUpdate, updatePresentation } from '../../lib/store/app-update.ts'
+import {
+  actOnUpdate,
+  appUpdate,
+  installedVersion,
+  updatePresentation,
+} from '../../lib/store/app-update.ts'
 import { homeClient, isRemoteWorkspace } from '../../lib/store/devices.ts'
 import {
   loadServerConfig,
@@ -62,9 +67,9 @@ export function UpdateSettings() {
           <section class="settings-block app-update-section" aria-label="更新">
             <div class="settings-block-head app-update-heading">
               <h3>更新</h3>
-              <div class="app-update-version" data-tip="当前版本与运行方式">
-                <span>{value().currentVersion}</span>
-                <span>{MODES[value().mode]}</span>
+              <div class="app-update-version" data-tip={installedVersion(value())}>
+                <span class="truncate">{installedVersion(value())}</span>
+                <span>{value().channel === 'preview' ? '内测版' : MODES[value().mode]}</span>
               </div>
             </div>
             <Show

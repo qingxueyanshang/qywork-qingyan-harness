@@ -7,11 +7,14 @@ type Anchor = { line: number; text: string }
 type Selection = { version: string; lines: Map<number, string> }
 type Batches = Map<number, Map<string, Selection>>
 
-function version(s: Stats): string {
+// 授权目录只报告文件大小和修改时间，读取时仍按命中行正文核对定位。
+type Stamp = Pick<Stats, 'size' | 'mtimeMs'> & Partial<Pick<Stats, 'dev' | 'ino' | 'ctimeMs'>>
+
+function version(s: Stamp): string {
   return [s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs].join(':')
 }
 
-export function offerSearchLines(ctx: ToolContext, path: string, lines: Anchor[], s: Stats) {
+export function offerSearchLines(ctx: ToolContext, path: string, lines: Anchor[], s: Stamp) {
   const turn = batchSequence(ctx.state)
   if (turn === undefined) return
   const batches: Batches = (ctx.state.get(KEY) as Batches | undefined) ?? new Map()
@@ -27,7 +30,7 @@ export function offerSearchLines(ctx: ToolContext, path: string, lines: Anchor[]
   batch.set(path, selected)
 }
 
-export function previousSearchLines(ctx: ToolContext, path: string, s: Stats): Anchor[] {
+export function previousSearchLines(ctx: ToolContext, path: string, s: Stamp): Anchor[] {
   const turn = batchSequence(ctx.state)
   const found =
     turn === undefined

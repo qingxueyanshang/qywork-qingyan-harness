@@ -273,8 +273,18 @@ describe('连续执行多轮', () => {
       ok(textTurn('修好了，测试全绿。')),
     ]
 
-    const set = setGoal(cv, '把 calc 修好，跑到测试全绿', deps())
-    expect(set.ok).toBe(true)
+    await handleCommand(
+      {
+        type: 'goal.set',
+        conversationId: cv,
+        objective: '把 calc 修好，跑到测试全绿',
+        entry: 'android-web',
+      },
+      {
+        ...deps(),
+        ws: { data: { authed: true, remoteClient: true } } as never,
+      },
+    )
     await waitFor((e) => e.type === 'goal' && e.goal?.status === 'active')
 
     const done = await waitFor((e) => e.type === 'goal' && e.goal?.status === 'completed')
@@ -287,6 +297,7 @@ describe('连续执行多轮', () => {
     expect(goal?.objective).toContain('把 calc 修好')
     // 两轮共三个请求（第一轮一个，第二轮为工具调用与收尾）。不应存在第三轮。
     expect(bodies).toHaveLength(3)
+    expect(bodies.every((body) => body.includes('操作端：Android 网页（远程接入）'))).toBe(true)
     expect(runs.armedOf(cv)).toBeNull()
   }, 20_000)
 
@@ -695,14 +706,18 @@ describe('目标指令', () => {
     ]
     const sock = socket()
 
-    await handleCommand({ type: 'goal.resume', conversationId: cv } as never, {
-      ...deps(),
-      ws: sock.ws,
-    })
+    await handleCommand(
+      { type: 'goal.resume', conversationId: cv, entry: 'desktop' },
+      {
+        ...deps(),
+        ws: sock.ws,
+      },
+    )
     await waitFor((e) => e.type === 'goal' && e.goal?.status === 'completed')
     await idle(cv)
     expect(sock.sent).toHaveLength(0)
     expect(bodies[0]).toContain('慢慢做这件事')
+    expect(bodies[0]).toContain('操作端：桌面客户端（本机接入）')
   }, 20_000)
 })
 

@@ -23,7 +23,7 @@ import {
   hiddenPath,
   skillText,
 } from './cloud-skills/source.ts'
-import { fitBudget, type Scan, startScan, walkFiles } from './files/scan.ts'
+import { fileInfo, fitBudget, type Scan, startScan, walkFiles } from './files/scan.ts'
 import { offerSearchLines } from './files/search-handoff.ts'
 import {
   type GrepHit,
@@ -43,6 +43,7 @@ import {
   pathKey,
   SearchPage,
 } from './files/search-page.ts'
+import { treeFs } from './files/tree-fs.ts'
 import { displayPath, hiddenInScan, IGNORED_DIRS, resolveInWorkspace, rootsOf } from './paths.ts'
 import { collectProcess } from './process/collect.ts'
 import { redactSecrets, type SecretSet } from './secrets.ts'
@@ -162,7 +163,7 @@ async function deliverGrep(
       const abs = await resolveInWorkspace(rootsOf(ctx), path, { mustExist: true }).catch(
         () => null,
       )
-      const info = abs ? await stat(abs).catch(() => null) : null
+      const info = abs ? await fileInfo(abs).catch(() => null) : null
       if (abs && info?.isFile()) offerSearchLines(ctx, abs, lines, info)
     }
   }
@@ -236,7 +237,7 @@ export const globTool: ToolSpec = {
     if (cloud) return 'status' in cloud ? cloud : globCloud(ctx, cloud, args)
     const roots = rootsOf(ctx)
     const root = await resolveInWorkspace(roots, String(args.path ?? '.'), { mustExist: true })
-    if (!(await stat(root)).isDirectory()) {
+    if (!(await fileInfo(root)).isDirectory()) {
       return {
         status: 'failure',
         message: `${String(args.path)} 不是目录，path 应为搜索起点目录`,
@@ -254,16 +255,17 @@ export const globTool: ToolSpec = {
       const start = plan.base
         ? await resolveInWorkspace(roots, resolve(root, plan.base), { literal: true })
         : root
+      const tree = treeFs.owns(start)
       for await (const file of walkFiles(start, scan, plan.descend)) {
         if (file.link || !plan.accept(file.rel, file.name)) continue
-        const real = await realpath(file.abs).catch(() => null)
+        const real = tree ? file.abs : await realpath(file.abs).catch(() => null)
         if (real === null) {
           scan.skip()
           continue
         }
         if (isOutsideRelative(relative(start, real)) || (await hiddenInScan(roots, real))) continue
-        const info = await stat(real).catch(() => null)
-        if (!info) {
+        const mtimeMs = file.mtimeMs ?? (await fileInfo(real).catch(() => null))?.mtimeMs
+        if (mtimeMs === undefined) {
           scan.skip()
           continue
         }
@@ -272,7 +274,7 @@ export const globTool: ToolSpec = {
         page.add(
           [
             clueMatches(shown, options.hints).filter(Boolean).length,
-            info.mtimeMs,
+            mtimeMs,
             pathKey(path, secrets),
             0,
           ],
@@ -397,7 +399,8 @@ export const grepTool: ToolSpec = {
       context,
     ])
     if (!options) return invalidPage()
-    const info = await stat(target)
+    const info = await fileInfo(target)
+    const tree = treeFs.owns(target)
     const isDir = info.isDirectory()
     if (!isDir && !info.isFile())
       return {
@@ -419,7 +422,7 @@ export const grepTool: ToolSpec = {
         args.context == null,
       )
     const allowed = async (abs: string) => {
-      const real = await realpath(abs).catch(() => null)
+      const real = tree ? abs : await realpath(abs).catch(() => null)
       if (real === null) {
         scan.skip()
         return false
@@ -428,17 +431,20 @@ export const grepTool: ToolSpec = {
       if (isDir ? isOutsideRelative(rel) : rel !== '') return false
       return !(await hiddenInScan(roots, real))
     }
-    const viaRg = await runRipgrep(
-      cwd,
-      needle,
-      pattern,
-      ci,
-      fileGlob,
-      Math.max(context, options.hints.length ? MAX_CONTEXT : args.context == null ? 2 : 0),
-      scan,
-      allowed,
-      windowFor,
-    )
+    // rg 只能访问本机目录，授权目录的文件由宿主逐个提供。
+    const viaRg =
+      !tree &&
+      (await runRipgrep(
+        cwd,
+        needle,
+        pattern,
+        ci,
+        fileGlob,
+        Math.max(context, options.hints.length ? MAX_CONTEXT : args.context == null ? 2 : 0),
+        scan,
+        allowed,
+        windowFor,
+      ))
     ctx.signal.throwIfAborted()
     // 单纯枚举行没有定位意义：保留所有搜索结果，但不要将其伪装成下一次读取的候选位置。
     const locate = options.hints.length > 0 || !['^', '$', '.*', '^.*$'].includes(pattern)
@@ -460,6 +466,17 @@ export const grepTool: ToolSpec = {
       if (!scan.next()) return
       if (globMatcher && !globMatcher.match(fileGlob?.includes('/') ? rel : basename(abs))) return
       if (!(await allowed(abs))) return
+      if (tree) {
+        try {
+          await treeFs.withFile(abs, (file) => grepFile(file, re, windowFor(abs), scan))
+        } catch (err) {
+          scan.signal.throwIfAborted()
+          const code = (err as NodeJS.ErrnoException).code
+          if (code === 'EACCES' || code === 'EPERM') throw err
+          scan.skip()
+        }
+        return
+      }
       const stats = await stat(abs).catch(() => null)
       if (!stats) {
         scan.skip()
