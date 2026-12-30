@@ -7,7 +7,7 @@ import { ProviderError } from '../errors.ts'
 import { buildAdapter } from '../factory.ts'
 import { REQUEST_FIELDS } from '../request-fields.ts'
 import type { ChatRequest, ProviderEvent, WireMessage } from '../types.ts'
-import { applyUsage, geminiBaseUrl } from './gemini.ts'
+import { applyUsage, buildContents, geminiBaseUrl } from './gemini.ts'
 
 const KIND = 'gemini_generate_content'
 const model = 'gemini-4-carbon'
@@ -463,6 +463,22 @@ describe('Gemini 原生协议', () => {
         ])
       },
     )
+  })
+
+  test('同一轮中失败和成功的工具分别使用 error 和 output 字段', () => {
+    const [_, results] = buildContents([
+      {
+        role: 'assistant',
+        content: '',
+        toolCalls: ['a', 'b'].map((id) => ({ id, name: 'peek', arguments: {} })),
+      },
+      { role: 'tool', toolCallId: 'a', content: '拒绝', toolFailed: true },
+      { role: 'tool', toolCallId: 'b', content: '错误日志' },
+    ])
+    expect(results?.parts).toEqual([
+      { functionResponse: { id: 'a', name: 'peek', response: { error: '拒绝' } } },
+      { functionResponse: { id: 'b', name: 'peek', response: { output: '错误日志' } } },
+    ])
   })
 
   test('输出上限截断优先于工具调用', async () => {

@@ -3,7 +3,7 @@
  * 并为每批记录一条进展证据。
  */
 
-import type { WireToolCall } from '@qywork/ai'
+import type { WireMessage, WireToolCall } from '@qywork/ai'
 import type { AgentEvent, RunId, ToolOutcomeWire } from '@qywork/core'
 import { recordAddress } from '../compaction.ts'
 import { COMPACTION_HARD_CAP_TOKENS, openBatchBudget, tailRetain } from '../delivery.ts'
@@ -21,7 +21,7 @@ import {
   type ToolRegistry,
 } from '../registry.ts'
 import { compactBeforeTools } from './compact.ts'
-import { softLimit, toolMessageContent } from './request.ts'
+import { softLimit, toolReceipt } from './request.ts'
 import { type LoopHost, type RunState, type TurnState, untilAborted } from './run-state.ts'
 
 /**
@@ -85,38 +85,45 @@ export async function* executeCalls(
    * 对应 id 的 tool 结果，缺少时下一轮请求返回 400。因此照常追加一条失败结果，
    * 模型据此改用实际存在的工具或重新发送完整参数。
    */
-  // 本批（一次 provider 决策）的逐调用证据，波次全部结束后聚合成一条。
+  // 被拒的调用没有工具步骤。回执和进展证据均以模型原始下标为准，不按裁决先后排列。
   const batchEvidence: {
-    callIndex: number
+    receipt: WireMessage
     cycle: string
     rejected?: boolean
     noProgress: boolean
   }[] = []
 
+  const known: WireToolCall[] = []
+  const originalIndexes: number[] = []
   for (const [callIndex, c] of calls.entries()) {
-    const rejection = !registry.has(c.name)
+    const registered = registry.has(c.name)
+    const rejection = !registered
       ? `工具 ${c.name} 未注册。只能调用工具表中已注册的工具。`
       : c.argumentsError !== undefined
         ? `参数不是 JSON 对象，未执行：${c.argumentsError}。请重新发送完整的 JSON 对象参数。`
         : null
-    if (rejection === null) continue
+    if (rejection === null) {
+      known.push(c)
+      originalIndexes.push(callIndex)
+      continue
+    }
     const outcome: ToolOutcome = {
       status: 'failure',
       executed: false,
       message: rejection,
+      errorKind: registered ? 'invalid_tool_arguments' : 'unregistered_tool_call',
     }
-    transcript.push({
-      role: 'tool',
-      toolCallId: c.id,
-      content: toolMessageContent(c.name, outcome),
-      _group: 'executionRecords',
-      _batch: requestId,
-    })
-    batchEvidence.push({
-      callIndex,
+    batchEvidence[callIndex] = {
+      receipt: {
+        role: 'tool',
+        toolCallId: c.id,
+        ...toolReceipt(c.name, outcome),
+        _group: 'executionRecords',
+        _batch: requestId,
+      },
       cycle: cycleFingerprint(c.name, c.arguments, outcome),
       noProgress: true,
-    })
+    }
   }
 
   /*
@@ -125,14 +132,7 @@ export async function* executeCalls(
    * 上方被拦截调用的证据按原始下标记录，混用会使含被拦截调用的
    * 批次聚合顺序偏离原顺序。
    */
-  const known: WireToolCall[] = []
-  const originalIndexes: number[] = []
-  calls.forEach((c, i) => {
-    if (!registry.has(c.name) || c.argumentsError !== undefined) return
-    known.push(c)
-    originalIndexes.push(i)
-  })
-  const waves = planWaves(known, registry)
+  const waves = planWaves(known, registry, ctx.workspaceRoot)
   // 工具按波次通知，前置调用开始时界面尚未收到同批的控制动作。
   const firstControl = known.findIndex((call) => {
     const category = registry.get(call.name)!.category
@@ -257,24 +257,22 @@ export async function* executeCalls(
 
       // 工具结果必须原样返回给模型：这是不可改写的事实，
       // 装配层不得摘要、截断或改写措辞。由写入账本的记录生成，图像只带引用，理由见 `settleTool`。
-      transcript.push({
-        role: 'tool',
-        toolCallId: s.call.id,
-        content: toolMessageContent(s.call.name, recorded),
-        _group: 'executionRecords',
-        _batch: requestId,
-        _record: recordAddress(input.runId, s.stepId),
-      })
-
-      batchEvidence.push({
-        callIndex: originalIndexes[s.callIndex]!,
+      batchEvidence[originalIndexes[s.callIndex]!] = {
+        receipt: {
+          role: 'tool',
+          toolCallId: s.call.id,
+          ...toolReceipt(s.call.name, recorded),
+          _group: 'executionRecords',
+          _batch: requestId,
+          _record: recordAddress(input.runId, s.stepId),
+        },
         cycle: cycleFingerprint(s.call.name, s.call.arguments, s.outcome),
         rejected: rejectedArguments(s.outcome),
         noProgress: provablyNoEffect(
           resolvePermissionEffect(registry.get(s.call.name)!, s.call.arguments),
           s.outcome,
         ),
-      })
+      }
     }
   }
 
@@ -282,13 +280,12 @@ export async function* executeCalls(
    * 一次 provider 决策只记录一条进展证据：判定统计的是取得结果后仍作出
    * 相同决策的周期数，不是工具调用数。逐调用记录时，单次响应内的重复
    * 调用会在模型取得任何结果之前满足三次阈值并导致错误停止。
-   * 按 callIndex 排序，保证聚合顺序与 provider 原调用顺序一致。
    */
   if (batchEvidence.length) {
-    const ordered = [...batchEvidence].sort((a, b) => a.callIndex - b.callIndex)
-    const cycles = ordered.map((e) => e.cycle)
+    for (const entry of batchEvidence) transcript.push(entry.receipt)
+    const cycles = batchEvidence.map((e) => e.cycle)
     run.progress.push({
-      ...(ordered.every((e) => e.rejected) ? { rejected: new Set(cycles) } : {}),
+      ...(batchEvidence.every((e) => e.rejected) ? { rejected: new Set(cycles) } : {}),
       cycle: cycleFingerprint(
         'provider_batch',
         {},
@@ -297,7 +294,7 @@ export async function* executeCalls(
           data: cycles,
         },
       ),
-      noProgress: ordered.every((e) => e.noProgress),
+      noProgress: batchEvidence.every((e) => e.noProgress),
     })
   }
 
@@ -364,6 +361,7 @@ function withStep(
 export function planWaves(
   calls: WireToolCall[],
   registry: ToolRegistry,
+  workspaceRoot: string,
 ): { call: WireToolCall; callIndex: number }[][] {
   const waves: { call: WireToolCall; callIndex: number }[][] = []
   let current: { call: WireToolCall; callIndex: number }[] = []
@@ -383,7 +381,7 @@ export function planWaves(
       waves.push([{ call, callIndex }])
       return
     }
-    const keys = spec?.resourceKeys?.(call.arguments) ?? []
+    const keys = spec?.resourceKeys?.(call.arguments, workspaceRoot) ?? []
     // 资源冲突：同一个文件不能在同一波次中被两个调用访问。
     if (keys.some((k) => currentKeys.has(k))) flush()
     for (const k of keys) currentKeys.add(k)

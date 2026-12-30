@@ -276,8 +276,7 @@ export const deleteMemoryTool: ToolSpec = {
   summary: '删除一条长期记忆',
   targetExtractor: memoryTarget,
   permissionEffect: 'delete',
-  parallelSafe: true,
-  resourceKeys: (a) => [`memory:${String(a.key ?? '*')}`],
+  parallelSafe: false,
 
   async fn(args, ctx) {
     const key = requireKey(args)

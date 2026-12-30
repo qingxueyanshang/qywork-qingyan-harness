@@ -31,6 +31,7 @@ import {
 } from './office-worker.ts'
 import {
   displayPath,
+  fileResourceKeys,
   resolveInWorkspace,
   resolveWritablePath,
   rootsOf,
@@ -496,7 +497,7 @@ export const readOfficeTool: ToolSpec = {
   targetExtractor: (a) => (typeof a.path === 'string' ? a.path : null),
   permissionEffect: 'read',
   parallelSafe: true,
-  resourceKeys: (a) => (typeof a.path === 'string' ? [`file:${a.path}`] : []),
+  resourceKeys: fileResourceKeys,
   requires: [OfficePort],
   fn: withOffice(read),
 }

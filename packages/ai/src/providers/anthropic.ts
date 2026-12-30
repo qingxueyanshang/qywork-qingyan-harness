@@ -656,6 +656,7 @@ function buildMessages(
         : {
             type: 'tool_result',
             tool_use_id: m.toolCallId,
+            ...(m.toolFailed ? { is_error: true } : {}),
             content:
               typeof m.content === 'string' ? m.content : blocks.filter((b) => b.type !== 'image'),
           }

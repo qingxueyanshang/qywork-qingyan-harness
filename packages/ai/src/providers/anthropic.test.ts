@@ -445,7 +445,7 @@ describe('工具结果带图片', () => {
         ],
       },
       { role: 'tool', toolCallId: 'c_1', content: '甲' },
-      { role: 'tool', toolCallId: 'c_2', content: '乙' },
+      { role: 'tool', toolCallId: 'c_2', content: '乙', toolFailed: true },
     ])
     const messages = body.messages as { role: string; content: unknown }[]
     const toolTurns = messages.filter(
@@ -454,9 +454,10 @@ describe('工具结果带图片', () => {
         (m.content as { type?: string }[]).some((b) => b.type === 'tool_result'),
     )
     expect(toolTurns).toHaveLength(1)
-    expect((toolTurns[0]!.content as { tool_use_id?: string }[]).map((b) => b.tool_use_id)).toEqual(
-      ['c_1', 'c_2'],
-    )
+    expect(toolTurns[0]!.content).toEqual([
+      { type: 'tool_result', tool_use_id: 'c_1', content: '甲' },
+      { type: 'tool_result', tool_use_id: 'c_2', content: '乙', is_error: true },
+    ])
   })
 })
 

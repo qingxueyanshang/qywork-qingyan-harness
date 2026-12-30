@@ -42,7 +42,7 @@ import { MediaPort } from './generate/port.ts'
 import { shrinkImage } from './image.ts'
 import { OfficePort } from './office/port.ts'
 import { grabVideoFrame } from './office-worker.ts'
-import { resolveInWorkspace, rootsOf } from './paths.ts'
+import { fileResourceKeys, resolveInWorkspace, rootsOf } from './paths.ts'
 import { backgroundable } from './shell/detach.ts'
 
 function failure(message: string, errorKind?: string): ToolOutcome {
@@ -374,7 +374,8 @@ export const readCanvasTool: ToolSpec = {
   summary: '读取画布或列出工作区里的画布',
   targetExtractor: (a) => text(a.path) ?? null,
   permissionEffect: 'read',
-  parallelSafe: true,
+  parallelSafe: (args) => args.render === undefined,
+  resourceKeys: fileResourceKeys,
   requires: [CanvasPort],
   async fn(args, ctx) {
     const canvas = ctx.port(CanvasPort)

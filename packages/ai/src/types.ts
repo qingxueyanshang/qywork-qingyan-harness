@@ -178,6 +178,8 @@ export interface WireMessage {
   toolCalls?: WireToolCall[]
   /** role='tool' 时对应的调用 id。 */
   toolCallId?: string
+  /** 只由执行结果给出，支持原生错误标记的协议据此编码，不检查正文措辞。 */
+  toolFailed?: true
   /**
    * role='tool' 时，自这条结果起可以调用的工具的完整定义（`load_tool` 加载的按需工具）。
    * 由装配点在型号声明 `additionalTools` 时附带（`agent` 的 `attachLoadedTools`），Responses 适配器以

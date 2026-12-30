@@ -64,6 +64,7 @@ import { OfficePort } from './office/port.ts'
 import { readVideoFrames } from './office-worker.ts'
 import {
   displayPath,
+  fileResourceKeys,
   IGNORED_DIRS,
   resolveInWorkspace,
   resolveWritablePath,
@@ -535,7 +536,7 @@ export const readFileTool: ToolSpec = withSubject(
     permissionEffect: 'read',
     // 读操作互不干扰，可以并行；资源键使同一文件的读写不会进入同一批。
     parallelSafe: true,
-    resourceKeys: (a) => (typeof a.path === 'string' ? [`file:${a.path}`] : []),
+    resourceKeys: fileResourceKeys,
     async fn(args, ctx) {
       const parsed = parseReadRange(args)
       if ('status' in parsed) return parsed

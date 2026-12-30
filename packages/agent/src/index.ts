@@ -100,6 +100,7 @@ export {
   toolDefinitionsFor,
   toolMediaData,
   toolMessageContent,
+  toolReceipt,
   toolResultContent,
   type VideoDelivery,
   videoDelivery,

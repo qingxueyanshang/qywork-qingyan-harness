@@ -381,7 +381,7 @@ export function buildContents(messages: readonly WireMessage[]): GeminiContent[]
         functionResponse: {
           id: m.toolCallId,
           name: names.get(m.toolCallId ?? '') ?? '',
-          response: { output: split.text },
+          response: m.toolFailed ? { error: split.text } : { output: split.text },
         },
       })
       media.push(...split.media)

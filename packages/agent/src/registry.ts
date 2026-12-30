@@ -366,7 +366,7 @@ export interface ToolSpec {
    */
   parallelSafe?: boolean | ((args: Record<string, unknown>) => boolean)
   /** 本次调用涉及的资源键，用于同一波次内的冲突检测（同一文件不能并行写入）。 */
-  resourceKeys?: (args: Record<string, unknown>) => string[]
+  resourceKeys?: (args: Record<string, unknown>, workspaceRoot: string) => string[]
   /**
    * 能力大类。注册时必填：缺少即注册失败，不提供默认值。
    *

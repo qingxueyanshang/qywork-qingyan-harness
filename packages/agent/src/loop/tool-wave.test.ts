@@ -1128,6 +1128,59 @@ describe('注册表是工具的唯一权威', () => {
     expect(leading).toEqual([true, false, false, false, true, false, false])
   })
 
+  test('同批拒绝、执行失败和成功的回执按原调用编号逐项交付', async () => {
+    const registry = new ToolRegistry()
+    registry.register({ ...realSpec('peek'), parallelSafe: true })
+    registry.register({
+      ...realSpec('throws'),
+      parallelSafe: true,
+      async fn() {
+        throw new Error('测试异常')
+      },
+    })
+    const calls = [
+      call('peek'),
+      call('unknown'),
+      call('throws'),
+      { ...call('peek'), argumentsError: 'null' },
+      call('peek'),
+    ]
+    const inner = fakeAdapter([calls, null])
+    const receipts: WireMessage[] = []
+    const loop = new AgentLoop({
+      adapter: {
+        ...inner,
+        async *stream(req) {
+          receipts.push(...req.messages.filter((m) => m.role === 'tool'))
+          yield* inner.stream(req)
+        },
+      },
+      registry,
+      systemPrompt: 'sys',
+      persist: noopPersistence(),
+      makeToolContext: (runId) => baseCtx(runId),
+    })
+    const started = []
+    for await (const ev of loop.run({
+      compactPercent: 80,
+      runId: 'rn_order' as never,
+      history: [],
+      signal: new AbortController().signal,
+    })) {
+      if (ev.type === 'tool.started') started.push(ev.toolCallId)
+    }
+    expect(started).toEqual([calls[0]!.id, calls[2]!.id, calls[4]!.id])
+    expect(receipts.map((m) => m.toolCallId)).toEqual(calls.map((c) => c.id))
+    expect(receipts.map((m) => m.toolFailed ?? false)).toEqual([false, true, true, true, false])
+    expect(receipts.map((m) => JSON.parse(String(m.content)).error_kind)).toEqual([
+      undefined,
+      'unregistered_tool_call',
+      'tool_exception',
+      'invalid_tool_arguments',
+      undefined,
+    ])
+  })
+
   test('未注册调用不产生工具卡，也不产生 step', async () => {
     const registry = new ToolRegistry()
     registry.register(realSpec('read_thing'))
@@ -1402,7 +1455,7 @@ describe('波次规划', () => {
   )
   registry.register(spec('write', { permissionEffect: 'write' }))
   const shape = (calls: WireToolCall[]) =>
-    planWaves(calls, registry).map((w) => w.map((c) => c.callIndex))
+    planWaves(calls, registry, '/workspace').map((w) => w.map((c) => c.callIndex))
 
   test('连续的并行安全调用合并为一批，不安全的调用单独成批并分隔前后', () => {
     const calls = [

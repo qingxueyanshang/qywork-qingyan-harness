@@ -522,6 +522,13 @@ function decodeSafely(input: string): string {
   return cur.split(/[\\/]/).join(sep)
 }
 
+/** 仅用于执行分组，不代替工具内部的真实路径与权限检查。 */
+export function fileResourceKeys(args: Record<string, unknown>, workspaceRoot: string): string[] {
+  if (typeof args.path !== 'string') return []
+  const path = resolve(workspaceRoot, decodeSafely(args.path))
+  return [`file:${process.platform === 'win32' ? path.toLowerCase() : path}`]
+}
+
 /**
  * 工作区内**禁止写入**的路径。
  *

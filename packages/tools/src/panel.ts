@@ -111,6 +111,7 @@ export const openInPanelTool: ToolSpec = {
     typeof a.path === 'string' ? a.path : typeof a.workbench === 'string' ? a.workbench : null,
   permissionEffect: 'read',
   parallelSafe: true,
+  resourceKeys: () => ['panel:active'],
   async fn(args, ctx) {
     const path = typeof args.path === 'string' ? args.path.trim() : ''
     const workbench = typeof args.workbench === 'string' ? args.workbench.trim() : ''

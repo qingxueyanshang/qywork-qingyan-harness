@@ -83,7 +83,10 @@ export const readResourceTool: ToolSpec = {
   // 读取的是本进程自身落盘的内容，不访问工作区与网络，没有需要用户批准的副作用。
   permissionEffect: 'internal_control',
   parallelSafe: true,
-  resourceKeys: (a) => [`resource:${String(a.resource_id ?? '')}`],
+  // 已保存的正文不可变，不同查询和起点不共享读取位置。
+  resourceKeys: (a) => [
+    `resource:${JSON.stringify([String(a.resource_id ?? '').trim(), a.query ?? '', a.offset ?? 0])}`,
+  ],
 
   async fn(args, ctx) {
     const resourceId = String(args.resource_id ?? '').trim()

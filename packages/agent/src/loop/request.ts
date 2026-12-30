@@ -507,6 +507,16 @@ export function breakdownOf(
   return out
 }
 
+export function toolReceipt(
+  tool: string,
+  outcome: Parameters<typeof toolMessageContent>[1],
+): Pick<WireMessage, 'content' | 'toolFailed'> {
+  return {
+    content: toolMessageContent(tool, outcome),
+    ...(outcome.status === 'failure' ? { toolFailed: true } : {}),
+  }
+}
+
 /**
  * 工具执行结果的模型可见内容。实时 transcript（`tool-wave.ts`）与投影历史（`runtime/transcript.ts`）都由此生成，
  * 两侧逐字一致由同一个函数保证；不要在任何一侧另行构造信封。
@@ -520,6 +530,8 @@ export function toolMessageContent(
     status: string
     executed?: boolean
     message: string
+    errorKind?: string
+    resultState?: 'partial' | 'unknown'
     resources?: readonly { resourceId?: string }[]
     data?: Record<string, unknown>
   },
@@ -533,6 +545,10 @@ export function toolMessageContent(
       status: outcome.status,
       executed: outcome.executed,
       summary: outcome.message,
+      ...(outcome.status === 'failure' && outcome.errorKind
+        ? { error_kind: outcome.errorKind }
+        : {}),
+      ...(outcome.resultState ? { result_state: outcome.resultState } : {}),
       // 定位符作为独立的键，正文被收纳后仍可调用 `read_resource`。
       ...(resources.length ? { resources } : {}),
       // 图像字节只放入图像块，其他结果保留在信封中。

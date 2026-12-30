@@ -687,8 +687,9 @@ describe('历史装配', () => {
     const m2 = ask('继续')
     const history = await buildHistory(store, conv.id, m2, noAttachments)
     const result = history.find((m) => m.role === 'tool')
-    expect(result).toBeDefined()
+    expect(result?.toolFailed).toBe(true)
     expect(JSON.parse(String(result!.content))).toMatchObject({
+      error_kind: 'bad_request',
       tool: 'run_command',
       status: 'failure',
       executed: false,
@@ -749,7 +750,12 @@ describe('历史装配', () => {
     expect(JSON.stringify(history)).toContain('写入 a.ts')
     // 被中止的调用如实标为「可能已执行、结果未知」，不标为「未执行」。
     const unknown = history.find((m) => m.role === 'tool' && m.toolCallId === 'B')
-    expect(JSON.parse(String(unknown?.content)).executed).toBe(true)
+    expect(unknown?.toolFailed).toBe(true)
+    expect(JSON.parse(String(unknown?.content))).toMatchObject({
+      executed: true,
+      error_kind: 'interrupted',
+      result_state: 'unknown',
+    })
   })
 
   /** 未进入执行器即被中断的调用如实标为「未执行」，不得与「结果未知」合并为同一种。 */
