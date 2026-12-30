@@ -1,5 +1,8 @@
 import { createEffect, createRoot, createSignal, on } from 'solid-js'
+import { saveAccountSettings } from '../../lib/store/appearance/preferences/changes.ts'
+import { configChanges } from '../../lib/store/appearance/preferences/config.ts'
 import { report } from '../../lib/store/client-log.ts'
+import { targetFeatures } from '../../lib/store/devices.ts'
 import {
   type ConfigPayload,
   configChange,
@@ -140,6 +143,7 @@ export function patchConfig(
  */
 type ConfigEdit = (cur: RedactedConfig) => RedactedConfig | null
 interface PendingWrite {
+  save: typeof saveAccountSettings
   edit: ConfigEdit
   renameProvider?: ProviderRename
   moduleId: string | null
@@ -192,7 +196,13 @@ export async function replaceConfig(
   setPayload({ ...prev, config: optimistic })
   reportSwitches(prev.config, optimistic, 'edit', Date.now())
   return new Promise<void>((resolve) => {
-    writeQueue.push({ edit, moduleId, ...(renameProvider ? { renameProvider } : {}), resolve })
+    writeQueue.push({
+      edit,
+      save: saveAccountSettings,
+      moduleId,
+      ...(renameProvider ? { renameProvider } : {}),
+      resolve,
+    })
     if (!busy()) void flushWrites()
   })
 }
@@ -223,7 +233,7 @@ function isConflict(e: unknown): boolean {
   )
 }
 
-async function flushWrite({ edit, renameProvider, moduleId }: PendingWrite): Promise<{
+async function flushWrite({ edit, save, renameProvider, moduleId }: PendingWrite): Promise<{
   fresh: ConfigPayload
   source: 'saved' | 'cancelled' | 'rollback'
 } | null> {
@@ -235,7 +245,9 @@ async function flushWrite({ edit, renameProvider, moduleId }: PendingWrite): Pro
       const next = edit(fresh.config)
       if (!next) return { fresh, source: 'cancelled' }
       try {
+        if (save !== saveAccountSettings) return { fresh, source: 'cancelled' }
         const saved = await saveServerConfig(next, fresh.version, renameProvider)
+        save?.(configChanges(fresh.config, next, targetFeatures()))
         setWriteError(null)
         return { fresh: saved, source: 'saved' }
       } catch (e) {

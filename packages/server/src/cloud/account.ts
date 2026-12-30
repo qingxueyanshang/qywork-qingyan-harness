@@ -44,13 +44,13 @@ import {
   type CloudSkill,
   type CloudState,
   type CloudUsage,
-  DEFAULT_UI_PREFERENCES,
+  deviceFeatures,
   log,
   type MediaOutput,
-  mergeUiPreferences,
   PROVIDER_KINDS,
   type ProviderKind,
-  parseUiPreferences,
+  parseAccountPreferencePatch,
+  parseAccountPreferencesEntry,
   type ReleaseNotes,
   type UiPreferencesEntry,
 } from '@qywork/core'
@@ -418,14 +418,13 @@ function controlDenied(): CloudAccountError {
 export class CloudAccount {
   private readonly control: DeviceControl
   private wasRevoked = false
+  /** 吊销与删除密钥期间，账号资料的并发刷新不得恢复设置同步。 */
+  private signingOut = false
   private email: string | null = null
   /** 上一次从云端取得的用户名，云端暂时无法访问时沿用；退出或设备被移除时清除。 */
   private name = ''
-  /**
-   * 上一次从云端取得的公告已读位置及取得它所用的设备密钥，云端暂时无法访问时沿用。按密钥对应：退出、设备被移除或
-   * 换账号登录后密钥不同，不沿用上一个账号的值。
-   */
-  private seen: { key: string; read: AnnouncementRead | null } | null = null
+  /** 云端确认的设备标识与公告已读位置仅对取得它们时的设备密钥有效。 */
+  private seen: { key: string; deviceId: string; read: AnnouncementRead | null } | null = null
   /** 上一次把云端型号清单写入配置的时刻；本进程尚未写入过为 0。 */
   private syncedAt = 0
   /**
@@ -518,7 +517,7 @@ export class CloudAccount {
   private remember(me: Me, key: string): void {
     this.email = me.email
     this.name = me.name
-    this.seen = { key, read: me.announcementRead }
+    this.seen = { key, deviceId: me.deviceId, read: me.announcementRead }
   }
 
   private async signedIn(
@@ -636,7 +635,7 @@ export class CloudAccount {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ id, publishedAt: read.publishedAt, popupAt: read.popupAt }),
     })
-    if (key) this.seen = { key, read }
+    if (key) this.seen = { key, read, deviceId: this.seen?.key === key ? this.seen.deviceId : '' }
     return this.state()
   }
 
@@ -711,6 +710,7 @@ export class CloudAccount {
 
   /** 云端答复本设备已被移除（网关或隧道）：删除本地接口，账号界面显示原因。 */
   async revoked(): Promise<void> {
+    this.signingOut = true
     this.email = null
     this.name = ''
     await this.remove()
@@ -719,6 +719,7 @@ export class CloudAccount {
 
   /** 退出：先请求云端吊销本设备（失败时仍在本地退出），再删除本地接口。 */
   async logout(): Promise<void> {
+    this.signingOut = true
     this.wasRevoked = false
     this.email = null
     this.name = ''
@@ -777,48 +778,65 @@ export class CloudAccount {
     return { res, data, deviceId: session.deviceId }
   }
 
-  /** 校验只使用默认值补全字段，实际提交的仍是本次修改。偏好不在本机服务中缓存。 */
+  /** 仅匹配当前密钥在云端确认的本机登记，不采信页面提供的账号资料。 */
+  matchesDevice(deviceId: string): boolean {
+    const key = cloudProviderOf(this.live, this.origin)?.apiKey
+    return (
+      !this.signingOut &&
+      !!key &&
+      !!deviceId &&
+      this.seen?.key === key &&
+      this.seen.deviceId === deviceId
+    )
+  }
+
+  /** 本人偏好使用设备密钥，不依赖控制会话。读取请求体和云端答复后均须复核本次请求的身份。 */
   async uiPreferences(req: Request): Promise<UiPreferencesEntry> {
-    const result = await this.controlRequest('/api/me/ui-preferences', async (deviceId) => {
-      const expected = req.headers.get('x-qywork-device-id')
-      if (expected !== null && expected !== deviceId) throw controlDenied()
-      if (req.method === 'GET') return { method: 'GET' }
+    const key = cloudProviderOf(this.live, this.origin)?.apiKey
+    const deviceId = req.headers.get('x-qywork-device-id') ?? ''
+    const checkDevice = () => {
+      if (!this.matchesDevice(deviceId) || this.seen?.key !== key) {
+        const message = key ? '账号或设备已变更' : '未登录'
+        throw new CloudAccountError(message, { status: 401, message })
+      }
+    }
+    checkDevice()
+    const headers = new Headers({ authorization: `Bearer ${key}`, 'X-QyWork-Device-Id': deviceId })
+    const init: RequestInit = { method: req.method, headers, redirect: 'error' }
+    if (req.method === 'PUT') {
       const condition = req.headers.get('if-none-match')
-      if (condition !== null && condition !== '*')
-        throw new CloudAccountError('If-None-Match 仅支持 *')
+      if (condition !== null) {
+        if (condition !== '*') throw new CloudAccountError('If-None-Match 仅支持 *')
+        if (!deviceFeatures(process.platform).desktop) {
+          const message = '仅桌面端可初始化账号偏好'
+          throw new CloudAccountError(message, { status: 403, message })
+        }
+        headers.set('if-none-match', '*')
+      }
       const patch: unknown = await req.json().catch(() => null)
-      const parsed = mergeUiPreferences(DEFAULT_UI_PREFERENCES, patch)
-      if (!parsed.ok || !Object.keys(patch as object).length) {
-        const message = parsed.ok ? '请指定要修改的界面偏好' : parsed.error
-        throw new CloudAccountError(message, { status: 422, message })
-      }
-      return {
-        method: 'PUT',
-        headers: {
-          'content-type': 'application/json',
-          ...(condition === '*' ? { 'if-none-match': '*' } : {}),
-        },
-        body: JSON.stringify(patch),
-      }
-    })
-    if (!result) throw controlDenied()
-    const { res, data } = result
+      checkDevice()
+      const parsed = parseAccountPreferencePatch(patch)
+      if (!parsed.ok)
+        throw new CloudAccountError(parsed.error, { status: 422, message: parsed.error })
+      headers.set('content-type', 'application/json')
+      init.body = JSON.stringify(parsed.value)
+    }
+    let res: Response
+    let data: unknown
+    try {
+      res = await fetch(`${this.origin}/api/me/ui-preferences`, { ...init, signal: this.timeout() })
+      data = await res.json().catch(() => null)
+    } catch (error) {
+      throw unreachable(error)
+    }
+    checkDevice()
     if (!res.ok) {
       const message = '无法访问云端界面偏好'
       throw new CloudAccountError(message, { status: res.status, message })
     }
-    const entry = data as Partial<UiPreferencesEntry> | null
-    const parsed = parseUiPreferences(entry?.preferences)
-    const updatedAt = entry?.updatedAt
-    if (
-      !parsed.ok ||
-      typeof updatedAt !== 'number' ||
-      !Number.isFinite(updatedAt) ||
-      updatedAt < 0
-    ) {
-      throw new CloudAccountError('云端界面偏好无效')
-    }
-    return { preferences: parsed.value, updatedAt }
+    const entry = parseAccountPreferencesEntry(data)
+    if (!entry.ok) throw new CloudAccountError('云端界面偏好无效')
+    return entry.value
   }
 
   async devices(id?: string): Promise<unknown> {
@@ -1238,6 +1256,7 @@ export class CloudAccount {
       }
       return next
     })
+    this.signingOut = false
     if (!(result instanceof Response) && 'config' in result) this.onChange()
   }
 }

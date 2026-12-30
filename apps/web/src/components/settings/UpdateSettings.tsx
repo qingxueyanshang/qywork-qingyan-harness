@@ -8,6 +8,7 @@ import {
   installedVersion,
   updatePresentation,
 } from '../../lib/store/app-update.ts'
+import { saveAccountSettings } from '../../lib/store/appearance/preferences/changes.ts'
 import { homeClient, isRemoteWorkspace } from '../../lib/store/devices.ts'
 import {
   loadServerConfig,
@@ -34,15 +35,18 @@ export function UpdateSettings() {
   >(
     () => isRemoteWorkspace() && !!appUpdate(),
     async (_, { refetching }) => {
+      const save = saveAccountSettings
       const current = await loadServerConfig(homeClient)
       if (typeof refetching !== 'function')
         return current.config.updates ?? { autoCheck: true, autoDownload: true }
-      const saved = await saveServerConfig(
-        refetching(current.config),
-        current.version,
-        undefined,
-        homeClient,
-      )
+      const next = refetching(current.config)
+      if (save !== saveAccountSettings)
+        return current.config.updates ?? { autoCheck: true, autoDownload: true }
+      const saved = await saveServerConfig(next, current.version, undefined, homeClient)
+      for (const field of ['autoCheck', 'autoDownload'] as const) {
+        if ((current.config.updates?.[field] ?? true) !== next.updates?.[field])
+          save?.({ [field]: next.updates![field] })
+      }
       return saved.config.updates!
     },
   )

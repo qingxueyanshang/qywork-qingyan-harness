@@ -15,10 +15,8 @@ import {
 import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js'
 import { suspendUntil } from '../../lib/resource.ts'
 import { client } from '../../lib/store/client.ts'
-import { cloudState } from '../../lib/store/cloud.ts'
 import { awaitingDevice, hasLocalHost, targetFeatures } from '../../lib/store/devices.ts'
 import {
-  closeSettings,
   currentPersonalization,
   editPreferences,
   followUpMode,
@@ -28,7 +26,6 @@ import {
   isDesktopShell,
   petPrefs,
   preferencesError,
-  setAccountOpen,
   setPetPrefs,
   theme,
   workspace,
@@ -266,10 +263,6 @@ export function GeneralSettings() {
     ensureConfig()
     suspendUntil(() => configSettled() && (!targetFeatures().shell || environmentSettled()))
   }
-  const verificationRequired = () => {
-    const account = cloudState()
-    return hasLocalHost() && account?.state === 'signed_in' && account.verifyDevice
-  }
   const [personalOpen, setPersonalOpen] = createSignal(false)
   const [petError, setPetError] = createSignal<string | null>(null)
 
@@ -282,21 +275,7 @@ export function GeneralSettings() {
         <PersonalizationDialog onClose={() => setPersonalOpen(false)} />
       </Show>
       <section class="settings-block">
-        <div class="settings-block-head">
-          <h3>偏好</h3>
-          <Show when={verificationRequired()}>
-            <button
-              type="button"
-              class="btn-ghost sm"
-              onClick={() => {
-                closeSettings()
-                setAccountOpen(true)
-              }}
-            >
-              仅本机 · 验证身份后同步
-            </button>
-          </Show>
-        </div>
+        <h3 class="settings-block-head">偏好</h3>
         <div class="setting-rows">
           {/* 使用三态而不是深色开关：开关关闭后，系统切换为深色时应用是否跟随，
               界面上无法区分。`system` 必须单独作为一项。 */}

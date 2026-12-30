@@ -13,6 +13,7 @@
  */
 
 import {
+  type AccountSettings,
   type ConversationHistoryPageResponse,
   type ConversationRunsResponse,
   type ConversationSummary,
@@ -29,6 +30,7 @@ import { homeClient, isLocalExecution } from '../devices.ts'
 import { isDesktopShell } from '../shell.ts'
 import { setState, state, transcript } from '../state.ts'
 import { settingsPage, workspace } from '../ui.ts'
+import { saveAccountSettings } from './preferences/changes.ts'
 
 /** 最近一次宠物库变更（`pets.changed`），`observePet` 监听它重新读取。 */
 export const [petsChange, setPetsChange] = createSignal<{
@@ -97,6 +99,11 @@ function readPrefs(): PetPrefs {
   }
 }
 
+/** 首次导入和退出时只使用设备保存的开关，不读取上一账号的显示状态。 */
+export function devicePetVisible() {
+  return readPrefs().place !== 'hidden'
+}
+
 const petClient = inAppPet ? client : homeClient
 // 远程查看时保留尚未迁入本机的选择，但不向另一台设备发送。
 const localPet = host === 'local' && petClient === homeClient
@@ -141,7 +148,7 @@ export async function removePet(id: string): Promise<void> {
 
 function savePlace(): void {
   try {
-    const place = prefs().place
+    const place = saveAccountSettings ? readPrefs().place : prefs().place
     const pack = localPet ? initialPack : readPrefs().pack
     localStorage.setItem(PREFS_KEY, JSON.stringify(pack ? { place, pack } : { place }))
   } catch {
@@ -189,18 +196,40 @@ async function loadPack(pick?: string | null): Promise<void> {
   }
 }
 
+function choosePack(id: string | null) {
+  setPetSelectionError(null)
+  setPrefsSignal((p) => ({ ...p, pack: id }))
+  const request = loadPack(id)
+  saving = request
+  return request.finally(() => {
+    if (saving === request) saving = null
+  })
+}
+
+/** 只同步选择，不将另一台设备不存在的宠物写成默认形象。 */
+export async function applyAccountPet(settings: AccountSettings, current: () => boolean) {
+  const { petVisible, petId } = settings
+  if (petVisible !== undefined) {
+    const place = petVisible ? (inAppPet ? 'app' : 'desktop') : 'hidden'
+    if (prefs().place !== place) setPrefsSignal((p) => ({ ...p, place }))
+  }
+  if (!localPet || petId === undefined || saving) return
+  if (pack() === undefined) await loadPack()
+  if (!current() || saving || pack() === undefined || petId === prefs().pack) return
+  if (petId && !(await readPetOptions()).some((item) => item.id === petId)) return
+  if (current() && !saving) await choosePack(petId)
+}
+
 export function setPetPrefs({ place, pack }: Partial<PetPrefs>): void {
+  const save = saveAccountSettings
   if (place) {
     setPrefsSignal((p) => ({ ...p, place }))
-    savePlace()
+    if (save) save({ petVisible: place !== 'hidden' })
+    else savePlace()
   }
   if (pack !== undefined) {
-    setPetSelectionError(null)
-    setPrefsSignal((p) => ({ ...p, pack }))
-    const request = loadPack(pack)
-    saving = request
-    void request.finally(() => {
-      if (saving === request) saving = null
+    void choosePack(pack).then(() => {
+      if (prefs().pack === pack && !selectionError()) save?.({ petId: pack })
     })
   }
 }

@@ -18,6 +18,7 @@ import { ApiError } from '../client.ts'
 import { compareProjects } from '../devices/directory.ts'
 import { rememberCloudProject } from '../devices/target.ts'
 import { readSession, writeSession } from '../session.ts'
+import { saveAccountSettings } from './appearance/preferences/changes.ts'
 import { client } from './client.ts'
 import { report } from './client-log.ts'
 import { readListSnapshot } from './conversation-list.ts'
@@ -392,11 +393,13 @@ export async function setEffort(
   model: string,
   effort: EffortLevel,
 ): Promise<void> {
+  const save = saveAccountSettings
   for (let attempt = 0; ; attempt++) {
     const payload = await loadServerConfig()
     const owner = payload.config.providers[provider]
     if (!owner || !Object.hasOwn(owner.models, model)) throw new Error('模型不存在')
     const entry = { ...owner.models[model], effort }
+    if (save !== saveAccountSettings) throw new Error('账号已变更')
     try {
       await saveServerConfig(
         {
@@ -408,6 +411,7 @@ export async function setEffort(
         },
         payload.version,
       )
+      save?.({ modelEfforts: { [JSON.stringify([provider, model])]: effort } })
       return
     } catch (e) {
       if (!(e instanceof ApiError && e.status === 409) || attempt >= 5) throw e

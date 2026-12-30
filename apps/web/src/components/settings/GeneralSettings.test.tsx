@@ -285,22 +285,16 @@ test('上下文压缩：三档自动压缩比例滑块与闲时自动压缩开�
   }
 })
 
-test('未验证的电脑显示偏好仅保存在本机，可转到账号验证，验证后提示消失', async () => {
+test('电脑未开启跨设备控制时，通用设置直接显示偏好，不要求再次验证', async () => {
   const { refreshCloudState } = await import('../../lib/store/cloud.ts')
   const ui = await mount()
   try {
     verifyDevice = true
     await refreshCloudState()
-    const action = () =>
-      [...ui.host.querySelectorAll<HTMLButtonElement>('.settings-block-head button')].find(
-        (b) => b.textContent === '仅本机 · 验证身份后同步',
-      )
-    action()!.click()
-    expect(store.accountOpen()).toBe(true)
-    expect(ui.host.querySelectorAll('.seg-item[aria-pressed="true"]')).not.toHaveLength(0)
-    verifyDevice = false
-    await refreshCloudState()
-    expect(action()).toBeUndefined()
+    expect(ui.host.textContent).not.toContain('验证身份')
+    expect(ui.host.textContent).toContain('跟进处理方式')
+    expect(ui.host.querySelector('input[type="password"]')).toBeNull()
+    expect(store.accountOpen()).toBe(false)
   } finally {
     verifyDevice = false
     store.setAccountOpen(false)

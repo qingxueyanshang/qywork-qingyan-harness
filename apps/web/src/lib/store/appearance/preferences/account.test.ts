@@ -1,6 +1,11 @@
 /** 覆盖 appearance/preferences.ts：原生端本人授权、首次导入、登录切换、设备回退及并发提交。 */
 import { afterAll, afterEach, beforeAll, beforeEach, expect, jest, test } from 'bun:test'
-import { DEFAULT_UI_PREFERENCES as defaults, type UiPreferencesEntry } from '@qywork/core'
+import {
+  accountPreferencesEntry,
+  DEFAULT_PERSONALIZATION,
+  DEFAULT_UI_PREFERENCES as defaults,
+  type UiPreferencesEntry,
+} from '@qywork/core'
 import { until } from '@qywork/core/until.test-helper'
 import { HOME, installPage, json, uninstallPage } from '../../../devices/page.test-helper.ts'
 
@@ -18,6 +23,8 @@ let store: typeof import('../../index.ts')
 let cloud: typeof import('../../cloud.ts')
 let account: object
 let local: UiPreferencesEntry
+let config: Record<string, unknown>
+let writes: Record<string, unknown>[]
 let remote: UiPreferencesEntry
 let reply: (init: RequestInit) => Response | Promise<Response> | undefined
 let stop = () => {}
@@ -38,6 +45,21 @@ beforeAll(async () => {
     const path = new URL(url).pathname
     if (path === '/api/cloud/state' || path === '/api/cloud/login' || path === '/api/cloud/logout')
       return json(account)
+    if (path === '/api/config') {
+      if (init.method === 'PUT') {
+        expect(new Headers(init.headers).get('X-QyWork-Device-Id')).toBe(
+          (account as { deviceId: string }).deviceId,
+        )
+        const body = JSON.parse(String(init.body))
+        expect(body.baseVersion).toBe('pc')
+        config = body.config
+        writes.push(config)
+      }
+      return json({ config, version: 'pc' })
+    }
+    if (path === '/api/personalization')
+      return json({ personalization: DEFAULT_PERSONALIZATION, updatedAt: 0 })
+    if (path === '/api/personalization/pet') return json(null)
     if (path !== LOCAL && path !== CLOUD) return json({}, 404)
     const headers = new Headers(init.headers)
     const patch = init.method === 'PUT' ? JSON.parse(String(init.body)) : null
@@ -67,6 +89,8 @@ beforeAll(async () => {
 afterAll(uninstallPage)
 beforeEach(async () => {
   calls.length = 0
+  config = { providers: {} }
+  writes = []
   localStorage.clear()
   localStorage.setItem('qywork.theme', 'light')
   localStorage.setItem('qywork.fontScale', '1.1')
@@ -115,7 +139,7 @@ test('本人登录后只读账号，退出恢复设备记录；切换账号不�
   expect(local.preferences).toEqual(original)
 })
 
-test('电脑补验证后将调整方向导入空账号，手机改为加入队列后重新打开通用设置即更新', async () => {
+test('电脑只要已登录就将调整方向导入空账号，手机改为加入队列后重新打开通用设置即更新', async () => {
   jest.useFakeTimers()
   account = { ...signed('a'), verifyDevice: true }
   await cloud.refreshCloudState()
@@ -124,10 +148,7 @@ test('电脑补验证后将调整方向导入空账号，手机改为加入队�
   stop = store.observePreferences()
   await settle()
   expect(store.followUpMode()).toBe('steer')
-  expect(calls.map((c) => c.path)).toEqual([LOCAL])
-  account = signed('a')
-  await cloud.refreshCloudState()
-  await settle()
+  expect(calls.map((c) => c.path)).toEqual([CLOUD, LOCAL, CLOUD])
   expect(puts()).toEqual([{ path: CLOUD, id: 'a', patch: saved, condition: '*' }])
   expect(remote.preferences.followUpMode).toBe('steer')
   remote = { preferences: { ...saved, followUpMode: 'queue' }, updatedAt: 2 }
@@ -141,6 +162,109 @@ test('电脑补验证后将调整方向导入空账号，手机改为加入队�
   } finally {
     store.closeSettings()
   }
+})
+
+test('手机先改主题，电脑补齐未改过的字段，下一次变更应用到运行配置而不重复提交', async () => {
+  jest.useFakeTimers()
+  account = { ...signed('a'), verifyDevice: true }
+  await cloud.refreshCloudState()
+  config = {
+    providers: {},
+    idleCompaction: false,
+    compactPercent: { small: 65 },
+    additionalDirectories: ['private'],
+  }
+  local = { preferences: saved, updatedAt: 1 }
+  remote = accountPreferencesEntry({ theme: 'light' }, 3, false)
+  reply = (init) =>
+    init.method === 'PUT'
+      ? json(
+          accountPreferencesEntry(
+            { ...saved, theme: 'light', idleCompaction: false, compactSmall: 65 },
+            4,
+            true,
+          ),
+        )
+      : undefined
+  stop = store.observePreferences()
+  await settle()
+  expect(puts()).toEqual([
+    {
+      path: CLOUD,
+      id: 'a',
+      patch: { ...saved, idleCompaction: false, compactSmall: 65 },
+      condition: '*',
+    },
+  ])
+  expect(store.theme()).toBe('light')
+  expect(store.followUpMode()).toBe('steer')
+  expect(writes).toEqual([])
+  remote = accountPreferencesEntry(
+    { ...saved, idleCompaction: true, compactSmall: 70, petVisible: false, accent: '#ffee11' },
+    5,
+    true,
+  )
+  window.dispatchEvent(new Event('focus'))
+  jest.advanceTimersByTime(1200)
+  await settle()
+  expect(writes).toHaveLength(1)
+  expect(config).toMatchObject({
+    compactPercent: { small: 70 },
+    additionalDirectories: ['private'],
+  })
+  expect(config.idleCompaction).not.toBe(false)
+  expect(store.petPrefs().place).toBe('hidden')
+  expect(store.currentPersonalization().accent).toBe('#ffee11')
+  expect(puts()).toHaveLength(1)
+  jest.advanceTimersByTime(30000)
+  await settle()
+  expect(writes).toHaveLength(1)
+})
+
+test('换到空账号后清除前一账号已写入的压缩、更新和模块选项，保留本机授权目录', async () => {
+  config = { providers: {}, additionalDirectories: ['local'] }
+  remote = accountPreferencesEntry(
+    { compactSmall: 65, idleCompaction: false, autoDownload: false, mediaEnabled: false },
+    5,
+    true,
+  )
+  stop = store.observePreferences()
+  await settle()
+  expect(config).toMatchObject({
+    compactPercent: { small: 65 },
+    idleCompaction: false,
+    updates: { autoDownload: false },
+    mediaEnabled: false,
+  })
+  account = signed('b')
+  remote = accountPreferencesEntry({}, 0, false)
+  await cloud.refreshCloudState()
+  await settle()
+  expect(config).toMatchObject({
+    compactPercent: { small: 80 },
+    idleCompaction: true,
+    updates: { autoDownload: true },
+    mediaEnabled: true,
+    additionalDirectories: ['local'],
+  })
+  expect(puts()).toEqual([])
+  expect(writes).toHaveLength(2)
+})
+
+test('换账号清除上一账号的宠物开关与个性化，不改变原电脑历史', async () => {
+  remote = accountPreferencesEntry({ petVisible: false, accent: '#123abc' }, 3, true)
+  stop = store.observePreferences()
+  await settle()
+  expect(store.petPrefs().place).toBe('hidden')
+  expect(store.currentPersonalization().accent).toBe('#123abc')
+  account = signed('b')
+  remote = accountPreferencesEntry({}, 0, false)
+  await cloud.refreshCloudState()
+  await settle()
+  expect(store.petPrefs().place).toBe('desktop')
+  expect(store.currentPersonalization().accent).toBe(DEFAULT_PERSONALIZATION.accent)
+  expect(puts()).toEqual([])
+  expect(localStorage.getItem('qywork.pet')).toBeNull()
 })
 
 test('首次填充仅提交真实设备历史；并发初始化时采用先保存的一端', async () => {
@@ -171,17 +295,13 @@ test('新安装和仅有默认值的设备都不初始化云端，不使用页�
   }
 })
 
-test('未验证时沿用本机；验证后云端尚未提供接口时仍可保存、接收设备推送', async () => {
+test('未启用设备控制时仍访问本人账号，云端尚未提供接口时沿用本机', async () => {
   account = { ...signed('a'), verifyDevice: true }
   await cloud.refreshCloudState()
+  reply = () => json({ message: '接口不存在' }, 404)
   stop = store.observePreferences()
   await settle()
-  expect(calls.map((r) => r.path)).toEqual([LOCAL])
-  reply = () => json({ message: '接口不存在' }, 404)
-  account = signed('a')
-  await cloud.refreshCloudState()
-  await settle()
-  expect(calls.map((r) => r.path)).toEqual([LOCAL, CLOUD, LOCAL])
+  expect(calls.map((r) => r.path)).toEqual([CLOUD, LOCAL])
   expect(store.preferencesError()).toBeNull()
   store.editPreferences({ fontScale: 1.25 })
   await until(() => local.preferences.fontScale === 1.25, '设备保存字号')
@@ -322,11 +442,12 @@ test('切换账号后丢弃上个账号的在途响应与待提交字段，不�
   })
 })
 
-test('旧账号迟到的空记录不触发初始化，旧设备不支持控制会话时不请求账号偏好', async () => {
+test('旧账号迟到的空记录不触发初始化，不支持控制会话的设备仍读取新账号设置', async () => {
   const delayed = Promise.withResolvers<Response>()
   reply = () => delayed.promise
   stop = store.observePreferences()
   expect(calls[0]?.id).toBe('a')
+  reply = () => undefined
   account = { state: 'signed_in', email: 'b@example.org', deviceId: 'b' }
   await cloud.refreshCloudState()
   await settle()
@@ -334,18 +455,18 @@ test('旧账号迟到的空记录不触发初始化，旧设备不支持控制�
   await settle()
   expect(calls.map((r) => [r.path, r.id])).toEqual([
     [CLOUD, 'a'],
-    [LOCAL, null],
+    [CLOUD, 'b'],
   ])
-  expect(store.theme()).toBe('light')
+  expect(store.theme()).toBe('dark')
   expect(puts()).toEqual([])
 })
 
-test('控制会话失效后核对本人授权，取消此前的草稿，重新验证时立即读取账号偏好', async () => {
+test('设备被移除后取消此前的草稿，再次登录时读取账号偏好', async () => {
   const deferred = Promise.withResolvers<Response>()
   reply = () => deferred.promise
   stop = store.observePreferences()
   store.editPreferences({ theme: 'dark' })
-  account = { ...signed('a'), verifyDevice: true }
+  account = { state: 'signed_out', reason: 'revoked' }
   deferred.resolve(json({}, 401))
   await settle()
   expect(calls.map((r) => r.path)).toEqual([CLOUD, LOCAL])

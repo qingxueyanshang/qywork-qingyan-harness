@@ -16,6 +16,7 @@ const accountPath = '/api/cloud/ui-preferences'
 const localPath = '/api/preferences'
 const ids: (string | null)[] = []
 let legacy = false
+let empty = false
 let store: typeof import('../../index.ts')
 beforeAll(async () => {
   installPage(`${HOME}/?android=1#t=android-token`, {
@@ -35,9 +36,11 @@ beforeAll(async () => {
         state: 'signed_in',
         deviceId: 'phone',
         email: 'owner@example.org',
-        verifyDevice: false,
+        verifyDevice: true,
       })
     if (r.path === accountPath && legacy) return json({}, 404)
+    if (r.path === accountPath && empty)
+      return json({ preferences: DEFAULT_UI_PREFERENCES, updatedAt: 0, desktopImported: false })
     if (r.path !== accountPath && r.path !== localPath) return undefined
     return json({
       preferences: {
@@ -79,6 +82,20 @@ test('电脑离线时安卓按本人账号读取；电脑重连、推送与切�
     expect(ids).toEqual(['phone', 'phone'])
     expect(sent[1]?.body).toEqual({ followUpMode: 'steer' })
   } finally {
+    stop()
+  }
+})
+
+test('安卓先登录空账号时使用默认值，不将手机历史或电脑项目写成账号初值', async () => {
+  empty = true
+  requests.length = 0
+  localStorage.setItem('qywork.theme', 'light')
+  const stop = store.observePreferences()
+  try {
+    await until(() => store.theme() === 'system', '采用默认主题')
+    expect(requests.map((r) => [r.method, r.path])).toEqual([['GET', accountPath]])
+  } finally {
+    empty = false
     stop()
   }
 })

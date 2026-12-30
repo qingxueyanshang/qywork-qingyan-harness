@@ -196,6 +196,9 @@ export const handleConfigApi: ApiHandler = async (url, req, d) => {
   }
 
   if (p === '/api/config' && req.method === 'PUT') {
+    const deviceId = req.headers.get('x-qywork-device-id')
+    if (deviceId !== null && d.remoteClient)
+      return json({ error: 'forbidden', message: '请在本机操作' }, 403)
     const body = (await req.json().catch(() => null)) as {
       config?: RedactedConfig
       baseVersion?: string
@@ -208,6 +211,9 @@ export const handleConfigApi: ApiHandler = async (url, req, d) => {
     const incoming = body.config
     const features = deviceFeatures(process.platform)
     const result = await writeConfig(d.config, (current) => {
+      // 账号同步必须在锁内刷新配置后核对设备，不能以版本冲突重试另一账号的修改。
+      if (deviceId !== null && !d.cloud?.matchesDevice(deviceId))
+        return json({ error: 'cloud', message: '账号或设备已变更' }, 401)
       /*
        * 乐观并发校验：多个客户端同时修改时，后发起的写入基于修改前的完整配置，整体回写
        * 会覆盖前一次已保存的字段（典型为 API Key）。基线版本不一致时拒绝，由客户端重新

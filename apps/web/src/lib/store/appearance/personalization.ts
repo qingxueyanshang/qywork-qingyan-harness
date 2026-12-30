@@ -4,6 +4,7 @@
  */
 
 import {
+  type AccountSettings,
   DEFAULT_PERSONALIZATION,
   type Personalization,
   type PersonalizationEntry,
@@ -13,6 +14,7 @@ import { awaitingDevice, interfaceClient as client } from '../devices.ts'
 import { explainApiError } from '../settings.ts'
 import { state } from '../state.ts'
 import { paintedPersonalization, paintPersonalization } from '../theme.ts'
+import { saveAccountSettings } from './preferences/changes.ts'
 
 /** 最近一次保存或读取失败的说明（`explainApiError`）。成功后清空。 */
 export const [personalizationError, setPersonalizationError] = createSignal<string | null>(null)
@@ -47,8 +49,49 @@ function imageUrlOf(entry: PersonalizationEntry): string | null {
   return client.assetUrl(`${path}?v=${Math.round(entry.updatedAt)}`)
 }
 
+let deviceAppearance: PersonalizationEntry | undefined
+let accountAppearance: Partial<Personalization> | undefined
+
 function paint(entry: PersonalizationEntry): void {
-  paintPersonalization({ personalization: entry.personalization, imageUrl: imageUrlOf(entry) })
+  deviceAppearance = entry
+  const personalization = { ...entry.personalization, ...accountAppearance }
+  const bg = personalization.background
+  const local = entry.personalization.background
+  if (bg.kind === 'image' && (local.kind !== 'image' || bg.file !== local.file)) {
+    personalization.background = local
+  }
+  paintPersonalization({ personalization, imageUrl: imageUrlOf({ ...entry, personalization }) })
+}
+
+const appearanceKeys = Object.keys(DEFAULT_PERSONALIZATION) as (keyof Personalization)[]
+
+export function applyAccountAppearance(settings?: AccountSettings) {
+  if (!settings) {
+    clearTimeout(draftTimer)
+    draftTimer = undefined
+  }
+  accountAppearance =
+    settings &&
+    Object.fromEntries(
+      appearanceKeys.filter((k) => Object.hasOwn(settings, k)).map((k) => [k, settings[k]]),
+    )
+  if (deviceAppearance) paint(deviceAppearance)
+  else
+    paintPersonalization({
+      personalization: { ...DEFAULT_PERSONALIZATION, ...accountAppearance },
+      imageUrl: null,
+    })
+}
+
+function publish(before: Personalization, next: Personalization, save: typeof saveAccountSettings) {
+  if (!save || save !== saveAccountSettings) return
+  const patch = Object.fromEntries(
+    appearanceKeys
+      .filter((key) => JSON.stringify(before[key]) !== JSON.stringify(next[key]))
+      .map((key) => [key, next[key]]),
+  )
+  accountAppearance = { ...accountAppearance, ...patch }
+  save(patch)
 }
 
 /** 当前生效的个性化。尚未读取时为默认值。 */
@@ -71,19 +114,27 @@ async function reload(): Promise<void> {
  * 图片背景沿用正在显示的直链：编辑控件不更换图片文件，更换经 `setPersonalImage` 由服务端完成。
  */
 export function editPersonalization(next: Personalization): void {
+  const save = saveAccountSettings
+  const before = currentPersonalization()
   const imageUrl =
     next.background.kind === 'image' ? (paintedPersonalization()?.imageUrl ?? null) : null
   paintPersonalization({ personalization: next, imageUrl })
+  publish(before, next, save)
   clearTimeout(draftTimer)
   draftTimer = setTimeout(() => {
     draftTimer = undefined
+    if (save !== saveAccountSettings) return
     draftsInFlight++
     client
       .api<PersonalizationEntry>('/api/personalization', {
         method: 'PUT',
         body: JSON.stringify(next),
       })
-      .then(() => setPersonalizationError(null))
+      .then((entry) => {
+        if (save !== saveAccountSettings) return
+        deviceAppearance = entry
+        setPersonalizationError(null)
+      })
       .catch((e: unknown) => setPersonalizationError(explainApiError(e, '保存失败')))
       .finally(() => {
         draftsInFlight--
@@ -95,17 +146,25 @@ export function editPersonalization(next: Personalization): void {
 export async function resetPersonalization(): Promise<void> {
   clearTimeout(draftTimer)
   draftTimer = undefined
-  paint(await client.api<PersonalizationEntry>('/api/personalization', { method: 'DELETE' }))
+  const save = saveAccountSettings
+  const entry = await client.api<PersonalizationEntry>('/api/personalization', { method: 'DELETE' })
+  if (save !== saveAccountSettings) return
+  accountAppearance = save && DEFAULT_PERSONALIZATION
+  save?.(DEFAULT_PERSONALIZATION)
+  paint(entry)
 }
 
 /** 把一张图片设为背景。文件名取原文件名，服务端校验扩展名。 */
 export async function setPersonalImage(name: string, bytes: Blob): Promise<void> {
-  paint(
-    await client.api<PersonalizationEntry>(
-      `/api/personalization/image?name=${encodeURIComponent(name)}`,
-      { method: 'PUT', body: bytes, headers: { 'content-type': 'application/octet-stream' } },
-    ),
+  const save = saveAccountSettings
+  const before = currentPersonalization()
+  const entry = await client.api<PersonalizationEntry>(
+    `/api/personalization/image?name=${encodeURIComponent(name)}`,
+    { method: 'PUT', body: bytes, headers: { 'content-type': 'application/octet-stream' } },
   )
+  if (save !== saveAccountSettings) return
+  publish(before, entry.personalization, save)
+  paint(entry)
 }
 
 /**

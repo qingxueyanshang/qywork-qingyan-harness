@@ -10,6 +10,13 @@
  * 相当于同一份清单维护两次。
  */
 
+export {
+  type AccountPreferencePatch,
+  type AccountSettings,
+  accountPreferencesEntry,
+  parseAccountPreferencePatch,
+  parseAccountPreferencesEntry,
+} from './domain/appearance/account-settings.ts'
 // 个性化：格式、校验与合并。个性化接口、personalize 工具与界面共用
 export {
   backdropVisible,

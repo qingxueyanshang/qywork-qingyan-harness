@@ -2,10 +2,12 @@
  * 界面偏好的格式与校验。
  *
  * 不变量：
- * - 已登录并通过设备验证时使用本人账号的偏好，未登录时使用设备偏好；切换项目不改变账号。
+ * - 已登录时使用本人账号的偏好，未登录时使用设备偏好；切换项目不改变账号。
  * - 校验严格拒绝：未知字段、越界数值、词表之外的取值一律返回错误，不做修正。
  * - 修改按字段合并（`mergeUiPreferences`）：各端只提交改动的字段，两端同时修改不同字段时互不覆盖。
  */
+
+import type { AccountSettings } from './account-settings.ts'
 
 /** 主题。`system` 是独立的一档：用深色开关代替时，系统切换为深色后应用是否跟随无法区分。 */
 export type ThemePref = 'system' | 'light' | 'dark'
@@ -35,6 +37,8 @@ export interface UiPreferences {
 export interface UiPreferencesEntry {
   preferences: UiPreferences
   updatedAt: number
+  settings?: AccountSettings
+  desktopImported?: boolean
 }
 
 export const DEFAULT_UI_PREFERENCES: UiPreferences = {
