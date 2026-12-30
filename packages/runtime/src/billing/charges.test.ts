@@ -78,7 +78,13 @@ test('平台工具迟报与普通请求在收尾时批量核对，只复查未�
       if (path === '/v1/requests/charges') {
         if (req.headers.get('authorization') !== 'Bearer fixture')
           return new Response(null, { status: 401 })
-        batches.push(((await req.json()) as string[]).sort())
+        const ids = ((await req.json()) as string[]).sort()
+        // 工具运行超过一秒时，轮内查询可能先到。首笔在轮末的整批核对之后才结算。
+        if (!batches.length && !ids.includes('rq_2')) {
+          expect(ids).toEqual(['rq_1'])
+          return Response.json([])
+        }
+        batches.push(ids)
         return Response.json(
           batches.length === 1
             ? [
