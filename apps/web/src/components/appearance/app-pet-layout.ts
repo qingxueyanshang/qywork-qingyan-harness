@@ -125,7 +125,7 @@ export function appPetLayout(
       const gap = 8
       const { w, h, mobile, tablet } = bounds()
       const inset = mobile ? 12 : gap
-      const target = mobile ? (tablet ? 180 : 150) : preferred
+      const target = mobile ? (tablet ? 210 : 180) : preferred
       const widthOfBox = Math.max(0, Math.min(target, w - 2 * inset))
       const above = p.y + trim() - gap * 2
       const below = h - p.y - height() - gap * 2

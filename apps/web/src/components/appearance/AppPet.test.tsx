@@ -315,14 +315,14 @@ test('屏幕坐标恒为零时仍按页面坐标拖动，取消不改动位置�
       expect(bounds.locate(bounds.drop(near))).toEqual(near)
       const menu = bounds.popup({ x: 0, y: 0 }, 244, 190)
       expect(menu.x).toBe(12)
-      expect(menu.width).toBe(150)
+      expect(menu.width).toBe(180)
       expect(menu.y).toBeGreaterThan(78)
       for (const [w, h, expected] of [
-        [320, 655, 150],
-        [430, 885, 150],
-        [885, 430, 150],
-        [712, 1139, 180],
-        [1139, 712, 180],
+        [320, 655, 180],
+        [430, 885, 180],
+        [885, 430, 180],
+        [712, 1139, 210],
+        [1139, 712, 210],
         [160, 500, 136],
       ] as const) {
         Object.assign(device, { width: w, height: h })
@@ -339,7 +339,7 @@ test('屏幕坐标恒为零时仍按页面坐标拖动，取消不改动位置�
       vp.dispatchEvent(new Event('resize'))
       const short = bounds.locate(null)
       const side = bounds.popup(short, 244, 250)
-      expect(side.width).toBe(180)
+      expect(side.width).toBe(210)
       expect(side.x + side.width).toBeLessThan(short.x)
       expect(side.y + side.height).toBeLessThan(282)
       Object.assign(vp, { height: 720 })
