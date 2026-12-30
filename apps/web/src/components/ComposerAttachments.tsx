@@ -1,8 +1,11 @@
-/** 输入区的附件：取得附件的入口、上传计数、本地缩略图、添加附件按钮与待发送附件行。 */
+/** 输入区的附件来源、传输与待发送附件。只有执行端可读的文件才能进入消息草稿。 */
 
 import type { Attachment } from '@qywork/core'
 import { attachmentTypeOf, baseNameOf, isInlineImage, mimeOf, toPosixPath } from '@qywork/core'
-import { createSignal, For, Show } from 'solid-js'
+import { For, onCleanup, Show } from 'solid-js'
+import { openDrop } from '../lib/files/drop.ts'
+import { sessionSignal } from '../lib/session.ts'
+import { isRemoteWorkspace, switchingDevice } from '../lib/store/devices.ts'
 import {
   explainApiError,
   isDesktopShell,
@@ -10,104 +13,159 @@ import {
   setState,
   state,
   uploadAttachment,
+  workspace,
 } from '../lib/store/index.ts'
 import { AttachmentThumb } from './AttachmentThumb.tsx'
 import { IconPlus, IconX } from './Icons.tsx'
 
-/** 写入草稿中的待发送附件。省略 `conversationId` 时写入当前会话。 */
 export type SetPending = (
   next: Attachment[] | ((current: Attachment[]) => Attachment[]),
   conversationId?: string | null,
 ) => void
 
-/**
- * 附件的取得与上传状态。按会话记录上传计数；取得的附件经 `setPending` 写入发起时所在会话的草稿。
- * 须在组件内调用：上传计数是该组件实例的信号。
- */
+type Target = { workspaceId: string; conversationId: string; remote: boolean }
+
+/** 选择器打开时确定归属，不在系统返回文件后读取当前项目。 */
+function target(): Target | null {
+  const workspaceId = workspace()?.id
+  const conversationId = state.activeConversation
+  if (!workspaceId || !conversationId || switchingDevice()) return null
+  return { workspaceId, conversationId, remote: isRemoteWorkspace() }
+}
+
+type Transfer = {
+  owner: Target
+  name: string
+  cancel: () => void
+  error?: string
+  retry?: (file?: File) => void
+  reselect?: boolean
+}
+
 export function createAttachmentIntake(setPending: SetPending) {
-  const [uploads, setUploads] = createSignal<Record<string, number>>({})
-  const uploading = () => uploads()[state.activeConversation ?? ''] ?? 0
-  const changeUploading = (conversationId: string, delta: number) => {
-    setUploads((all) => ({ ...all, [conversationId]: (all[conversationId] ?? 0) + delta }))
-  }
-  /**
-   * 粘贴附件的本地预览地址，按落盘路径存储。
-   *
-   * 只增不减：一次会话中粘贴的图片数量有限，而按 chip 的生命周期撤销会与
-   * 「发送后 Transcript 仍需显示」冲突。
-   */
+  // 文件句柄不跨页面保存。切回设备时保留未完成项，必须重新选择原件或者明确移除。
+  const [jobs, setJobs] = sessionSignal<Transfer[]>('qywork.attachmentUploads', [], {
+    save: (all) => all.map(({ owner, name }) => ({ owner, name })),
+    load: (raw) =>
+      (raw as Pick<Transfer, 'owner' | 'name'>[]).map(({ owner, name }) =>
+        failed(owner, name, '请重新选择文件'),
+      ),
+  })
+  const uploading = () =>
+    jobs().filter(
+      ({ owner }) =>
+        owner.conversationId === state.activeConversation && owner.workspaceId === workspace()?.id,
+    )
   const localThumbs = new Map<string, string>()
-  /** 有本地预览时附带该字段，没有时省略整个键：`exactOptionalPropertyTypes` 不接受 undefined。 */
+  const thumbKey = (conversation: string, path: string) => `${conversation}:${path}`
   const thumbProps = (path: string): { localUrl?: string } => {
-    const u = localThumbs.get(path)
-    return u ? { localUrl: u } : {}
+    const localUrl = localThumbs.get(thumbKey(state.activeConversation ?? '', path))
+    return localUrl ? { localUrl } : {}
+  }
+  const controllers = new Set<AbortController>()
+  onCleanup(() => {
+    for (const controller of controllers) controller.abort()
+    for (const url of localThumbs.values()) URL.revokeObjectURL(url)
+  })
+
+  function remove(job: Transfer) {
+    setJobs((all) => all.filter((item) => item !== job))
   }
 
-  /**
-   * 可取得源路径的入口：桌面端拖入、原生选择器。
-   *
-   * **纯前端处理，不发送任何请求。** 文件已在磁盘上，没有字节需要传输，
-   * 这就是「不二次存储」的全部实现。
-   *
-   * `size` 填 0：此处无法取得字节数，而该字段没有消费者（约定写在 `Attachment` 上）。
-   */
-  const takePaths = (paths: string[], conversationId = state.activeConversation) => {
+  function failed(owner: Target, name: string, error: string, file?: File): Transfer {
+    const job: Transfer = {
+      owner,
+      name,
+      error,
+      reselect: !file,
+      cancel: () => remove(job),
+      retry: (replacement) => {
+        const source = replacement ?? file
+        if (!source || !jobs().includes(job) || switchingDevice()) return
+        remove(job)
+        void enqueue([source], owner)
+      },
+    }
+    return job
+  }
+
+  /** 整批先登记，再逐个上传；未完成和失败的文件均阻止该草稿提交。 */
+  async function enqueue(sources: (File | string)[], owner: Target) {
+    if (!sources.length || switchingDevice() || owner.remote !== isRemoteWorkspace()) return
+    const batch = sources.map((source) => {
+      const controller = new AbortController()
+      controllers.add(controller)
+      const job: Transfer = {
+        owner,
+        name: typeof source === 'string' ? baseNameOf(source) : source.name,
+        cancel: () => {
+          controller.abort()
+          remove(job)
+        },
+      }
+      const input = typeof source === 'string' ? openDrop(source, controller.signal) : source
+      return { job, controller, input }
+    })
+    setJobs((all) => [...all, ...batch.map(({ job }) => job)])
+    for (const { job, controller, input } of batch) {
+      const { signal } = controller
+      let file: File | undefined
+      try {
+        file = typeof input === 'function' ? await input() : input
+        if (signal.aborted) continue
+        const a = await uploadAttachment(file, owner.conversationId, owner.workspaceId, signal)
+        if (signal.aborted) continue
+        if (isInlineImage(a.path)) {
+          localThumbs.set(thumbKey(owner.conversationId, a.path), URL.createObjectURL(file))
+        }
+        setPending((prev) => [...prev, a], owner.conversationId)
+        remove(job)
+      } catch (error) {
+        if (signal.aborted) continue
+        const failure = failed(
+          owner,
+          job.name,
+          explainApiError(error, '上传失败'),
+          file?.size ? file : undefined,
+        )
+        setJobs((all) => all.map((item) => (item === job ? failure : item)))
+      } finally {
+        controllers.delete(controller)
+      }
+    }
+  }
+
+  const takeFiles = (files: FileList | File[], owner = target()) => {
+    if (owner) return enqueue(Array.from(files), owner)
+  }
+  const reference = (paths: string[], owner: Target) => {
     const next = paths.filter(Boolean).map((raw) => {
       const path = toPosixPath(raw)
       const name = baseNameOf(path)
       return { type: attachmentTypeOf(name), name, mime: mimeOf(name), size: 0, path }
     })
-    if (next.length) setPending((prev) => [...prev, ...next], conversationId)
+    if (next.length) setPending((prev) => [...prev, ...next], owner.conversationId)
   }
-
-  /**
-   * 无法取得源路径的入口：剪贴板中只有位图，或浏览器不提供绝对路径。
-   *
-   * 这些字节除内存外没有第二份，因此落盘是第一次存储，而不是第二次。
-   * 存储位置是 `~/.qywork/attachments/<会话id>/`，删除会话时整个目录一并删除。
-   *
-   * 失败逐个报告并继续处理其余文件：一张图片过大不应导致另外三张也添加失败。
-   */
-  const takeFiles = async (files: FileList | File[], conversationId = state.activeConversation) => {
-    const list = Array.from(files)
-    if (!list.length) return
-    // 没有会话就没有归属，与「发送」使用同一判据（`sendMessage` 也在此情况下提前返回）。
-    if (!conversationId) return
-    changeUploading(conversationId, list.length)
-    for (const f of list) {
-      try {
-        const a = await uploadAttachment(f, conversationId)
-        // 粘贴的文件已持有字节，缩略图直接使用它，省去一次读取。
-        if (isInlineImage(a.path)) localThumbs.set(a.path, URL.createObjectURL(f))
-        setPending((prev) => [...prev, a], conversationId)
-      } catch (e) {
-        setState('notice', {
-          message: `${f.name}：${explainApiError(e, '请求失败')}`,
-          reason: 'attachment_upload_failed',
-        })
-      } finally {
-        changeUploading(conversationId, -1)
-      }
-    }
+  const takePaths = (paths: string[], owner = target()) => {
+    if (!owner || switchingDevice() || owner.remote !== isRemoteWorkspace()) return
+    if (owner.remote) void enqueue(paths, owner)
+    else reference(paths, owner)
   }
-
-  return { uploading, thumbProps, takePaths, takeFiles }
+  const takeTreeFile = (path: string) => {
+    const owner = target()
+    if (owner) reference([path], owner)
+  }
+  return { uploading, thumbProps, takePaths, takeFiles, takeTreeFile }
 }
 
 type AttachmentIntake = ReturnType<typeof createAttachmentIntake>
 
-/** 添加附件按钮与它使用的隐藏文件选择器。 */
+/** 只有同机桌面项目使用返回路径的原生选择器。其余入口由系统向页面交付 File。 */
 export function AttachButton(props: Pick<AttachmentIntake, 'takePaths' | 'takeFiles'>) {
   let filePicker!: HTMLInputElement
-  let filePickerConversation: string | null = null
-
+  let pickedFor: Target | null = null
   return (
     <>
-      {/* 一个 `+` 按钮接收所有附件，不分图片与文件两个入口：对用户而言
-        「把这个文件交给模型查看」是同一件事。
-
-        桌面端使用系统对话框：它返回绝对路径，因此该入口与拖入一样
-        不传输字节。`<input type="file">` 无法取得路径，它是浏览器端唯一的入口。 */}
       <input
         ref={filePicker}
         type="file"
@@ -115,8 +173,8 @@ export function AttachButton(props: Pick<AttachmentIntake, 'takePaths' | 'takeFi
         style={{ display: 'none' }}
         onChange={(e) => {
           const fs = e.currentTarget.files
-          if (fs) void props.takeFiles(fs, filePickerConversation)
-          // 清空 value：同一个文件连续选择两次也必须能触发 change。
+          if (fs) void props.takeFiles(fs, pickedFor)
+          pickedFor = null
           e.currentTarget.value = ''
         }}
       />
@@ -125,11 +183,13 @@ export function AttachButton(props: Pick<AttachmentIntake, 'takePaths' | 'takeFi
         type="button"
         aria-label="添加附件"
         data-tip="添加附件，也可直接粘贴或拖入"
+        disabled={!target()}
         onClick={() => {
-          if (isDesktopShell()) {
-            const conversationId = state.activeConversation
+          const owner = target()
+          if (!owner) return
+          if (isDesktopShell() && !owner.remote) {
             void pickFiles()
-              .then((paths) => props.takePaths(paths, conversationId))
+              .then((paths) => props.takePaths(paths, owner))
               .catch((e: unknown) =>
                 setState('notice', {
                   reason: 'attachment_pick_failed',
@@ -138,7 +198,7 @@ export function AttachButton(props: Pick<AttachmentIntake, 'takePaths' | 'takeFi
               )
             return
           }
-          filePickerConversation = state.activeConversation
+          pickedFor = owner
           filePicker.click()
         }}
       >
@@ -148,15 +208,50 @@ export function AttachButton(props: Pick<AttachmentIntake, 'takePaths' | 'takeFi
   )
 }
 
-/** 待发送附件行：已取得的附件，以及上传中的数量。 */
+function TransferChip(props: { job: Transfer; count: number }) {
+  let picker!: HTMLInputElement
+  return (
+    <span class="attach-chip busy" data-tip={props.job.error ?? props.job.name}>
+      <span class="truncate">{props.job.name}</span>
+      <Show when={props.job.error} fallback={`上传中 ${props.count}`}>
+        <input
+          ref={picker}
+          type="file"
+          hidden
+          onChange={(e) => {
+            const file = e.currentTarget.files?.[0]
+            if (file) props.job.retry?.(file)
+            e.currentTarget.value = ''
+          }}
+        />
+        <button
+          type="button"
+          disabled={switchingDevice()}
+          onClick={() => (props.job.reselect ? picker.click() : props.job.retry?.())}
+        >
+          {props.job.reselect ? '重新选择' : '重试'}
+        </button>
+      </Show>
+      <button
+        class="attach-x"
+        type="button"
+        aria-label={`${props.job.error ? '移除' : '取消上传'} ${props.job.name}`}
+        onClick={() => props.job.cancel()}
+      >
+        <IconX size={11} />
+      </button>
+    </span>
+  )
+}
+
 export function PendingAttachments(props: {
   pending: Attachment[]
-  uploading: number
+  uploading: Transfer[]
   thumbProps: AttachmentIntake['thumbProps']
   setPending: SetPending
 }) {
   return (
-    <Show when={props.pending.length > 0 || props.uploading > 0}>
+    <Show when={props.pending.length > 0 || props.uploading.length > 0}>
       <div class="attach-row pending">
         <For each={props.pending}>
           {(a, i) => (
@@ -201,9 +296,11 @@ export function PendingAttachments(props: {
             </Show>
           )}
         </For>
-        <Show when={props.uploading > 0}>
-          <span class="attach-chip busy">上传中 {props.uploading}</span>
-        </Show>
+        <For each={props.uploading}>
+          {(job) => (
+            <TransferChip job={job} count={props.uploading.filter((item) => !item.error).length} />
+          )}
+        </For>
       </div>
     </Show>
   )

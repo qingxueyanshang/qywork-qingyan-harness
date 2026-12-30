@@ -19,6 +19,7 @@ import { sessionSignal } from '../session.ts'
 import { client } from './client.ts'
 import { cloudState } from './cloud.ts'
 import { explainApiError } from './settings.ts'
+import { workspace } from './ui.ts'
 
 /** 创作广场弹窗是否打开。与账号弹窗相同，整页刷新后恢复。 */
 export const [squareOpen, setSquareOpen] = sessionSignal<boolean>('qywork.square.open', false)
@@ -218,7 +219,8 @@ export async function publishSquare(
 }
 
 export function squareFileUrl(hash: string): string {
-  return client.assetUrl(`/api/square/files/${hash}`)
+  const id = workspace()?.id
+  return client.assetUrl(`/api/square/files/${hash}${id ? `?ws=${encodeURIComponent(id)}` : ''}`)
 }
 
 /** 文件的正文，用于查看技能与插件中的文本文件。 */

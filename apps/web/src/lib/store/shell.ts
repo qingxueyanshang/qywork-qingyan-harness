@@ -28,7 +28,7 @@ export function isDesktopShell(): boolean {
 const SHELL_WEBVIEWS: ReadonlySet<string> = new Set(['main', 'pet', 'pet-box'])
 
 interface TauriInternals {
-  invoke(cmd: string, args?: Record<string, unknown>): Promise<unknown>
+  invoke(cmd: string, args?: Record<string, unknown> | Uint8Array): Promise<unknown>
   /** 将 JS 回调转换为 Rust 侧可以通过 emit 回调的数字句柄。 */
   transformCallback(cb: (payload: unknown) => void, once?: boolean): number
   /** 外壳在创建 WebView 时注入。 */
@@ -39,7 +39,10 @@ function internals(): TauriInternals | undefined {
   return (globalThis as Record<string, unknown>).__TAURI_INTERNALS__ as TauriInternals | undefined
 }
 
-export function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+export function tauriInvoke<T>(
+  cmd: string,
+  args?: Record<string, unknown> | Uint8Array,
+): Promise<T> {
   const api = internals()
   if (!api || !isDesktopShell()) return Promise.reject(new Error('该功能仅在桌面端可用'))
   return api.invoke(cmd, args) as Promise<T>

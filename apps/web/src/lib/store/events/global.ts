@@ -15,6 +15,7 @@ import { readCanvas, setExportRequests } from '../canvas.ts'
 import { client } from '../client.ts'
 import { report } from '../client-log.ts'
 import { applyListChange, noteListChange } from '../conversation-list.ts'
+import { interfaceClient, isRemoteWorkspace } from '../devices.ts'
 import { openFileInPanel } from '../files.ts'
 import { setConfigChange } from '../settings.ts'
 import { setState, settleBusy, state } from '../state.ts'
@@ -140,15 +141,17 @@ export const globalEvents = handlers({
     },
   },
 
-  // 个性化、界面偏好、配置与宠物库是本机级数据，不属于任何会话或项目。
+  /*
+   * 界面偏好、公告和客服只接收提供相应数据的设备事件。配置变更始终来自执行端。
+   */
   'personalization.changed': {
     process(_ev, seq) {
-      setPersonalizationChange(seq)
+      if (client === interfaceClient) setPersonalizationChange(seq)
     },
   },
   'preferences.changed': {
     process(ev) {
-      receivePreferences(ev.preferences)
+      if (client === interfaceClient) receivePreferences(ev.preferences)
     },
   },
   'config.changed': {
@@ -159,17 +162,17 @@ export const globalEvents = handlers({
   // 云端经隧道推送的变化（本机服务转为全局事件）：公告列表与客服对话重新读取。
   'announcements.changed': {
     process() {
-      void loadAnnouncements()
+      if (client === interfaceClient) void loadAnnouncements()
     },
   },
   'support.changed': {
     process() {
-      void supportChanged()
+      if (client === interfaceClient) void supportChanged()
     },
   },
   'pets.changed': {
     process(ev, seq) {
-      setPetsChange({ id: ev.id, removed: ev.removed, seq })
+      if (!isRemoteWorkspace()) setPetsChange({ id: ev.id, removed: ev.removed, seq })
     },
   },
 

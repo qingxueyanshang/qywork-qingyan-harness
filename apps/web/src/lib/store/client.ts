@@ -1,12 +1,16 @@
 /**
- * 唯一的 `QyClient` 实例：REST 请求、指令、订阅与事件流共用这一条连接。
+ * 唯一建立连接的 `QyClient` 实例（`client`）：REST 请求、指令、订阅与事件流共用这一条连接，指向执行目标。
+ *
+ * `homeClient` 固定指向初始宿主，只发送 REST 请求：账号、设备目录与外观属于宿主，不随当前项目改变。
+ * 操作本机时两者是同一个实例。
  *
  * 实例与事件流的回调分在两个模块：事件处理器调用各域模块，各域模块需要本实例，两者写在同一模块时
  * 各域模块只能经由该模块取得实例，形成引用环。回调由 `connection.ts` 在模块求值时经 `wireClient` 接入；
  * `store/index.ts` 转出 `connection.ts` 的导出，加载 store 入口即完成接入，入口在挂载后才调用 `client.connect()`。
  */
 
-import { type ClientOptions, QyClient } from '../client.ts'
+import { type ClientOptions, type Endpoint, QyClient, resolveEndpoint } from '../client.ts'
+import { host, remoteTarget } from '../devices/target.ts'
 
 let wiring: ClientOptions | null = null
 
@@ -16,7 +20,7 @@ function wired(): ClientOptions {
   return wiring
 }
 
-export const client = new QyClient({
+const options: ClientOptions = {
   onEvent: (frame) => wired().onEvent(frame),
   onState: (s, detail) => wired().onState(s, detail),
   onResync: () => wired().onResync(),
@@ -26,7 +30,27 @@ export const client = new QyClient({
   onPanelTabs: (tabs) => wired().onPanelTabs(tabs),
   onRejected: (frame) => wired().onRejected(frame),
   onRequest: (timing) => wired().onRequest(timing),
-})
+  unavailableMessage: () => wired().unavailableMessage?.(),
+}
+
+const away = remoteTarget !== null || host === 'cloud'
+
+/** 主站以网页登录态识别用户，不使用地址中的令牌。 */
+const homeEndpoint =
+  host === 'cloud'
+    ? { base: location.origin, token: '', origin: 'mobile' as const }
+    : resolveEndpoint()
+
+export const client = new QyClient(options, { endpoint: away ? null : homeEndpoint })
+
+export const homeClient = away
+  ? new QyClient(options, { endpoint: homeEndpoint, workspace: () => undefined })
+  : client
+
+/** 不建立连接、固定到一个接入点与项目的请求：切换前核对项目，以及操作非当前设备上的项目。 */
+export function requestClient(endpoint: Endpoint, workspaceId?: string): QyClient {
+  return new QyClient(options, { endpoint, workspace: () => workspaceId })
+}
 
 /** 接入事件流的回调。只由 `connection.ts` 调用。 */
 export function wireClient(options: ClientOptions): void {

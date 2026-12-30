@@ -1,11 +1,12 @@
 import { createEffect, lazy, Match, onCleanup, Show, Switch } from 'solid-js'
-import { closeSettings, holdOverlay, narrowScreen, settingsPage } from '../../lib/store/index.ts'
+import { closeSettings, holdOverlay, narrowScreen } from '../../lib/store/index.ts'
 import { HoldSwitch } from '../HoldSwitch.tsx'
 import { IconChevron, IconX } from '../Icons.tsx'
 import { AccessSettings } from './AccessSettings.tsx'
 import { GeneralSettings } from './GeneralSettings.tsx'
 import { ModelSettings } from './ModelSettings.tsx'
 import { PageHead } from './Page.tsx'
+import { shownSettingsPage } from './pages.ts'
 import { pageMeta, SettingsNav } from './SettingsNav.tsx'
 
 // 各内容类目自带请求与列表，打开设置后才加载。
@@ -88,7 +89,10 @@ export function SettingsDialog() {
               <IconX size={15} />
             </button>
 
-            <PageHead title={pageMeta(settingsPage()).label} desc={pageMeta(settingsPage()).desc} />
+            <PageHead
+              title={pageMeta(shownSettingsPage()).label}
+              desc={pageMeta(shownSettingsPage()).desc}
+            />
 
             {/* 滚动条只作用于内容区，原因见 `settings.css` 的 `.settings-scroll`。 */}
             <div class="settings-scroll" ref={scroll}>
@@ -97,7 +101,7 @@ export function SettingsDialog() {
                * 每一项自带 Suspense，不要依赖外层边界：最近的外层边界是 `App.tsx` 中供 `lazy()` 使用的边界，
                * 挂起时整个弹窗连同遮罩的模糊层都会被移出 DOM 再重新挂载。
                */}
-              <HoldSwitch key={settingsPage()} onShow={onShow}>
+              <HoldSwitch key={shownSettingsPage()} onShow={onShow}>
                 {(page) => (
                   <div class="settings-inner">
                     <Show when={pageMeta(page).desc}>

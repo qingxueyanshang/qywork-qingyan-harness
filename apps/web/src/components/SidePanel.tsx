@@ -11,6 +11,7 @@ import {
   untrack,
 } from 'solid-js'
 import { Dynamic } from 'solid-js/web'
+import { nativeProject } from '../lib/devices/native.ts'
 import type { OfficeFormat } from '../lib/file-search.ts'
 import {
   activePanelTab,
@@ -19,7 +20,6 @@ import {
   closePanelTab,
   explainApiError,
   fileRevealRequest,
-  isDesktopShell,
   openBrowserTab,
   openFileTab,
   openPanelTab,
@@ -120,7 +120,7 @@ const TAB_VIEWS: {
 } = {
   terminal: (p) => <TerminalPanel id={p.tab.id} />,
   browser: (p) =>
-    isDesktopShell() ? (
+    nativeProject() ? (
       <BrowserPanel id={p.tab.id} visible={p.visible} />
     ) : (
       <RemoteBrowserPanel id={p.tab.id} />
@@ -179,7 +179,7 @@ const PREVIEW_SOURCES: {
     key: 'terminal',
     label: '终端',
     icon: IconTerminal,
-    show: isDesktopShell,
+    show: nativeProject,
     open: () => openPanelTab('terminal'),
   },
   {
@@ -204,7 +204,7 @@ const PREVIEW_SOURCES: {
     key: 'preview',
     label: '网页预览',
     icon: IconGlobe,
-    show: () => !isDesktopShell() && !browserReady(),
+    show: () => !nativeProject() && !browserReady(),
     open: () => openPanelTab('preview'),
   },
   { key: 'word', label: 'Word', icon: IconFile, open: () => setOfficePick('docx') },

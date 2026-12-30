@@ -1,12 +1,8 @@
 import type { DesktopCapability, DesktopGrant } from '@qywork/core'
 import { createSignal, For, Show } from 'solid-js'
+import { nativeProject } from '../../lib/devices/native.ts'
 import { suspendUntil } from '../../lib/resource.ts'
-import {
-  browserUnavailableText,
-  isDesktopShell,
-  state,
-  tauriInvoke,
-} from '../../lib/store/index.ts'
+import { browserUnavailableText, state, tauriInvoke } from '../../lib/store/index.ts'
 import { ConfigStatus } from './ConfigStatus.tsx'
 import {
   config,
@@ -150,7 +146,7 @@ export function AccessSettings() {
                     hint={openFailed() === grant ? '无法打开系统设置' : GRANTS[grant].value}
                   >
                     {/* 按钮只在桌面外壳中提供：打开系统设置是外壳的命令，手机与浏览器中无法调用。 */}
-                    <Show when={GRANTS[grant].pane && isDesktopShell()}>
+                    <Show when={GRANTS[grant].pane && nativeProject()}>
                       <button
                         class="btn-ghost sm"
                         type="button"

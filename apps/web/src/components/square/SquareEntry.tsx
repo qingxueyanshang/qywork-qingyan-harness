@@ -1,5 +1,6 @@
 import { Show } from 'solid-js'
 import { cloudState } from '../../lib/store/cloud.ts'
+import { awaitingDevice, targetTools } from '../../lib/store/devices.ts'
 import { setAccountOpen } from '../../lib/store/index.ts'
 import { setSquareOpen, squareOpen } from '../../lib/store/square.ts'
 import { IconGrid } from '../Icons.tsx'
@@ -11,7 +12,7 @@ import { IconGrid } from '../Icons.tsx'
  */
 export function SquareEntry() {
   return (
-    <Show when={cloudState()?.state !== 'unavailable'}>
+    <Show when={!awaitingDevice() && targetTools() && cloudState()?.state !== 'unavailable'}>
       <li>
         <button
           class="nav-item"

@@ -5,8 +5,8 @@
 
 import type { Announcement } from '@qywork/core'
 import { createEffect, createSignal, untrack } from 'solid-js'
-import { client } from './client.ts'
 import { cloudState, markAnnouncementSeen } from './cloud.ts'
+import { awaitingDevice, interfaceClient as client } from './devices.ts'
 
 const [list, setList] = createSignal<Announcement[]>([])
 /** 铃铛打开时列出全部公告，自动弹出时只列出对应的弹窗。 */
@@ -38,6 +38,7 @@ export function announcementsUnread(): boolean {
 /** 读取失败时保留上一次的结果；较早发出的请求不能覆盖后续变更。 */
 let request = 0
 export async function loadAnnouncements(): Promise<void> {
+  if (awaitingDevice()) return
   const current = ++request
   try {
     const items = await client.api<Announcement[]>('/api/cloud/announcements')

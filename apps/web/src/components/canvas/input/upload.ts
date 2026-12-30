@@ -1,11 +1,14 @@
 /** 向画布添加文件：从文件树或系统拖入、从工作区选择、从本机上传、从生成面板添加素材。 */
 
 import type { CanvasNode } from '@qywork/core'
+import { openDrop } from '../../../lib/files/drop.ts'
+import { isRemoteWorkspace, switchingDevice } from '../../../lib/store/devices.ts'
 import {
   type DropSink,
   explainApiError,
   importToCanvas,
   uploadToCanvas,
+  workspace,
 } from '../../../lib/store/index.ts'
 import type { CanvasController } from '../board/controller.ts'
 import { addClips, dropOnTracks, gapFor, onTracksAt, timelineAt } from './clips.ts'
@@ -67,8 +70,10 @@ export const uploadClips = async (
   files: File[],
   gap?: number,
 ) => {
+  const owner = workspace()?.id
   const paths: string[] = []
   for (const file of files) {
+    if (switchingDevice() || owner !== workspace()?.id) return
     try {
       paths.push((await uploadToCanvas(canvas.props.path, file, { beside: id })).path)
     } catch (e) {
@@ -76,8 +81,10 @@ export const uploadClips = async (
       break
     }
   }
+  if (switchingDevice() || owner !== workspace()?.id) return
   await canvas.load()
-  if (paths.length) await addClips(canvas, id, paths, gap)
+  if (paths.length && !switchingDevice() && owner === workspace()?.id)
+    await addClips(canvas, id, paths, gap)
 }
 
 /** 逐个上传从本机选择的文件：第一个放在视野中央附近的空位，之后的依次放在上一个右侧。任一文件失败即停止并报告原因。 */
@@ -86,8 +93,10 @@ export const uploadFiles = async (
   files: File[],
   near = canvas.center(),
 ) => {
+  const owner = workspace()?.id
   let prev: string | null = null
   for (const file of files) {
+    if (switchingDevice() || owner !== workspace()?.id) return
     try {
       const r = await uploadToCanvas(canvas.props.path, file, prev ? { beside: prev } : { near })
       prev = r.nodeId
@@ -97,7 +106,7 @@ export const uploadFiles = async (
       break
     }
   }
-  void canvas.load()
+  if (!switchingDevice() && owner === workspace()?.id) void canvas.load()
 }
 
 /**
@@ -136,15 +145,31 @@ export const dropSink = (canvas: CanvasController): DropSink => ({
   },
   over: (on) => canvas.stage.classList.toggle('drop-over', on),
   paths: (paths, pos) => {
-    if (!paths.length) return
+    if (!paths.length || switchingDevice()) return
+    const owner = workspace()?.id
+    const here = () => !switchingDevice() && owner === workspace()?.id
     // 拖放到时间线上：先添加到画布，再把其中的视频插入轨道。
     const into = timelineAt(canvas, pos.x, pos.y)
     const gap = into ? gapFor(canvas, into, pos.x, onTracksAt(into, pos.x, pos.y)) : undefined
-    void importToCanvas(canvas.props.path, paths, canvas.toWorld(pos.x, pos.y)).then(
+    const near = canvas.toWorld(pos.x, pos.y)
+    if (isRemoteWorkspace()) {
+      const readers = paths.map((path) => openDrop(path))
+      void Promise.all(readers.map((read) => read())).then(
+        (files) => {
+          if (!here()) return
+          if (into) void uploadClips(canvas, into, files, gap)
+          else void uploadFiles(canvas, files, near)
+        },
+        (e: unknown) => canvas.setFault(explainApiError(e, '无法读取文件')),
+      )
+      return
+    }
+    void importToCanvas(canvas.props.path, paths, near).then(
       async ({ ids }) => {
+        if (!here()) return
         canvas.setFault(null)
         await canvas.load()
-        if (!into) return
+        if (!into || !here()) return
         const added = ids.flatMap((id) => {
           const n = canvas.byId(id)
           return n?.type === 'file' ? [n.path] : []

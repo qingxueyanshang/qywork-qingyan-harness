@@ -1,5 +1,6 @@
 /** 输入区工具栏的权限模式开关。 */
 
+import { Show } from 'solid-js'
 import { activeMode, setMode, state } from '../lib/store/index.ts'
 import { IconShield } from './Icons.tsx'
 
@@ -17,20 +18,22 @@ export function ModeChip() {
   const label = () => (full() ? '完全访问' : '自动审批')
 
   return (
-    <button
-      class="mode-chip access"
-      classList={{ full: full() }}
-      type="button"
-      disabled={!state.activeConversation}
-      aria-label={label()}
-      aria-pressed={full()}
-      data-tip={
-        full() ? '不做权限检查，也不限制路径；仍剥离凭证' : '只放行确定安全的命令，其余直接拒绝'
-      }
-      onClick={() => setMode(full() ? 'auto' : 'full')}
-    >
-      <IconShield size={13} />
-      <span>{label()}</span>
-    </button>
+    <Show when={state.capabilities?.hostTools !== false}>
+      <button
+        class="mode-chip access"
+        classList={{ full: full() }}
+        type="button"
+        disabled={!state.activeConversation}
+        aria-label={label()}
+        aria-pressed={full()}
+        data-tip={
+          full() ? '不做权限检查，也不限制路径；仍剥离凭证' : '只放行确定安全的命令，其余直接拒绝'
+        }
+        onClick={() => setMode(full() ? 'auto' : 'full')}
+      >
+        <IconShield size={13} />
+        <span>{label()}</span>
+      </button>
+    </Show>
   )
 }

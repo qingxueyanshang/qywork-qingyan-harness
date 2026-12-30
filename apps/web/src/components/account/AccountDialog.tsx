@@ -27,6 +27,7 @@ import {
   setCloudAvatar,
   setCloudName,
 } from '../../lib/store/cloud.ts'
+import { hasLocalHost } from '../../lib/store/devices.ts'
 import {
   ensureModelCatalog,
   explainApiError,
@@ -264,16 +265,18 @@ function AccountView(props: { signed: SignedIn; retryMs: number }) {
           >
             <IconHome size={16} stroke={1.8} />
           </button>
-          <button
-            type="button"
-            class="icon-btn"
-            aria-label="退出登录"
-            data-tip="退出登录"
-            disabled={busy()}
-            onClick={logout}
-          >
-            <IconLogOut size={16} stroke={1.8} />
-          </button>
+          <Show when={hasLocalHost()}>
+            <button
+              type="button"
+              class="icon-btn"
+              aria-label="退出登录"
+              data-tip="退出登录"
+              disabled={busy()}
+              onClick={logout}
+            >
+              <IconLogOut size={16} stroke={1.8} />
+            </button>
+          </Show>
         </div>
         {/* 联系客服在兑换码左侧，打开在本窗口之上；有未读的回复时带圆点，侧栏的账号入口同时带圆点。云端未开通时不显示（B5）。 */}
         <Show when={props.signed.support}>
@@ -373,7 +376,9 @@ function AccountView(props: { signed: SignedIn; retryMs: number }) {
           )}
         </Show>
 
-        <PairPanel />
+        <Show when={hasLocalHost()}>
+          <PairPanel />
+        </Show>
 
         <Show when={sections()}>
           <h3 class="account-section">

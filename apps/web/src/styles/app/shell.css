@@ -490,9 +490,13 @@
     box-shadow var(--t-fast) var(--ease);
 }
 /* 悬停时不改变底色：白底卡片叠加半透明黑色后呈灰色，外观与禁用态相同。 */
-.new-work:hover {
+.new-work:hover:not(:disabled) {
   border-color: var(--border-strong);
   box-shadow: var(--shadow-md);
+}
+.new-work:disabled {
+  color: var(--text-tertiary);
+  cursor: not-allowed;
 }
 
 /*
@@ -543,6 +547,17 @@
   color: var(--text-tertiary);
   font-size: var(--fs-xs);
 }
+/* 其他设备的图标位于名称之后、操作按钮之前，靠行尾对齐；名称过长时只截断名称。 */
+.project-device {
+  flex: none;
+  display: flex;
+  margin-left: auto;
+  color: var(--text-tertiary);
+}
+.project-open[aria-disabled="true"] {
+  color: var(--text-tertiary);
+  cursor: not-allowed;
+}
 /* 尚未连接时该行是纯文本，没有 `.project-open` 提供内距，因此单独设置。 */
 .project-head.empty {
   padding: 4px var(--s-2);
@@ -588,6 +603,26 @@
 /* 卡片与菜单项的样式由 `.anchored-menu`（controls.css）提供，此处只设置宽度。 */
 .project-menu {
   min-width: 168px;
+}
+/* 菜单首行的设备名：说明以下操作发往哪台设备，不是菜单项。 */
+.project-menu-device {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  max-width: 240px;
+  padding: 4px var(--s-2);
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+}
+.project-menu-device > svg {
+  flex: none;
+}
+.project-menu > button:disabled {
+  color: var(--text-tertiary);
+  cursor: not-allowed;
+}
+.project-menu > button:disabled:hover {
+  background: none;
 }
 
 .project-new {

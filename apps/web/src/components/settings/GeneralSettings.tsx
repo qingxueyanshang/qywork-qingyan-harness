@@ -14,8 +14,9 @@ import {
 } from '@qywork/core'
 import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js'
 import { suspendUntil } from '../../lib/resource.ts'
+import { client } from '../../lib/store/client.ts'
+import { awaitingDevice, hasLocalHost, targetTools } from '../../lib/store/devices.ts'
 import {
-  client,
   currentPersonalization,
   editPreferences,
   followUpMode,
@@ -258,8 +259,10 @@ function EnvironmentRows() {
  * 上述各项被淹没。
  */
 export function GeneralSettings() {
-  ensureConfig()
-  suspendUntil(() => configSettled() && environmentSettled())
+  if (!awaitingDevice()) {
+    ensureConfig()
+    suspendUntil(() => configSettled() && (!targetTools() || environmentSettled()))
+  }
   const [personalOpen, setPersonalOpen] = createSignal(false)
   const [petError, setPetError] = createSignal<string | null>(null)
   if (isDesktopShell()) {
@@ -270,7 +273,9 @@ export function GeneralSettings() {
 
   return (
     <>
-      <UpdateSettings />
+      <Show when={hasLocalHost()}>
+        <UpdateSettings />
+      </Show>
       <Show when={personalOpen()}>
         <PersonalizationDialog onClose={() => setPersonalOpen(false)} />
       </Show>
@@ -319,11 +324,13 @@ export function GeneralSettings() {
             </div>
           </Row>
           {/* 个性化的编辑控件较多，放在弹窗中（`PersonalizationDialog`），本页只显示是否已修改。 */}
-          <Row label="个性化">
-            <button class="btn-ghost sm" type="button" onClick={() => setPersonalOpen(true)}>
-              {isDefaultPersonalization(currentPersonalization()) ? '默认' : '自定义'}
-            </button>
-          </Row>
+          <Show when={!awaitingDevice()}>
+            <Row label="个性化">
+              <button class="btn-ghost sm" type="button" onClick={() => setPersonalOpen(true)}>
+                {isDefaultPersonalization(currentPersonalization()) ? '默认' : '自定义'}
+              </button>
+            </Row>
+          </Show>
           {/* 宠物只显示在桌面外壳的透明窗口中，其他端没有可承载它的窗口，不显示这两行（B5）。 */}
           <Show when={isDesktopShell()}>
             <Row label="桌面宠物">
@@ -358,24 +365,26 @@ export function GeneralSettings() {
               </For>
             </div>
           </Row>
-          <Row label="新对话默认权限">
-            <fieldset class="seg" aria-label="新对话默认权限">
-              <For each={PERMISSION_MODES}>
-                {(m) => (
-                  <button
-                    class="seg-item"
-                    classList={{ active: !!config() && (config()?.mode ?? 'auto') === m.id }}
-                    type="button"
-                    aria-pressed={!!config() && (config()?.mode ?? 'auto') === m.id}
-                    disabled={!config()}
-                    onClick={() => void patchConfig({ mode: m.id })}
-                  >
-                    {m.label}
-                  </button>
-                )}
-              </For>
-            </fieldset>
-          </Row>
+          <Show when={!awaitingDevice() && targetTools()}>
+            <Row label="新对话默认权限">
+              <fieldset class="seg" aria-label="新对话默认权限">
+                <For each={PERMISSION_MODES}>
+                  {(m) => (
+                    <button
+                      class="seg-item"
+                      classList={{ active: !!config() && (config()?.mode ?? 'auto') === m.id }}
+                      type="button"
+                      aria-pressed={!!config() && (config()?.mode ?? 'auto') === m.id}
+                      disabled={!config()}
+                      onClick={() => void patchConfig({ mode: m.id })}
+                    >
+                      {m.label}
+                    </button>
+                  )}
+                </For>
+              </fieldset>
+            </Row>
+          </Show>
           <Row label="隐藏对话中的消耗金额">
             <OnOff
               label="隐藏对话中的消耗金额"
@@ -387,52 +396,56 @@ export function GeneralSettings() {
         </div>
       </section>
 
-      {/* 配置加载完成后再渲染压缩控件：加载前拖动或切换无法写入。 */}
-      <Show when={config()}>
-        <section class="settings-block">
-          <h3 class="settings-block-head">上下文压缩</h3>
-          <div class="setting-rows">
-            <For each={COMPACT_TIERS}>{(tier) => <CompactPercentRow tier={tier} />}</For>
-            <Row
-              label="闲时自动压缩"
-              hint="会话闲置超过缓存有效期且上下文占用超过触发阈值时，在后台自动压缩（默认开启）。"
-            >
-              <OnOff
+      <Show when={!awaitingDevice()}>
+        {/* 配置加载完成后再渲染压缩控件：加载前拖动或切换无法写入。 */}
+        <Show when={config()}>
+          <section class="settings-block">
+            <h3 class="settings-block-head">上下文压缩</h3>
+            <div class="setting-rows">
+              <For each={COMPACT_TIERS}>{(tier) => <CompactPercentRow tier={tier} />}</For>
+              <Row
                 label="闲时自动压缩"
-                on={config()?.idleCompaction !== false}
-                onPick={(on) => void patchConfig({ idleCompaction: on })}
-              />
-            </Row>
-            <IdleCompactionTokensRow />
-          </div>
-        </section>
-      </Show>
+                hint="会话闲置超过缓存有效期且上下文占用超过触发阈值时，在后台自动压缩（默认开启）。"
+              >
+                <OnOff
+                  label="闲时自动压缩"
+                  on={config()?.idleCompaction !== false}
+                  onPick={(on) => void patchConfig({ idleCompaction: on })}
+                />
+              </Row>
+              <IdleCompactionTokensRow />
+            </div>
+          </section>
+        </Show>
 
-      {/* 不嵌套在 `config()` 内部。配置无法读取时本节仍须显示：
+        {/* 不嵌套在 `config()` 内部。配置无法读取时本节仍须显示：
           模型为何没有 run_command 与配置能否加载是两件事，
           两者绑定时，配置一旦出错，用户将无法得知原因。 */}
-      <section class="settings-block">
-        <h3 class="settings-block-head">运行环境</h3>
-        <div class="setting-rows">
-          <EnvironmentRows />
-        </div>
-      </section>
+        <Show when={targetTools()}>
+          <section class="settings-block">
+            <h3 class="settings-block-head">运行环境</h3>
+            <div class="setting-rows">
+              <EnvironmentRows />
+            </div>
+          </section>
+        </Show>
 
-      <Show
-        when={config()}
-        fallback={<LoadState error={configError()} onRetry={() => void reloadConfig()} />}
-      >
-        <section class="settings-block">
-          <h3 class="settings-block-head">位置</h3>
-          <div class="setting-rows">
-            <PathRow label="配置文件" value={configPath()} />
-            <PathRow label="当前工作区" value={workspace()?.root ?? '未选择'} />
-          </div>
-        </section>
-      </Show>
+        <Show
+          when={config()}
+          fallback={<LoadState error={configError()} onRetry={() => void reloadConfig()} />}
+        >
+          <section class="settings-block">
+            <h3 class="settings-block-head">位置</h3>
+            <div class="setting-rows">
+              <PathRow label="配置文件" value={configPath()} />
+              <PathRow label="当前工作区" value={workspace()?.root || '未选择'} />
+            </div>
+          </section>
+        </Show>
 
-      <Show when={config()}>
-        <ConfigStatus />
+        <Show when={config()}>
+          <ConfigStatus />
+        </Show>
       </Show>
     </>
   )

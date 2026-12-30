@@ -15,11 +15,12 @@ import {
 } from '@qywork/core'
 import { createEffect, createSignal, onCleanup } from 'solid-js'
 import { createStore, unwrap } from 'solid-js/store'
+import { nativeProject } from '../devices/native.ts'
 import { absoluteFilePath } from '../links.ts'
 import { readSession, sessionSignal, writeSession } from '../session.ts'
 import type { TerminalSession } from '../terminal.ts'
 import { readPanelRecord, writePanelRecord } from './panel-record.ts'
-import { isDesktopShell, tauriInvoke } from './shell.ts'
+import { tauriInvoke } from './shell.ts'
 import { state } from './state.ts'
 
 /**
@@ -259,7 +260,7 @@ function restoredPanels(
       .filter((t) => !gone.includes(t))
       .map((t): PanelTab => {
         const createdSeq = ranks.get(t)!
-        if (t.kind !== 'browser' || !isDesktopShell()) return { ...t, createdSeq }
+        if (t.kind !== 'browser' || !nativeProject()) return { ...t, createdSeq }
         const id = `browser-${++browsers}`
         ids.set(`${ws}/${t.id}`, id)
         return { ...t, id, createdSeq, live: false }
@@ -1198,9 +1199,9 @@ export function absPath(rel: string): string {
  * 放在模块顶层，而不是某个组件的 `onMount` 中：页签镜像随本模块建立，
  * 核对与其放在同一处，不引入执行先后顺序的问题。
  *
- * 仅桌面端有 PTY；调用失败时忽略，其结果仅是本次未能恢复页签。
+ * 仅桌面端的本机项目有 PTY；调用失败时忽略，其结果仅是本次未能恢复页签。
  */
-if (isDesktopShell()) {
+if (nativeProject()) {
   void tauriInvoke<TerminalSession[]>('terminal_list')
     .then(restoreTerminalTabs)
     .catch(() => {})

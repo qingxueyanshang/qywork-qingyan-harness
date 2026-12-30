@@ -1,7 +1,15 @@
-import { Show } from 'solid-js'
+import type { UpdatePreferences } from '@qywork/core'
+import { createResource, Show } from 'solid-js'
 import { sessionSignal } from '../../lib/session.ts'
 import { actOnUpdate, appUpdate, updatePresentation } from '../../lib/store/app-update.ts'
+import { homeClient, isRemoteWorkspace } from '../../lib/store/devices.ts'
+import {
+  loadServerConfig,
+  type RedactedConfig,
+  saveServerConfig,
+} from '../../lib/store/settings.ts'
 import { config, replaceConfig } from './configStore.ts'
+import { LoadState } from './LoadState.tsx'
 
 const MODES = {
   installed: '安装版',
@@ -12,12 +20,40 @@ const MODES = {
 
 export function UpdateSettings() {
   const [notes, showNotes] = sessionSignal('qywork.settings.update.notes', false)
-  const preferences = () => config()?.updates ?? { autoCheck: true, autoDownload: true }
-  const toggle = (field: 'autoCheck' | 'autoDownload', value: boolean) =>
-    void replaceConfig((cur) => ({
+  // 更新作用于当前安装的客户端，不能把更新偏好写到正在操作的设备。
+  const [local, { refetch }] = createResource<
+    UpdatePreferences,
+    boolean,
+    (current: RedactedConfig) => RedactedConfig
+  >(
+    () => isRemoteWorkspace() && !!appUpdate(),
+    async (_, { refetching }) => {
+      const current = await loadServerConfig(homeClient)
+      if (typeof refetching !== 'function')
+        return current.config.updates ?? { autoCheck: true, autoDownload: true }
+      const saved = await saveServerConfig(
+        refetching(current.config),
+        current.version,
+        undefined,
+        homeClient,
+      )
+      return saved.config.updates!
+    },
+  )
+  const preferences = () =>
+    (isRemoteWorkspace() ? local.latest : config()?.updates) ?? {
+      autoCheck: true,
+      autoDownload: true,
+    }
+  const disabled = () => (isRemoteWorkspace() ? local.loading : !config())
+  const toggle = (field: 'autoCheck' | 'autoDownload', value: boolean) => {
+    const edit = (cur: RedactedConfig) => ({
       ...cur,
       updates: { autoCheck: true, autoDownload: true, ...cur.updates, [field]: value },
-    }))
+    })
+    if (isRemoteWorkspace()) void refetch(edit)
+    else void replaceConfig(edit)
+  }
   return (
     <Show when={appUpdate()}>
       {(value) => {
@@ -39,32 +75,39 @@ export function UpdateSettings() {
                 </a>
               }
             >
-              <div class="setting-rows">
-                <label class="setting-row">
-                  <span class="setting-row-label">自动检查更新</span>
-                  <input
-                    class="switch"
-                    type="checkbox"
-                    role="switch"
-                    aria-checked={preferences().autoCheck}
-                    checked={preferences().autoCheck}
-                    disabled={!config()}
-                    onChange={(e) => toggle('autoCheck', e.currentTarget.checked)}
-                  />
-                </label>
-                <label class="setting-row">
-                  <span class="setting-row-label">自动下载更新</span>
-                  <input
-                    class="switch"
-                    type="checkbox"
-                    role="switch"
-                    aria-checked={preferences().autoDownload}
-                    checked={preferences().autoDownload}
-                    disabled={!config()}
-                    onChange={(e) => toggle('autoDownload', e.currentTarget.checked)}
-                  />
-                </label>
-              </div>
+              <Show
+                when={local.error}
+                fallback={
+                  <div class="setting-rows">
+                    <label class="setting-row">
+                      <span class="setting-row-label">自动检查更新</span>
+                      <input
+                        class="switch"
+                        type="checkbox"
+                        role="switch"
+                        aria-checked={preferences().autoCheck}
+                        checked={preferences().autoCheck}
+                        disabled={disabled()}
+                        onChange={(e) => toggle('autoCheck', e.currentTarget.checked)}
+                      />
+                    </label>
+                    <label class="setting-row">
+                      <span class="setting-row-label">自动下载更新</span>
+                      <input
+                        class="switch"
+                        type="checkbox"
+                        role="switch"
+                        aria-checked={preferences().autoDownload}
+                        checked={preferences().autoDownload}
+                        disabled={disabled()}
+                        onChange={(e) => toggle('autoDownload', e.currentTarget.checked)}
+                      />
+                    </label>
+                  </div>
+                }
+              >
+                <LoadState error={local.error} onRetry={() => void refetch()} />
+              </Show>
               <div class="app-update-status-row">
                 <span
                   class="app-update-status"

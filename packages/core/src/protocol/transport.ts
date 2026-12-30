@@ -98,6 +98,8 @@ export interface HelloOkFrame {
 }
 
 export interface ServerCapabilities {
+  /** 宿主不支持执行外部程序时，关闭相应工具与安装入口。 */
+  hostTools?: boolean
   // 不要在此添加无人读取的布尔值：声明一个没有消费者的能力位等于没有声明。
   // `git` 与 `fileWatch` 均不应加入：git 面板依据 `/api/git/status` 的返回判断，
   // 全仓也没有文件监视器。

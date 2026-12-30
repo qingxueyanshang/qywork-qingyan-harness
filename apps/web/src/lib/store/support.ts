@@ -9,8 +9,8 @@
 import type { SupportAttachment, SupportMessage } from '@qywork/core'
 import { batch, createSignal } from 'solid-js'
 import { ApiError } from '../client.ts'
-import { client } from './client.ts'
 import { cloudState, markSupportRead, refreshCloudState } from './cloud.ts'
+import { interfaceClient as client } from './devices.ts'
 import { isDesktopShell, tauriInvoke } from './shell.ts'
 
 /** 每条消息的附件个数与合计大小上限，与云端相同；超出时云端拒绝并返回原因。 */

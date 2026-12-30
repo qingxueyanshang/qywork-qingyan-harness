@@ -4,6 +4,7 @@ import { createMemo, createResource, For, Show } from 'solid-js'
 import { createChargeWait, createRunAmount } from '../../lib/conversation-usage.ts'
 import { loaded } from '../../lib/resource.ts'
 import { cacheTip, estimatedCharge, requestOutcome, stopReasonLabel } from '../../lib/step-view.ts'
+import { isLocalExecution } from '../../lib/store/devices.ts'
 import { client, modelName, openSettings, state } from '../../lib/store/index.ts'
 import { IconChevron, IconRows } from '../Icons.tsx'
 import { clockOf, money, NA, num } from './format.ts'
@@ -336,7 +337,7 @@ function requestAmount(q: ProviderRequest, usage: Run['usage'], credits?: number
 }
 
 /**
- * 账本入口行。**只显示一个数值**：本机近 30 天的费用合计。
+ * 账本入口行。**只显示一个数值**：项目所属设备近 30 天的费用合计。
  *
  * 它是近期费用的入口，明细在设置的「用量」页。该行不显示加载态与错误态：
  * 取得数值之前显示 `N/A`，行高保持不变；完整的加载态与错误态在「用量」页中显示。
@@ -353,7 +354,9 @@ export function LedgerLink(props: { revision: string }) {
 
   return (
     <button class="run-ledger" type="button" onClick={() => openSettings('usage')}>
-      <span class="run-ledger-label">本机运行 · 近 30 天</span>
+      <span class="run-ledger-label">
+        {isLocalExecution() ? '本机运行' : '远程设备'} · 近 30 天
+      </span>
       <span class="run-ledger-cost">{cost()}</span>
       <IconChevron size={11} dir="right" />
     </button>

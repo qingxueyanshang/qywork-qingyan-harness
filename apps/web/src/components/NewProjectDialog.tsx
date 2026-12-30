@@ -1,5 +1,6 @@
-import { createEffect, createSignal, onCleanup, Show } from 'solid-js'
+import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js'
 import { closeOnBack } from '../lib/back-stack.ts'
+import { type Device, deviceLabel } from '../lib/devices/directory.ts'
 import { holdOverlay, pickWorkspace, type WorkspaceInput } from '../lib/store/index.ts'
 import { IconFolder, IconPlus } from './Icons.tsx'
 
@@ -15,16 +16,24 @@ import { IconFolder, IconPlus } from './Icons.tsx'
  *
  * **只有桌面端可以选择目录。** 系统目录选择器是外壳能力，浏览器无法调用。浏览器端不渲染该按钮（B5），
  * 但输入名称新建默认工作区仍然可用。
+ *
+ * **网页工作区没有本机，须选择一台设备**（`devices` 不为 null），目录由该设备分配，因此以设备代替源文件夹。
  */
 export function NewProjectDialog(props: {
   open: boolean
   /** 桌面外壳才有系统目录选择器。 */
   canPickFolder: boolean
-  onCreate: (input: WorkspaceInput) => Promise<void>
+  /** 可以新建项目的设备；null 表示新建在本机，不显示选择。 */
+  devices: readonly Device[] | null
+  onCreate: (input: WorkspaceInput, deviceId: string | null) => Promise<void>
   onClose: () => void
 }) {
   const [name, setName] = createSignal('')
   const [folder, setFolder] = createSignal<string | null>(null)
+  const [picked, setPicked] = createSignal<string | null>(null)
+  /** 所选设备离线后改为第一台可用的设备。 */
+  const deviceId = () =>
+    (props.devices?.find((d) => d.id === picked()) ?? props.devices?.[0])?.id ?? null
   const [busy, setBusy] = createSignal(false)
   const [error, setError] = createSignal<string | null>(null)
 
@@ -64,9 +73,9 @@ export function NewProjectDialog(props: {
   const pick = async () => {
     setError(null)
     try {
-      const picked = await pickWorkspace()
+      const path = await pickWorkspace()
       // 取消不是错误。
-      if (picked) setFolder(picked)
+      if (path) setFolder(path)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     }
@@ -76,10 +85,13 @@ export function NewProjectDialog(props: {
     setError(null)
     setBusy(true)
     try {
-      await props.onCreate({
-        ...(folder() ? { path: folder() as string } : {}),
-        ...(name().trim() ? { name: name().trim() } : {}),
-      })
+      await props.onCreate(
+        {
+          ...(folder() ? { path: folder() as string } : {}),
+          ...(name().trim() ? { name: name().trim() } : {}),
+        },
+        deviceId(),
+      )
       props.onClose()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -106,37 +118,56 @@ export function NewProjectDialog(props: {
             />
           </label>
 
-          <div class="np-field">
-            <span class="np-label">源文件夹</span>
-            <Show
-              when={folder()}
-              fallback={
-                <div class="np-folder empty">
-                  <Show
-                    when={props.canPickFolder}
-                    fallback={<span class="np-hint">在本机新建文件夹</span>}
-                  >
-                    <button class="np-pick" type="button" onClick={() => void pick()}>
-                      <IconPlus size={14} />
-                      选择本机文件夹
+          <Show when={props.devices}>
+            {(list) => (
+              <label class="np-field">
+                <span class="np-label">设备</span>
+                <select
+                  class="np-input"
+                  value={deviceId() ?? ''}
+                  onChange={(e) => setPicked(e.currentTarget.value)}
+                >
+                  <For each={list()}>
+                    {(d) => <option value={d.id}>{deviceLabel(d, list())}</option>}
+                  </For>
+                </select>
+              </label>
+            )}
+          </Show>
+
+          <Show when={!props.devices}>
+            <div class="np-field">
+              <span class="np-label">源文件夹</span>
+              <Show
+                when={folder()}
+                fallback={
+                  <div class="np-folder empty">
+                    <Show
+                      when={props.canPickFolder}
+                      fallback={<span class="np-hint">在本机新建文件夹</span>}
+                    >
+                      <button class="np-pick" type="button" onClick={() => void pick()}>
+                        <IconPlus size={14} />
+                        选择本机文件夹
+                      </button>
+                    </Show>
+                    {/* 边界声明完整保留（B7）：不写时「留空会怎样」没有任何提示。 */}
+                    <span class="np-hint">留空则在 QyWork 数据目录下新建文件夹</span>
+                  </div>
+                }
+              >
+                {(f) => (
+                  <div class="np-folder">
+                    <IconFolder size={15} />
+                    <span class="np-path">{f()}</span>
+                    <button class="np-clear" type="button" onClick={() => setFolder(null)}>
+                      改用新建
                     </button>
-                  </Show>
-                  {/* 边界声明完整保留（B7）：不写时「留空会怎样」没有任何提示。 */}
-                  <span class="np-hint">留空则在 QyWork 数据目录下新建文件夹</span>
-                </div>
-              }
-            >
-              {(f) => (
-                <div class="np-folder">
-                  <IconFolder size={15} />
-                  <span class="np-path">{f()}</span>
-                  <button class="np-clear" type="button" onClick={() => setFolder(null)}>
-                    改用新建
-                  </button>
-                </div>
-              )}
-            </Show>
-          </div>
+                  </div>
+                )}
+              </Show>
+            </div>
+          </Show>
 
           {/* 失败必须有终态：名称不合法、目录无法创建，都在此处显示。
               报错行常驻且高度固定：出现报错时对话框高度不变（B9）。 */}
@@ -151,7 +182,7 @@ export function NewProjectDialog(props: {
             <button
               class="btn-primary"
               type="button"
-              disabled={busy() || !effectiveName()}
+              disabled={busy() || !effectiveName() || props.devices?.length === 0}
               onClick={() => void create()}
             >
               {busy() ? '创建中…' : '创建项目'}

@@ -48,6 +48,13 @@ import {
 import { observeClientErrors, report } from './lib/store/client-log.ts'
 import { cloudState, refreshCloudState } from './lib/store/cloud.ts'
 import {
+  awaitingDevice,
+  connectWorkspace,
+  hasLocalHost,
+  isRemoteWorkspace,
+  watchDevices,
+} from './lib/store/devices.ts'
+import {
   accountOpen,
   canvasPickerOpen,
   client,
@@ -155,8 +162,12 @@ export function App() {
   // 不等待上下文等辅助请求。空会话与失败提示同样是可以展示的结果。
   const [booted, setBooted] = createSignal(false)
   const [restored, setRestored] = createSignal(false)
-  const needsProject = () => restored() && !workspace()
+  const needsProject = () => awaitingDevice() || (restored() && !workspace())
   createEffect(() => {
+    // 另一台设备无法打开时仍须显示侧栏，用户可以改选其他项目。
+    const unreachable =
+      state.connection === 'offline' || (isRemoteWorkspace() && state.connection === 'reconnecting')
+    if (!booted() && (awaitingDevice() || unreachable)) setBooted(true)
     if (booted() || state.connection !== 'ready') return
     if (window.parent !== window) {
       const current = view()
@@ -270,7 +281,13 @@ export function App() {
   if (pet) onCleanup(pet.dispose)
 
   onMount(() => {
-    client.connect()
+    connectWorkspace()
+    onCleanup(watchDevices())
+    // 账号属于本机，不等待另一台设备连通。
+    if (hasLocalHost() && isRemoteWorkspace()) {
+      void refreshCloudState().catch(() => {})
+      void loadAnnouncements()
+    }
     // 公告的已读位置与余额可能已在另一端改变（官网、另一台设备上打开的本界面），窗口重新可见或获得焦点时重新读取。
     const refreshAccount = () => {
       if (document.visibilityState !== 'visible' || state.connection !== 'ready') return
@@ -339,7 +356,7 @@ export function App() {
       }}
     >
       <PersonalBackdrop />
-      <Show when={state.connection !== 'ready' && booted()}>
+      <Show when={state.connection !== 'ready' && booted() && !awaitingDevice()}>
         <div class="conn-bar" classList={{ bad: state.connection === 'unauthorized' }}>
           {connLabel()}
         </div>
@@ -511,6 +528,8 @@ function connLabel(): string {
       return '正在连接服务器…'
     case 'reconnecting':
       return state.connectionDetail ? `重新连接中 · ${state.connectionDetail}` : '重新连接中…'
+    case 'offline':
+      return state.connectionDetail
     case 'unauthorized':
       return state.connectionDetail || '未配对'
     case 'closed':

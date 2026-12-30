@@ -69,7 +69,14 @@ export type TunnelControl =
    * `remote`：本机是否开启远程访问。为 false 时云端不登记该设备的设备页面，隧道只用于推送。
    * 协议 2 的电脑端不带此字段，且只在开启远程访问时连接，云端按缺省为 true 判定。
    */
-  | ({ type: 'hello'; protocol: number; key: string; remote?: boolean } & TunnelWindows)
+  | ({
+      type: 'hello'
+      protocol: number
+      key: string
+      remote?: boolean
+      /** 每次配对签发独立的远程令牌，支持按令牌撤销。 */
+      scopedPairing?: boolean
+    } & TunnelWindows)
   | ({ type: 'welcome' } & TunnelWindows)
   | { type: 'ping' }
   | { type: 'pong' }
@@ -90,6 +97,7 @@ export type TunnelControl =
   | { type: 'close'; sid: number; code?: number; reason?: string; peerCode?: number }
   | { type: 'window'; sid: number; bytes: number }
   | { type: 'pair.request'; rid: string }
+  | { type: 'pair.revoke'; token: string }
   | { type: 'pair.reply'; rid: string; token: string; deviceName: string }
   | { type: 'notify'; event: TunnelNotifyEvent; conversationId: string; title: string }
   | { type: TunnelPush }
@@ -157,6 +165,7 @@ const FIELDS: { [T in TunnelControl['type']]: Record<string, FieldKind> } = {
     protocol: 'number',
     key: 'string',
     remote: 'boolean?',
+    scopedPairing: 'boolean?',
     window: 'number?',
     connectionWindow: 'number?',
   },
@@ -171,6 +180,7 @@ const FIELDS: { [T in TunnelControl['type']]: Record<string, FieldKind> } = {
   close: { sid: 'number', code: 'number?', reason: 'string?', peerCode: 'number?' },
   window: { sid: 'number', bytes: 'number' },
   'pair.request': { rid: 'string' },
+  'pair.revoke': { token: 'string' },
   'pair.reply': { rid: 'string', token: 'string', deviceName: 'string' },
   notify: { event: 'string', conversationId: 'string', title: 'string' },
   'request.progress': { requestId: 'string', stage: 'string', percent: 'number?' },

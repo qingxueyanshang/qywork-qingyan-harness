@@ -99,6 +99,24 @@
   font-size: var(--fs-base);
   cursor: pointer;
 }
+.pair-verify {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: var(--s-2);
+  margin-bottom: var(--s-2);
+}
+.pair-verify input {
+  min-width: 0;
+}
+.pair-verify [role="alert"] {
+  grid-column: 1 / -1;
+  color: var(--danger);
+  font-size: var(--fs-sm);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .pair-label {
   flex: 1;
   min-width: 0;

@@ -1,6 +1,7 @@
 /** 画布的右键菜单：确定右键点击的对象、在指针处打开菜单、按对象生成菜单项。 */
 
 import { type CanvasTimelineNode, type CanvasView, GENERATE_OUTPUTS } from '@qywork/core'
+import { isRemoteWorkspace } from '../../../lib/store/devices.ts'
 import { absPath, explainApiError, isDesktopShell, revealFile } from '../../../lib/store/index.ts'
 import type { CanvasController, ContextTarget } from '../board/controller.ts'
 import { mediaOf } from '../GeneratePanel.tsx'
@@ -162,7 +163,7 @@ const CONTEXT_ITEMS: {
         run: () => v && void pasteNodes(canvas, v.doc, ids, null, true),
       },
       null,
-      ...(file && isDesktopShell()
+      ...(file && isDesktopShell() && !isRemoteWorkspace()
         ? [
             {
               label: '在资源管理器中显示',

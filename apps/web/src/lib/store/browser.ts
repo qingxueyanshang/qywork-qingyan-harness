@@ -24,9 +24,9 @@ import {
   openBrowserPage,
   parkBrowserView,
 } from '../browser.ts'
+import { nativeProject } from '../devices/native.ts'
 import { localHtmlUrl } from '../links.ts'
 import { client } from './client.ts'
-import { isDesktopShell } from './shell.ts'
 import { setState, state } from './state.ts'
 import {
   adoptBrowserTab,
@@ -154,7 +154,7 @@ const showWhenListed = new Map<string, { workspaceId: string; conversationId: st
  * 清单不带创建序号、缩放与历史，按清单顺序编号，其余取默认值；远程查看的界面不使用它们。
  */
 export function projectRemoteTabs(list: readonly BrowserTabView[]): void {
-  if (isDesktopShell()) return
+  if (nativeProject()) return
   project(
     list.map((t, i) => ({
       ...t,
@@ -203,7 +203,7 @@ export async function openBrowserTab(url?: string): Promise<void> {
   const workspaceId = workspace()?.id
   const conversationId = state.activeConversation
   if (!workspaceId) return
-  if (!isDesktopShell()) {
+  if (!nativeProject()) {
     const tab = await createRemotePage(url)
     if (tabs().some((t) => t.tabId === tab.tabId))
       showPanelTab(workspaceId, tab.tabId, conversationId)
@@ -264,7 +264,7 @@ export function openLinkInPanel(url: string): void {
   const local = localHtmlUrl(url, ws?.root ?? '/')
   const failed = (message: string) => setState('notice', { reason: 'preview_failed', message })
   const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
-  if (isDesktopShell()) {
+  if (nativeProject()) {
     if (!ws) {
       failed('请先打开工作区。')
       return
@@ -281,7 +281,7 @@ export function openLinkInPanel(url: string): void {
     const open = panelTabs().find((t) => t.kind === 'browser' && comparableUrl(t.url) === address)
     if (open?.kind === 'browser') {
       showPanelTab(ws.id, open.id)
-      if (isDesktopShell() && open.live && browserPresentation() === 'window') {
+      if (nativeProject() && open.live && browserPresentation() === 'window') {
         void activateBrowserPage(open.id).catch((error: unknown) => {
           failed(`无法显示窗口：${errorText(error)}`)
         })
@@ -319,7 +319,7 @@ export function openLinkInPanel(url: string): void {
  * 对账与它位于同一处，不引入执行顺序问题（与 `ui.ts` 中补充终端页签的逻辑相同）。
  */
 export function initBrowserProjection(): void {
-  if (!isDesktopShell()) return
+  if (!nativeProject()) return
   parkBrowserView()
   void onBrowserTabs((list) => project(list, closeBrowserPage)).catch(() => {})
   void listBrowserTabs()

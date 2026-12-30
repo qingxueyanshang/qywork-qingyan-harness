@@ -1,4 +1,5 @@
 import { createResource, createSignal, For, Show } from 'solid-js'
+import { nativeProject } from '../../lib/devices/native.ts'
 import { loaded, suspendUntil } from '../../lib/resource.ts'
 import { sessionSignal } from '../../lib/session.ts'
 import {
@@ -6,7 +7,6 @@ import {
   deleteMcp,
   extensionsRevision,
   importMcp,
-  isDesktopShell,
   loadMcp,
   pickFiles,
   type Scope,
@@ -65,7 +65,7 @@ export default function McpSettings() {
    * 只取选中的第一个文件：合并两份配置需要先解决它们之间的同名冲突，不在本功能范围内。
    */
   const browse = async () => {
-    if (!isDesktopShell()) return
+    if (!nativeProject()) return
     setBusy(true)
     setError(null)
     try {
@@ -161,7 +161,7 @@ export default function McpSettings() {
               <>
                 {/* 导入仅在桌面外壳中提供：网页中没有系统文件选择器，
                     保留点击后无响应的按钮违背 B5。 */}
-                <Show when={isDesktopShell()}>
+                <Show when={nativeProject()}>
                   <button
                     class="btn-ghost sm"
                     type="button"

@@ -26,12 +26,14 @@ import type {
   ToolCallCheck,
   ToolSchemaMode,
 } from '@qywork/core'
+import { attachmentTypeOf, baseNameOf } from '@qywork/core'
 import { createEffect, createRoot, createSignal, on } from 'solid-js'
-import { ApiError } from '../client.ts'
+import { ApiError, type QyClient } from '../client.ts'
 import { client } from './client.ts'
+import { homeClient, isLocalExecution, isRemoteWorkspace, switchingDevice } from './devices.ts'
 import { tauriInvoke } from './shell.ts'
 import { state } from './state.ts'
-import type { WorkspaceInfo } from './ui.ts'
+import { type WorkspaceInfo, workspace } from './ui.ts'
 
 // ───────────────────────── 配置 ─────────────────────────
 
@@ -165,10 +167,10 @@ export interface ConfigPayload {
   defaultEnvAllowList: string[]
 }
 
-export async function loadServerConfig(): Promise<ConfigPayload> {
-  const payload = await client.api<ConfigPayload>('/api/config')
-  // 读取配置会让服务端采用磁盘上的最新值，派生目录必须随后刷新。
-  await reloadModelCatalog()
+export async function loadServerConfig(via: QyClient = client): Promise<ConfigPayload> {
+  const payload = await via.api<ConfigPayload>('/api/config')
+  // 模型目录只属于执行端，读取控制端的更新偏好时不刷新。
+  if (via === client) await reloadModelCatalog()
   return payload
 }
 
@@ -204,9 +206,10 @@ export async function saveServerConfig(
   config: RedactedConfig,
   baseVersion?: string,
   renameProvider?: ProviderRename,
+  via: QyClient = client,
 ): Promise<ConfigPayload> {
   try {
-    await client.api<{ ok: boolean }>('/api/config', {
+    await via.api<{ ok: boolean }>('/api/config', {
       method: 'PUT',
       body: JSON.stringify({
         config,
@@ -218,7 +221,7 @@ export async function saveServerConfig(
     if (e instanceof ApiError && e.status === 409) throw e
     throw new Error(explainApiError(e, '保存失败'))
   }
-  return loadServerConfig()
+  return loadServerConfig(via)
 }
 
 // ───────────────────────── 模型目录 ─────────────────────────
@@ -550,8 +553,10 @@ export function loadWorkspace(): Promise<WorkspaceInfo | null> {
  */
 export interface KnownWorkspace {
   id: string
-  rootPath: string
+  /** 由远程监听器提供时缺少本字段与会话数。 */
+  rootPath?: string
   name: string
+  createdAt?: number
   lastOpenedAt: number
   unavailable?: boolean
   /** 该工作区下的会话数。统计口径与会话列表一致：不含机器会话与已归档会话。 */
@@ -559,8 +564,16 @@ export interface KnownWorkspace {
   /** 置顶时间。缺少该键表示未置顶。置顶项排在列表最前。 */
   pinnedAt?: number
 }
-export function loadKnownWorkspaces(): Promise<{ workspaces: KnownWorkspace[] }> {
-  return client.api<{ workspaces: KnownWorkspace[] }>('/api/workspaces')
+export function loadKnownWorkspaces(
+  via: QyClient = homeClient,
+): Promise<{ workspaces: KnownWorkspace[] }> {
+  return via.api<{ workspaces: KnownWorkspace[] }>('/api/workspaces')
+}
+
+/** 远程监听器要求显式给出项目，且须与路径中的项目相同，不能使用自动附带的当前项目。 */
+const projectPath = (id: string, action = '') => {
+  const path = `/api/workspaces/${encodeURIComponent(id)}${action}`
+  return isLocalExecution() ? path : `${path}?ws=${encodeURIComponent(id)}`
 }
 
 /**
@@ -572,19 +585,25 @@ export function loadKnownWorkspaces(): Promise<{ workspaces: KnownWorkspace[] }>
  *
  * 移除当前项目时返回同一事务中取得的目标项目和会话列表；非当前项目无需切换。
  */
-export async function removeKnownWorkspace(id: string): Promise<WorkspaceSnapshot | null> {
-  const result = await client.api<{ next: WorkspaceSnapshot | null }>(
-    `/api/workspaces/${encodeURIComponent(id)}`,
-    { method: 'DELETE' },
-  )
+export async function removeKnownWorkspace(
+  id: string,
+  via: QyClient = client,
+): Promise<WorkspaceSnapshot | null> {
+  const result = await via.api<{ next: WorkspaceSnapshot | null }>(projectPath(id), {
+    method: 'DELETE',
+  })
   return result.next
 }
 
 /**
  * 置顶 / 取消置顶。目标状态由调用方指定，而不是切换：并发时切换可能得到相反的结果。
  */
-export function pinKnownWorkspace(id: string, pinned: boolean): Promise<{ ok: boolean }> {
-  return client.api<{ ok: boolean }>(`/api/workspaces/${encodeURIComponent(id)}`, {
+export function pinKnownWorkspace(
+  id: string,
+  pinned: boolean,
+  via: QyClient = client,
+): Promise<{ ok: boolean }> {
+  return via.api<{ ok: boolean }>(projectPath(id), {
     method: 'PATCH',
     body: JSON.stringify({ pinned }),
   })
@@ -596,8 +615,11 @@ export function pinKnownWorkspace(id: string, pinned: boolean): Promise<{ ok: bo
  *
  * 返回归档条数而不是布尔值：界面上必须能区分「0 条」与「成功」。
  */
-export function archiveWorkspaceChats(id: string): Promise<{ archived: number }> {
-  return client.api<{ archived: number }>(`/api/workspaces/${encodeURIComponent(id)}/archive`, {
+export function archiveWorkspaceChats(
+  id: string,
+  via: QyClient = client,
+): Promise<{ archived: number }> {
+  return via.api<{ archived: number }>(projectPath(id, '/archive'), {
     method: 'POST',
   })
 }
@@ -631,7 +653,7 @@ export interface WorkspaceInput {
 }
 
 export interface WorkspaceSnapshot {
-  workspace: Pick<KnownWorkspace, 'id' | 'name' | 'rootPath'>
+  workspace: { id: string; name: string; rootPath: string }
   conversations: ConversationSummary[]
   seq: number
 }
@@ -913,32 +935,47 @@ export function deleteMcp(name: string, scope: Scope): Promise<{ ok: boolean }> 
 
 // ───────────────────────── 附件 ─────────────────────────
 
-/**
- * 上传字节，取得可直接随消息发送的 `Attachment`。
- *
- * 仅在无法取得源路径时使用：剪贴板中只有位图，或浏览器不提供绝对路径。
- * 桌面端拖入与原生选择器提供的是源文件路径，该路径在 `Composer` 中直接组装，
- * 不传输任何字节。
- *
- * 直接用 File 作请求体，不先转换为 ArrayBuffer。浏览器与服务端都按流处理，
- * 不会产生与附件同等大小的临时内存副本。
- *
- * 携带会话 id：附件保存在 `~/.qywork/attachments/<会话id>/`，删除会话时整个目录一并删除。
- */
-export async function uploadAttachment(file: File, conversationId: string): Promise<Attachment> {
-  const res = await client.api<{ attachment: Attachment }>(
-    `/api/attachments?conversation=${encodeURIComponent(conversationId)}`,
+/** 使用发起选择时的项目和会话。隧道可移除 Content-Length，文件长度随请求参数传递。 */
+export async function uploadAttachment(
+  file: File,
+  conversationId: string,
+  workspaceId: string,
+  signal: AbortSignal,
+): Promise<Attachment> {
+  if (switchingDevice()) throw new Error('正在切换设备')
+  if (!file.size) throw new Error('空文件')
+  const name = baseNameOf(file.name)
+  const query = new URLSearchParams({
+    conversation: conversationId,
+    ws: workspaceId,
+    size: String(file.size),
+  })
+  const remote = isRemoteWorkspace()
+  const { attachment: a } = await client.api<{ attachment: Attachment }>(
+    `/api/attachments?${query}`,
     {
       method: 'POST',
+      signal,
+      redirect: 'error',
       headers: {
         'content-type': file.type || 'application/octet-stream',
-        // 文件名可能含中文与空格，必须编码后再写入 header。
-        'x-attachment-name': encodeURIComponent(file.name),
+        'x-attachment-name': encodeURIComponent(name),
       },
       body: file,
     },
   )
-  return res.attachment
+  if (
+    a?.name !== name ||
+    a.size !== file.size ||
+    a.type !== attachmentTypeOf(name) ||
+    typeof a.mime !== 'string' ||
+    typeof a.path !== 'string' ||
+    !a.path ||
+    (remote && !a.path.endsWith(`/attachments/${conversationId}/${baseNameOf(a.path)}`))
+  ) {
+    throw new Error('附件回执与上传文件不符')
+  }
+  return a
 }
 
 /**
@@ -953,9 +990,15 @@ export async function uploadAttachment(file: File, conversationId: string): Prom
  * 文件不存在与超过预览上限均返回 null：两者在界面上的处理相同（无法显示，
  * 改为显示文件名），无需区分。
  */
-export async function attachmentBlobUrl(path: string): Promise<string | null> {
+export async function attachmentBlobUrl(
+  path: string,
+  conversation = state.activeConversation,
+  ws = workspace()?.id,
+): Promise<string | null> {
+  if (!conversation || !ws || switchingDevice()) return null
   try {
-    const res = await client.raw(`/api/attachments/raw?path=${encodeURIComponent(path)}`)
+    const query = new URLSearchParams({ path, conversation, ws })
+    const res = await client.raw(`/api/attachments/raw?${query}`, { redirect: 'error' })
     if (!res.ok) return null
     return URL.createObjectURL(await res.blob())
   } catch {

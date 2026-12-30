@@ -9,12 +9,13 @@
  *   直接采用默认值会使用户已有的设置失效。
  * - 修改先应用到本端，停顿后只提交改动的字段。有尚未提交或正在提交的修改时不应用读取与推送的结果：
  *   先到达的是较早一次保存的结果，应用后正在拖动的滑块会回到旧值。
+ * - 网页在选定设备后使用该设备的偏好，不以浏览器中的上一台设备的值初始化。
  * - 提交失败时显示原因并重新读取，本端回到电脑上的值；原因保留到下一次读取或保存成功。
  */
 
 import { DEFAULT_UI_PREFERENCES, type UiPreferences, type UiPreferencesEntry } from '@qywork/core'
 import { createEffect, createRoot, createSignal, on } from 'solid-js'
-import { client } from '../client.ts'
+import { awaitingDevice, interfaceClient as client, hasLocalHost } from '../devices.ts'
 import { explainApiError } from '../settings.ts'
 import { state } from '../state.ts'
 import { applyTheme, theme } from '../theme.ts'
@@ -24,8 +25,21 @@ import { applyFontScale, fontScale } from './font-scale.ts'
 /** 最近一次读取或保存失败的说明。连接就绪时读取成功或保存成功后清空。 */
 export const [preferencesError, setPreferencesError] = createSignal<string | null>(null)
 
+/** 「隐藏对话金额」的浏览器记录，仅在网页尚未选定设备时使用。 */
+const CREDITS_KEY = 'qywork.hideChatCredits'
+
+function storedHideCredits(): boolean {
+  try {
+    return localStorage.getItem(CREDITS_KEY) === 'true'
+  } catch {
+    return DEFAULT_UI_PREFERENCES.hideChatCredits
+  }
+}
+
 /** 首次取得偏好前不显示对话金额，避免在新设备上先显示再隐藏。 */
-const [hideChatCredits, setHideChatCredits] = createSignal<boolean>()
+const [hideChatCredits, setHideChatCredits] = createSignal<boolean | undefined>(
+  awaitingDevice() ? storedHideCredits() : undefined,
+)
 export { hideChatCredits }
 
 /** 修改停顿达到该时长后提交。拖动字体大小滑块时每一帧都应用，只在停顿后提交一次。 */
@@ -75,11 +89,12 @@ async function read(): Promise<UiPreferencesEntry | null> {
  * 只在此处写入初值，不要在提交失败后的重新读取中写入：写入持续失败时两者交替执行，不会停止。
  */
 async function load(): Promise<void> {
+  if (awaitingDevice()) return
   const entry = await read()
   if (!entry) return
   setPreferencesError(null)
   if (drafting()) return
-  if (entry.updatedAt === 0 && !isDefault(current())) submit(current())
+  if (hasLocalHost() && entry.updatedAt === 0 && !isDefault(current())) submit(current())
   else apply(entry.preferences)
 }
 
@@ -104,6 +119,14 @@ function submit(patch: Partial<UiPreferences>): void {
 /** 修改界面偏好：立即应用到本端，停顿后提交改动的字段。 */
 export function editPreferences(patch: Partial<UiPreferences>): void {
   apply({ ...current(), ...patch })
+  if (awaitingDevice()) {
+    try {
+      localStorage.setItem(CREDITS_KEY, String(hideChatCredits() === true))
+    } catch {
+      // 隐私模式下写入失败：本次修改已生效，刷新后恢复默认。
+    }
+    return
+  }
   pending = { ...pending, ...patch }
   clearTimeout(draftTimer)
   draftTimer = setTimeout(() => {

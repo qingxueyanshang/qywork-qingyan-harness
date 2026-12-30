@@ -14,6 +14,7 @@ import {
   Switch,
 } from 'solid-js'
 import { ApiError, rawFilePath } from '../lib/client.ts'
+import { nativeProject } from '../lib/devices/native.ts'
 import {
   createReadonlyEditor,
   languageFor,
@@ -31,7 +32,6 @@ import {
   client,
   explainApiError,
   fileSelectRequest,
-  isDesktopShell,
   setFileSelectRequest,
   workspace,
 } from '../lib/store/index.ts'
@@ -113,7 +113,7 @@ export default function FileView(props: { path: string; refresh?: number }) {
    * HTML 的预览由内置浏览器的引擎显示：桌面外壳中为 `HtmlPreview`；其他客户端在宿主连接时，以及桌面外壳中浏览器无头运行时
    * （显示方式 `view`）为远程画面（`RemoteHtmlPreview`）；宿主未连接时只显示源码。
    */
-  const html = () => loaded(result)?.language === 'html' && (isDesktopShell() || browserReady())
+  const html = () => loaded(result)?.language === 'html' && (nativeProject() || browserReady())
   // 选中请求（画布摘录卡）按源码位置计算，只能在源码视图中执行；请求可能先于预览结果到达，两者都就绪后再判断。
   createEffect(() => {
     const req = fileSelectRequest()
@@ -240,7 +240,7 @@ export default function FileView(props: { path: string; refresh?: number }) {
                   />
                 </Match>
                 <Match
-                  when={html() && !source() && isDesktopShell() && browserPresentation() !== 'view'}
+                  when={html() && !source() && nativeProject() && browserPresentation() !== 'view'}
                 >
                   <HtmlPreview path={r().path} mtime={r().mtime} />
                 </Match>

@@ -8,7 +8,9 @@ import {
   Switch,
 } from 'solid-js'
 import { loaded, suspendUntil } from '../lib/resource.ts'
-import { client, explainApiError } from '../lib/store/index.ts'
+import { cloudState, verifyDevice } from '../lib/store/cloud.ts'
+import { homeClient as client, refreshDevices } from '../lib/store/devices.ts'
+import { explainApiError } from '../lib/store/index.ts'
 
 type TunnelStatus =
   | { state: 'connecting' }
@@ -39,11 +41,60 @@ function Status(props: { tone: 'success' | 'muted' | 'danger' | 'warning'; text:
   )
 }
 
+/** 本机作为控制端时需要本人验证，不要求开放入站访问。 */
+function VerifyDevice() {
+  const [busy, setBusy] = createSignal(false)
+  const [error, setError] = createSignal('')
+  let password!: HTMLInputElement
+  const verify = async (event: SubmitEvent) => {
+    event.preventDefault()
+    if (!password.value || busy()) return
+    setError('')
+    setBusy(true)
+    try {
+      await verifyDevice(password.value)
+    } catch (err) {
+      setError(explainApiError(err, '验证失败'))
+    } finally {
+      password.value = ''
+      setBusy(false)
+    }
+  }
+  return (
+    <form class="pair-verify" onSubmit={verify}>
+      <input
+        class="account-input"
+        type="password"
+        autocomplete="current-password"
+        required
+        disabled={busy()}
+        ref={password}
+        placeholder="输入账号密码以访问其他设备"
+        aria-label="账号密码"
+      />
+      <button type="submit" class="btn-ghost sm" disabled={busy()}>
+        验证身份
+      </button>
+      <Show when={error()}>
+        {(message) => (
+          <span role="alert" data-tip={message()}>
+            {message()}
+          </span>
+        )}
+      </Show>
+    </form>
+  )
+}
+
 /**
- * 远程访问：开启后，在任何设备上登录同一账号的云端网页即可打开并使用本机，无需另行配对。
+ * 远程访问：开启后，其他经过同一账号授权的客户端可以打开本机项目。
  * 它是账号窗口中的一节（远程访问依赖账号），整节由本组件输出，未登录时不出现。
  */
 export default function PairPanel() {
+  const needsVerification = () => {
+    const state = cloudState()
+    return state?.state === 'signed_in' && state.verifyDevice
+  }
   const [info, { refetch, mutate }] = createResource(() => client.api<RemoteInfo>('/api/pairing'))
   // 首次读取完成之前挂起账号窗口的 Suspense：本节在读取后才出现，窗口打开后高度不应再变化。
   suspendUntil(() => !info.loading)
@@ -71,6 +122,7 @@ export default function PairPanel() {
           body: JSON.stringify({ enabled }),
         }),
       )
+      void refreshDevices()
     } catch (e) {
       setToggleError(explainApiError(e, enabled ? '无法开启远程访问' : '无法关闭远程访问'))
       await refetch()
@@ -100,6 +152,9 @@ export default function PairPanel() {
     <Show when={loaded(info)?.available || info.error}>
       <section class="pair-section">
         <h3 class="account-section">远程访问</h3>
+        <Show when={needsVerification()}>
+          <VerifyDevice />
+        </Show>
         <Show
           when={loaded(info)}
           fallback={<p class="pair-hint">{explainApiError(info.error, '无法读取接入信息')}</p>}
@@ -107,7 +162,7 @@ export default function PairPanel() {
           {(d) => (
             // 状态与开关同在一行：开关切换不改变本节高度，下方各节不随之移动。
             <label class="pair-toggle">
-              <span class="pair-label">允许从云端网页使用这台电脑</span>
+              <span class="pair-label">允许其他设备和网页访问本机项目</span>
               <Switch>
                 <Match when={toggleError()}>{(m) => <Status tone="danger" text={m()} />}</Match>
                 <Match when={d().tunnel?.state === 'online'}>

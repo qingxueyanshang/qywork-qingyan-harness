@@ -25,6 +25,7 @@ import { createEffect, createRoot, createSignal, on, onCleanup } from 'solid-js'
 import { ApiError } from '../../client.ts'
 import { activateWorkspace, selectConversation } from '../actions.ts'
 import { client } from '../client.ts'
+import { homeClient } from '../devices.ts'
 import { setState, state, transcript } from '../state.ts'
 import { workspace } from '../ui.ts'
 
@@ -113,15 +114,15 @@ export const petLibrary = library
 /** 用户宠物包某一帧的直链。`v` 取修改时间，理由同 `skinImageUrl`。 */
 export function petFrameUrl(entry: PetPackEntry, name: string): string {
   const path = `/api/pets/${encodeURIComponent(entry.id)}/files/${encodeURIComponent(name)}`
-  return client.assetUrl(`${path}?v=${Math.round(entry.updatedAt)}`)
+  return homeClient.assetUrl(`${path}?v=${Math.round(entry.updatedAt)}`)
 }
 
 export async function refreshPetLibrary(): Promise<void> {
-  setLibrary((await client.api<{ pets: PetPackEntry[] }>('/api/pets')).pets)
+  setLibrary((await homeClient.api<{ pets: PetPackEntry[] }>('/api/pets')).pets)
 }
 
 export async function removePet(id: string): Promise<void> {
-  await client.api(`/api/pets/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  await homeClient.api(`/api/pets/${encodeURIComponent(id)}`, { method: 'DELETE' })
 }
 
 /**
@@ -134,7 +135,7 @@ async function loadPack(): Promise<void> {
     return
   }
   try {
-    const entry = await client.api<PetPackEntry>(`/api/pets/${encodeURIComponent(id)}`)
+    const entry = await homeClient.api<PetPackEntry>(`/api/pets/${encodeURIComponent(id)}`)
     if (prefs().pack === id) setPack(entry)
   } catch (e) {
     if (e instanceof ApiError && e.status === 404 && prefs().pack === id)

@@ -9,7 +9,7 @@ import {
   type PersonalizationEntry,
 } from '@qywork/core'
 import { createEffect, createRoot, createSignal, on } from 'solid-js'
-import { client } from '../client.ts'
+import { awaitingDevice, interfaceClient as client } from '../devices.ts'
 import { explainApiError } from '../settings.ts'
 import { state } from '../state.ts'
 import { paintedPersonalization, paintPersonalization } from '../theme.ts'
@@ -120,7 +120,7 @@ export function observePersonalization(): () => void {
       on(
         () => state.connection === 'ready',
         (ready) => {
-          if (ready) void reload()
+          if (ready && !awaitingDevice()) void reload()
         },
       ),
     )

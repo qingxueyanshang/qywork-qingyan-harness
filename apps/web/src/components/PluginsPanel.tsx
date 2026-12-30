@@ -1,11 +1,11 @@
 import { createResource, createSignal, For, Show } from 'solid-js'
+import { nativeProject } from '../lib/devices/native.ts'
 import { loaded, suspendUntil } from '../lib/resource.ts'
 import {
   askInChat,
   client,
   extensionsRevision,
   installPlugin,
-  isDesktopShell,
   pickWorkspace,
   uninstallPlugin,
 } from '../lib/store/index.ts'
@@ -97,7 +97,7 @@ export function PluginsPanel() {
 
   /** 选择本机上已存在的插件目录，选择后立即安装。 */
   const browse = async () => {
-    if (!isDesktopShell()) return
+    if (!nativeProject()) return
     setError(null)
     setOkMsg(null)
     try {
@@ -116,7 +116,7 @@ export function PluginsPanel() {
     <>
       {/* 导入只在桌面外壳中提供：网页中没有系统文件选择器，
           保留一个点击无响应的按钮比不提供更差（B5）。 */}
-      <Show when={isDesktopShell()}>
+      <Show when={nativeProject()}>
         <button
           class="btn-ghost sm"
           type="button"

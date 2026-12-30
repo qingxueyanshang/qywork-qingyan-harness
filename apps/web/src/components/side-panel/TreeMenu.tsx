@@ -1,6 +1,14 @@
 import { createEffect, onCleanup, Show } from 'solid-js'
 import { browserViewBounds } from '../../lib/browser.ts'
-import { absPath, isDesktopShell, revealFile, revealWorkspace } from '../../lib/store/index.ts'
+import { canSaveHere, saveProduct } from '../../lib/files/save.ts'
+import {
+  absPath,
+  explainApiError,
+  revealFile,
+  revealWorkspace,
+  setState,
+  workspace,
+} from '../../lib/store/index.ts'
 import type { FileNode } from './FileTree.tsx'
 
 /**
@@ -11,7 +19,7 @@ import type { FileNode } from './FileTree.tsx'
  *
  * 只列出**实际可用**的项，不提供剪切 / 复制 / 粘贴：文件级剪贴板
  * 需要一套待粘贴条目的状态，没有该状态时这三项点击后没有任何效果（B5）。
- * 「在资源管理器中显示」只在桌面外壳中提供，其他端不渲染该项。
+ * 本机桌面项目可在资源管理器中定位；其余入口将文件另存到控制端。
  */
 export function TreeMenu(props: {
   node: FileNode
@@ -66,7 +74,28 @@ export function TreeMenu(props: {
 
   return (
     <div class="tree-menu" role="menu" ref={el}>
-      <Show when={isDesktopShell()}>
+      <Show when={canSaveHere() && props.node.kind === 'file'}>
+        <button
+          class="tree-menu-item"
+          type="button"
+          role="menuitem"
+          onClick={() =>
+            run(() => {
+              const owner = workspace()?.id
+              void saveProduct(props.node).catch((error) => {
+                if (owner === workspace()?.id)
+                  setState('notice', {
+                    message: explainApiError(error, '保存失败'),
+                    reason: 'file_save_failed',
+                  })
+              })
+            })
+          }
+        >
+          另存为
+        </button>
+      </Show>
+      <Show when={!canSaveHere()}>
         <button
           class="tree-menu-item"
           type="button"

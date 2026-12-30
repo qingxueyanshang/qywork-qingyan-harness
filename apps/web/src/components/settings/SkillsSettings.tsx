@@ -1,4 +1,5 @@
 import { createResource, createSignal, For, Show } from 'solid-js'
+import { nativeProject } from '../../lib/devices/native.ts'
 import { loaded, suspendUntil } from '../../lib/resource.ts'
 import { sessionSignal } from '../../lib/session.ts'
 import {
@@ -6,7 +7,6 @@ import {
   deleteSkill,
   extensionsRevision,
   importSkill,
-  isDesktopShell,
   loadSkills,
   type Scope,
   workspace,
@@ -88,7 +88,7 @@ export default function SkillsSettings() {
     <>
       {/* 导入仅在桌面外壳中提供：选择器需要读取本机来源目录，
           不显示点击后无响应的按钮（B5）。 */}
-      <Show when={isDesktopShell()}>
+      <Show when={nativeProject()}>
         <button
           class="btn-ghost sm"
           type="button"

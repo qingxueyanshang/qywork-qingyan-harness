@@ -1,10 +1,5 @@
 import { createEffect, For, type JSX, on, onCleanup, onMount } from 'solid-js'
-import {
-  narrowScreen,
-  type SettingsPage,
-  setSettingsPage,
-  settingsPage,
-} from '../../lib/store/index.ts'
+import { narrowScreen, type SettingsPage, setSettingsPage } from '../../lib/store/index.ts'
 import {
   IconActivity,
   IconBrain,
@@ -18,6 +13,7 @@ import {
   IconTerminal,
   IconUsers,
 } from '../Icons.tsx'
+import { settingsAvailable, shownSettingsPage } from './pages.ts'
 
 /**
  * 设置的类目导航。弹窗负责关闭入口，类目栏只切换页面。
@@ -110,7 +106,7 @@ export function SettingsNav() {
       nav.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
     }
   }
-  createEffect(on(settingsPage, revealCurrent))
+  createEffect(on(shownSettingsPage, revealCurrent))
   onMount(() => {
     const observer = new ResizeObserver(revealCurrent)
     observer.observe(nav)
@@ -119,16 +115,16 @@ export function SettingsNav() {
 
   return (
     <nav class="settings-nav" ref={nav}>
-      <For each={GROUPS}>
+      <For each={GROUPS.filter((group) => group.some(({ id }) => settingsAvailable(id)))}>
         {(group, i) => (
           <ul class="nav-list" classList={{ 'nav-group-split': i() > 0 }}>
-            <For each={group}>
+            <For each={group.filter(({ id }) => settingsAvailable(id))}>
               {(item) => (
                 <li>
                   <button
                     class="nav-item"
-                    classList={{ active: settingsPage() === item.id }}
-                    aria-current={settingsPage() === item.id ? 'page' : undefined}
+                    classList={{ active: shownSettingsPage() === item.id }}
+                    aria-current={shownSettingsPage() === item.id ? 'page' : undefined}
                     type="button"
                     onClick={() => setSettingsPage(item.id)}
                   >

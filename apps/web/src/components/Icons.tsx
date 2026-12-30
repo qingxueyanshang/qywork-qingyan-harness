@@ -358,6 +358,22 @@ export const IconTerminal = (p: IconProps) => (
   </Svg>
 )
 
+/** 电脑：显示器与底座。 */
+export const IconComputer = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="3.2" y="4.4" width="17.6" height="11.8" rx="2.2" />
+    <path d="M12 16.2v3.6M8.4 19.8h7.2" />
+  </Svg>
+)
+
+/** 手机：机身与底部的指示条。 */
+export const IconPhone = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="6.6" y="2.8" width="10.8" height="18.4" rx="2.6" />
+    <path d="M10.8 18h2.4" />
+  </Svg>
+)
+
 /** 键盘：键位与空格键。 */
 export const IconKeyboard = (p: IconProps) => (
   <Svg {...p}>

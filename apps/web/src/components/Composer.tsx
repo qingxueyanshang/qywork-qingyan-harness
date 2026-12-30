@@ -4,9 +4,10 @@ import { buildCommands, type Command, matchSlash } from '../lib/commands.ts'
 import { matchesMention, mentionQuery, replaceMention } from '../lib/composer-suggestions.ts'
 import { composing } from '../lib/input/composing.ts'
 import { touchPrimary } from '../lib/long-press.ts'
-import { sessionSignal } from '../lib/session.ts'
 import { editSkillMentionText, skillMentionText } from '../lib/skill-mention-text.ts'
 import { slashDispatch } from '../lib/slash.ts'
+import { switchingDevice, targetTools } from '../lib/store/devices.ts'
+import { draftOf, restoreDrafts, updateDraft } from '../lib/store/drafts.ts'
 import {
   absPath,
   activeModelRow,
@@ -55,8 +56,6 @@ import { VoiceButton } from './VoiceButton.tsx'
 
 type PickerOption = { kind: 'command'; command: Command } | { kind: 'mention'; item: MentionOption }
 
-type ComposerDraft = { text: string; attachments: Attachment[] }
-
 /**
  * 输入区。
  *
@@ -71,20 +70,10 @@ export function Composer(props: {
   empty: boolean
   pet?: ReturnType<typeof observePetWindow> | undefined
 }) {
-  // 草稿按会话保存并在刷新后恢复；异步附件完成后仍写入发起时的会话。
-  const [drafts, setDrafts] = sessionSignal<Record<string, ComposerDraft>>('qywork.drafts', {})
-  const text = () => drafts()[state.activeConversation ?? '']?.text ?? ''
-  const pending = () => drafts()[state.activeConversation ?? '']?.attachments ?? []
-  const updateDraft = (
-    conversationId: string | null,
-    change: (draft: ComposerDraft) => ComposerDraft,
-  ) => {
-    if (!conversationId) return
-    setDrafts((all) => ({
-      ...all,
-      [conversationId]: change(all[conversationId] ?? { text: '', attachments: [] }),
-    }))
-  }
+  // 草稿按会话保存（`store/drafts.ts`）；异步附件完成后仍写入发起时的会话。
+  restoreDrafts()
+  const text = () => draftOf(state.activeConversation).text
+  const pending = () => draftOf(state.activeConversation).attachments
   const setText = (next: string | ((current: string) => string)) => {
     updateDraft(state.activeConversation, (draft) => ({
       ...draft,
@@ -101,7 +90,8 @@ export function Composer(props: {
     }))
   }
   const [menuCursor, setMenuCursor] = createSignal(0)
-  const { uploading, thumbProps, takePaths, takeFiles } = createAttachmentIntake(setPending)
+  const { uploading, thumbProps, takePaths, takeFiles, takeTreeFile } =
+    createAttachmentIntake(setPending)
   const [dragOver, setDragOver] = createSignal(false)
   const [panelDockOpen, setPanelDockOpen] = createSignal(false)
   const [panelDockFocused, setPanelDockFocused] = createSignal(false)
@@ -114,12 +104,13 @@ export function Composer(props: {
   const [targetLoadNote, setTargetLoadNote] = createSignal<string | null>(null)
   /** 输入框中是否有可发送的内容。主按钮的四种状态与 `submit()` 共用此判据。 */
   const hasInput = () => text().trim().length > 0 || pending().length > 0
-  const submitPending = () => awaitingForkMessage() || savingModel()
+  const submitPending = () =>
+    awaitingForkMessage() || savingModel() || switchingDevice() || uploading().length > 0
   /**
    * 面板放大时输入区默认收起，但不能收起正在编辑的草稿。
    * 上传中的附件也算作草稿：它尚未进入 `pending`，此时收起会使上传看起来已丢失。
    */
-  const panelDockPinned = () => hasInput() || uploading() > 0 || dragOver()
+  const panelDockPinned = () => hasInput() || uploading().length > 0 || dragOver()
   const panelDockVisible = () =>
     panelMaximized() && (panelDockOpen() || panelDockFocused() || panelDockPinned())
   /*
@@ -242,7 +233,7 @@ export function Composer(props: {
     const [toolsResult, teamResult, cliResult] = await Promise.allSettled([
       loadTools(),
       loadTeam(),
-      loadTeamClis(),
+      targetTools() ? loadTeamClis() : { agents: [] },
     ])
     if (epoch !== suggestionEpoch || (workspace()?.id ?? null) !== owner) return
 
@@ -305,8 +296,7 @@ export function Composer(props: {
   })
 
   /**
-   * 把输入区登记为拖放的接收方：命中测试使用输入区的矩形。系统拖入的文件与从文件树拖入的文件都作为附件，
-   * 以路径引用，不传输字节；后者按工作区换算为绝对路径。
+   * 系统文件来自控制端，项目树文件已在执行端，不得将项目路径交给本机读取。
    * 机制以及不使用 HTML5 `ondrop` 的原因，见 `registerDropSink` 的注释。
    */
   onMount(() => {
@@ -317,7 +307,7 @@ export function Composer(props: {
       },
       over: setDragOver,
       paths: (paths) => takePaths(paths),
-      file: (path) => takePaths([absPath(path)]),
+      file: (path) => takeTreeFile(absPath(path)),
     })
     onCleanup(unregister)
   })
@@ -729,7 +719,7 @@ export function Composer(props: {
             <Show when={state.activeConversation} keyed>
               {(conversationId) => (
                 <VoiceButton
-                  draft={drafts()[conversationId]?.text ?? ''}
+                  draft={draftOf(conversationId).text}
                   bindSubmitStop={(stop) => {
                     stopVoiceForSubmit = stop
                   }}

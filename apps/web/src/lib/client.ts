@@ -10,6 +10,9 @@
  * - 重连时携带 `resume`（流身份与位置），由服务端补发缺口；无法补发时置 `resync`，
  *   由调用方重新获取全量数据。不得静默丢弃事件：界面停留在不完整的状态且没有任何提示，
  *   比明确报错更难排查。
+ *
+ * 一个实例只连接一台设备。操作另一台设备时，接入点在打开设备之后才提供（`bind`），此前的请求与指令一律
+ * 失败，不发往页面自身的来源；令牌到期前以 `renew` 更换，不更换设备。
  */
 
 import type {
@@ -25,9 +28,17 @@ import type {
   ServerCapabilities,
 } from '@qywork/core'
 import { BROWSER_VIEW_PATH, decodePairingUrl } from '@qywork/core'
+import { createSignal } from 'solid-js'
 import { workspace } from './store/ui.ts'
 
-export type ConnectionState = 'connecting' | 'ready' | 'reconnecting' | 'unauthorized' | 'closed'
+/** `offline` 只用于另一台设备：设备当前无法打开，恢复后由 `store/devices.ts` 重新连接。 */
+export type ConnectionState =
+  | 'connecting'
+  | 'ready'
+  | 'reconnecting'
+  | 'unauthorized'
+  | 'offline'
+  | 'closed'
 
 /**
  * 每个 REST 请求都携带所属项目。
@@ -40,8 +51,7 @@ export type ConnectionState = 'connecting' | 'ready' | 'reconnecting' | 'unautho
  * 是最难排查的一类问题）。首屏尚未确定项目时不携带，服务端回落到最近打开的项目，
  * 即首屏要显示的项目。
  */
-function withWorkspace(path: string): string {
-  const id = workspace()?.id
+function withWorkspace(path: string, id: string | undefined): string {
   if (!id || path.includes('ws=')) return path
   return `${path}${path.includes('?') ? '&' : '?'}ws=${encodeURIComponent(id)}`
 }
@@ -68,6 +78,8 @@ export interface ClientOptions {
    */
   onStreamChanged(): void
   onCapabilities(caps: ServerCapabilities): void
+  /** 连接不可用时指令的拒绝说明。另一台设备的连接由调用方重新打开，不提示重新打开应用；未给出时按本机连接说明。 */
+  unavailableMessage?(): string | undefined
   /**
    * 握手报告的当前运行中会话。每次握手都必须整表替换：
    * 重连无法补齐缺口时，客户端持有的是断线前的数据，已执行完毕的轮次会持续显示为运行中。
@@ -93,11 +105,20 @@ export interface RequestTiming {
   ms: number
 }
 
-interface Endpoint {
+/** 去掉地址中的令牌。续期前后同一文件的地址只有令牌不同，按此比较时视为同一文件。 */
+export function withoutToken(url: string): string {
+  return url.replace(/([?&]token=)[^&#]*/, '$1')
+}
+
+export interface Endpoint {
   base: string
+  /** 空串表示使用网页登录态，不携带 Authorization。 */
   token: string
   origin: ClientOrigin
 }
+
+/** 尚未提供接入点时的地址。`.invalid` 不会被解析，媒体地址因此不会指向页面自身的来源。 */
+const UNBOUND_BASE = 'https://device.invalid'
 
 /**
  * 本类与浏览器之间的两个接缝。
@@ -117,8 +138,11 @@ export interface SocketLike {
 }
 
 export interface ClientDeps {
-  endpoint: Endpoint
-  open(url: string): SocketLike
+  /** `null` 表示接入点稍后由 `bind` 提供。 */
+  endpoint: Endpoint | null
+  open?: (url: string) => SocketLike
+  /** REST 请求附带的项目，缺省为当前项目。固定指向宿主的实例不附带：当前项目可能属于另一台设备。 */
+  workspace?: () => string | undefined
 }
 
 /**
@@ -248,8 +272,14 @@ export class QyClient {
    * 能指导用户下一步操作的具体原因。
    */
   private terminalReported = false
-  private readonly endpoint: Endpoint
+  private endpoint: Endpoint | null
   private readonly open: (url: string) => SocketLike
+  private readonly workspaceId: () => string | undefined
+  /** 首次取得接入点时变化，使此前生成的媒体地址重新计算。续期不改变它：更换地址会使正在播放的媒体重新加载。 */
+  private readonly bound: () => boolean
+  private readonly setBound: (value: boolean) => void
+  /** 正在切换到另一台设备。此时指令不得再发往原设备，由界面保留用户的输入。 */
+  frozen = false
   /**
    * 已声明的订阅。`null` 表示尚未声明，与「声明了空集」含义不同。
    *
@@ -268,8 +298,49 @@ export class QyClient {
     private readonly opts: ClientOptions,
     deps?: ClientDeps,
   ) {
-    this.endpoint = deps?.endpoint ?? resolveEndpoint()
+    this.endpoint = deps ? deps.endpoint : resolveEndpoint()
     this.open = deps?.open ?? ((url) => new WebSocket(url) as unknown as SocketLike)
+    this.workspaceId = deps?.workspace ?? (() => workspace()?.id)
+    const [bound, setBound] = createSignal(this.endpoint !== null)
+    this.bound = bound
+    this.setBound = setBound
+  }
+
+  /** 提供接入点，或在令牌失效后更换。须为同一台设备：流位置与订阅沿用。随后由调用方 `connect()`。 */
+  bind(endpoint: Endpoint): void {
+    this.stopRetry()
+    const stale = this.ws
+    this.ws = null
+    stale?.close()
+    this.endpoint = endpoint
+    this.closed = false
+    this.terminalReported = false
+    this.attempt = 0
+    this.setBound(true)
+  }
+
+  /**
+   * 令牌到期之前更换。连接可用时先以新令牌建立连接，握手成功后再关闭原连接：
+   * 服务端按令牌限定连接的期限，先断开会使界面每次续期都显示重新连接。
+   */
+  renew(endpoint: Endpoint): void {
+    const current = this.ws
+    if (this.closed || current?.readyState !== WebSocket.OPEN || !this.streamId) {
+      this.bind(endpoint)
+      this.connect()
+      return
+    }
+    this.endpoint = endpoint
+    this.attach(endpoint, current)
+  }
+
+  /** 本实例生成的地址在令牌更换后的新地址。令牌未更换，或地址不属于本实例时为 null。 */
+  renewedUrl(url: string): string | null {
+    const endpoint = this.endpoint
+    if (!endpoint || !url.startsWith(`${endpoint.base}/`)) return null
+    const token = `token=${encodeURIComponent(endpoint.token)}`
+    const next = url.replace(/(?<=[?&])token=[^&#]*/, token)
+    return next === url ? null : next
   }
 
   /** 连接是否已放弃重连。握手被拒或调用方主动 close 之后为真。 */
@@ -278,16 +349,17 @@ export class QyClient {
   }
 
   get token(): string {
-    return this.endpoint.token
+    return this.endpoint?.token ?? ''
   }
   get base(): string {
-    return this.endpoint.base
+    this.bound()
+    return this.endpoint?.base ?? UNBOUND_BASE
   }
   get origin(): ClientOrigin {
-    return this.endpoint.origin
+    return this.endpoint?.origin ?? 'external'
   }
   get paired(): boolean {
-    return this.endpoint.token.length > 0
+    return this.token.length > 0
   }
 
   /**
@@ -309,7 +381,8 @@ export class QyClient {
      * 重连经由 `scheduleReconnect`，因此本判断不会阻止正常重连。
      */
     if (this.ws) return
-    if (!this.endpoint.token) {
+    const endpoint = this.endpoint
+    if (!endpoint?.token) {
       this.opts.onState('unauthorized', '未配对，请在桌面端扫码配对')
       return
     }
@@ -317,18 +390,24 @@ export class QyClient {
     // 重连尝试开始时保留等待期间的重试时间：清空后界面会在「重新连接中 · N 秒后重试」
     // 与「重新连接中…」之间来回切换，同一次重连显示两条提示。
     if (this.attempt === 0) this.opts.onState('connecting')
+    this.attach(endpoint, null)
+  }
 
-    const wsBase = this.endpoint.base.replace(/^http/, 'ws')
+  /** 建立一条连接。`replaces` 为续期时仍在使用的连接，新连接握手成功后才接替它。 */
+  private attach(endpoint: Endpoint, replaces: SocketLike | null): void {
+    const wsBase = endpoint.base.replace(/^http/, 'ws')
     // 令牌只放在 hello 帧中：服务端在握手中校验，被拒时回复 `hello.err`，客户端据此停止重连。
-    const url = `${wsBase}/stream?origin=${this.endpoint.origin}`
+    const url = `${wsBase}/stream?origin=${endpoint.origin}`
     const ws = this.open(url)
-    this.ws = ws
+    if (!replaces) this.ws = ws
+    let announced: string[] | null = null
 
     ws.addEventListener('open', () => {
+      announced = this.subscribed
       const hello: HelloFrame = {
         type: 'hello',
-        token: this.endpoint.token,
-        origin: this.endpoint.origin,
+        token: endpoint.token,
+        origin: endpoint.origin,
         ...(this.streamId && this.lastSeq > 0
           ? { resume: { streamId: this.streamId, lastSeq: this.lastSeq } }
           : {}),
@@ -349,7 +428,20 @@ export class QyClient {
         return
       }
 
+      // 已被接替的连接不再处理：同一位置之后的事件由新连接交付。续期被拒时原连接继续使用到令牌到期。
+      if (this.ws !== ws && !(replaces && msg.type === 'hello.ok')) return
+
       if (msg.type === 'hello.ok') {
+        if (this.ws !== ws) {
+          const current = this.ws
+          if (this.closed || (current && current !== replaces)) {
+            ws.close()
+            return
+          }
+          this.stopRetry()
+          this.ws = ws
+          current?.close()
+        }
         const ok = msg as HelloOkFrame
         // 握手成功后才重置退避计数：open 事件不代表服务端接受了该连接。
         this.attempt = 0
@@ -364,6 +456,9 @@ export class QyClient {
         this.opts.onBusy(ok.busyConversations)
         this.opts.onPanelTabs(ok.panelTabs)
         this.opts.onState('ready')
+        // 续期握手期间修改的订阅只发给了原连接。
+        if (replaces && this.subscribed !== null && this.subscribed !== announced)
+          this.subscribe(this.subscribed, this.canvas)
         if (ok.resync) this.opts.onResync()
         // 首次握手没有之前的事件流，不得刷新；否则刷新后的新 client 会再次把首次连接
         // 判定为后端替换，形成无限刷新。只有已连接过一个事件流、现在取得另一个事件流时才通知。
@@ -404,6 +499,7 @@ export class QyClient {
     })
 
     ws.addEventListener('close', () => {
+      if (this.ws !== ws) return
       this.ws = null
       if (this.closed) {
         // 已报告过带原因的终态时，不再以泛化状态覆盖。
@@ -423,9 +519,13 @@ export class QyClient {
    */
   reconnectNow(): void {
     if (!this.reconnectTimer) return
-    clearTimeout(this.reconnectTimer)
-    this.reconnectTimer = null
+    this.stopRetry()
     this.connect()
+  }
+
+  private stopRetry(): void {
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
+    this.reconnectTimer = null
   }
 
   private scheduleReconnect(): void {
@@ -449,7 +549,7 @@ export class QyClient {
    * 发生连接错误时通过已有的拒绝回执通道报告；返回值仅表示本次是否已写入连接，不代表服务端已经受理。
    */
   send(cmd: ClientCommand): boolean {
-    if (this.ws?.readyState === WebSocket.OPEN) {
+    if (!this.frozen && this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(cmd))
       return true
     }
@@ -458,7 +558,10 @@ export class QyClient {
       command: cmd.type,
       reason: 'not_ready',
       // 仍在自动重连时不提示重新打开应用：重连成功后直接重试即可。
-      message: this.closed ? '连接已断开，请重新打开应用' : '重新连接中…',
+      message: this.frozen
+        ? '正在切换项目'
+        : (this.opts.unavailableMessage?.() ??
+          (this.closed ? '连接已断开，请重新打开应用' : '重新连接中…')),
       // 幂等键与服务端的拒绝回执保持一致。
       ...('clientRequestId' in cmd ? { clientRequestId: cmd.clientRequestId } : {}),
     })
@@ -477,7 +580,7 @@ export class QyClient {
     this.canvas = canvas
     // 未连通时只记录：下一次握手的 hello 帧携带它。不要改为经 `send` 报告 `not_ready`：
     // 服务重启后的一秒重连期间切换子会话页，会显示一条与实际状态不符的断线提示。
-    if (this.ws?.readyState !== WebSocket.OPEN) return
+    if (this.frozen || this.ws?.readyState !== WebSocket.OPEN) return
     this.send({
       type: 'subscribe',
       conversationIds: conversationIds as never,
@@ -487,7 +590,7 @@ export class QyClient {
 
   close(): void {
     this.closed = true
-    if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
+    this.stopRetry()
     this.ws?.close()
   }
 
@@ -512,7 +615,6 @@ export class QyClient {
     if (init?.body && !given.has('content-type')) {
       given.set('content-type', 'application/json')
     }
-    given.set('authorization', `Bearer ${this.endpoint.token}`)
     const started = Date.now()
     const res = await this.request(path, init, given, started)
     if (!res.ok) {
@@ -534,7 +636,6 @@ export class QyClient {
    */
   async raw(path: string, init?: RequestInit): Promise<Response> {
     const given = new Headers(init?.headers ?? {})
-    given.set('authorization', `Bearer ${this.endpoint.token}`)
     const started = Date.now()
     const res = await this.request(path, init, given, started)
     this.timed(path, init, res.status, started)
@@ -551,8 +652,13 @@ export class QyClient {
     headers: Headers,
     started: number,
   ) {
+    const endpoint = this.endpoint
+    // 不要改为以空地址发出：相对地址会把另一台设备的请求发给页面自身的来源。
+    if (!endpoint) throw new ApiError(0, path, '')
+    if (endpoint.token) headers.set('authorization', `Bearer ${endpoint.token}`)
+    const url = `${endpoint.base}${withWorkspace(path, this.workspaceId())}`
     try {
-      return await fetch(`${this.endpoint.base}${withWorkspace(path)}`, { ...init, headers })
+      return await fetch(url, { ...init, headers })
     } catch (e) {
       if (e instanceof TypeError) {
         this.timed(path, init, 0, started)
@@ -586,8 +692,12 @@ export class QyClient {
    * 该连接不发送 hello，服务端在升级时校验。
    */
   browserViewUrl(tabId: string): string {
-    const wsBase = this.endpoint.base.replace(/^http/, 'ws')
-    return `${wsBase}${BROWSER_VIEW_PATH}?tabId=${encodeURIComponent(tabId)}&token=${encodeURIComponent(this.endpoint.token)}`
+    const wsBase = this.base.replace(/^http/, 'ws')
+    const path = withWorkspace(
+      `${BROWSER_VIEW_PATH}?tabId=${encodeURIComponent(tabId)}`,
+      this.workspaceId(),
+    )
+    return `${wsBase}${path}&token=${encodeURIComponent(this.token)}`
   }
 
   /** 上传一个交给内置浏览器页面的文件，返回编号（查看连接的 `files` 回答使用）。 */
@@ -599,7 +709,7 @@ export class QyClient {
   }
 
   fileUrl(path: string, version: string | number): string {
-    return `${this.endpoint.base}${withWorkspace(rawFilePath(path, version))}&token=${encodeURIComponent(this.endpoint.token)}`
+    return `${this.base}${withWorkspace(rawFilePath(path, version), this.workspaceId())}&token=${encodeURIComponent(this.token)}`
   }
 
   /**
@@ -608,6 +718,6 @@ export class QyClient {
    */
   assetUrl(path: string): string {
     const sep = path.includes('?') ? '&' : '?'
-    return `${this.endpoint.base}${path}${sep}token=${encodeURIComponent(this.endpoint.token)}`
+    return `${this.base}${path}${sep}token=${encodeURIComponent(this.token)}`
   }
 }

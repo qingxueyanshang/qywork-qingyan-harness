@@ -171,6 +171,14 @@ beforeAll(async () => {
       cloud = SIGNED_IN
       return structuredClone(cloud) as T
     }
+    if (path === '/api/cloud/devices') return { deviceId: 'source', devices: [] } as T
+    if (path === '/api/cloud/verify' && cloud.state === 'signed_in') {
+      const { password } = JSON.parse(String(init?.body))
+      if (password !== 'password-123')
+        throw new ApiError(400, path, JSON.stringify({ message: '邮箱或密码错误' }))
+      cloud = { ...cloud, verifyDevice: false }
+      return structuredClone(cloud) as T
+    }
     if (path === '/api/cloud/logout') {
       cloud = { state: 'signed_out' }
       return structuredClone(cloud) as T
@@ -206,7 +214,12 @@ beforeAll(async () => {
         defaultEnvAllowList: [],
       } as T
     }
-    if (path === '/api/pairing') return { available: false, enabled: false, tunnel: null } as T
+    if (path === '/api/pairing')
+      return {
+        available: cloud.state === 'signed_in' && !!cloud.deviceId,
+        enabled: false,
+        tunnel: null,
+      } as T
     if (cloudDown && /^\/api\/cloud\/(account|requests)/.test(path)) {
       throw new ApiError(400, path, JSON.stringify({ error: 'cloud', message: '无法连接账号服务' }))
     }
@@ -366,6 +379,35 @@ async function mount(view: () => JSX.Element) {
     },
   }
 }
+
+test('已登记的设备可补验证，密码错误可重试，不自动打开入站访问', async () => {
+  cloud = {
+    ...(SIGNED_IN as Extract<CloudState, { state: 'signed_in' }>),
+    deviceId: 'source',
+    verifyDevice: true,
+  }
+  await cloudStore.refreshCloudState()
+  const view = await dialog()
+  try {
+    await until(() => !!view.button('验证身份'))
+    const form = view.host.querySelector('form.pair-verify')!
+    const verify = (value: string) => {
+      view.fill('password', value)
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    }
+    verify('wrong')
+    await until(() => view.text().includes('邮箱或密码错误'))
+    expect(view.host.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe('')
+    verify('password-123')
+    await until(() => !view.button('验证身份'))
+    expect(cloudStore.cloudState()).toMatchObject({ deviceId: 'source', verifyDevice: false })
+    expect(view.host.querySelector<HTMLInputElement>('.pair-toggle input')?.checked).toBe(false)
+    expect(calls).not.toContain('POST /api/cloud/login')
+    expect(calls).not.toContain('POST /api/pairing/remote')
+  } finally {
+    view.close()
+  }
+})
 
 /** 挂载侧栏最底部一行。`account` 是账号按钮（未配置云端服务时为 null），`settings` 是只有图标的系统设置按钮。 */
 async function entry() {

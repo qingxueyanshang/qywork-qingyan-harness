@@ -9,8 +9,9 @@
 
 import type { ReleaseNotes } from '@qywork/core'
 import { createSignal } from 'solid-js'
+import { androidHost } from '../devices/target.ts'
 import { markReleaseNotesSeen } from './announcements.ts'
-import { client } from './client.ts'
+import { homeClient as client, hasLocalHost } from './devices.ts'
 
 const SEEN_KEY = 'qywork.releaseNotes.seen'
 
@@ -30,8 +31,9 @@ export function closeReleaseNotes(): void {
   setShown(null)
 }
 
-/** 启动后以当前版本调用一次。 */
+/** 启动后以当前版本调用一次。公告按桌面版本编写，包含各桌面系统的操作步骤，安卓上不弹出。 */
 export async function showReleaseNotesOnce(version: string): Promise<void> {
+  if (!hasLocalHost() || androidHost) return
   let seen: string | null = null
   try {
     seen = localStorage.getItem(SEEN_KEY)

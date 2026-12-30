@@ -10,9 +10,12 @@
  * 无法使用 IndexedDB 时（部分隐私模式、测试环境中的 DOM 不提供）读取为空、写入不生效，应用照常启动。
  */
 
+import { scopedKey } from '../devices/target.ts'
+
 const DB_NAME = 'qywork.panel'
 const STORE = 'panels'
-const KEY = 'tabs'
+/** 另一台设备的记录带设备前缀，与本机的记录分开存放。 */
+const KEY = scopedKey('tabs')
 
 function open(): Promise<IDBDatabase | null> {
   return new Promise((resolve) => {
@@ -53,4 +56,17 @@ export function writePanelRecord<T>(all: Readonly<Record<string, T>>): Promise<v
     tx.onerror = () => resolve()
     tx.onabort = () => resolve()
   })
+}
+
+/** 删除不在 `keep` 中的设备的记录。本机的记录没有前缀，不受影响。 */
+export function purgePanelRecords(keep: ReadonlySet<string>): void {
+  if (!db) return
+  const store = db.transaction(STORE, 'readwrite').objectStore(STORE)
+  const request = store.getAllKeys()
+  request.onsuccess = () => {
+    for (const key of request.result) {
+      const id = typeof key === 'string' ? /^@([^/]+)\//.exec(key)?.[1] : undefined
+      if (id && !keep.has(id)) store.delete(key)
+    }
+  }
 }

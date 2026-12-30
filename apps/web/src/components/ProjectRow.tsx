@@ -1,23 +1,39 @@
 import { createSignal, onCleanup, Show } from 'solid-js'
+import { deviceKind } from '../lib/devices/directory.ts'
+import { isDesktopShell, revealWorkspace } from '../lib/store/index.ts'
 import {
-  archiveWorkspaceChats,
-  isDesktopShell,
-  type KnownWorkspace,
-  pinKnownWorkspace,
-  removeProject,
-  revealWorkspace,
-} from '../lib/store/index.ts'
+  archiveProject,
+  type ProjectEntry,
+  pinProject,
+  removeProjectEntry,
+} from '../lib/store/projects.ts'
 import { AnchoredMenu } from './AnchoredMenu.tsx'
 import { ConfirmDialog } from './ConfirmDialog.tsx'
 import {
   IconArchive,
+  IconComputer,
   IconFolder,
   IconFolderOpen,
+  IconGlobe,
   IconMore,
   IconNewChat,
+  IconPhone,
   IconPin,
+  IconSpinner,
   IconX,
 } from './Icons.tsx'
+
+/** 项目所属的其他设备的图标。 */
+function DeviceIcon(props: { platform: string }) {
+  const kind = () => deviceKind(props.platform)
+  return (
+    <Show when={kind() !== 'unknown'} fallback={<IconGlobe size={14} />}>
+      <Show when={kind() === 'phone'} fallback={<IconComputer size={14} />}>
+        <IconPhone size={14} />
+      </Show>
+    </Show>
+  )
+}
 
 /**
  * 项目行：文件夹图标 + 名称 + `⋯` 菜单（当前项目另有「新建会话」）。
@@ -31,13 +47,18 @@ import {
  *
  * **两个破坏性操作都需要确认。** 移除和归档都不删除数据，但都会使条目从界面上消失，而恢复方式并不
  * 直观：移除后需重新添加同一路径，归档后在界面上无法恢复（这是用户明确要求的语义）。因此确认文字中完整写明边界（B7）。
+ *
+ * **其他设备上的项目在名称之后显示设备图标，本机项目不加标识。** 具体设备名在悬停提示、读屏名称与 `⋯` 菜单首行中：
+ * 触屏没有悬停，菜单首行是其查看设备名的入口。设备离线时不能打开，也不能执行菜单中的操作。
  */
 export function ProjectRow(props: {
-  workspace: KnownWorkspace
+  workspace: ProjectEntry
   /** 当前正在使用的项目；移除后会自动切换到服务端指定的下一个项目。 */
   current?: boolean
   /** 当前项目的会话列表是否展开。 */
   expanded?: boolean
+  /** 正在打开所属的设备。 */
+  opening?: boolean
   onOpen?: () => void
   onNewChat?: () => void
   /** 列表或会话有变动时重新获取：顺序、计数、会话列表都可能已经变化。 */
@@ -118,31 +139,55 @@ export function ProjectRow(props: {
     }
   }
 
-  const pinned = () => props.workspace.pinnedAt !== undefined
+  const pinned = () => props.workspace.pinnedAt != null
+  const device = () => props.workspace.device
+  const offline = () => !props.workspace.online
+  const fullName = () => {
+    const owner = device()
+    const name = props.workspace.name
+    return owner ? `${name}，${owner.name}${offline() ? '，离线' : ''}` : name
+  }
 
   return (
     <div class="project-head">
       <button
         class="project-open"
         type="button"
-        onClick={() => props.onOpen?.()}
+        // 不使用 disabled：禁用的按钮不派发指针事件，离线项目的设备名无法经悬停查看。
+        aria-disabled={offline() && !props.current}
+        aria-busy={props.opening}
+        onClick={() => {
+          if (!offline() || props.current) props.onOpen?.()
+        }}
         aria-expanded={props.current ? Boolean(props.expanded) : false}
         aria-label={
           props.current
-            ? `${props.workspace.name}，${props.expanded ? '收起会话' : '展开会话'}`
-            : `${props.workspace.name}，切换项目`
+            ? `${fullName()}，${props.expanded ? '收起会话' : '展开会话'}`
+            : `${fullName()}，切换项目`
         }
       >
-        <Show when={pinned()} fallback={<IconFolder size={15} />}>
-          {/* 置顶的项目替换图标，而不是在名称后添加「已置顶」标签：
-              标签会挤占本已不足的名称宽度。 */}
-          <IconPin size={15} class="pinned-mark" />
+        <Show when={!props.opening} fallback={<IconSpinner size={15} />}>
+          <Show when={pinned()} fallback={<IconFolder size={15} />}>
+            {/* 置顶的项目替换图标，而不是在名称后添加「已置顶」标签：
+                标签会挤占本已不足的名称宽度。 */}
+            <IconPin size={15} class="pinned-mark" />
+          </Show>
         </Show>
         <span class="project-name truncate" data-tip={props.workspace.rootPath}>
           {props.workspace.name}
         </span>
-        <Show when={props.workspace.unavailable}>
+        <Show when={offline()}>
+          <span class="project-unavailable">离线</span>
+        </Show>
+        <Show when={!offline() && props.workspace.unavailable}>
           <span class="project-unavailable">目录不可用</span>
+        </Show>
+        <Show when={device()}>
+          {(d) => (
+            <span class="project-device" data-tip={d().name}>
+              <DeviceIcon platform={d().platform} />
+            </span>
+          )}
         </Show>
       </button>
 
@@ -181,33 +226,55 @@ export function ProjectRow(props: {
 
         <Show when={menuOpen()}>
           <AnchoredMenu class="anchored-menu project-menu" anchor={moreEl}>
+            <Show when={device()}>
+              {(d) => (
+                <div class="project-menu-device">
+                  <DeviceIcon platform={d().platform} />
+                  <span class="truncate">{d().name}</span>
+                </div>
+              )}
+            </Show>
             <button
               type="button"
               role="menuitem"
-              onClick={() => void run(() => pinKnownWorkspace(props.workspace.id, !pinned()))}
+              disabled={offline()}
+              onClick={() => void run(() => pinProject(props.workspace, !pinned()))}
             >
               <IconPin size={14} />
               {pinned() ? '取消置顶' : '置顶项目'}
             </button>
 
-            {/* 只有桌面外壳能调用系统文件管理器。 */}
-            <Show when={isDesktopShell()}>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => void run(() => revealWorkspace(props.workspace.rootPath))}
-              >
-                <IconFolderOpen size={14} />
-                在资源管理器中打开
-              </button>
+            {/* 只有桌面外壳能调用系统文件管理器，且只能打开本机的目录。 */}
+            <Show when={isDesktopShell() && !device() && props.workspace.rootPath}>
+              {(path) => (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => void run(() => revealWorkspace(path()))}
+                >
+                  <IconFolderOpen size={14} />
+                  在资源管理器中打开
+                </button>
+              )}
             </Show>
 
-            <button type="button" role="menuitem" onClick={() => setArmed('archive')}>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={offline()}
+              onClick={() => setArmed('archive')}
+            >
               <IconArchive size={14} />
               归档聊天
             </button>
 
-            <button class="danger" type="button" role="menuitem" onClick={() => setArmed('remove')}>
+            <button
+              class="danger"
+              type="button"
+              role="menuitem"
+              disabled={offline()}
+              onClick={() => setArmed('remove')}
+            >
               <IconX size={14} />
               移除
             </button>
@@ -221,7 +288,9 @@ export function ProjectRow(props: {
         title={armed() === 'remove' ? `移除 ${props.workspace.name}？` : '归档现有会话？'}
         message={
           armed() === 'remove'
-            ? '仅从列表中移除，不改动本机文件。'
+            ? device()
+              ? `从「${device()?.name}」的项目列表中移除，不改动文件。`
+              : '仅从列表中移除，不改动本机文件。'
             : '现有会话将不再显示，数据不会删除。'
         }
         confirmLabel={armed() === 'remove' ? '移除项目' : '归档'}
@@ -230,8 +299,8 @@ export function ProjectRow(props: {
         onConfirm={() =>
           void run(() =>
             armed() === 'archive'
-              ? archiveWorkspaceChats(props.workspace.id)
-              : removeProject(props.workspace.id),
+              ? archiveProject(props.workspace)
+              : removeProjectEntry(props.workspace),
           )
         }
         onCancel={close}

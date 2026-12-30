@@ -15,14 +15,19 @@ import type {
 import { batch, createSignal } from 'solid-js'
 import { produce } from 'solid-js/store'
 import { ApiError } from '../client.ts'
+import { compareProjects } from '../devices/directory.ts'
+import { rememberCloudProject } from '../devices/target.ts'
 import { readSession, writeSession } from '../session.ts'
 import { client } from './client.ts'
 import { report } from './client-log.ts'
 import { readListSnapshot } from './conversation-list.ts'
+import { isLocalExecution } from './devices.ts'
+import { noteSent } from './drafts.ts'
 import { discardPace } from './events/pace.ts'
 import {
   addWorkspace,
   explainApiError,
+  loadKnownWorkspaces,
   loadServerConfig,
   loadWorkspace,
   type ModelOption,
@@ -108,6 +113,7 @@ function switchTo(
       setState('git', null)
     }
     setWorkspace(info)
+    if (info) rememberCloudProject(info.id)
     setState('conversations', conversations)
     if (conversationId) return selectConversation(conversationId)
     setState({
@@ -212,17 +218,30 @@ export async function removeProject(id: string): Promise<boolean> {
   return true
 }
 
+/**
+ * 没有项目记录时服务端给出的项目。本机返回最近打开的项目；远程监听器不接受缺省的项目，
+ * 取该设备列表中第一个可用的项目。
+ */
+async function defaultWorkspace(): Promise<WorkspaceInfo | null> {
+  if (isLocalExecution()) return loadWorkspace()
+  const { workspaces } = await loadKnownWorkspaces(client)
+  const first = workspaces
+    .filter((w) => !w.unavailable)
+    .sort((a, b) => compareProjects({ ...a, deviceId: null }, { ...b, deviceId: null }))[0]
+  return first ? { id: first.id, root: first.rootPath ?? '', name: first.name } : null
+}
+
 /** 恢复本页的项目。记录失效时清除原会话，再查询服务端最近可用的项目。 */
 export async function restoreWorkspaceSession(): Promise<void> {
   const seq = ++activation
   let ws: WorkspaceInfo | null
   try {
-    ws = await loadWorkspace()
+    ws = await (workspace() ? loadWorkspace() : defaultWorkspace())
   } catch (e) {
     if (seq !== activation) return
     if (!(e instanceof ApiError && e.status === 404 && workspace())) throw e
     await switchTo(null, [], null)
-    ws = await loadWorkspace()
+    ws = await defaultWorkspace()
   }
   if (seq !== activation) return
   if (!ws || workspace()?.id !== ws.id) await switchTo(ws, [], null)
@@ -362,8 +381,7 @@ export function setMode(mode: PermissionMode): void {
  * 模型，可用档位从 0 档到 5 档不等（Claude 五档、DeepSeek 三档，也有模型没有档位），
  * 且 Agent Team 的每个角色各自使用一个模型，全局单一值必然与部分模型不匹配。
  *
- * 只负责落盘。界面上的对应行由调用方就地更新：模型目录的 signal 位于选择器组件中，
- * 从此处修改它需要反向依赖组件，会形成循环依赖。
+ * 读写与模型目录使用同一执行端。保存成功后按执行端的配置刷新目录。
  *
  * 写入带读取时的版本号，服务端以 409 拒绝期间被其他写入方修改过的配置时，按最新配置重放。不带版本号时，
  * 读取与写入之间的云端型号同步或登录会被这次整份写回覆盖。
@@ -376,7 +394,7 @@ export async function setEffort(
   for (let attempt = 0; ; attempt++) {
     const payload = await loadServerConfig()
     const owner = payload.config.providers[provider]
-    if (!owner) return
+    if (!owner || !Object.hasOwn(owner.models, model)) throw new Error('模型不存在')
     const entry = { ...owner.models[model], effort }
     try {
       await saveServerConfig(
@@ -703,6 +721,7 @@ export function sendMessage(content: string, attachments?: Attachment[], steer =
     })
   )
     return false
+  noteSent(requestId, id, { text: content, attachments: attachments ?? [] })
   const queued = hasRun()
   setState(
     produce((s) => {

@@ -1,6 +1,6 @@
 import { isInlineImage } from '@qywork/core'
 import { createSignal, onCleanup, onMount, Show } from 'solid-js'
-import { attachmentBlobUrl } from '../lib/store/index.ts'
+import { attachmentBlobUrl, state, workspace } from '../lib/store/index.ts'
 import { IconFile } from './Icons.tsx'
 
 /**
@@ -40,17 +40,24 @@ export function AttachmentThumb(props: {
       setUrl(props.localUrl)
       return
     }
+    const conversation = state.activeConversation
+    const ws = workspace()?.id
+    let disposed = false
     const io = new IntersectionObserver((entries) => {
       if (!entries.some((e) => e.isIntersecting)) return
       io.disconnect()
-      void attachmentBlobUrl(props.path).then((u) => {
+      void attachmentBlobUrl(props.path, conversation, ws).then((u) => {
         if (!u) return
+        if (disposed) return URL.revokeObjectURL(u)
         own = u
         setUrl(u)
       })
     })
     io.observe(host)
-    onCleanup(() => io.disconnect())
+    onCleanup(() => {
+      disposed = true
+      io.disconnect()
+    })
   })
 
   onCleanup(() => {

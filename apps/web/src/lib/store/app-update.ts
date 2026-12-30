@@ -1,5 +1,6 @@
 import type { UpdateAction, UpdateSnapshot } from '@qywork/core'
 import { createSignal } from 'solid-js'
+import { androidHost } from '../devices/target.ts'
 import { isDesktopShell, tauriInvoke } from './shell.ts'
 
 declare const __QYWORK_UPDATE_ENDPOINT__: { base: string; token: string } | null
@@ -16,6 +17,14 @@ function sourceEndpoint() {
   return typeof __QYWORK_UPDATE_ENDPOINT__ === 'undefined' ? null : __QYWORK_UPDATE_ENDPOINT__
 }
 
+/** 安卓宿主的更新入口，只注入本机页面。操作其他设备的项目时，更新的仍是当前手机上的应用。 */
+function androidUpdate() {
+  if (!androidHost) return undefined
+  return (
+    globalThis as { __QYWORK_APP_UPDATE__?: (action: UpdateAction) => Promise<UpdateSnapshot> }
+  ).__QYWORK_APP_UPDATE__
+}
+
 async function request(action: UpdateAction): Promise<UpdateSnapshot | null> {
   const endpoint = sourceEndpoint()
   if (endpoint) {
@@ -28,7 +37,7 @@ async function request(action: UpdateAction): Promise<UpdateSnapshot | null> {
     return (await response.json()) as UpdateSnapshot
   }
   if (isDesktopShell()) return tauriInvoke<UpdateSnapshot>('app_update', { action })
-  return null
+  return androidUpdate()?.(action) ?? null
 }
 
 export async function actOnUpdate(action: UpdateAction): Promise<void> {
@@ -48,7 +57,7 @@ export async function actOnUpdate(action: UpdateAction): Promise<void> {
 
 /** 下载状态由发起下载的一方持有，界面卸载时不取消下载。 */
 export function observeAppUpdate(): () => void {
-  if (!sourceEndpoint() && !isDesktopShell()) return () => {}
+  if (!sourceEndpoint() && !isDesktopShell() && !androidUpdate()) return () => {}
   let stopped = false
   let timer: ReturnType<typeof setTimeout> | undefined
   const poll = async () => {
@@ -73,7 +82,9 @@ export function updatePresentation(value: UpdateSnapshot): {
   label: string
   disabled: boolean
 } {
-  const ready = value.mode.startsWith('source') ? '更新源码并重启' : '重启并更新'
+  // 安卓由系统安装，完成后应用关闭，不自动重新打开。
+  const installed = androidHost ? '安装更新' : '重启并更新'
+  const ready = value.mode.startsWith('source') ? '更新源码并重启' : installed
   const values: Record<UpdateSnapshot['stage'], [string, UpdateAction, string, boolean]> = {
     idle: ['尚未检查', 'check', '检查更新', false],
     checking: ['正在检查更新…', 'check', '检查中…', true],

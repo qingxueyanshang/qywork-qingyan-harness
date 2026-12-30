@@ -113,7 +113,7 @@ test('打开开关后显示已连接，不显示二维码；开关切换期间�
     () => host.innerHTML,
   )
   const afterFirstRead = suspended.times
-  expect(host.textContent).toContain('允许从云端网页使用这台电脑')
+  expect(host.textContent).toContain('允许其他设备和网页访问本机项目')
   const box = host.querySelector<HTMLInputElement>('.pair-toggle input')!
   box.checked = true
   box.dispatchEvent(new Event('change', { bubbles: true }))

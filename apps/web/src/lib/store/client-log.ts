@@ -1,6 +1,7 @@
 /**
  * 界面运行记录的上报：加载失败、未处理的错误、连接变化与慢请求写入电脑端的运行日志（`POST /api/client-log`）。
  * 远程打开的界面在手机上运行，这些情况只有界面自己能观察到。
+ * 记录写入本机，不写入正在操作的另一台设备；没有本机的页面不上报。
  *
  * - 记录先进入 sessionStorage 中的队列，连接可用时分批上报，上报成功后才移除；失败时留待下一次连接可用。
  * - 页面加载失败时界面代码尚未运行，`index.html` 把记录写入同一个键（`QUEUE_KEY`），下次加载成功、连接可用后补报。
@@ -11,7 +12,7 @@
 
 import { CLIENT_LOG_MAX_ENTRIES, type ClientLogEntry, type LogLevel } from '@qywork/core'
 import type { RequestTiming } from '../client.ts'
-import { client } from './client.ts'
+import { hasLocalHost, homeClient } from './devices.ts'
 import { state } from './state.ts'
 
 const QUEUE_KEY = 'qywork.clientLog'
@@ -52,17 +53,17 @@ export function report(level: LogLevel, message: string, fields?: ClientLogEntry
 
 /** 连接可用时分批上报队列。由连接进入可用状态与每次新增记录时调用；上报失败的记录保留在队列中。 */
 export async function flushReports(): Promise<void> {
-  if (flushing || state.connection !== 'ready') return
+  if (flushing || !hasLocalHost() || state.connection !== 'ready') return
   flushing = true
   try {
     for (;;) {
       const batch = readQueue().slice(0, CLIENT_LOG_MAX_ENTRIES)
       if (!batch.length) return
-      await client.api(LOG_PATH, {
+      await homeClient.api(LOG_PATH, {
         method: 'POST',
         // 与 `embed.ts` 的 `embedded` 同一判据。不导入它：该模块在顶层读取 `window`，而 store 在没有 DOM 的环境中也会被加载。
         body: JSON.stringify({
-          origin: client.origin,
+          origin: homeClient.origin,
           embedded: window.parent !== window,
           entries: batch,
         }),

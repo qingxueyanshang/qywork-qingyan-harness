@@ -6,7 +6,7 @@
     "packages/tools/src/index.ts#registerBuiltinTools 的选项成员": 2
   },
   "componentStates": {
-    "apps/web/src/components/Composer.tsx#Composer": 12,
+    "apps/web/src/components/Composer.tsx#Composer": 11,
     "apps/web/src/components/side-panel/FileBrowser.tsx#FileBrowser": 13
   },
   "innerComponents": {

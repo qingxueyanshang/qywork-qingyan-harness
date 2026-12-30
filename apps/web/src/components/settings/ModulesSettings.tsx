@@ -1,6 +1,7 @@
 import { TOOL_CATEGORY_HEADS, type ToolCategory } from '@qywork/core'
 import { createResource, For, Show } from 'solid-js'
 import { loaded, suspendUntil } from '../../lib/resource.ts'
+import { targetTools } from '../../lib/store/devices.ts'
 import {
   client,
   explainApiError,
@@ -373,7 +374,7 @@ interface ToolRow {
 export function ModulesSettings() {
   // 分组标题的开关读写同一份服务端配置，与各设置页共用（见 `configStore.ts`）。
   ensureConfig()
-  void reloadEnvironment()
+  if (targetTools()) void reloadEnvironment()
   // 技能、MCP 服务与插件变更后工具列表随之变化，按 `extensionsRevision` 重新读取。
   const [data, { refetch }] = createResource(extensionsRevision, () =>
     client.api<{ tools: ToolRow[] }>('/api/tools'),
@@ -399,6 +400,7 @@ export function ModulesSettings() {
     }
     for (const m of MODULES) {
       if (!m.notes) continue
+      if (!targetTools() && ['code', 'permission', 'office', 'vcs'].includes(m.id)) continue
       if (!out.some((g) => g.mod.id === m.id)) out.push({ mod: m, rows: [] })
     }
     /*

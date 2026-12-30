@@ -8,6 +8,8 @@ import { produce } from 'solid-js/store'
 import type { ConnectionState } from '../client.ts'
 import { wireClient } from './client.ts'
 import { flushReports, report, reportRequest } from './client-log.ts'
+import { isRemoteWorkspace, recoverAccess } from './devices.ts'
+import { restoreRejected } from './drafts.ts'
 import type { Entry } from './events/handler.ts'
 import { flushPace } from './events/pace.ts'
 import { EVENT_HANDLERS } from './events/table.ts'
@@ -27,6 +29,9 @@ export function onConnectionState(s: ConnectionState, detail?: string): void {
     connectionDetail: detail ?? '',
     ...(s !== 'ready' && { desktopTargets: [] }),
   })
+  // 「设备离线」等说明只在断开期间成立，设备恢复后不再保留。
+  if (s === 'ready' && isRemoteWorkspace() && state.notice?.reason === 'not_ready')
+    setState('notice', null)
   if (window.parent !== window && (s === 'unauthorized' || s === 'reconnecting')) {
     window.parent.postMessage({ type: 'qywork.connection', state: s }, '*')
   }
@@ -57,7 +62,10 @@ function recordConnection(previous: ConnectionState, s: ConnectionState, detail?
 }
 
 wireClient({
-  onState: onConnectionState,
+  onState: (s, detail) =>
+    s === 'unauthorized' && recoverAccess()
+      ? onConnectionState('reconnecting')
+      : onConnectionState(s, detail),
   onCapabilities: (caps) => setState('capabilities', caps),
   // 握手携带的忙闲快照直接整表替换：它是服务端当前的完整状态，不是增量。
   onBusy: (ids) => syncBusy(ids),
@@ -105,12 +113,16 @@ wireClient({
   onEvent: (frame) => applyEvent(frame),
   onRejected: (frame) => applyRejected(frame),
   onRequest: (timing) => reportRequest(timing),
+  unavailableMessage: () => {
+    if (!isRemoteWorkspace()) return undefined
+    return (state.connection === 'offline' && state.connectionDetail) || '重新连接中…'
+  },
 })
 
 /**
  * 把一条拒绝回执折叠进 `state`。
  *
- * 执行两项操作：显示提示（`notice`），以及冲销该指令预先设置的忙状态。被拒绝的指令
+ * 执行三项操作：显示提示（`notice`），把被拒绝的消息放回草稿（`restoreRejected`），以及冲销该指令预先设置的忙状态。被拒绝的指令
  * 服务端从未置忙，因此不会发送 `conversation.busy: false` 来清除按回车时乐观设置的忙状态，
  * 界面会一直停留在生成中，直到重连时由握手快照重置。
  *
@@ -119,6 +131,7 @@ wireClient({
  */
 export function applyRejected(frame: CommandRejectedFrame): void {
   setState('notice', { message: frame.message, reason: frame.reason })
+  restoreRejected(frame.clientRequestId)
   refundBusy(frame.clientRequestId)
 }
 

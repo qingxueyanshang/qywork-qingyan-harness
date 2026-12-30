@@ -2,12 +2,11 @@ import { createEffect, createMemo, createResource, createSignal, For, Show } fro
 import { embedded, postBack } from '../lib/embed.ts'
 import { createHeld, loaded } from '../lib/resource.ts'
 import { sessionSignal } from '../lib/session.ts'
+import { devices, hasOwnProjects, reachable, refreshDevices } from '../lib/store/devices.ts'
 import {
-  activateWorkspace,
   canvasPickerOpen,
   explainApiError,
   isDesktopShell,
-  type KnownWorkspace,
   loadConversations,
   loadKnownWorkspaces,
   newConversation,
@@ -17,6 +16,16 @@ import {
   toggleSidebar,
   workspace,
 } from '../lib/store/index.ts'
+import {
+  createProject,
+  isCurrentProject,
+  onCurrentDevice,
+  openingProject,
+  openProject,
+  type ProjectEntry,
+  projectEntries,
+  stayInProject,
+} from '../lib/store/projects.ts'
 import { ConversationRow } from './ConversationRow.tsx'
 import { IconCanvas, IconChevron, IconPanel, IconPlus } from './Icons.tsx'
 import { NewProjectDialog } from './NewProjectDialog.tsx'
@@ -46,6 +55,9 @@ import { SquareEntry } from './square/SquareEntry.tsx'
  * 都会移到顶部，位置跳动比定位当前项目更影响使用。当前项目在原位置展开会话，由高亮与缩进标明当前
  * 所在的项目。
  *
+ * **其他设备上的项目与本机项目在同一列表中**，不按设备分组，不合并同名项目；操作发往项目所属的设备
+ * （`store/projects.ts`）。选择其他设备上的项目会重新加载本页，见 `store/devices.ts`。
+ *
  * 只有当前项目可以展开会话：服务端每次只返回一个项目的会话列表；点击当前项目行可收起，再次点击可展开。
  *
  * **不要在此处添加没有目标的入口。** 判据：**每个可见入口被点击后都必须产生可观察的状态变化**。
@@ -64,9 +76,11 @@ export function Sidebar(props: { needsProject?: boolean; onClose?: () => void })
   const desktop = isDesktopShell()
   // 返回入口随侧栏渲染，此时告知云端网页（约定见 `embed.ts`）。
   if (embedded) postBack('available')
-  const [known, { refetch: refetchWorkspaces }] = createResource(loadKnownWorkspaces)
+  const [known, { refetch: refetchWorkspaces }] = createResource(hasOwnProjects, () =>
+    loadKnownWorkspaces(),
+  )
   const [error, setError] = createSignal<string | null>(null)
-  const [collapsedPath, setCollapsedPath] = sessionSignal<string | null>(
+  const [collapsedId, setCollapsedId] = sessionSignal<string | null>(
     'qywork.sidebar.collapsedProject',
     null,
   )
@@ -89,12 +103,17 @@ export function Sidebar(props: { needsProject?: boolean; onClose?: () => void })
    * 整个左栏的更新链随之中断，连加载失败的提示也无法渲染（实测：请求被拦截
    * 后，页面只显示 `Failed to fetch`，侧栏不再更新）。
    */
-  const workspaces = () => loaded(known)?.workspaces ?? []
+  const workspaces = createMemo(() => projectEntries(loaded(known)?.workspaces ?? []))
+  /** 本机清单与其他设备的目录一并刷新。没有其他设备时不请求目录。 */
+  const refreshProjects = () => {
+    if (hasOwnProjects()) void refetchWorkspaces()
+    if (devices().length > 0) void refreshDevices()
+  }
   /**
-   * 项目行按 id 匹配，不按对象：每次重新获取的清单都是新对象，按对象匹配时切换项目后全部行重建，
+   * 项目行按设备与项目 id 匹配，不按对象：每次重新获取的清单都是新对象，按对象匹配时切换项目后全部行重建，
    * 光标下的行先失去悬停底色，再按过渡重新淡入。
    */
-  const workspaceById = createMemo(() => new Map(workspaces().map((w) => [w.id, w])))
+  const workspaceByKey = createMemo(() => new Map(workspaces().map((w) => [w.key, w])))
 
   let connected = state.connection === 'ready'
   createEffect((wasReady: boolean) => {
@@ -117,28 +136,27 @@ export function Sidebar(props: { needsProject?: boolean; onClose?: () => void })
    */
   const shownList = createHeld(
     () => ({
-      root: workspace()?.root,
+      id: workspace()?.id,
       conversations: state.conversations,
       active: state.activeConversation,
     }),
     (current) =>
       !workspace() ||
-      current.root === workspace()?.root ||
+      current.id === workspace()?.id ||
       current.conversations.length === 0 ||
       state.conversations.length > 0,
   )
 
-  const go = async (target: KnownWorkspace) => {
-    if (target.rootPath === workspace()?.root) return
+  const go = async (target: ProjectEntry) => {
     setError(null)
     try {
-      await activateWorkspace(target)
-      setCollapsedPath(null)
+      await openProject(target)
+      setCollapsedId(null)
     } catch (e) {
       setError(explainApiError(e, '请求失败'))
     } finally {
       // 目录可能在两次选择之间移走或恢复。
-      void refetchWorkspaces()
+      refreshProjects()
     }
   }
 
@@ -149,8 +167,11 @@ export function Sidebar(props: { needsProject?: boolean; onClose?: () => void })
    * 也无法先新建空目录。弹窗将两者分开：名称属于项目，路径是项目所在的位置。
    */
   const [creating, setCreating] = createSignal(false)
+  /** 没有本机的网页工作区须选择一台设备；其他情况下新建在本机。 */
+  const targets = () => (hasOwnProjects() ? null : devices().filter(reachable))
+  const canCreate = createMemo(() => targets()?.length !== 0)
   createEffect(() => {
-    if (props.needsProject) setCreating(true)
+    if (props.needsProject && canCreate()) setCreating(true)
   })
 
   return (
@@ -184,7 +205,12 @@ export function Sidebar(props: { needsProject?: boolean; onClose?: () => void })
           它会移出视野，用户会误认为该功能已移除。
           切换失败的提示同理：它对应刚点击的按钮，必须与按钮放在一起。 */}
       <div class="sidebar-lead">
-        <button class="new-work" type="button" onClick={() => setCreating(true)}>
+        <button
+          class="new-work"
+          type="button"
+          disabled={!canCreate()}
+          onClick={() => setCreating(true)}
+        >
           <IconPlus size={14} />
           新建 work
         </button>
@@ -213,28 +239,30 @@ export function Sidebar(props: { needsProject?: boolean; onClose?: () => void })
           顶部，位置跳动比定位当前项目更影响使用。当前项目在原位置展开或收起会话，
           由高亮与缩进标明当前所在的项目。 */}
       <div class="sidebar-scroll">
-        <For each={workspaces().map((w) => w.id)}>
-          {(id) => {
-            const w = () => workspaceById().get(id)!
+        <For each={workspaces().map((w) => w.key)}>
+          {(key) => {
+            const w = () => workspaceByKey().get(key)!
             // 展开与高亮按显示中的项目（`shownList`），点击按当前项目判定。
-            const isCurrent = () => w().rootPath === workspace()?.root
-            const shownCurrent = () => w().rootPath === shownList().root
-            const expanded = () => shownCurrent() && collapsedPath() !== w().rootPath
+            const isCurrent = () => isCurrentProject(w())
+            const shownCurrent = () => onCurrentDevice(w()) && w().id === shownList().id
+            const expanded = () => shownCurrent() && collapsedId() !== w().id
             return (
               <div class="project">
                 <ProjectRow
                   workspace={w()}
                   current={shownCurrent()}
                   expanded={expanded()}
+                  opening={openingProject() === key}
                   onOpen={() => {
                     if (isCurrent()) {
-                      setCollapsedPath((path) => (path === w().rootPath ? null : w().rootPath))
+                      // 正在打开其他设备时，点击当前项目表示留下，不改变展开状态。
+                      if (!stayInProject()) setCollapsedId((id) => (id === w().id ? null : w().id))
                     } else {
                       void go(w())
                     }
                   }}
                   onNewChat={() => {
-                    setCollapsedPath(null)
+                    setCollapsedId(null)
                     void newConversation().catch((e: unknown) =>
                       setError(`无法新建会话：${explainApiError(e, '请求失败')}`),
                     )
@@ -242,8 +270,8 @@ export function Sidebar(props: { needsProject?: boolean; onClose?: () => void })
                   }}
                   onChanged={(change) => {
                     setError(null)
-                    if (change === 'switch') setCollapsedPath(null)
-                    void refetchWorkspaces()
+                    if (change === 'switch') setCollapsedId(null)
+                    refreshProjects()
                     if (change === 'archive' && isCurrent()) {
                       void loadConversations().catch((e: unknown) =>
                         setError(`无法读取会话列表：${explainApiError(e, '请求失败')}`),
@@ -252,7 +280,7 @@ export function Sidebar(props: { needsProject?: boolean; onClose?: () => void })
                   }}
                   onError={(message) => {
                     setError(message)
-                    void refetchWorkspaces()
+                    refreshProjects()
                   }}
                 />
 
@@ -312,12 +340,13 @@ export function Sidebar(props: { needsProject?: boolean; onClose?: () => void })
       <NewProjectDialog
         open={creating()}
         canPickFolder={desktop}
-        onCreate={async (input) => {
-          await activateWorkspace(input)
+        devices={targets()}
+        onCreate={async (input, deviceId) => {
+          await createProject(deviceId, input)
           props.onClose?.()
           setError(null)
-          setCollapsedPath(null)
-          void refetchWorkspaces()
+          setCollapsedId(null)
+          refreshProjects()
         }}
         onClose={() => setCreating(false)}
       />

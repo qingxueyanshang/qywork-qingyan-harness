@@ -14,7 +14,7 @@ import type {
   CloudState,
 } from '@qywork/core'
 import { createSignal } from 'solid-js'
-import { client } from './client.ts'
+import { awaitingDevice, interfaceClient as client, refreshDevices } from './devices.ts'
 import { reloadModelCatalog } from './settings.ts'
 
 /** `null` 表示尚未读取，或读取失败：两者都不显示账号入口。 */
@@ -54,6 +54,10 @@ const [cloudOverview, setCloudOverview] = createSignal<CloudAccountOverview | nu
 export { cloudOverview }
 
 export async function refreshCloudState(): Promise<void> {
+  if (awaitingDevice()) {
+    setCloudState({ state: 'unavailable' })
+    return
+  }
   const state = await client.api<CloudState>('/api/cloud/state')
   setCloudState(state)
   // 不再是同一账号（已退出、设备被移除、另一端换了账号）：不再显示上一个账号的概览。
@@ -113,12 +117,24 @@ export async function cloudSignIn(
   })
   setCloudOverview(null)
   setCloudState(state)
+  void refreshDevices()
   void reloadModelCatalog()
+}
+
+/** 补验证只更新本机的设备控制会话，不重置模型和本地项目。 */
+export async function verifyDevice(password: string): Promise<void> {
+  const state = await client.api<CloudState>('/api/cloud/verify', {
+    method: 'POST',
+    body: JSON.stringify({ password }),
+  })
+  setCloudState(state)
+  await refreshDevices()
 }
 
 export async function cloudLogout(): Promise<void> {
   setCloudOverview(null)
   setCloudState(await client.api<CloudState>('/api/cloud/logout', { method: 'POST' }))
+  void refreshDevices()
   void reloadModelCatalog()
 }
 

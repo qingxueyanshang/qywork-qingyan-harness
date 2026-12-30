@@ -1,6 +1,13 @@
 import { createSignal, createUniqueId, For, onCleanup, onMount, Show } from 'solid-js'
+import { canSaveHere, saveAttachment } from '../../lib/files/save.ts'
 import { skillMentionText } from '../../lib/skill-mention-text.ts'
-import { fontScale, type TranscriptItem } from '../../lib/store/index.ts'
+import {
+  explainApiError,
+  fontScale,
+  setState,
+  state,
+  type TranscriptItem,
+} from '../../lib/store/index.ts'
 import { AttachmentThumb } from '../AttachmentThumb.tsx'
 import { IconChevron } from '../Icons.tsx'
 
@@ -15,10 +22,35 @@ export function UserRow(props: { id: string; item: TranscriptItem }) {
           <div class="attach-row sent">
             <For each={props.item.attachments}>
               {(a) => (
-                <span class="attach-chip" data-tip={a.path}>
-                  <AttachmentThumb path={a.path} name={a.name} box={44} />
-                  <span class="truncate">{a.name}</span>
-                </span>
+                <Show
+                  when={canSaveHere()}
+                  fallback={
+                    <span class="attach-chip" data-tip={a.path}>
+                      <AttachmentThumb path={a.path} name={a.name} box={44} />
+                      <span class="truncate">{a.name}</span>
+                    </span>
+                  }
+                >
+                  <button
+                    class="attach-chip"
+                    type="button"
+                    aria-label={`另存为 ${a.name}`}
+                    data-tip={`另存为 ${a.name}`}
+                    onClick={() => {
+                      const conversation = state.activeConversation
+                      void saveAttachment(a, conversation).catch((e) => {
+                        if (conversation === state.activeConversation)
+                          setState('notice', {
+                            reason: 'attachment_save_failed',
+                            message: explainApiError(e, '保存失败'),
+                          })
+                      })
+                    }}
+                  >
+                    <AttachmentThumb path={a.path} name={a.name} box={44} />
+                    <span class="truncate">{a.name}</span>
+                  </button>
+                </Show>
               )}
             </For>
           </div>

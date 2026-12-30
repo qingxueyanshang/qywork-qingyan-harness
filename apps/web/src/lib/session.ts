@@ -10,14 +10,32 @@
  * 读取先查待写表，因此组件卸载后再挂载时取得的是最近的值，而不是上次刷新前的值。
  *
  * 值必须能经 JSON 往返；Set 与 Map 由调用方提供转换（`SET_CODEC` / `MAP_CODEC`）。
+ *
+ * 操作另一台设备时，键自动带设备前缀（`scopedKey`）：草稿、打开的文件与会话位置按设备隔开，
+ * 两台设备上的项目与会话 id 相同也不会混用。调用方不要自行拼接设备标识。
  */
 
 import { type Accessor, createSignal, type Setter } from 'solid-js'
+import { scopedKey } from './devices/target.ts'
 
 const pending = new Map<string, unknown>()
 
+/** 属于本窗口而不是某台设备的记录，切换设备后沿用。 */
+const WINDOW_KEYS: ReadonlySet<string> = new Set([
+  'qywork.sidebar.collapsed',
+  'qywork.player.muted',
+  'qywork.account.open',
+  'qywork.devices',
+])
+
+const recordKey = (key: string) => (WINDOW_KEYS.has(key) ? key : scopedKey(key))
+
+/** 当前设备的访问已撤销：此后不再记录它的内容。 */
+let discarded = false
+
 /** 取记录中的值；没有记录或无法解析时为 `undefined`。 */
-export function readSession<T>(key: string): T | undefined {
+export function readSession<T>(name: string): T | undefined {
+  const key = recordKey(name)
   if (pending.has(key)) return pending.get(key) as T | undefined
   try {
     const raw = sessionStorage.getItem(key)
@@ -29,8 +47,15 @@ export function readSession<T>(key: string): T | undefined {
 }
 
 /** 记录一个值，`pagehide` 时写入。`undefined` 表示删除记录。 */
-export function writeSession(key: string, value: unknown): void {
-  pending.set(key, value)
+export function writeSession(name: string, value: unknown): void {
+  if (discarded && !WINDOW_KEYS.has(name)) return
+  pending.set(recordKey(name), value)
+}
+
+/** 放弃当前设备尚未写入的记录，并停止后续记录。访问被撤销时调用：`pagehide` 不得再次写入已清除的内容。 */
+export function discardSession(): void {
+  discarded = true
+  for (const key of pending.keys()) if (!WINDOW_KEYS.has(key)) pending.delete(key)
 }
 
 /** 把待写表写入 sessionStorage 并清空。由 `pagehide` 调用。 */

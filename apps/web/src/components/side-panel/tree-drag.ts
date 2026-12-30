@@ -6,7 +6,8 @@
  * Windows 上页面内部的 HTML5 拖放随之不触发 `drop` 事件。触屏不拖动：长按用于打开菜单。
  */
 import { browserViewBounds } from '../../lib/browser.ts'
-import { dropFile, hoverDropSinks } from '../../lib/store/index.ts'
+import { switchingDevice } from '../../lib/store/devices.ts'
+import { dropFile, hoverDropSinks, workspace } from '../../lib/store/index.ts'
 
 /** 按下后移动超过该距离（CSS 像素）才开始拖动，更小的移动按点击处理。 */
 const DRAG_THRESHOLD = 4
@@ -15,7 +16,8 @@ export function attachTreeDrag(el: HTMLElement, file: () => { path: string; name
   el.addEventListener('pointerdown', (down) => {
     if (down.button !== 0 || down.pointerType === 'touch') return
     const source = file()
-    if (!source) return
+    if (!source || switchingDevice()) return
+    const owner = workspace()?.id
     let ghost: HTMLElement | null = null
 
     const finish = (drop: { x: number; y: number } | null) => {
@@ -27,7 +29,7 @@ export function attachTreeDrag(el: HTMLElement, file: () => { path: string; name
       ghost.remove()
       hoverDropSinks(null)
       swallowClick(el)
-      if (drop) dropFile(source.path, drop)
+      if (drop && !switchingDevice() && workspace()?.id === owner) dropFile(source.path, drop)
     }
     const onMove = (e: PointerEvent) => {
       if (e.pointerId !== down.pointerId) return
