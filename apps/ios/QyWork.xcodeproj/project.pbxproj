@@ -255,6 +255,7 @@
 /* Begin PBXShellScriptBuildPhase section */
 		EC5E616558A8172F40703AF1 /* Read version from VERSION */ = {
 			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
 			buildActionMask = 2147483647;
 			files = (
 			);
@@ -263,6 +264,7 @@
 			inputPaths = (
 				"$(SRCROOT)/../../VERSION",
 				"$(SRCROOT)/Controller/Info.plist",
+				"$(SRCROOT)/version.py",
 			);
 			name = "Read version from VERSION";
 			outputFileListPaths = (
@@ -272,7 +274,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -eu\nversion=\"$(tr -d '\\r\\n' < \"$SCRIPT_INPUT_FILE_0\")\"\n/usr/bin/plutil -insert CFBundleShortVersionString -string \"$version\" -o \"$SCRIPT_OUTPUT_FILE_0\" \"$SCRIPT_INPUT_FILE_1\"\n";
+			shellScript = "exec /usr/bin/python3 -B \"$SCRIPT_INPUT_FILE_2\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 

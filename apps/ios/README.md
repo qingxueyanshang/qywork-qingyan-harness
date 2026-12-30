@@ -12,7 +12,15 @@ bash apps/ios/check.sh
 
 脚本从已安装的可用运行时选择 iPhone 模拟器，执行宿主应用内的 XCTest，再为通用 iOS 设备编译未签名的 Release 应用，核对 ARM64、仓库根 `VERSION` 和测试包隔离。产物位于 `.tmp/ios/DerivedData/Build/Products/Release-iphoneos/QyWork.app`，测试结果在 `.tmp/ios/DerivedData/Logs/Test/`。该应用不能直接安装或分发。宿主会访问正式入口；测试不输入账号、不发业务消息，不需要账号密钥。
 
-独立工作流 `.github/workflows/ios.yml` 在推送 `verify/ios-controller` 分支时自动运行，无需先合入默认分支。默认分支包含工作流后，也可在 GitHub Actions 中选择 **iOS → Run workflow**。它使用托管 macOS 环境和只读仓库权限，不导入证书，不上传应用或测试资料，不触发发布。仓库原有的分支检查照常运行；桌面端的 macOS 更新验证和发布流程不能替代该检查。
+独立工作流 `.github/workflows/ios.yml` 在推送 `verify/ios-controller` 时运行。默认分支包含该工作流后可手动触发。推送、无参数 `workflow_dispatch` 以及 `workflow_call` 均执行 `unsigned`：离线分发检查、模拟器测试、未签名设备构建。统一调度在同一次运行的 job 中使用 `uses: ./.github/workflows/ios.yml`，授予 `contents: read`，不传 `with` 或 `secrets`，不使用 `secrets: inherit`。仅手动选择 `distribution-check` 时只执行离线检查。托管 macOS 只读代码，不导入密钥、不签名分发、不上传制品，不调用发布命令。
+
+在 WSL 或 macOS 上使用 Python 3.9 及以上版本执行离线检查：
+
+```bash
+python3 -B -m unittest discover -s apps/ios/Tests -p test_distribution.py -v
+```
+
+测试在 `.tmp/ios/` 内建立临时记录和模拟归档，替代签名、描述文件、Xcode 及上传命令。通过不代表已完成 Apple 验证、签名或上传。
 
 ## 权限与生命周期
 
@@ -33,15 +41,71 @@ bash apps/ios/check.sh
 3. 通过系统选择器取消、单选和多选，在两端核对同名不同内容文件的长度与摘要。测试下载断线、保存与分享取消、文件过大、空间不足及 iPad 分享弹窗。失败时不得出现可分享的半文件。检查切换账号或页面时未完成的选择已失效。
 4. 在签名真机前台运行同一 XCTest，单独记录权限、文件提供程序、脚本、SQLite、系统回收和恢复结果。模拟器或其他系统的通过记录不代替真机验收。
 
-## 本地归档与受控分发
+## 受控 Mac 分阶段分发
 
-正式归档前先完成以上验收。使用持有相应权限的 Apple 开发团队，在 Xcode 中核对 App ID `dev.qywork.ios`、签名团队、证书、描述文件和设备登记。真机运行测试时，测试目标也须选择相同团队。团队、签名材料和账号仅保存在受控构建机上，不写入工程或日志。发布版本由根 `VERSION` 产生；构建号由归档者提供，递增且不得复用。
+每次只授权一个阶段、一个构建。验证不授权签名，签名不授权上传，上传不授权分发、提审或上线。命令行的 `--authorize 阶段:构建号` 用于防止误操作，不能代替实际审批、Mac 登录权限或 Apple 角色。下面的示例分别执行，不要串联。`distribute.py` 无参数等同于 `unsigned`，只运行 `check.sh`。
+
+### 1. 未签名验证
+
+在受控 Mac 上核对待分发源码、仓库根 `VERSION` 和上述验收记录，运行 `python3 -B apps/ios/distribute.py unsigned`。指定的版本必须是三段数字；不接受另传产品版本。验证不占用正式构建号。模拟器和本机开发使用的默认构建号不作为正式归档依据。
+
+### 2. 单独授权签名归档
+
+- 使用一台固定 Mac 的同一受控用户，配置符合 [Apple 当前上传要求](https://developer.apple.com/news/upcoming-requirements/) 的 Xcode 和 iOS SDK（均至少 26），安装 Apple Distribution 证书及对应私钥、有效 App Store Connect 描述文件。只使用本机钥匙串和 Xcode 账号，不向仓库、工作流或命令行传递私钥和密码。团队标识为 10 位大写字母或数字，描述文件使用 UUID，应用标识固定为 `dev.qywork.ios`。真机开发测试使用开发签名，不能用分发归档代替。
+- 正式构建号使用无前导零的正整数。**首次启用**先核对所有历史归档（包括未上传的构建）、旧构建记录和 App Store Connect，在下方命令末尾仅此次追加 `--last-used "$HIGHEST_BUILD"`，确认无历史记录时才填 `0`。后续不再指定此参数。新号须大于所有已保留号码，跨版本不清零，同版本重新归档也须增加。并发操作被拒绝；签名启动前即保留号码，签名失败、中断或删除归档均不释放。
+- 唯一记录目录是 `~/Library/Application Support/QyWork-iOS/dev.qywork.ios/`，由同一用户所有检出目录共用。备份 `history.json` 及所需归档。不得在不同机器或不同用户上各自发号。迁移须停用原机并完整恢复记录；记录缺失、损坏或历史最高号不确定时停止，不得从零重建。不得直接使用 Organizer 或自定义构建设置绕过登记。
 
 ```bash
-# 在已配置签名的 macOS 构建机上，从仓库根目录执行；只生成本地归档。
-xcodebuild -project apps/ios/QyWork.xcodeproj -scheme QyWork -configuration Release \
-  -destination 'generic/platform=iOS' -archivePath "$PWD/.tmp/ios/QyWork.xcarchive" \
-  DEVELOPMENT_TEAM="${TEAM_ID:?}" CURRENT_PROJECT_VERSION="${BUILD_NUMBER:?}" archive
+python3 -B apps/ios/distribute.py archive --team "$TEAM_ID" --profile "$PROFILE_UUID" \
+  --build "$BUILD_NUMBER" --authorize "archive:$BUILD_NUMBER"
 ```
 
-在 Organizer 检查签名、版本和归档内容。授权的内部设备分发使用匹配的 Debugging 或 Release Testing 描述文件，选择本地导出并在登记设备上验证安装、升级和退出。未签名构建、开发签名、内部分发和 App Store Connect 分发不等价。TestFlight 还需要有效开发者会员、对应应用记录、分发签名、合规资料及单独的上传授权；本工程和工作流均不执行提交、上传或发布。
+输出为记录目录下 `<构建号>/QyWork.xcarchive`。自动检查归档元数据、产品版本、构建号、设备平台、ARM64、测试包隔离、分发签名、团队和描述文件。`inspect` 可单独复核同一归档与签名摘要，不上传：
+
+```bash
+python3 -B apps/ios/distribute.py inspect --team "$TEAM_ID" --build "$BUILD_NUMBER"
+```
+
+### 3. 单独授权上传至 App Store Connect / TestFlight
+
+确认应用记录、协议与 Xcode 账号的上传权限。事先关闭 App Store Connect 测试组自动分发，确认没有自动邀请、自动提审或发布规则。`--manual-distribution` 表示操作者已核对该项，不会替操作者改动平台配置。使用与归档一致的根版本和团队，只上传已核对的原归档：
+
+```bash
+python3 -B apps/ios/distribute.py testflight --team "$TEAM_ID" --build "$BUILD_NUMBER" \
+  --manual-distribution --authorize "testflight:$BUILD_NUMBER"
+```
+
+此命令使用 Xcode 已登录账号和手动签名配置，以 `app-store-connect` 方式上传，不再编译，不允许 Xcode 改号，不公开 IPA。命令成功仅表示上传工具返回成功。按 [Apple 上传说明](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/) 核对交付记录、版本、构建号、处理状态和合规信息。`uploading` 表示上传中或结果不明，`uploaded` 表示命令成功。相同构建均禁止重复上传；中断须先查明平台结果，不自动重试。无法确认的构建不继续分发。
+
+### 4. 单独授权外部测试
+
+以下三个阶段的命令**只校验本机上传记录及人工输入的参数，不连接 Apple，不改变任何平台状态**。每阶段须由具备相应角色的人员在 App Store Connect 核实 iOS 应用、版本、构建号和真实状态，取得本阶段授权后手动执行。不要将示例状态当成平台回执。
+
+```bash
+python3 -B apps/ios/distribute.py external --team "$TEAM_ID" --build "$BUILD_NUMBER" \
+  --group "$TEST_GROUP" --status "$BETA_STATUS" --authorize "external:$BUILD_NUMBER"
+```
+
+核对 [构建状态](https://developer.apple.com/help/app-store-connect/reference/app-build-statuses/) 为 `Ready to Submit`、`Ready to Test` 或 `Testing`，且不是仅限内部测试的构建。在 TestFlight 中确认已有内部组，再选指定外部组、构建及测试内容；按需提交 TestFlight 测试审核，关闭自动通知。通过后按授权范围手动开始测试、通知测试者，核对邀请对象及实际可安装版本。不要自行创建公开邀请链接。参见 [邀请外部测试者](https://developer.apple.com/help/app-store-connect/test-a-beta-version/invite-external-testers/)。
+
+### 5. 单独授权正式提审
+
+在 App Store 版本页面核对构建、截图、隐私、分级、出口合规、登录审核资料和应用最低功能要求。选择并保存 **Manually release this version**，禁止自动或定时上线。选择 **Add for Review** 后应是 `Ready for Review`，尚未送审。
+
+```bash
+python3 -B apps/ios/distribute.py review --team "$TEAM_ID" --build "$BUILD_NUMBER" \
+  --status 'Ready for Review' --release-mode manual --authorize "review:$BUILD_NUMBER"
+```
+
+核对草稿中没有未授权项目，再由操作者按 [Apple 提审流程](https://developer.apple.com/help/app-store-connect/manage-submissions-to-app-review/submit-an-app/) 点击 **Submit for Review**。核对 `Waiting for Review` 或 `In Review`。外测审核不等于正式审核，正式提交也不等于上线。
+
+### 6. 单独授权手动上线
+
+仅在正式审核通过、状态为 `Pending Developer Release` 时核对目标地区、协议、商店信息及上线授权：
+
+```bash
+python3 -B apps/ios/distribute.py release --team "$TEAM_ID" --build "$BUILD_NUMBER" \
+  --status 'Pending Developer Release' --release-mode manual --authorize "release:$BUILD_NUMBER"
+```
+
+在对应 iOS 版本页按 [手动发布说明](https://developer.apple.com/help/app-store-connect/manage-your-apps-availability/select-an-app-store-version-release-option/) 点击 **Release This Version → Confirm**。待目标地区显示 `Available` 后，实测商店链接、安装与升级。`Pending Apple Release`、处理中或仅审核通过均不能报告已上线。
