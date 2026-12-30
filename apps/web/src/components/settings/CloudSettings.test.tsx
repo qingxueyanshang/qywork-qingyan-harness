@@ -16,7 +16,7 @@ test('网页工作区尚未选择设备时只使用浏览器偏好，不请求�
   const dispose = render(() => <GeneralSettings />, root)
   try {
     expect(root.textContent).toContain('主题')
-    expect(root.textContent).not.toMatch(/运行环境|默认权限|配置文件|个性化|重试/)
+    expect(root.textContent).not.toMatch(/运行环境|默认权限|配置文件|个性化|宠物皮肤|重试/)
     expect(settingsAvailable('general')).toBe(true)
     expect(settingsAvailable('models')).toBe(false)
     expect(settingsAvailable('usage')).toBe(false)

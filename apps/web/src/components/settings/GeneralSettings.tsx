@@ -28,7 +28,6 @@ import {
   isDesktopShell,
   petPrefs,
   preferencesError,
-  refreshPetLibrary,
   setAccountOpen,
   setPetPrefs,
   theme,
@@ -273,11 +272,6 @@ export function GeneralSettings() {
   }
   const [personalOpen, setPersonalOpen] = createSignal(false)
   const [petError, setPetError] = createSignal<string | null>(null)
-  if (isDesktopShell()) {
-    void refreshPetLibrary().catch((e: unknown) =>
-      setPetError(e instanceof Error ? e.message : String(e)),
-    )
-  }
 
   return (
     <>
@@ -372,6 +366,8 @@ export function GeneralSettings() {
                 onPick={(on) => setPetPrefs({ place: on ? 'desktop' : 'hidden' })}
               />
             </Row>
+          </Show>
+          <Show when={isDesktopShell() || (inAppPet && !awaitingDevice())}>
             <Row label="宠物皮肤">
               <PetPicker onError={setPetError} />
             </Row>

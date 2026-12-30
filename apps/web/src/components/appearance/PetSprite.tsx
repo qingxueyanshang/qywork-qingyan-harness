@@ -45,7 +45,7 @@ export function PetSprite(props: {
         [`pet-motion-${props.state}`]: !perch() && anim().frames.length === 1,
         paused: !visible(),
       }}
-      src={src()}
+      src={src() || undefined}
       width={props.pack.size}
       height={props.pack.size}
       alt=""

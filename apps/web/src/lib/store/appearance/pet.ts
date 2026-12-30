@@ -25,10 +25,10 @@ import { batch, createEffect, createMemo, createRoot, createSignal, on, onCleanu
 import { androidHost, host, remoteTarget } from '../../devices/target.ts'
 import { activateWorkspace, selectConversation } from '../actions.ts'
 import { client } from '../client.ts'
-import { homeClient } from '../devices.ts'
+import { homeClient, isLocalExecution } from '../devices.ts'
 import { isDesktopShell } from '../shell.ts'
 import { setState, state, transcript } from '../state.ts'
-import { workspace } from '../ui.ts'
+import { settingsPage, workspace } from '../ui.ts'
 
 /** 最近一次宠物库变更（`pets.changed`），`observePet` 监听它重新读取。 */
 export const [petsChange, setPetsChange] = createSignal<{
@@ -82,7 +82,7 @@ const CLOCK_SLACK_MS = 10_000
 
 interface PetPrefs {
   place: PetPlace
-  /** 宠物包 id。null 表示内置的默认宠物。 */
+  /** 设备当前选择的宠物包 id。null 表示内置的默认宠物。 */
   pack: string | null
 }
 
@@ -91,17 +91,18 @@ function readPrefs(): PetPrefs {
   try {
     const v = JSON.parse(localStorage.getItem(PREFS_KEY) ?? 'null') as Partial<PetPrefs> | null
     const place = v?.place === 'hidden' ? 'hidden' : visible
-    const local = host === 'local' && (!inAppPet || !remoteTarget)
-    return { place, pack: local && typeof v?.pack === 'string' ? v.pack : null }
+    return { place, pack: typeof v?.pack === 'string' ? v.pack : null }
   } catch {
     return { place: visible, pack: null }
   }
 }
 
-const [prefs, setPrefsSignal] = createSignal<PetPrefs>(readPrefs())
-// 只迁移本机曾选用的包。网页和远程项目不能把查看端的选择写入目标设备。
-let initialPack = prefs().pack
 const petClient = inAppPet ? client : homeClient
+// 远程查看时保留尚未迁入本机的选择，但不向另一台设备发送。
+const localPet = host === 'local' && petClient === homeClient
+const stored = readPrefs()
+let initialPack = localPet ? stored.pack : null
+const [prefs, setPrefsSignal] = createSignal<PetPrefs>({ place: stored.place, pack: initialPack })
 const CURRENT = '/api/personalization/pet'
 const [results, setResults] = createSignal<readonly PetResult[]>([])
 const [bubble, setBubble] = createSignal<PetResult | null>(null)
@@ -111,15 +112,12 @@ export const petPrefs = prefs
 export const petResults = results
 export const petBubble = bubble
 
-/** 桌面端首次读取前为 undefined，避免已停靠的宠物短暂打开独立窗口。null 表示内置宠物。 */
-const [pack, setPack] = createSignal<PetPackEntry | null | undefined>(
-  isDesktopShell() ? undefined : null,
-)
+/** undefined 表示尚未取得设备选择，只有 null 表示使用内置宠物。 */
+const [pack, setPack] = createSignal<PetPackEntry | null | undefined>(undefined)
 export const petPack = pack
 
-/** 设置页显示的宠物列表。未读取时为 null。 */
-const [library, setLibrary] = createSignal<PetPackEntry[] | null>(null)
-export const petLibrary = library
+const [selectionError, setPetSelectionError] = createSignal<string | null>(null)
+export const petSelectionError = selectionError
 
 /** 用户宠物包某一帧的直链。`v` 取修改时间，理由同 `skinImageUrl`。 */
 export function petFrameUrl(entry: PetPackEntry, name: string): string {
@@ -128,30 +126,37 @@ export function petFrameUrl(entry: PetPackEntry, name: string): string {
   return petClient.assetUrl(`${path}?v=${Math.round(entry.updatedAt)}`)
 }
 
-export async function refreshPetLibrary(): Promise<void> {
-  setLibrary((await homeClient.api<{ pets: PetPackEntry[] }>('/api/pets')).pets)
+export async function readPetOptions() {
+  const { pets } = await petClient.api<{ pets: { id: string; name: string }[] }>(
+    `${CURRENT}/options`,
+    { cache: 'no-store' },
+  )
+  return pets
 }
 
 export async function removePet(id: string): Promise<void> {
-  await homeClient.api(`/api/pets/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  if (inAppPet) throw new Error('请在电脑端删除宠物')
+  await petClient.api(`/api/pets/${encodeURIComponent(id)}`, { method: 'DELETE' })
 }
 
 function savePlace(): void {
   try {
     const place = prefs().place
-    localStorage.setItem(
-      PREFS_KEY,
-      JSON.stringify(initialPack ? { place, pack: initialPack } : { place }),
-    )
+    const pack = localPet ? initialPack : readPrefs().pack
+    localStorage.setItem(PREFS_KEY, JSON.stringify(pack ? { place, pack } : { place }))
   } catch {
     // 保存失败只影响下次启动时恢复，本次修改已生效。
   }
 }
 
-/** 本机选择和已授权查看端读取同一份设备记录。晚到的响应不能覆盖较新的选择。 */
+/** 选择按提交顺序写入。广播可能早于写入回执，刷新须等写入完成，且不能清除该次失败提示。 */
 let revision = 0
+let saving: Promise<void> | null = null
 async function loadPack(pick?: string | null): Promise<void> {
   const current = ++revision
+  const pending = saving
+  if (pending) await pending
+  if (pick === undefined && current !== revision) return
   const id = pick === undefined ? (initialPack ?? undefined) : pick
   const initialize = pick === undefined
   try {
@@ -161,25 +166,26 @@ async function loadPack(pick?: string | null): Promise<void> {
         ? { cache: 'no-store' }
         : { method: 'PUT', body: JSON.stringify({ id, initialize }) },
     )
-    if (current !== revision) return
+    if (pick === undefined && current !== revision) return
     if (initialPack) {
       initialPack = null
       savePlace()
     }
     batch(() => {
+      if (!pending || pick !== undefined) setPetSelectionError(null)
       setPack(entry)
+      if (pick !== undefined && prefs().pack !== pick) return
       const selected = entry?.id ?? null
       setPrefsSignal((p) => (p.pack === selected ? p : { ...p, pack: selected }))
     })
   } catch (e) {
-    if (current !== revision) return
+    if (pick === undefined ? current !== revision : prefs().pack !== pick) return
+    const message = e instanceof Error ? e.message : '无法读取或选择宠物'
+    setPetSelectionError(message)
     if (id !== undefined) {
       setPrefsSignal((p) => ({ ...p, pack: pack()?.id ?? initialPack }))
-      setState('notice', {
-        reason: 'restore_failed',
-        message: e instanceof Error ? e.message : '无法选择宠物',
-      })
-    } else if (pack() === undefined) setPack(null)
+      if (settingsPage() !== 'general') setState('notice', { reason: 'restore_failed', message })
+    }
   }
 }
 
@@ -188,9 +194,14 @@ export function setPetPrefs({ place, pack }: Partial<PetPrefs>): void {
     setPrefsSignal((p) => ({ ...p, place }))
     savePlace()
   }
-  if (pack !== undefined && !inAppPet) {
+  if (pack !== undefined) {
+    setPetSelectionError(null)
     setPrefsSignal((p) => ({ ...p, pack }))
-    void loadPack(pack)
+    const request = loadPack(pack)
+    saving = request
+    void request.finally(() => {
+      if (saving === request) saving = null
+    })
   }
 }
 
@@ -201,7 +212,7 @@ function metaOf(id: string): ConversationMeta | null {
     const ws = workspace()
     return {
       title: local.title,
-      parent: false,
+      parent: !!local.parentConversationId || !!local.source,
       workspace: ws ? { id: ws.id, rootPath: ws.root, name: ws.name } : null,
     }
   }
@@ -210,15 +221,28 @@ function metaOf(id: string): ConversationMeta | null {
 
 async function loadMeta(id: string): Promise<ConversationMeta | null> {
   const known = metaOf(id)
-  if (known) return known
+  if (known) {
+    // 切换项目后，原项目中仍在执行的会话不再位于侧栏列表中。
+    if (known.workspace && metas().get(id) !== known) setMetas((m) => new Map(m).set(id, known))
+    return known
+  }
   try {
+    const key = encodeURIComponent(id)
+    let scope = ''
+    if (!isLocalExecution()) {
+      const { workspaceId } = await client.api<{ workspaceId: string | null }>(
+        `/api/workspaces?conversation=${key}`,
+      )
+      if (!workspaceId) return null
+      scope = `?ws=${encodeURIComponent(workspaceId)}`
+    }
     const r = await client.api<{
       conversation: ConversationSummary
       workspace: ConversationMeta['workspace']
-    }>(`/api/conversations/${encodeURIComponent(id)}`)
+    }>(`/api/conversations/${key}${scope}`)
     const meta = {
       title: r.conversation.title,
-      parent: r.conversation.parentConversationId !== null,
+      parent: r.conversation.parentConversationId !== null || !!r.conversation.source,
       workspace: r.workspace,
     }
     setMetas((m) => new Map(m).set(id, meta))
@@ -237,12 +261,19 @@ const titleOf = (id: string) => metaOf(id)?.title || '新对话'
  */
 const [prompts, setPrompts] = createSignal<ReadonlyMap<string, string>>(new Map())
 
+function scopedPath(id: string, meta: ConversationMeta, action: 'history' | 'runs') {
+  const query = new URLSearchParams()
+  if (meta.workspace) query.set('ws', meta.workspace.id)
+  if (action === 'history') query.set('limit', '1')
+  return `/api/conversations/${encodeURIComponent(id)}/${action}?${query}`
+}
+
 async function loadPrompt(id: string): Promise<void> {
+  const meta = await loadMeta(id)
+  if (!meta || meta.parent) return
   let page: ConversationHistoryPageResponse
   try {
-    page = await client.api<ConversationHistoryPageResponse>(
-      `/api/conversations/${encodeURIComponent(id)}/history?limit=1`,
-    )
+    page = await client.api<ConversationHistoryPageResponse>(scopedPath(id, meta, 'history'))
   } catch {
     return
   }
@@ -258,7 +289,7 @@ const textOf = (id: string) => prompts().get(id) || titleOf(id)
 
 /** 运行中的顶层会话。子会话的运行属于派发它的会话，不单独列出。 */
 function runningIds(): string[] {
-  return state.busyConversations.filter((id) => metaOf(id)?.parent !== true)
+  return state.busyConversations.filter((id) => metaOf(id)?.parent === false)
 }
 
 /** 当前状态，优先级与 `PET_STATES` 的顺序一致。 */
@@ -339,12 +370,10 @@ function watching(id: string): boolean {
  */
 async function settle(id: string, since: number): Promise<void> {
   const meta = await loadMeta(id)
-  if (meta?.parent) return
+  if (!meta || meta.parent) return
   let runs: ConversationRunsResponse
   try {
-    runs = await client.api<ConversationRunsResponse>(
-      `/api/conversations/${encodeURIComponent(id)}/runs`,
-    )
+    runs = await client.api<ConversationRunsResponse>(scopedPath(id, meta, 'runs'))
   } catch {
     return
   }
@@ -410,7 +439,6 @@ export function observePet(): () => void {
           for (const id of ids) {
             if (!since.has(id)) {
               since.set(id, now)
-              void loadMeta(id)
               void loadPrompt(id)
             }
           }
@@ -423,10 +451,13 @@ export function observePet(): () => void {
       ),
     )
 
-    const visible = createMemo(() => !inAppPet || prefs().place === 'app')
+    // 关闭应用内显示时，通用设置仍需显示设备的当前选择。
+    const needsPack = createMemo(
+      () => !inAppPet || prefs().place === 'app' || settingsPage() === 'general',
+    )
     createEffect(
       on(
-        () => state.connection === 'ready' && visible(),
+        () => state.connection === 'ready' && needsPack(),
         (ready) => {
           if (ready) void loadPack()
         },
@@ -436,13 +467,13 @@ export function observePet(): () => void {
       on(
         petsChange,
         (change) => {
-          if (!change || !visible()) return
-          if (change.removed && change.id === prefs().pack) {
+          if (!change || !needsPack()) return
+          if (!change.removed || saving) void loadPack()
+          else if (change.id === prefs().pack) {
             revision++
             setPack(null)
             setPrefsSignal((p) => ({ ...p, pack: null }))
-          } else if (!change.removed) void loadPack()
-          if (library() !== null) void refreshPetLibrary().catch(() => undefined)
+          }
         },
         { defer: true },
       ),

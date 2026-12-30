@@ -44,11 +44,11 @@ function nearComposer(size: number, { relative, scale }: PetDrop): boolean {
   const rect = body.getBoundingClientRect()
   if (!rect.width || !rect.height) return false
   const offset = perchOffset(size)
-  const radius = (size / 2 + PET_PAD) * scale
-  return (
-    Math.abs(relative.x + offset.x * scale - rect.right * window.devicePixelRatio) <= radius &&
-    Math.abs(relative.y + offset.y * scale - rect.top * window.devicePixelRatio) <= radius
-  )
+  // 接触点不在画布中心。按右侧与下方的实际余量分别判断，不能把整个半身当作停靠距离。
+  const side = size + 2 * PET_PAD
+  const dx = relative.x + offset.x * scale - rect.right * window.devicePixelRatio
+  const dy = relative.y + offset.y * scale - rect.top * window.devicePixelRatio
+  return Math.abs(dx) <= (side - offset.x) * scale && Math.abs(dy) <= (side - offset.y) * scale
 }
 
 function savedPosition(): PetAnchor | null {
@@ -108,10 +108,8 @@ export function observePetWindow(
     }
     const snapshot = createMemo(() => petSnapshot(active(), pinned()))
     const docked = createMemo(() => pinned() && !!active().pack.states.perch)
-    // 已停靠的自定义宠物在首次加载期间不能以默认宠物在桌面显示。
-    const enabled = () =>
-      petPrefs().place === 'desktop' &&
-      !(pinned() && (petPack() === undefined || (petPrefs().pack && !petPack())))
+    // 无论浮动还是停靠，都等设备确认选择后再显示。
+    const enabled = () => petPrefs().place === 'desktop' && petPack() !== undefined
     const [drag, setDrag] = createSignal<PetDrag | null>(null)
     const [ready, setReady] = createSignal(false)
     const floating = createMemo(() => enabled() && (!docked() || !!drag()))

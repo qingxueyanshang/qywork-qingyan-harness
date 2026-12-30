@@ -3,12 +3,19 @@
 import { mkdir, opendir } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import type { ToolSpec } from '@qywork/agent'
-import { conversationSummary, MEDIA_OUTPUTS, TOOL_CATEGORIES, type WorkspaceId } from '@qywork/core'
+import {
+  type ConversationId,
+  conversationSummary,
+  MEDIA_OUTPUTS,
+  TOOL_CATEGORIES,
+  type WorkspaceId,
+} from '@qywork/core'
 import { configDir } from '@qywork/runtime'
 import {
   archiveWorkspaceConversations,
   countConversations,
   createConversation,
+  getConversation,
   getWorkspace,
   getWorkspaceByPath,
   listConversations,
@@ -217,6 +224,14 @@ export const handleWorkspaceApi: ApiHandler = async (url, req, d) => {
   const p = url.pathname
 
   if (p === '/api/workspaces') {
+    // 忙态覆盖整个设备。这里只定位用户会话所属的可见项目，详情和历史仍须在对应项目中读取。
+    if (req.method === 'GET' && url.searchParams.has('conversation')) {
+      const id = url.searchParams.get('conversation') as ConversationId
+      const c = getConversation(d.store, id)
+      const listed =
+        c && !c.parentConversationId && !c.source && getWorkspace(d.store, c.workspaceId, 'listed')
+      return json({ workspaceId: listed ? listed.id : null })
+    }
     // 只释放在本机取消选择的授权。重复选择已登记的文件夹时，不改变项目现有的系统权限。
     if (req.method === 'DELETE') {
       if (d.remoteClient || process.platform !== 'android')

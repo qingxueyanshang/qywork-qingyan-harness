@@ -40,7 +40,10 @@ afterAll(async () => {
   await GlobalRegistrator.unregister()
 })
 
-async function mount(pixels: { w: number; h: number } | null = null) {
+async function mount(
+  pixels: { w: number; h: number } | null = null,
+  readRemote?: (path: string, signal: AbortSignal) => Promise<Response>,
+) {
   const { createSignal } = await import('solid-js')
   const { render } = await import('solid-js/web')
   const { default: FileImageView } = await import('./FileImageView.tsx')
@@ -61,7 +64,12 @@ async function mount(pixels: { w: number; h: number } | null = null) {
     () => (
       <PreviewToolsContext.Provider value={slot}>
         <span class="preview-tools">{tools()?.()}</span>
-        <FileImageView src={preview().src} path={preview().path} pixels={pixels} />
+        <FileImageView
+          src={preview().src}
+          path={preview().path}
+          pixels={pixels}
+          readRemote={readRemote}
+        />
       </PreviewToolsContext.Provider>
     ),
     host,
@@ -132,6 +140,44 @@ test('加载失败时显示错误并禁用缩放，切换到有效图片后恢�
   expect(button('适应窗口').disabled).toBe(false)
   expect(image.style.width).toBe('120px')
   expect(image.style.height).toBe('80px')
+})
+
+test('远程图片只读一次，缩放时保留可用预览，迟到的原图不能替换其他文件', async () => {
+  const { until } = await import('@qywork/core/until.test-helper')
+  const pending: { path: string; signal: AbortSignal; finish: (res: Response) => void }[] = []
+  const native = HTMLImageElement.prototype.decode
+  HTMLImageElement.prototype.decode = async function () {
+    expect(this.src).toStartWith('blob:')
+    Object.defineProperty(this, 'naturalWidth', { value: 1024 })
+  }
+  try {
+    const { image, setPreview, button, host } = await mount(
+      { w: 4000, h: 2000 },
+      (path, signal) => new Promise((finish) => pending.push({ path, signal, finish })),
+    )
+    expect(image.hasAttribute('src')).toBe(false)
+    expect(pending[0]?.path).toMatch(/^\/long.png\?v=1&w=\d+$/)
+    pending[0]!.finish(new Response('first'))
+    await until(() => image.src.startsWith('blob:'), '显示远程图片')
+    const first = image.src
+    expect(pending).toHaveLength(1)
+    button('100%').click()
+    expect(pending[1]?.path).toBe('/long.png?v=1')
+    expect(image.src).toBe(first)
+    setPreview({ src: '/next.png?v=2', path: 'next.png' })
+    expect(pending[1]?.signal.aborted).toBe(true)
+    pending[2]!.finish(new Response('next'))
+    await until(() => image.src !== first, '显示下一张图')
+    const next = image.src
+    pending[1]!.finish(new Response('old'))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(image.src).toBe(next)
+    setPreview({ src: '/missing.png?v=3', path: 'missing.png' })
+    pending[3]!.finish(new Response(null, { status: 404 }))
+    await until(() => !!host.querySelector('.preview-note'), '读取失败结束等待')
+  } finally {
+    HTMLImageElement.prototype.decode = native
+  }
 })
 
 test('解码完成时直接显示原图尺寸，已取消的解码失败不覆盖当前图片', async () => {

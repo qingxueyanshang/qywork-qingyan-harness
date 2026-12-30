@@ -25,6 +25,7 @@ import {
 import type { OfficeFormat } from '../lib/file-search.ts'
 import { markdownImagePaths, renderMarkdown } from '../lib/markdown.ts'
 import { loaded, suspendUntil } from '../lib/resource.ts'
+import { isRemoteWorkspace } from '../lib/store/devices.ts'
 import {
   absPath,
   browserPresentation,
@@ -280,7 +281,16 @@ export default function FileView(props: { path: string; refresh?: number }) {
                 </Match>
                 <Match when={r().kind === 'image'}>
                   <FileImageView
-                    src={client.fileUrl(r().path, r().mtime)}
+                    src={
+                      isRemoteWorkspace()
+                        ? rawFilePath(r().path, r().mtime)
+                        : client.fileUrl(r().path, r().mtime)
+                    }
+                    readRemote={
+                      isRemoteWorkspace()
+                        ? (path, signal) => client.raw(path, { signal })
+                        : undefined
+                    }
                     path={r().path}
                     pixels={r().pixels ?? null}
                   />

@@ -47,6 +47,8 @@ function tierOf(px: number): number {
  */
 export default function FileImageView(props: {
   src: string
+  /** 远程项目以当前连接读取原始字节，预解码和显示共用一份图片。 */
+  readRemote?: ((path: string, signal: AbortSignal) => Promise<Response>) | undefined
   path: string
   pixels?: { w: number; h: number } | null
 }) {
@@ -85,7 +87,59 @@ export default function FileImageView(props: {
   /** 显示中版本的宽度档位。 */
   const original = createMemo(() => props.src)
   const [tier, setTier] = createSignal(untrack(initialTier))
-  const urlOf = (t: number) => (Number.isFinite(t) ? scaledFileUrl(original(), t) : original())
+  const [source, setSource] = createSignal<string>()
+  const load = (t: number, first: boolean) => {
+    const src = original()
+    const read = props.readRemote
+    const controller = new AbortController()
+    const { signal } = controller
+    let objectUrl: string | undefined
+    const release = () => {
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+      objectUrl = undefined
+    }
+    onCleanup(() => {
+      controller.abort()
+      if (objectUrl !== untrack(source)) release()
+    })
+    const fail = () => {
+      release()
+      if (!signal.aborted && first) setFailed(true)
+    }
+    const decode = (url: string) => {
+      const img = new Image()
+      img.src = url
+      img.decode().then(() => {
+        if (signal.aborted) return
+        if (first && !img.naturalWidth) return
+        const previous = untrack(source)
+        setSource(url)
+        if (previous?.startsWith('blob:') && previous !== url) URL.revokeObjectURL(previous)
+        if (first) setSize(natural(img))
+        else setTier(t)
+      }, fail)
+    }
+    if (!read) {
+      const url = Number.isFinite(t) ? scaledFileUrl(src, t) : src
+      if (first) setSource(url)
+      decode(url)
+      return
+    }
+    const path = Number.isFinite(t) ? `${src}&w=${t}` : src
+    void read(path, signal)
+      .then(async (res) => {
+        if (!res.ok) return fail()
+        const blob = await res.blob()
+        if (signal.aborted) return
+        objectUrl = URL.createObjectURL(blob)
+        decode(objectUrl)
+      })
+      .catch(fail)
+  }
+  onCleanup(() => {
+    const url = source()
+    if (url?.startsWith('blob:')) URL.revokeObjectURL(url)
+  })
   // Suspense 中的模板不加载图片。先在页面文档中解码，成功或失败后才替换上一项。
   createComputed(
     on(original, () => {
@@ -95,24 +149,10 @@ export default function FileImageView(props: {
       setMode(restoring?.mode ?? 'fit')
       setFailed(false)
       if (viewport) resetScroll()
-      const first = new Image()
-      let current = true
-      onCleanup(() => {
-        current = false
-      })
-      first.src = urlOf(tier())
-      first.decode().then(
-        () => {
-          if (current && first.naturalWidth > 0) setSize(natural(first))
-        },
-        () => {
-          if (current) setFailed(true)
-        },
-      )
+      load(tier(), true)
     }),
   )
   suspendUntil(() => size().width > 0 || failed(), null)
-  const source = createMemo(() => urlOf(tier()))
   const scale = createMemo(() => {
     const current = mode()
     if (typeof current === 'number') return current
@@ -166,7 +206,6 @@ export default function FileImageView(props: {
     viewport.scrollTop = 0
   }
   // 放大到超过当前版本时取更高一档：在另建的图片上加载并解码，完成后再替换显示中的版本。
-  let upgrading: HTMLImageElement | null = null
   createEffect(() => {
     const pixels = props.pixels
     const current = tier()
@@ -174,18 +213,7 @@ export default function FileImageView(props: {
     let next = tierOf(size().width * scale() * devicePixelRatio)
     if (next <= current) return
     if (next >= pixels.w) next = Number.POSITIVE_INFINITY
-    const img = new Image()
-    upgrading = img
-    img.src = urlOf(next)
-    onCleanup(() => {
-      if (upgrading === img) upgrading = null
-    })
-    img.decode().then(
-      () => {
-        if (upgrading === img) setTier(next)
-      },
-      () => undefined,
-    )
+    load(next, false)
   })
   createEffect(on(mode, save, { defer: true }))
 

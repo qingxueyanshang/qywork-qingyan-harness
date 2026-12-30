@@ -1,12 +1,24 @@
-import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js'
-import { petLibrary, petPack, petPrefs, removePet, setPetPrefs } from '../../lib/store/index.ts'
+import { createEffect, createResource, createSignal, For, onCleanup, Show } from 'solid-js'
+import { loaded } from '../../lib/resource.ts'
+import {
+  explainApiError,
+  inAppPet,
+  petPack,
+  petPrefs,
+  petSelectionError,
+  petsChange,
+  readPetOptions,
+  removePet,
+  setPetPrefs,
+  state,
+} from '../../lib/store/index.ts'
 import { AnchoredMenu } from '../AnchoredMenu.tsx'
 import { DEFAULT_PET } from '../appearance/pet-default.ts'
 import { ConfirmDialog } from '../ConfirmDialog.tsx'
 import { IconCheck, IconChevron, IconTrash } from '../Icons.tsx'
 
 /**
- * 宠物皮肤的下拉菜单：每行是一只宠物，用户宠物的行尾带删除按钮。
+ * 宠物皮肤的下拉菜单：每行是一只宠物，只有桌面端可以删除本机的自定义宠物。
  *
  * **不使用原生 `<select>`。** 宠物库在设置页打开后才读取，原生下拉框的 value 先于选项写入时
  * 选中第一项（内置宠物），选项随后插入时选中项不再更新，重新打开设置页总显示内置宠物。
@@ -17,6 +29,16 @@ import { IconCheck, IconChevron, IconTrash } from '../Icons.tsx'
  */
 export function PetPicker(props: { onError: (message: string | null) => void }) {
   const [open, setOpen] = createSignal(false)
+  // 选项仅在设置页挂载期间读取。重连或宠物库变更时重新读取，丢弃已过期的响应。
+  const [library] = createResource(
+    () => (inAppPet && state.connection !== 'ready' ? false : [state.connection, petsChange()]),
+    readPetOptions,
+  )
+  createEffect(() => {
+    props.onError(
+      library.error ? explainApiError(library.error, '无法读取宠物列表') : petSelectionError(),
+    )
+  })
   /** 等待确认删除的宠物。 */
   const [doomed, setDoomed] = createSignal<{ id: string; name: string } | null>(null)
   let field!: HTMLDivElement
@@ -26,9 +48,9 @@ export function PetPicker(props: { onError: (message: string | null) => void }) 
   /** 当前宠物的名称。宠物库尚未读取时取已加载的宠物包，两者都没有时显示 id，而不是内置宠物的名称。 */
   const currentName = () => {
     const id = petPrefs().pack
-    if (!id) return DEFAULT_PET.name
+    if (!id) return petPack() === undefined ? '—' : DEFAULT_PET.name
     return (
-      petLibrary()?.find((e) => e.id === id)?.pack.name ??
+      loaded(library)?.find((e) => e.id === id)?.name ??
       (petPack()?.id === id ? petPack()?.pack.name : undefined) ??
       id
     )
@@ -110,7 +132,7 @@ export function PetPicker(props: { onError: (message: string | null) => void }) 
   })
 
   const row = (id: string | null, name: string) => {
-    const checked = () => (petPrefs().pack ?? null) === id
+    const checked = () => petPrefs().pack === id && (id !== null || petPack() !== undefined)
     return (
       <div class="pet-option" classList={{ selected: checked() }}>
         <button
@@ -127,7 +149,7 @@ export function PetPicker(props: { onError: (message: string | null) => void }) 
             <IconCheck size={12} />
           </Show>
         </button>
-        <Show when={id}>
+        <Show when={!inAppPet && id}>
           {(packId) => (
             <button
               class="pet-option-remove"
@@ -172,7 +194,7 @@ export function PetPicker(props: { onError: (message: string | null) => void }) 
         <AnchoredMenu class="pet-pick-menu" anchor={trigger}>
           <div ref={menu} class="pet-pick-options">
             {row(null, DEFAULT_PET.name)}
-            <For each={petLibrary() ?? []}>{(entry) => row(entry.id, entry.pack.name)}</For>
+            <For each={loaded(library)}>{(entry) => row(entry.id, entry.name)}</For>
           </div>
         </AnchoredMenu>
       </Show>

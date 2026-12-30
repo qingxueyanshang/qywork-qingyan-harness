@@ -2,7 +2,7 @@
 import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js'
 import { closeOnBack } from '../../lib/back-stack.ts'
 import { PET_PAD, type PetPoint } from '../../lib/pet-protocol.ts'
-import { openPetEntry, petSnapshot, stopPetEntry } from '../../lib/store/index.ts'
+import { openPetEntry, petPack, petSnapshot, stopPetEntry } from '../../lib/store/index.ts'
 import { appPetSource } from './active-pet.ts'
 import { appPetLayout, readPetPoint, savePetPoint } from './app-pet-layout.ts'
 import { BOX_W, PetBoxContent, petMenu } from './PetBox.tsx'
@@ -13,12 +13,20 @@ export function AppPet() {
   let layer!: HTMLDivElement
   const [point, setPoint] = createSignal(readPetPoint())
   const [dragging, setDragging] = createSignal<PetPoint | null>(null)
-  const perched = () => !point() && !dragging()
+  const perched = () => !point() && !dragging() && !!petPack()?.pack.states.perch
   const source = appPetSource(perched)
-  const view = createMemo(() => petSnapshot(source(), perched()))
-  const width = () => view().pack.size + 2 * PET_PAD
-  const { trim, placeBadge } = petBadgeLayout(view, () => perched() && !!view().pack.states.perch)
-  const layout = appPetLayout(() => layer, width, trim)
+  const view = createMemo(() => {
+    const pet = source()
+    return pet && petSnapshot(pet, perched())
+  })
+  const width = () => (view()?.pack.size ?? 0) + 2 * PET_PAD
+  const { trim, placeBadge } = petBadgeLayout(view, perched)
+  const layout = appPetLayout(
+    () => layer,
+    width,
+    trim,
+    () => !!view()?.pack.states.perch,
+  )
   const menu = petMenu(
     view,
     (id) => {
@@ -60,28 +68,32 @@ export function AppPet() {
   }
   return (
     <div class="petw-layer" ref={layer}>
-      <div
-        class="petw-dock"
-        classList={{ perched: perched(), dragging: !!dragging() }}
-        style={{
-          transform: `translate(${at().x}px, ${at().y}px)`,
-          width: `${width()}px`,
-          '--pet-height': `${width() - PET_PAD}px`,
-          '--pet-trim': `${trim()}px`,
-        }}
-      >
-        <div class="petw-grab">
-          <PetFigure
-            view={view()}
-            inline
-            perched={perched()}
-            placeBadge={placeBadge}
-            toggle={menu.toggle}
-            drag={drag}
-            cancel={cancel}
-          />
-        </div>
-      </div>
+      <Show when={view()}>
+        {(v) => (
+          <div
+            class="petw-dock"
+            classList={{ perched: perched(), dragging: !!dragging() }}
+            style={{
+              transform: `translate(${at().x}px, ${at().y}px)`,
+              width: `${width()}px`,
+              '--pet-height': `${width() - PET_PAD}px`,
+              '--pet-trim': `${trim()}px`,
+            }}
+          >
+            <div class="petw-grab">
+              <PetFigure
+                view={v()}
+                inline
+                perched={perched()}
+                placeBadge={placeBadge}
+                toggle={menu.toggle}
+                drag={drag}
+                cancel={cancel}
+              />
+            </div>
+          </div>
+        )}
+      </Show>
       <Show when={box()}>
         {(b) => (
           <div

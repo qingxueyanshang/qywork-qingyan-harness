@@ -5,6 +5,7 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import type { PetEntry } from '@qywork/core'
+import { until } from '@qywork/core/until.test-helper'
 
 let store: typeof import('../../lib/store/index.ts')
 let originalApi: typeof store.client.api
@@ -34,9 +35,9 @@ beforeAll(async () => {
       const { id } = JSON.parse(String(init.body))
       return pets.find((p) => p.id === id) ?? null
     }
-    if (path === '/api/pets') {
+    if (path === '/api/personalization/pet/options') {
       if (gate) await gate
-      return { pets }
+      return { pets: pets.map(({ id, pack }) => ({ id, name: pack.name })) }
     }
     if (init?.method === 'DELETE') {
       removed.push(decodeURIComponent(path.split('/').at(-1) ?? ''))
@@ -48,7 +49,6 @@ beforeAll(async () => {
 
 afterAll(async () => {
   store.client.api = originalApi
-  store.setPetPrefs({ pack: null })
   await GlobalRegistrator.unregister()
 })
 
@@ -75,13 +75,20 @@ test('宠物库晚于偏好到达：重新打开设置时显示的是当前选�
   store.setPetPrefs({ pack: 'maid' })
   const wait = Promise.withResolvers<void>()
   gate = wait.promise
-  const loading = store.refreshPetLibrary()
   const ui = await mount()
   try {
     expect(ui.trigger.textContent).not.toBe('团子')
+    ui.trigger.click()
     wait.resolve()
-    await loading
+    const rows = () => ui.menu()?.querySelectorAll('[data-pet-option]')
+    await until(() => rows()?.length === 3, '显示已选宠物')
+    expect(rows()?.[2]?.getAttribute('aria-checked')).toBe('true')
     expect(ui.trigger.textContent).toBe('大肥鱼娘 · 蓝色鲸鱼女仆')
+    store.setState('connection', 'reconnecting')
+    pets = [pets[1]!]
+    store.setState('connection', 'ready')
+    await until(() => rows()?.length === 2, '重连后更新宠物列表')
+    expect(rows()?.[1]?.getAttribute('aria-checked')).toBe('true')
   } finally {
     gate = undefined
     ui.close()
@@ -89,12 +96,13 @@ test('宠物库晚于偏好到达：重新打开设置时显示的是当前选�
 })
 
 test('删除按钮位于每只用户宠物的行内，内置宠物没有；删除前须确认；点选写入偏好并收起', async () => {
+  pets = [entry('bubble', '飞鱼娘·泡泡'), entry('maid', '大肥鱼娘 · 蓝色鲸鱼女仆')]
   store.setPetPrefs({ pack: null })
-  await store.refreshPetLibrary()
   const ui = await mount()
   try {
     expect(ui.trigger.textContent).toBe('团子')
     ui.trigger.click()
+    await until(() => ui.menu()?.querySelectorAll('.pet-option').length === 3, '加载宠物选项')
     const menu = ui.menu()!
     const rows = [...menu.querySelectorAll('.pet-option')]
     expect(rows.map((r) => r.querySelector('[data-pet-option]')?.textContent)).toEqual([

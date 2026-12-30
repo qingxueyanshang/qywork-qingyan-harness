@@ -49,7 +49,7 @@ async function call(path: string, method = 'GET', payload?: unknown) {
   return response
 }
 
-test('远程页面只读取执行端已选宠物及其引用帧，不能修改选择或浏览其他宠物', async () => {
+test('远程页面可列出名称和切换设备宠物，只能读取当前宠物的引用帧，不能迁入或管理宠物包', async () => {
   const previous = process.env.QYWORK_HOME
   process.env.QYWORK_HOME = await mkdtemp(join(tmpdir(), 'pet-device-'))
   const path = '/api/personalization/pet'
@@ -62,13 +62,30 @@ test('远程页面只读取执行端已选宠物及其引用帧，不能修改�
   const image = { name: 'a.png', bytes: new Uint8Array([2, 7]) }
   try {
     const first = await savePet(null, pack, [image])
-    const second = await savePet(null, pack, [image])
+    const second = await savePet(null, { ...pack, name: '小猫' }, [image])
     if (!first.ok || !second.ok) throw new Error('无法保存测试宠物')
     const id = first.entry.id
-    expect(await (await call(path)).json()).toBeNull()
-    expect((await call(path, 'PUT', { id })).status).toBe(403)
-    deps.remoteClient = false
+    const cat = second.entry.id
     deps.bus = new EventBus()
+    const events: unknown[] = []
+    deps.bus.subscribe({
+      id: 'desktop',
+      origin: 'desktop',
+      conversations: new Set(),
+      send: (frame) => events.push(frame.event),
+    })
+    const options = (await (await call(`${path}/options`)).json()) as {
+      pets: { id: string; name: string }[]
+    }
+    expect(options.pets).toHaveLength(2)
+    expect(options.pets).toContainEqual({ id, name: '蓝鲸' })
+    expect(options.pets).toContainEqual({ id: cat, name: '小猫' })
+    expect(await (await call(path)).json()).toBeNull()
+    expect((await call(path, 'PUT', { id, initialize: true })).status).toBe(403)
+    expect((await call(`${path}/options`, 'PUT', { id })).status).toBe(405)
+    expect((await call(path, 'DELETE')).status).toBe(405)
+    expect(events).toEqual([])
+    deps.remoteClient = false
     expect((await call(path, 'PUT', { id: 'missing' })).status).toBe(404)
     expect(await (await call(path, 'PUT', { id, initialize: true })).json()).toMatchObject({ id })
     expect(
@@ -78,13 +95,36 @@ test('远程页面只读取执行端已选宠物及其引用帧，不能修改�
     expect(await (await call(path)).json()).toMatchObject({ id, pack })
     expect((await call('/api/pets')).status).toBe(403)
     expect((await call(`/api/pets/${id}`, 'DELETE')).status).toBe(403)
-    expect((await call(`${path}/${second.entry.id}/files/a.png`)).status).toBe(404)
+    expect((await call(`/api/pets/${id}`, 'PUT', pack)).status).toBe(403)
+    expect((await call(`/api/pets/${cat}`)).status).toBe(403)
+    expect((await call(`/api/pets/${cat}/files/a.png`)).status).toBe(403)
+    expect((await call(`${path}/${cat}/files/a.png`)).status).toBe(404)
+    await writeFile(join(configDir(), 'pets', id, 'other.png'), image.bytes)
+    expect((await call(`${path}/${id}/files/other.png`)).status).toBe(404)
+    expect((await call(`${path}/${id}/files/..%2Fa.png`)).status).toBe(404)
+    expect((await call(path, 'PUT', { id: 45 })).status).toBe(422)
+    for (const invalid of ['missing', `../${id}`, `..\\${id}`]) {
+      expect((await call(path, 'PUT', { id: invalid })).status).toBe(404)
+    }
+    expect(await (await call(path)).json()).toMatchObject({ id })
     expect(new Uint8Array(await (await call(`${path}/${id}/files/a.png`)).arrayBuffer())).toEqual(
       image.bytes,
     )
-    expect((await call(path, 'PUT', { id: null })).status).toBe(403)
+    expect(await (await call(path, 'PUT', { id: cat })).json()).toMatchObject({ id: cat })
+    expect((await call(`${path}/${id}/files/a.png`)).status).toBe(404)
+    expect((await call(`${path}/${cat}/files/a.png`)).status).toBe(200)
     deps.remoteClient = false
+    expect(await (await call(path)).json()).toMatchObject({ id: cat })
+    deps.remoteClient = true
     expect(await (await call(path, 'PUT', { id: null })).json()).toBeNull()
+    expect((await call(`${path}/${cat}/files/a.png`)).status).toBe(404)
+    expect(events).toEqual([
+      { type: 'pets.changed', id, removed: false },
+      { type: 'pets.changed', id: cat, removed: false },
+      { type: 'pets.changed', id: cat, removed: false },
+    ])
+    deps.remoteClient = false
+    expect(await (await call(path)).json()).toBeNull()
     expect(await (await call(path, 'PUT', { id, initialize: true })).json()).toBeNull()
     expect((await call(`${path}/${id}/files/a.png`)).status).toBe(404)
   } finally {
@@ -144,6 +184,24 @@ describe('执行端项目边界', () => {
     removeWorkspace(store, a.id)
     expect((await post({ id: a.id })).status).toBe(404)
     expect((await call(`/api/files/tree?ws=${a.id}`)).status).toBe(404)
+  })
+
+  test('跨项目任务只能定位已列出的主会话项目，不能代替项目内授权', async () => {
+    const input = { workspaceId: b.id, provider: 'test', model: 'test', mode: 'auto' as const }
+    const main = createConversation(store, input)
+    const child = createConversation(store, {
+      ...input,
+      source: 'temp',
+      parentConversationId: main.id,
+    })
+    const resolve = async (id: string) =>
+      (await call(`/api/workspaces?conversation=${id}&ws=${a.id}`)).json()
+    expect(await resolve(main.id)).toEqual({ workspaceId: b.id })
+    expect(await resolve(child.id)).toEqual({ workspaceId: null })
+    expect(await resolve('missing')).toEqual({ workspaceId: null })
+    expect((await call(`/api/conversations/${main.id}/history?ws=${a.id}`)).status).toBe(404)
+    removeWorkspace(store, b.id)
+    expect(await resolve(main.id)).toEqual({ workspaceId: null })
   })
 
   test('不同项目不能交叉读取或修改会话，文件读写不回退最近项目', async () => {

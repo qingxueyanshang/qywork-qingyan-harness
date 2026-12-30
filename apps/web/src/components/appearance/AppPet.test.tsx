@@ -15,17 +15,27 @@ import {
 
 let store: typeof import('../../lib/store/index.ts')
 let selected: import('@qywork/core').PetEntry | null = null
+let selectionWait: Promise<void> | undefined
+let restFails = false
 const id = 'cv_remote'
 const remoteTime = Date.now() - 90_000
 beforeAll(async () => {
   installPage(`${HOME}/?android=1#t=lab`, {
     session: { 'qywork.target': { deviceId: 'tablet', name: '平板', platform: 'android' } },
   })
-  respond(({ path }) => {
-    if (path === '/api/personalization/pet') return json(selected)
-    if (path.endsWith('/files/rest.png')) return new Response(new Uint8Array([2, 7]))
+  respond(({ path, ws }) => {
+    if (path === '/api/workspaces') return json({ workspaceId: 'ws_other' })
+    if (path.startsWith(`/api/conversations/${id}`) && ws !== 'ws_other') return json({}, 404)
+    if (path === '/api/personalization/pet')
+      return Promise.resolve(selectionWait).then(() => json(selected))
+    if (path.endsWith('/files/idle.png')) return new Response(new Uint8Array([1]))
+    if (path.endsWith('/files/rest.png'))
+      return new Response(new Uint8Array([2, 7]), { status: restFails ? 503 : 200 })
     if (path === `/api/conversations/${id}`)
-      return json({ conversation: { title: '报告', parentConversationId: null }, workspace: null })
+      return json({
+        conversation: { title: '报告', parentConversationId: null },
+        workspace: { id: 'ws_other', name: '另一项目', rootPath: '' },
+      })
     if (path.endsWith('/history'))
       return json({ messages: [{ content: '汇总数据', origin: null }] })
     if (path.endsWith('/runs'))
@@ -84,7 +94,9 @@ async function mount() {
     () => (
       <>
         <div>
-          <form id="conversation-composer" />
+          <form id="conversation-composer">
+            <div class="composer-body" />
+          </form>
         </div>
         <AppPet />
       </>
@@ -93,7 +105,9 @@ async function mount() {
   )
   return {
     main,
-    pet: main.querySelector('.petw-pet')!,
+    get pet() {
+      return main.querySelector('.petw-pet')!
+    },
     close: () => {
       dispose()
       main.remove()
@@ -104,14 +118,25 @@ async function mount() {
 test('安卓显示内置宠物，任务角标与提醒使用当前设备和握手时钟，不访问宠物库', async () => {
   expect(store.inAppPet).toBe(true)
   expect(store.petPrefs().place).toBe('app')
+  const wait = Promise.withResolvers<void>()
+  selectionWait = wait.promise
   const stop = store.observePet()
-  const { main, pet, close } = await mount()
+  const ui = await mount()
+  const { main, close } = ui
   try {
+    expect(main.querySelector('img')).toBeNull()
+    selectionWait = undefined
+    wait.resolve()
+    await until(() => !!ui.pet, '设备确认使用内置形象')
+    const pet = ui.pet
     const { setPetApply } = await import('../../lib/store/appearance/pet.ts')
     setPetApply({ id: 'unavailable', seq: 1 })
     expect(store.petPrefs().pack).toBeNull()
     expect(main.querySelector('img')?.getAttribute('src')).toStartWith('data:image/svg+xml')
-    store.setState('busyConversations', [id])
+    store.setWorkspace({ id: 'ws_here', root: '', name: '当前项目' })
+    store.setState('busyConversations', [id, 'cv_unconfirmed'])
+    expect(store.petEntries()).toEqual([])
+    expect(store.petBadge()).toBeNull()
     await until(() => store.petEntries()[0]?.title === '汇总数据', '收到远程会话')
     expect(main.querySelector('.petw-badge')?.textContent).toBe('1')
     pointer(pet, 'pointerdown', 50, 50)
@@ -127,10 +152,18 @@ test('安卓显示内置宠物，任务角标与提醒使用当前设备和握�
     await until(() => !!main.querySelector('.petw-bubble-state.awaiting_user'), '待回复提醒')
     expect(main.querySelector('.petw-badge')).toBeNull()
     expect(main.querySelector('.petw-bubble')?.textContent).toContain('汇总数据')
+    const resolved = requests.filter((r) => r.path.startsWith(`/api/conversations/${id}`))
+    expect(resolved.map((r) => r.ws)).toEqual(['ws_other', 'ws_other', 'ws_other'])
+    expect(requests.some((r) => r.path.startsWith('/api/conversations/cv_unconfirmed/'))).toBe(
+      false,
+    )
     expect(requests.some((r) => r.path.startsWith('/api/pets'))).toBe(false)
+    expect(resolved.map((r) => r.origin)).toEqual([PHONE, PHONE, PHONE])
     expect(
-      requests.filter((r) => r.path.startsWith('/api/conversations/')).map((r) => r.origin),
-    ).toEqual([PHONE, PHONE, PHONE])
+      requests
+        .filter((r) => r.path.startsWith('/api/conversations/'))
+        .every((r) => r.origin === PHONE),
+    ).toBe(true)
     store.setPetPrefs({ place: 'hidden' })
     const n = requests.length
     store.setState('busyConversations', ['cv_hidden'])
@@ -164,16 +197,43 @@ test('应用内显示执行设备选中的宠物和停靠帧，切回内置宠�
       },
     },
   }
+  restFails = true
   const stop = store.observePet()
   const { main, close } = await mount()
   try {
     await until(() => store.petPack()?.id === 'whale', '读取设备选择')
     const src = () => main.querySelector('img')?.getAttribute('src')
+    await until(() => requests.some((r) => r.path.endsWith('/files/rest.png')), '收到首帧请求')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(src()).toBeUndefined()
+    restFails = false
+    store.setState('connection', 'reconnecting')
+    store.setState('connection', 'ready')
     await until(() => !!src()?.startsWith('blob:'), '停靠帧已加载')
-    expect(requests.filter((r) => r.path.endsWith('/files/rest.png'))).toMatchObject([
-      { origin: PHONE, path: '/api/personalization/pet/whale/files/rest.png', method: 'GET' },
-    ])
+    const previous = store.petPack()
+    const original = src()
+    setPetsChange({ id: 'whale', removed: false, seq: 1 })
+    await until(() => store.petPack() !== previous, '刷新同一版本')
+    expect(src()).toBe(original)
+    const rest = requests.filter((r) => r.path.endsWith('/files/rest.png'))
+    expect(rest).toHaveLength(2)
+    expect(rest.at(-1)).toMatchObject({
+      origin: PHONE,
+      path: '/api/personalization/pet/whale/files/rest.png',
+      method: 'GET',
+    })
     expect(main.querySelector<HTMLElement>('.petw-dock')!.style.width).toBe('136px')
+    const figure = main.querySelector('.petw-pet')!
+    await until(
+      () => requests.some((r) => r.path.endsWith('/files/idle.png')),
+      '停靠时备好站姿首帧',
+    )
+    pointer(figure, 'pointerdown', 45, 60)
+    pointer(figure, 'pointermove', 150, 10)
+    expect(src()).toStartWith('blob:')
+    expect(src()).not.toBe(original)
+    pointer(figure, 'pointercancel', 150, 10)
+    expect(src()).toBe(original)
     const reads = requests.filter((r) => r.path === '/api/personalization/pet')
     expect(reads.length).toBeGreaterThan(0)
     expect(reads.every((r) => r.method === 'GET' && r.origin === PHONE)).toBe(true)
@@ -193,6 +253,11 @@ test('屏幕坐标恒为零时仍按页面坐标拖动，取消不改动位置�
   const { main, pet, close } = await mount()
   const vp = new EventTarget()
   const descriptor = Object.getOwnPropertyDescriptor(window, 'visualViewport')
+  const screen = Object.getOwnPropertyDescriptor(window, 'screen')
+  const innerWidth = Object.getOwnPropertyDescriptor(window, 'innerWidth')
+  const device = { width: 390, height: 844 }
+  Object.defineProperty(window, 'screen', { configurable: true, value: device })
+  Object.defineProperty(window, 'innerWidth', { configurable: true, get: () => device.width })
   const media = window.matchMedia
   let mobile = true
   window.matchMedia = (query) =>
@@ -200,7 +265,12 @@ test('屏幕坐标恒为零时仍按页面坐标拖动，取消不改动位置�
   try {
     const layer = main.querySelector<HTMLElement>('.petw-layer')!
     layer.getBoundingClientRect = () => new DOMRect(0, 36, 390, 684)
-    main.querySelector('form')!.getBoundingClientRect = () => new DOMRect(12, 600, 366, 100)
+    main.querySelector('form')!.getBoundingClientRect = () => new DOMRect(12, 560, 366, 140)
+    let edge = 600
+    main.querySelector('.composer-body')!.getBoundingClientRect = () =>
+      new DOMRect(12, edge, 366, 100)
+    let hasPerch = false
+    let size = 64
     const layout = await import('./app-pet-layout.ts')
     Object.defineProperty(window, 'visualViewport', {
       configurable: true,
@@ -210,14 +280,34 @@ test('屏幕坐标恒为零时仍按页面坐标拖动，取消不改动位置�
     const { bounds, dispose } = createRoot((dispose) => ({
       bounds: layout.appPetLayout(
         () => layer,
-        () => 92,
+        () => size + 28,
         () => 0,
+        () => hasPerch,
       ),
       dispose,
     }))
     try {
       const dock = bounds.locate(null)
       expect(dock.y + 78).toBe(564)
+      hasPerch = true
+      const contact = bounds.locate(null)
+      expect(contact.y + 14 + 64 * 0.94).toBeCloseTo(564)
+      expect(bounds.drop(bounds.move(contact.x, contact.y + 36))).toBeNull()
+      size = 144
+      const whale = bounds.locate(null)
+      expect(bounds.drop(bounds.move(whale.x - 12, whale.y + 36))).toBeNull()
+      expect(bounds.drop(bounds.move(whale.x - 29, whale.y + 36 - 14))).not.toBeNull()
+      edge = 365
+      main.classList.add('empty')
+      await until(
+        () => Math.abs(bounds.locate(null).y + 36 + 14 + 144 * 0.94 - edge) < 1,
+        '输入框仅移动时跟随边框',
+      )
+      edge = 600
+      main.classList.remove('empty')
+      await until(() => bounds.locate(null).y === whale.y, '恢复会话位置')
+      size = 64
+      hasPerch = false
       const p = bounds.drop(bounds.move(87, 172))!
       expect(bounds.locate(p)).toEqual({ x: 87, y: 136 })
       expect(bounds.drop(dock)).toBeNull()
@@ -225,15 +315,34 @@ test('屏幕坐标恒为零时仍按页面坐标拖动，取消不改动位置�
       expect(bounds.locate(bounds.drop(near))).toEqual(near)
       const menu = bounds.popup({ x: 0, y: 0 }, 244, 190)
       expect(menu.x).toBe(12)
-      expect(menu.width).toBe(335)
+      expect(menu.width).toBe(150)
       expect(menu.y).toBeGreaterThan(78)
-      for (const w of [320, 430, 812]) {
+      for (const [w, h, expected] of [
+        [320, 655, 150],
+        [430, 885, 150],
+        [885, 430, 150],
+        [712, 1139, 180],
+        [1139, 712, 180],
+        [160, 500, 136],
+      ] as const) {
+        Object.assign(device, { width: w, height: h })
         layer.getBoundingClientRect = () => new DOMRect(0, 36, w, 684)
         vp.dispatchEvent(new Event('resize'))
         const box = bounds.popup(bounds.locate({ x: 1, y: 0 }), 244, 250)
         expect(box.x + box.width).toBeLessThanOrEqual(w - 12)
-        expect(box.width).toBe(Math.min(420, Math.round(w * 0.86)))
+        expect(box.width).toBe(expected)
+        expect(bounds.popup(dock, 244, 34).width).toBe(expected)
       }
+      layer.getBoundingClientRect = () => new DOMRect(0, 36, 1139, 684)
+      Object.assign(device, { width: 1139, height: 712 })
+      Object.assign(vp, { height: 318 })
+      vp.dispatchEvent(new Event('resize'))
+      const short = bounds.locate(null)
+      const side = bounds.popup(short, 244, 250)
+      expect(side.width).toBe(180)
+      expect(side.x + side.width).toBeLessThan(short.x)
+      expect(side.y + side.height).toBeLessThan(282)
+      Object.assign(vp, { height: 720 })
       mobile = false
       vp.dispatchEvent(new Event('resize'))
       expect(bounds.popup(dock, 244, 34).width).toBe(244)
@@ -268,6 +377,10 @@ test('屏幕坐标恒为零时仍按页面坐标拖动，取消不改动位置�
     }
   } finally {
     window.matchMedia = media
+    if (innerWidth) Object.defineProperty(window, 'innerWidth', innerWidth)
+    else Reflect.deleteProperty(window, 'innerWidth')
+    if (screen) Object.defineProperty(window, 'screen', screen)
+    else Reflect.deleteProperty(window, 'screen')
     if (descriptor) Object.defineProperty(window, 'visualViewport', descriptor)
     else Reflect.deleteProperty(window, 'visualViewport')
     savePetPoint(null)

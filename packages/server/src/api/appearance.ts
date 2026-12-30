@@ -2,7 +2,7 @@
  * 外观：个性化、界面偏好与宠物库的读写与图片。
  *
  * 三者都是本机级数据（`<configDir>/personalization/`、`<configDir>/preferences.json`、`<configDir>/pets/`），
- * 与项目无关，接口忽略 `?ws=`。设备只向远程查看端提供当前选用的宠物和它引用的帧。
+ * 与项目无关，接口忽略 `?ws=`。本人远程选择宠物只需选项的编号和名称，只有当前宠物可读取包和引用帧。
  *
  * 每次保存与恢复默认都经 `announcePersonalization` 广播 `personalization.changed`：设置页与
  * `personalize` 工具修改同一份个性化，其他屏幕据此重新读取。界面偏好保存后经 `announcePreferences`
@@ -102,13 +102,19 @@ export const handleAppearanceApi: ApiHandler = async (url, req, d) => {
     return new Response(Bun.file(path), { headers: { 'cache-control': 'no-cache' } })
   }
 
+  if (p === '/api/personalization/pet/options') {
+    if (req.method !== 'GET') return json({ error: '只允许读取宠物选项' }, 405)
+    const { pets } = await listPets()
+    return json({ pets: pets.map(({ id, pack }) => ({ id, name: pack.name })) })
+  }
   if (p === '/api/personalization/pet') {
     if (req.method === 'GET') return json((await selectedPet()) ?? null)
-    if (req.method !== 'PUT' || d.remoteClient) return json({ error: '请在设备本机选择宠物' }, 403)
+    if (req.method !== 'PUT') return json({ error: '只允许读取或选择宠物' }, 405)
     const body = (await req.json().catch(() => null)) as {
       id?: unknown
       initialize?: boolean
     } | null
+    if (d.remoteClient && body?.initialize) return json({ error: '只能在本机迁入宠物选择' }, 403)
     const id = body?.id
     if (id !== null && typeof id !== 'string') return json({ error: '请选择宠物' }, 422)
     const current = await selectedPet()

@@ -49,6 +49,8 @@ beforeAll(async () => {
     if (!signedIn) return json({ error: { code: 'unauthorized', message: '未登录' } }, 401)
     if (r.path === '/api/devices') return json(LIST)
     if (r.path === '/api/devices/dev_phone/open') return json(pairing('phone-token'))
+    if (r.path === '/api/personalization/pet') return json(null)
+    if (r.path === '/api/personalization/pet/options') return json({ pets: [] })
     if (r.path === '/api/config')
       return json({
         path: 'device/config.json',
@@ -179,6 +181,7 @@ test('网页连接安卓后向执行端读取配置，向主站读写本人偏�
   requests.length = 0
   store.setState('capabilities', 'hostTools', false)
   const stop = store.observePreferences()
+  const stopPet = store.observePet()
   store.openSettings('general')
   const dispose = render(() => <SettingsDialog />, host)
   try {
@@ -207,10 +210,14 @@ test('网页连接安卓后向执行端读取配置，向主站读写本人偏�
       ),
     ).toBe(true)
     expect(host.textContent).toContain('上下文压缩')
+    expect(requests.some((r) => r.path === '/api/personalization/pet')).toBe(true)
+    expect(host.querySelector('[aria-label="宠物皮肤"]')?.textContent).toBe('团子')
+    expect(requests.some((r) => r.path === '/api/personalization/pet/options')).toBe(true)
     expect(host.querySelector('.settings-error')).toBeNull()
     expect(host.textContent).not.toContain('新对话默认权限')
     expect(requests.some((r) => r.path === '/api/preferences')).toBe(false)
   } finally {
+    stopPet()
     stop()
     dispose()
     host.remove()

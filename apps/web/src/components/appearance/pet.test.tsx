@@ -17,6 +17,18 @@ afterAll(async () => {
   await GlobalRegistrator.unregister()
 })
 
+function primary(...ids: string[]) {
+  return ids.map(
+    (id) =>
+      ({
+        id,
+        title: id,
+        parentConversationId: null,
+        source: null,
+      }) as import('@qywork/core').ConversationSummary,
+  )
+}
+
 type RunRow = { status: string; stopReason?: string; createdAt: number; finishedAt: number | null }
 
 /** 会话 id → 会话行、最近一条消息与轮次。未登记的会话返回 404。 */
@@ -130,7 +142,7 @@ describe('宠物状态推导', () => {
       expect(store.petMood()).toBe('idle')
       store.setState('busyConversations', ['cv_done', 'cv_fail', 'cv_stop', 'cv_reject'])
       // 标题全部读取完成后，四个会话的结算经过相同的异步步骤，按开始的顺序完成。
-      await until(() => store.petEntries().every((e) => e.title !== '新对话'))
+      await until(() => store.petEntries().filter((e) => e.status === 'running').length === 4)
       expect(store.petMood()).toBe('working')
       expect(store.petBadge()).toBe('4')
 
@@ -151,7 +163,12 @@ describe('宠物状态推导', () => {
 
   test('单个会话运行时始终显示角标，仅在当前会话有待办时显示进度', async () => {
     const store = await import('../../lib/store/index.ts')
-    store.setState({ activeConversation: 'cv_one', busyConversations: ['cv_one'], todos: [] })
+    store.setState({
+      conversations: primary('cv_one', 'cv_other'),
+      activeConversation: 'cv_one',
+      busyConversations: ['cv_one'],
+      todos: [],
+    })
     expect(store.petBadge()).toBe('1')
     store.setState('todos', [
       { id: 'a', content: '读取', status: 'completed' },
@@ -162,7 +179,7 @@ describe('宠物状态推导', () => {
     expect(store.petBadge()).toBe('1')
     store.setState('busyConversations', ['cv_one', 'cv_other'])
     expect(store.petBadge()).toBe('2')
-    store.setState({ busyConversations: [], todos: [] })
+    store.setState({ conversations: [], busyConversations: [], todos: [] })
     expect(store.petBadge()).toBeNull()
   })
 
@@ -280,7 +297,10 @@ describe('宠物状态推导', () => {
     store.setState({ busyConversations: [...children, 'cv_top'] })
     const stop = store.observePet()
     try {
-      await until(() => !store.petEntries().some((e) => children.includes(e.conversationId)))
+      expect(store.petBadge()).toBeNull()
+      expect(store.petEntries().some((e) => children.includes(e.conversationId))).toBe(false)
+      await until(() => store.petEntries().some((e) => e.conversationId === 'cv_top'))
+      expect(store.petEntries().some((e) => children.includes(e.conversationId))).toBe(false)
       expect(store.petBadge()).toBe('1')
       store.setState('busyConversations', [])
       await until(() => store.petResults().some((r) => r.conversationId === 'cv_top'))
@@ -641,7 +661,10 @@ describe('宠物组件', () => {
         'qywork.pet.position',
         JSON.stringify({ left: 0, bottom: 0, perched: true }),
       )
-      setState('busyConversations', ['cv_first', 'cv_second'])
+      setState({
+        conversations: primary('cv_first', 'cv_second'),
+        busyConversations: ['cv_first', 'cv_second'],
+      })
       const controller = observePetWindow(() => ({ pack, frameUrl: (n) => `/${n}` }))
       const body = document.createElement('div')
       const unmount = render(() => <ComposerPet pet={controller} />, body)
@@ -657,7 +680,7 @@ describe('宠物组件', () => {
       } finally {
         unmount()
         controller.dispose()
-        setState('busyConversations', [])
+        setState({ conversations: [], busyConversations: [] })
         localStorage.removeItem('qywork.pet.position')
       }
     } finally {
@@ -716,6 +739,10 @@ describe('宠物组件', () => {
       expect(saved()).toEqual({ left: 300, bottom: 600 })
       expect(body.querySelector('img')).toBeNull()
       body.style.visibility = 'visible'
+      // 双手仍在边框上方 60 像素处，不应吸附。
+      shell.emit('pet://action', { type: 'drop', drop: { ...drop, relative: { x: 1232, y: 416 } } })
+      expect(saved().perched).toBeUndefined()
+      expect(shell.visible()).toBe(true)
       shell.emit('pet://action', { type: 'drop', drop })
       await until(() => !shell.visible())
       const dock = body.querySelector('.petw-dock') as HTMLElement
@@ -751,7 +778,11 @@ describe('宠物组件', () => {
     localStorage.setItem(positionKey, JSON.stringify(anchor))
     const shell = mockShell()
     store.setWorkspace({ id: 'ws_x', root: 'C:/x', name: 'x' })
-    store.setState({ activeConversation: 'cv_here', busyConversations: ['cv_first', 'cv_second'] })
+    store.setState({
+      conversations: primary('cv_first', 'cv_second', 'cv_third'),
+      activeConversation: 'cv_here',
+      busyConversations: ['cv_first', 'cv_second'],
+    })
     store.openPanel('files')
     store.setPanelMaximized(true)
     const api = store.client.api
@@ -818,7 +849,7 @@ describe('宠物组件', () => {
       store.client.api = api
       store.setPanelMaximized(false)
       store.setPetPrefs({ place: 'desktop' })
-      store.setState('busyConversations', [])
+      store.setState({ conversations: [], busyConversations: [] })
       if (hidden) Object.defineProperty(document, 'hidden', hidden)
       else Reflect.deleteProperty(document, 'hidden')
       localStorage.removeItem(positionKey)
@@ -950,9 +981,11 @@ describe('宠物组件', () => {
     main.getBoundingClientRect = () => new DOMRect(0, 0, 1000, 800)
     document.body.append(main)
     localStorage.setItem(positionKey, JSON.stringify({ left: 0, bottom: 0, perched: true }))
-    serveLedger()
-    ledger.set('cv_align', { title: '侧边面板测试', runs: [] })
-    store.setState({ activeConversation: 'cv_elsewhere', busyConversations: ['cv_align'] })
+    store.setState({
+      conversations: primary('cv_align'),
+      activeConversation: 'cv_elsewhere',
+      busyConversations: ['cv_align'],
+    })
     const pet = observePetWindow(() => ({ pack, frameUrl: (n) => `/${n}` }))
     const dispose = render(() => <ComposerPet pet={pet} />, body)
     try {
@@ -967,8 +1000,7 @@ describe('宠物组件', () => {
       pet.dispose()
       shell.restore()
       main.remove()
-      store.setState('busyConversations', [])
-      ledger.delete('cv_align')
+      store.setState({ conversations: [], busyConversations: [] })
       localStorage.removeItem(positionKey)
       if (previousWidth) Object.defineProperty(window, 'innerWidth', previousWidth)
       else Reflect.deleteProperty(window, 'innerWidth')

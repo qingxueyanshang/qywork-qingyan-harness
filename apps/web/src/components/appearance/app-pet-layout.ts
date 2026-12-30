@@ -1,5 +1,5 @@
 import { type Accessor, createSignal, onCleanup, onMount } from 'solid-js'
-import { PET_PAD, type PetPoint } from '../../lib/pet-protocol.ts'
+import { PET_PAD, type PetPoint, perchOffset } from '../../lib/pet-protocol.ts'
 
 /** 浮动时保存可用区域中的相对位置，缺省为停靠。桌面窗口使用独立的屏幕坐标。 */
 const KEY = 'qywork.pet.inline'
@@ -29,6 +29,7 @@ export function appPetLayout(
   layer: Accessor<HTMLElement>,
   width: Accessor<number>,
   trim: Accessor<number>,
+  hasPerch: Accessor<boolean>,
 ) {
   const height = () => width() - PET_PAD
   const [bounds, setBounds] = createSignal({
@@ -39,14 +40,27 @@ export function appPetLayout(
     right: 0,
     edge: 0,
     mobile: false,
+    tablet: false,
   })
   onMount(() => {
     const el = layer()
     const form = el.parentElement!.querySelector<HTMLElement>('#conversation-composer')!
+    const body = form.querySelector<HTMLElement>('.composer-body')!
     const viewport = window.visualViewport
+    let pageWidth = 0
+    let tablet = false
     const measure = () => {
+      // 内嵌页可能取得外层显示器的尺寸。只在页面宽度变化时重新分档，避免软键盘切换档位。
+      if (pageWidth !== window.innerWidth) {
+        pageWidth = window.innerWidth
+        const short =
+          window.parent === window
+            ? Math.min(window.screen.width, window.screen.height)
+            : Math.min(pageWidth, window.innerHeight)
+        tablet = short >= 600
+      }
       const area = el.getBoundingClientRect()
-      const input = form.getBoundingClientRect()
+      const input = body.getBoundingClientRect()
       const top = Math.max(area.top, viewport?.offsetTop ?? 0)
       const bottom = Math.min(
         area.bottom,
@@ -60,18 +74,24 @@ export function appPetLayout(
         right: input.right - area.left,
         edge: Math.min(bottom, input.top) - top,
         mobile: window.matchMedia('(max-width: 820px), (pointer: coarse)').matches,
+        tablet,
       })
       el.style.setProperty('--pet-inset', `${top - area.top}px`)
     }
     const observer = new ResizeObserver(measure)
     observer.observe(el)
     observer.observe(form)
+    observer.observe(body)
     observer.observe(form.parentElement!)
+    // 空会话与普通会话之间切换时，输入框可以只移动而不改变尺寸。
+    const position = new MutationObserver(measure)
+    position.observe(el.parentElement!, { attributeFilter: ['class'] })
     viewport?.addEventListener('resize', measure)
     viewport?.addEventListener('scroll', measure)
     measure()
     onCleanup(() => {
       observer.disconnect()
+      position.disconnect()
       viewport?.removeEventListener('resize', measure)
       viewport?.removeEventListener('scroll', measure)
     })
@@ -80,25 +100,50 @@ export function appPetLayout(
   const maxY = () => Math.max(0, bounds().edge - height())
   const minY = () => Math.max(0, 4 - trim())
   const fit = (x: number, y: number) => ({ x: clamp(x, 0, maxX()), y: clamp(y, minY(), maxY()) })
-  const dock = () => fit(bounds().right - width() * 0.8, maxY())
+  const dock = () => {
+    const { right, edge, h } = bounds()
+    if (!hasPerch()) return fit(right - width() * 0.8, maxY())
+    // 与桌面端共用手臂接触点。只有停靠姿态可以越过输入框上沿。
+    const offset = perchOffset(width() - 2 * PET_PAD)
+    return {
+      x: clamp(right - offset.x, 0, maxX()),
+      y: Math.min(edge - offset.y, h - height()),
+    }
+  }
   return {
     mobile: () => bounds().mobile,
     locate: (p: PetPoint | null) => (p ? fit(p.x * maxX(), p.y * maxY()) : dock()),
     move: (x: number, y: number) => fit(x - bounds().left, y - bounds().top),
     drop: (p: PetPoint) => {
-      const anchor = dock()
-      // 仅在输入框边角附近停靠，短距离拖动不随宠物包的尺寸扩大吸附范围。
+      const contact = dock()
+      // 站姿不能越过上沿。把趴姿接触点投到同一可拖动区域，再比较松手距离。
+      const anchor = fit(contact.x, contact.y)
       if (Math.hypot(anchor.x - p.x, anchor.y - p.y) <= PET_PAD) return null
       return { x: p.x / Math.max(1, maxX()), y: p.y / Math.max(1, maxY()) }
     },
     popup: (p: PetPoint, preferred: number, wanted: number) => {
       const gap = 8
-      const { w, h, mobile } = bounds()
+      const { w, h, mobile, tablet } = bounds()
       const inset = mobile ? 12 : gap
-      const target = mobile ? Math.min(420, Math.round(w * 0.86)) : preferred
+      const target = mobile ? (tablet ? 180 : 150) : preferred
       const widthOfBox = Math.max(0, Math.min(target, w - 2 * inset))
       const above = p.y + trim() - gap * 2
       const below = h - p.y - height() - gap * 2
+      // 横屏上方不足时向侧面展开，避免列表覆盖输入框。
+      if (mobile && above < wanted && p.y + height() >= bounds().edge) {
+        const left = p.x - gap - widthOfBox
+        const right = p.x + width() + gap
+        if (left >= inset || right + widthOfBox <= w - inset) {
+          const available = Math.max(0, bounds().edge - 2 * gap)
+          const boxHeight = Math.min(wanted, available)
+          return {
+            x: left >= inset ? left : right,
+            y: available + gap - boxHeight,
+            width: widthOfBox,
+            height: boxHeight,
+          }
+        }
+      }
       const up = above >= wanted || above >= below
       const boxHeight = clamp(wanted, 0, up ? above : below)
       return {

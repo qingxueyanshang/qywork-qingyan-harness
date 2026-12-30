@@ -1,5 +1,5 @@
 /**
- * 当前显示的宠物：选用的宠物包已读取时取它，否则取内置宠物。窗口内与桌面宠物共用。
+ * 桌面窗口使用本机帧地址，应用内宠物按设备选择缓存动画。
  */
 
 import type { PetPack } from '@qywork/core'
@@ -16,10 +16,14 @@ export function activePet(): { pack: PetPack; frameUrl: (name: string) => string
 
 /** 设备隧道不缓存响应。动画和角标共用当前宠物已加载的帧，卸载或切换宠物时释放。 */
 export function appPetSource(perched: Accessor<boolean>) {
-  const [source, setSource] = createSignal<ReturnType<typeof activePet>>(builtin)
+  const [source, setSource] = createSignal<ReturnType<typeof activePet> | null>(null)
+  // 重连、库变更和选择回执都可能返回同一版本。只在更换版本时释放已显示的帧。
+  const selection = createMemo(petPack, undefined, {
+    equals: (a, b) => a === b || (!!a && !!b && a.id === b.id && a.updatedAt === b.updatedAt),
+  })
   createEffect(() => {
-    const entry = petPack()
-    setSource(builtin)
+    const entry = selection()
+    setSource(entry === null ? builtin : null)
     if (!entry) return
     const pack = entry.pack
     const controller = new AbortController()
@@ -38,34 +42,54 @@ export function appPetSource(perched: Accessor<boolean>) {
       loaded.set(name, url)
       return url
     }
-    const animation = createMemo(() => (perched() && pack.states.perch) || pack.states[petMood()])
+    const frame = (name: string) => {
+      const existing = frames.get(name)
+      if (existing) return existing
+      const pending = read(name).catch(() => {
+        frames.delete(name)
+        return ''
+      })
+      frames.set(name, pending)
+      return pending
+    }
+    const rest = pack.states.perch
+    const standing = createMemo(() => pack.states[petMood()])
+    const animation = createMemo(() => (perched() && rest) || standing())
+    const restFrames = new Set(rest?.frames)
+    let upright = ''
     createEffect(() => {
-      const names = [...new Set(animation().frames)]
+      // 同版本重新确认时，只补取上次失败的帧。
+      if (petPack()?.id !== entry.id) return
+      const pose = animation()
+      const names = [...new Set(pose.frames)]
       let current = true
       onCleanup(() => {
         current = false
       })
+      // 拖动时只用同一姿态的帧补缺，不能将趴姿带到输入框外。
       const show = (first: string) => {
-        if (current) setSource({ pack, frameUrl: (name) => loaded.get(name) ?? first })
+        if (!current) return
+        if (pose !== rest) upright = first
+        setSource({
+          pack,
+          frameUrl: (name) =>
+            loaded.get(name) ?? (restFrames.has(name) ? (pose === rest ? first : '') : upright),
+        })
       }
-      const urls = names.map((name) => {
-        const pending =
-          frames.get(name) ??
-          read(name).catch(() => {
-            frames.delete(name)
-            return ''
-          })
-        frames.set(name, pending)
-        return pending
+      // 两种姿态各优先取一帧，另一种姿态的其余帧等实际切换时再取。
+      if (names[0]) void frame(names[0])
+      const other = (pose === rest ? standing() : rest)?.frames[0]
+      if (other) void frame(other)
+      let first = ''
+      const urls = names.map(async (name) => {
+        const url = await frame(name)
+        if (url && !first) {
+          first = url
+          show(first)
+        }
       })
-      // 首帧可用即可显示，其余帧未到达时保持该姿态。
-      void urls[0]?.then((url) => {
-        if (url) show(url)
-      })
-      void Promise.all(urls).then((all) => {
-        const first = all.find(Boolean)
-        if (first) show(first)
-        else if (current) setSource(builtin)
+      void Promise.all(urls).then(() => {
+        if (first && names.length > 1) show(first)
       })
     })
   })

@@ -96,8 +96,8 @@ export function petBadgeLayout(view: Accessor<PetWindowState | null>, perched: A
       const v = view()
       if (!v) return null
       const anim = (perched() && v.pack.states.perch) || v.pack.states[v.mood]
-      const urls = [...new Set(anim.frames.map((name) => v.frames[name] ?? ''))]
-      return { size: v.pack.size, urls }
+      const urls = [...new Set(anim.frames.map((name) => v.frames[name] ?? '').filter(Boolean))]
+      return urls.length ? { size: v.pack.size, urls } : null
     },
     null,
     {
