@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 import ledger
+from installation import check_build
 from main import ROOT, endpoint, git, verify
 from web_patch import digest
 
@@ -26,8 +27,7 @@ def request(env, version, commit):
     kind = env["QYWORK_UPDATE_KIND"]
     if kind not in ("patch", "release") or channel not in ledger.CHANNELS:
         raise ValueError("请明确选择已登记的构建类型和更新渠道")
-    if not re.fullmatch("[1-9][0-9]{0,9}", number) or int(number) > ledger.LIMIT:
-        raise ValueError("须提供已登记的有效构建号")
+    check_build(version, number)
     if not re.fullmatch("[a-f0-9]{40}", commit) or env["QYWORK_UPDATE_COMMIT"] != commit:
         raise ValueError("构建提交与检出提交不一致")
     if not notes or len(env["QYWORK_UPDATE_NOTES"].encode()) > 16000:

@@ -105,11 +105,11 @@ class DistributionTests(unittest.TestCase):
     def history(self):
         return json.loads((signing.STORE / 'history.json').read_text())['builds']
 
-    def archive(self, number=100001, floor=41):
+    def archive(self, number=200300400, floor=41):
         with signing.ledger(TEAM, floor) as state:
             signing.archive(state, number, PROFILE)
 
-    def stage(self, name, *options, number=100001):
+    def stage(self, name, *options, number=200300400):
         args = [name, '--team', TEAM, '--build', str(number), *options]
         if name != 'inspect':
             args.extend(['--authorize', f'{name}:{number}'])
@@ -118,26 +118,26 @@ class DistributionTests(unittest.TestCase):
             distribute.execute(distribute.arguments(args))
 
     def test_parameter_boundaries(self):
-        base = ['--team', TEAM, '--build', '100001']
-        approve = ['--authorize', 'archive:100001']
+        base = ['--team', TEAM, '--build', '200300400']
+        approve = ['--authorize', 'archive:200300400']
         archive = ['archive', *base, '--profile', PROFILE, *approve]
-        send = ['testflight', *base, '--authorize', 'testflight:100001']
+        send = ['testflight', *base, '--authorize', 'testflight:200300400']
         denied = [
             ['unsigned', '--build', '10'], ['unsigned', '--authorize', 'archive:10'],
             ['archive', *base, '--profile', PROFILE], ['archive', *base, *approve],
             ['archive', *base, '--profile', 'invalid', *approve],
-            [*archive, '--version', '9.9.9'], [*archive, '--build', '100002'], [*archive, '--last-used', '-1'],
+            [*archive, '--version', '9.9.9'], [*archive, '--build', '200300401'], [*archive, '--last-used', '-1'],
             [*archive, '--manual-distribution'], ['inspect', *base, *approve], send,
             [*send, '--manual-distribution', '--profile', PROFILE],
             ['testflight', *base, *approve, '--manual-distribution'],
-            ['testflight', *base, '--authorize', 'testflight:100002', '--manual-distribution'],
-            ['external', *base, '--authorize', 'external:100001', '--status', 'Expired', '--group', 'A'],
-            ['external', *base, '--authorize', 'external:100001', '--status', 'Testing', '--group', '  '],
-            ['review', *base, '--authorize', 'review:100001', '--status', 'Ready for Review', '--release-mode', 'auto'],
-            ['review', *base, '--authorize', 'release:100001', '--status', 'Ready for Review', '--release-mode', 'manual'],
-            ['release', *base, '--authorize', 'release:100001', '--status', 'In Review', '--release-mode', 'manual'],
-            ['release', *base, '--authorize', 'release:100001', '--status', 'Pending Developer Release'],
-            ['inspect', '--team', 'invalid', '--build', '100001'], ['publish'],
+            ['testflight', *base, '--authorize', 'testflight:200300401', '--manual-distribution'],
+            ['external', *base, '--authorize', 'external:200300400', '--status', 'Expired', '--group', 'A'],
+            ['external', *base, '--authorize', 'external:200300400', '--status', 'Testing', '--group', '  '],
+            ['review', *base, '--authorize', 'review:200300400', '--status', 'Ready for Review', '--release-mode', 'auto'],
+            ['review', *base, '--authorize', 'release:200300400', '--status', 'Ready for Review', '--release-mode', 'manual'],
+            ['release', *base, '--authorize', 'release:200300400', '--status', 'In Review', '--release-mode', 'manual'],
+            ['release', *base, '--authorize', 'release:200300400', '--status', 'Pending Developer Release'],
+            ['inspect', '--team', 'invalid', '--build', '200300400'], ['publish'],
         ]
         for number in ('0', '001', '-5', '+1', '1.2', ' 1', '1\n', '1e3', '一', '9223372036854775808'):
             denied.append(['inspect', '--team', TEAM, '--build', number])
@@ -152,8 +152,8 @@ class DistributionTests(unittest.TestCase):
         with patch.object(subprocess, 'run') as run:
             distribute.main([])
             run.assert_called_once_with(['bash', 'apps/ios/check.sh'], cwd=distribute.ROOT, check=True)
-        opts = distribute.arguments(['archive', '--team', TEAM, '--profile', PROFILE, '--build', '100001',
-                                     '--authorize', 'archive:100001', '--last-used', '41'])
+        opts = distribute.arguments(['archive', '--team', TEAM, '--profile', PROFILE, '--build', '200300400',
+                                     '--authorize', 'archive:200300400', '--last-used', '41'])
         with patch.object(sys, 'platform', 'darwin'), patch.dict(os.environ, GITHUB_ACTIONS='true'):
             with self.assertRaisesRegex(ValueError, 'GitHub Actions'):
                 distribute.execute(opts)
@@ -163,12 +163,12 @@ class DistributionTests(unittest.TestCase):
     def test_separate_upload_of_existing_archive_and_manual_checks(self):
         self.stage('archive', '--profile', PROFILE, '--last-used', '41')
         self.stage('inspect')
-        self.assertEqual(self.history()['100001']['state'], 'archived')
+        self.assertEqual(self.history()['200300400']['state'], 'archived')
         self.assertFalse(any('-exportArchive' in args for args in self.commands))
         with self.assertRaisesRegex(ValueError, '上传记录'):
             self.stage('external', '--status', 'Testing', '--group', 'Sample')
         self.stage('testflight', '--manual-distribution')
-        self.assertEqual(self.history()['100001']['state'], 'uploaded')
+        self.assertEqual(self.history()['200300400']['state'], 'uploaded')
         with self.assertRaisesRegex(ValueError, '已尝试上传'):
             self.stage('testflight', '--manual-distribution')
         self.assertEqual(sum(args[-1] == 'archive' for args in self.commands), 1)
@@ -178,30 +178,30 @@ class DistributionTests(unittest.TestCase):
         self.stage('review', '--status', 'Ready for Review', '--release-mode', 'manual')
         self.stage('release', '--status', 'Pending Developer Release', '--release-mode', 'manual')
         self.assertEqual(self.commands, [])
-        self.assertEqual(self.history()['100001']['state'], 'uploaded')
+        self.assertEqual(self.history()['200300400']['state'], 'uploaded')
 
     def test_same_version_testflight_uses_distinct_registered_archives(self):
         self.stage('archive', '--profile', PROFILE, '--last-used', '41')
         self.stage('testflight', '--manual-distribution')
         self.digest = 'b' * 40
-        self.stage('archive', '--profile', PROFILE, number=100002)
-        self.assertEqual(self.history()['100001']['state'], 'uploaded')
-        self.assertEqual(self.history()['100002']['state'], 'archived')
-        self.stage('inspect', number=100002)
-        self.stage('testflight', '--manual-distribution', number=100002)
+        self.stage('archive', '--profile', PROFILE, number=200300401)
+        self.assertEqual(self.history()['200300400']['state'], 'uploaded')
+        self.assertEqual(self.history()['200300401']['state'], 'archived')
+        self.stage('inspect', number=200300401)
+        self.stage('testflight', '--manual-distribution', number=200300401)
         self.assertEqual([(key, entry['version'], entry['state'], entry['cdhash'])
                           for key, entry in self.history().items()], [
-            ('100001', '2.3.4', 'uploaded', 'a' * 40), ('100002', '2.3.4', 'uploaded', 'b' * 40),
+            ('200300400', '2.3.4', 'uploaded', 'a' * 40), ('200300401', '2.3.4', 'uploaded', 'b' * 40),
         ])
         uploads = [args[args.index('-archivePath') + 1] for args in self.commands if '-exportArchive' in args]
-        self.assertEqual(uploads, [signing.archive_path(100001), signing.archive_path(100002)])
+        self.assertEqual(uploads, [signing.archive_path(200300400), signing.archive_path(200300401)])
 
     def test_upload_uncertainty_does_not_retry(self):
         self.archive()
         self.fail_upload = True
         with self.assertRaisesRegex(ValueError, '上传未确认'):
             self.stage('testflight', '--manual-distribution')
-        self.assertEqual(self.history()['100001']['state'], 'uploading')
+        self.assertEqual(self.history()['200300400']['state'], 'uploading')
         with self.assertRaisesRegex(ValueError, '已尝试上传'):
             self.stage('testflight', '--manual-distribution')
         self.assertEqual(sum(args[1] == '-exportArchive' for args in self.commands), 1)
@@ -220,27 +220,39 @@ class DistributionTests(unittest.TestCase):
         self.assertFalse(any('-exportArchive' in args for args in self.commands))
 
     def test_existing_higher_install_number_is_not_reset(self):
-        with self.assertRaisesRegex(ValueError, '300092'):
-            self.archive(300093, 300091)
-        self.archive(300092, 300091)
-        (self.root / 'VERSION').write_text('9.0.0\n')
-        self.archive(300093, None)
-        self.assertEqual(list(self.history()), ['300092', '300093'])
+        (self.root / 'VERSION').write_text('0.4.35\n')
+        with self.assertRaisesRegex(ValueError, '403599'):
+            self.archive(403500, 403598)
+        self.archive(403599, 403598)
+        with self.assertRaisesRegex(ValueError, '两位安装批次'):
+            self.archive(403600, None)
+        (self.root / 'VERSION').write_text('0.4.36\n')
+        self.archive(403600, None)
+        self.assertEqual(list(self.history()), ['403599', '403600'])
+
+    def test_archive_migrates_legacy_number_without_changing_public_count(self):
+        (self.root / 'VERSION').write_text('0.4.35\n')
+        with signing.ledger(TEAM, 0) as data:
+            data['builds']['100001'] = {'version': '0.4.35', 'state': 'uploaded', 'patch': 0}
+            signing.save(data)
+        self.archive(403501, None)
+        self.assertEqual(self.history()['100001']['state'], 'uploaded')
+        self.assertEqual(signing.display_version(self.history()['403501']), '0.4.35 · 补丁 01')
 
     def test_number_is_global_and_reserved_before_signing(self):
         with self.assertRaises(ValueError):
             self.archive(41)
         self.archive()
-        for number in (100001, 41):
+        for number in (200300400, 41):
             with self.assertRaises(ValueError):
                 self.archive(number, None)
         with self.assertRaises(ValueError):
-            self.archive(100002, 0)
-        self.archive(100002, None)
+            self.archive(200300401, 0)
+        self.archive(200300401, None)
         (self.root / 'VERSION').write_text('2.3.5\n')
         with self.assertRaises(ValueError):
-            self.archive(100002, None)
-        self.archive(100003, None)
+            self.archive(200300401, None)
+        self.archive(200300500, None)
         self.assertEqual([r['version'] for r in self.history().values()], ['2.3.4', '2.3.4', '2.3.5'])
         self.assertEqual([signing.display_version(r) for r in self.history().values()],
                          ['2.3.4', '2.3.4 · 补丁 01', '2.3.5'])
@@ -258,19 +270,19 @@ class DistributionTests(unittest.TestCase):
                 self.fail('不应接受不同的团队')
         (signing.STORE / 'history.json').unlink()
         with self.assertRaises(ValueError):
-            self.archive(100001, 0)
+            self.archive(200300400, 0)
 
     def test_invalid_archive_does_not_free_its_number(self):
         self.identity = 'Apple Development: Example'
         with self.assertRaisesRegex(ValueError, '签名身份'):
             self.archive()
-        self.assertEqual(self.history()['100001']['state'], 'reserved')
+        self.assertEqual(self.history()['200300400']['state'], 'reserved')
         with self.assertRaisesRegex(ValueError, '本次归档的构建号'):
-            self.archive(100001, None)
+            self.archive(200300400, None)
         self.identity = 'Apple Distribution: Sample'
         self.profile['ProvisionedDevices'] = ['example']
         with self.assertRaisesRegex(ValueError, '描述文件'):
-            self.archive(100002, None)
+            self.archive(200300401, None)
 
     def test_unsigned_shell_with_simulated_tools(self):
         ios = self.root / 'apps' / 'ios'

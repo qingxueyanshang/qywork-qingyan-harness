@@ -31,9 +31,10 @@ runs:
         RELEASE_REF: ${{ github.ref }}
         BUILD: ${{ inputs.build }}
       run: |
-        if ! [[ "$BUILD" =~ ^[1-9][0-9]{0,9}$ ]] || (( BUILD > 2100000000 )); then
-          echo 'Invalid build number.' >&2
-          exit 1
+        if [ "$RUNNER_OS" = Windows ]; then
+          python -B scripts/release/delivery/installation.py
+        else
+          python3 -B scripts/release/delivery/installation.py
         fi
         if [ "$RELEASE_REF" != "refs/heads/master" ]; then
           echo "Releases must run from master; selected $RELEASE_REF." >&2

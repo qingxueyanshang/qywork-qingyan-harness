@@ -7,17 +7,10 @@ import re
 import sqlite3
 from pathlib import Path
 
+from installation import LIMIT, next_build, version_tuple
 
-BUILD_FLOOR = 100_000
-LIMIT = 2_100_000_000
 SYSTEMS = ("windows", "linux", "android", "macos")
 CHANNELS = ("preview", "stable")
-
-
-def version_tuple(version: str):
-    if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version):
-        raise ValueError("产品版本必须是三段数字")
-    return tuple(map(int, version.split(".")))
 
 
 def check_version(kind: str, version: str, tag: str):
@@ -58,12 +51,29 @@ def open_ledger(home: Path):
 
 
 def reserve(
-    db, *, system, channel, kind, version, source, notes, module_key, base=None, floor=0, github=False
+    db,
+    *,
+    system,
+    channel,
+    kind,
+    version,
+    source,
+    notes,
+    module_key,
+    base=None,
+    floor=0,
+    github=False,
+    reissue=None,
 ):
     if system not in SYSTEMS or channel not in CHANNELS or kind not in ("patch", "release", "web"):
         raise ValueError("不支持的更新目标")
-    if not re.fullmatch("[0-9a-f]{40}", source) or not notes.strip() or len(notes.encode()) > 16000:
-        raise ValueError("提交编号或更新说明无效")
+    if not re.fullmatch("[0-9a-f]{40}", source):
+        raise ValueError("提交编号无效")
+    if reissue is not None:
+        if kind != "patch" or type(reissue) is not int or notes is not None:
+            raise ValueError("只有原生补丁可换号，且须沿用原说明")
+    elif not notes or not notes.strip() or len(notes.encode()) > 16000:
+        raise ValueError("更新说明无效")
     if (kind == "web") != (base is not None):
         raise ValueError("只有界面补丁需要指定已分发的原生构建号")
     version_tuple(version)
@@ -73,10 +83,36 @@ def reserve(
         raise ValueError("发行草稿仅接受正式发行构建")
     db.execute("begin immediate")
     try:
+        number = None
+        if reissue is not None:
+            current = db.execute(
+                """select * from delivery where os=? and channel=? and state!='failed'
+                order by id desc limit 1""",
+                (system, channel),
+            ).fetchone()
+            if (
+                not current
+                or current["id"] != reissue
+                or current["kind"] != "patch"
+                or current["state"] != "published"
+                or current["version"] != version
+                or current["module_key"] != module_key
+                or not current["patch"]
+            ):
+                raise ValueError("只能换号重签本渠道当前已分发且验签公钥相同的原生补丁")
+            number, notes = current["patch"], current["notes"]
         if base is None:
             previous = db.execute("select max(build) from delivery where os=?", (system,)).fetchone()[0]
-            # 同一平台的全部渠道与发行方式共用安装序列，失败与仅保留的号码也计入。
-            build, revision = max(previous or 0, floor, BUILD_FLOOR) + 1, 0
+            # 首次转入版本号段时接续已分发的原生补丁批次，不把界面修订算作安装。
+            batch = 0
+            if kind == "patch":
+                delivered = db.execute(
+                    """select count(*) from (select distinct channel,patch from delivery
+                    where os=? and version=? and kind='patch' and state='published')""",
+                    (system, version),
+                ).fetchone()[0]
+                batch = delivered if reissue is not None else delivered + 1
+            build, revision = next_build(version, max(previous or 0, floor), batch), 0
         else:
             parent = db.execute(
                 """select build,module_key from delivery where os=? and channel=?
@@ -92,8 +128,7 @@ def reserve(
                     "select max(revision) from delivery where os=? and build=?", (system, base)
                 ).fetchone()[0]
             )
-        number = None
-        if kind != "release":
+        if kind != "release" and reissue is None:
             number = db.execute(
                 """select coalesce(max(patch), 0) + 1 from delivery
                 where os=? and channel=? and version=?""",

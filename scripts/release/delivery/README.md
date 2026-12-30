@@ -12,9 +12,11 @@
 
 ## 安装序号
 
-每个平台独立取 `max(100000, 历史最高构建号, 首次接管下限) + 1`。内测、正式、补丁和跨版本升级共用序列。失败或仅保留的构建也占号，界面补丁不占用原生构建号。iOS 使用受控 Mac 的归档记录，测试和商店分发同一归档不重复取号。
+Windows、Linux、macOS、安卓与 iOS 使用同一规则，各自登记。前缀为 `主版本 × 1000000 + 次版本 × 1000 + 末位版本`，乘以 100 后加两位安装批次。以 `0.4.35` 为例，原版为 `403500`，首次原生补丁为 `403501`；下一产品版本 `0.4.36` 从 `403600` 开始。次版本、末位版本各限 0–999，安装序号须在 1–2100000000 内。
 
-GitHub 发行草稿先按目标平台执行 `bun run release:local release stable <平台> --github`。该命令仅在本机将号码记为 `reserved`，不签名、不投放。把同一提交的各次输出合为一个 JSON 对象，例如 `{"commit":"<完整提交>","windows":100001,"linux":100002}`，作为 `product-release.yml` 的 `builds` 字符串。单平台工作流的 `build` 输入对应登记值。只验证 iOS 无须取号。新增构建须重新登记，不能复用失败号码。发行结果以已核验的发布附件为准，不把登记当作投放。
+同一平台的内测、正式和补丁共用号段。安装序号高于历史最高值和接管下限；若本版本的 00–99 全部不可用，停止发号，不借用下一版本。已保留或失败的安装序号不复用，界面修订不占原生批次。迁移时保留原记录，按本版本已分发的原生补丁接续，重签不重复计算。iOS 以受控 Mac 的归档记录为准，测试和商店分发同一归档不重复取号。
+
+GitHub 发行草稿先按目标平台执行 `bun run release:local release stable <平台> --github`。该命令仅在本机将号码记为 `reserved`，不签名、不投放。把同一提交的各次输出合为一个 JSON 对象，例如 `{"commit":"<完整提交>","windows":403600,"linux":403601}`，作为 `product-release.yml` 的 `builds` 字符串。单平台工作流的 `build` 输入对应登记值。只验证 iOS 无须取号。新增构建须重新登记，不能复用失败号码。发行结果以已核验的发布附件为准，不把登记当作投放。
 
 ## 补丁编号
 
@@ -35,9 +37,12 @@ GitHub 发行草稿先按目标平台执行 `bun run release:local release stabl
 ```sh
 bun run release:local history
 bun run release:local patch preview android --notes '修复附件上传状态显示'
+bun run release:local patch preview android --reissue <当前已分发原生补丁的记录号>
 bun run release:local web preview android --base <当前已分发构建号> --notes '修复窄屏样式'
 bun run release:local verify <记录号>
 ```
+
+仅换安装号重签时使用 `--reissue` 而非 `--notes`。先核对安装内容没有功能变化，登记会校验平台、渠道、版本、公钥及最新记录，沿用原说明和展示补丁号，另存更高的安装序号。不得覆盖原件。
 
 `verify` 给出可投放目录和逐文件摘要。构建记录中的 `verified` 仅代表本机产物已核对。分发前检查真实安装与数据保留，按指定渠道、系统、构建号和清单摘要批准。运维端投放后执行 `bun run release:local confirm <记录号>`，从对应渠道重新取得清单和每份附件，核对一致后标记 `published`。内测记录的该状态仅指已分发给内测渠道。网络中断时先核对线上记录，不能重建同号包覆盖原件。修复已分发的错误时使用更高构建号或修订号。
 

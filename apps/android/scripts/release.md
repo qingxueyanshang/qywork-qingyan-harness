@@ -33,7 +33,7 @@ bun run apps/android/scripts/release.ts verify .tmp/android-release
 
 通过[本机构建入口](../../../scripts/release/delivery/README.md)准备分通道安装包。`build.ts --distribution`、`release.ts create` 和 `release.ts verify` 沿用上述目录与命令。未指定更新通道时生成 GitHub 发行清单。所有发行方式都须使用已登记的安装序号，不能从 `VERSION` 换算。
 
-- `QYWORK_BUILD_NUMBER` 是 1 至 2100000000 的整数，直接写入 `versionCode`。`versionName` 仍取根 `VERSION`。`QYWORK_UPDATE_CHANNEL` 为 `preview` 或 `stable`，不由包名决定。
+- `QYWORK_BUILD_NUMBER` 使用[登记入口](../../../scripts/release/delivery/README.md#安装序号)分配的版本前缀加两位批次，范围为 1 至 2100000000，直接写入 `versionCode`。`versionName` 仍取根 `VERSION`。`QYWORK_UPDATE_CHANNEL` 为 `preview` 或 `stable`，不由包名决定。
 - `QYWORK_WEB_PUBLIC_KEY` 是 P-256 验签公钥（DER SPKI 的标准 Base64）。APK 复验同时检查通道和公钥。只有内测构建需要 `QYWORK_PREVIEW_TOKEN`，该读取凭据可从内测包中取得，内测包不能公开分发。
 - 生成与复验清单另需 `QYWORK_UPDATE_KIND`（`patch` 或 `release`）、`QYWORK_UPDATE_NOTES` 和 `QYWORK_UPDATE_COMMIT`（40 位小写十六进制）。`android-latest.json` 写入 `kind`、`channel`、`build`、`commit`，`versionCode` 等于 `build`。安装包地址为 `https://qywork.io/download/updates/<通道>/android/<构建号>/<APK 文件名>`。由统一入口转换为投放目录中的 `latest.json`。
 

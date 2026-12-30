@@ -7,10 +7,14 @@ import os
 import plistlib
 import re
 import subprocess
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 
 from version import ROOT, product_version
+
+sys.path.insert(0, str(ROOT / 'scripts/release/delivery'))
+from installation import next_build
 
 
 BUNDLE = 'dev.qywork.ios'
@@ -114,14 +118,13 @@ def display_version(entry):
 
 def archive(data, number, profile):
     builds = data['builds']
-    expected = max([100_000, data['floor'], *(int(n) for n in builds)]) + 1
+    version = product_version()
+    patch = sum(item['version'] == version and item['state'] != 'reserved' for item in builds.values())
+    expected = next_build(version, max([data['floor'], *(int(n) for n in builds)]), patch)
     require(number == expected, f'本次归档的构建号应为 {expected}')
     destination = archive_path(number)
     require(not destination.parent.exists(), '目标归档目录已存在')
-    version = product_version()
     check_toolchain()
-    # 同版本首个归档为基准，后续归档的补丁序号不取自 Apple 构建号。
-    patch = sum(item['version'] == version and item['state'] != 'reserved' for item in builds.values())
     entry = {'version': version, 'patch': patch, 'profile': profile, 'state': 'reserved'}
     builds[str(number)] = entry
     # 先持久登记再启动签名；失败或中断的号码不再使用。

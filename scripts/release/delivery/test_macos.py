@@ -27,7 +27,7 @@ class MacPatch(unittest.TestCase):
             "QYWORK_UPDATE_KIND": "patch",
             "QYWORK_UPDATE_CHANNEL": "preview",
             "QYWORK_UPDATE_COMMIT": "a" * 40,
-            "QYWORK_BUILD_NUMBER": "1002004",
+            "QYWORK_BUILD_NUMBER": "100200301",
             "QYWORK_WEB_PUBLIC_KEY": base64.b64encode(b"a" * 91).decode(),
             "QYWORK_UPDATE_NOTES": "补丁\n第二行",
         }
@@ -36,7 +36,7 @@ class MacPatch(unittest.TestCase):
         self.info = self.bundle / "macos/QyWork.app/Contents/Info.plist"
         self.info.parent.mkdir(parents=True)
         self.info.write_bytes(
-            plistlib.dumps(dict(CFBundleShortVersionString="1.2.3", CFBundleVersion="1002004"))
+            plistlib.dumps(dict(CFBundleShortVersionString="1.2.3", CFBundleVersion="100200301"))
         )
         (self.bundle / "macos/QyWork.app.tar.gz").write_bytes(b"universal")
         (self.bundle / "macos/QyWork.app.tar.gz.sig").write_bytes(b"signature\n")
@@ -53,7 +53,10 @@ class MacPatch(unittest.TestCase):
             ("QYWORK_WEB_PUBLIC_KEY", ""),
             ("QYWORK_UPDATE_NOTES", "  "),
             ("QYWORK_UPDATE_NOTES", "说明" * 3000),
-            *(("QYWORK_BUILD_NUMBER", n) for n in ("0", "001", "-1", "1.0", "2100000001")),
+            *(
+                ("QYWORK_BUILD_NUMBER", n)
+                for n in ("0", "001", "-1", "1.0", "100001", "100200400", "2100000001")
+            ),
         ):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 macos.request({**self.env, name: value}, "1.2.3", "a" * 40)
@@ -84,7 +87,7 @@ class MacPatch(unittest.TestCase):
             data["platforms"],
             {
                 f"darwin-{arch}": {
-                    "url": "https://qywork.io/download/updates/preview/macos/1002004/QyWork_universal.app.tar.gz",
+                    "url": "https://qywork.io/download/updates/preview/macos/100200301/QyWork_universal.app.tar.gz",
                     "signature": "signature",
                 }
                 for arch in ("x86_64", "aarch64")
@@ -115,14 +118,14 @@ class MacPatch(unittest.TestCase):
             macos.collect(row, self.bundle, self.checksum, self.output)
         data = json.loads((self.update / "latest.json").read_text("utf8"))
         self.assertEqual(
-            (data["kind"], data["version"], data["build"]), ("release", "1.2.3", 1002004)
+            (data["kind"], data["version"], data["build"]), ("release", "1.2.3", 100200301)
         )
         self.assertEqual(set(data["files"]), {macos.ARCHIVE})
         for target in data["platforms"].values():
-            self.assertIn("/stable/macos/1002004/", target["url"])
+            self.assertIn("/stable/macos/100200301/", target["url"])
 
     def test_version_and_signature_are_required(self):
-        for key, value in (("version", "1.2.4"), ("build", 1002005)):
+        for key, value in (("version", "1.2.4"), ("build", 100200302)):
             with self.assertRaises(ValueError):
                 macos.collect({**self.row, key: value}, self.bundle, self.checksum, self.output)
         with patch.object(subprocess, "run", side_effect=subprocess.CalledProcessError(1, "node")):

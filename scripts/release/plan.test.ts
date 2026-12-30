@@ -186,10 +186,10 @@ test('接收安卓附件时复核内容和发布来源；相同附件不覆盖�
 })
 
 test('发行草稿只传递对应提交和所选平台的安装序号，iOS 未签名验证不占号', () => {
-  const input = JSON.stringify({ commit: sha, windows: 100019, android: 100007 })
+  const input = JSON.stringify({ commit: sha, windows: 403500, android: 403503 })
   expect(registeredBuilds(input, sha, ['android', 'windows', 'ios'])).toEqual([
-    'android_build=100007',
-    'windows_build=100019',
+    'android_build=403503',
+    'windows_build=403500',
   ])
   expect(registeredBuilds('', sha, ['ios'])).toEqual([])
   expect(() => registeredBuilds(input, 'b'.repeat(40), ['android'])).toThrow()

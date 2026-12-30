@@ -42,7 +42,8 @@ jobs:
           CERT_SHA256: ${{ vars.QYWORK_ANDROID_CERT_SHA256 }}
           HAS_SIGNING: ${{ secrets.QYWORK_ANDROID_KEYSTORE_BASE64 != '' && secrets.QYWORK_ANDROID_STORE_PASSWORD != '' && secrets.QYWORK_ANDROID_KEY_ALIAS != '' && secrets.QYWORK_ANDROID_KEY_PASSWORD != '' }}
         run: |
-          if ($env:BUILD -notmatch '\A[1-9][0-9]{0,9}\z' -or [long]$env:BUILD -gt 2100000000) { throw 'Invalid build number.' }
+          python -B scripts/release/delivery/installation.py
+          if ($LASTEXITCODE -ne 0) { throw 'Invalid build number.' }
           if ($env:HAS_SIGNING -ne 'true' -or $env:CERT_SHA256 -notmatch '\A[0-9a-f]{64}\z') {
             throw 'Configure the Android signing secrets and QYWORK_ANDROID_CERT_SHA256 before releasing.'
           }

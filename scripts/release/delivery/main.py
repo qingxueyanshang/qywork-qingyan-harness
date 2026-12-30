@@ -176,7 +176,8 @@ def prepare(home, db, args):
         )
         print(json.dumps({"commit": commit, args.os: row["build"]}))
         return
-    if not args.notes:
+    reissue = getattr(args, "reissue", None)
+    if reissue is None and not args.notes:
         raise ValueError("请指定 --notes 更新说明")
     public = os.environ["QYWORK_WEB_PUBLIC_KEY"]
     from cryptography.hazmat.primitives import serialization
@@ -204,7 +205,8 @@ def prepare(home, db, args):
         channel=args.channel,
         version=version,
         source=commit,
-        notes=args.notes.strip(),
+        notes=args.notes.strip() if args.notes is not None else None,
+        reissue=reissue,
         kind=args.kind,
         module_key=public,
         base=args.base,
@@ -291,7 +293,12 @@ def main():
         cmd = tasks.add_parser(kind)
         cmd.add_argument("channel", choices=ledger.CHANNELS)
         cmd.add_argument("os", choices=ledger.SYSTEMS)
-        cmd.add_argument("--notes", required=kind != "release")
+        if kind == "patch":
+            description = cmd.add_mutually_exclusive_group(required=True)
+            description.add_argument("--notes")
+            description.add_argument("--reissue", type=int, help="重签当前已分发的原生补丁，指定原记录号")
+        else:
+            cmd.add_argument("--notes", required=kind == "web")
         if kind == "release":
             cmd.add_argument("--github", action="store_true", help="只登记发行草稿的构建号，不签名或上传")
         cmd.add_argument("--floor", type=int, default=0, help="首次接管时指定历史最高原生构建号")

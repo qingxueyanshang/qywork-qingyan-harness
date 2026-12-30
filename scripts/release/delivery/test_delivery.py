@@ -55,21 +55,70 @@ class Delivery(unittest.TestCase):
         for system in ledger.SYSTEMS:
             with self.subTest(system=system):
                 first = self.reserve(system=system, version="0.4.35", floor=4038)
-                self.assertEqual(first["build"], 100001)
+                self.assertEqual(first["build"], 403501)
                 ledger.finish(self.db, first["id"], None)
+                retry = self.reserve(system=system, version="0.4.35")
+                self.assertEqual((retry["build"], retry["patch"]), (403502, 1))
                 draft = self.reserve(
-                    system=system, version="1.0.0", kind="release", channel="stable", github=True
+                    system=system, version="0.4.36", kind="release", channel="stable", github=True
                 )
-                self.assertEqual((draft["build"], draft["state"], draft["patch"]), (100002, "reserved", None))
-                patch = self.reserve(system=system, version="1.0.0")
-                self.assertEqual((patch["build"], patch["patch"]), (100003, 1))
-                major = self.reserve(system=system, version="9.1000.5", kind="release", channel="stable")
-                self.assertEqual(major["build"], 100004)
-                self.assertEqual(self.reserve(system=system, floor=2173456)["build"], 2173457)
-                self.assertEqual(self.reserve(system=system)["build"], 2173458)
+                self.assertEqual((draft["build"], draft["state"], draft["patch"]), (403600, "reserved", None))
+                patch = self.reserve(system=system, version="0.4.36")
+                self.assertEqual((patch["build"], patch["patch"]), (403601, 1))
+                stable = self.reserve(system=system, version="0.4.36", channel="stable")
+                self.assertEqual((stable["build"], stable["patch"]), (403602, 1))
+                major = self.reserve(system=system, version="1.0.0", kind="release", channel="stable")
+                self.assertEqual(major["build"], 100000000)
+                self.assertEqual(self.reserve(system=system, floor=100100056)["build"], 100100057)
+                self.assertEqual(self.reserve(system=system)["build"], 100100058)
         for override in (dict(github=True), dict(floor=-1), dict(floor=1.5)):
             with self.assertRaises(ValueError):
                 self.reserve(**override)
+
+    def test_reissue_keeps_published_history_and_patch(self):
+        self.config["version"] = "0.4.35"
+        for build in (4036, 4037, 4038, 100001):
+            row = self.reserve()
+            self.db.execute("update delivery set build=? where id=?", (build, row["id"]))
+            if build == 4037:
+                ledger.finish(self.db, row["id"], None)
+                continue
+            ledger.finish(self.db, row["id"], {"latest.json": "hash"})
+            ledger.published(self.db, row["id"])
+        original = dict(ledger.get(self.db, row["id"]))
+        self.assertEqual((original["build"], original["patch"]), (100001, 3))
+        reissue = dict(reissue=row["id"], notes=None)
+        for change in (
+            dict(reissue=1),
+            dict(notes="说明"),
+            dict(channel="stable"),
+            dict(system="linux"),
+            dict(version="0.4.36"),
+            dict(module_key="other"),
+            dict(kind="release"),
+        ):
+            with self.assertRaises(ValueError):
+                self.reserve(**{**reissue, **change})
+        signed = self.reserve(**reissue)
+        self.assertEqual((signed["build"], signed["patch"], signed["notes"]), (403503, 3, original["notes"]))
+        for state in ("building", "verified", "published"):
+            with self.assertRaises(ValueError):
+                self.reserve(**reissue)
+            if state == "building":
+                ledger.finish(self.db, signed["id"], {"latest.json": "another hash"})
+            elif state == "verified":
+                ledger.published(self.db, signed["id"])
+        self.assertEqual(dict(ledger.get(self.db, row["id"])), original)
+        following = self.reserve()
+        self.assertEqual((following["build"], following["patch"]), (403504, 4))
+
+    def test_install_range_enforced_before_reserving(self):
+        self.assertEqual(self.reserve(version="0.4.35", floor=403598)["build"], 403599)
+        for version in ("0.4.35", "0.4.34", "0.4.1000", "0.1000.0", "21.0.0", "21.0.1"):
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                self.reserve(version=version)
+        self.assertEqual(self.reserve(kind="release", version="0.4.36")["build"], 403600)
+        self.assertEqual(self.reserve(kind="release", version="21.0.0")["build"], ledger.LIMIT)
 
     def test_public_patch_sequence(self):
         for system in ledger.SYSTEMS:
