@@ -66,13 +66,32 @@ class Delivery(unittest.TestCase):
                 third = self.reserve(system=system)
                 self.assertEqual(third["notes"].splitlines()[0], "1.1.0 · 补丁 03")
                 self.assertGreater(third["build"], stable["build"])
-                self.assertEqual(ledger.patch_number(self.db, system, "preview", "1.1.0", first["id"]), 1)
+                self.assertEqual(ledger.get(self.db, first["id"])["patch"], 1)
                 self.assertEqual(
                     self.reserve(system=system, kind="release", version="1.1.1")["notes"], "补丁"
                 )
                 self.assertEqual(
                     self.reserve(system=system, version="1.1.1")["notes"].splitlines()[0], "1.1.1 · 补丁 01"
                 )
+
+    def test_failed_build_does_not_consume_public_number(self):
+        first = self.reserve()
+        ledger.finish(self.db, first["id"], {"latest.json": "hash"})
+        ledger.published(self.db, first["id"])
+        failed = self.reserve()
+        ledger.finish(self.db, failed["id"], None)
+        self.db.execute("alter table delivery drop column patch")
+        self.db.close()
+        self.db = ledger.open_ledger(self.home)
+        self.addCleanup(self.db.close)
+        self.assertEqual(ledger.get(self.db, first["id"])["patch"], 1)
+        self.assertIsNone(ledger.get(self.db, failed["id"])["patch"])
+        retry = self.reserve()
+        self.assertEqual((retry["build"], retry["patch"]), (failed["build"] + 1, 2))
+        other = self.reserve()
+        ledger.finish(self.db, retry["id"], None)
+        self.assertEqual(ledger.get(self.db, other["id"])["patch"], 3)
+        self.assertEqual(self.reserve()["patch"], 4)
 
     def test_bind(self):
         a = self.reserve()

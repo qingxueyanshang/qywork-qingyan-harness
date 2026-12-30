@@ -39,16 +39,21 @@ def open_ledger(home: Path):
         created text not null default current_timestamp, finished text, published text,
         hashes text, module_key text not null,
         unique(os, build, revision))""")
+    # 既有记录按同平台、同渠道、同版本的有效登记顺序补号。保留原清单和安装序号。
+    db.execute("begin immediate")
+    try:
+        if not db.execute("select 1 from pragma_table_info('delivery') where name='patch'").fetchone():
+            db.execute("alter table delivery add column patch integer")
+            db.execute("""with seq as (
+                select id, row_number() over (partition by os,channel,version order by id) as n
+                from delivery where kind!='release' and state!='failed')
+                update delivery set patch=seq.n from seq where delivery.id=seq.id""")
+        db.commit()
+    except BaseException:
+        db.rollback()
+        db.close()
+        raise
     return db
-
-
-def patch_number(db, system, channel, version, through=None):
-    """按登记顺序编号。原生与界面补丁共用序列，不因重新构建或更换安装序号而重排。"""
-    return db.execute(
-        """select count(*) from delivery where os=? and channel=? and version=?
-        and kind in ('patch', 'web') and (? is null or id<=?)""",
-        (system, channel, version, through, through),
-    ).fetchone()[0]
 
 
 def reserve(db, *, system, channel, kind, version, source, notes, module_key, base=None, floor=0):
@@ -81,17 +86,22 @@ def reserve(db, *, system, channel, kind, version, source, notes, module_key, ba
                     "select max(revision) from delivery where os=? and build=?", (system, base)
                 ).fetchone()[0]
             )
+        number = None
         if kind != "release":
-            number = patch_number(db, system, channel, version) + 1
+            number = db.execute(
+                """select coalesce(max(patch), 0) + 1 from delivery
+                where os=? and channel=? and version=?""",
+                (system, channel, version),
+            ).fetchone()[0]
             notes = f"{version} · 补丁 {number:02d}\n\n{notes}"
             if len(notes.encode()) > 16000:
                 raise ValueError("含补丁标题的更新说明超出长度限制")
         if not (0 < build <= LIMIT and 0 <= revision <= LIMIT):
             raise ValueError("构建号或修订号超出范围")
         key = db.execute(
-            """insert into delivery(os,channel,kind,version,build,revision,source,notes,module_key)
-            values(?,?,?,?,?,?,?,?,?)""",
-            (system, channel, kind, version, build, revision, source, notes, module_key),
+            """insert into delivery(os,channel,kind,version,build,revision,source,notes,module_key,patch)
+            values(?,?,?,?,?,?,?,?,?,?)""",
+            (system, channel, kind, version, build, revision, source, notes, module_key, number),
         ).lastrowid
         db.commit()
     except BaseException:
@@ -110,9 +120,10 @@ def get(db, key):
 def finish(db, key, hashes):
     state = "verified" if hashes else "failed"
     result = db.execute(
-        """update delivery set state=?, hashes=?, finished=current_timestamp
+        """update delivery set state=?, hashes=?, finished=current_timestamp,
+        patch=case when ?='failed' then null else patch end
         where id=? and state='building' """,
-        (state, json.dumps(hashes) if hashes else None, key),
+        (state, json.dumps(hashes) if hashes else None, state, key),
     )
     if result.rowcount != 1:
         raise ValueError("构建已结束，不能重复登记")

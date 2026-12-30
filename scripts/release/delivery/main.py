@@ -288,14 +288,9 @@ def main():
     try:
         if args.kind == "history":
             for row in db.execute(
-                "select id,os,channel,kind,version,build,revision,source,notes,state,created,finished,published from delivery order by id desc"
+                "select id,os,channel,kind,version,patch,build,revision,source,notes,state,created,finished,published from delivery order by id desc"
             ):
-                item = dict(row)
-                if row["kind"] != "release":
-                    item["patch"] = ledger.patch_number(
-                        db, row["os"], row["channel"], row["version"], row["id"]
-                    )
-                print(json.dumps(item, ensure_ascii=False))
+                print(json.dumps(dict(row), ensure_ascii=False))
         elif args.kind in ("patch", "release", "web"):
             (ROOT / ".tmp").mkdir(exist_ok=True)
             prepare(home, db, args)

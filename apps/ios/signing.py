@@ -121,7 +121,7 @@ def archive(data, number, profile):
     version = product_version()
     check_toolchain()
     # 同版本首个归档为基准，后续归档的补丁序号不取自 Apple 构建号。
-    patch = sum(item['version'] == version for item in builds.values())
+    patch = sum(item['version'] == version and item['state'] != 'reserved' for item in builds.values())
     entry = {'version': version, 'patch': patch, 'profile': profile, 'state': 'reserved'}
     builds[str(number)] = entry
     # 先持久登记再启动签名；失败或中断的号码不再使用。
