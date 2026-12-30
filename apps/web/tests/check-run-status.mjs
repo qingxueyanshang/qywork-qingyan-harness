@@ -1,4 +1,4 @@
-/** RunStatusBar 的实际宽度、数值滚动与全文提示。执行 node --test apps/web/tests/check-run-status.mjs。 */
+/** RunStatusBar 的流动色、实际宽度、数值滚动与全文提示。执行 node --test apps/web/tests/check-run-status.mjs。 */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -19,6 +19,23 @@ const { output } = await build({
     },
   },
 })
+
+async function flowColors() {
+  const block = document.querySelector('.run-strip:not(.done) .run-galaxy > span')
+  const done = document.querySelector('.run-strip.done .run-galaxy > span')
+  const animation = block.getAnimations().find((a) => a.animationName === 'run-blocks')
+  animation.pause()
+  await animation.ready
+  const duration = animation.effect.getTiming().duration
+  return ['#3b82f6', '#16a34a', null].map((flow) => {
+    window.setFlow(flow)
+    const live = [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6].map((phase) => {
+      animation.currentTime = duration * phase
+      return getComputedStyle(block).backgroundColor
+    })
+    return { live, done: getComputedStyle(done).backgroundImage }
+  })
+}
 
 function measure({ width, scale, cost }) {
   window.setReadout(width, scale, cost)
@@ -49,7 +66,7 @@ function measure({ width, scale, cost }) {
 }
 
 for (const engine of [chromium, webkit]) {
-  test(`${engine.name()}：数值独立滚动，右侧短状态完整，长原因可查看`, async (t) => {
+  test(`${engine.name()}：读数条跟随流动色，数值独立滚动，右侧短状态完整，长原因可查看`, async (t) => {
     const browser = await engine.launch()
     t.after(() => browser.close())
     for (const mobile of [true, false]) {
@@ -72,6 +89,12 @@ for (const engine of [chromium, webkit]) {
         content: output.find((f) => f.type === 'chunk').code,
       })
       await page.waitForFunction(() => !!window.setReadout)
+      const [blue, green, defaults] = await page.evaluate(flowColors)
+      assert.equal(blue.live[2], 'rgb(59, 130, 246)')
+      assert.equal(green.live[2], 'rgb(22, 163, 74)')
+      assert.equal(defaults.live[2], 'rgb(139, 92, 246)')
+      assert(blue.live.every((color, i) => color !== green.live[i]))
+      assert.notEqual(blue.done, green.done)
       for (const width of widths) {
         if (mobile) await page.setViewportSize({ width, height: 780 })
         for (const scale of [1, 1.3]) {

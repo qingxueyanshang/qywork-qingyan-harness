@@ -1340,9 +1340,8 @@
   --i: 4;
 }
 /*
- * 动画经过四个色标，而不是同一紫色的明暗变化：明暗变化只有深浅两端可辨，中间几档
- * 难以区分，五格只能分辨出两档颜色。四档整体比 `.run-strip.done` 的静止梯度浅一级，
- * 档间间距不变：调整深浅时四档同时调整，只调其中一两档会使层级差消失。
+ * 动画和 `.run-strip.done` 的静止梯度共用流动色色阶。动画的四个色标各浅一级，
+ * 保持相同的档间间距，使相邻方块的深浅可辨。
  *
  * 各格延迟必须是周期的十分之一，且加深段占周期的四成：五格恰好覆盖加深段，
  * 最深的一格向右移动，其后各格依次变浅；延迟更大时首尾不衔接，条上同时出现两处深色。
@@ -1355,22 +1354,18 @@
   0%,
   60%,
   100% {
-    background-color: #ede9fe;
+    background-color: var(--vivid-100);
   }
-  10% {
-    background-color: #c4b5fd;
+  10%,
+  50% {
+    background-color: var(--vivid-300);
   }
-  20% {
-    background-color: #8b5cf6;
+  20%,
+  40% {
+    background-color: var(--vivid-500);
   }
   30% {
-    background-color: #6d28d9;
-  }
-  40% {
-    background-color: #8b5cf6;
-  }
-  50% {
-    background-color: #c4b5fd;
+    background-color: var(--vivid-700);
   }
 }
 .run-galaxy > span::before {

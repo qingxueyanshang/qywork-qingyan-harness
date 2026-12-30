@@ -1,10 +1,11 @@
 /** RunStatusBar 与全局提示的浏览器测试页面，使用主会话和子会话各自的布局。 */
-import { DEFAULT_UI_PREFERENCES, type RunUsage } from '@qywork/core'
+import { DEFAULT_PERSONALIZATION, DEFAULT_UI_PREFERENCES, type RunUsage } from '@qywork/core'
 import { render } from 'solid-js/web'
 import { Tooltip } from '../src/components/Tooltip.tsx'
 import { RunStatusBar } from '../src/components/transcript/status/RunStatusBar.tsx'
 import { receivePreferences } from '../src/lib/store/appearance/preferences.ts'
 import { PANEL_MIN } from '../src/lib/store/index.ts'
+import { paintPersonalization } from '../src/lib/store/theme.ts'
 import '../src/styles/tokens.css'
 import '../src/styles/base.css'
 import '../src/styles/app.css'
@@ -83,6 +84,9 @@ render(
   document.getElementById('root')!,
 )
 Object.assign(window, {
+  setFlow(flow: string | null) {
+    paintPersonalization({ personalization: { ...DEFAULT_PERSONALIZATION, flow }, imageUrl: null })
+  },
   setReadout(width: number, fontScale: number, cost: boolean) {
     document.documentElement.style.setProperty('--panel-w', `${width}px`)
     receivePreferences({ ...DEFAULT_UI_PREFERENCES, fontScale, hideChatCredits: !cost })
