@@ -1,0 +1,21 @@
+name: iOS
+
+on:
+  push:
+    branches: [verify/ios-controller]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  controller:
+    runs-on: macos-latest
+    timeout-minutes: 35
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Test controller and local probes, build unsigned device app
+        run: bash apps/ios/check.sh
