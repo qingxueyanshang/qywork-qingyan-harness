@@ -1,8 +1,8 @@
 /**
- * 接口拒绝图片输入后，本轮移除图片重发，同一会话之后不再向该接口发送图片。
+ * 接口拒绝图片输入后，只在本轮停止发送，同一会话下一轮恢复历史和新增图片。
  *
  * 覆盖范围：`agent/loop/attempt.ts` 的被拒分支、`agent/loop/index.ts` 的图片发送状态、
- * `session/turn/history.ts` 从会话记录推导该状态、`tools/files.ts` 读取图片时的直接返回、
+ * `session/turn/history.ts` 的历史恢复、`tools/files.ts` 读取图片时的直接返回、
  * `store/repos/steps.ts` 的记录写入与查询。经真实 `Session`、真实 `read_file`、真实 `Store` 与本地 HTTP 端点执行。
  *
  * 原始失败形状：`read_file` 读取图片成功，携带图片的下一次请求被 400 拒绝，本轮失败；
@@ -16,14 +16,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { deflateSync } from 'node:zlib'
 import type { AgentEvent, Attachment, ConversationId } from '@qywork/core'
-import {
-  ContentStore,
-  conversationRejectsImages,
-  listProviderRequests,
-  listRuns,
-  listSteps,
-  Store,
-} from '@qywork/store'
+import { ContentStore, listProviderRequests, listRuns, listSteps, Store } from '@qywork/store'
 import type { QyConfig } from './config.ts'
 import { Session } from './session.ts'
 
@@ -173,6 +166,11 @@ async function harness(respond: (body: string) => Response, relay: Relay = OPENA
   return { bodies, store, ask, runs, close, workspaceRoot }
 }
 
+function expectNoImageRejection(h: Awaited<ReturnType<typeof harness>>) {
+  const steps = listSteps(h.store, h.runs()[0]!.id)
+  expect(steps.some((s) => s.payload?.kind === 'user' && s.payload.imagesRejected)).toBe(false)
+}
+
 function finished(events: AgentEvent[]) {
   return events.find(
     (e): e is Extract<AgentEvent, { type: 'run.finished' }> => e.type === 'run.finished',
@@ -182,19 +180,21 @@ function finished(events: AgentEvent[]) {
 /** 两种协议的图像块：OpenAI 兼容协议为 `image_url`，Gemini 为 `inlineData`。 */
 const hasImage = (body: string) => body.includes('"image_url"') || body.includes('"inlineData"')
 
-test('接口拒绝图片后本轮移除图片重发，同一会话之后不再发送图片', async () => {
+test('接口拒绝图片后仅本轮停止发送，旧会话的下一轮恢复历史图片、附件和工具读取', async () => {
+  let reject = true
   /*
    * 端点：请求体含图像块即返回 400；其余请求依次取出脚本中的下一项。
    * 被拒的请求不消耗脚本，因此脚本只描述模型的正常回复。
    */
   const script: (() => Response)[] = [
     () => toolCall('call_1'),
+    () => toolCall('same_run'),
     () => text('图片无法查看。'),
     () => toolCall('call_2'),
-    () => text('仍无法查看图片。'),
+    () => text('完成'),
   ]
   const h = await harness((body) => {
-    if (hasImage(body)) return Response.json(CONTRACT_REJECTION, { status: 400 })
+    if (reject && hasImage(body)) return Response.json(CONTRACT_REJECTION, { status: 400 })
     return (script.shift() ?? (() => text('完成')))()
   })
   try {
@@ -202,17 +202,25 @@ test('接口拒绝图片后本轮移除图片重发，同一会话之后不再�
     const firstEvents = await h.ask('看图')
     expect(firstEvents.filter((e) => e.type === 'run.error')).toEqual([])
     expect(finished(firstEvents)?.status).toBe('done')
-    expect(h.bodies.map(hasImage)).toEqual([false, true, true, false])
-    expect(h.bodies[3]).toContain('接口拒绝图片输入，此图片未发送')
+    expect(h.bodies.map(hasImage)).toEqual([false, true, true, false, false])
+    expect(h.bodies[3]).toContain('本轮含图请求被拒绝，此图片未发送')
+    expect(h.bodies[4]).toContain('shot.png 未读取。下一轮可重新读取。')
     expect(h.bodies[3]).not.toContain(CONTRACT_REJECTION.message)
 
     const firstRun = h.runs()[0]!
     const rows = listProviderRequests(h.store, firstRun.id).filter((r) => r.purpose === 'turn')
-    expect(rows.map((r) => r.status)).toEqual(['received', 'rejected', 'rejected', 'received'])
+    expect(rows.map((r) => r.status)).toEqual([
+      'received',
+      'rejected',
+      'rejected',
+      'received',
+      'received',
+    ])
     expect(rows.map((r) => r.diagnostic?.retry?.decision)).toEqual([
       undefined,
       'media_recheck',
       'images_removed',
+      undefined,
       undefined,
     ])
 
@@ -220,24 +228,43 @@ test('接口拒绝图片后本轮移除图片重发，同一会话之后不再�
     const readStep = listSteps(h.store, firstRun.id).find((s) => s.toolCallId === 'call_1')!
     expect(readStep.status).toBe('success')
     expect(readStep.payload).toMatchObject({ kind: 'tool_result', imagesUndelivered: true })
+    expect(firstEvents.filter((e) => e.type === 'tool.images_undelivered')).toHaveLength(1)
+
+    const notice = listSteps(h.store, firstRun.id).find(
+      (s) => s.payload?.kind === 'user' && s.payload.imagesRejected,
+    )
+    if (!notice?.content) throw new Error('缺少图片拒绝通知')
+    expect(notice.content).toContain('下一轮可重新读取')
     expect(firstEvents).toContainEqual({
       type: 'tool.images_undelivered',
       runId: firstRun.id,
+      noticeId: notice.id,
+      message: notice.content,
       stepIds: [readStep.id],
     })
-
-    // 第二轮：请求不再携带图片，读取图片直接返回。
-    const secondEvents = await h.ask('再看一次')
+    const previous = '本会话此后发往该接口的请求不携带图片。'
+    h.store.db.query('UPDATE steps SET content = ? WHERE id = ?').run(previous, notice.id)
+    reject = false
+    const secondEvents = await h.ask('再看一次', [
+      {
+        type: 'image',
+        name: 'shot.png',
+        path: 'shot.png',
+        mime: 'image/png',
+        size: PNG_1X1.length,
+      },
+    ])
     expect(finished(secondEvents)?.status).toBe('done')
-    expect(h.bodies).toHaveLength(6)
-    expect(h.bodies.slice(4).some(hasImage)).toBe(false)
+    expect(h.bodies.slice(5).map(hasImage)).toEqual([true, true])
+    expect(h.bodies[5]).not.toContain(previous)
+    expect(h.bodies[5]!.split(PNG_1X1.toString('base64'))).toHaveLength(3)
+    // 同一图片已随历史发送，再读时复用该次记录。
+    expect(h.bodies[6]).toContain('same_as')
+    expect(h.bodies[6]!.split(PNG_1X1.toString('base64'))).toHaveLength(3)
     const secondRun = h.runs()[1]!
     const reread = listSteps(h.store, secondRun.id).find((s) => s.toolCallId === 'call_2')!
-    expect(reread.status).toBe('failure')
-    expect(reread.payload).toMatchObject({
-      kind: 'tool_result',
-      outcome: { message: '接口拒绝图片输入，shot.png 未读取。' },
-    })
+    expect(reread.status).toBe('success')
+    expect(reread.payload).not.toHaveProperty('imagesUndelivered')
     expect(listProviderRequests(h.store, secondRun.id).every((r) => r.status === 'received')).toBe(
       true,
     )
@@ -274,9 +301,7 @@ test('移除图片后重发仍被拒时本轮结束并显示接口原文', async
     expect(decisions).toEqual(['media_recheck', 'images_removed', 'not_retryable'])
     // 原因不在图片：执行事实与未送达标记都不写入，继续执行时照常发送图片。
     expect(events.some((e) => e.type === 'tool.images_undelivered')).toBe(false)
-    expect(
-      conversationRejectsImages(h.store, h.runs()[0]!.conversationId, 'relay', 'claude-opus-5-5'),
-    ).toBe(false)
+    expectNoImageRejection(h)
     const readStep = listSteps(h.store, h.runs()[0]!.id).find((s) => s.toolCallId === 'call_1')!
     expect(readStep.payload).not.toHaveProperty('imagesUndelivered')
   } finally {
@@ -310,9 +335,7 @@ test('服务刷新凭据失败按暂时故障原样重发，不移除图片、�
     expect(rows.map((r) => r.status)).toEqual(['received', 'rejected', 'received'])
     expect(rows[1]!.diagnostic?.retry?.decision).toBe('resend')
     expect(events.some((e) => e.type === 'tool.images_undelivered')).toBe(false)
-    expect(
-      conversationRejectsImages(h.store, h.runs()[0]!.conversationId, 'relay', 'claude-opus-5-5'),
-    ).toBe(false)
+    expectNoImageRejection(h)
   } finally {
     await h.close()
   }
@@ -343,9 +366,7 @@ test.each([
         'not_retryable',
       )
       expect(events.some((e) => e.type === 'tool.images_undelivered')).toBe(false)
-      expect(conversationRejectsImages(h.store, run.conversationId, 'relay', OPENAI.model)).toBe(
-        false,
-      )
+      expectNoImageRejection(h)
     } finally {
       await h.close()
     }
@@ -366,6 +387,75 @@ test('明确拒绝图片后复核返回其他错误，不移图重发', async ()
     expect(finished(events)?.status).toBe('failed')
     expect(h.bodies.map(hasImage)).toEqual([false, true, true])
     expect(events.some((e) => e.type === 'tool.images_undelivered')).toBe(false)
+  } finally {
+    await h.close()
+  }
+}, 20_000)
+
+test('只有附件时拒绝提示也能送达，下一轮若仍拒绝则再次复核', async () => {
+  const h = await harness((body) =>
+    hasImage(body) ? Response.json(CONTRACT_REJECTION, { status: 400 }) : text('无法看图'),
+  )
+  try {
+    const attachment: Attachment = {
+      name: 'shot.png',
+      path: 'shot.png',
+      type: 'image',
+      mime: 'image/png',
+      size: PNG_1X1.length,
+    }
+    for (const prompt of ['核对', '重看']) {
+      const events = await h.ask(prompt, prompt === '核对' ? [attachment] : [])
+      expect(events.filter((e) => e.type === 'tool.images_undelivered')).toMatchObject([
+        { stepIds: [], message: expect.stringContaining('下一轮可重新读取') },
+      ])
+    }
+    expect(h.bodies.map(hasImage)).toEqual([true, true, false, true, true, false])
+  } finally {
+    await h.close()
+  }
+}, 20_000)
+
+test('截断图片与正常图片混合时只跳过损坏项，工具读取报错，原路径修复后可用', async () => {
+  const script = [
+    () => toolCall('damaged', 'stage.png'),
+    () => toolCall('normal'),
+    () => text('完成'),
+  ]
+  const h = await harness(() => script.shift()?.() ?? text('完成'))
+  try {
+    const bad = PNG_1X1.subarray(0, 45)
+    const path = join(h.workspaceRoot, 'stage.png')
+    await writeFile(path, bad)
+    const events = await h.ask('比较附件', [
+      { name: 'stage.png', path: 'stage.png', size: bad.length, type: 'image', mime: 'image/png' },
+      {
+        name: 'shot.png',
+        path: 'shot.png',
+        size: PNG_1X1.length,
+        type: 'image',
+        mime: 'image/png',
+      },
+    ])
+    expect(finished(events)?.status).toBe('done')
+    expect(h.bodies.map(hasImage)).toEqual([true, true, true])
+    expect(h.bodies[0]).toContain('stage.png，图片不完整或无法解码，未发送')
+    expect(h.bodies[0]).not.toContain('invalidImages')
+    expect(events.filter((e) => e.type === 'tool.images_undelivered')).toMatchObject([
+      { stepIds: [], message: '图片无法读取，未发送：stage.png' },
+    ])
+    expect(h.bodies[0]!.split(PNG_1X1.toString('base64'))).toHaveLength(2)
+    expect(h.bodies[2]!.split(PNG_1X1.toString('base64'))).toHaveLength(3)
+    const steps = listSteps(h.store, h.runs()[0]!.id)
+    expect(steps.find((s) => s.toolCallId === 'damaged')?.payload).toMatchObject({
+      outcome: { status: 'failure', errorKind: 'invalid_image' },
+    })
+    expect(steps.find((s) => s.toolCallId === 'normal')?.status).toBe('success')
+    expectNoImageRejection(h)
+    await writeFile(path, PNG_1X1)
+    const next = await h.ask('继续')
+    expect(next.some((e) => e.type === 'tool.images_undelivered')).toBe(false)
+    expect(h.bodies[3]!.split(PNG_1X1.toString('base64'))).toHaveLength(4)
   } finally {
     await h.close()
   }
@@ -508,9 +598,7 @@ test('带图片的请求被 413 拒绝时不按接口拒绝图片处理', async 
       .filter((r) => r.status === 'rejected' && r.purpose === 'turn')
       .map((r) => r.diagnostic?.retry?.decision)
     expect(decisions).toEqual(['not_retryable'])
-    expect(
-      conversationRejectsImages(h.store, h.runs()[0]!.conversationId, 'relay', 'claude-opus-5-5'),
-    ).toBe(false)
+    expectNoImageRejection(h)
   } finally {
     await h.close()
   }
@@ -552,9 +640,7 @@ test('Gemini 协议以 400 报告提示词被拦截时按拒绝结束，带图�
     ])
     expect(rows.some((r) => r.diagnostic?.retry)).toBe(false)
     expect(events.some((e) => e.type === 'tool.images_undelivered')).toBe(false)
-    expect(conversationRejectsImages(h.store, run.conversationId, 'relay', GEMINI.model)).toBe(
-      false,
-    )
+    expectNoImageRejection(h)
   } finally {
     await h.close()
   }

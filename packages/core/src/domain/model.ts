@@ -1136,7 +1136,7 @@ export type StepPayload =
       nodes?: Record<string, NodeState>
       /**
        * 结果中的图片未送达模型：包含它的请求被接口拒绝，图片随后从请求中移除。
-       * 只供界面显示；模型取得的形态由同一会话的 `imagesRejected` 执行事实决定。
+       * 只记录当次投递结果，不限制后续轮次。
        */
       imagesUndelivered?: true
     }
@@ -1187,13 +1187,12 @@ export type StepPayload =
       origin?: 'subagent' | 'workflow' | 'command'
       /**
        * 装配层提供给模型的执行事实（待办未完成、重复告警、断流后续发），不是任何参与者的发言：
-       * 界面与导出不显示，投影到历史时归入运行上下文。
+       * 投影到历史时归入运行上下文，图片未送达时在界面单独提示。
        */
       notice?: true
-      /**
-       * 执行事实是「接口拒绝了包含图片的请求」。同一会话之后发往同一接口与模型的请求不携带图片，
-       * 判据只有本字段（`store` 的 `conversationRejectsImages`）。`provider` 是配置中的接口名。
-       */
+      /** 用户附件中的图片未发送，不改变接口能力。 */
+      imageWarning?: true
+      /** 接口拒绝了包含图片的请求。仅记录该轮的处理结果。 */
       imagesRejected?: { provider: string; model: string }
       /** 接口拒绝了包含视频的请求。仅记录该轮的处理结果。 */
       videosRejected?: { provider: string; model: string }

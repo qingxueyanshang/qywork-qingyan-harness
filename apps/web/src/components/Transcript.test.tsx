@@ -24,6 +24,42 @@ import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { DEFAULT_UI_PREFERENCES } from '@qywork/core'
 import { until } from '@qywork/core/until.test-helper'
 
+test('图片投递提示与损坏文件独立显示，执行结束不随工具组折叠', async () => {
+  const { render } = await import('solid-js/web')
+  const { TranscriptRows } = await import('./transcript/TranscriptRows.tsx')
+  const host = document.createElement('div')
+  const tool = {
+    kind: 'tool',
+    text: '',
+    toolName: 'read_file',
+    status: 'success',
+    action: { head: '文件读写', verb: '读取', object: 'a.png' },
+  }
+  const message = '图片无法读取，未发送：bad.png'
+  const items = [
+    { ...tool, id: 'a' },
+    { ...tool, id: 'b' },
+    {
+      ...tool,
+      id: 'c',
+      status: 'failure',
+      outcome: { errorKind: 'invalid_image', message: '无法解码' },
+    },
+    { kind: 'imageWarning', id: 'd', text: message },
+  ]
+  const dispose = render(() => <TranscriptRows items={items as never} live={() => false} />, host)
+  try {
+    const warning = host.querySelector('.image-warning')!
+    expect(warning.textContent).toBe(message)
+    expect(warning.getAttribute('data-tip')).toBe(message)
+    expect(warning.closest('details')).toBeNull()
+    expect(host.textContent).toContain('图片无法解码，未发送')
+    expect(host.textContent).toContain('文件读写 2 次')
+  } finally {
+    dispose()
+  }
+})
+
 test('压缩提示只有原文和后置进度条，阶段变化不增加说明文字', async () => {
   const { createSignal } = await import('solid-js')
   const { render } = await import('solid-js/web')

@@ -74,7 +74,6 @@ import {
 import {
   ContentStore,
   contentPathFor,
-  conversationRejectsImages,
   getConversation,
   getRun,
   getWorkspace,
@@ -588,12 +587,6 @@ async function replay(
         }
       },
     }
-    const imagesRejected = conversationRejectsImages(
-      store,
-      cid,
-      resolved?.provider ?? conversation.provider,
-      spec.id,
-    )
     const reads = new Map<string, string>()
     const cloudRoot = resolve(workspaceRoot, '..', 'qywork-cloud')
     const makeToolContext = (id: RunId): ToolContextBase => ({
@@ -607,7 +600,6 @@ async function replay(
       ...(adapter.transmits.mediaUploadAbove !== undefined
         ? { videoUploadAbove: adapter.transmits.mediaUploadAbove }
         : {}),
-      ...(imagesRejected ? { imagesRejected: true as const } : {}),
       state: new Map(),
       signal: abort.signal,
       sink: new RuntimeSink(store, content, runId as RunId),
@@ -650,7 +642,6 @@ async function replay(
         cacheKey: `${cid}-replay-${process.env.REPLAY_TAG ?? ''}${sample}-${definition}`,
         signal: abort.signal,
         ...(bound ? { userMessageId: bound } : {}),
-        ...(imagesRejected ? { imagesRejected: true as const } : {}),
       })) {
         if (ev.type === 'run.error' && !String(ev.message).includes(STOP)) failure = ev.message
       }

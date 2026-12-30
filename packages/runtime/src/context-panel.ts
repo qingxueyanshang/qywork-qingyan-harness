@@ -59,7 +59,6 @@ import type {
 import { CLOUD_PROVIDER, emptyBreakdown, emptyOmitted, reconcileBreakdown } from '@qywork/core'
 import {
   compactionForRevision,
-  conversationRejectsImages,
   getConversation,
   latestAnchoredProviderRequest,
   latestSentProviderRequest,
@@ -367,12 +366,6 @@ async function estimateNext(
   const workspace = workspaceOf(store, conversationId)
   if (!workspace) throw new Error('本会话未找到对应的项目目录')
   const preserveAssistantReasoning = adapter.spec.chatReasoningProtocol !== 'standard'
-  const imagesRejected = conversationRejectsImages(
-    store,
-    conversationId,
-    model.providerName,
-    model.id,
-  )
   const density = runDensity(adapter)
   const p = new RuntimeCompaction({
     store,
@@ -395,7 +388,7 @@ async function estimateNext(
     { preserveAssistantReasoning },
   )
   const { messages, projected } = assembleMessages(history, (raw) => p.project(raw), {
-    caps: mediaCapabilitiesOf(adapter, { density, imagesRejected }),
+    caps: mediaCapabilitiesOf(adapter, { density }),
     replay: reasoningReplay(adapter.spec),
     envelope: head.fingerprint,
     definitions: head.definitions,

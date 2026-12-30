@@ -1,4 +1,4 @@
-/** 历史阶段：对话循环的输入历史、上下文读数的基准与接口拒绝媒体的记录。 */
+/** 历史阶段：对话循环的输入历史、上下文读数的基准与媒体缩减级别。 */
 
 import type {
   CompactionPort,
@@ -17,7 +17,6 @@ import {
 import type { Attachment, ConversationId, MessageId } from '@qywork/core'
 import { envelopeHeadTokens } from '@qywork/core'
 import {
-  conversationRejectsImages,
   getRun,
   latestMediaRecovery,
   latestSentProviderRequest,
@@ -32,14 +31,14 @@ import type { SessionState } from '../types.ts'
 import type { AskState, RunHistory } from './state.ts'
 
 /**
- * 对话循环的输入历史与接口拒绝媒体的记录。轮次启动（`buildRunHistory`）与两轮之间的读数（`nextRequestMeasure`）
+ * 对话循环的输入历史与媒体缩减级别。轮次启动（`buildRunHistory`）与两轮之间的读数（`nextRequestMeasure`）
  * 共用本函数：两处取法不同时，压缩后的读数与下一次请求的估算不一致。
  *
  * 历史 = 消息 + 由 steps 投影出的 assistant/tool 回合。只映射 `listMessages` 不够：该表只有 user 行
  * （全项目唯一的 `appendMessage` 位于建行阶段（`open-run.ts`），写入的是 `role:'user'`），因此从第二轮起模型取得的
  * 输入中只有用户消息、没有任何助手回复，跨轮次的上下文在结构上丢失。
  *
- * 仅图片拒绝记录按接口名和模型跨轮生效。音视频的发送能力在每轮开始时由适配器决定。
+ * 每轮按适配器能力发送媒体，不从历史拒绝记录推断本轮能力。
  */
 async function requestHistory(
   store: Store,
@@ -51,7 +50,6 @@ async function requestHistory(
 ): Promise<{
   preserveAssistantReasoning: boolean
   history: WireMessage[]
-  imagesRejected: boolean
   mediaRecovery: RunHistory['mediaRecovery']
 }> {
   const preserveAssistantReasoning = adapter.spec.chatReasoningProtocol !== 'standard'
@@ -71,7 +69,6 @@ async function requestHistory(
       model: adapter.spec.id,
       endpoint: diagnosticEndpoint(adapter.endpoint),
     }),
-    imagesRejected: conversationRejectsImages(store, conversationId, provider, adapter.spec.id),
   }
 }
 
@@ -90,7 +87,7 @@ export async function nextRequestMeasure(
   provider: string,
   definitions: ToolDefinitions,
 ): Promise<CompactionRunInput['measure']> {
-  const { history, imagesRejected, mediaRecovery } = await requestHistory(
+  const { history, mediaRecovery } = await requestHistory(
     store,
     workspaceRoot,
     conversationId,
@@ -100,7 +97,7 @@ export async function nextRequestMeasure(
   )
   const density = runDensity(adapter)
   const rules = {
-    caps: mediaCapabilitiesOf(adapter, { density, imagesRejected, mediaRecovery }),
+    caps: mediaCapabilitiesOf(adapter, { density, mediaRecovery }),
     replay: reasoningReplay(adapter.spec),
     envelope: latestSentProviderRequest(store, conversationId)?.cacheRouteFingerprint ?? '',
     definitions,

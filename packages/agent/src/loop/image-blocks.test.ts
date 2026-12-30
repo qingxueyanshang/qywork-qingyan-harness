@@ -714,7 +714,7 @@ describe('缩略图级的图片标记', () => {
     expect(await send()).toEqual(first)
   })
 
-  test('缩略图无法解码时仍保留原图', async () => {
+  test('只有无法解码的原图改为未发送说明，不改写历史记录', async () => {
     const message: WireMessage = {
       role: 'tool',
       toolCallId: 'c1',
@@ -729,11 +729,11 @@ describe('缩略图级的图片标记', () => {
       ],
     }
     const out = await materialize(req([message]), media(true), null)
-    expect((out.messages[0]!.content as ContentBlock[])[1]).toEqual({
-      type: 'image',
-      mimeType: 'image/png',
-      source: { kind: 'base64', data: 'QUJD' },
+    expect((out.messages[0]!.content as ContentBlock[])[1]).toMatchObject({
+      type: 'text',
+      text: expect.stringContaining('无法解码，未发送'),
     })
+    expect((message.content as ContentBlock[])[1]).toMatchObject({ source: { data: 'QUJD' } })
   })
 })
 

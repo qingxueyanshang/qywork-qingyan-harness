@@ -436,6 +436,16 @@ test('压缩收纳带图片的结果后请求中没有图片，信封带标记',
   }
 })
 
+/** 使用可解码的 PNG，尾部填充数据保持各引用的测试体积与可辨识性。 */
+const storedPng = (size: number, tag: number) => {
+  const bytes = Buffer.alloc(size, tag)
+  bytes.write(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    'base64',
+  )
+  return bytes
+}
+
 /** 正文库的替身：记录发送前读取了哪些引用。 */
 function blobSink(bodies: Map<string, Buffer>): SinkPort & { reads: string[] } {
   const reads: string[] = []
@@ -482,7 +492,7 @@ function storedShot(
 test('正文库中的工具图片：发送前只读取请求中保留的图片', async () => {
   const MB = 1024 * 1024
   const tags = ['one', 'two', 'three', 'four']
-  const bodies = new Map(tags.map((t, i) => [`rs_${t}`, Buffer.alloc(Math.round(2.8 * MB), i + 1)]))
+  const bodies = new Map(tags.map((t, i) => [`rs_${t}`, storedPng(Math.round(2.8 * MB), i + 1)]))
   const sink = blobSink(bodies)
   const adapter = capturingAdapter()
   await askOnce(
@@ -548,6 +558,30 @@ test('内置请求压缩未完成时，超限引用不替换为成功说明，�
   expect(JSON.stringify(result.content)).toContain('rs_large')
 })
 
+test('历史工具图片被截断时仅替换该项，保留前后图片和原始引用', async () => {
+  const a = storedPng(80, 1)
+  const b = storedPng(80, 2)
+  const bodies = new Map([
+    ['a', a],
+    ['cut', a.subarray(0, 45)],
+    ['b', b],
+  ])
+  const adapter = capturingAdapter()
+  const history = [
+    USER,
+    callsMessage('pr', [...bodies.keys()]),
+    ...Array.from(bodies, ([id, bytes]) => storedShot(id, 'pr', id, bytes.length)),
+  ]
+  await askOnce(adapter, persistence(), history, 'rn_damaged', undefined, blobSink(bodies))
+  expect(imagesIn(adapter.seen[0])).toEqual([a.toString('base64'), b.toString('base64')])
+  const cut = adapter.seen[0]?.messages.find((m) => m.toolCallId === 'cut')
+  expect(cut?.content).toContainEqual({
+    type: 'text',
+    text: expect.stringContaining('无法解码，未发送'),
+  })
+  expect(JSON.stringify(history[3]?.content)).toContain('"resourceId":"cut"')
+})
+
 test('正文缺失的引用替换为文字说明，不发送空图片', async () => {
   const adapter = capturingAdapter()
   await askOnce(
@@ -568,7 +602,7 @@ test('正文缺失的引用替换为文字说明，不发送空图片', async ()
  * 改为用执行器的结果生成时，长任务中每张截图的 base64 都在整个 run 期间常驻内存。
  */
 test('轮内的工具图片写入账本后以引用进入上下文，下一次请求从正文库读取', async () => {
-  const shotBytes = Buffer.alloc(3000, 9)
+  const shotBytes = storedPng(3000, 9)
   const bodies = new Map<string, Buffer>()
   const sink = blobSink(bodies)
   const persist: LoopPersistence = {

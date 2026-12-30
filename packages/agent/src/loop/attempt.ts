@@ -828,11 +828,7 @@ function hasImage(m: WireMessage): boolean {
 /**
  * ── 接口拒绝图片：移除图片后重发一次 ──
  *
- * 被拒的事实作为执行事实提供给模型，由模型决定下一步。本 run 随即停止发送图片，请求按同一装配重建，
- * 物化时图片替换为说明。
- *
- * 执行事实只追加到 transcript，重发被接口接受后才写入（`settleRejectionNotices`）：重发仍被拒说明原因不在图片，
- * 该事实不成立；写入后，其中的接口名与模型 id 是之后的 run 停止发送图片的判据（`RunInput.imagesRejected`）。
+ * 本轮随后的请求在物化时将图片替换为说明。重发被接受后才记录拒绝事件，不改变后续轮次的媒体能力。
  *
  * 最后一条 assistant 之后的工具图片从未送达模型，写入时对应 step 一并标记为未送达，供界面显示；
  * 此前已送达的图片不标记。
@@ -875,14 +871,18 @@ function* settleRejectionNotices(
   const pending = run.pendingImagesNotice
   if (!pending) return
   run.pendingImagesNotice = null
-  persist.landUserStep(input.runId, pending.seq, {
+  const noticeId = persist.landUserStep(input.runId, pending.seq, {
     text: pending.text,
     notice: true,
     imagesRejected: { provider: host.deps.providerName ?? '', model: adapter.spec.id },
   })
   const stepIds = persist.markImagesUndelivered(input.runId, pending.toolCallIds)
-  if (stepIds.length) {
-    yield { type: 'tool.images_undelivered', runId: input.runId, stepIds: stepIds as StepId[] }
+  yield {
+    type: 'tool.images_undelivered',
+    runId: input.runId,
+    noticeId: noticeId as StepId,
+    message: pending.text,
+    stepIds: stepIds as StepId[],
   }
 }
 

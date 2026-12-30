@@ -58,6 +58,7 @@ export function makePersistence(
           ...(input.attachments?.length ? { attachments: input.attachments } : {}),
           ...(input.origin ? { origin: input.origin } : {}),
           ...(input.notice ? { notice: true as const } : {}),
+          ...(input.imageWarning ? { imageWarning: true as const } : {}),
           ...(input.imagesRejected ? { imagesRejected: input.imagesRejected } : {}),
           ...(input.videosRejected ? { videosRejected: input.videosRejected } : {}),
           ...(input.audioRejected ? { audioRejected: input.audioRejected } : {}),

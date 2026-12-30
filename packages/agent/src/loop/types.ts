@@ -198,6 +198,7 @@ export interface LoopPersistence {
       attachments?: Attachment[]
       origin?: 'subagent' | 'workflow' | 'command'
       notice?: true
+      imageWarning?: true
       /** 执行事实是「接口拒绝了包含图片的请求」，见 `core` 的 `StepPayload`。 */
       imagesRejected?: { provider: string; model: string }
       /** 执行事实是「接口拒绝了包含视频的请求」，见 `core` 的 `StepPayload`。 */
@@ -462,13 +463,6 @@ export interface RunInput {
     /** 该请求的本地估算（`measuredInputTokens`）。本轮估算小于它时内容不是只追加，不与 `prompt` 比较。 */
     measured: number
   }
-  /**
-   * 本会话已有「接口拒绝了包含图片的请求」的执行事实，且接口与模型与本轮相同。
-   *
-   * 为 true 时本轮请求不携带图片，`read_file` 读取图片时直接返回。由 runtime 从会话记录推导
-   * （`store` 的 `conversationRejectsImages`）。
-   */
-  imagesRejected?: true
   /**
    * 本轮 transcript 所属的用户消息。
    *

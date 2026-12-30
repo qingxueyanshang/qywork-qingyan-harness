@@ -2986,9 +2986,43 @@ describe('重新获取会话：账本中的内容必须出现在界面上', () =
     setState({ activeConversation: 'cv_1', busyConversations: [] })
     freshView('cv_1')
     const step = toolStep()
-    stub([{ ...step, payload: { ...step.payload, imagesUndelivered: true } }], [interruptedRun])
+    const warning = {
+      ...step,
+      id: 'warn',
+      seq: 2,
+      kind: 'user',
+      content: '本轮图片未发送',
+      payload: { kind: 'user', notice: true, imagesRejected: { provider: 'relay', model: 'm' } },
+    }
+    stub(
+      [
+        { ...step, payload: { ...step.payload, imagesUndelivered: true } },
+        warning,
+        {
+          ...warning,
+          id: 'bad',
+          seq: 3,
+          content: '图片无法读取，未发送：a.png',
+          payload: { kind: 'user', notice: true, imageWarning: true },
+        },
+        {
+          ...warning,
+          id: 'hidden',
+          seq: 4,
+          content: '其他内部通知',
+          payload: { kind: 'user', notice: true },
+        },
+      ],
+      [interruptedRun],
+    )
     await reloadActiveConversation()
     expect(transcript().find((item) => item.id === 'st_1')?.imagesUndelivered).toBe(true)
+    expect(
+      transcript()
+        .filter((item) => item.kind === 'imageWarning')
+        .map((item) => item.text),
+    ).toEqual(['本轮图片未发送', '图片无法读取，未发送：a.png'])
+    expect(transcript().some((item) => item.id === 'hidden')).toBe(false)
   })
 
   /**
@@ -5012,9 +5046,16 @@ describe('工具卡按 stepId 认领实时输出', () => {
       seq: 4,
       at: 0,
       conversationId: 'cv_now',
-      event: { type: 'tool.images_undelivered', runId: 'run_1', stepIds: ['st_tool_1'] },
+      event: {
+        type: 'tool.images_undelivered',
+        runId: 'run_1',
+        stepIds: ['st_tool_1'],
+        noticeId: 'warn',
+        message: '图片未发送',
+      },
     } as never)
     expect(transcript().find((t) => t.id === 'st_tool_1')?.imagesUndelivered).toBe(true)
+    expect(transcript().at(-1)).toEqual({ id: 'warn', kind: 'imageWarning', text: '图片未发送' })
     expect(transcript().find((t) => t.id === 'st_tool_2')).not.toHaveProperty('imagesUndelivered')
   })
 

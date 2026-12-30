@@ -112,9 +112,9 @@ test('授权目录在发送时重新核对来源，发送结束或读取失败�
     }
     await expect(treeFs.read(video)).rejects.toThrow('已撤销')
     expect(await readdir(transfers)).toEqual([])
-    expect(await withAttachments(root, '检查', [image])).toBe(
-      '检查\n（附件 图.png 已不存在，跳过）',
-    )
+    expect(await withAttachments(root, '检查', [image])).toEqual([
+      { type: 'text', text: '检查\n（附件 图.png 已不存在，跳过）', invalidImages: ['图.png'] },
+    ])
     expect(treeAttachmentMeta(join(root, image.path))).toBeUndefined()
   } finally {
     mock.mockRestore()

@@ -76,6 +76,7 @@ export {
 // `softLimit` 另有一个包外消费者：面板显示的触发线必须与实际触发压缩的阈值同源
 // `transientErrorCode` 同理：摘要请求与 art 卡片请求的重试与本轮内的重发使用同一份暂时故障分类
 export { transientErrorCode } from './loop/attempt.ts'
+export { imageDecodable } from './loop/image-input.ts'
 export { AgentLoop } from './loop/index.ts'
 // `breakdownOf` 另有一个包外消费者：runtime 的消息条目重建按同一分组规则逐条估算
 // `assembleMessages` 与 `mediaCapabilitiesOf` 同理：两轮之间的压缩读数按下一轮请求的同一装配估算

@@ -23,7 +23,7 @@ import {
   ProviderError,
   reasoningReplay,
 } from '@qywork/ai'
-import type { AgentEvent, ContextOmitted } from '@qywork/core'
+import type { AgentEvent, ContextOmitted, StepId } from '@qywork/core'
 import { emptyOmitted, log, waitOrAbort } from '@qywork/core'
 import { stepStamp } from '../compaction.ts'
 import { foldsBeforeNextDecision } from '../delivery.ts'
@@ -142,6 +142,10 @@ export class AgentLoop {
   private async *turns(run: RunState): AsyncGenerator<AgentEvent, void, unknown> {
     const { input } = run
     const host = this.host
+    const current = input.history.findLast(
+      (m) => m.role === 'user' && m._messageId === input.userMessageId && !m._step,
+    )
+    if (current && !input.signal.aborted) yield* attachmentWarning(run, current.content)
     for (; ; run.requestTurn++) {
       if (input.signal.aborted) {
         run.stopReason = 'user_interrupt'
@@ -453,6 +457,36 @@ async function* injectFollowUps(
       // 与上方写入数据库的字段取值相同：两侧口径不一致时，实时事件渲染为消息气泡，刷新后渲染为执行记录。
       ...(f.origin ? { origin: f.origin } : {}),
     }
+    yield* attachmentWarning(run, f.content)
     if (f.facts) run.notify(f.facts)
+  }
+}
+
+/** 只提示新消息的投递问题，历史附件随请求再次装配时不重复提示。 */
+function* attachmentWarning(run: RunState, content: WireMessage['content']): Generator<AgentEvent> {
+  if (!Array.isArray(content)) return
+  const invalid = content.flatMap((b) => (b.type === 'text' ? (b.invalidImages ?? []) : []))
+  const reasons: string[] = []
+  if (invalid.length) reasons.push(`图片无法读取，未发送：${invalid.join('、')}`)
+  if (content.some((b) => b.type === 'image')) {
+    if (run.adapter.spec.vision === false) reasons.push('当前模型不支持图片，附件图片未发送')
+    else if (run.imagesRejected)
+      reasons.push('本轮含图请求已被拒绝，新增图片未发送，下一轮可重新读取')
+  }
+  if (!reasons.length) return
+  const text = reasons.join('；')
+  const seq = run.nextSeq()
+  const noticeId = run.persist.landUserStep(run.input.runId, seq, {
+    text,
+    notice: true,
+    imageWarning: true,
+  })
+  run.pushNotice(text, seq)
+  yield {
+    type: 'tool.images_undelivered',
+    runId: run.input.runId,
+    noticeId: noticeId as StepId,
+    message: text,
+    stepIds: [],
   }
 }

@@ -17,6 +17,7 @@ import {
   chargeVideo,
   deliveryCap,
   firstPageCap,
+  imageDecodable,
   mediaFileVersion,
   outcomeTokens,
   recordBatchSpent,
@@ -585,7 +586,7 @@ export const readFileTool: ToolSpec = withSubject(
         if (ctx.imagesRejected) {
           return {
             status: 'failure',
-            message: `接口拒绝图片输入，${displayPath(ctx.workspaceRoot, abs)} 未读取。`,
+            message: `本轮含图请求被拒绝，${displayPath(ctx.workspaceRoot, abs)} 未读取。下一轮可重新读取。`,
           }
         }
         if (info.size > MAX_IMAGE_BYTES) {
@@ -608,12 +609,18 @@ export const readFileTool: ToolSpec = withSubject(
         if (tree && raw.length > MAX_IMAGE_BYTES) {
           return { status: 'failure', message: '图片过大，上限 10 MB' }
         }
-        readHashes(ctx).set(abs, hash(decodeText(raw).text))
+        const shown = displayPath(ctx.workspaceRoot, abs)
+        if (!(await imageDecodable(raw))) {
+          return {
+            status: 'failure',
+            errorKind: 'invalid_image',
+            message: `${shown} 图片不完整或无法解码，未发送。请检查文件是否已写完。`,
+          }
+        }
         /*
          * 超出上限时才缩放，在上限内原样通过，不要读取图像后无条件重编码：
          * 一张 1440×900 的网页截图重编码后体积增大到 2.4 倍（实测，见 `image.ts`）。
          */
-        const shown = displayPath(ctx.workspaceRoot, abs)
         if (region) {
           let zoom: ZoomedImage
           try {
@@ -622,6 +629,7 @@ export const readFileTool: ToolSpec = withSubject(
             return { status: 'failure', message: `${shown} 无法解码，不能截取局部` }
           }
           const { box, source, size } = zoom
+          readHashes(ctx).set(abs, hash(decodeText(raw).text))
           chargeImage(ctx, size)
           return {
             status: 'success',
@@ -635,6 +643,7 @@ export const readFileTool: ToolSpec = withSubject(
           }
         }
         const fit = await shrinkImage(raw, mimeOf(abs))
+        readHashes(ctx).set(abs, hash(decodeText(raw).text))
         const shrunk = { data: Buffer.from(fit.bytes).toString('base64'), mime: fit.mime }
         chargeImage(ctx, imageSizeOf(fit.bytes))
         return {

@@ -46,7 +46,6 @@ import {
 import {
   appendStep,
   appendStepFileChanges,
-  conversationRejectsImages,
   failThinkingSteps,
   interruptRunningNodes,
   listSteps,
@@ -1149,9 +1148,8 @@ describe('接口拒绝图片的记录', () => {
     store.close()
   })
 
-  /** 记录按「接口名 × 模型」匹配：换用其他接口或模型后照常发送图片。 */
-  test('只对同一会话中相同的接口与模型成立', () => {
-    const { store, cv, other, newRun } = conversationWithRuns()
+  test('图片拒绝记录仅说明该轮的处理结果，历史原文不再限制后续轮次', () => {
+    const { store, cv, newRun } = conversationWithRuns()
     const run = newRun(cv.id, 'r1')
     appendStep(store, {
       runId: run.id,
@@ -1161,12 +1159,9 @@ describe('接口拒绝图片的记录', () => {
       payload: { kind: 'user', notice: true, imagesRejected: { provider: 'relay', model: 'm' } },
     })
     const notice = listSteps(store, run.id)[0]!.content
-    expect(notice).toContain('包含图片的请求被接口拒绝')
+    expect(notice).toContain('含图请求被拒，本轮不再发图')
     expect(notice).not.toContain('ECHO_MARKER_0412')
-    expect(conversationRejectsImages(store, cv.id, 'relay', 'm')).toBe(true)
-    expect(conversationRejectsImages(store, cv.id, 'official', 'm')).toBe(false)
-    expect(conversationRejectsImages(store, cv.id, 'relay', 'm2')).toBe(false)
-    expect(conversationRejectsImages(store, other.id, 'relay', 'm')).toBe(false)
+    expect(notice).toContain('下一轮可重新读取')
     store.close()
   })
 })

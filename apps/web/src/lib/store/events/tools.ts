@@ -59,8 +59,13 @@ export const toolEvents = handlers({
       const ids = new Set<string>(ev.stepIds)
       setState(
         produce((s) => {
-          for (const item of s.views[cid]?.transcript ?? []) {
+          const items = s.views[cid]?.transcript
+          if (!items) return
+          for (const item of items) {
             if (ids.has(item.id)) item.imagesUndelivered = true
+          }
+          if (!items.some((item) => item.id === ev.noticeId)) {
+            items.push({ id: ev.noticeId, kind: 'imageWarning', text: ev.message })
           }
         }),
       )

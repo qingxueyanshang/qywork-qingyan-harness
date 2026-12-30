@@ -5,7 +5,7 @@
 
 import { open, readFile, stat } from 'node:fs/promises'
 import { isAbsolute, relative, resolve } from 'node:path'
-import { audioMetaOf, isOutsideRelative, videoMetaOf } from '@qywork/agent'
+import { audioMetaOf, imageDecodable, isOutsideRelative, videoMetaOf } from '@qywork/agent'
 import { type AudioMeta, type ContentBlock, DEFAULT_DENSITY, type VideoMeta } from '@qywork/ai'
 import type { Attachment, ImageSize } from '@qywork/core'
 import { canvasFileKind, imageSizeOf, mimeOf, toPosixPath } from '@qywork/core'
@@ -37,7 +37,7 @@ async function encodedAttachment(
   mtimeMs: number,
   size: number,
   mime: string,
-): Promise<{ data: string; mime: string; note: string } | null> {
+): Promise<{ data: string; mime: string; note: string } | null | 'invalid'> {
   const key = `${path}|${mtimeMs}|${size}`
   const tree = treeFs.owns(path)
   const hit = !tree && attachmentCache.get(key)
@@ -45,6 +45,7 @@ async function encodedAttachment(
   const bytes = await (tree ? treeFs.read(path) : readFile(path)).catch(() => null)
   if (!bytes) return null
   const raw = new Uint8Array(bytes)
+  if (!(await imageDecodable(raw))) return 'invalid'
   const fit = await shrinkImage(raw, mime)
   // 缩小发送的截图写明原图尺寸：模型只取得缩小图，不说明时会把无法看清的描边、残影判为不存在。
   const note = downscaleNote(imageSizeOf(raw), imageSizeOf(fit.bytes))
@@ -141,13 +142,17 @@ export async function withAttachments(
 ): Promise<string | ContentBlock[]> {
   const blocks: ContentBlock[] = []
   const notes: string[] = []
+  const invalidImages: string[] = []
 
   for (const a of attachments) {
     const abs = isAbsolute(a.path) ? resolve(a.path) : resolve(workspaceRoot, a.path)
     const tree = treeFs.owns(abs)
+    // 附件分类可能来自浏览器的 MIME，按路径与 read_file 使用相同判据。
+    const kind = canvasFileKind(a.path)
     if (tree) {
       treeMetadata.delete(abs)
       if (isOutsideRelative(relative(workspaceRoot, abs))) {
+        if (kind === 'image') invalidImages.push(a.name)
         notes.push(`（附件 ${a.name} 不属于当前项目，跳过）`)
         continue
       }
@@ -155,6 +160,7 @@ export async function withAttachments(
     }
     const info = await (tree ? treeFs.stat(abs) : stat(abs)).catch(() => null)
     if (!info || ('kind' in info ? info.kind !== 'file' : !info.isFile())) {
+      if (kind === 'image') invalidImages.push(a.name)
       notes.push(`（附件 ${a.name} 已不存在，跳过）`)
       continue
     }
@@ -162,8 +168,6 @@ export async function withAttachments(
     // 附件路径在本会话中可由 `read_file` 读取（`readOnlyRoots`），缩小发送的截图据此截取局部放大。
     const shown = toPosixPath(tree ? relative(workspaceRoot, abs) : abs)
     const line = notes.push(`（附件 ${a.name}：${shown}）`) - 1
-    // 旧附件分类可能来自浏览器的 MIME，按路径与 read_file 使用相同判据。
-    const kind = canvasFileKind(a.path)
     if (mimeOf(a.path).startsWith('audio/')) {
       const path = toPosixPath(abs)
       const mimeType = mimeOf(path)
@@ -201,8 +205,10 @@ export async function withAttachments(
       continue
     }
     const fit = await encodedAttachment(abs, info.mtimeMs, info.size, mimeOf(a.path))
-    if (!fit) {
-      notes.push(`（附件 ${a.name} 读取失败，跳过）`)
+    if (!fit || fit === 'invalid') {
+      invalidImages.push(a.name)
+      notes[line] =
+        `（附件 ${a.name}：${shown}，${fit ? '图片不完整或无法解码' : '读取失败'}，未发送）`
       continue
     }
     if (fit.note) notes[line] = `（附件 ${a.name}：${shown}${fit.note}）`
@@ -216,7 +222,7 @@ export async function withAttachments(
 
   // 文本块放在最后：附件是该消息的上下文，先读取附件、再读取要求更符合阅读顺序。
   const body = notes.length ? [text, ...notes].join(NEWLINE) : text
-  if (blocks.length === 0) return body
-  blocks.push({ type: 'text', text: body })
+  if (!blocks.length && !invalidImages.length) return body
+  blocks.push({ type: 'text', text: body, ...(invalidImages.length ? { invalidImages } : {}) })
   return blocks
 }

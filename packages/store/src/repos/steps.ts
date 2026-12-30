@@ -368,29 +368,6 @@ export function markImagesUndelivered(store: Store, runId: RunId, toolCallIds: s
   })
 }
 
-/**
- * 会话中是否有「接口拒绝了包含图片的请求」的执行事实，且接口与模型与给定的相同
- * （user step payload 的 `imagesRejected`）。
- */
-export function conversationRejectsImages(
-  store: Store,
-  conversationId: ConversationId,
-  provider: string,
-  model: string,
-): boolean {
-  return (
-    store.db
-      .query<{ one: number }, [string, string, string]>(
-        `SELECT 1 AS one FROM steps s JOIN runs r ON r.id = s.run_id
-         WHERE r.conversation_id = ? AND s.kind = 'user'
-           AND json_extract(s.payload, '$.imagesRejected.provider') = ?
-           AND json_extract(s.payload, '$.imagesRejected.model') = ?
-         LIMIT 1`,
-      )
-      .get(conversationId, provider, model) !== null
-  )
-}
-
 export function appendTextToStep(store: Store, id: StepId, text: string): void {
   store.db.query("UPDATE steps SET content = COALESCE(content,'') || ? WHERE id = ?").run(text, id)
 }
@@ -610,7 +587,7 @@ export function listConversationCanvasTargets(
 
 /** 拒绝通知会发往后续模型，只使用本地文案，不引用接口返回的请求内容。 */
 export const MEDIA_REJECTION_NOTICE = {
-  imagesRejected: '包含图片的请求被接口拒绝。本会话此后发往该接口的请求不携带图片。',
+  imagesRejected: '含图请求被拒，本轮不再发图，下一轮可重新读取。',
   videosRejected:
     '接口拒绝视频输入。仅在该轮剩余请求中改用 read_file 按时间抽帧，下一轮可重新读取视频。',
   audioRejected:

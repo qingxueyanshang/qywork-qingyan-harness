@@ -59,7 +59,6 @@ export interface RunHistory {
   readonly compacted: ReturnType<typeof contextBasis>['compacted']
   readonly pendingFirstAfterCompaction: boolean
   readonly anchor: NonNullable<Parameters<AgentLoop['run']>[0]['anchor']> | null
-  readonly imagesRejected: boolean
   readonly mediaRecovery: Parameters<AgentLoop['run']>[0]['mediaRecovery']
   readonly previousWirePrefix: PreviousWirePrefix | null
 }

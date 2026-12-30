@@ -83,7 +83,7 @@ export interface TranscriptItem {
    * `receipt` 是子 agent / workflow 投递回来的消息。它在 wire 上与用户消息同为 user
    * 角色，只能通过 `origin` 字段区分：该字段缺失时才是用户本人输入的消息。
    */
-  kind: 'user' | 'receipt' | 'text' | 'tool' | 'thinking' | 'compaction' | 'run'
+  kind: 'user' | 'receipt' | 'text' | 'tool' | 'thinking' | 'compaction' | 'imageWarning' | 'run'
   text: string
   /**
    * kind='run' 专有：本轮的收尾读数（停止原因、实际用量与耗时）。
@@ -565,7 +565,13 @@ export function controlPhase(): 'desktop' | 'browser' | null {
   let batchId: string | undefined
   for (let i = v.transcript.length - 1; i >= 0; i--) {
     const item = v.transcript[i]!
-    if (item.kind === 'thinking' || item.kind === 'compaction' || item.kind === 'receipt') continue
+    if (
+      item.kind === 'thinking' ||
+      item.kind === 'compaction' ||
+      item.kind === 'receipt' ||
+      item.kind === 'imageWarning'
+    )
+      continue
     if (item.kind !== 'tool' || item.toolRunId !== v.runId) return null
     if (item.action?.precedesControl) continue
     if (batchId !== undefined && item.batchId !== batchId) return null

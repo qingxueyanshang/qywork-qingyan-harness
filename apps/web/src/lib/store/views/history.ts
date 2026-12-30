@@ -716,8 +716,12 @@ function stepToItems(s: Step): TranscriptItem[] {
   // 与 `message.injected` 事件中的 id 相同，因此不会短暂出现两条。
   if (s.kind === 'user') {
     const payload = s.payload?.kind === 'user' ? s.payload : undefined
-    // 执行事实是交给模型的输入，不是会话内容。
-    if (!s.content || isNoticeStep(s)) return []
+    if (!s.content) return []
+    if (isNoticeStep(s)) {
+      return payload?.imagesRejected || payload?.imageWarning
+        ? [{ id: s.id, kind: 'imageWarning', text: s.content }]
+        : []
+    }
     const origin = payload?.origin
     if (origin) return [{ id: s.id, kind: 'receipt', text: s.content, origin }]
     const files = payload?.attachments

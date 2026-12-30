@@ -888,6 +888,8 @@ describe('工具图像的生命周期', () => {
     expect(prompt).toContain(
       '图像和视频保留在后续请求中，需要时直接查看历史中的原图和视频，无需重新读取',
     )
+    expect(prompt).toContain('暂停依赖该图的修改和验收，继续独立工作')
+    expect(prompt).toContain('不得以文字识别、像素测量或其他画面代替看图验收')
     expect(prompt).toContain('普通请求不按图片的累计大小缩小历史图片')
     expect(prompt).toContain('移出后标注 images_omitted')
     expect(prompt).toContain('read_history 按工具结果中的 step_id 取回')

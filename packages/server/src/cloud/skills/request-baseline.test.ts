@@ -34,9 +34,9 @@ const PROTOCOLS: { provider: string; kind: ProviderKind; model: string }[] = [
 
 /** 期望值：各协议全部请求体按顺序以换行连接、替换占位后的 SHA-256。 */
 const EXPECTED: Record<string, string> = {
-  anthropic: '0d0187731152c3c04e6cee2033f498d977a93398922f1214299566f538fb802a',
-  chat: 'ba36da03f825f664c2ca663e8489a101a60cf867b8def205c718047db3673b82',
-  responses: '29c5c5117b07d8eb8488794ae62509229f045cd31ecd59b114ef001c309ba168',
+  anthropic: '41604cbd6ea2fe71503e8c76e0be406ec80bb42b0ae941e1deefa20317c12c68',
+  chat: '51b807cdf96740ec2036cdefa7d0b2166545ba91099ab62d69df7408f1b48e13',
+  responses: '382238837b49b4e84c10d99c9466956bb9dcca5e63056925bbacb4ef1d91c93e',
 }
 
 function sse(events: Record<string, unknown>[], named: boolean): string {
@@ -254,6 +254,7 @@ test('未提供云端技能端口时三种协议的请求体与期望值逐字�
       expect(body).toContain('操作端：未知')
       expect(body).toContain('不得放弃指定技能、改用其他方案或降低交付标准')
       expect(body).toContain('按 review 等待用户明确同意')
+      expect(body).toContain('暂停依赖该图的修改和验收')
       expect(body).toContain('须先说明原因并取得用户明确同意')
     }
     // 内部记账字段不发送；工具结果正文不含调用编号（协议字段之外）。

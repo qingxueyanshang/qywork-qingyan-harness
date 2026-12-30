@@ -39,14 +39,7 @@ export async function* driveLoop(
     run,
     userMessageId,
   } = ask
-  const {
-    anchor,
-    compacted,
-    history,
-    imagesRejected,
-    preserveAssistantReasoning,
-    previousWirePrefix,
-  } = input
+  const { anchor, compacted, history, preserveAssistantReasoning, previousWirePrefix } = input
   /*
    * 标题与 `updated_at` 刚被写入，需要广播：不广播时侧栏须等到下次重新获取才更新。
    *
@@ -132,7 +125,6 @@ export async function* driveLoop(
           pendingFirstAfterCompaction: input.pendingFirstAfterCompaction,
         }
       : {}),
-    ...(imagesRejected ? { imagesRejected: true as const } : {}),
     mediaRecovery: input.mediaRecovery,
     ...(previousWirePrefix ? { previousWirePrefix } : {}),
   })) {

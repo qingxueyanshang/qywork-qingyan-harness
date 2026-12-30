@@ -13,6 +13,7 @@ import { readFile, stat } from 'node:fs/promises'
 import {
   chargeImage,
   deliveredTokens,
+  imageDecodable,
   recordBatchSpent,
   type ToolContext,
   type ToolSpec,
@@ -87,7 +88,7 @@ export const webFetchTool: ToolSpec = {
       ctx.vision === false
         ? '当前模型不支持图片输入，请读取来源页正文。'
         : ctx.imagesRejected
-          ? '接口拒绝图片输入，请读取来源页正文。'
+          ? '本轮图片输入被拒绝，可读取来源页正文，下一轮可重新读取图片。'
           : null
     if (image && imageError) return { status: 'failure', message: imageError }
     const port = args.raw === true || image ? null : ctx.port(SearchPort)
@@ -183,6 +184,13 @@ export const webFetchTool: ToolSpec = {
       // 限制网络图片解码后的内存，防止小体积压缩数据展开为超大位图。
       if (size.width * size.height * 4 > 256 * 1024 * 1024)
         return { status: 'failure', message: '图片分辨率过高，请改用缩略图。' }
+      if (!(await imageDecodable(res.body))) {
+        return {
+          status: 'failure',
+          errorKind: 'invalid_image',
+          message: '图片不完整或无法解码，未发送。',
+        }
+      }
       const fit = await shrinkImage(res.body, mime)
       const sent = imageSizeOf(fit.bytes)
       chargeImage(ctx, sent)

@@ -108,7 +108,7 @@ export interface ToolContext {
    */
   vision: boolean | null
   /**
-   * 接口拒绝过本会话中包含图片的请求（`RunState.imagesRejected`）。为 true 时工具不读取图片字节，直接返回失败：
+   * 接口拒绝过本轮中包含图片的请求（`RunState.imagesRejected`）。为 true 时工具不读取图片字节，直接返回失败：
    * 图片发出前会被替换为说明。由 loop 按调用注入，装配方不设置。
    */
   imagesRejected?: true

@@ -207,6 +207,7 @@ const FAILURE_WORDS: Record<string, string> = {
   timeout: '超时',
   media_timeout: '超时',
   desktop_wait_timeout: '超时',
+  invalid_image: '图片无法解码，未发送',
   permission_denied: '已拒绝',
   path_out_of_workspace: '已拒绝',
   credential_path: '已拒绝',

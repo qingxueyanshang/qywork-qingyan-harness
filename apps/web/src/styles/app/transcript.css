@@ -1184,6 +1184,12 @@
   }
 }
 
+.image-warning {
+  display: block;
+  color: var(--warning);
+  font-size: var(--fs-sm);
+}
+
 /* 压缩事件：与折叠行同列、同字号，仅失败时以红色突出。
  *
  * 不要改为居中：会话流中的过程记录都左对齐于同一条竖线，居中的条目会被识别为

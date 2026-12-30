@@ -3,6 +3,7 @@ import { createMemo, createSignal, For } from 'solid-js'
 import { Dynamic } from 'solid-js/web'
 import { buildRenderItems, type RenderItem, sameRenderItem } from '../../lib/render-items.ts'
 import { isRunning, type TranscriptItem } from '../../lib/store/index.ts'
+import { tipOnLongPress } from '../Tooltip.tsx'
 import { Prose } from './Prose.tsx'
 import { RowStream } from './row-stream.ts'
 import { CompactionCard } from './status/CompactionCard.tsx'
@@ -22,6 +23,11 @@ const ROW_VIEWS: { [K in RenderItem['kind']]: Component<Extract<RenderItem, { ki
   thinking: ThinkingFold,
   tool: ToolCard,
   compaction: CompactionCard,
+  imageWarning: (props) => (
+    <output class="image-warning truncate" ref={tipOnLongPress} data-tip={props.item.text}>
+      {props.item.text}
+    </output>
+  ),
   run: RunCard,
   group: ToolGroup,
 }

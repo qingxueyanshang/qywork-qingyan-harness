@@ -4,14 +4,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AgentEvent, ConversationId } from '@qywork/core'
-import {
-  ContentStore,
-  conversationRejectsImages,
-  listProviderRequests,
-  listRuns,
-  listSteps,
-  Store,
-} from '@qywork/store'
+import { ContentStore, listProviderRequests, listRuns, listSteps, Store } from '@qywork/store'
 import { Session } from '../session.ts'
 
 const png = Buffer.from(
@@ -169,7 +162,9 @@ test('音频拒绝仅影响本轮，下一轮恢复发送历史录音和新附�
         .map((r) => r.diagnostic?.retry?.decision)
         .filter(Boolean),
     ).toEqual(['media_recheck', 'audio_removed'])
-    expect(conversationRejectsImages(store, id!, 'relay', model)).toBe(false)
+    expect(
+      listSteps(store, run.id).some((s) => s.payload?.kind === 'user' && s.payload.imagesRejected),
+    ).toBe(false)
     expect(
       listSteps(store, run.id).some((s) => s.payload?.kind === 'user' && s.payload.videosRejected),
     ).toBe(false)

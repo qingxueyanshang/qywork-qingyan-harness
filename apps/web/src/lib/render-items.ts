@@ -17,6 +17,7 @@ export type RenderItem =
   | { kind: 'thinking'; id: string; item: TranscriptItem }
   | { kind: 'tool'; id: string; item: TranscriptItem }
   | { kind: 'compaction'; id: string; item: TranscriptItem }
+  | { kind: 'imageWarning'; id: string; item: TranscriptItem }
   | { kind: 'run'; id: string; item: TranscriptItem }
   | { kind: 'group'; id: string; members: TranscriptItem[] }
 
@@ -76,7 +77,10 @@ export function buildRenderItems(transcript: TranscriptItem[], live = false): Re
     if (
       index <= lastBoundary &&
       ((item.kind === 'thinking' && (item.interrupted || !item.progressRanges?.length)) ||
-        (item.kind === 'tool' && !isDelegateCardItem(item) && !carriesPresentedImages(item)))
+        (item.kind === 'tool' &&
+          item.outcome?.errorKind !== 'invalid_image' &&
+          !isDelegateCardItem(item) &&
+          !carriesPresentedImages(item)))
     ) {
       segment.push(item)
       continue

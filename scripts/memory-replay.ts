@@ -63,7 +63,6 @@ import {
 import {
   ContentStore,
   contentPathFor,
-  conversationRejectsImages,
   getConversation,
   getRun,
   getWorkspace,
@@ -501,12 +500,6 @@ async function replay(
     },
   }
   const runId = `rn_replay_${crypto.randomUUID()}` as RunId
-  const imagesRejected = conversationRejectsImages(
-    store,
-    p.conversationId as ConversationId,
-    resolved?.provider ?? conversation.provider,
-    spec.id,
-  )
   const effort = resolved?.effort
   const makeToolContext = (id: RunId): ToolContextBase => ({
     workspaceRoot,
@@ -519,7 +512,6 @@ async function replay(
     ...(adapter.transmits.mediaUploadAbove !== undefined
       ? { videoUploadAbove: adapter.transmits.mediaUploadAbove }
       : {}),
-    ...(imagesRejected ? { imagesRejected: true as const } : {}),
     state: new Map(),
     signal: abort.signal,
     sink: new RuntimeSink(store, content, id),
@@ -543,7 +535,6 @@ async function replay(
       cacheKey: p.conversationId,
       signal: abort.signal,
       ...(bound ? { userMessageId: bound } : {}),
-      ...(imagesRejected ? { imagesRejected: true as const } : {}),
     })) {
       if (ev.type === 'run.error' && !String(ev.message).includes(STOP)) failure = ev.message
     }

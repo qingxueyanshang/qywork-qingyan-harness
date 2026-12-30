@@ -557,12 +557,13 @@ export interface ToolFinishedEvent {
 }
 
 /**
- * 这些工具 step 的结果图片未送达模型：包含它们的请求被接口拒绝，图片随后从请求中移除。
- * 与 step payload 的 `imagesUndelivered` 同时写入，刷新之后由后者还原。
+ * 图片未送达提示与关联的工具记录。只有用户附件时 stepIds 为空，提示仍由对应的执行记录还原。
  */
 export interface ToolImagesUndeliveredEvent {
   type: 'tool.images_undelivered'
   runId: RunId
+  noticeId: StepId
+  message: string
   stepIds: StepId[]
 }
 

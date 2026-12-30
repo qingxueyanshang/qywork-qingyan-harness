@@ -42,7 +42,8 @@ import { stepsToUnits } from './transcript.ts'
 
 /** 工具返回的图片字节。在请求体中直接查找该字节串，不按协议解析结构。 */
 const blobs = new ContentStore(':memory:')
-const BYTES = Buffer.from('IMGONE').toString('base64')
+const BYTES =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 
 interface Harness {
   store: Store

@@ -104,7 +104,6 @@ export {
   appendStepFileChanges,
   appendTextToStep,
   compactionForRevision,
-  conversationRejectsImages,
   failThinkingSteps,
   getConversationStep,
   interruptRunningNodes,

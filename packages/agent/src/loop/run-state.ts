@@ -176,11 +176,8 @@ export class RunState {
   carriedResends = 0
   /** 与 `carriedResends` 同时转入与清零：此前各次可重发失败的分类短语，用尽重发时写入报错。 */
   carriedCauses: string[] = []
-  /**
-   * 本 run 是否已停止发送图片。初值来自 `RunInput.imagesRejected`；本 run 内请求因图片被接口拒绝时置为 true，
-   * 之后不复位。请求物化（`mediaCapabilitiesOf`）与工具上下文（`tool-wave.ts` 的 `withStep`）都读取它。
-   */
-  imagesRejected: boolean
+  /** 仅本轮停止发送图片。请求物化与工具上下文共用此状态。 */
+  imagesRejected = false
   /** 同一会话沿用已接受的媒体缩减级别。历史压缩不重置，切换路线后从原图开始。 */
   mediaRecovery: MediaRecovery | undefined
   /** 仅本轮超限的媒体引用和读取记录。再次读取产生新的引用，不改变接口能力。 */
@@ -221,7 +218,6 @@ export class RunState {
     this.contextEstimate = input.contextEstimate
     this.lastWirePrefix = input.previousWirePrefix ?? null
     this.mediaRecovery = input.mediaRecovery
-    this.imagesRejected = input.imagesRejected === true
     this.usage = {
       inputTokens: 0,
       outputTokens: 0,

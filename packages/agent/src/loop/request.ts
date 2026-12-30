@@ -60,6 +60,7 @@ import {
   type ToolRegistry,
 } from '../registry.ts'
 import { videoMetaOf } from '../video-meta.ts'
+import { imageDecodable } from './image-input.ts'
 import { projectDeferred } from './oversized.ts'
 import { cachedImage, recompressedOf, THUMBNAIL_BYTES, thumbnailOf } from './thumbnail.ts'
 import { projectVisibleReads } from './visible-reads.ts'
@@ -1407,15 +1408,13 @@ export interface InputMediaCapabilities {
 /**
  * 本轮的媒体发送方式。媒体字节估算与发送前物化必须使用同一份，否则两处对同一段视频算出不同的字节数。
  *
- * 接口拒绝过包含图片的请求时（`imagesRejected`）不发送任何图片，包括此前已送达的：
- * 合约变化之前送达的图片仍在保留区内，同样会使请求被拒。视频同理（`videosRejected`），
- * 原生发送的范围取本轮密度（`runDensity`）。
+ * 确认拒绝后，仅在本轮剩余请求中停止发送对应媒体，包括历史中的同类内容。
  */
 export function mediaCapabilitiesOf(
   adapter: Pick<LlmAdapter, 'spec' | 'transmits'>,
   run: {
     density: TokenDensity
-    imagesRejected: boolean
+    imagesRejected?: boolean
     videosRejected?: boolean
     audioRejected?: boolean
     mediaRecovery?: MediaRecovery | undefined
@@ -1535,7 +1534,14 @@ export async function materialize(
       if (typeof m.content === 'string') return m
       const blocks = await Promise.all(
         m.content.map(async (b) => {
-          const loaded = await loadBlock(b, capabilities, sink, resolveMedia, files)
+          const loaded = await loadBlock(
+            b,
+            capabilities,
+            sink,
+            resolveMedia,
+            files,
+            !!m.videoReplay,
+          )
           return capabilities.mediaRecovery !== undefined ? recompressLoaded(b, loaded) : loaded
         }),
       )
@@ -1554,7 +1560,8 @@ export async function prepareImages(
 ): Promise<ChatRequest> {
   if (caps.image === false) return req
   const messages: WireMessage[] = []
-  const missing: { content: ContentBlock[]; index: number; block: ImageBlock }[] = []
+  const missing: { content: ContentBlock[]; index: number; block: ImageBlock; video: boolean }[] =
+    []
   // 先取出本次请求能复用的图片，再编码其余图片。即使整批超出缓存容量，也不会沿读取顺序逐张淘汰尚未使用的结果。
   for (const m of req.messages) {
     if (!Array.isArray(m.content) || !m.content.some((b) => b.type === 'image')) {
@@ -1567,12 +1574,12 @@ export async function prepareImages(
       req.signal?.throwIfAborted()
       const hit = cachedResourceImage(block, sink)
       if (hit) content[index] = hit
-      else missing.push({ content, index, block })
+      else missing.push({ content, index, block, video: !!m.videoReplay })
     }
     messages.push({ ...m, content, ...(m.videoReplay ? { videoReplayReduced: true } : {}) })
   }
-  for (const { content, index, block } of missing) {
-    const loaded = await loadBlock(block, caps, sink, resolveMedia)
+  for (const { content, index, block, video } of missing) {
+    const loaded = await loadBlock(block, caps, sink, resolveMedia, undefined, video)
     // 缺失的资源不计为压缩节省，交由原有发送路径报告。
     if (loaded.type === 'image') content[index] = await recompressLoaded(block, loaded)
     req.signal?.throwIfAborted()
@@ -1615,15 +1622,16 @@ async function loadBlock(
   sink: SinkPort | null,
   resolveMedia?: MediaPathPort | null,
   files?: AsyncDisposableStack,
+  videoFrame = false,
 ): Promise<ContentBlock> {
   if (b.type === 'text') return b
   const label = b.type === 'image' ? '图片' : b.type === 'audio' ? '音频' : '视频'
   const where = b.source.kind === 'path' ? `${label} ${b.source.path}` : label
   const note = (why: string): ContentBlock => ({ type: 'text', text: `［${where}：${why}］` })
 
-  // 接口拒绝过包含图片的请求：说明写明是接口拒绝，模型本身接受图片。
+  // 接口拒绝本轮请求不表示模型不支持图片。
   if (b.type === 'image' && capabilities.imageRejected) {
-    return note('接口拒绝图片输入，此图片未发送')
+    return note('本轮含图请求被拒绝，此图片未发送')
   }
   /*
    * 模型不接受图片：替换为文本说明，不发送图像块。
@@ -1657,18 +1665,16 @@ async function loadBlock(
     )
   }
 
-  // 缩略图级（`omitImages`）标记的图片：读取原图字节后缩小，标记不传给适配器。
-  if (b.type === 'image' && b.thumbnail) {
+  // 历史工具图片按读取时保存的字节检查，不用当前路径替换。原生视频帧与音轨按采样协议成组回放。
+  if (b.type === 'image' && (b.thumbnail || b.source.kind === 'resource')) {
     const original = await sourceBytes(b.source, sink)
     if (!original) return note('已不存在')
-    const thumb = await thumbnailOf(original, b.mimeType)
-    if (!thumb)
-      return {
-        type: 'image',
-        mimeType: b.mimeType,
-        source: { kind: 'base64', data: Buffer.from(original).toString('base64') },
-      }
-    return encodedBlock(thumb)
+    if (!videoFrame && !(await imageDecodable(original)))
+      return note('图片不完整或无法解码，未发送')
+    const thumb = b.thumbnail ? await thumbnailOf(original, b.mimeType) : null
+    return encodedBlock(
+      thumb ?? { data: Buffer.from(original).toString('base64'), mime: b.mimeType },
+    )
   }
   if (b.source.kind === 'resource') {
     const body = await sourceBytes(b.source, sink)

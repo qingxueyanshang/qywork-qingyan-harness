@@ -330,7 +330,13 @@ export type ContentBlock =
    * 用于正文在请求经过网关时才替换为另一段内容的文本块，`text` 只是该内容的标记；取值是被替换内容的
    * 文本特征计数（`textFeatures`）。工具结果经 `outcome.data.texts` 声明（`agent` 的 `textsOf`）。
    */
-  | { type: 'text'; text: string; features?: TextFeatureCounts }
+  | {
+      type: 'text'
+      text: string
+      features?: TextFeatureCounts
+      /** 附件装配失败的图片名。仅用于本次投递提示，不写入模型协议。 */
+      invalidImages?: string[]
+    }
   /**
    * `thumbnail` 只在请求装配中出现：缩略图级恢复把较早的图片标记为缩略图（`agent` 的 `omitImages`），
    * `materialize` 据此生成缩略图字节并去除该字段，适配器不会收到它。
