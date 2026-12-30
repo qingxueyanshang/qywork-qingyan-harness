@@ -16,7 +16,11 @@ import { readFileSync } from 'node:fs'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 
 beforeAll(async () => {
-  GlobalRegistrator.register({ url: 'http://localhost/' })
+  // 此处检查隔离页的地址、沙箱权限和卸载，不向本机发起页面导航。
+  GlobalRegistrator.register({
+    url: 'http://localhost/',
+    settings: { disableIframePageLoading: true },
+  })
   // 组件可能已由其他用例导入；每个新 document 均需注册 JSX 的委托事件。
   const { delegateEvents, DelegatedEvents } = await import('solid-js/web')
   delegateEvents([...DelegatedEvents])

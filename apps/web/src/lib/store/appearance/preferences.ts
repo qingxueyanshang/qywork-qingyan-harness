@@ -17,7 +17,7 @@ import { awaitingDevice, homeClient, interfaceClient, isRemoteWorkspace } from '
 import { explainApiError } from '../settings.ts'
 import { state } from '../state.ts'
 import { applyTheme, readTheme, theme } from '../theme.ts'
-import { applyFollowUpMode, followUpMode, readFollowUpMode } from '../ui.ts'
+import { applyFollowUpMode, followUpMode, readFollowUpMode, settingsPage } from '../ui.ts'
 import { applyFontScale, fontScale, readFontScale } from './font-scale.ts'
 
 export const [preferencesError, setPreferencesError] = createSignal<string | null>(null)
@@ -315,6 +315,16 @@ export function observePreferences(): () => void {
   document.addEventListener('visibilitychange', visibility)
   const interval = setInterval(refresh, REFRESH_MS)
   const dispose = createRoot((end) => {
+    // 打开通用设置时读取其他设备最近的修改，不等待下一次定时刷新。
+    createEffect(
+      on(
+        settingsPage,
+        (page) => {
+          if (page === 'general') refresh()
+        },
+        { defer: true },
+      ),
+    )
     createEffect(
       on(
         [() => state.connection === 'ready', () => (host === 'local' ? cloudState() : null)],

@@ -100,7 +100,7 @@ def execute(opts):
         entry = data['builds'].get(str(opts.build))
         require(entry and entry['state'] != 'reserved' and entry['version'] == version,
                 '缺少该版本和构建号的有效归档')
-        identity = f'{BUNDLE} {version} ({opts.build})'
+        identity = f'{BUNDLE} {signing.display_version(entry)}（构建 {opts.build}）'
         if opts.stage in MANUAL:
             require(entry['state'] == 'uploaded', '没有成功的上传记录')
             target = f'，测试组：{opts.group}' if opts.stage == 'external' else '，手动发布'

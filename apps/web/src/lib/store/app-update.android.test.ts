@@ -69,7 +69,9 @@ test('不弹出按桌面版本编写的本版说明', async () => {
 })
 
 test('同版本补丁与界面修订分别显示，跨产品版本仍提示新版本', async () => {
-  const { installedVersion, updatePresentation } = await import('./app-update.ts')
+  const { installedVersion, installationDetails, updatePresentation } = await import(
+    './app-update.ts'
+  )
   const value = {
     ...snapshot,
     currentBuild: 14,
@@ -78,15 +80,20 @@ test('同版本补丁与界面修订分别显示，跨产品版本仍提示新�
     channel: 'preview',
     kind: 'patch',
     build: 15,
+    notes: '1.0.0 · 补丁 02\n\n本次改进',
     stage: 'available',
   } as const
-  expect(installedVersion(value)).toBe('1.0.0 · 构建 14 · 界面 2')
-  expect(updatePresentation(value).text).toBe('发现补丁 15')
+  expect(installedVersion(value)).toBe('1.0.0')
+  expect(installationDetails(value)).toBe('1.0.0 · 构建 14 · 界面 2')
+  expect(updatePresentation(value).text).toBe('发现补丁 02')
+  expect(updatePresentation({ ...value, build: 90001, stage: 'ready' }).text).toBe('补丁 02 已下载')
+  expect(updatePresentation({ ...value, notes: '更新说明' }).text).toBe('发现补丁')
+  expect(updatePresentation({ ...value, notes: '1.1.0 · 补丁 02' }).text).toBe('发现补丁')
   expect(updatePresentation({ ...value, version: '1.1.0' }).text).toBe('发现新版本 1.1.0')
   expect(
     updatePresentation({ ...value, kind: 'web', availableRevision: 3, stage: 'ready' }),
   ).toMatchObject({
-    text: '界面补丁 3 已下载',
+    text: '界面补丁 02 已下载',
     label: '应用补丁',
     action: 'install',
   })

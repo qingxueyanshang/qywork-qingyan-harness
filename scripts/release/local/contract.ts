@@ -41,6 +41,8 @@ export function configuration(env: NodeJS.ProcessEnv, head: string) {
     metadata: { channel, build: Number(number), kind, notes, commit },
     compile: {
       QYWORK_UPDATE_CHANNEL: channel,
+      QYWORK_UPDATE_KIND: kind,
+      QYWORK_UPDATE_NOTES: notes,
       QYWORK_BUILD_NUMBER: number,
       QYWORK_WEB_PUBLIC_KEY: web,
       QYWORK_UPDATER_PUBLIC_KEY: pub,

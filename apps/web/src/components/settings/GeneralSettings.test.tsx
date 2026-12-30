@@ -14,6 +14,7 @@ let configStore: typeof import('./configStore.ts')
 let originalApi: typeof store.client.api
 let originalSend: typeof store.client.send
 let stored: RedactedConfig
+let verifyDevice = false
 let failNext = false
 let pendingSave: Promise<void> | undefined
 let commands: unknown[] = []
@@ -44,6 +45,8 @@ beforeAll(async () => {
   store.client.api = async <T,>(path: string, init?: RequestInit): Promise<T> => {
     if (path === '/api/models')
       return { providers: [], media: [], mediaLibrary: [], library: [] } as T
+    if (path === '/api/cloud/state')
+      return { state: 'signed_in', deviceId: 'local', verifyDevice } as T
     if (path === '/api/pairing') return { available: false, enabled: false, tunnel: null } as T
     // 「运行环境」一节在页面显示时获取检测结果（`environmentStore.ts`）。
     if (path === '/api/host/environment') return { environment: [] } as T
@@ -279,6 +282,29 @@ test('上下文压缩：三档自动压缩比例滑块与闲时自动压缩开�
   } finally {
     ui.close()
     store.client.api = api
+  }
+})
+
+test('未验证的电脑显示偏好仅保存在本机，可转到账号验证，验证后提示消失', async () => {
+  const { refreshCloudState } = await import('../../lib/store/cloud.ts')
+  const ui = await mount()
+  try {
+    verifyDevice = true
+    await refreshCloudState()
+    const action = () =>
+      [...ui.host.querySelectorAll<HTMLButtonElement>('.settings-block-head button')].find(
+        (b) => b.textContent === '仅本机 · 验证身份后同步',
+      )
+    action()!.click()
+    expect(store.accountOpen()).toBe(true)
+    expect(ui.host.querySelectorAll('.seg-item[aria-pressed="true"]')).not.toHaveLength(0)
+    verifyDevice = false
+    await refreshCloudState()
+    expect(action()).toBeUndefined()
+  } finally {
+    verifyDevice = false
+    store.setAccountOpen(false)
+    ui.close()
   }
 })
 

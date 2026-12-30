@@ -115,6 +115,34 @@ test('本人登录后只读账号，退出恢复设备记录；切换账号不�
   expect(local.preferences).toEqual(original)
 })
 
+test('电脑补验证后将调整方向导入空账号，手机改为加入队列后重新打开通用设置即更新', async () => {
+  jest.useFakeTimers()
+  account = { ...signed('a'), verifyDevice: true }
+  await cloud.refreshCloudState()
+  local = { preferences: saved, updatedAt: 3 }
+  remote = { preferences: defaults, updatedAt: 0 }
+  stop = store.observePreferences()
+  await settle()
+  expect(store.followUpMode()).toBe('steer')
+  expect(calls.map((c) => c.path)).toEqual([LOCAL])
+  account = signed('a')
+  await cloud.refreshCloudState()
+  await settle()
+  expect(puts()).toEqual([{ path: CLOUD, id: 'a', patch: saved, condition: '*' }])
+  expect(remote.preferences.followUpMode).toBe('steer')
+  remote = { preferences: { ...saved, followUpMode: 'queue' }, updatedAt: 2 }
+  jest.advanceTimersByTime(1200)
+  store.openSettings('general')
+  try {
+    await settle()
+    expect(store.followUpMode()).toBe('queue')
+    expect(local.preferences.followUpMode).toBe('steer')
+    expect(puts()).toHaveLength(1)
+  } finally {
+    store.closeSettings()
+  }
+})
+
 test('首次填充仅提交真实设备历史；并发初始化时采用先保存的一端', async () => {
   remote = { preferences: defaults, updatedAt: 0 }
   reply = (init) =>

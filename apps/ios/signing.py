@@ -107,6 +107,11 @@ def check_archive(number, team, profile, version):
     return digest[1]
 
 
+def display_version(entry):
+    version = entry['version']
+    return f"{version} · 补丁 {entry['patch']:02d}" if entry.get('patch') else version
+
+
 def archive(data, number, profile):
     builds = data['builds']
     highest = max([data['floor'], *(int(n) for n in builds)])
@@ -115,7 +120,9 @@ def archive(data, number, profile):
     require(not destination.parent.exists(), '目标归档目录已存在')
     version = product_version()
     check_toolchain()
-    entry = {'version': version, 'profile': profile, 'state': 'reserved'}
+    # 同版本首个归档为基准，后续归档的补丁序号不取自 Apple 构建号。
+    patch = sum(item['version'] == version for item in builds.values())
+    entry = {'version': version, 'patch': patch, 'profile': profile, 'state': 'reserved'}
     builds[str(number)] = entry
     # 先持久登记再启动签名；失败或中断的号码不再使用。
     save(data)
@@ -130,4 +137,4 @@ def archive(data, number, profile):
     entry['cdhash'] = check_archive(number, team, profile, version)
     entry['state'] = 'archived'
     save(data)
-    print(f'已签名并核对 {BUNDLE} {version} ({number})：{destination}。未上传。')
+    print(f'已签名并核对 {BUNDLE} {display_version(entry)}（构建 {number}）：{destination}。未上传。')

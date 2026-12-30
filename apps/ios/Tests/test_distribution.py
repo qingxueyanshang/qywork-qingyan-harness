@@ -234,6 +234,8 @@ class DistributionTests(unittest.TestCase):
             self.archive(43, None)
         self.archive(44, None)
         self.assertEqual([r['version'] for r in self.history().values()], ['2.3.4', '2.3.4', '2.3.5'])
+        self.assertEqual([signing.display_version(r) for r in self.history().values()],
+                         ['2.3.4', '2.3.4 · 补丁 01', '2.3.5'])
         self.assertFalse(any('-exportArchive' in args for args in self.commands))
 
     def test_concurrent_writer_and_reset_are_denied(self):

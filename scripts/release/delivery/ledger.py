@@ -42,6 +42,15 @@ def open_ledger(home: Path):
     return db
 
 
+def patch_number(db, system, channel, version, through=None):
+    """按登记顺序编号。原生与界面补丁共用序列，不因重新构建或更换安装序号而重排。"""
+    return db.execute(
+        """select count(*) from delivery where os=? and channel=? and version=?
+        and kind in ('patch', 'web') and (? is null or id<=?)""",
+        (system, channel, version, through, through),
+    ).fetchone()[0]
+
+
 def reserve(db, *, system, channel, kind, version, source, notes, module_key, base=None, floor=0):
     if system not in SYSTEMS or channel not in CHANNELS or kind not in ("patch", "release", "web"):
         raise ValueError("不支持的更新目标")
@@ -72,6 +81,11 @@ def reserve(db, *, system, channel, kind, version, source, notes, module_key, ba
                     "select max(revision) from delivery where os=? and build=?", (system, base)
                 ).fetchone()[0]
             )
+        if kind != "release":
+            number = patch_number(db, system, channel, version) + 1
+            notes = f"{version} · 补丁 {number:02d}\n\n{notes}"
+            if len(notes.encode()) > 16000:
+                raise ValueError("含补丁标题的更新说明超出长度限制")
         if not (0 < build <= LIMIT and 0 <= revision <= LIMIT):
             raise ValueError("构建号或修订号超出范围")
         key = db.execute(

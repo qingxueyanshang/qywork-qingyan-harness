@@ -190,8 +190,9 @@ def prepare(home, db, args):
         base=args.base,
         floor=args.floor,
     )
+    title = version if args.kind == "release" else row["notes"].splitlines()[0]
     print(
-        f"记录 {row['id']} · {row['os']} {row['channel']} {version} · 构建 {row['build']} · 界面 {row['revision']} · {commit}",
+        f"记录 {row['id']} · {row['os']} {row['channel']} {title} · 构建 {row['build']} · 界面 {row['revision']} · {commit}",
         flush=True,
     )
     if args.os == "macos" and args.kind != "web":
@@ -289,7 +290,12 @@ def main():
             for row in db.execute(
                 "select id,os,channel,kind,version,build,revision,source,notes,state,created,finished,published from delivery order by id desc"
             ):
-                print(json.dumps(dict(row), ensure_ascii=False))
+                item = dict(row)
+                if row["kind"] != "release":
+                    item["patch"] = ledger.patch_number(
+                        db, row["os"], row["channel"], row["version"], row["id"]
+                    )
+                print(json.dumps(item, ensure_ascii=False))
         elif args.kind in ("patch", "release", "web"):
             (ROOT / ".tmp").mkdir(exist_ok=True)
             prepare(home, db, args)

@@ -74,6 +74,11 @@ export default defineConfig(({ command }) => ({
   define: {
     __QYWORK_UPDATE_ENDPOINT__:
       command === 'serve' ? (process.env.QYWORK_UPDATE_ENDPOINT ?? 'null') : 'null',
+    __QYWORK_PATCH_TITLE__: JSON.stringify(
+      command === 'build' && ['patch', 'web'].includes(process.env.QYWORK_UPDATE_KIND ?? '')
+        ? (process.env.QYWORK_UPDATE_NOTES?.split(/\r?\n/, 1)[0] ?? '')
+        : '',
+    ),
     __PDFJS_DATA__: JSON.stringify(PDFJS_BASE),
   },
   plugins: [solid(), pdfjsData()],

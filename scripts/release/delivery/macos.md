@@ -20,7 +20,7 @@ bun run release:local patch preview macos --notes "$NOTES"
 bun run release:local release stable macos --notes "$NOTES"
 ```
 
-记录登记编号、构建号和提交。GitHub Actions 选择 **macOS Release → Run workflow**，选定 `master`，填写 `operation`（登记的 `patch` 或 `release`）、`build`（登记的构建号）、`channel`（`preview` 或 `stable`）、`notes`（登记时的说明）。核对本次运行的完整提交与登记一致。`build` 写入原生构建号和 `CFBundleVersion`，不改 `CFBundleShortVersionString`。失败的构建号不再使用。
+记录登记编号、构建号和提交。GitHub Actions 选择 **macOS Release → Run workflow**，选定 `master`，填写 `operation`（登记的 `patch` 或 `release`）、`build`（登记的构建号）、`channel`（`preview` 或 `stable`）、`notes`（复制 `bun run release:local history` 中本条记录的完整说明，保留自动生成的补丁标题与换行）。核对本次运行的完整提交与登记一致。`build` 写入原生构建号和 `CFBundleVersion`，不改 `CFBundleShortVersionString`。失败的构建号不再使用。
 
 ## 审核和接收
 

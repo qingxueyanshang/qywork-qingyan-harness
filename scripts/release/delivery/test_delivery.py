@@ -51,6 +51,29 @@ class Delivery(unittest.TestCase):
             self.reserve(floor=ledger.LIMIT)
         self.assertEqual(self.reserve()["build"], b["build"] + 1)
 
+    def test_public_patch_sequence(self):
+        for system in ledger.SYSTEMS:
+            with self.subTest(system=system):
+                first = self.reserve(system=system, floor=50000)
+                self.assertEqual(first["notes"], "1.1.0 · 补丁 01\n\n补丁")
+                ledger.finish(self.db, first["id"], {"latest.json": "hash"})
+                ledger.published(self.db, first["id"])
+                web = self.reserve(system=system, kind="web", base=first["build"])
+                self.assertEqual(web["notes"].splitlines()[0], "1.1.0 · 补丁 02")
+                self.assertEqual(web["revision"], 1)
+                stable = self.reserve(system=system, channel="stable")
+                self.assertEqual(stable["notes"], first["notes"])
+                third = self.reserve(system=system)
+                self.assertEqual(third["notes"].splitlines()[0], "1.1.0 · 补丁 03")
+                self.assertGreater(third["build"], stable["build"])
+                self.assertEqual(ledger.patch_number(self.db, system, "preview", "1.1.0", first["id"]), 1)
+                self.assertEqual(
+                    self.reserve(system=system, kind="release", version="1.1.1")["notes"], "补丁"
+                )
+                self.assertEqual(
+                    self.reserve(system=system, version="1.1.1")["notes"].splitlines()[0], "1.1.1 · 补丁 01"
+                )
+
     def test_bind(self):
         a = self.reserve()
         module = dict(kind="web", base=a["build"])

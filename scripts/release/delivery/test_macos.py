@@ -72,6 +72,9 @@ class MacPatch(unittest.TestCase):
             notes="补丁\n第二行",
             module_key=self.env["QYWORK_WEB_PUBLIC_KEY"],
         )
+        self.env["QYWORK_UPDATE_NOTES"] = row["notes"]
+        self.row = macos.request(self.env, row["version"], row["source"])
+        self.assertEqual(self.row["notes"].splitlines()[0], "1.2.3 · 补丁 01")
         with patch.object(subprocess, "run") as check:
             macos.collect(self.row, self.bundle, self.checksum, self.output)
             self.assertEqual(check.call_args.args[0][-1], self.update / macos.ARCHIVE)

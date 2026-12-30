@@ -4,6 +4,7 @@ import { androidHost } from '../devices/target.ts'
 import { isDesktopShell, tauriInvoke } from './shell.ts'
 
 declare const __QYWORK_UPDATE_ENDPOINT__: { base: string; token: string } | null
+declare const __QYWORK_PATCH_TITLE__: string
 
 const [snapshot, setSnapshot] = createSignal<UpdateSnapshot | null>(null)
 export const appUpdate = snapshot
@@ -76,10 +77,23 @@ export function observeAppUpdate(): () => void {
   }
 }
 
+/** 登记标题只用于显示。是否可安装仍由宿主按构建号和界面修订号判定。 */
+function patchLabel(version: string, title: string): string | null {
+  const prefix = `${version} · `
+  if (!title.startsWith(prefix)) return null
+  const label = title.slice(prefix.length)
+  return /^补丁 (?:0[1-9]|[1-9]\d+)$/.test(label) ? label : null
+}
+
 export function installedVersion(value: UpdateSnapshot): string {
+  const title = typeof __QYWORK_PATCH_TITLE__ === 'string' ? __QYWORK_PATCH_TITLE__ : ''
+  return patchLabel(value.currentVersion, title) ? title : value.currentVersion
+}
+
+export function installationDetails(value: UpdateSnapshot): string {
   const build = value.currentBuild ? ` · 构建 ${value.currentBuild}` : ''
   const revision = value.revision ? ` · 界面 ${value.revision}` : ''
-  return `${value.currentVersion}${build}${revision}`
+  return `${installedVersion(value)}${build}${revision}`
 }
 
 export function updatePresentation(value: UpdateSnapshot): {
@@ -91,11 +105,15 @@ export function updatePresentation(value: UpdateSnapshot): {
   // 安卓由系统安装，完成后应用关闭，不自动重新打开。
   const installed = androidHost ? '安装更新' : '重启并更新'
   const ready = value.mode.startsWith('source') ? '更新源码并重启' : installed
+  const sameVersion = value.version === value.currentVersion
+  const label = sameVersion
+    ? patchLabel(value.currentVersion, value.notes.split(/\r?\n/, 1)[0] ?? '')
+    : null
   const patch =
     value.kind === 'web'
-      ? `界面补丁 ${value.availableRevision}`
-      : value.kind === 'patch' && value.version === value.currentVersion
-        ? `补丁 ${value.build}`
+      ? `界面${label ?? '补丁'}`
+      : value.kind === 'patch' && sameVersion
+        ? (label ?? '补丁')
         : null
   const values: Record<UpdateSnapshot['stage'], [string, UpdateAction, string, boolean]> = {
     idle: ['尚未检查', 'check', '检查更新', false],
@@ -118,6 +136,6 @@ export function updatePresentation(value: UpdateSnapshot): {
     installing: ['正在更新…', 'install', '更新中…', true],
     error: [value.error ?? '更新失败', value.retry, '重试', false],
   }
-  const [text, action, label, disabled] = values[value.stage]
-  return { text, action, label, disabled }
+  const [text, action, button, disabled] = values[value.stage]
+  return { text, action, label: button, disabled }
 }
