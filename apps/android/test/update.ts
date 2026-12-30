@@ -16,7 +16,7 @@ import { existsSync } from 'node:fs'
 import { cp, mkdir, rm } from 'node:fs/promises'
 import { createServer, type ServerResponse } from 'node:http'
 import { join } from 'node:path'
-import { apkName, releaseVersion, versionCode } from '../scripts/apk.ts'
+import { apkName, releaseVersion } from '../scripts/apk.ts'
 import { device } from '../scripts/emulator.ts'
 import {
   type Abi,
@@ -37,10 +37,10 @@ if (web === undefined || web?.startsWith('--')) throw new Error('请指定测试
 const suffix = web ? 'patchtest' : 'update'
 const PACKAGE = `dev.qywork.android.${suffix}`
 const product = await releaseVersion()
-const baseCode = versionCode(product)
+const baseCode = 100001
+const testBuild = (version: string) => (version === product ? baseCode : baseCode + 1)
 const previewToken = 'c'.repeat(64)
-const hostVersion = (version: string) =>
-  web && versionCode(version) === baseCode + 1 ? product : version
+const hostVersion = (version: string) => (web ? product : version)
 const ACTIVITY = `${PACKAGE}/dev.qywork.android.MainActivity`
 const WORK = join(HOME, suffix)
 const ABI: Abi = 'x86_64'
@@ -100,7 +100,8 @@ async function buildHost(version: string, channel = 'preview'): Promise<void> {
   await Bun.write(script, renamed)
   await run([
     ...[gradle, '-q', '-p', project, '--project-cache-dir', join(root, 'cache')],
-    ...(web ? [`-Pqywork.build=${versionCode(version)}`, `-Pqywork.channel=${channel}`] : []),
+    `-Pqywork.build=${testBuild(version)}`,
+    ...(web ? [`-Pqywork.channel=${channel}`] : []),
     ...['--console=plain', `-Pqywork.runtime=${join(HOME, 'runtime')}`, ':app:assembleDebug'],
   ])
 }
@@ -227,12 +228,13 @@ function file(path: string, transfer: Transfer = {}): Answer {
 interface Published {
   entry?: object
   manifest?: object
+  build?: number
   transfer?: Transfer
 }
 
 /** 发布一个版本。`apk` 是该版本地址上实际提供的文件，清单中的哈希与长度缺省取自它。 */
 async function publish(version: string, apk: string, options: Published = {}): Promise<void> {
-  const build = versionCode(version)
+  const build = options.build ?? testBuild(version)
   const base = web ? `${FEED}/${build}` : `/download/v${version}`
   const path = `${base}/${apkName(hostVersion(version), ABI, 'release')}`
   const entry = {
@@ -501,11 +503,7 @@ async function rejections(next: string): Promise<void> {
       '下载地址不符',
       () => publish(next, good, { entry: { url: `https://example.com/${next}.apk` } }),
     ],
-    [
-      '版本号与版本不一致的清单',
-      '版本号与版本不一致',
-      () => publish(next, good, { manifest: { versionCode: versionCode(later) } }),
-    ],
+    ['构建号无效的清单', '构建号无效', () => publish(next, good, { manifest: { versionCode: 0 } })],
     [
       '缺少本机架构的清单',
       '缺少 x86_64 安装包',
@@ -533,7 +531,11 @@ async function rejections(next: string): Promise<void> {
         publish(next, join(ROOT, 'generated/android', apkName(await releaseVersion(), ABI, 'lab'))),
     ],
     ['其他架构的安装包', '架构与本机不符', () => publish(next, hostApk(next, 'arm64-v8a'))],
-    ['版本与清单不符的安装包', '版本与清单不符', () => publish(later, good)],
+    [
+      '版本与清单不符的安装包',
+      '版本与清单不符',
+      () => publish(later, good, { build: baseCode + 2 }),
+    ],
   ]
   if (web) {
     cases.push([
@@ -577,7 +579,7 @@ async function verifyModule(
   workspace: string,
   next: string,
 ): Promise<void> {
-  const build = versionCode(next)
+  const build = testBuild(next)
   const dir = join(root, 'preview', 'android', String(build), '1')
   const manifest = await Bun.file(join(dir, 'latest.json')).json()
   const zip = join(dir, 'web.zip')
@@ -707,6 +709,11 @@ async function main(): Promise<void> {
   if (web) {
     env.QYWORK_WEB_PUBLIC_KEY = (await Bun.file(join(web, 'pub.txt')).text()).trim()
     env.QYWORK_PREVIEW_TOKEN = previewToken
+  } else {
+    const { generateKeyPairSync } = await import('node:crypto')
+    env.QYWORK_WEB_PUBLIC_KEY = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+      .publicKey.export({ type: 'spki', format: 'der' })
+      .toString('base64')
   }
   await mkdir(SCREENSHOTS, { recursive: true })
   if (!process.argv.includes('--reuse')) {
@@ -945,7 +952,7 @@ async function main(): Promise<void> {
   await pressInstall()
   await shown('安装确认', INSTALLER)
   await tap('确认安装', CONFIRM)
-  await until('新版本安装完成', async () => (await installedBuild()) === versionCode(next), 120_000)
+  await until('新版本安装完成', async () => (await installedBuild()) === testBuild(next), 120_000)
   check('覆盖安装为新版本', true)
   await Bun.sleep(3000)
   check('安装后应用不自动打开', (await pidOf()) === '')
@@ -954,7 +961,7 @@ async function main(): Promise<void> {
   check(
     '新版本运行并清除安装包',
     updated.currentVersion === hostVersion(next) &&
-      updated.currentBuild === versionCode(next) &&
+      updated.currentBuild === testBuild(next) &&
       updated.stage === 'latest' &&
       (await downloads()).length === 0,
     updated,

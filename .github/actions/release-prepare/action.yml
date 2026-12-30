@@ -7,6 +7,9 @@ description: 校验发布来源、读取本版更新说明、写入带更新公�
 # 必须在 `bun run gate` 之前使用：缺少签名密钥时立即终止，不等门禁与编译执行完毕。
 
 inputs:
+  build:
+    description: 登记的原生构建号。
+    required: true
   updater-public-key:
     description: 更新包验签公钥，取自仓库变量 QYWORK_UPDATER_PUBLIC_KEY。
     required: true
@@ -26,7 +29,12 @@ runs:
       shell: bash
       env:
         RELEASE_REF: ${{ github.ref }}
+        BUILD: ${{ inputs.build }}
       run: |
+        if ! [[ "$BUILD" =~ ^[1-9][0-9]{0,9}$ ]] || (( BUILD > 2100000000 )); then
+          echo 'Invalid build number.' >&2
+          exit 1
+        fi
         if [ "$RELEASE_REF" != "refs/heads/master" ]; then
           echo "Releases must run from master; selected $RELEASE_REF." >&2
           exit 1
@@ -58,6 +66,7 @@ runs:
       shell: bash
       env:
         UPDATER_PUBLIC_KEY: ${{ inputs.updater-public-key }}
+        BUILD: ${{ inputs.build }}
         UPDATER_PRIVATE_KEY: ${{ inputs.updater-private-key }}
       run: |
         pubkey="$(printf '%s' "$UPDATER_PUBLIC_KEY" | tr -d '[:space:]')"
@@ -68,4 +77,8 @@ runs:
         mkdir -p .tmp
         printf '{"bundle":{"createUpdaterArtifacts":true},"plugins":{"updater":{"pubkey":"%s"}}}\n' \
           "$pubkey" > .tmp/updater-config.json
+        if [ "$RUNNER_OS" = macOS ]; then
+          jq --arg build "$BUILD" '.bundle.macOS.bundleVersion = $build' .tmp/updater-config.json > .tmp/macos-config.json
+          mv .tmp/macos-config.json .tmp/updater-config.json
+        fi
         printf 'QYWORK_UPDATER_PUBLIC_KEY=%s\n' "$pubkey" >> "$GITHUB_ENV"

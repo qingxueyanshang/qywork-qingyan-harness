@@ -158,6 +158,26 @@ def prepare(home, db, args):
     ledger.check_version(args.kind, version, baseline)
     if args.channel == "stable" and git("branch", "--show-current") != "master":
         raise ValueError("正式渠道只能使用已核验的主分支提交")
+    if getattr(args, "github", False):
+        if args.channel != "stable" or args.notes is not None:
+            raise ValueError("发行草稿仅使用正式渠道与仓库内的版本说明")
+        notes = (ROOT / ".github/release-notes" / f"v{version}.md").read_text("utf8").strip()
+        row = ledger.reserve(
+            db,
+            system=args.os,
+            channel=args.channel,
+            version=version,
+            source=commit,
+            notes=notes,
+            kind=args.kind,
+            module_key="",
+            floor=args.floor,
+            github=True,
+        )
+        print(json.dumps({"commit": commit, args.os: row["build"]}))
+        return
+    if not args.notes:
+        raise ValueError("请指定 --notes 更新说明")
     public = os.environ["QYWORK_WEB_PUBLIC_KEY"]
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import ec
@@ -271,7 +291,9 @@ def main():
         cmd = tasks.add_parser(kind)
         cmd.add_argument("channel", choices=ledger.CHANNELS)
         cmd.add_argument("os", choices=ledger.SYSTEMS)
-        cmd.add_argument("--notes", required=True)
+        cmd.add_argument("--notes", required=kind != "release")
+        if kind == "release":
+            cmd.add_argument("--github", action="store_true", help="只登记发行草稿的构建号，不签名或上传")
         cmd.add_argument("--floor", type=int, default=0, help="首次接管时指定历史最高原生构建号")
         cmd.add_argument("--base", type=int, required=kind == "web", help="界面补丁对应的原生构建号")
     tasks.add_parser("history")

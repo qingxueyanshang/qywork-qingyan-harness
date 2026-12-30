@@ -114,8 +114,8 @@ def display_version(entry):
 
 def archive(data, number, profile):
     builds = data['builds']
-    highest = max([data['floor'], *(int(n) for n in builds)])
-    require(number > highest, f'构建号必须大于历史最高值 {highest}')
+    expected = max([100_000, data['floor'], *(int(n) for n in builds)]) + 1
+    require(number == expected, f'本次归档的构建号应为 {expected}')
     destination = archive_path(number)
     require(not destination.parent.exists(), '目标归档目录已存在')
     version = product_version()

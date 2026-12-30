@@ -1,6 +1,6 @@
 # 安卓发行附件
 
-`.github/workflows/release-android.yml` 支持无参 `workflow_call` 和无参 `workflow_dispatch`，仅在本仓库 `master` 构建。统一调度通过 `jobs.<job_id>.uses: ./.github/workflows/release-android.yml` 与桌面任务并行执行，同一次运行共用提交 SHA，不重新解析分支。版本取该提交根目录的 `VERSION`，更新说明取 `.github/release-notes/v<version>.md`。工作流只读仓库，不创建、修改或发布 GitHub Release。
+`.github/workflows/release-android.yml` 的 `workflow_call` 和 `workflow_dispatch` 均要求传入本机登记的 `build` 字符串，仅在本仓库 `master` 构建。统一调度通过 `jobs.<job_id>.uses: ./.github/workflows/release-android.yml` 与桌面任务并行执行，同一次运行共用提交 SHA，不重新解析分支。版本取该提交根目录的 `VERSION`，更新说明取 `.github/release-notes/v<version>.md`。工作流只读仓库，不创建、修改或发布 GitHub Release。
 
 ## 发行环境
 
@@ -8,6 +8,7 @@
 
 | 类型 | 名称 | 内容 |
 |---|---|---|
+| Variable | `QYWORK_WEB_PUBLIC_KEY` | 登记的 P-256 界面验签公钥。 |
 | Variable | `QYWORK_ANDROID_CERT_SHA256` | 独立登记的正式签名证书 SHA-256，64 位十六进制，不含冒号。不是公钥或密钥库文件的摘要。 |
 | Secret | `QYWORK_ANDROID_KEYSTORE_BASE64` | 正式 PKCS#12 密钥库文件的 Base64 编码。 |
 | Secret | `QYWORK_ANDROID_STORE_PASSWORD` | 密钥库密码。 |
@@ -18,7 +19,7 @@
 
 ## 生成与复验
 
-从仓库根目录执行。发行构建要求 `QYWORK_ANDROID_SIGNING` 指向仓库外的正式签名属性文件，其中须有 `storeFile`、`storePassword`、`keyAlias`、`keyPassword`。三条命令均要求预设 `QYWORK_ANDROID_CERT_SHA256`，**不得从待验 APK 自动取得期望值**。
+从仓库根目录执行。发行构建要求 `QYWORK_ANDROID_SIGNING` 指向仓库外的正式签名属性文件，其中须有 `storeFile`、`storePassword`、`keyAlias`、`keyPassword`。三条命令均要求预设 `QYWORK_BUILD_NUMBER`、`QYWORK_WEB_PUBLIC_KEY` 和 `QYWORK_ANDROID_CERT_SHA256`，**不得从待验 APK 自动取得期望值**。
 
 ```sh
 bun run apps/android/scripts/build.ts --distribution
@@ -30,7 +31,7 @@ bun run apps/android/scripts/release.ts verify .tmp/android-release
 
 ## 按通道构建
 
-通过[本机构建入口](../../../scripts/release/delivery/README.md)准备分通道安装包。`build.ts --distribution`、`release.ts create` 和 `release.ts verify` 沿用上述目录与命令。未指定构建号时使用原正式发行清单。
+通过[本机构建入口](../../../scripts/release/delivery/README.md)准备分通道安装包。`build.ts --distribution`、`release.ts create` 和 `release.ts verify` 沿用上述目录与命令。未指定更新通道时生成 GitHub 发行清单。所有发行方式都须使用已登记的安装序号，不能从 `VERSION` 换算。
 
 - `QYWORK_BUILD_NUMBER` 是 1 至 2100000000 的整数，直接写入 `versionCode`。`versionName` 仍取根 `VERSION`。`QYWORK_UPDATE_CHANNEL` 为 `preview` 或 `stable`，不由包名决定。
 - `QYWORK_WEB_PUBLIC_KEY` 是 P-256 验签公钥（DER SPKI 的标准 Base64）。APK 复验同时检查通道和公钥。只有内测构建需要 `QYWORK_PREVIEW_TOKEN`，该读取凭据可从内测包中取得，内测包不能公开分发。

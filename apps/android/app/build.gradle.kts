@@ -9,9 +9,6 @@ val repository = rootDir.resolve("../..").canonicalFile
 
 // 版本号的唯一来源是仓库根的 VERSION，此处不写入任何版本字面量。
 val release = repository.resolve("VERSION").readText().trim()
-val releaseCode = release.split('.').map(String::toInt).let { (major, minor, patch) ->
-    major * 1_000_000 + minor * 1_000 + patch
-}
 
 // 显式构建号是系统安装序号，产品版本仍取 VERSION。
 val buildNumber = providers.gradleProperty("qywork.build").orNull?.let { raw ->
@@ -52,7 +49,8 @@ android {
         // Bun 的安卓构建要求 API 28。
         minSdk = 28
         targetSdk = 36
-        versionCode = buildNumber ?: releaseCode
+        // 未登记构建号的本地联调包不参与发行。
+        versionCode = buildNumber ?: 1
         versionName = release
         manifestPlaceholders["updateChannel"] = updateChannel
         buildConfigField("String", "UPDATE_CHANNEL", "\"$updateChannel\"")

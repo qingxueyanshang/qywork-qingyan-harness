@@ -56,7 +56,7 @@ class UpdateLogicTest {
         reject("<html>")
         reject(manifest { put("version", "1.2") })
         reject(manifest { put("version", "1.2.3-beta") })
-        reject(manifest { put("versionCode", 1_002_004) })
+        for (code in listOf(0, -1, 2_100_000_001)) reject(manifest { put("versionCode", code) })
         reject(manifest { put("versionCode", "1002003") })
         reject(manifest().replace("1002003", "1002003.5"))
         reject(manifest().replace("1002003", "1002003.0"))
@@ -70,14 +70,19 @@ class UpdateLogicTest {
         reject(manifest { it.put("bytes", Long.MAX_VALUE) })
     }
 
-    /** 范围与 `scripts/apk.ts` 的 `versionCode` 一致。 */
     @Test
-    fun versionCodeCoversThePublishedRange() {
-        assertEquals(4_035L, UpdateManifest.codeOf("0.4.35"))
-        assertEquals(1_234_005_006L, UpdateManifest.codeOf("1234.5.6"))
-        assertEquals(2_100_000_000L, UpdateManifest.codeOf("2100.0.0"))
-        for (version in listOf("0.0.0", "2100.0.1", "2101.0.0", "9".repeat(30) + ".0.0", "1.1000.0", "1.0.1000", "01.0.0", "1.0")) {
-            assertNull(version, UpdateManifest.codeOf(version))
+    fun productAndInstallationSequencesAreIndependent() {
+        val installed = PackageIdentity("app", 4038, "0.4.35", setOf("cert"), setOf(abi))
+        val release = UpdateManifest.parse(manifest { put("versionCode", 100001) }, origin, abi)
+        assertEquals(100001L, release.versionCode)
+        assertTrue(release.upgrades(installed))
+        assertTrue(release.copy(version = "0.4.1000").upgrades(installed))
+        assertTrue(!release.copy(version = "0.4.9").upgrades(installed))
+        assertTrue(!release.copy(versionCode = 4038).upgrades(installed))
+        assertTrue(!release.copy(version = "0.4.35").upgrades(installed))
+        assertTrue(release.copy(version = "0.4.35", channel = "preview").upgrades(installed))
+        for (version in listOf("9".repeat(30) + ".0.0", "01.0.0", "1.0")) {
+            assertNull(UpdateManifest.product(version))
         }
     }
 

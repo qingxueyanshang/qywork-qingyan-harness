@@ -67,6 +67,19 @@ export function checkDraft(releases: Release[], tag: string, sha: string) {
   return draft
 }
 
+export function registeredBuilds(raw: string, sha: string, selected: readonly System[]) {
+  const native = selected.filter((os) => os !== 'ios')
+  if (!native.length) return []
+  const builds = JSON.parse(raw || '{}')
+  if (builds?.commit !== sha) throw new Error('构建登记与当前提交不一致')
+  return native.map((os) => {
+    const build = builds[os]
+    if (!Number.isInteger(build) || build <= 0 || build > 2_100_000_000)
+      throw new Error(`${os} 缺少有效的登记构建号`)
+    return `${os}_build=${build}`
+  })
+}
+
 export function context() {
   const env = process.env
   const version = readFileSync('VERSION', 'utf8').trim()
@@ -124,8 +137,11 @@ async function stage() {
     process.env.SCOPE ?? 'auto',
     bases,
   )
+  const builds = registeredBuilds(process.env.BUILDS ?? '', sha, selected)
+  for (const item of builds) appendFileSync(outputs, `${item}\n`)
   const lines = [
     `### ${tag} · ${sha}`,
+    ...builds,
     `影响：${impacted.join('、') || '无'}`,
     `选中：${selected.join('、') || '无'}`,
     `未选中的受影响平台：${omitted.join('、') || '无'}`,

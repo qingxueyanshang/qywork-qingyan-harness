@@ -156,7 +156,10 @@ async function main(): Promise<void> {
   const version = await releaseVersion()
   const certificate = distribution ? releaseCertificate() : null
   const configured = configuredSigning(distribution)
-  const identity = buildIdentity()
+  const identity =
+    configured || process.env.QYWORK_BUILD_NUMBER || process.env.QYWORK_UPDATE_CHANNEL
+      ? buildIdentity()
+      : null
   if (
     identity?.channel === 'preview' &&
     !/^[a-f0-9]{64}$/.test(process.env.QYWORK_PREVIEW_TOKEN ?? '')

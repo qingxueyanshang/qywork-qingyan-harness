@@ -16,6 +16,10 @@ name: macOS Release
 
 on:
   workflow_call:
+    inputs:
+      build:
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       operation:
@@ -25,7 +29,8 @@ on:
         default: github-release
         required: true
       build:
-        description: 本机登记的 macOS 构建号（仅 patch 和 release）
+        description: 本机登记的 macOS 构建号
+        required: true
         type: string
       channel:
         description: 本机登记的更新渠道（仅 patch 和 release）
@@ -75,11 +80,12 @@ jobs:
         id: prepare
         uses: ./.github/actions/release-prepare
         with:
+          build: ${{ inputs.build }}
           updater-public-key: ${{ vars.QYWORK_UPDATER_PUBLIC_KEY }}
           updater-private-key: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
 
       - name: Check registered build request
-        if: inputs.operation == 'patch' || inputs.operation == 'release' || inputs.build || inputs.notes
+        if: inputs.operation == 'patch' || inputs.operation == 'release' || inputs.notes
         shell: bash
         env:
           QYWORK_UPDATE_KIND: ${{ inputs.operation }}
@@ -219,6 +225,8 @@ jobs:
         id: tauri
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
+          QYWORK_BUILD_NUMBER: ${{ inputs.build }}
+          QYWORK_WEB_PUBLIC_KEY: ${{ vars.QYWORK_WEB_PUBLIC_KEY }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -428,10 +436,8 @@ jobs:
         run: |
           if [ "$QYWORK_UPDATE_CHANNEL" = stable ]; then unset QYWORK_PREVIEW_TOKEN; fi
           bun -e 'import { configuration } from "./scripts/release/local/contract.ts"; configuration(process.env, process.env.GITHUB_SHA)'
-          jq --arg build "$QYWORK_BUILD_NUMBER" '.bundle.macOS.bundleVersion = $build' \
-            .tmp/updater-config.json > .tmp/delivery-config.json
           bun run --cwd apps/desktop tauri build --ci --target universal-apple-darwin \
-            --bundles app,dmg --config ../../.tmp/delivery-config.json -- --locked
+            --bundles app,dmg --config ../../.tmp/updater-config.json -- --locked
 
       - *architectures
       - *signature

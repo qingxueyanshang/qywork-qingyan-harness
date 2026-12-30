@@ -51,6 +51,26 @@ class Delivery(unittest.TestCase):
             self.reserve(floor=ledger.LIMIT)
         self.assertEqual(self.reserve()["build"], b["build"] + 1)
 
+    def test_independent_install_numbers(self):
+        for system in ledger.SYSTEMS:
+            with self.subTest(system=system):
+                first = self.reserve(system=system, version="0.4.35", floor=4038)
+                self.assertEqual(first["build"], 100001)
+                ledger.finish(self.db, first["id"], None)
+                draft = self.reserve(
+                    system=system, version="1.0.0", kind="release", channel="stable", github=True
+                )
+                self.assertEqual((draft["build"], draft["state"], draft["patch"]), (100002, "reserved", None))
+                patch = self.reserve(system=system, version="1.0.0")
+                self.assertEqual((patch["build"], patch["patch"]), (100003, 1))
+                major = self.reserve(system=system, version="9.1000.5", kind="release", channel="stable")
+                self.assertEqual(major["build"], 100004)
+                self.assertEqual(self.reserve(system=system, floor=2173456)["build"], 2173457)
+                self.assertEqual(self.reserve(system=system)["build"], 2173458)
+        for override in (dict(github=True), dict(floor=-1), dict(floor=1.5)):
+            with self.assertRaises(ValueError):
+                self.reserve(**override)
+
     def test_public_patch_sequence(self):
         for system in ledger.SYSTEMS:
             with self.subTest(system=system):

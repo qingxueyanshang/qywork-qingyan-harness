@@ -15,7 +15,7 @@ GitHub 令牌，直接调用仓库接口。该脚本在 `.tmp/` 下、不入库�
 
 1. 通过既有代理和凭据检查 GitHub 已公开的各平台安装包及待处理草稿。执行 `bun run release:plan` 预览本机改动；它按同一比较标签估算，不替代正式工作流对各平台最后交付的判断。
 2. 确认前一版已公开。根 `VERSION` 为唯一产品版本，执行 `bun run version:sync`，补齐 `.github/release-notes/v<版本>.md`。运行 `bun run gate`，核对跨平台检查。不要直接修改各清单、复用已公开标签或提前创建标签。
-3. 获准推送且核对主分支后，通过 `POST /actions/workflows/product-release.yml/dispatches` 调用一次，请求体 `{"ref":"master","inputs":{"scope":"auto"}}`。默认 `auto` 按改动选择受影响客户端；`all` 是全部客户端，`desktop`、`android`、`ios` 只用于已明确指定的范围。核对返回的运行和各任务的提交。所有构建使用同一提交；不再次并行触发独立工作流。
+3. 获准推送且核对主分支后，为本次构建的 Windows、Linux、macOS 和安卓逐平台执行 `bun run release:local release stable <平台> --github`，将登记输出合并为同一提交与各平台整数构建号的 JSON 字符串，作为 `inputs.builds`；仅验证 iOS 时留空。通过 `POST /actions/workflows/product-release.yml/dispatches` 调用一次，指定 `ref=master`、`inputs.scope` 及 `inputs.builds`。默认 `auto` 按改动选择受影响客户端；`all` 是全部客户端，`desktop`、`android`、`ios` 只用于已明确指定的范围。核对返回的运行和各任务的提交。所有构建使用同一提交；不再次并行触发独立工作流。
 4. 在同一份 `v<版本>` 草稿中核对安装包、附件摘要、清单地址、签名与验收结果。Windows 和 Linux 完成后先公开，不等待 macOS。安卓的两个 APK、独立清单、校验文件属于同一组，不能只发布一部分。迟到的附件在同一运行中追加到同一提交的版本，不覆盖同名异内容的包。尚未完成的任务分别跟进，不以工作流整体状态代替已验收平台。
 5. 从 `GET /releases/<id>` 保存单条原始 JSON，使用 `bun scripts/release/review.ts <草稿JSON> <已核对的完整提交> windows linux`，按实际已验收附件调整末尾的平台名。仅在退出码为零且平台、标签、更新清单及签名已核对后，才将标准输出原样作为 `PATCH /releases/<id>` 的请求体。安卓单发为 `make_latest: "false"`；有桌面端才为 `"true"`。写入前重新核对草稿状态及附件，避免将未核验的新增包同时公开。复核命令本身不发布。
 6. 官网镜像定时同步安装包，查看 `/download/versions.json` 和 `/download/<系统>/latest.json`。桌面原有统一清单 `/download/latest.json` 不能指向安卓。Windows 正式发布后核对本机安装版本，必要时按原流程执行 `bun run install:release`。安卓单发不安装桌面包。

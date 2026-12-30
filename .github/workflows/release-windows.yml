@@ -2,7 +2,15 @@ name: Windows Release
 
 on:
   workflow_call:
+    inputs:
+      build:
+        required: true
+        type: string
   workflow_dispatch:
+    inputs:
+      build:
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -29,6 +37,7 @@ jobs:
         id: prepare
         uses: ./.github/actions/release-prepare
         with:
+          build: ${{ inputs.build }}
           updater-public-key: ${{ vars.QYWORK_UPDATER_PUBLIC_KEY }}
           updater-private-key: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
 
@@ -44,6 +53,8 @@ jobs:
         id: tauri
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
+          QYWORK_BUILD_NUMBER: ${{ inputs.build }}
+          QYWORK_WEB_PUBLIC_KEY: ${{ vars.QYWORK_WEB_PUBLIC_KEY }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}

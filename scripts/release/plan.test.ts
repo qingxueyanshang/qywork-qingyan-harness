@@ -8,7 +8,7 @@ import { RELEASE_REPO } from '../update/git.ts'
 import { androidFiles, missingFiles } from './attach.ts'
 import { affected, normalize, plan, systems } from './plan.ts'
 import { publication } from './review.ts'
-import { baselines, checkDraft, type Release } from './stage.ts'
+import { baselines, checkDraft, type Release, registeredBuilds } from './stage.ts'
 
 const sha = 'a'.repeat(40)
 const android = [
@@ -185,6 +185,18 @@ test('接收安卓附件时复核内容和发布来源；相同附件不覆盖�
   }
 })
 
+test('发行草稿只传递对应提交和所选平台的安装序号，iOS 未签名验证不占号', () => {
+  const input = JSON.stringify({ commit: sha, windows: 100019, android: 100007 })
+  expect(registeredBuilds(input, sha, ['android', 'windows', 'ios'])).toEqual([
+    'android_build=100007',
+    'windows_build=100019',
+  ])
+  expect(registeredBuilds('', sha, ['ios'])).toEqual([])
+  expect(() => registeredBuilds(input, 'b'.repeat(40), ['android'])).toThrow()
+  for (const linux of [undefined, '4035.1.2', -1, 1.1, 2100000001])
+    expect(() => registeredBuilds(JSON.stringify({ commit: sha, linux }), sha, ['linux'])).toThrow()
+})
+
 test('同一提交并行调度；安卓附件依赖验签，苹果验证不继承发行凭据', () => {
   const workflow = (name: string) =>
     Bun.YAML.parse(
@@ -204,7 +216,14 @@ test('同一提交并行调度；安卓附件依赖验签，苹果验证不继�
     expect(job.needs).toBe('plan')
     const child = os === 'ios' ? 'ios.yml' : `release-${os}.yml`
     expect(job.uses).toBe(`./.github/workflows/${child}`)
-    expect(Object.keys(workflow(child).on)).toContain('workflow_call')
+    const config = workflow(child)
+    expect(Object.keys(config.on)).toContain('workflow_call')
+    if (os !== 'ios') {
+      expect(job).toMatchObject({ with: { build: `\${{ needs.plan.outputs.${os}_build }}` } })
+      expect(config.on.workflow_call).toMatchObject({
+        inputs: { build: { required: true, type: 'string' } },
+      })
+    }
   }
   expect(parent.jobs.ios!.secrets).toBeUndefined()
   expect(parent.jobs.attach!.needs).toEqual(['plan', 'android'])

@@ -25,7 +25,6 @@ import {
   releaseCertificate,
   releaseVersion,
   verifyApk,
-  versionCode,
 } from './apk.ts'
 import { ROOT, sha256 } from './toolchain.ts'
 
@@ -35,18 +34,19 @@ const sums = 'SHA256SUMS-android.txt'
 async function attachments(directory: string, version: string, certificate: string) {
   const tag = `v${version}`
   const identity = buildIdentity()
-  const notes = identity
+  const scoped = process.env.QYWORK_UPDATE_CHANNEL !== undefined
+  const notes = scoped
     ? process.env.QYWORK_UPDATE_NOTES
     : await readFile(join(ROOT, '.github/release-notes', `${tag}.md`), 'utf8')
   if (!notes?.trim()) throw new Error(`${tag} 的更新说明为空`)
   const kind = process.env.QYWORK_UPDATE_KIND
   const commit = process.env.QYWORK_UPDATE_COMMIT
-  if (identity) {
+  if (scoped) {
     if (kind !== 'patch' && kind !== 'release') throw new Error('QYWORK_UPDATE_KIND 无效')
     if (!commit || !/^[0-9a-f]{40}$/.test(commit)) throw new Error('QYWORK_UPDATE_COMMIT 无效')
     if (Buffer.byteLength(notes) > 16_000) throw new Error('更新说明过长')
   }
-  const base = identity
+  const base = scoped
     ? `https://qywork.io/download/updates/${identity.channel}/android/${identity.build}`
     : `https://github.com/${RELEASE_REPO}/releases/download/${tag}`
   const packages: Record<string, { url: string; sha256: string; bytes: number }> = {}
@@ -65,9 +65,9 @@ async function attachments(directory: string, version: string, certificate: stri
   }
   const data = {
     version,
-    versionCode: identity?.build ?? versionCode(version),
-    ...(identity ? { channel: identity.channel, build: identity.build, kind, commit } : {}),
-    notes: identity ? notes : notes.replaceAll('\r\n', '\n').trimEnd(),
+    versionCode: identity.build,
+    ...(scoped ? { channel: identity.channel, build: identity.build, kind, commit } : {}),
+    notes: scoped ? notes : notes.replaceAll('\r\n', '\n').trimEnd(),
     packages,
   }
   const json = `${JSON.stringify(data, null, 2)}\n`

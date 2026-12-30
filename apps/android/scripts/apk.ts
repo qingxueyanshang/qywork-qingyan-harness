@@ -12,20 +12,9 @@ export function apkName(version: string, abi: Abi, variant: Variant): string {
   return `qywork-${version}-android-${variant === 'lab' ? 'lab-' : ''}${abi}.apk`
 }
 
-/** 版本各段须能按 Gradle 的三位分组规则无损编码。 */
-export function versionCode(version: string): number {
-  if (stableVersion(version) !== version) throw new Error('VERSION 不应包含标签前缀')
-  const [major, minor, patch] = version.split('.').map(Number) as [number, number, number]
-  const code = major * 1_000_000 + minor * 1_000 + patch
-  if (minor >= 1000 || patch >= 1000 || code < 1 || code > 2_100_000_000) {
-    throw new Error(`无法编码安卓 versionCode：${version}`)
-  }
-  return code
-}
-
 export async function releaseVersion(): Promise<string> {
   const version = (await Bun.file(join(ROOT, 'VERSION')).text()).trim()
-  versionCode(version)
+  if (stableVersion(version) !== version) throw new Error('VERSION 不应包含标签前缀')
   return version
 }
 
@@ -57,10 +46,9 @@ export interface BuildIdentity {
   webKey: string
 }
 
-export function buildIdentity(): BuildIdentity | null {
+export function buildIdentity(): BuildIdentity {
   const raw = process.env.QYWORK_BUILD_NUMBER
   const channel = process.env.QYWORK_UPDATE_CHANNEL ?? 'stable'
-  if (!raw && channel === 'stable') return null
   if (channel !== 'stable' && channel !== 'preview') throw new Error('QYWORK_UPDATE_CHANNEL 无效')
   if (!raw || !/^[1-9]\d{0,9}$/.test(raw) || Number(raw) > 2_100_000_000) {
     throw new Error('QYWORK_BUILD_NUMBER 必须为 1 至 2100000000 的整数')
@@ -87,8 +75,8 @@ export function checkPackage(
 ): void {
   const pkg = /^package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'/m.exec(badging)
   if (pkg?.[1] !== variants[variant]) throw new Error(`APK 包名应为 ${variants[variant]}`)
-  if (pkg[2] !== String(identity?.build ?? versionCode(version)) || pkg[3] !== version) {
-    throw new Error(`APK versionCode 或 versionName 与 VERSION 不一致：${version}`)
+  if (pkg[2] !== String(identity?.build ?? 1) || pkg[3] !== version) {
+    throw new Error(`APK 构建号或产品版本与构建目标不一致：${version}`)
   }
   const channels = badging.match(/^meta-data: name='dev\.qywork\.android\.UPDATE_CHANNEL' .*$/gm)
   if (

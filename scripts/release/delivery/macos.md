@@ -1,6 +1,6 @@
 # macOS 登记构建与审核
 
-`.github/workflows/release-macos.yml` 的无参 `workflow_call` 和手动默认 `operation=github-release` 仍用于原 GitHub 发行草稿，不填写本机登记参数。以下两种独立构建只生成加密审核制品，不写入 GitHub Release、官网或更新目录：
+`.github/workflows/release-macos.yml` 的 `workflow_call` 和手动默认 `operation=github-release` 用于 GitHub 发行草稿，`build` 必须填写本机为该提交预留的 macOS 构建号。以下两种独立构建只生成加密审核制品，不写入 GitHub Release、官网或更新目录：
 
 - `operation=patch`：产品版本与当前提交包含的最高正式版本标签相同，递增本机登记的构建号。
 - `operation=release`：产品版本高于该标签，使用本机分配的新构建号。

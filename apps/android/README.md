@@ -69,7 +69,7 @@ bun run apps/android/test/update.ts --reuse             # 使用上次构建的�
 
 测试宿主使用独立包名 `dev.qywork.android.update`，版本写入 `.tmp/android/update/` 中的工程副本，不修改根 `VERSION`，也不影响其他两种包的数据。测试包缺省不检查更新，以 `--es updates <来源>` 指定清单与安装包的来源，正式包不支持该参数。内测通道的测试包只接受 `http://127.0.0.1:<端口>` 作为联调来源。
 
-`bun run apps/android/test/update.ts --web <测试目录>` 使用独立的 `dev.qywork.android.patchtest` 复验同版本覆盖安装和签名界面补丁。目录中应有测试公钥 `pub.txt` 和 `preview/android/<目标构建号>/1/` 下的 `latest.json`、`web.zip`。目标构建号为根版本按三位分组编码后加一，修订号为 1。联调使用专用测试凭据。每次运行都会重新安装相应测试宿主，不要在该宿主中保存个人数据。
+`bun run apps/android/test/update.ts --web <测试目录>` 使用独立的 `dev.qywork.android.patchtest` 复验同版本覆盖安装和签名界面补丁。目录中应有测试公钥 `pub.txt` 和 `preview/android/<目标构建号>/1/` 下的 `latest.json`、`web.zip`。联调使用独立测试序列，目标构建号为 `100002`，修订号为 1。联调使用专用测试凭据。每次运行都会重新安装相应测试宿主，不要在该宿主中保存个人数据。
 
 核对文件夹授权，同样须先运行过 `build.ts`：
 

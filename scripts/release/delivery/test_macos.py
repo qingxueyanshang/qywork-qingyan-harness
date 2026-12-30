@@ -71,6 +71,7 @@ class MacPatch(unittest.TestCase):
             source="a" * 40,
             notes="补丁\n第二行",
             module_key=self.env["QYWORK_WEB_PUBLIC_KEY"],
+            floor=int(self.env["QYWORK_BUILD_NUMBER"]) - 1,
         )
         self.env["QYWORK_UPDATE_NOTES"] = row["notes"]
         self.row = macos.request(self.env, row["version"], row["source"])

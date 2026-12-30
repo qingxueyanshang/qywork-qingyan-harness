@@ -52,7 +52,7 @@ python3 -B -m unittest discover -s apps/ios/Tests -p test_distribution.py -v
 ### 2. 单独授权签名归档
 
 - 使用一台固定 Mac 的同一受控用户，配置符合 [Apple 当前上传要求](https://developer.apple.com/news/upcoming-requirements/) 的 Xcode 和 iOS SDK（均至少 26），安装 Apple Distribution 证书及对应私钥、有效 App Store Connect 描述文件。只使用本机钥匙串和 Xcode 账号，不向仓库、工作流或命令行传递私钥和密码。团队标识为 10 位大写字母或数字，描述文件使用 UUID，应用标识固定为 `dev.qywork.ios`。真机开发测试使用开发签名，不能用分发归档代替。
-- 正式构建号使用无前导零的正整数。**首次启用**先核对所有历史归档（包括未上传的构建）、旧构建记录和 App Store Connect，在下方命令末尾仅此次追加 `--last-used "$HIGHEST_BUILD"`，确认无历史记录时才填 `0`。后续不再指定此参数。新号须大于所有已保留号码，跨版本不清零，同版本重新归档也须增加。并发操作被拒绝；签名启动前即保留号码，签名失败、中断或删除归档均不释放。
+- 正式构建号使用无前导零的正整数。**首次启用**先核对所有历史归档（包括未上传的构建）、旧构建记录和 App Store Connect，在下方命令末尾仅此次追加 `--last-used "$HIGHEST_BUILD"`，确认无历史记录时才填 `0`。后续不再指定此参数。新号从 `100001` 起，取 `100000` 和历史最高号中的较大值加一。不同产品版本及 TestFlight 与正式分发共用本平台序列，使用同一归档不另行取号。并发操作被拒绝；签名启动前即保留号码，签名失败、中断或删除归档均不释放。
 - 唯一记录目录是 `~/Library/Application Support/QyWork-iOS/dev.qywork.ios/`，由同一用户所有检出目录共用。备份 `history.json` 及所需归档。不得在不同机器或不同用户上各自发号。迁移须停用原机并完整恢复记录；记录缺失、损坏或历史最高号不确定时停止，不得从零重建。不得直接使用 Organizer 或自定义构建设置绕过登记。
 
 ```bash

@@ -6,11 +6,18 @@ import { mkdtemp, readdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { RELEASE_REPO } from '../../../scripts/update/git.ts'
-import { buildIdentity, checkPackage, checkSigner, releaseVersion, versionCode } from './apk.ts'
+import { buildIdentity, checkPackage, checkSigner, releaseVersion } from './apk.ts'
 import { release } from './release.ts'
 import * as tools from './toolchain.ts'
 
 const pin = 'ab'.repeat(32)
+const official = {
+  channel: 'stable' as const,
+  build: 100001,
+  webKey: generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+    .publicKey.export({ type: 'spki', format: 'der' })
+    .toString('base64'),
+}
 const report = `Number of signers: 1
 Signer #1 certificate DN: CN=Distribution
 Signer #1 certificate SHA-256 digest: ${pin}`
@@ -18,9 +25,9 @@ Signer #1 certificate SHA-256 digest: ${pin}`
 function badging(
   version: string,
   abi: string,
-  build = versionCode(version),
+  build = official.build,
   channel = 'stable',
-  key = 'none',
+  key = official.webKey,
 ) {
   return `package: name='dev.qywork.android' versionCode='${build}' versionName='${version}'
 meta-data: name='dev.qywork.android.UPDATE_CHANNEL' value='${channel}'
@@ -60,17 +67,13 @@ test('仅接受指定证书的单一签名，拒绝调试签名和本机测试�
   }
 })
 
-test('版本按三位分组编码，包名、版本号、架构和调试标志须与发行目标一致', () => {
-  expect(versionCode('1.23.4')).toBe(1_023_004)
-  for (const value of ['v1.2.3', '1.2.1000', '1.1000.1', '0.0.0', '2100.0.1', '1.2.3-rc']) {
-    expect(() => versionCode(value)).toThrow()
-  }
+test('产品版本和安装序号分别核对，包名、架构和调试标志须与发行目标一致', () => {
   const info = badging('1.23.4', 'arm64-v8a')
-  const check = (text: string) => checkPackage(text, 'release', 'arm64-v8a', '1.23.4')
+  const check = (text: string) => checkPackage(text, 'release', 'arm64-v8a', '1.23.4', official)
   check(info.replaceAll('\n', '\r\n'))
   for (const other of [
     info.replace('dev.qywork.android', 'dev.qywork.android.lab'),
-    info.replace('1023004', '1023003'),
+    info.replace("versionCode='100001'", "versionCode='1023004'"),
     info.replace('1.23.4', '1.23.3'),
     info.replace('arm64-v8a', 'x86_64'),
     info.replace('stable', 'preview'),
@@ -98,9 +101,19 @@ test('发行目录仅含四个文件，复验拒绝清单、摘要、APK 或文�
     if (!abi || !args.includes('badging')) throw new Error('意外的工具参数')
     return badging(version, abi)
   })
-  const env = process.env.QYWORK_ANDROID_CERT_SHA256
+  const previous = [
+    'QYWORK_ANDROID_CERT_SHA256',
+    'QYWORK_UPDATE_CHANNEL',
+    'QYWORK_BUILD_NUMBER',
+    'QYWORK_WEB_PUBLIC_KEY',
+  ].map((name) => [name, process.env[name]] as const)
   const verify = () => release(['verify', dir])
   try {
+    delete process.env.QYWORK_UPDATE_CHANNEL
+    delete process.env.QYWORK_BUILD_NUMBER
+    expect(buildIdentity).toThrow('QYWORK_BUILD_NUMBER')
+    process.env.QYWORK_BUILD_NUMBER = String(official.build)
+    process.env.QYWORK_WEB_PUBLIC_KEY = official.webKey
     process.env.QYWORK_ANDROID_CERT_SHA256 = '00'.repeat(32)
     await expect(release(['create', src, dir])).rejects.toThrow('正式证书')
     expect(existsSync(dir)).toBe(false)
@@ -113,7 +126,7 @@ test('发行目录仅含四个文件，复验拒绝清单、摘要、APK 或文�
     const file = JSON.parse(json)
     expect(Object.keys(file).sort()).toEqual(['notes', 'packages', 'version', 'versionCode'])
     expect(file.version).toBe(version)
-    expect(file.versionCode).toBe(versionCode(version))
+    expect(file.versionCode).toBe(official.build)
     expect(file.notes).toBe(
       (await readFile(join(tools.ROOT, `.github/release-notes/v${version}.md`), 'utf8'))
         .replaceAll('\r\n', '\n')
@@ -149,14 +162,16 @@ test('发行目录仅含四个文件，复验拒绝清单、摘要、APK 或文�
     await expect(verify()).rejects.toThrow('仅包含')
   } finally {
     output.mockRestore()
-    if (env === undefined) delete process.env.QYWORK_ANDROID_CERT_SHA256
-    else process.env.QYWORK_ANDROID_CERT_SHA256 = env
+    for (const [name, value] of previous) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
   }
 })
 
 test('显式构建校验通道和内置公钥，清单绑定版本、构建、说明和提交', async () => {
   const version = await releaseVersion()
-  const build = versionCode(version) + 1
+  const build = official.build + 1
   const key = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
     .publicKey.export({ type: 'spki', format: 'der' })
     .toString('base64')
@@ -230,7 +245,7 @@ test('显式构建校验通道和内置公钥，清单绑定版本、构建、�
   }
 })
 
-test('安卓发行仅接受本仓库 master 无参手动或复用调用，在同一运行中校验后暂存', async () => {
+test('安卓发行仅接受本仓库 master 的登记构建，在同一运行中校验后暂存', async () => {
   const text = await readFile(join(tools.ROOT, '.github/workflows/release-android.yml'), 'utf8')
   type Step = { uses?: string; run?: string; with?: Record<string, unknown>; if?: string }
   const workflow = Bun.YAML.parse(text) as {
@@ -238,7 +253,8 @@ test('安卓发行仅接受本仓库 master 无参手动或复用调用，在同
     permissions: unknown
     jobs: { release: { if: string; environment: string; steps: Step[] } }
   }
-  expect(workflow.on).toEqual({ workflow_dispatch: null, workflow_call: null })
+  const inputs = { build: { required: true, type: 'string' } }
+  expect(workflow.on).toMatchObject({ workflow_dispatch: { inputs }, workflow_call: { inputs } })
   expect(workflow.permissions).toEqual({ contents: 'read' })
   expect(Object.keys(workflow.jobs)).toEqual(['release'])
   const job = workflow.jobs.release

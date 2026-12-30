@@ -8,6 +8,7 @@ import sqlite3
 from pathlib import Path
 
 
+BUILD_FLOOR = 100_000
 LIMIT = 2_100_000_000
 SYSTEMS = ("windows", "linux", "android", "macos")
 CHANNELS = ("preview", "stable")
@@ -56,21 +57,26 @@ def open_ledger(home: Path):
     return db
 
 
-def reserve(db, *, system, channel, kind, version, source, notes, module_key, base=None, floor=0):
+def reserve(
+    db, *, system, channel, kind, version, source, notes, module_key, base=None, floor=0, github=False
+):
     if system not in SYSTEMS or channel not in CHANNELS or kind not in ("patch", "release", "web"):
         raise ValueError("不支持的更新目标")
     if not re.fullmatch("[0-9a-f]{40}", source) or not notes.strip() or len(notes.encode()) > 16000:
         raise ValueError("提交编号或更新说明无效")
     if (kind == "web") != (base is not None):
         raise ValueError("只有界面补丁需要指定已分发的原生构建号")
-    major, minor, patch = version_tuple(version)
+    version_tuple(version)
+    if type(floor) is not int or floor < 0:
+        raise ValueError("历史构建号下限无效")
+    if github and (kind != "release" or channel != "stable"):
+        raise ValueError("发行草稿仅接受正式发行构建")
     db.execute("begin immediate")
     try:
         if base is None:
             previous = db.execute("select max(build) from delivery where os=?", (system,)).fetchone()[0]
-            # 初始值须高于已安装的三段式旧构建号；内测与正式共用递增序列。
-            legacy = major * 1_000_000 + minor * 1000 + patch
-            build, revision = max(previous or 0, floor, legacy) + 1, 0
+            # 同一平台的全部渠道与发行方式共用安装序列，失败与仅保留的号码也计入。
+            build, revision = max(previous or 0, floor, BUILD_FLOOR) + 1, 0
         else:
             parent = db.execute(
                 """select build,module_key from delivery where os=? and channel=?
@@ -99,9 +105,21 @@ def reserve(db, *, system, channel, kind, version, source, notes, module_key, ba
         if not (0 < build <= LIMIT and 0 <= revision <= LIMIT):
             raise ValueError("构建号或修订号超出范围")
         key = db.execute(
-            """insert into delivery(os,channel,kind,version,build,revision,source,notes,module_key,patch)
-            values(?,?,?,?,?,?,?,?,?,?)""",
-            (system, channel, kind, version, build, revision, source, notes, module_key, number),
+            """insert into delivery(os,channel,kind,version,build,revision,source,notes,module_key,patch,state)
+            values(?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                system,
+                channel,
+                kind,
+                version,
+                build,
+                revision,
+                source,
+                notes,
+                module_key,
+                number,
+                "reserved" if github else "building",
+            ),
         ).lastrowid
         db.commit()
     except BaseException:

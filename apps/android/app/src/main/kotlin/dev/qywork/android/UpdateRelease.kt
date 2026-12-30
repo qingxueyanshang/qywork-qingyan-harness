@@ -20,10 +20,11 @@ data class Release(
 
     /** 安卓不允许倒退系统安装序号，产品版本也不能倒退。 */
     fun upgrades(installed: PackageIdentity): Boolean {
-        val current = installed.versionName?.let(UpdateManifest::codeOf) ?: return false
-        val target = UpdateManifest.codeOf(version) ?: return false
+        val current = installed.versionName?.let(UpdateManifest::product) ?: return false
+        val target = UpdateManifest.product(version) ?: return false
+        val order = target.indices.firstOrNull { target[it] != current[it] }
         return revision == null && versionCode > installed.versionCode &&
-            (target > current || (target == current && channel != null))
+            (if (order == null) channel != null else target[order] > current[order])
     }
 
     fun sameArtifact(other: Release?): Boolean = other != null && version == other.version &&
@@ -39,15 +40,13 @@ object UpdateManifest {
     const val MAX_VERSION_CODE = 2_100_000_000L
 
     fun root(origin: String, channel: String) = "$origin/download/updates/$channel/android"
-    private val VERSION = Regex("""(0|[1-9]\d*)\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})""")
+    private val VERSION = Regex("""(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}""")
     private val SHA256 = Regex("[0-9a-f]{64}")
 
-    /** 算法与取值范围和发行端 `scripts/apk.ts` 的 `versionCode` 相同。格式不符或超出范围时返回 `null`。 */
-    fun codeOf(version: String): Long? {
-        val (major, minor, patch) = VERSION.matchEntire(version)?.destructured ?: return null
-        // 先限制主版本号再计算，过长的数字不会溢出。
-        val high = major.toLongOrNull()?.takeIf { it <= MAX_VERSION_CODE / 1_000_000 } ?: return null
-        return (high * 1_000_000 + minor.toLong() * 1_000 + patch.toLong()).takeIf { it in 1..MAX_VERSION_CODE }
+    /** 产品版本按各段数值比较，不作为系统安装序号。 */
+    fun product(version: String): List<Long>? {
+        if (!VERSION.matches(version)) return null
+        return version.split('.').map { it.toLongOrNull() ?: return null }
     }
 
     /** 只接受整数写法。小数不取整，超出 `Long` 的数字不截断。 */
@@ -67,18 +66,17 @@ object UpdateManifest {
     fun parse(text: String, origin: String, abi: String, channel: String? = null): Release {
         val data = json(text)
         val version = data.opt("version") as? String ?: invalid("缺少版本")
-        val product = codeOf(version) ?: invalid("版本格式不符")
+        product(version) ?: invalid("版本格式不符")
+        val code = integer(data.opt("versionCode"))?.takeIf { it in 1..MAX_VERSION_CODE } ?: invalid("构建号无效")
         if (data.has("revision") || (data.has("os") && data.opt("os") != "android")) invalid("更新目标不符")
         val numbered = listOf("channel", "kind", "build").any(data::has)
-        val code = if (!numbered) {
+        if (!numbered) {
             if (channel == "preview") invalid("更新通道不符")
-            product
         } else {
             if (channel == null || data.opt("channel") != channel) invalid("更新通道不符")
             if (data.opt("kind") !in setOf("patch", "release")) invalid("更新类型不符")
-            integer(data.opt("build"))?.takeIf { it in 1..MAX_VERSION_CODE } ?: invalid("构建号无效")
+            if (integer(data.opt("build")) != code) invalid("构建号不一致")
         }
-        if (integer(data.opt("versionCode")) != code) invalid("版本号与版本不一致")
         val notes = data.opt("notes") as? String ?: invalid("缺少更新说明")
         val entry = data.optJSONObject("packages")?.optJSONObject(abi) ?: invalid("缺少 $abi 安装包")
         val feed = channel.takeIf { numbered }

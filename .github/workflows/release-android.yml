@@ -2,7 +2,15 @@ name: Android Release
 
 on:
   workflow_dispatch:
+    inputs:
+      build:
+        required: true
+        type: string
   workflow_call:
+    inputs:
+      build:
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -30,9 +38,11 @@ jobs:
       - name: Check signing configuration
         shell: pwsh
         env:
+          BUILD: ${{ inputs.build }}
           CERT_SHA256: ${{ vars.QYWORK_ANDROID_CERT_SHA256 }}
           HAS_SIGNING: ${{ secrets.QYWORK_ANDROID_KEYSTORE_BASE64 != '' && secrets.QYWORK_ANDROID_STORE_PASSWORD != '' && secrets.QYWORK_ANDROID_KEY_ALIAS != '' && secrets.QYWORK_ANDROID_KEY_PASSWORD != '' }}
         run: |
+          if ($env:BUILD -notmatch '\A[1-9][0-9]{0,9}\z' -or [long]$env:BUILD -gt 2100000000) { throw 'Invalid build number.' }
           if ($env:HAS_SIGNING -ne 'true' -or $env:CERT_SHA256 -notmatch '\A[0-9a-f]{64}\z') {
             throw 'Configure the Android signing secrets and QYWORK_ANDROID_CERT_SHA256 before releasing.'
           }
@@ -45,6 +55,15 @@ jobs:
 
       - name: Run release gate
         run: bun run gate
+
+      - name: Load registered build
+        shell: pwsh
+        env:
+          BUILD: ${{ inputs.build }}
+          WEB_KEY: ${{ vars.QYWORK_WEB_PUBLIC_KEY }}
+        run: |
+          "QYWORK_BUILD_NUMBER=$env:BUILD" >> $env:GITHUB_ENV
+          "QYWORK_WEB_PUBLIC_KEY=$env:WEB_KEY" >> $env:GITHUB_ENV
 
       - name: Build signed APKs
         shell: pwsh
