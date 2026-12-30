@@ -33,9 +33,16 @@ import {
   type PetWindowAction,
   type PetWindowState,
 } from '../../lib/pet-protocol.ts'
+import { stopReasonLabel } from '../../lib/step-view.ts'
 import { tauriEmitTo, tauriInvoke, tauriListen } from '../../lib/store/shell.ts'
-import { IconCheck, IconSpinner, IconStop, IconX } from '../Icons.tsx'
+import { IconCheck, IconPause, IconSpinner, IconStop, IconX } from '../Icons.tsx'
 import { MAIN_WINDOW, petView } from './pet-view.ts'
+
+const RESULT_LABEL = {
+  done: stopReasonLabel('completed'),
+  awaiting_user: stopReasonLabel('awaiting_user'),
+  failed: '出错',
+}
 
 /** 任务框的宽度与气泡的高度。 */
 export const BOX_W = 244
@@ -163,6 +170,11 @@ export function PetBoxContent(props: {
                       <button
                         class="petw-row-main"
                         type="button"
+                        aria-label={
+                          e().status === 'awaiting_user'
+                            ? `${e().title}，${RESULT_LABEL.awaiting_user}`
+                            : undefined
+                        }
                         onClick={() => {
                           props.open(e().conversationId)
                         }}
@@ -174,6 +186,9 @@ export function PetBoxContent(props: {
                             </Match>
                             <Match when={e().status === 'done'}>
                               <IconCheck size={13} />
+                            </Match>
+                            <Match when={e().status === 'awaiting_user'}>
+                              <IconPause size={13} />
                             </Match>
                           </Switch>
                         </span>
@@ -203,9 +218,7 @@ export function PetBoxContent(props: {
                 onClick={() => props.open(b().conversationId)}
               >
                 <span class="petw-title">{b().title}</span>
-                <span class="petw-bubble-state" classList={{ failed: b().outcome === 'failed' }}>
-                  {b().outcome === 'done' ? '已完成' : '出错'}
-                </span>
+                <span class={`petw-bubble-state ${b().outcome}`}>{RESULT_LABEL[b().outcome]}</span>
               </button>
             )}
           </Match>

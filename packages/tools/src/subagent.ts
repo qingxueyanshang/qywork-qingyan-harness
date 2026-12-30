@@ -28,6 +28,7 @@ import { idArg } from './args.ts'
 const STATUS_LABEL: Record<SubagentSummary['status'], string> = {
   running: '执行中',
   idle: '空闲',
+  awaiting_user: '等待用户回复',
   failed: '上次未成功',
 }
 

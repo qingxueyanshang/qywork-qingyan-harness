@@ -1241,7 +1241,7 @@
  */
 .run-strip {
   display: grid;
-  grid-template-columns: 56px minmax(0, max-content);
+  grid-template-columns: 56px minmax(0, 1fr);
   align-items: center;
   column-gap: 7px;
   min-height: 16px;
@@ -1434,7 +1434,7 @@
   }
 }
 
-/* 读数在单行内按原顺序排列，不换行；空间不足时末尾的状态文字以省略号截断。 */
+/* 状态始终在数值右侧。面板可窄于视口，所有宽度下均只允许数值区横向滚动。 */
 .run-readout {
   display: inline-flex;
   align-items: center;
@@ -1444,12 +1444,13 @@
   overflow: hidden;
 }
 .run-values {
-  display: contents;
+  display: flex;
+  gap: inherit;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 .run-metric {
-  flex: 0 0 auto;
-  max-width: 100%;
-  min-width: 0;
+  flex: none;
 }
 /* 耗时按 ch 预留宽度：配合固定一位小数与 tabular-nums，秒数变化时右侧读数不移位。
    5.5ch 容纳到「999.9s」（实测 5.2ch）；按「99.9s」预留时，满 100 秒后右侧读数右移约 0.7ch。 */
@@ -1460,42 +1461,25 @@
   color: var(--text-secondary);
   font-weight: 600;
 }
-/* 运行中该项显示当前动作，执行完毕后同一位置改由 `.run-reason` 显示停止原因。
-   空间不足时由它收缩并省略：其余读数是数值，截断后失去意义。 */
-.run-live {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-tertiary);
-}
-/* 状态始终排在读数右侧。窄屏只滚动超宽的数值，保留短状态的完整宽度。 */
 @media (max-width: 820px) {
-  .run-readout:has(.run-live) {
+  .run-readout:has(.run-live, .run-reason) {
     gap: 4px;
   }
-  .run-values:has(+ .run-live) {
-    display: flex;
-    gap: inherit;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-  .run-live {
-    min-width: 5em;
-  }
 }
-/* 非正常停止的原因使用警告色。它比其他读数重要，但排在末位（见 RunStatusBar）：
-   排在最前会使后续读数整体右移，出错轮次与正常轮次的读数不再对齐。
-   不加粗：读数条其余各项为常规字重，单独加粗会被识别为标题；突出效果由颜色提供。 */
+.run-live,
 .run-reason {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.run-live {
+  min-width: 5em;
+  color: var(--text-tertiary);
+}
+/* 短原因按原宽显示，长原因至少为耗时和间距保留 5em。 */
+.run-reason {
+  flex: none;
+  max-width: calc(100% - 5em);
   color: var(--warning);
 }
 
@@ -1617,9 +1601,7 @@
   margin-inline: 0;
   justify-content: center;
 }
-/* 节点：点击后打开对应的子会话。状态只用底色与边框表示，不加图标：一排小图标
-   会被识别为一排开关，而每个节点只有打开这一个动作。
-   外部 CLI 节点没有子会话，设为 disabled。 */
+/* 节点只保留打开子会话或输出页的操作，等待回复时次行显示状态与耗时。 */
 .wf-node {
   display: flex;
   flex-direction: column;
@@ -1664,8 +1646,16 @@
   border-color: var(--danger);
   color: var(--danger);
 }
+.wf-node.awaiting_user,
 .wf-node.interrupted {
   border-color: var(--warning);
+  color: var(--warning);
+}
+.wf-node.awaiting_user .wf-node-who {
+  flex-wrap: wrap;
+  gap: 0 var(--s-1);
+}
+.wf-node.awaiting_user .wf-node-task {
   color: var(--warning);
 }
 /* 等待执行的节点降低亮度：它们用于展示全貌，不是当前焦点。 */

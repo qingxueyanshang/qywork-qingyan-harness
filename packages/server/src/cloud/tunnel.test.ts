@@ -304,6 +304,16 @@ describe('隧道客户端', () => {
     expect(c.status).toEqual({ state: 'online' })
   })
 
+  test('等待用户回复与完成共用通知帧，只区分事件类型', async () => {
+    const c = start()
+    await until(() => c.status.state === 'online')
+    const base = { type: 'notify', conversationId: 'cv_1', title: '整理报表' } as const
+    c.notify('run.awaiting_user', base.conversationId, base.title)
+    c.notify('run.finished', base.conversationId, base.title)
+    expect(await cloud.control('notify')).toEqual({ ...base, event: 'run.awaiting_user' })
+    expect(await cloud.control('notify')).toEqual({ ...base, event: 'run.finished' })
+  })
+
   test('HTTP 请求转发给本机：路径、请求头与大于窗口的请求体原样送达；响应字节不解压；重定向原样返回', async () => {
     const c = start()
     await until(() => c.status.state === 'online')

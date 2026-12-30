@@ -1031,6 +1031,7 @@ export type NodePhase =
   | 'waiting'
   | 'queued'
   | 'working'
+  | 'awaiting_user'
   | 'done'
   | 'failed'
   | 'skipped'

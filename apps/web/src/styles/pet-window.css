@@ -147,6 +147,9 @@
   flex: none;
   color: var(--success);
 }
+.petw-bubble-state.awaiting_user {
+  color: var(--warning);
+}
 .petw-bubble-state.failed {
   color: var(--danger);
 }
@@ -200,6 +203,9 @@
 }
 .petw-row-icon.done {
   color: var(--success);
+}
+.petw-row-icon.awaiting_user {
+  color: var(--warning);
 }
 .petw-row-icon.failed {
   color: var(--danger);

@@ -127,6 +127,43 @@ function textTurn(text: string): string {
 
 const say = (text: string) => () => new Response(textTurn(text), { headers: SSE_HEADERS })
 
+function submitTodo(todo: Record<string, string>) {
+  return () =>
+    new Response(
+      sse([
+        { type: 'response.created', response: { id: 'resp_todo' } },
+        {
+          type: 'response.output_item.done',
+          output_index: 0,
+          item: {
+            type: 'function_call',
+            id: 'fc_todo',
+            call_id: 'call_todo',
+            name: 'write_todos',
+            arguments: JSON.stringify({ todos: [todo] }),
+            status: 'completed',
+          },
+        },
+        {
+          type: 'response.completed',
+          response: {
+            id: 'resp_todo',
+            status: 'completed',
+            usage: { input_tokens: 10, output_tokens: 5 },
+          },
+        },
+      ]),
+      { headers: SSE_HEADERS },
+    )
+}
+
+const waitingTodo = {
+  content: '核对稿件',
+  status: 'blocked',
+  blocker: 'review',
+  need: '用户确认初稿',
+}
+
 /**
  * 暂缓应答一次请求：等待请求实际发出后，再返回响应。
  *
@@ -485,6 +522,42 @@ describe('已结束的子 agent 的会话分支', () => {
       await until(() => !runs.isBusy(parent), '子 agent 结束', 10_000)
     return result
   }
+
+  test('子任务等待回复时卡片、回执和成员清单一致，续派成功不保留等待状态', async () => {
+    const parent = conversation()
+    script = [submitTodo(waitingTodo), say('初稿已提交'), say('已按确认结果核对')]
+    await dispatch(parent, { name: '核对者', task: '提交初稿' })
+    expect(phasesOf('child')).toEqual(['working', 'awaiting_user'])
+    expect(receipts[0]?.content).toContain('等待用户回复')
+    expect(receipts[0]?.content).toContain('用户确认初稿')
+    expect(receipts[0]?.content).not.toContain('失败：')
+    expect((await delegate(parent).subagents())[0]?.status).toBe('awaiting_user')
+    await dispatch(parent, { subagent: '核对者', task: '初稿已确认，继续' })
+    expect(phasesOf('child').at(-1)).toBe('done')
+    expect((await delegate(parent).subagents())[0]?.status).toBe('idle')
+  })
+
+  test('有正文但待办明确失败时不报成功，再次派发只按本轮清单判断', async () => {
+    const parent = conversation()
+    script = [
+      submitTodo({
+        content: '读取附件',
+        status: 'failed',
+        failure: 'denied',
+        cause: '没有附件读取权限',
+        attempts: '读取一次，返回 403',
+      }),
+      say('已完成其他步骤'),
+      say('新任务已完成'),
+    ]
+    await dispatch(parent, { name: '读取者', task: '核对附件' })
+    expect(phasesOf('child')).toEqual(['working', 'failed'])
+    expect(receipts[0]?.content).toContain('失败：')
+    expect(receipts[0]?.content).toContain('没有附件读取权限')
+    expect(receipts[0]?.content).toContain('已完成其他步骤')
+    await dispatch(parent, { subagent: '读取者', task: '核对正文' })
+    expect(phasesOf('child').at(-1)).toBe('done')
+  })
 
   test('内置子 agent 按名称和新 id 续接副本的历史，原件仍可独立派发', async () => {
     const parent = conversation()
@@ -1747,6 +1820,51 @@ describe('图按事件推进', () => {
       { id: 'cp2', kind: 'checkpoint', label: '再审查', needs: ['b'] },
     ],
   }
+
+  test('等待用户的上游单独回执，确认后修订原会话才派发下游并到达检查点', async () => {
+    const parent = conversation()
+    const runId = run(parent, 'wf-wait')
+    const chain = {
+      goal: '核对并排版',
+      nodes: [
+        { id: 'last', kind: 'checkpoint', label: '终审', needs: ['cp'] },
+        { id: 'a', name: '甲', task: '核对初稿' },
+        { id: 'b', name: '乙', task: '排版', needs: ['a'] },
+        { id: 'cp', kind: 'checkpoint', label: '验收', needs: ['b'] },
+      ],
+    }
+    script = [submitTodo(waitingTodo), say('需要定稿'), say('已确认的内容'), say('已排版')]
+    const first = await invoke(parent, runId, 1, chain, parsedStart(chain))
+    const workflowId = first.step.id
+    await until(() => receipts.length > 0, '等待条件送达')
+    expect(receipts).toHaveLength(1)
+    expect(receipts[0]?.content).toContain('等待用户回复')
+    expect(receipts[0]?.content).toContain('用户确认初稿')
+    expect(receipts[0]?.content).toContain('checkpointId=cp')
+    expect(receipts[0]?.content).not.toContain('失败：')
+    expect(phasesOf('b')).toEqual(['waiting'])
+    const prior = foldWorkflow(ledger.listWorkflowRecords(store, parent), workflowId)
+    expect(prior).toMatchObject({ ok: true, projection: { phase: 'awaiting_user' } })
+    const child = listChildConversations(store, parent)[0]!.id
+    const args = {
+      workflowId,
+      checkpointId: 'cp',
+      decision: 'revise' as const,
+      note: '已确认',
+      revisions: [{ nodeId: 'a', instruction: '按定稿完成' }],
+    }
+    const revised = await invoke(parent, runId, 2, args, { kind: 'review', ...args })
+    expect(revised.result.transition?.dispatched).toEqual(['a'])
+    await until(() => receipts.length === 2, '排版后的审查回执')
+    expect(listRuns(store, child)).toHaveLength(2)
+    expect(phasesOf('b')).not.toContain('skipped')
+    expect(phasesOf('b').at(-1)).toBe('done')
+    expect(receipts[1]?.content).toContain('已排版')
+    expect(foldWorkflow(ledger.listWorkflowRecords(store, parent), workflowId)).toMatchObject({
+      ok: true,
+      projection: { phase: 'waiting_review', checkpointId: 'cp' },
+    })
+  })
 
   test('首次派发只派发就绪的节点，全图先标记为等待', async () => {
     const parent = conversation()

@@ -3,7 +3,7 @@
  */
 
 import { afterAll, expect, test } from 'bun:test'
-import type { AgentEvent, RunId } from '@qywork/core'
+import type { AgentEvent, RunId, StopReason } from '@qywork/core'
 import { createConversation, Store, upsertWorkspace } from '@qywork/store'
 import { EventBus } from '../bus.ts'
 import { watchRunEnds } from './notify.ts'
@@ -26,12 +26,16 @@ const untitled = createConversation(store, { workspaceId: ws.id, provider: 'p', 
 
 afterAll(() => store.close())
 
-const finished = (runId: string, status: 'done' | 'failed' | 'interrupted'): AgentEvent =>
+const finished = (
+  runId: string,
+  status: 'done' | 'failed' | 'interrupted',
+  stopReason: StopReason = status === 'done' ? 'completed' : 'provider_error',
+): AgentEvent =>
   ({
     type: 'run.finished',
     runId: runId as RunId,
     status,
-    stopReason: status === 'done' ? 'completed' : 'provider_error',
+    stopReason,
     usage: {},
     fileChanges: [],
   }) as unknown as AgentEvent
@@ -58,6 +62,15 @@ test('顶层会话的一轮完成时上送；子 agent 的一轮不上送；没�
   bus.publish(finished('r2', 'done'), top.id)
   bus.publish(finished('r3', 'done'), untitled.id)
   expect(sent).toEqual(['run.finished top 整理报表', `run.finished ${untitled.id} 新对话`])
+})
+
+test('顶层会话等待用户回复只上送等待通知，子会话不上送；回复后另轮完成仍上送完成通知', () => {
+  const { bus, sent } = watch()
+  bus.publish(finished('child', 'done', 'awaiting_user'), child.id)
+  bus.publish(finished('wait', 'done', 'awaiting_user'), top.id)
+  expect(sent).toEqual(['run.awaiting_user top 整理报表'])
+  bus.publish(finished('next', 'done'), top.id)
+  expect(sent).toEqual(['run.awaiting_user top 整理报表', 'run.finished top 整理报表'])
 })
 
 test('轮内出错只上送一次；开始之前被拒绝时上送；用户停止不上送；没有错误事件的失败记为出错', () => {

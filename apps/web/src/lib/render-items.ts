@@ -132,7 +132,7 @@ export function collapseWorkflowItems(transcript: TranscriptItem[]): TranscriptI
     for (const row of rows) {
       if (row === anchor) continue
       // 审查调用保留在发生的位置：否则审批前后的两条思考在界面上相邻，审批步骤不显示。
-      if (isWorkflowReviewCall(row.item)) continue
+      if (!row.item.workflowContext && isWorkflowReviewCall(row.item)) continue
       hidden.add(row.index)
     }
     replacements.set(anchor.index, {

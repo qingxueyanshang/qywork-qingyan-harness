@@ -62,7 +62,8 @@ export const TUNNEL_CLOSE = {
 
 export type TunnelHeaders = [string, string][]
 
-export type TunnelNotifyEvent = 'run.finished' | 'run.error'
+/** 等待回复使用独立的通知类型，不识别该类型的云端忽略它，不会误报完成。 */
+export type TunnelNotifyEvent = 'run.finished' | 'run.awaiting_user' | 'run.error'
 
 export type TunnelControl =
   /**

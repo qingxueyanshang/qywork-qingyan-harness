@@ -271,6 +271,28 @@ describe('单个节点失败，其余照常运行', () => {
     expect(result.checkpoint).toBe('cp')
   })
 
+  test('等待回复不释放依赖、不占用并发名额，也不能按失败接受', () => {
+    const plan = [
+      node('a', '等待确认'),
+      node('b', '排版', { needs: ['a'] }),
+      node('c', '独立核对'),
+      checkpoint('cp', ['a', 'b', 'c']),
+    ]
+    const states = { a: cell('a', { phase: 'awaiting_user' }) }
+    const result = step(plan, { states, maxConcurrent: 1 })
+    expect(result.skipped).toEqual([])
+    expect(dispatched(result)).toEqual(['c'])
+    expect(result.checkpoint).toBeNull()
+    const direct = [node('a', '等待确认'), checkpoint('cp', ['a'])]
+    expect(step(direct, { states }).checkpoint).toBeNull()
+    expect(() =>
+      step(direct, {
+        states,
+        review: { checkpointId: 'cp', decision: 'approve', note: '继续', revisions: [] },
+      }),
+    ).toThrow('上游回执尚未齐全')
+  })
+
   test('上游全部终态时到达检查点', () => {
     const plan = [node('a', '做'), node('b', '也做'), checkpoint('cp', ['a', 'b'])]
     const result = step(plan, {

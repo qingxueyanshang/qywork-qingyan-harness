@@ -39,8 +39,8 @@ export interface SubagentSummary {
   name: string
   provider: string
   model: string
-  /** 按其在卡片上最后一次出现时的状态判定：working = running，failed / interrupted = failed，其余为 idle。 */
-  status: 'running' | 'idle' | 'failed'
+  /** 按其在卡片上最后一次出现时的状态判定。 */
+  status: 'running' | 'idle' | 'awaiting_user' | 'failed'
   /**
    * 是否可直接续接原会话。外部 CLI 没有可续接的句柄时，只能将父会话保存的派发记录交接给独立的 CLI 会话。
    */

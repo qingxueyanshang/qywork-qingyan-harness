@@ -57,7 +57,7 @@ interface Folded {
 interface HistoryPage extends Folded {
   thinkingProgress: ThinkingProgress[]
   todos: ConversationHistoryPageResponse['todos']
-  /** 本页引用但不在本页中的 workflow 首次派发，见 `ConversationHistoryPageResponse`。 */
+  /** 见 `ConversationHistoryPageResponse.workflowStarts`。 */
   workflowStarts: Step[]
   earlierTurns: ConversationHistoryPageResponse['earlierTurns']
   nextCursor: string | null
@@ -169,9 +169,11 @@ function liveFileChanges(page: HistoryPage): FileChange[] {
   )
 }
 
-/** 将一页折叠为会话流：首次派发先进入会话流，其自身的行由 workflow 折叠隐藏，只用于完整渲染 workflow 卡片。 */
+/** 补入的工作流步骤保留原 id，翻到所属页时由正文中的步骤替换。 */
 function foldPage(page: HistoryPage, lease: HistoryLease): TranscriptItem[] {
-  const items = [...page.workflowStarts.flatMap(stepToItems), ...foldTranscript(page)]
+  const context = page.workflowStarts.flatMap(stepToItems)
+  for (const item of context) item.workflowContext = true
+  const items = [...context, ...foldTranscript(page)]
   const progress = new Map<string, ThinkingProgress>(
     page.thinkingProgress.map((p) => [p.stepId, p]),
   )
@@ -219,7 +221,7 @@ function mergeHistoryPage(
   const prefix = start > 0 ? current.slice(0, start) : []
   const byId = new Map(current.map((item) => [item.id, item]))
   const known = new Set(prefix.map((item) => item.id))
-  // 跨页引用的工作流首次派发保留在所属轮次中。
+  // 跨页引用的工作流记录保留在所属轮次中。
   const merged = items.filter((item) => !known.has(item.id))
   for (const item of merged) {
     known.add(item.id)

@@ -590,8 +590,8 @@ describe('会话历史分页', () => {
   })
 })
 
-describe('历史页返回被引用的 workflow 首次派发', () => {
-  test('续接调用在页内而首次派发不在时，首次派发随页返回；都在页内时不重复返回', () => {
+describe('历史页返回被引用的工作流前缀', () => {
+  test('跨页补齐首次派发与中间修订，排除未引用的图、当前页与后续页', () => {
     const { store, ws } = fresh()
     const conv = createConversation(store, { workspaceId: ws.id, provider: 'p', model: 'm' })
     const round = (content: string) => {
@@ -622,6 +622,28 @@ describe('历史页返回被引用的 workflow 首次派发', () => {
       },
     })
     finishRun(store, first.id, { status: 'done', stopReason: 'completed' })
+    const middle = round('修订')
+    const revision = appendStep(store, {
+      runId: middle.id,
+      seq: 1,
+      kind: 'tool_action',
+      toolName: 'workflow',
+      status: 'success',
+      payload: {
+        kind: 'tool_result',
+        args: { workflowId: start.id, checkpointId: 'cp', decision: 'revise', note: '修改' },
+        outcome: { status: 'success', executed: true, message: '已派发' },
+        nodes: { a: { phase: 'done', label: 'a', durationMs: 1500 } },
+      },
+    })
+    appendStep(store, {
+      runId: middle.id,
+      seq: 2,
+      kind: 'tool_action',
+      toolName: 'workflow',
+      payload: { kind: 'tool_call', args: { goal: '其他工作流' } },
+    })
+    finishRun(store, middle.id, { status: 'done', stopReason: 'completed' })
     const second = round('批准')
     appendStep(store, {
       runId: second.id,
@@ -639,10 +661,16 @@ describe('历史页返回被引用的 workflow 首次派发', () => {
 
     const latest = listConversationHistoryPage(store, conv.id, { limit: 1 })
     expect(latest.steps.map((step) => step.runId)).toEqual([second.id])
-    expect(latest.workflowStarts.map((step) => step.id)).toEqual([start.id])
-
-    const both = listConversationHistoryPage(store, conv.id, { limit: 2 })
-    expect(both.workflowStarts).toEqual([])
+    expect(latest.workflowStarts.map((step) => step.id)).toEqual([start.id, revision.id])
+    expect(latest.workflowStarts[1]?.payload).toMatchObject({
+      nodes: { a: { phase: 'done', durationMs: 1500 } },
+    })
+    const prior = listConversationHistoryPage(store, conv.id, {
+      limit: 1,
+      before: latest.nextCursor,
+    })
+    expect(prior.workflowStarts.map((step) => step.id)).toEqual([start.id])
+    expect(listConversationHistoryPage(store, conv.id, { limit: 3 }).workflowStarts).toEqual([])
     store.close()
   })
 })

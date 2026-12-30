@@ -2,6 +2,7 @@
  * 工具卡与派发任务：工具的开始、输出、结束、未送达的图片，以及派发任务中各节点的状态与 CLI 输出。
  */
 
+import { nodeSettled } from '@qywork/core'
 import { produce } from 'solid-js/store'
 import { setPetApply } from '../appearance/pet.ts'
 import { panelTargetOf } from '../files.ts'
@@ -12,9 +13,6 @@ import { appendChange, refreshLatestChangeTurn } from '../views/changes.ts'
 import { updateToolCard } from '../views/history.ts'
 import { handlers } from './handler.ts'
 import { pushNodeOutput, pushToolOutput } from './pace.ts'
-
-/** 派发任务的节点进入这些状态后不再写入文件。 */
-const NODE_SETTLED: ReadonlySet<string> = new Set(['done', 'failed', 'skipped', 'interrupted'])
 
 export const toolEvents = handlers({
   'tool.started': {
@@ -147,7 +145,7 @@ export const toolEvents = handlers({
       updateToolCard(cid, ev.stepId, seq, (card) => {
         card.nodes = { ...(card.nodes ?? {}), [ev.nodeId]: ev.state }
       })
-      if (NODE_SETTLED.has(ev.state.phase)) void refreshLatestChangeTurn(cid)
+      if (nodeSettled(ev.state)) void refreshLatestChangeTurn(cid)
     },
   },
   // 不 flush 正文，理由同 `tool.delta`：经合帧器写入所属图卡的节点，不改动 transcript 末项。

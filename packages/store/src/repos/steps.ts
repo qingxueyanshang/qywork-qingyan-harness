@@ -6,9 +6,9 @@ import {
   type AgentEvent,
   type ConversationId,
   type FileChange,
-  type NodePhase,
   type NodeState,
   newStepId,
+  nodeSettled,
   type RunId,
   type Step,
   type StepId,
@@ -130,8 +130,6 @@ export function recordCompactionStep(
 export function markStepExecuting(store: Store, id: StepId): void {
   store.db.query('UPDATE steps SET execution_started_at = ? WHERE id = ?').run(Date.now(), id)
 }
-
-const SETTLED_PHASES: ReadonlySet<NodePhase> = new Set(['done', 'failed', 'skipped', 'interrupted'])
 
 /**
  * 将派发任务卡上一个节点的状态写回工具 step（`$.nodes.<nodeId>`）。
@@ -543,7 +541,7 @@ export function interruptRunningNodes(
     const payload = JSON.parse(card.payload) as { nodes: Record<string, NodeState> }
     let dirty = false
     for (const [nodeId, state] of Object.entries(payload.nodes)) {
-      if (SETTLED_PHASES.has(state.phase)) continue
+      if (nodeSettled(state)) continue
       if (state.phase === 'working' && state.subagentId && stopping?.has(state.subagentId)) continue
       const next: NodeState = { ...state, phase: 'interrupted', error: '调用中断' }
       payload.nodes[nodeId] = next

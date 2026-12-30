@@ -2,7 +2,7 @@
  * 宠物：由运行状态派生的心情、未查看的结果、气泡与本机偏好。
  *
  * 不另记运行状态。「工作中」取 `busyConversations`，「操作电脑」取 `desktopTargets`；
- * 完成与出错在会话转为空闲时读取账本中该会话最新一轮的状态得出。不要改为监听 `run.finished`：
+ * 会话转为空闲时，按账本中最新一轮的状态与停止原因判定结果。不要改为监听 `run.finished`：
  * 客户端只订阅当前会话的 run 事件，其他会话的终态不会到达。
  *
  * 「未查看结果」只记录用户是否查看过，与运行状态不重叠：用户正在查看该会话时不记录，
@@ -49,7 +49,7 @@ export interface PetResult {
   conversationId: string
   /** 显示的文字：该会话最近一条由用户本人发送的消息（`textOf`），不是会话标题。 */
   title: string
-  outcome: 'done' | 'failed'
+  outcome: 'done' | 'awaiting_user' | 'failed'
   at: number
 }
 
@@ -58,7 +58,7 @@ export interface PetEntry {
   conversationId: string
   /** 同 `PetResult.title`。 */
   title: string
-  status: 'running' | 'done' | 'failed'
+  status: 'running' | PetResult['outcome']
 }
 
 interface ConversationMeta {
@@ -225,7 +225,7 @@ export function petMood(): PetState {
   if (state.desktopTargets.some((t) => t.foreground)) return 'desktop'
   if (results().some((r) => r.outcome === 'failed')) return 'failed'
   if (runningIds().length > 0) return 'working'
-  if (results().length > 0) return 'done'
+  if (results().some((r) => r.outcome === 'done')) return 'done'
   return 'idle'
 }
 
@@ -240,7 +240,7 @@ export function petBadge(): string | null {
   return String(running.length)
 }
 
-/** 列表：运行中的在前，其后是出错与完成的结果（新的在前）。 */
+/** 列表：运行中的在前，其后是未查看的结果（新的在前）。 */
 export function petEntries(): PetEntry[] {
   const running = runningIds()
   const rows: PetEntry[] = running.map((id) => ({
@@ -315,13 +315,11 @@ async function settle(id: string, since: number): Promise<void> {
       (a, r) => (!a || r.createdAt > a.createdAt ? r : a),
       null,
     )
-  const outcome = !latest
-    ? 'failed'
-    : latest.status === 'done'
-      ? 'done'
-      : latest.status === 'failed'
-        ? 'failed'
-        : null
+  let outcome: PetResult['outcome'] | null = null
+  if (!latest || latest.status === 'failed') outcome = 'failed'
+  else if (latest.status === 'done') {
+    outcome = latest.stopReason === 'awaiting_user' ? 'awaiting_user' : 'done'
+  }
   if (!outcome || watching(id)) {
     dropResult(id)
     return

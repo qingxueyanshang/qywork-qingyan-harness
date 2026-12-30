@@ -85,6 +85,13 @@ export function RunStatusBar(props: {
     if (props.stopReason === 'user_interrupt' && message) return message
     return stopReasonLabel(props.stopReason) ?? message
   }
+  // 全局提示优先展示错误原文。没有原文时，仅为当前列宽下被截断的名称提供全文。
+  // WebKit 触屏需要元素自身监听 click，轻点文本才会触发文档上的提示。
+  const prepareReasonTip = ({ currentTarget: el }: { currentTarget: HTMLSpanElement }) => {
+    if (detail()) return
+    if (el.scrollWidth > el.clientWidth) el.dataset.tip = el.textContent!
+    else delete el.dataset.tip
+  }
 
   return (
     <div class="run-strip" classList={{ done: !props.running, abnormal: !normal() }}>
@@ -148,7 +155,12 @@ export function RunStatusBar(props: {
         {/* 停止原因排在末位：它长度不定，排在最前会把后续读数整体右移，
             出错的轮次与正常轮次的列无法对齐。排在末位时，前面各字段的位置固定。 */}
         <Show when={reason()}>
-          <span class="run-reason" data-tip={detail() ?? undefined}>
+          <span
+            class="run-reason"
+            data-tip={detail() ?? undefined}
+            on:pointerover={prepareReasonTip}
+            on:click={prepareReasonTip}
+          >
             {reason()}
           </span>
         </Show>

@@ -132,6 +132,8 @@ export interface TranscriptItem {
   origin?: 'subagent' | 'workflow' | 'command'
   /** 工具卡已从历史页恢复到的事件序号；其他页、其他卡片不共用。 */
   toolSnapshotSeq?: number
+  /** 跨页补入的工作流记录只参与图的折叠，不作为当前页的独立操作行。 */
+  workflowContext?: true
   /** kind='tool' 专有 */
   toolRunId?: string
   toolName?: string

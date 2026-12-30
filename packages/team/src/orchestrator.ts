@@ -21,6 +21,7 @@ import {
   type WorkflowAppliedReview,
   type WorkflowCheckpointNode,
   type WorkflowReceipt,
+  workflowDependencyResolved,
   workflowResults,
 } from '@qywork/core'
 import type { PlanNode } from './types.ts'
@@ -183,7 +184,7 @@ function applyReview(
       throw new Error(`检查点 ${checkpoint.id} 已经批准，不能重复审查`)
     }
     const missing = checkpoint.needs.filter(
-      (id) => results[id] === undefined && approvals[id] === undefined,
+      (id) => !workflowDependencyResolved(id, results, approvals),
     )
     if (missing.length) {
       throw new Error(`检查点 ${checkpoint.id} 的上游回执尚未齐全：${missing.join('、')}`)
@@ -229,7 +230,7 @@ function dependenciesResolved(
   results: Record<string, WorkflowReceipt>,
   approvals: Record<string, string>,
 ): boolean {
-  return (node.needs ?? []).every((id) => results[id] !== undefined || approvals[id] !== undefined)
+  return (node.needs ?? []).every((id) => workflowDependencyResolved(id, results, approvals))
 }
 
 /**

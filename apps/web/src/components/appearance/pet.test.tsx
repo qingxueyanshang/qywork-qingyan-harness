@@ -17,7 +17,7 @@ afterAll(async () => {
   await GlobalRegistrator.unregister()
 })
 
-type RunRow = { status: string; createdAt: number; finishedAt: number | null }
+type RunRow = { status: string; stopReason?: string; createdAt: number; finishedAt: number | null }
 
 /** 会话 id → 会话行、最近一条消息与轮次。未登记的会话返回 404。 */
 const ledger = new Map<
@@ -65,6 +65,44 @@ async function until(check: () => boolean, ms = 2000): Promise<void> {
 }
 
 describe('宠物状态推导', () => {
+  test('等待用户回复不显示完成动作；回复后完成时替换同一会话的结果', async () => {
+    const store = await import('../../lib/store/index.ts')
+    const { dropResult } = await import('../../lib/store/appearance/pet.ts')
+    serveLedger()
+    const id = 'cv_wait'
+    const now = Date.now()
+    const runs = [{ status: 'done', stopReason: 'awaiting_user', createdAt: now, finishedAt: now }]
+    ledger.set(id, { title: '整理报表', runs })
+    store.setState({ activeConversation: 'cv_elsewhere', busyConversations: [id] })
+    const stop = store.observePet()
+    try {
+      await until(() => store.petEntries()[0]?.title === '整理报表')
+      store.setState('busyConversations', [])
+      await until(() => store.petBubble()?.conversationId === id)
+      expect(store.petBubble()?.outcome).toBe('awaiting_user')
+      expect(store.petEntries()).toEqual([
+        { conversationId: id, title: '整理报表', status: 'awaiting_user' },
+      ])
+      expect(store.petMood()).toBe('idle')
+      expect(store.petBadge()).toBeNull()
+
+      store.setState('busyConversations', [id])
+      runs.push({
+        status: 'done',
+        stopReason: 'completed',
+        createdAt: now + 1,
+        finishedAt: now + 1,
+      })
+      store.setState('busyConversations', [])
+      await until(() => store.petBubble()?.outcome === 'done')
+      expect(store.petEntries().map((e) => e.status)).toEqual(['done'])
+      expect(store.petMood()).toBe('done')
+    } finally {
+      stop()
+      dropResult(id)
+    }
+  })
+
   test('转为空闲后按最新一轮记录结果：记录完成与出错，被中断时不记录，启动前被拒绝时记为出错', async () => {
     const store = await import('../../lib/store/index.ts')
     serveLedger()
@@ -228,19 +266,25 @@ describe('宠物状态推导', () => {
       parent: true,
       runs: [{ status: 'done', createdAt: now, finishedAt: now }],
     })
+    ledger.set('cv_child_wait', {
+      title: '等待中的子任务',
+      parent: true,
+      runs: [{ status: 'done', stopReason: 'awaiting_user', createdAt: now, finishedAt: now }],
+    })
     // 同时结束的顶层会话：在子会话之后开始结算，它的结果出现时子会话的结算已经结束。
     ledger.set('cv_top', {
       title: '顶层任务',
       runs: [{ status: 'done', createdAt: now, finishedAt: now }],
     })
-    store.setState({ busyConversations: ['cv_child', 'cv_top'] })
+    const children = ['cv_child', 'cv_child_wait']
+    store.setState({ busyConversations: [...children, 'cv_top'] })
     const stop = store.observePet()
     try {
-      await until(() => !store.petEntries().some((e) => e.conversationId === 'cv_child'))
-      expect(store.petEntries().some((e) => e.conversationId === 'cv_child')).toBe(false)
+      await until(() => !store.petEntries().some((e) => children.includes(e.conversationId)))
+      expect(store.petBadge()).toBe('1')
       store.setState('busyConversations', [])
       await until(() => store.petResults().some((r) => r.conversationId === 'cv_top'))
-      expect(store.petResults().some((r) => r.conversationId === 'cv_child')).toBe(false)
+      expect(store.petResults().some((r) => children.includes(r.conversationId))).toBe(false)
     } finally {
       stop()
     }
@@ -934,6 +978,35 @@ describe('宠物组件', () => {
     }
   })
 
+  test('任务框气泡和列表均标明等待用户回复，不显示完成、出错或停止按钮', async () => {
+    const { render } = await import('solid-js/web')
+    const { PetBox } = await import('./PetBox.tsx')
+    const shell = mockShell()
+    const host = document.createElement('div')
+    const dispose = render(() => <PetBox />, host)
+    try {
+      await until(() => shell.emitted('pet://ready').length > 0)
+      const item = { conversationId: 'cv_wait', title: '整理报表' }
+      shell.emit(
+        'pet://state',
+        await petState([{ ...item, status: 'awaiting_user' }], {
+          bubble: { ...item, outcome: 'awaiting_user' },
+        }),
+      )
+      await until(() => !!host.querySelector('.petw-bubble'))
+      expect(host.querySelector('.petw-bubble-state')?.textContent).toBe('等待用户回复')
+      shell.emit('pet://box-toggle', null)
+      await until(() => !!host.querySelector('.petw-menu'))
+      const row = host.querySelector('.petw-row-main')
+      expect(row?.getAttribute('aria-label')).toBe('整理报表，等待用户回复')
+      expect(row?.querySelector('.petw-row-icon.awaiting_user')).not.toBeNull()
+      expect(host.querySelector('.petw-stop, .done, .failed')).toBeNull()
+    } finally {
+      shell.restore()
+      dispose()
+    }
+  })
+
   test('任务框窗口：展开时先设置尺寸再显示内容，收起时先清空并缩小，从气泡改为列表时先缩小、等待空白画面再展开；停止与打开会话交给主窗口与外壳', async () => {
     const { render } = await import('solid-js/web')
     const { PetBox } = await import('./PetBox.tsx')
@@ -954,6 +1027,7 @@ describe('宠物组件', () => {
       await until(() => !!host.querySelector('.petw-bubble'))
       expect(placeCalls()).toEqual([{ width: 244, height: 34 }])
       expect(host.querySelector('.petw-bubble')?.textContent).toContain('写好的报告')
+      expect(host.querySelector('.petw-bubble-state')?.textContent).toBe('已完成')
 
       // 单击宠物：气泡改为列表。先清空并缩小，空白画面之后再按一行的高度展开。
       shell.emit('pet://box-toggle', null)

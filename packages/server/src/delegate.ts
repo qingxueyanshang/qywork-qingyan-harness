@@ -29,9 +29,9 @@ import {
   foldWorkflow,
   log,
   type NodeState,
+  pendingCheckpoint,
   type RunId,
   type StepId,
-  type StopReason,
   SUBAGENT_KIND_LABEL,
   SUBAGENT_NODE_ID,
   type SubagentKind,
@@ -80,6 +80,7 @@ import type { CommandDeps } from './deps.ts'
 import { gitEnv } from './git.ts'
 import {
   effortLevelsOf,
+  type MemberOutcome,
   memberEffort,
   memberModel,
   resolveModel as resolveMemberModel,
@@ -124,12 +125,8 @@ interface DispatchAt {
 }
 
 /** 子 agent 执行完毕后可知的全部事实。 */
-interface Outcome {
-  ok: boolean
+interface Outcome extends MemberOutcome {
   output: string
-  error?: string
-  stop?: StopReason | null
-  note?: string
   /** 仅外部 CLI 具有：它是本机的另一个进程，其文件改动只能由工作区观察器获知。 */
   fileChanges?: FileChange[]
   /** 仅内置子 agent 具有：外部 CLI 使用自身的账号，用量不经过本应用。 */
@@ -144,7 +141,7 @@ function usageText(u: DispatchUsage): string {
 
 /**
  * 会话的子 agent 清单：种类、模型、当前状态。运行快照与右栏的子 agent 页读取同一份数据。
- * 状态按账本中最近一次节点状态判定：working 为 running，failed 或 interrupted 为 failed，其余为 idle。
+ * 状态按账本中最近一次节点状态判定，等待回复与执行失败分开记录。
  */
 export async function listSubagents(
   deps: Pick<DelegateDeps, 'store'>,
@@ -165,9 +162,11 @@ export async function listSubagents(
       status:
         phase === 'working'
           ? 'running'
-          : phase === 'failed' || phase === 'interrupted'
-            ? 'failed'
-            : 'idle',
+          : phase === 'awaiting_user'
+            ? 'awaiting_user'
+            : phase === 'failed' || phase === 'interrupted'
+              ? 'failed'
+              : 'idle',
       resumable: c.source !== 'cli' || (!!c.externalSession && !!cli?.resumeArgs),
       createdAt: c.createdAt,
     })
@@ -650,7 +649,7 @@ export function makeDelegate(ctx: {
     ) => {
       note(at, nodeId)({ phase: 'failed', ...state, error })
       deps.runs.announce(conversationId)
-      if (at.workflow) continueGraph(at.workflow.workflowId, at, { nodeId, failed: true })
+      if (at.workflow) continueGraph(at.workflow.workflowId, at, { nodeId })
       return { ok: false as const, error }
     }
     /*
@@ -756,7 +755,7 @@ export function makeDelegate(ctx: {
         complete(
           resolved,
           at,
-          { ok: false, output: '', error: err instanceof Error ? err.message : String(err) },
+          { phase: 'failed', output: '', error: err instanceof Error ? err.message : String(err) },
           controller,
           started,
         )
@@ -862,7 +861,7 @@ export function makeDelegate(ctx: {
           notes.push('该 CLI 未提供会话号，再次派发时只能根据本会话保存的派发记录交接')
         }
         return {
-          ok: r.ok,
+          phase: r.ok ? 'done' : 'failed',
           output: r.output,
           ...(r.error ? { error: r.error } : {}),
           ...(notes.length ? { note: notes.join('；') } : {}),
@@ -889,17 +888,21 @@ export function makeDelegate(ctx: {
           onEvent: (ev, cid) => deps.bus.publish(ev, cid),
         },
       )
+      if (res.note) notes.push(res.note)
       return {
-        ok: res.ok,
+        phase: res.phase,
         output: res.output,
         ...(res.error ? { error: res.error } : {}),
-        stop: res.stop,
         ...(notes.length ? { note: notes.join('；') } : {}),
         usage: res.usage,
       }
     } catch (err) {
       // 成员会话内部捕获异常、不抛出（`team-run.ts`），到达此处的是装配阶段的意外异常。
-      return { ok: false, output: '', error: err instanceof Error ? err.message : String(err) }
+      return {
+        phase: 'failed',
+        output: '',
+        error: err instanceof Error ? err.message : String(err),
+      }
     } finally {
       deps.runs.release(conversation.id)
     }
@@ -939,7 +942,8 @@ export function makeDelegate(ctx: {
     deps.subagents.remove(conversationId, id, controller)
     deps.runs.announce(conversationId)
 
-    const interrupted = controller.signal.aborted || outcome.stop === 'user_interrupt'
+    const phase = controller.signal.aborted ? 'interrupted' : outcome.phase
+    const interrupted = phase === 'interrupted'
     const reason = controller.signal.reason as { source?: unknown; single?: unknown } | undefined
     const stoppedByParent = reason?.source === 'parent_agent'
     const stoppedByUser = reason?.single === true && reason.source === 'user'
@@ -955,7 +959,7 @@ export function makeDelegate(ctx: {
       at,
       nodeId,
     )({
-      phase: interrupted ? 'interrupted' : outcome.ok ? 'done' : 'failed',
+      phase,
       label,
       ...kindOf,
       subagentId: id,
@@ -968,30 +972,45 @@ export function makeDelegate(ctx: {
     })
     if (interrupted && !stoppedByUser) {
       if (stoppedByParent && at.workflow) {
-        continueGraph(at.workflow.workflowId, at, { nodeId, failed: true, stoppedByParent: true })
+        continueGraph(at.workflow.workflowId, at, { nodeId, stoppedByParent: true })
       }
       return
     }
-    const ok = outcome.ok && !interrupted
-
     if (at.workflow) {
-      continueGraph(at.workflow.workflowId, at, { nodeId, failed: !ok })
+      continueGraph(at.workflow.workflowId, at, { nodeId })
       return
     }
     const unread = missed.length
       ? `以下 ${missed.length} 条补充指令在子 agent 结束前未送达，需要时再次派发：\n${missed.map((m) => `- ${m}`).join('\n')}`
       : ''
     send(
-      [head(resolved, ok, error, outcome.usage), output, unread].filter(Boolean).join('\n'),
+      [
+        head(resolved, phase, error, outcome.usage),
+        phase === 'awaiting_user' && outcome.note,
+        output,
+        unread,
+      ]
+        .filter(Boolean)
+        .join('\n'),
       'subagent',
     )
   }
 
   /** 回执首行：执行者、结果与用量。种类名称与界面、提示词使用同一张表。 */
-  const head = (resolved: Resolved, ok: boolean, error?: string, usage?: DispatchUsage): string => {
+  const head = (
+    resolved: Resolved,
+    phase: Outcome['phase'],
+    error?: string,
+    usage?: DispatchUsage,
+  ): string => {
     const kind = resolved.conversation.source ?? 'temp'
     const who = `${SUBAGENT_KIND_LABEL[kind]} ${resolved.conversation.title}`
-    const tail = ok ? '已返回' : `失败：${error ?? '未说明原因'}`
+    const tail =
+      phase === 'done'
+        ? '已返回'
+        : phase === 'awaiting_user'
+          ? '等待用户回复'
+          : `失败：${error ?? '未说明原因'}`
     const spent = usage ? `。${usageText(usage)}` : ''
     return `[子 agent 回执] ${who}（subagentId ${resolved.conversation.id}）${tail}${spent}`
   }
@@ -1016,7 +1035,7 @@ export function makeDelegate(ctx: {
         'workflow',
       )
     } else if (resolved) {
-      send(head(resolved, false, error), 'subagent')
+      send(head(resolved, 'failed', error), 'subagent')
     }
   }
 
@@ -1095,7 +1114,7 @@ export function makeDelegate(ctx: {
   const continueGraph = (
     workflowId: string,
     at: { runId: string; stepId?: string },
-    just: { nodeId: string; failed: boolean; stoppedByParent?: boolean },
+    just: { nodeId: string; stoppedByParent?: boolean },
   ): void => {
     let folded: ReturnType<typeof foldWorkflow>
     try {
@@ -1137,11 +1156,24 @@ export function makeDelegate(ctx: {
         node.id === result.checkpoint &&
         node.needs.includes(just.nodeId),
     )
-    if (just.failed && !just.stoppedByParent && !includedInCheckpoint) {
-      const receipt = projection.results[just.nodeId]
+    const receipt = projection.results[just.nodeId]
+    if (receipt?.status === 'awaiting_user') {
+      const checkpoint = pendingCheckpoint(projection.nodes, projection.approvals)
       send(
         [
-          `[workflow 回执] ${just.nodeId}（${receipt?.label ?? just.nodeId}）失败：${receipt?.error ?? '未说明原因'}${receipt?.usage ? `。${usageText(receipt.usage)}` : ''}`,
+          `[workflow 回执] ${just.nodeId}（${receipt.label}）等待用户回复${receipt.usage ? `。${usageText(receipt.usage)}` : ''}`,
+          receipt.note,
+          receipt.output,
+          `workflowId=${workflowId}，checkpointId=${checkpoint!.id}。条件满足后用 revise 续接节点 ${just.nodeId}。`,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+        'workflow',
+      )
+    } else if (receipt?.status === 'failed' && !just.stoppedByParent && !includedInCheckpoint) {
+      send(
+        [
+          `[workflow 回执] ${just.nodeId}（${receipt.label}）失败：${receipt.error ?? '未说明原因'}${receipt.usage ? `。${usageText(receipt.usage)}` : ''}`,
           `workflowId=${workflowId}`,
         ].join('\n'),
         'workflow',

@@ -8,7 +8,7 @@ import {
   type ToolOutcomeWire,
 } from './model.ts'
 
-export type WorkflowPhase = 'running' | 'waiting_review' | 'completed' | 'failed'
+export type WorkflowPhase = 'running' | 'awaiting_user' | 'waiting_review' | 'completed' | 'failed'
 
 /** 子 agent 的三种创建方式：定义来自角色库、定义写在本次调用中、外部 CLI。 */
 export type SubagentSpec =
@@ -54,7 +54,7 @@ export interface WorkflowReceipt {
   /** 该节点派发到的子 agent。记录未能创建时缺失。 */
   subagentId?: string
   label: string
-  status: 'done' | 'failed' | 'skipped'
+  status: 'done' | 'awaiting_user' | 'failed' | 'skipped'
   output: string
   error?: string
   durationMs: number
@@ -127,8 +127,7 @@ export interface WorkflowProjection {
   /** 首次派发调用参数中的值。续接调用不再携带该值，调度并发始终按首次派发的约定。 */
   maxConcurrent: number
   /**
-   * 派生值：某检查点上游全部为终态且未批准时为 `waiting_review`；全部批准且节点全部为终态时为
-   * `completed`；首次派发调用自身失败时为 `failed`；其余为 `running`。不落库。
+   * 根据节点回执与批准派生，不落库。等待用户回复的回执可供修订，不能用于批准。
    */
   phase: WorkflowPhase
   /** `waiting_review` 时为待审查的检查点。 */
@@ -495,8 +494,14 @@ export type WorkflowFoldResult =
   | { ok: true; projection: WorkflowProjection }
   | { ok: false; error: string }
 
-/** 已落终态的节点：它有回执，下游可以继续执行。 */
-const SETTLED_PHASES: ReadonlySet<NodePhase> = new Set(['done', 'failed', 'skipped', 'interrupted'])
+/** 该次派发已停止。等待用户回复的节点不占用执行名额，也不解除下游依赖。 */
+const SETTLED_PHASES: ReadonlySet<NodePhase> = new Set([
+  'done',
+  'awaiting_user',
+  'failed',
+  'skipped',
+  'interrupted',
+])
 
 export function nodeSettled(state: NodeState | undefined): boolean {
   return !!state && SETTLED_PHASES.has(state.phase)
@@ -512,7 +517,10 @@ export function nodeReceipt(
   state: NodeState | undefined,
 ): WorkflowReceipt | null {
   if (!nodeSettled(state) || !state) return null
-  const status = state.phase === 'done' ? 'done' : state.phase === 'skipped' ? 'skipped' : 'failed'
+  const status =
+    state.phase === 'done' || state.phase === 'skipped' || state.phase === 'awaiting_user'
+      ? state.phase
+      : 'failed'
   const error = state.phase === 'interrupted' ? (state.error ?? '调用中断') : state.error
   return {
     nodeId: node.id,
@@ -581,19 +589,38 @@ export function applyRevision(
   return { ok: true }
 }
 
-/** 链上第一个尚未批准且上游全部为终态的检查点。 */
+/** 等待用户的回执只能由修订续接，不能作为执行或审查的依据。 */
+export function workflowDependencyResolved(
+  id: string,
+  results: Record<string, WorkflowReceipt>,
+  approvals: Record<string, string>,
+): boolean {
+  const receipt = results[id]
+  return receipt ? receipt.status !== 'awaiting_user' : approvals[id] !== undefined
+}
+
+/** 检查点按依赖形成单链，声明顺序不决定当前批次。 */
+export function pendingCheckpoint(
+  nodes: readonly WorkflowNode[],
+  approvals: Record<string, string>,
+): WorkflowCheckpointNode | null {
+  const pending = nodes.filter(
+    (node): node is WorkflowCheckpointNode =>
+      node.kind === 'checkpoint' && approvals[node.id] === undefined,
+  )
+  return pending.find((c) => !pending.some((o) => o !== c && ancestorOf(nodes, o.id, c.id))) ?? null
+}
+
+/** 上游全部返回且没有等待用户的节点时，当前批次才可审查。 */
 export function readyCheckpoint(
   nodes: readonly WorkflowNode[],
   results: Record<string, WorkflowReceipt>,
   approvals: Record<string, string>,
 ): WorkflowCheckpointNode | null {
-  const pending = nodes.filter(
-    (node): node is WorkflowCheckpointNode => node.kind === 'checkpoint' && !approvals[node.id],
-  )
-  const ready = pending.filter((checkpoint) =>
-    checkpoint.needs.every((id) => results[id] !== undefined || approvals[id] !== undefined),
-  )
-  return ready.find((c) => !ready.some((o) => o !== c && ancestorOf(nodes, o.id, c.id))) ?? null
+  const checkpoint = pendingCheckpoint(nodes, approvals)
+  return checkpoint?.needs.every((id) => workflowDependencyResolved(id, results, approvals))
+    ? checkpoint
+    : null
 }
 
 /**
@@ -700,6 +727,13 @@ export function foldWorkflow(
     projection.phase = 'waiting_review'
     projection.checkpointId = ready.id
   } else if (allSettled && allApproved) projection.phase = 'completed'
+  else if (
+    Object.values(projection.states).some((state) => state.phase === 'awaiting_user') &&
+    !Object.values(projection.states).some(
+      (state) => state.phase === 'working' || state.phase === 'queued',
+    )
+  )
+    projection.phase = 'awaiting_user'
   else projection.phase = 'running'
   return { ok: true, projection }
 }

@@ -333,8 +333,10 @@ export function DelegateCard(props: { item: TranscriptItem }) {
                           </Show>
                         </span>
                         <span class="wf-node-who">
-                          <Show when={n.task}>
-                            <span class="wf-node-task">{n.task}</span>
+                          <Show when={st()?.phase === 'awaiting_user' || n.task}>
+                            <span class="wf-node-task">
+                              {st()?.phase === 'awaiting_user' ? '等待用户回复' : n.task}
+                            </span>
                           </Show>
                           <Show when={st()?.durationMs}>
                             {(ms) => <span class="wf-node-time">{(ms() / 1000).toFixed(1)}s</span>}

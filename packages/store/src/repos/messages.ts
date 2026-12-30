@@ -243,7 +243,7 @@ export function listConversationHistoryPage(
         .map(rowToStep)
     : []
 
-  // 续接调用引用的首次调用不在本页时一并读取：图结构只记录在首次调用的参数中。只读取本会话的 step。
+  // 只补入本页引用的工作流前缀。遗漏中间的修订或批准会使节点和检查点退回首次派发的状态。
   const inPage = new Set<string>(steps.map((step) => step.id))
   const wanted = new Set<string>()
   for (const step of steps) {
@@ -257,15 +257,20 @@ export function listConversationHistoryPage(
       wanted.add(workflowId)
     }
   }
-  const workflowStarts = [...wanted].flatMap((id) => {
-    const row = store.db
-      .query<StepRow, [string, string]>(
-        `SELECT s.* FROM steps s JOIN runs r ON r.id = s.run_id
-         WHERE s.id = ? AND r.conversation_id = ?`,
-      )
-      .get(id, conversationId)
-    return row ? [rowToStep(row)] : []
-  })
+  const workflowStarts =
+    wanted.size && oldest && hasMore
+      ? store.db
+          .query<StepRow, string[]>(
+            `WITH wanted(id) AS (SELECT value FROM json_each(?))
+             SELECT s.* FROM runs r JOIN steps s ON s.run_id = r.id
+             WHERE r.conversation_id = ? AND r.user_message_id < ?
+               AND s.tool_name = 'workflow' AND s.kind = 'tool_action'
+               AND (s.id IN wanted OR json_extract(s.payload, '$.args.workflowId') IN wanted)
+             ORDER BY r.created_at, r.id, s.seq`,
+          )
+          .all(JSON.stringify([...wanted]), conversationId, oldest)
+          .map(rowToStep)
+      : []
 
   const earlierTurns = hasMore && oldest ? listTurnsBefore(store, conversationId, oldest) : []
 

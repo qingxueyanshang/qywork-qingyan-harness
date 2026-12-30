@@ -3216,11 +3216,7 @@ describe('重新获取会话：账本中的内容必须出现在界面上', () =
     ])
   })
 
-  /**
-   * 原始失败形状：续接调用所在的页中没有首次派发，图的结构无从获取，该卡片只剩「当前会话」一个节点。
-   * 服务端将被引用的首次派发随页返回，前端先将其放入会话流，折叠时即可完整渲染。
-   */
-  test('页中只有续接调用时，随页返回的首次派发进入会话流，并折叠为一张带节点的卡片', async () => {
+  test('跨页审查按首次派发和中间修订重建节点与批准，不在当前页重复审查行', async () => {
     setState({ activeConversation: 'cv_1', busyConversations: [] })
     freshView('cv_1')
     const start = {
@@ -3250,6 +3246,21 @@ describe('重新获取会话：账本中的内容必须出现在界面上', () =
       },
       status: 'success',
     }
+    const review = { checkpointId: 'cp', decision: 'revise', note: '重审' }
+    const revision = {
+      ...start,
+      id: 'st_rev',
+      payload: {
+        ...start.payload,
+        args: {
+          workflowId: start.id,
+          ...review,
+          revisions: [{ nodeId: 'a', instruction: '更新正文' }],
+        },
+        outcome: { ...start.payload.outcome, data: { ...start.payload.outcome.data, review } },
+        nodes: { a: { ...start.payload.nodes.a, durationMs: 7, output: '修订结果' } },
+      },
+    }
     stub(
       [
         {
@@ -3274,11 +3285,11 @@ describe('重新获取会话：账本中的内容必须出现在界面上', () =
         },
       ],
       [interruptedRun],
-      [start],
+      [start, revision],
     )
     await reloadActiveConversation()
 
-    expect(transcript().map((item) => item.kind)).toEqual(['tool', 'user', 'tool', 'run'])
+    expect(transcript().map((item) => item.kind)).toEqual(['tool', 'tool', 'user', 'tool', 'run'])
     expect(transcript()[0]?.id).toBe('st_wf')
     const { buildRenderItems } = await import('./render-items.ts')
     const cards = buildRenderItems(transcript()).filter((row) => row.kind === 'tool')
@@ -3287,7 +3298,12 @@ describe('重新获取会话：账本中的内容必须出现在界面上', () =
     if (card?.kind !== 'tool') throw new Error('没有卡')
     expect(card.item.id).toBe('st_wf')
     expect(card.item.workflow?.phase).toBe('completed')
-    expect(card.item.workflow?.states.a).toMatchObject({ phase: 'done', subagentId: 'cv_a' })
+    expect(card.item.workflow?.states.a).toMatchObject({
+      phase: 'done',
+      subagentId: 'cv_a',
+      durationMs: 7,
+    })
+    expect(card.item.workflow?.approvals.cp).toContain('修订结果')
     expect((card.item.args?.nodes as unknown[]).length).toBe(2)
   })
 

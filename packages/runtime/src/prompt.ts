@@ -913,12 +913,14 @@ const SKILL_SCOPE_HEADING: Record<Scope, string> = {
 const SUBAGENT_STATUS: Record<SubagentSummary['status'], string> = {
   running: '进行中',
   idle: '空闲',
+  awaiting_user: '等待用户回复',
   failed: '上一轮未完成',
 }
 
 const WORKFLOW_PHASE: Record<WorkflowPhase, string> = {
   running: '执行中',
   waiting_review: '等待审查',
+  awaiting_user: '等待用户回复',
   completed: '已完成',
   failed: '已中断',
 }
@@ -936,7 +938,8 @@ function workflowLine(projection: WorkflowProjection): string {
     .map((node) => {
       const result = projection.results[node.id]
       if (!result) return `  - ${node.id}：尚无回执`
-      const reason = result.error ? `：${oneLine(result.error)}` : ''
+      const detail = result.status === 'awaiting_user' ? result.note : result.error
+      const reason = detail ? `：${oneLine(detail)}` : ''
       const resumable = result.subagentId ? '，可续接原会话' : ''
       return `  - ${node.id}：${result.status}${reason}${resumable}`
     })

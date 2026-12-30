@@ -481,7 +481,7 @@ test('子任务领取独立执行者，allowedTools 过滤生效，父级停止�
   host.reply(cancel)
 
   const out = await member
-  expect(out.ok).toBe(false)
+  expect(out.phase).toBe('interrupted')
   handle.runs.release(sub)
 })
 

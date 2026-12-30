@@ -161,8 +161,6 @@ function modelList(config: QyConfig): string {
  */
 const CUT_SHORT: Partial<Record<StopReason, string>> = {
   no_progress: '连续三轮没有任何进展，已自动停止',
-  awaiting_user: '待办全部受阻，等待用户处理',
-  user_interrupt: '被中断',
   process_exit: '进程退出',
   output_truncated: '产出被模型的单次长度上限截断',
   provider_error: '模型服务出错',
@@ -223,16 +221,15 @@ export async function runBuiltinMember(
     /** 子会话的每一条事件，附带其自身的会话 id。见本文件头部说明。 */
     onEvent?: (event: AgentEvent, conversationId: ConversationId) => void
   },
-): Promise<{
-  ok: boolean
-  output: string
-  error?: string
-  stop: StopReason | null
-  /** 本轮 `run.error` 的失败码；没有报错时为 null。派发方据此判定是否属于暂时故障。 */
-  code: ErrorCode | null
-  /** 本次派发各轮 `run.finished` 用量的合计，随回执告知父会话。 */
-  usage: DispatchUsage
-}> {
+): Promise<
+  MemberOutcome & {
+    output: string
+    /** 本轮 `run.error` 的失败码；没有报错时为 null。派发方据此判定是否属于暂时故障。 */
+    code: ErrorCode | null
+    /** 本次派发各轮 `run.finished` 用量的合计，随回执告知父会话。 */
+    usage: DispatchUsage
+  }
+> {
   const { role } = input
   const { deps } = ctx
   const extraSystem = [role.systemPrompt, ctx.shared].filter(Boolean).join('\n\n')
@@ -402,8 +399,8 @@ export async function runBuiltinMember(
       // 两轮之间没有进行中的轮次：等待后台命令期间不显示已结束的一轮。
       if (runId) deps.runs.register(conversationId, null)
       runId = null
-      // 本轮未正常结束时不再以回执继续，剩余命令在 finally 中停止。
-      if (!deps.commands || input.signal.aborted || error || stop !== 'completed') break
+      // 有失败待办时不以命令回执开启下一轮，避免覆盖本次派发的失败原因。
+      if (!deps.commands || input.signal.aborted || error || stop !== 'completed' || detail) break
       stopped = await settleAfterRound(
         deps.commands,
         conversationId,
@@ -443,7 +440,6 @@ export async function runBuiltinMember(
   return {
     ...outcome,
     output: [output, notice].filter(Boolean).join(ROUND_SEPARATOR),
-    stop,
     code,
     usage,
   }
@@ -452,12 +448,18 @@ export async function runBuiltinMember(
 /** 多轮正文、多条回执与停止说明之间的分隔。 */
 const ROUND_SEPARATOR = '\n\n'
 
+export interface MemberOutcome {
+  phase: 'done' | 'awaiting_user' | 'interrupted' | 'failed'
+  error?: string
+  note?: string
+}
+
 /**
- * 判断一个成员是否算作成功。
+ * 判定本次派发的结果。
  *
  * 权威依据是本轮的终态，而非是否产生文字。只依据文字时，原地循环或被中断的
  * 子 agent 因先前的输出仍在，会被报告为「已完成」，父会话据此继续执行。
- * 反之，没有报错但没有任何产出同样算失败：ok 加空字符串会被下游理解为
+ * 反之，没有报错但没有任何产出同样算失败：完成状态加空字符串会被下游理解为
  * 「已检查，无内容可报告」，这是另一种结果。
  */
 export function memberOutcome(input: {
@@ -466,13 +468,19 @@ export function memberOutcome(input: {
   /** 停止的具体依据（`RunFinishedEvent.stopDetail`），附加在文案后返回给父会话。 */
   detail?: string | null
   output: string
-}): { ok: boolean; error?: string } {
+}): MemberOutcome {
   const { error, stop, output } = input
-  if (error) return { ok: false, error }
+  if (stop === 'user_interrupt') return { phase: 'interrupted' }
+  if (error) return { phase: 'failed', error }
+  if (stop === 'awaiting_user') {
+    return { phase: 'awaiting_user', ...(input.detail ? { note: input.detail } : {}) }
+  }
   if (stop !== 'completed') {
     const text = (stop && CUT_SHORT[stop]) ?? `提前停止（${stop ?? '无终态'}）`
-    return { ok: false, error: input.detail ? `${text}：${input.detail}` : text }
+    return { phase: 'failed', error: input.detail ? `${text}：${input.detail}` : text }
   }
-  if (!output) return { ok: false, error: '子 agent 没有产出任何内容' }
-  return { ok: true }
+  // completed 表示执行循环结束，此时 stopDetail 只来自最终清单中的失败项。
+  if (input.detail) return { phase: 'failed', error: input.detail }
+  if (!output) return { phase: 'failed', error: '子 agent 没有产出任何内容' }
+  return { phase: 'done' }
 }

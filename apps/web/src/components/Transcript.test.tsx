@@ -5378,6 +5378,21 @@ describe('检查点节点', () => {
     }
   })
 
+  test('等待回复的节点显示等待文字与耗时，不标红或提前进入审查', async () => {
+    const { host, dispose } = await mount({
+      a: { phase: 'awaiting_user', label: 'A', durationMs: 3450 },
+      b: { phase: 'done', label: 'B' },
+    })
+    try {
+      const node = host.querySelector('.wf-node.awaiting_user')
+      expect(node?.textContent).toContain('等待用户回复')
+      expect(node?.textContent).toContain('3.5s')
+      expect(host.querySelector('.wf-node.failed, .wf-node.waiting_review')).toBeNull()
+    } finally {
+      dispose()
+    }
+  })
+
   test('上游全部到达终态后才视为待审查', async () => {
     const { host, dispose } = await mount({
       a: { phase: 'failed', label: 'A', error: '连不上' },

@@ -33,8 +33,9 @@ export function watchRunEnds(bus: EventBus, store: Store, send: NotifySink): () 
         return
       }
       if (event.type !== 'run.finished' || errored.delete(event.runId)) return
-      if (event.status === 'done') report('run.finished', id)
-      else if (event.status === 'failed') report('run.error', id)
+      if (event.status === 'done') {
+        report(event.stopReason === 'awaiting_user' ? 'run.awaiting_user' : 'run.finished', id)
+      } else if (event.status === 'failed') report('run.error', id)
     },
   })
 }

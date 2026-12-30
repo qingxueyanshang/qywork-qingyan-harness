@@ -96,8 +96,8 @@ export interface ConversationHistoryPage {
   steps: Step[]
   todos: TodoItem[]
   /**
-   * 本页中的续接调用所引用、但不在本页的 workflow 首次派发 step。
-   * 图的结构只存在于首次派发的参数中，缺少它时无法渲染该卡片；该 step 自身的行由折叠隐藏。
+   * 本页引用的工作流在本页之前的派发和审查步骤，按执行顺序排列。
+   * 只用于折叠任务图，不在本页显示额外的审查行。
    */
   workflowStarts: Step[]
   /**

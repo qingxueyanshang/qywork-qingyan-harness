@@ -194,22 +194,24 @@ describe('将指定的模型解析为接口与模型', () => {
 
 describe('成员是否算作成功', () => {
   test('执行到自然结束且有产出才算成功', () => {
-    expect(memberOutcome({ error: null, stop: 'completed', output: '结论' })).toEqual({ ok: true })
+    expect(memberOutcome({ error: null, stop: 'completed', output: '结论' })).toEqual({
+      phase: 'done',
+    })
   })
 
   test('连续无进展时算失败，并返回原因', () => {
     const r = memberOutcome({ error: null, stop: 'no_progress', output: '写了一半' })
-    expect(r.ok).toBe(false)
+    expect(r.phase).toBe('failed')
     expect(r.error).toContain('没有任何进展')
   })
 
   test('没有终态时同样不算成功', () => {
-    expect(memberOutcome({ error: null, stop: null, output: '有话' }).ok).toBe(false)
+    expect(memberOutcome({ error: null, stop: null, output: '有话' }).phase).toBe('failed')
   })
 
   test('执行完毕但没有任何产出时算失败，不视为无内容可报告', () => {
     const r = memberOutcome({ error: null, stop: 'completed', output: '' })
-    expect(r.ok).toBe(false)
+    expect(r.phase).toBe('failed')
     expect(r.error).toContain('没有产出')
   })
 
