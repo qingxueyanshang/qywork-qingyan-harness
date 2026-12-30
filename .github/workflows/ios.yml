@@ -20,7 +20,7 @@ permissions:
 
 jobs:
   controller:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 35
     steps:
       - name: Check out repository
