@@ -4,8 +4,10 @@
  */
 
 import type { AgentEvent, CommandRejectedFrame, EventEnvelope } from '@qywork/core'
+import { batch } from 'solid-js'
 import { produce } from 'solid-js/store'
 import type { ConnectionState } from '../client.ts'
+import { receivePetResult } from './appearance/pet.ts'
 import { wireClient } from './client.ts'
 import { flushReports, report, reportRequest } from './client-log.ts'
 import { isRemoteWorkspace, recoverAccess } from './devices.ts'
@@ -13,7 +15,7 @@ import { restoreRejected } from './drafts.ts'
 import type { Entry } from './events/handler.ts'
 import { flushPace } from './events/pace.ts'
 import { EVENT_HANDLERS } from './events/table.ts'
-import { refundBusy, setState, state, syncBusy } from './state.ts'
+import { confirmedBusy, refundBusy, setState, state, syncBusy } from './state.ts'
 import { syncSharedTabs } from './ui.ts'
 import { loadConversationView, reloadActiveConversation } from './views/history.ts'
 
@@ -69,7 +71,17 @@ wireClient({
   // 握手是完整快照，不能合并保留前次握手的可选能力字段。
   onCapabilities: (capabilities) => setState({ capabilities }),
   // 握手携带的忙闲快照直接整表替换：它是服务端当前的完整状态，不是增量。
-  onBusy: (ids) => syncBusy(ids),
+  confirmedBusy,
+  onBusy: (ids, settled) => {
+    batch(() => {
+      // 续期握手期间原连接仍可收到终态，已处理的结果不再提醒。
+      for (const { conversationId, result } of settled ?? []) {
+        if (state.busyConversations.includes(conversationId))
+          receivePetResult(conversationId, result)
+      }
+      syncBusy(ids)
+    })
+  },
   onPanelTabs: syncSharedTabs,
   onResync: () => {
     // 无法补齐缺口时，主会话和仍订阅的子会话均从账本恢复。

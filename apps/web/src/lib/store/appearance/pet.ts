@@ -2,7 +2,7 @@
  * 宠物：由运行状态派生的心情、未查看的结果、气泡与本机偏好。
  *
  * 不另记运行状态。「工作中」取 `busyConversations`，「操作电脑」取 `desktopTargets`；
- * 会话转为空闲时，按账本中最新一轮的状态与停止原因判定结果。不要改为监听 `run.finished`：
+ * 终态取自忙闲广播和重连快照。不要改为监听 `run.finished`：
  * 客户端只订阅当前会话的 run 事件，其他会话的终态不会到达。
  *
  * 「未查看结果」只记录用户是否查看过，与运行状态不重叠：用户正在查看该会话时不记录，
@@ -15,7 +15,7 @@
 import {
   type AccountSettings,
   type ConversationHistoryPageResponse,
-  type ConversationRunsResponse,
+  type ConversationResult,
   type ConversationSummary,
   deriveConversationTitle,
   type PetEntry as PetPackEntry,
@@ -51,9 +51,9 @@ export type PetPlace = 'desktop' | 'app' | 'hidden'
 
 export interface PetResult {
   conversationId: string
-  /** 显示的文字：该会话最近一条由用户本人发送的消息（`textOf`），不是会话标题。 */
+  /** 优先显示最近一条用户消息，消息尚未读取时显示会话标题。 */
   title: string
-  outcome: 'done' | 'awaiting_user' | 'failed'
+  outcome: ConversationResult['outcome']
   at: number
 }
 
@@ -75,12 +75,6 @@ const PREFS_KEY = 'qywork.pet'
 
 /** 气泡的显示时长，到时收起。 */
 export const PET_BUBBLE_MS = 6000
-
-/**
- * 判定「自变忙以来的新轮次」时容许的时钟偏差。变忙时刻取自本机时钟，轮次的创建时刻取自服务端时钟，
- * 使用握手时的时钟差换算为查看端时刻，该值覆盖事件到达的延迟。
- */
-const CLOCK_SLACK_MS = 10_000
 
 interface PetPrefs {
   place: PetPlace
@@ -290,19 +284,16 @@ const titleOf = (id: string) => metaOf(id)?.title || '新对话'
  */
 const [prompts, setPrompts] = createSignal<ReadonlyMap<string, string>>(new Map())
 
-function scopedPath(id: string, meta: ConversationMeta, action: 'history' | 'runs') {
-  const query = new URLSearchParams()
-  if (meta.workspace) query.set('ws', meta.workspace.id)
-  if (action === 'history') query.set('limit', '1')
-  return `/api/conversations/${encodeURIComponent(id)}/${action}?${query}`
-}
-
 async function loadPrompt(id: string): Promise<void> {
   const meta = await loadMeta(id)
   if (!meta || meta.parent) return
+  const query = new URLSearchParams({ limit: '1' })
+  if (meta.workspace) query.set('ws', meta.workspace.id)
   let page: ConversationHistoryPageResponse
   try {
-    page = await client.api<ConversationHistoryPageResponse>(scopedPath(id, meta, 'history'))
+    page = await client.api<ConversationHistoryPageResponse>(
+      `/api/conversations/${encodeURIComponent(id)}/history?${query}`,
+    )
   } catch {
     return
   }
@@ -390,47 +381,13 @@ function watching(id: string): boolean {
   return id === state.activeConversation && !document.hidden && document.hasFocus()
 }
 
-/**
- * 会话转为空闲：读取它最新一轮的状态并记录结果。
- *
- * `since` 是观察到它变忙的时刻。本轮指此后创建或此后结束的最新一轮：连接时已在运行的会话，
- * 其轮次创建于观察之前，但结束于观察之后。两个条件都不满足说明本轮在启动前即被拒绝
- * （未配置 key 等），记为出错。被中断的轮次由用户停止，不记录，并清除该会话之前的结果。
- */
-async function settle(id: string, since: number): Promise<void> {
-  const meta = await loadMeta(id)
-  if (!meta || meta.parent) return
-  let runs: ConversationRunsResponse
-  try {
-    runs = await client.api<ConversationRunsResponse>(scopedPath(id, meta, 'runs'))
-  } catch {
-    return
-  }
-  if (state.busyConversations.includes(id)) return
-  const from = since - CLOCK_SLACK_MS
-  const latest = runs.runs
-    .filter(
-      (r) =>
-        client.localTime(r.createdAt) >= from ||
-        (r.finishedAt !== null && client.localTime(r.finishedAt) >= from),
-    )
-    .reduce<(typeof runs.runs)[number] | null>(
-      (a, r) => (!a || r.createdAt > a.createdAt ? r : a),
-      null,
-    )
-  let outcome: PetResult['outcome'] | null = null
-  if (!latest || latest.status === 'failed') outcome = 'failed'
-  else if (latest.status === 'done') {
-    outcome = latest.stopReason === 'awaiting_user' ? 'awaiting_user' : 'done'
-  }
-  if (!outcome || watching(id)) {
-    dropResult(id)
-    return
-  }
+/** 与忙闲状态在同一批更新中记录。跨项目标题尚未加载时直接使用广播中的会话标题。 */
+export function receivePetResult(id: string, settled: ConversationResult): void {
+  if ((inAppPet && prefs().place === 'hidden') || watching(id)) return
   const result: PetResult = {
     conversationId: id,
-    title: textOf(id),
-    outcome,
+    title: prompts().get(id) || settled.title || titleOf(id),
+    outcome: settled.outcome,
     at: Date.now(),
   }
   setResults((list) => [...list.filter((r) => r.conversationId !== id), result])
@@ -442,7 +399,6 @@ async function settle(id: string, since: number): Promise<void> {
  */
 export function observePet(): () => void {
   return createRoot((dispose) => {
-    const since = new Map<string, number>()
     // 当前会话的会话流中最后一条用户消息：包括运行中加入队列、随后开始新一轮的消息。
     createEffect(
       on(
@@ -459,22 +415,12 @@ export function observePet(): () => void {
     createEffect(
       on(
         () => (inAppPet && prefs().place === 'hidden' ? null : [...state.busyConversations]),
-        (ids) => {
-          if (!ids) {
-            since.clear()
-            return
-          }
-          const now = Date.now()
+        (ids, previous) => {
+          if (!ids) return
           for (const id of ids) {
-            if (!since.has(id)) {
-              since.set(id, now)
-              void loadPrompt(id)
-            }
-          }
-          for (const [id, at] of [...since]) {
-            if (ids.includes(id)) continue
-            since.delete(id)
-            void settle(id, at)
+            if (previous?.includes(id)) continue
+            if (results().some((r) => r.conversationId === id)) dropResult(id)
+            void loadPrompt(id)
           }
         },
       ),

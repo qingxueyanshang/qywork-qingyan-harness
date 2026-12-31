@@ -38,17 +38,7 @@ beforeAll(async () => {
       })
     if (path.endsWith('/history'))
       return json({ messages: [{ content: '汇总数据', origin: null }] })
-    if (path.endsWith('/runs'))
-      return json({
-        runs: [
-          {
-            status: 'done',
-            stopReason: 'awaiting_user',
-            createdAt: remoteTime,
-            finishedAt: remoteTime,
-          },
-        ],
-      })
+    if (path.endsWith('/runs')) return json({}, 503)
   })
   store = await import('../../lib/store/index.ts')
   store.client.bind({ base: PHONE, origin: 'mobile', token: 'remote' })
@@ -115,7 +105,7 @@ async function mount() {
   }
 }
 
-test('安卓显示内置宠物，任务角标与提醒使用当前设备和握手时钟，不访问宠物库', async () => {
+test('安卓显示内置宠物，跨项目提醒直接使用忙闲广播，不访问宠物库或轮次列表', async () => {
   expect(store.inAppPet).toBe(true)
   expect(store.petPrefs().place).toBe('app')
   const wait = Promise.withResolvers<void>()
@@ -148,17 +138,33 @@ test('安卓显示内置宠物，任务角标与提醒使用当前设备和握�
       conversationId: id,
     })
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-    store.setState('busyConversations', [])
-    await until(() => !!main.querySelector('.petw-bubble-state.awaiting_user'), '待回复提醒')
+    const socket = FakeSocket.all[0]!
+    socket.deliver({
+      seq: 1,
+      at: remoteTime,
+      event: { type: 'conversation.busy', conversationId: 'cv_unconfirmed', busy: false },
+    })
+    socket.deliver({
+      seq: 2,
+      at: remoteTime,
+      event: {
+        type: 'conversation.busy',
+        conversationId: id,
+        busy: false,
+        result: { title: '报告', outcome: 'awaiting_user' },
+      },
+    })
+    expect(main.querySelector('.petw-bubble-state.awaiting_user')?.textContent).toBe('等待用户回复')
     expect(main.querySelector('.petw-badge')).toBeNull()
     expect(main.querySelector('.petw-bubble')?.textContent).toContain('汇总数据')
     const resolved = requests.filter((r) => r.path.startsWith(`/api/conversations/${id}`))
-    expect(resolved.map((r) => r.ws)).toEqual(['ws_other', 'ws_other', 'ws_other'])
+    expect(resolved.map((r) => r.ws)).toEqual(['ws_other', 'ws_other'])
+    expect(requests.some((r) => r.path.endsWith('/runs'))).toBe(false)
     expect(requests.some((r) => r.path.startsWith('/api/conversations/cv_unconfirmed/'))).toBe(
       false,
     )
     expect(requests.some((r) => r.path.startsWith('/api/pets'))).toBe(false)
-    expect(resolved.map((r) => r.origin)).toEqual([PHONE, PHONE, PHONE])
+    expect(resolved.map((r) => r.origin)).toEqual([PHONE, PHONE])
     expect(
       requests
         .filter((r) => r.path.startsWith('/api/conversations/'))
@@ -175,6 +181,114 @@ test('安卓显示内置宠物，任务角标与提醒使用当前设备和握�
     store.setPetPrefs({ place: 'app' })
     const { dropResult } = await import('../../lib/store/appearance/pet.ts')
     dropResult(id)
+  }
+})
+
+test('展开列表时跨项目任务直接转为完成，未取得会话资料也能提醒，切回后清除', async () => {
+  const stop = store.observePet()
+  const ui = await mount()
+  const { main } = ui
+  const socket = FakeSocket.all[0]!
+  const current = 'cv_download'
+  const focus = document.hasFocus
+  document.hasFocus = () => true
+  const running = (conversationId: string, seq: number) =>
+    socket.deliver({
+      seq,
+      at: remoteTime,
+      event: { type: 'conversation.busy', conversationId, busy: true },
+    })
+  const finish = (conversationId: string, seq: number) =>
+    socket.deliver({
+      seq,
+      at: remoteTime,
+      event: {
+        type: 'conversation.busy',
+        conversationId,
+        busy: false,
+        result: { outcome: 'done', title: '其他项目' },
+      },
+    })
+  try {
+    await until(() => !!ui.pet, '宠物已显示')
+    store.setState({
+      activeConversation: current,
+      conversations: [
+        { id: current, title: '下载', parentConversationId: null, source: null },
+      ] as never,
+      todos: ['completed', 'completed', 'in_progress', 'pending'].map((status, i) => ({
+        id: String(i),
+        content: '检查',
+        status,
+      })) as never,
+    })
+    running(current, 3)
+    running(id, 4)
+    await until(() => main.querySelector('.petw-badge')?.textContent === '2', '两个主会话')
+    pointer(ui.pet, 'pointerdown', 50, 50)
+    pointer(ui.pet, 'pointerup', 50, 50)
+    expect(main.querySelectorAll('.petw-row')).toHaveLength(2)
+    const sent = requests.length
+    finish(id, 5)
+    expect(main.querySelector('.petw-badge')?.textContent).toBe('2/4')
+    expect(main.querySelectorAll('.petw-row')).toHaveLength(2)
+    expect(main.querySelector('.petw-row-icon.done')?.parentElement?.textContent).toContain(
+      '汇总数据',
+    )
+    expect(requests).toHaveLength(sent)
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(main.querySelector('.petw-bubble-state')?.textContent).toBe('已完成')
+    window.dispatchEvent(new Event('focus'))
+    store.setState('activeConversation', id)
+    expect(main.querySelector('.petw-bubble')).toBeNull()
+    expect(store.petResults()).toHaveLength(0)
+    running('cv_unknown', 6)
+    finish('cv_unknown', 7)
+    expect(main.querySelector('.petw-bubble')?.textContent).toContain('其他项目')
+    store.setState('activeConversation', 'cv_unknown')
+    finish('cv_unknown', 8)
+    expect(store.petBubble()).toBeNull()
+    expect(requests.some((r) => r.path.endsWith('/runs'))).toBe(false)
+  } finally {
+    document.hasFocus = focus
+    store.setState({
+      activeConversation: null,
+      conversations: [],
+      busyConversations: [],
+      todos: [],
+    })
+    stop()
+    ui.close()
+  }
+})
+
+test('重连无法补发事件时从握手快照恢复结果，不读取历史轮次', async () => {
+  const stop = store.observePet()
+  const ui = await mount()
+  const socket = FakeSocket.all[0]!
+  const result = { title: '离线期间完成', outcome: 'done' }
+  try {
+    await until(() => !!ui.pet, '宠物已显示')
+    store.setState('busyConversations', [id])
+    socket.deliver({
+      type: 'hello.ok',
+      streamId: 'mobile',
+      serverTime: remoteTime,
+      capabilities: capabilitiesFor('android'),
+      busyConversations: [],
+      settledConversations: [{ conversationId: id, result }],
+      currentSeq: 10,
+      resync: true,
+      panelTabs: [],
+    })
+    expect(store.state.busyConversations).toEqual([])
+    expect(ui.main.querySelector('.petw-bubble-state')?.textContent).toBe('已完成')
+    expect(requests.some((r) => r.path.endsWith('/runs'))).toBe(false)
+  } finally {
+    const { dropResult } = await import('../../lib/store/appearance/pet.ts')
+    dropResult(id)
+    stop()
+    ui.close()
   }
 })
 

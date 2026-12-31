@@ -552,7 +552,11 @@ export async function startRun(
        * 自动继续，跳过它们的失败形状是：中断且队列非空时目标无法转为 `paused`，
        * 自动继续标记残留，界面上该目标始终显示运行中。
        */
-      const fired = releaseAndFollowUp(conversationId, deps, interrupted ? null : stopReason)
+      const fired = releaseAndFollowUp(
+        conversationId,
+        deps,
+        interrupted ? 'user_interrupt' : stopReason,
+      )
       settleGoalAfterRun({
         conversationId,
         deps,
@@ -588,7 +592,12 @@ function releaseAndFollowUp(
       ? (queue.find(isUserSteer) ?? queue.find((f) => continuable || !f.origin))
       : undefined
   deps.runs.resetSteer(conversationId)
-  deps.runs.release(conversationId)
+  // 交给队首或目标自动继续时，释放的只是本轮占位，不是整项任务的终态。
+  const continuing = item || (continuable && deps.runs.armedOf(conversationId))
+  deps.runs.release(
+    conversationId,
+    continuing || stopReason === 'user_interrupt' ? undefined : stopReason ? 'latest' : 'rejected',
+  )
   if (!item) return false
   const pending = new AbortController()
   if (!deps.runs.reserve(conversationId, pending, item.id)) return true
@@ -982,7 +991,11 @@ export async function compactConversation(
     if (withdrawn) stopReason = 'completed'
     const interrupted =
       controller.signal.aborted || (options?.signal?.aborted === true && !withdrawn)
-    const fired = releaseAndFollowUp(conversationId, deps, interrupted ? null : stopReason)
+    const fired = releaseAndFollowUp(
+      conversationId,
+      deps,
+      interrupted ? 'user_interrupt' : stopReason,
+    )
     settleGoalAfterRun({
       conversationId,
       deps,

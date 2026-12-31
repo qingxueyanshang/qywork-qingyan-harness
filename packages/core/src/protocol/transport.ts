@@ -8,7 +8,7 @@
 import type { ConversationId, GoalId } from '../domain/ids.ts'
 import type { Attachment, FollowUp, PermissionMode } from '../domain/model.ts'
 import type { DeviceFeatures } from './device-features.ts'
-import type { SharedPanelTab } from './events.ts'
+import type { ConversationResult, SharedPanelTab } from './events.ts'
 import type { BrowserPresentation, BrowserUnavailableReason } from './native-browser.ts'
 import type { DesktopGrant } from './native-desktop.ts'
 
@@ -51,7 +51,8 @@ export interface HelloFrame {
    * 已是最新，因此补发零条、resync 为假。界面停留在断线时的状态：该轮始终显示执行中，
    * 而账本中它早已在启动回收时被判定为中断。
    */
-  resume?: ResumePosition
+  /** 无法补发时，仅核对断线前正在运行的会话。 */
+  resume?: ResumePosition & { busyConversations?: ConversationId[] }
   /** 只订阅这些会话的事件，以节省手机流量；不传时订阅全部。 */
   subscribe?: ConversationId[]
   canvas?: SubscribeCommand['canvas']
@@ -87,6 +88,8 @@ export interface HelloOkFrame {
    * 快照与增量经由同一个连接，才不存在先后顺序不确定的窗口。
    */
   busyConversations: ConversationId[]
+  /** 仅在无法补发时携带断线期间结束的主会话结果。 */
+  settledConversations?: { conversationId: ConversationId; result: ConversationResult }[]
   /** 截至 currentSeq 的共享页签。只发给建立连接的客户端。 */
   panelTabs: SharedPanelTab[]
   capabilities: ServerCapabilities

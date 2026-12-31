@@ -19,6 +19,7 @@ import type {
   ContextBreakdown,
   ContextOmitted,
   ConversationChangeStep,
+  ConversationId,
   ConversationSummary,
   ConversationTurnRef,
   DesktopTargetEvent,
@@ -714,6 +715,11 @@ export function prepayBusy(id: string, requestId: string): void {
 export function settleBusy(id: string, busy: boolean): void {
   prepaidBusy.delete(id)
   markBusy(id, busy)
+}
+
+/** 只核对执行端确认过的忙态，未受理的发送不对应账本中的上一轮。 */
+export function confirmedBusy(): ConversationId[] {
+  return state.busyConversations.filter((id) => !prepaidBusy.has(id)) as ConversationId[]
 }
 
 /** 握手快照：服务端当前的全部忙态，整表替换，全部乐观忙态随之作废。 */

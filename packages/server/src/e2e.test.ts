@@ -892,6 +892,8 @@ describe('WebSocket 协议与一轮完整 run', () => {
     // 开始与结束都必须广播：只广播开始时，左栏的会话行会始终显示运行中。
     // 取得 runId 时忙态不变，不再广播。
     expect(peerBusy.map((e) => e.busy)).toEqual([true, false])
+    expect(peerBusy[0]?.result).toBeUndefined()
+    expect(peerBusy[1]?.result).toEqual({ outcome: 'done', title: expect.any(String) })
     expect(peerBusy.every((e) => e.conversationId === conversationId)).toBe(true)
     // 正文仍按订阅过滤：退订后仍收到正文，属于另一方向的会话串扰。
     expect(peerFrames.some((f) => f.event.type === 'text.delta')).toBe(false)

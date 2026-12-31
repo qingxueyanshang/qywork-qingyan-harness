@@ -169,6 +169,7 @@ test('未配置任何模型：返回结构化的 no_model，忙闲状态恢复�
   await startRun(cv, '你好', undefined, deps(cfg))
 
   expect(trace()).toEqual(['busy=true', 'run.error no_model runId=""', 'busy=false'])
+  expect(events.at(-1)?.event).toMatchObject({ busy: false, result: { outcome: 'failed' } })
   expect(runs.hasRun(cv)).toBe(false)
 })
 
@@ -475,6 +476,8 @@ test('准备阶段收到停止：不回复「本轮已结束」，本轮以用�
       'run.finished',
       'busy=false',
     ])
+    const idleFrame = events.find((f) => f.event.type === 'conversation.busy' && !f.event.busy)
+    expect(idleFrame?.event).not.toHaveProperty('result')
     const finished = events.map((f) => f.event).find((e) => e.type === 'run.finished')
     expect(finished).toMatchObject({ status: 'interrupted', stopReason: 'user_interrupt' })
     expect(listMessages(store, cv).map((m) => m.content)).toEqual(['你好'])

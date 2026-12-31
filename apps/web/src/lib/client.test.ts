@@ -55,6 +55,7 @@ function client(token = 'tk') {
       onStreamChanged: () => streamChanges.push(1),
       onCapabilities: () => {},
       onBusy: (ids) => busy.push(ids),
+      confirmedBusy: () => busy.at(-1) ?? [],
       onPanelTabs: (tabs) => panels.push(tabs),
       onRejected: (f) => rejected.push(f),
       onRequest: () => {},
@@ -557,7 +558,7 @@ describe('断线重连时报告的位置', () => {
     const { c, sockets } = client()
     c.connect()
     sockets[0]!.fire('open')
-    sockets[0]!.deliver(helloOk('stream-a', 0))
+    sockets[0]!.deliver({ ...helloOk('stream-a', 0), busyConversations: ['cv_busy'] })
     sockets[0]!.deliver({
       seq: 12,
       at: 1,
@@ -567,7 +568,11 @@ describe('断线重连时报告的位置', () => {
 
     c.connect()
     sockets[1]!.fire('open')
-    expect(helloOf(sockets[1]!).resume).toEqual({ streamId: 'stream-a', lastSeq: 12 })
+    expect(helloOf(sockets[1]!).resume).toEqual({
+      streamId: 'stream-a',
+      lastSeq: 12,
+      busyConversations: ['cv_busy'],
+    })
     c.close()
   })
 
@@ -596,7 +601,11 @@ describe('断线重连时报告的位置', () => {
 
     c.connect()
     sockets[2]!.fire('open')
-    expect(helloOf(sockets[2]!).resume).toEqual({ streamId: 'stream-b', lastSeq: 3 })
+    expect(helloOf(sockets[2]!).resume).toEqual({
+      streamId: 'stream-b',
+      lastSeq: 3,
+      busyConversations: [],
+    })
     c.close()
   })
 

@@ -4,7 +4,7 @@
  * `pet-badge.ts`、`pet-view.ts` 与 `pet-default.ts`。
  *
  * 测试 DOM 在本文件内注册，结束后注销，理由同 `settings/LoadState.test.tsx`。
- * 账本以桩代替：会话行与轮次列表由 `fetch` 返回，键为会话 id。
+ * 会话资料由 `fetch` 返回，终态经忙闲事件送达。
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
@@ -29,26 +29,40 @@ function primary(...ids: string[]) {
   )
 }
 
-type RunRow = { status: string; stopReason?: string; createdAt: number; finishedAt: number | null }
-
-/** 会话 id → 会话行、最近一条消息与轮次。未登记的会话返回 404。 */
+/** 会话 id → 会话行与最近一条消息。未登记的会话返回 404。 */
 const ledger = new Map<
   string,
   {
     title: string
     parent?: boolean
     latest?: { content: string; origin: 'subagent' | null }
-    runs: RunRow[]
   }
 >()
+
+function finish(
+  store: typeof import('../../lib/store/index.ts'),
+  conversationId: string,
+  outcome?: import('@qywork/core').ConversationResult['outcome'],
+) {
+  const title = ledger.get(conversationId)?.title ?? ''
+  store.applyEvent({
+    seq: 1,
+    at: Date.now(),
+    event: {
+      type: 'conversation.busy',
+      conversationId,
+      busy: false,
+      ...(outcome ? { result: { title, outcome } } : {}),
+    },
+  } as never)
+}
 
 function serveLedger(): void {
   globalThis.fetch = (async (input: string) => {
     const url = new URL(String(input), 'http://localhost')
-    const m = /^\/api\/conversations\/([^/]+)(\/runs|\/history)?$/.exec(url.pathname)
+    const m = /^\/api\/conversations\/([^/]+)(\/history)?$/.exec(url.pathname)
     const row = m ? ledger.get(decodeURIComponent(m[1] as string)) : undefined
     if (!m || !row) return new Response('{}', { status: 404 })
-    if (m[2] === '/runs') return new Response(JSON.stringify({ runs: row.runs, childRuns: [] }))
     if (m[2] === '/history') {
       const messages = row.latest
         ? [{ id: 'm1', role: 'user', attachments: [], createdAt: 0, ...row.latest }]
@@ -82,15 +96,13 @@ describe('宠物状态推导', () => {
     const { dropResult } = await import('../../lib/store/appearance/pet.ts')
     serveLedger()
     const id = 'cv_wait'
-    const now = Date.now()
-    const runs = [{ status: 'done', stopReason: 'awaiting_user', createdAt: now, finishedAt: now }]
-    ledger.set(id, { title: '整理报表', runs })
+    ledger.set(id, { title: '整理报表' })
     store.setState({ activeConversation: 'cv_elsewhere', busyConversations: [id] })
     const stop = store.observePet()
     try {
       await until(() => store.petEntries()[0]?.title === '整理报表')
-      store.setState('busyConversations', [])
-      await until(() => store.petBubble()?.conversationId === id)
+      finish(store, id, 'awaiting_user')
+      expect(store.petBubble()?.conversationId).toBe(id)
       expect(store.petBubble()?.outcome).toBe('awaiting_user')
       expect(store.petEntries()).toEqual([
         { conversationId: id, title: '整理报表', status: 'awaiting_user' },
@@ -99,14 +111,9 @@ describe('宠物状态推导', () => {
       expect(store.petBadge()).toBeNull()
 
       store.setState('busyConversations', [id])
-      runs.push({
-        status: 'done',
-        stopReason: 'completed',
-        createdAt: now + 1,
-        finishedAt: now + 1,
-      })
-      store.setState('busyConversations', [])
-      await until(() => store.petBubble()?.outcome === 'done')
+      expect(store.petBubble()).toBeNull()
+      finish(store, id, 'done')
+      expect(store.petBubble()?.outcome).toBe('done')
       expect(store.petEntries().map((e) => e.status)).toEqual(['done'])
       expect(store.petMood()).toBe('done')
     } finally {
@@ -115,40 +122,26 @@ describe('宠物状态推导', () => {
     }
   })
 
-  test('转为空闲后按最新一轮记录结果：记录完成与出错，被中断时不记录，启动前被拒绝时记为出错', async () => {
+  test('忙闲广播直接记录完成与出错，被中断时不记录，启动前被拒绝时记为出错', async () => {
     const store = await import('../../lib/store/index.ts')
     serveLedger()
-    const now = Date.now()
-    ledger.set('cv_done', {
-      title: '写报告',
-      runs: [{ status: 'done', createdAt: now, finishedAt: now }],
-    })
-    ledger.set('cv_fail', {
-      title: '生成视频',
-      runs: [{ status: 'failed', createdAt: now, finishedAt: now }],
-    })
-    ledger.set('cv_stop', {
-      title: '整理',
-      runs: [{ status: 'interrupted', createdAt: now, finishedAt: now }],
-    })
-    // 只有很久以前的一轮：本次在启动前即被拒绝。
-    ledger.set('cv_reject', {
-      title: '未配置',
-      runs: [{ status: 'done', createdAt: now - 3_600_000, finishedAt: now - 3_600_000 }],
-    })
+    ledger.set('cv_done', { title: '写报告' })
+    ledger.set('cv_fail', { title: '生成视频' })
+    ledger.set('cv_stop', { title: '整理' })
+    ledger.set('cv_reject', { title: '未配置' })
     store.setState({ activeConversation: 'cv_elsewhere', busyConversations: [] })
     const stop = store.observePet()
     try {
       expect(store.petMood()).toBe('idle')
       store.setState('busyConversations', ['cv_done', 'cv_fail', 'cv_stop', 'cv_reject'])
-      // 标题全部读取完成后，四个会话的结算经过相同的异步步骤，按开始的顺序完成。
       await until(() => store.petEntries().filter((e) => e.status === 'running').length === 4)
       expect(store.petMood()).toBe('working')
       expect(store.petBadge()).toBe('4')
 
-      store.setState('busyConversations', [])
-      // cv_reject 最后开始结算：它的结果出现时，cv_stop 的结算已经结束。
-      await until(() => store.petResults().some((r) => r.conversationId === 'cv_reject'))
+      finish(store, 'cv_done', 'done')
+      finish(store, 'cv_fail', 'failed')
+      finish(store, 'cv_stop')
+      finish(store, 'cv_reject', 'failed')
       const outcomes = Object.fromEntries(
         store.petResults().map((r) => [r.conversationId, r.outcome]),
       )
@@ -186,20 +179,14 @@ describe('宠物状态推导', () => {
   test('连接前已在运行、观察期间结束的轮次按其结果记录', async () => {
     const store = await import('../../lib/store/index.ts')
     serveLedger()
-    const started = Date.now() - 600_000
-    ledger.set('cv_long', { title: '长任务', runs: [] })
+    ledger.set('cv_long', { title: '长任务' })
     store.setState({ activeConversation: 'cv_elsewhere', busyConversations: ['cv_long'] })
     const stop = store.observePet()
     try {
       await until(() =>
         store.petEntries().some((e) => e.conversationId === 'cv_long' && e.title === '长任务'),
       )
-      ledger.set('cv_long', {
-        title: '长任务',
-        runs: [{ status: 'done', createdAt: started, finishedAt: Date.now() }],
-      })
-      store.setState('busyConversations', [])
-      await until(() => store.petResults().some((r) => r.conversationId === 'cv_long'))
+      finish(store, 'cv_long', 'done')
       expect(store.petResults().find((r) => r.conversationId === 'cv_long')?.outcome).toBe('done')
     } finally {
       stop()
@@ -209,19 +196,15 @@ describe('宠物状态推导', () => {
   test('列表与气泡显示最近一条由用户本人发送的消息；回执不替换；没有消息时显示会话标题', async () => {
     const store = await import('../../lib/store/index.ts')
     serveLedger()
-    const now = Date.now()
-    const done = [{ status: 'done', createdAt: now, finishedAt: now }]
     ledger.set('cv_follow', {
       title: '第一次的提问',
       latest: { content: '第二次的提问\n补充说明', origin: null },
-      runs: done,
     })
     ledger.set('cv_receipt', {
       title: '派发任务',
       latest: { content: '子 agent 的回执', origin: 'subagent' },
-      runs: done,
     })
-    ledger.set('cv_plain', { title: '只有标题', runs: done })
+    ledger.set('cv_plain', { title: '只有标题' })
     store.setState({ activeConversation: 'cv_elsewhere', busyConversations: [] })
     const stop = store.observePet()
     try {
@@ -237,8 +220,7 @@ describe('宠物状态推导', () => {
         cv_receipt: '派发任务',
         cv_plain: '只有标题',
       })
-      store.setState('busyConversations', [])
-      await until(() => store.petResults().some((r) => r.conversationId === 'cv_follow'))
+      for (const id of ['cv_follow', 'cv_receipt', 'cv_plain']) finish(store, id, 'done')
       expect(store.petResults().find((r) => r.conversationId === 'cv_follow')?.title).toBe(
         '第二次的提问',
       )
@@ -253,7 +235,6 @@ describe('宠物状态推导', () => {
     ledger.set('cv_queue', {
       title: '第一次的提问',
       latest: { content: '那你直接帮我配置好', origin: null },
-      runs: [],
     })
     store.setState({ activeConversation: 'cv_queue', busyConversations: [] })
     store.openView('cv_queue')
@@ -277,22 +258,9 @@ describe('宠物状态推导', () => {
   test('子会话不计入运行中，也不记录结果', async () => {
     const store = await import('../../lib/store/index.ts')
     serveLedger()
-    const now = Date.now()
-    ledger.set('cv_child', {
-      title: '子任务',
-      parent: true,
-      runs: [{ status: 'done', createdAt: now, finishedAt: now }],
-    })
-    ledger.set('cv_child_wait', {
-      title: '等待中的子任务',
-      parent: true,
-      runs: [{ status: 'done', stopReason: 'awaiting_user', createdAt: now, finishedAt: now }],
-    })
-    // 同时结束的顶层会话：在子会话之后开始结算，它的结果出现时子会话的结算已经结束。
-    ledger.set('cv_top', {
-      title: '顶层任务',
-      runs: [{ status: 'done', createdAt: now, finishedAt: now }],
-    })
+    ledger.set('cv_child', { title: '子任务', parent: true })
+    ledger.set('cv_child_wait', { title: '等待中的子任务', parent: true })
+    ledger.set('cv_top', { title: '顶层任务' })
     const children = ['cv_child', 'cv_child_wait']
     store.setState({ busyConversations: [...children, 'cv_top'] })
     const stop = store.observePet()
@@ -302,8 +270,9 @@ describe('宠物状态推导', () => {
       await until(() => store.petEntries().some((e) => e.conversationId === 'cv_top'))
       expect(store.petEntries().some((e) => children.includes(e.conversationId))).toBe(false)
       expect(store.petBadge()).toBe('1')
-      store.setState('busyConversations', [])
-      await until(() => store.petResults().some((r) => r.conversationId === 'cv_top'))
+      for (const id of children) finish(store, id)
+      finish(store, 'cv_top', 'done')
+      expect(store.petResults().some((r) => r.conversationId === 'cv_top')).toBe(true)
       expect(store.petResults().some((r) => children.includes(r.conversationId))).toBe(false)
     } finally {
       stop()
@@ -338,9 +307,8 @@ describe('宠物状态推导', () => {
     const store = await import('../../lib/store/index.ts')
     serveLedger()
     const now = Date.now()
-    const runs = [{ status: 'done', createdAt: now, finishedAt: now }]
-    ledger.set('cv_kept', { title: '保留', runs })
-    ledger.set('cv_archived', { title: '归档', runs })
+    ledger.set('cv_kept', { title: '保留' })
+    ledger.set('cv_archived', { title: '归档' })
     store.setState({ activeConversation: 'cv_elsewhere', busyConversations: [] })
     const stop = store.observePet()
     const has = (id: string) => store.petEntries().some((e) => e.conversationId === id)
@@ -348,8 +316,8 @@ describe('宠物状态推导', () => {
       for (const id of ['cv_kept', 'cv_archived']) {
         store.setState('busyConversations', [id])
         await until(() => has(id))
-        store.setState('busyConversations', [])
-        await until(() => store.petResults().some((r) => r.conversationId === id))
+        finish(store, id, 'done')
+        expect(store.petResults().some((r) => r.conversationId === id)).toBe(true)
       }
       expect(store.petBubble()?.conversationId).toBe('cv_archived')
       store.applyEvent({

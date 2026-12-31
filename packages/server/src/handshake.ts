@@ -79,7 +79,12 @@ export function handleHello(
     ws.close(1008, 'unauthorized')
     return
   }
-  if (frame.subscribe != null && !Array.isArray(frame.subscribe)) {
+  const busyBefore = frame.resume?.busyConversations ?? []
+  if (
+    (frame.subscribe != null && !Array.isArray(frame.subscribe)) ||
+    !Array.isArray(busyBefore) ||
+    busyBefore.some((id) => typeof id !== 'string')
+  ) {
     ws.close(1008, 'invalid subscription')
     return
   }
@@ -138,6 +143,9 @@ export function handleHello(
      * 状态：相应的轮次早已执行完毕，左栏却一直显示运行中。
      */
     busyConversations: deps.runs.busyConversations(),
+    ...(resync && busyBefore.length
+      ? { settledConversations: deps.runs.settledConversations(busyBefore) }
+      : {}),
     panelTabs: deps.panelTabs(),
     /*
      * **只报告进程级的能力。** 插件 / MCP / 外部 CLI 以工作区为单位，而该连接

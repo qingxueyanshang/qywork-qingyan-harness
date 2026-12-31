@@ -648,8 +648,8 @@ export function makeDelegate(ctx: {
       error: string,
     ) => {
       note(at, nodeId)({ phase: 'failed', ...state, error })
-      deps.runs.announce(conversationId)
       if (at.workflow) continueGraph(at.workflow.workflowId, at, { nodeId })
+      deps.runs.announce(conversationId, 'latest')
       return { ok: false as const, error }
     }
     /*
@@ -940,7 +940,6 @@ export function makeDelegate(ctx: {
     const nodeId = at.nodeId ?? SUBAGENT_NODE_ID
     const missed = takeUnreadInstructions(id)
     deps.subagents.remove(conversationId, id, controller)
-    deps.runs.announce(conversationId)
 
     const phase = controller.signal.aborted ? 'interrupted' : outcome.phase
     const interrupted = phase === 'interrupted'
@@ -970,30 +969,35 @@ export function makeDelegate(ctx: {
       ...(outcome.fileChanges?.length ? { fileChanges: outcome.fileChanges } : {}),
       ...(outcome.usage ? { usage: outcome.usage } : {}),
     })
-    if (interrupted && !stoppedByUser) {
-      if (stoppedByParent && at.workflow) {
-        continueGraph(at.workflow.workflowId, at, { nodeId, stoppedByParent: true })
+    // 回执可能同步启动父会话下一轮，须在投递后判定父会话是否结束。
+    try {
+      if (interrupted && !stoppedByUser) {
+        if (stoppedByParent && at.workflow) {
+          continueGraph(at.workflow.workflowId, at, { nodeId, stoppedByParent: true })
+        }
+        return
       }
-      return
+      if (at.workflow) {
+        continueGraph(at.workflow.workflowId, at, { nodeId })
+        return
+      }
+      const unread = missed.length
+        ? `以下 ${missed.length} 条补充指令在子 agent 结束前未送达，需要时再次派发：\n${missed.map((m) => `- ${m}`).join('\n')}`
+        : ''
+      send(
+        [
+          head(resolved, phase, error, outcome.usage),
+          phase === 'awaiting_user' && outcome.note,
+          output,
+          unread,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+        'subagent',
+      )
+    } finally {
+      deps.runs.announce(conversationId, interrupted && !stoppedByUser ? undefined : 'latest')
     }
-    if (at.workflow) {
-      continueGraph(at.workflow.workflowId, at, { nodeId })
-      return
-    }
-    const unread = missed.length
-      ? `以下 ${missed.length} 条补充指令在子 agent 结束前未送达，需要时再次派发：\n${missed.map((m) => `- ${m}`).join('\n')}`
-      : ''
-    send(
-      [
-        head(resolved, phase, error, outcome.usage),
-        phase === 'awaiting_user' && outcome.note,
-        output,
-        unread,
-      ]
-        .filter(Boolean)
-        .join('\n'),
-      'subagent',
-    )
   }
 
   /** 回执首行：执行者、结果与用量。种类名称与界面、提示词使用同一张表。 */

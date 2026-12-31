@@ -4,11 +4,12 @@
  * 这些事件在归属判定之前处理：按信封归属会把后台会话与工作区级的事件整帧丢弃。
  */
 
+import { batch } from 'solid-js'
 import { produce } from 'solid-js/store'
 import { dropConversations } from '../actions.ts'
 import { loadAnnouncements } from '../announcements.ts'
 import { setPersonalizationChange } from '../appearance/personalization.ts'
-import { dropResult, inAppPet, setPetsChange } from '../appearance/pet.ts'
+import { dropResult, inAppPet, receivePetResult, setPetsChange } from '../appearance/pet.ts'
 import { receivePreferences } from '../appearance/preferences.ts'
 import { projectRemoteTabs } from '../browser.ts'
 import { readCanvas, setExportRequests } from '../canvas.ts'
@@ -104,7 +105,10 @@ export const globalEvents = handlers({
   },
   'conversation.busy': {
     process(ev) {
-      settleBusy(ev.conversationId, ev.busy)
+      batch(() => {
+        settleBusy(ev.conversationId, ev.busy)
+        if (!ev.busy && ev.result) receivePetResult(ev.conversationId, ev.result)
+      })
     },
   },
 

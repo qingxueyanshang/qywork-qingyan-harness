@@ -17,7 +17,7 @@
 
 import type { ConversationId, FollowUp, RunId } from '@qywork/core'
 import type { Store } from '@qywork/store'
-import { findRunByClientRequest, listConversations } from '@qywork/store'
+import { conversationResult, findRunByClientRequest, listConversations } from '@qywork/store'
 import { EventBus } from './bus.ts'
 import { SubagentRegistry } from './subagents.ts'
 
@@ -158,13 +158,25 @@ export class RunManager {
    * - **实时计算 `isBusy()`，不接受调用方传入的值**：释放占位之后该会话仍可能因
    *   子 agent 而忙碌，释放处传入字面量 false 会报告一个当前不成立的状态。
    */
-  announce(conversationId: ConversationId): void {
+  announce(conversationId: ConversationId, source?: 'latest' | 'rejected'): void {
+    const busy = this.isBusy(conversationId)
+    const result = !busy && source && conversationResult(this.store, conversationId, source)
     this.bus.publish({
       type: 'conversation.busy',
       conversationId,
-      busy: this.isBusy(conversationId),
+      busy,
+      ...(result ? { result } : {}),
     })
     this.wake(conversationId)
+  }
+
+  /** 事件缺口无法补发时，按当前占用与同一份账本恢复断线期间的结果。 */
+  settledConversations(ids: ConversationId[]) {
+    return [...new Set(ids)].flatMap((conversationId) => {
+      if (this.isBusy(conversationId)) return []
+      const result = conversationResult(this.store, conversationId, 'latest')
+      return result ? [{ conversationId, result }] : []
+    })
   }
 
   /** 等待该会话的忙态或队列变化的调用方。见 `changed`。 */
@@ -240,10 +252,10 @@ export class RunManager {
   }
 
   /** 释放占用。占用方在结束时调用且只调用一次：不释放时之后的每条消息都以「已有任务在执行」被拒绝。 */
-  release(conversationId: ConversationId): void {
+  release(conversationId: ConversationId, source?: 'latest' | 'rejected'): void {
     this.occupied.delete(conversationId)
     if (this.occupied.size === 0) for (const resolve of this.idleWaiters.splice(0)) resolve()
-    this.announce(conversationId)
+    this.announce(conversationId, source)
   }
 
   /**

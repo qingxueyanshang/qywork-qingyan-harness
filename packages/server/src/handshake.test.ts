@@ -14,6 +14,7 @@
 import { describe, expect, test } from 'bun:test'
 import { connect, type Socket } from 'node:net'
 import type { AgentEvent, ConversationId, HelloFrame, HelloOkFrame } from '@qywork/core'
+import { createConversation, createRun, finishRun, Store, upsertWorkspace } from '@qywork/store'
 import type { CommandShell } from '@qywork/tools'
 import type { ServerWebSocket } from 'bun'
 import { probeEnvironment, resolveBashRow } from './api/host.ts'
@@ -155,6 +156,61 @@ describe('握手报告当前运行中的会话', () => {
     const runs = new RunManager(null as never, bus, new SubagentRegistry())
     runs.reserve(c1, new AbortController())
     expect(shake(bus, {}, runs).ok().busyConversations).toEqual([c1])
+  })
+
+  test('退订会话后可补发主会话终态；缺口过大只恢复断线前运行且已结束的主会话', () => {
+    const store = new Store({ path: ':memory:' })
+    try {
+      const bus = new EventBus()
+      const runs = new RunManager(store, bus, new SubagentRegistry())
+      const workspaceId = upsertWorkspace(store, '/test', 'test').id
+      const spec = { workspaceId, provider: 'test', model: 'test' }
+      const parent = createConversation(store, { ...spec, title: '审核' }).id
+      const child = createConversation(store, { ...spec, parentConversationId: parent }).id
+      const busy = createConversation(store, spec).id
+      const other = createConversation(store, spec).id
+      const stopped = createConversation(store, spec).id
+      const busyConversations = [parent, child, busy, stopped]
+      for (const id of [...busyConversations, other]) runs.reserve(id, new AbortController())
+      const resume = { streamId: bus.streamId, lastSeq: bus.currentSeq, busyConversations }
+      for (const conversationId of [parent, child, stopped, other]) {
+        const run = createRun(store, {
+          ...spec,
+          conversationId,
+          clientRequestId: 'request',
+          userMessageId: null,
+          messageIdUpperBound: null,
+          contextSnapshot: [],
+        })
+        finishRun(
+          store,
+          run.id,
+          conversationId === stopped
+            ? { status: 'interrupted', stopReason: 'user_interrupt' }
+            : { status: 'done', stopReason: 'awaiting_user' },
+        )
+        runs.release(conversationId, 'latest')
+      }
+      const result = { title: '审核', outcome: 'awaiting_user' } as const
+      const replay = shake(bus, { resume, subscribe: [] }, runs)
+      expect(replay.ok().settledConversations).toBeUndefined()
+      expect(replay.backlog()[0]).toMatchObject({
+        event: { type: 'conversation.busy', conversationId: parent, busy: false, result },
+      })
+      expect(replay.backlog()[1]).not.toHaveProperty('event.result')
+      const resync = shake(bus, { resume: { ...resume, streamId: 'previous' } }, runs)
+      expect(resync.ok().busyConversations).toEqual([busy])
+      expect(resync.ok().settledConversations).toEqual([{ conversationId: parent, result }])
+      expect(resync.backlog()).toEqual([])
+      // 准备阶段失败时不能报告上一次等待用户的结果。
+      runs.reserve(parent, new AbortController())
+      runs.release(parent, 'rejected')
+      expect(shake(bus, { resume }, runs).backlog().at(-1)).toMatchObject({
+        event: { conversationId: parent, result: { outcome: 'failed' } },
+      })
+    } finally {
+      store.close()
+    }
   })
 
   test('没有运行中的会话时为空表，而不是缺少该字段', () => {

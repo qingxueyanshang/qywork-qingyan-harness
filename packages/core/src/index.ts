@@ -588,6 +588,7 @@ export type {
   BrowserStateEvent,
   BrowserTabsEvent,
   BrowserTabView,
+  ConversationResult,
   DesktopStateEvent,
   DesktopTargetEvent,
   ErrorCode,

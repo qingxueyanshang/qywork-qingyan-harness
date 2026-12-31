@@ -86,6 +86,7 @@ export {
 export {
   appendRunMedia,
   ConversationBusyError,
+  conversationResult,
   createRun,
   findRunByClientRequest,
   finishRun,

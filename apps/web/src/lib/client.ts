@@ -86,7 +86,8 @@ export interface ClientOptions {
    * 握手报告的当前运行中会话。每次握手都必须整表替换：
    * 重连无法补齐缺口时，客户端持有的是断线前的数据，已执行完毕的轮次会持续显示为运行中。
    */
-  onBusy(conversations: ConversationId[]): void
+  onBusy(conversations: ConversationId[], settled: HelloOkFrame['settledConversations']): void
+  confirmedBusy(): ConversationId[]
   onPanelTabs(tabs: HelloOkFrame['panelTabs']): void
   /**
    * 指令被服务端拒绝。必须实现：不处理即为静默丢弃，用户的操作没有任何反馈。
@@ -430,7 +431,13 @@ export class QyClient {
         token: endpoint.token,
         origin: endpoint.origin,
         ...(this.streamId && this.lastSeq > 0
-          ? { resume: { streamId: this.streamId, lastSeq: this.lastSeq } }
+          ? {
+              resume: {
+                streamId: this.streamId,
+                lastSeq: this.lastSeq,
+                busyConversations: this.opts.confirmedBusy(),
+              },
+            }
           : {}),
         // 判定 `!== null` 而不是 `.length`：空集须原样携带，见 `subscribed` 的注释。
         ...(this.subscribed !== null ? { subscribe: this.subscribed as never } : {}),
@@ -474,7 +481,7 @@ export class QyClient {
         this.streamId = ok.streamId
         if (!sameStream || ok.resync) this.lastSeq = ok.currentSeq
         this.opts.onCapabilities(ok.capabilities)
-        this.opts.onBusy(ok.busyConversations)
+        this.opts.onBusy(ok.busyConversations, ok.settledConversations)
         this.opts.onPanelTabs(ok.panelTabs)
         this.opts.onState('ready')
         // 续期握手期间修改的订阅只发给了原连接。

@@ -4,6 +4,7 @@
 
 import {
   type ConversationId,
+  type ConversationResult,
   type MediaSpend,
   type MessageId,
   newRunId,
@@ -205,6 +206,35 @@ export function findRunByClientRequest(
 export function getRun(store: Store, id: RunId): Run | null {
   const row = store.db.query<RunRow, [string]>('SELECT * FROM runs WHERE id = ?').get(id)
   return row ? rowToRun(row) : null
+}
+
+/** 只投影主会话的标题和最近一轮终态。启动前被拒绝时没有本轮记录，不能沿用上一轮结果。 */
+export function conversationResult(
+  store: Store,
+  conversationId: ConversationId,
+  source: 'latest' | 'rejected',
+): ConversationResult | null {
+  const row = store.db
+    .query<
+      { title: string; status: Run['status'] | null; stop_reason: StopReason | null },
+      [string]
+    >(
+      `SELECT c.title, r.status, r.stop_reason FROM conversations c
+       LEFT JOIN runs r ON r.id = (
+         SELECT id FROM runs WHERE conversation_id = c.id AND inherited = 0
+         ORDER BY created_at DESC, id DESC LIMIT 1
+       )
+       WHERE c.id = ? AND c.source IS NULL AND c.parent_conversation_id IS NULL AND c.archived_at IS NULL`,
+    )
+    .get(conversationId)
+  if (!row) return null
+  if (source === 'rejected' || row.status === 'failed')
+    return { title: row.title, outcome: 'failed' }
+  if (row.status !== 'done') return null
+  return {
+    title: row.title,
+    outcome: row.stop_reason === 'awaiting_user' ? 'awaiting_user' : 'done',
+  }
 }
 
 export function markRunRunning(store: Store, id: RunId): void {
