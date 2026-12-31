@@ -2,16 +2,28 @@
 
 Windows 使用本机，Linux 使用 WSL 或 Linux 主机，安卓使用本机工具链，macOS 使用本机 Mac 环境。各平台共用一份提交，单独登记、签名和投放。完整发行与补丁均不依赖远程任务。iOS 在[受控 Mac](../apps/ios/README.md) 上归档和签名，分发仍通过 Apple。
 
+## 选择发布类型
+
+先运行 `bun run release:plan` 和 `bun run release:local history`。前者按本地标签预览影响范围，后者按平台记录交付结果。补发平台必须与同一正式版本的提交一致。没有发布授权时只检查和构建。
+
+| 需求 | 操作 | 用户可见结果 |
+|---|---|---|
+| 发布新产品版本 | `release` | 递增 `VERSION`，更新所选平台的官网安装包和应用内清单。桌面版本公告按站点开关发布。 |
+| 同产品版本修复原生程序或服务 | `patch` | 不改 `VERSION`，递增该平台安装序号，通过应用内更新交付完整包。 |
+| 仅修改兼容的客户端界面资源 | `web` | 绑定已分发的原生构建，增加界面修订号，不替换安装程序。 |
+
+两类补丁共用对应平台、渠道、版本的展示序号，都不改官网原包。`web` 不是网页工作区部署。iOS 的原生分发按 Apple 要求单独处理。
+
 ## 发布前
 
-由受控构建机注入签名参数：
+由受控构建机注入桌面签名参数：
 
 - `QYWORK_UPDATER_PUBLIC_KEY`：Tauri 更新公钥全文；
 - `TAURI_SIGNING_PRIVATE_KEY`：对应的私钥全文；
 - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`：私钥密码（无密码时留空）；
 - `QYWORK_WEB_PUBLIC_KEY`：对应渠道的界面验签公钥。
 
-使用 `bun run --cwd apps/desktop tauri signer generate` 生成密钥，私钥另行备份且不入库。
+仅新建且没有历史安装的渠道才使用 `bun run --cwd apps/desktop tauri signer generate` 生成密钥。已有安装必须沿用原密钥，私钥另行备份且不入库。
 同一发布渠道必须持续使用同一对密钥。本机构建把公钥编入客户端，同时校验发布构建的签名配置；
 缺少密钥会停止发布。Updater 签名用于验证下载来源，与 Windows Authenticode 是两回事。
 
@@ -35,7 +47,7 @@ Windows 使用本机，Linux 使用 WSL 或 Linux 主机，安卓使用本机工
 3. 云端后台中这些型号的规格保留，不要清空：尚未升级的桌面端仍按它解析；已收录该型号的版本在同步时自动删除覆盖层中
    带 `cloud` 标记的四项（显示名称、对应型号、窗口、输出上限），改按内置模型库解析。
 
-版本号只改根目录的 `VERSION`：
+仅完整新版本修改根目录的 `VERSION`，再同步版本文件并核对本次变更：
 
 ```bash
 bun run version:sync
@@ -47,27 +59,29 @@ git diff --check
 
 ## 生成安装包
 
-1. 运行 `bun run release:plan` 和 `bun run release:local history`，对照本机标签和逐平台交付记录确定本次范围。先确认前一产品版本已公开。
-2. 按[本机构建入口](../scripts/release/delivery/README.md)选择完整发行、原生补丁或界面补丁。安装序号不能复用。正式发行从当前提交读取版本说明。
-3. 通过受控构建机按平台构建和验签。Mac 交付一份双架构更新包；完整新版本另交付 DMG 和校验文件。安卓的两个架构必须一并交付。构建不公开文件。
+1. 确认前一产品版本已公开，正式渠道使用已提交且无未提交改动的 `master`。正式发行从当前提交读取版本说明，补丁只提供正文。
+2. 受控构建机可并行执行所选平台的构建与验签。统一入口已调用[本机登记程序](../scripts/release/delivery/README.md)时，不要再次登记。安装序号不能复用。构建成功不代表已公开。
+3. 每个平台保留独立记录号。`verify` 用记录号复核本机文件；`web` 的 `--base` 使用已分发的原生构建号，两者均不是用户看到的补丁序号。
 
 ## 公开发布
 
-用 `bun run release:local verify <记录号>` 复核安装包和对应渠道，完成以下检查：
+用 `bun run release:local verify <记录号>` 核对提交、版本、渠道、构建号、更新说明和各附件的 SHA-256。按实际发布范围验证安装、启动、更新及原项目与配置保留情况。
 
-1. 提交、平台、构建号及版本与登记一致；
-2. 安装程序可以在 Windows x64 上完成安装、启动和卸载；
-3. 安装包的 SHA-256 与已登记清单一致；
-4. 版本说明准确描述本次变化。
-5. `latest.json` 的版本、Windows x64 下载地址及签名指向同一安装包；
-6. 用上一版带相同更新公钥的客户端完成下载、重启更新，并确认项目与配置保留。
+| 平台 | 专项核对 |
+|---|---|
+| Windows | x64 安装、启动、覆盖升级及卸载；更新签名和 Authenticode 状态分别记录。 |
+| Linux | 分别检查 deb 覆盖安装与 AppImage 原路径替换，核对各自的下载地址和签名。 |
+| macOS | [通用包](../scripts/release/delivery/macos.md)覆盖 Intel 和 Apple 芯片，两项更新目标指向同一归档。核对双架构编译、签名和 Intel 启动，不等待 Apple 芯片原生实测，未测项如实记录。完整新版本另核对 DMG 与校验文件。 |
+| Android | [两个架构](../apps/android/scripts/release.md)一并交付，核对包名、证书和安装序号。应用内下载后由系统确认安装。 |
 
-获准后按平台、渠道、构建号及清单摘要向官网服务器投放。Windows、Linux 先发，其他平台可按同一提交补齐。线上清单与完整文件均通过校验后，`bun run release:local confirm <记录号>` 将该记录标为已分发；完整正式版同时建立或核对本地标签。不得覆盖已发布文件。
+界面补丁另核对原生构建号、修订号、资源签名与实际加载结果。内测与正式渠道不得互换。
+
+获准后按平台、渠道、构建号及清单摘要向官网服务器投放。Windows、Linux 通过后先发，不等待 macOS。线上清单与完整文件均通过校验后，`bun run release:local confirm <记录号>` 将该记录标为已分发；完整正式版同时建立或核对本地标签，不推送。投放中断时先按原记录核对线上结果，不重建同号包，不覆盖已发布文件。
 
 ## 本机安装
 
 开发版与安装版共用数据目录。开发版执行新的数据库迁移后，旧的安装版因数据库的结构版本更高而拒绝启动。
-公开发布且官网同步完成后（见下一节），在开发机上退出安装版并执行：
+仅在明确要求更新开发机上的 Windows 安装版、且完整新版本已在官网提供下载时，退出安装版并执行以下命令。该命令不是同版本补丁的安装入口：
 
 ```bash
 bun run install:release
@@ -80,14 +94,16 @@ bun run install:release
 ## 官网下载与应用内更新
 
 官网（`https://qywork.io`）的下载按钮与桌面端的应用内更新都从官网服务器取得安装包，不直接访问 GitHub。
-完整正式版经服务器校验后，更新对应平台的安装包、校验文件与下载清单。版本公告按站点原有设置处理。补丁只更新应用内清单，不替换原版安装文件。完整发行后核对：
+完整正式版经服务器校验后更新相应平台的安装包、校验文件与下载清单。桌面版本公告按站点开关处理，单发安卓不改变桌面公告。补丁只更新应用内清单，不替换原版安装文件。以 Windows 为例，完整发行后核对：
 
 ```bash
-curl -s https://qywork.io/download/latest.json | head -c 200   # version 为本次版本，下载地址指向 qywork.io
-curl -sI https://qywork.io/download/windows                     # 302 跳转到本次版本的安装包
+curl -fsS https://qywork.io/download/windows/latest.json
+curl -fsSI https://qywork.io/download/windows
 ```
 
-应用内清单位于 `/download/updates/<渠道>/<平台>/latest.json`。同版本原生补丁在此检查，不以官网展示的产品版本为准。
+`/download/latest.json` 只合并同版本的桌面平台。补齐较早版本时核对 `/download/v<版本>/latest.json` 与单平台清单，根清单不回退。
+
+应用内原生清单位于 `/download/updates/<渠道>/<平台>/latest.json`，界面清单位于 `/download/updates/<渠道>/<平台>/web/<版本>/<原生构建号>/latest.json`。同版本更新以对应清单为准，不以官网展示的产品版本为准。
 
 Windows 安装包没有 Authenticode 签名时，系统可能显示 SmartScreen 提示。启用了应用程序控制的设备还可能阻止后台程序启动。使用 7-Zip 检查实际安装包中的程序，不以更新签名代替操作系统签名。
 
