@@ -17,7 +17,12 @@
 
 import type { ConversationId, FollowUp, RunId } from '@qywork/core'
 import type { Store } from '@qywork/store'
-import { conversationResult, findRunByClientRequest, listConversations } from '@qywork/store'
+import {
+  conversationResult,
+  findRunByClientRequest,
+  latestUserPrompt,
+  listConversations,
+} from '@qywork/store'
 import { EventBus } from './bus.ts'
 import { SubagentRegistry } from './subagents.ts'
 
@@ -35,6 +40,8 @@ export interface SubagentInflight {
 interface Occupancy {
   controller: AbortController
   runId: RunId | null
+  /** 本次执行的用户输入摘要。占位时消息尚未写入数据库。 */
+  prompt: string | undefined
   /** 从占位或取出跟进消息到写入账本之间，重发不能再次入队。 */
   requestIds: Set<string>
 }
@@ -145,10 +152,27 @@ export class RunManager {
     ] as ConversationId[]
   }
 
+  /** 只有子任务仍在运行的主会话已释放占位，按账本恢复其最近用户输入。 */
+  busyPrompts(ids: ConversationId[]): Record<string, string> {
+    const prompts: Record<string, string> = {}
+    for (const id of ids) {
+      const entry = this.occupied.get(id)
+      const prompt = entry ? entry.prompt : latestUserPrompt(this.store, id)
+      if (prompt) prompts[id] = prompt
+    }
+    return prompts
+  }
+
+  /** 已进入会话流的用户追加输入同步给未订阅正文的客户端。 */
+  updatePrompt(conversationId: ConversationId, prompt: string): void {
+    const entry = this.occupied.get(conversationId)
+    if (!entry || entry.prompt === prompt) return
+    entry.prompt = prompt
+    this.announce(conversationId)
+  }
+
   /**
-   * 广播该会话的忙闲状态。**忙态的每个变更点各调用一次，其他位置不得发布该事件。**
-   * 变更点为本类中的两处（占位、释放）以及任务派发通道的两处
-   * （子 agent 派发、子 agent 结束）。
+   * 占位、释放、派发状态或用户输入发生变化时广播当前状态。
    *
    * 两个约束：
    *
@@ -158,13 +182,18 @@ export class RunManager {
    * - **实时计算 `isBusy()`，不接受调用方传入的值**：释放占位之后该会话仍可能因
    *   子 agent 而忙碌，释放处传入字面量 false 会报告一个当前不成立的状态。
    */
-  announce(conversationId: ConversationId, source?: 'latest' | 'rejected'): void {
+  announce(
+    conversationId: ConversationId,
+    source?: 'latest' | 'rejected',
+    prompt = this.occupied.get(conversationId)?.prompt,
+  ): void {
     const busy = this.isBusy(conversationId)
-    const result = !busy && source && conversationResult(this.store, conversationId, source)
+    const result = !busy && source && conversationResult(this.store, conversationId, source, prompt)
     this.bus.publish({
       type: 'conversation.busy',
       conversationId,
       busy,
+      ...(busy && prompt !== undefined ? { prompt } : {}),
       ...(result ? { result } : {}),
     })
     this.wake(conversationId)
@@ -240,11 +269,13 @@ export class RunManager {
     conversationId: ConversationId,
     controller: AbortController,
     requestId?: string,
+    prompt?: string,
   ): boolean {
     if (this.updateClaimed || this.hasRun(conversationId)) return false
     this.occupied.set(conversationId, {
       controller,
       runId: null,
+      prompt,
       requestIds: new Set(requestId === undefined ? [] : [requestId]),
     })
     this.announce(conversationId)
@@ -253,9 +284,10 @@ export class RunManager {
 
   /** 释放占用。占用方在结束时调用且只调用一次：不释放时之后的每条消息都以「已有任务在执行」被拒绝。 */
   release(conversationId: ConversationId, source?: 'latest' | 'rejected'): void {
+    const prompt = this.occupied.get(conversationId)?.prompt
     this.occupied.delete(conversationId)
     if (this.occupied.size === 0) for (const resolve of this.idleWaiters.splice(0)) resolve()
-    this.announce(conversationId, source)
+    this.announce(conversationId, source, prompt)
   }
 
   /**

@@ -39,7 +39,7 @@ import type {
   StopReason,
   Workspace,
 } from '@qywork/core'
-import { CLOUD_PROVIDER, log } from '@qywork/core'
+import { CLOUD_PROVIDER, log, taskPrompt } from '@qywork/core'
 import {
   collectSecrets,
   compactPercentFor,
@@ -64,6 +64,7 @@ import {
   currentGoal,
   finishRun,
   getConversation,
+  latestUserPrompt,
   listRuns,
   markRunRunning,
   recordCompactionStep,
@@ -312,7 +313,10 @@ export async function startRun(
    * 中止句柄随占位一并登记：准备阶段收到的停止指令由此生效。
    */
   const controller = new AbortController()
-  if (!deps.runs.reserve(conversationId, controller, message?.id)) {
+  const prompt = source
+    ? latestUserPrompt(deps.store, conversationId)
+    : taskPrompt(content, message?.attachments)
+  if (!deps.runs.reserve(conversationId, controller, message?.id, prompt)) {
     if (!deps.runs.updating) {
       log.warn('run', '会话已有一轮在运行，本次启动取消', { conversationId })
       return
@@ -469,6 +473,8 @@ export async function startRun(
         operator,
         ...(model ? { model } : {}),
         ...(message ? { clientRequestId: message.id } : {}),
+        // 自动继续没有用户请求号，按发起来源标记，以免恢复任务摘要时误用系统提示。
+        ...(source?.kind === 'goal' ? { clientRequestId: `goal:${crypto.randomUUID()}` } : {}),
         ...(message?.attachments?.length ? { attachments: message.attachments } : {}),
         // 由回执启动的一轮，消息行必须标明投递方：界面据此渲染为回执行，而不是用户气泡。
         ...(source?.kind === 'receipt' ? { origin: source.origin } : {}),
@@ -500,6 +506,9 @@ export async function startRun(
         if (ev.type === 'run.finished') {
           stopReason = ev.stopReason
           stopDetail = ev.stopDetail ?? null
+        }
+        if (ev.type === 'message.injected' && !ev.origin) {
+          deps.runs.updatePrompt(conversationId, taskPrompt(ev.content, ev.attachments))
         }
         if (ev.type === 'run.error') failure = ev.message
         /*
@@ -600,7 +609,10 @@ function releaseAndFollowUp(
   )
   if (!item) return false
   const pending = new AbortController()
-  if (!deps.runs.reserve(conversationId, pending, item.id)) return true
+  const prompt = item.origin
+    ? latestUserPrompt(deps.store, conversationId)
+    : taskPrompt(item.content, item.attachments)
+  if (!deps.runs.reserve(conversationId, pending, item.id, prompt)) return true
   deps.runs.removeFollowUp(conversationId, item.id, true)
   setTimeout(() => {
     // release 与 startRun 的 reserve 之间没有 await，退出占位不能插入其中。
@@ -974,7 +986,8 @@ export async function compactConversation(
 ): ReturnType<DelegatePort['compact']> {
   if (options?.signal?.aborted) return { ok: false, reasonCode: 'aborted', message: '压缩已中断' }
   const controller = new AbortController()
-  if (!deps.runs.reserve(conversationId, controller)) {
+  const prompt = latestUserPrompt(deps.store, conversationId)
+  if (!deps.runs.reserve(conversationId, controller, undefined, prompt)) {
     return { ok: false, reasonCode: 'busy', message: '该会话正在执行，请先中断再压缩' }
   }
   const recordTrigger = options?.trigger ?? 'manual'

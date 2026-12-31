@@ -154,8 +154,11 @@ describe('握手报告当前运行中的会话', () => {
   test('报告的是 RunManager 持有的状态，不是账本', () => {
     const bus = new EventBus()
     const runs = new RunManager(null as never, bus, new SubagentRegistry())
-    runs.reserve(c1, new AbortController())
+    runs.reserve(c1, new AbortController(), 'request', '当前用户输入')
     expect(shake(bus, {}, runs).ok().busyConversations).toEqual([c1])
+    expect(shake(bus, {}, runs).ok().busyPrompts).toEqual({ [c1]: '当前用户输入' })
+    runs.updatePrompt(c1, '已注入的跟进消息')
+    expect(shake(bus, {}, runs).ok().busyPrompts).toEqual({ [c1]: '已注入的跟进消息' })
   })
 
   test('退订会话后可补发主会话终态；缺口过大只恢复断线前运行且已结束的主会话', () => {

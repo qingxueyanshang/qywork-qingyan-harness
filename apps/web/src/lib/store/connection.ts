@@ -72,14 +72,14 @@ wireClient({
   onCapabilities: (capabilities) => setState({ capabilities }),
   // 握手携带的忙闲快照直接整表替换：它是服务端当前的完整状态，不是增量。
   confirmedBusy,
-  onBusy: (ids, settled) => {
+  onBusy: (ids, settled, prompts) => {
     batch(() => {
       // 续期握手期间原连接仍可收到终态，已处理的结果不再提醒。
       for (const { conversationId, result } of settled ?? []) {
         if (state.busyConversations.includes(conversationId))
           receivePetResult(conversationId, result)
       }
-      syncBusy(ids)
+      syncBusy(ids, prompts)
     })
   },
   onPanelTabs: syncSharedTabs,

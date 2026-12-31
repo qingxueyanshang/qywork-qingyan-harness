@@ -32,6 +32,7 @@ import {
   currentGoal,
   getConversation,
   getWorkspace,
+  latestUserPrompt,
   listMessages,
   listRuns,
   listSteps,
@@ -686,6 +687,11 @@ describe('收尾之后发起下一轮', () => {
     const startedAt = frames.findIndex((e) => e.type === 'queue.changed' && 'started' in e)
     const secondRun = frames.findLastIndex((e) => e.type === 'run.started')
     expect(startedAt).toBeLessThan(secondRun)
+    const summaries = frames.flatMap((e) =>
+      e.type === 'conversation.busy' && e.result ? [e.result.title] : [],
+    )
+    expect(summaries).toEqual([item.content])
+    expect(latestUserPrompt(store, cv)).toBe(item.content)
   }, 30_000)
 
   test('中断收尾时不发起下一轮，条目留在队列且去向复位', async () => {
@@ -804,6 +810,10 @@ describe('注入当前一轮', () => {
     const ev = events.find((f) => f.event.type === 'message.injected')?.event
     expect(ev && 'stepId' in ev && ev.stepId).toBe(injected[0]?.id)
     expect(ev && 'followUpId' in ev && ev.followUpId).toBe('req-i')
+    const busy = events.flatMap(({ event }) => (event.type === 'conversation.busy' ? [event] : []))
+    expect(busy.findLast((e) => e.busy)?.prompt).toBe('改主意了，只列文件名')
+    expect(busy.at(-1)?.result?.title).toBe('改主意了，只列文件名')
+    expect(latestUserPrompt(store, cv)).toBe('改主意了，只列文件名')
   }, 30_000)
 
   /**
@@ -1345,6 +1355,7 @@ describe('回执进入同一条队列', () => {
     expect(step?.payload).toMatchObject({ kind: 'user', origin: 'subagent' })
     // 回执不是用户发言：它不应在 messages 表中新增一行。
     expect(listMessages(store, cv).map((m) => m.content)).toEqual(['先派个活'])
+    expect(latestUserPrompt(store, cv)).toBe('先派个活')
   }, 30_000)
 
   test('会话空闲：立即发起一轮，消息行记录来源', async () => {

@@ -86,7 +86,11 @@ export interface ClientOptions {
    * 握手报告的当前运行中会话。每次握手都必须整表替换：
    * 重连无法补齐缺口时，客户端持有的是断线前的数据，已执行完毕的轮次会持续显示为运行中。
    */
-  onBusy(conversations: ConversationId[], settled: HelloOkFrame['settledConversations']): void
+  onBusy(
+    conversations: ConversationId[],
+    settled: HelloOkFrame['settledConversations'],
+    prompts: HelloOkFrame['busyPrompts'],
+  ): void
   confirmedBusy(): ConversationId[]
   onPanelTabs(tabs: HelloOkFrame['panelTabs']): void
   /**
@@ -481,7 +485,7 @@ export class QyClient {
         this.streamId = ok.streamId
         if (!sameStream || ok.resync) this.lastSeq = ok.currentSeq
         this.opts.onCapabilities(ok.capabilities)
-        this.opts.onBusy(ok.busyConversations, ok.settledConversations)
+        this.opts.onBusy(ok.busyConversations, ok.settledConversations, ok.busyPrompts)
         this.opts.onPanelTabs(ok.panelTabs)
         this.opts.onState('ready')
         // 续期握手期间修改的订阅只发给了原连接。

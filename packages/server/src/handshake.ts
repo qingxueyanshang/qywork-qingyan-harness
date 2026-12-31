@@ -130,6 +130,7 @@ export function handleHello(
   })
 
   const features = deviceFeatures(process.platform)
+  const busyConversations = deps.runs.busyConversations()
   const ok: HelloOkFrame = {
     type: 'hello.ok',
     serverVersion: PKG_VERSION,
@@ -142,7 +143,8 @@ export function handleHello(
      * 缺少该字段时，缺口无法补发（`resync`）的重连之后，客户端持有的仍是断线前的
      * 状态：相应的轮次早已执行完毕，左栏却一直显示运行中。
      */
-    busyConversations: deps.runs.busyConversations(),
+    busyConversations,
+    busyPrompts: deps.runs.busyPrompts(busyConversations),
     ...(resync && busyBefore.length
       ? { settledConversations: deps.runs.settledConversations(busyBefore) }
       : {}),

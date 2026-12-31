@@ -4,7 +4,7 @@
  * `pet-badge.ts`、`pet-view.ts` 与 `pet-default.ts`。
  *
  * 测试 DOM 在本文件内注册，结束后注销，理由同 `settings/LoadState.test.tsx`。
- * 会话资料由 `fetch` 返回，终态经忙闲事件送达。
+ * 会话资料由 `fetch` 返回，用户输入摘要与终态经忙闲事件送达。
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
@@ -29,22 +29,33 @@ function primary(...ids: string[]) {
   )
 }
 
-/** 会话 id → 会话行与最近一条消息。未登记的会话返回 404。 */
+/** 会话 id → 会话行。未登记的会话返回 404。 */
 const ledger = new Map<
   string,
   {
     title: string
     parent?: boolean
-    latest?: { content: string; origin: 'subagent' | null }
   }
 >()
+
+function running(
+  store: typeof import('../../lib/store/index.ts'),
+  conversationId: string,
+  prompt?: string,
+) {
+  store.applyEvent({
+    seq: 1,
+    at: Date.now(),
+    event: { type: 'conversation.busy', conversationId, busy: true, prompt },
+  } as never)
+}
 
 function finish(
   store: typeof import('../../lib/store/index.ts'),
   conversationId: string,
   outcome?: import('@qywork/core').ConversationResult['outcome'],
+  title = ledger.get(conversationId)?.title ?? '',
 ) {
-  const title = ledger.get(conversationId)?.title ?? ''
   store.applyEvent({
     seq: 1,
     at: Date.now(),
@@ -60,15 +71,9 @@ function finish(
 function serveLedger(): void {
   globalThis.fetch = (async (input: string) => {
     const url = new URL(String(input), 'http://localhost')
-    const m = /^\/api\/conversations\/([^/]+)(\/history)?$/.exec(url.pathname)
+    const m = /^\/api\/conversations\/([^/]+)$/.exec(url.pathname)
     const row = m ? ledger.get(decodeURIComponent(m[1] as string)) : undefined
     if (!m || !row) return new Response('{}', { status: 404 })
-    if (m[2] === '/history') {
-      const messages = row.latest
-        ? [{ id: 'm1', role: 'user', attachments: [], createdAt: 0, ...row.latest }]
-        : []
-      return new Response(JSON.stringify({ messages, runs: [], steps: [], todos: [] }))
-    }
     return new Response(
       JSON.stringify({
         conversation: {
@@ -196,58 +201,50 @@ describe('宠物状态推导', () => {
   test('列表与气泡显示最近一条由用户本人发送的消息；回执不替换；没有消息时显示会话标题', async () => {
     const store = await import('../../lib/store/index.ts')
     serveLedger()
-    ledger.set('cv_follow', {
-      title: '第一次的提问',
-      latest: { content: '第二次的提问\n补充说明', origin: null },
-    })
-    ledger.set('cv_receipt', {
-      title: '派发任务',
-      latest: { content: '子 agent 的回执', origin: 'subagent' },
-    })
+    ledger.set('cv_follow', { title: '第一次的提问' })
+    ledger.set('cv_receipt', { title: '派发任务' })
     ledger.set('cv_plain', { title: '只有标题' })
     store.setState({ activeConversation: 'cv_elsewhere', busyConversations: [] })
     const stop = store.observePet()
     try {
-      store.setState('busyConversations', ['cv_follow', 'cv_receipt', 'cv_plain'])
+      running(store, 'cv_follow', '第二次的提问')
+      running(store, 'cv_receipt', '核对结果')
+      running(store, 'cv_receipt')
+      running(store, 'cv_plain')
       const titles = () =>
         Object.fromEntries(store.petEntries().map((e) => [e.conversationId, e.title]))
-      // cv_plain 的标题在 cv_receipt 的最近消息之后开始读取，两者经过相同的异步步骤：
-      // 该标题出现时，回执已被读取并忽略。
-      await until(() => titles().cv_follow === '第二次的提问' && titles().cv_plain === '只有标题')
-      const running = titles()
-      expect(running).toMatchObject({
+      await until(() => titles().cv_plain === '只有标题')
+      expect(titles()).toMatchObject({
         cv_follow: '第二次的提问',
-        cv_receipt: '派发任务',
+        cv_receipt: '核对结果',
         cv_plain: '只有标题',
       })
-      for (const id of ['cv_follow', 'cv_receipt', 'cv_plain']) finish(store, id, 'done')
-      expect(store.petResults().find((r) => r.conversationId === 'cv_follow')?.title).toBe(
-        '第二次的提问',
-      )
+      finish(store, 'cv_follow', 'done', '最后的补充')
+      expect(store.petBubble()?.title).toBe('最后的补充')
+      expect(titles().cv_follow).toBe('最后的补充')
+      finish(store, 'cv_receipt', 'done', '核对结果')
+      finish(store, 'cv_plain', 'done')
     } finally {
       stop()
     }
   })
 
-  test('当前会话运行中加入队列的消息进入会话流后，列表改为显示它；会话始终处于运行中', async () => {
+  test('追加消息进入会话流后更新后台列表；切回时旧历史不能覆盖新消息', async () => {
     const store = await import('../../lib/store/index.ts')
     serveLedger()
-    ledger.set('cv_queue', {
-      title: '第一次的提问',
-      latest: { content: '那你直接帮我配置好', origin: null },
-    })
-    store.setState({ activeConversation: 'cv_queue', busyConversations: [] })
+    ledger.set('cv_queue', { title: '第一次的提问' })
+    store.setState({ activeConversation: 'cv_elsewhere', busyConversations: [] })
     store.openView('cv_queue')
     const stop = store.observePet()
     try {
-      store.setState('busyConversations', ['cv_queue'])
+      running(store, 'cv_queue', '那你直接帮我配置好')
       await until(() => store.petEntries()[0]?.title === '那你直接帮我配置好')
-      expect(store.petEntries()[0]?.title).toBe('那你直接帮我配置好')
-      store.setState('views', 'cv_queue', 'transcript', (items) => [
-        ...items,
-        { id: 'm_next', kind: 'user' as const, text: '切换权限了' },
+      running(store, 'cv_queue', '切换权限了')
+      expect(store.petEntries()[0]?.title).toBe('切换权限了')
+      store.setState('activeConversation', 'cv_queue')
+      store.setState('views', 'cv_queue', 'transcript', [
+        { id: 'm_previous', kind: 'user' as const, text: '那你直接帮我配置好' },
       ])
-      await until(() => store.petEntries()[0]?.title === '切换权限了')
       expect(store.state.busyConversations).toEqual(['cv_queue'])
       expect(store.petEntries()[0]?.title).toBe('切换权限了')
     } finally {

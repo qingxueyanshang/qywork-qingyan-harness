@@ -91,6 +91,7 @@ export {
   findRunByClientRequest,
   finishRun,
   getRun,
+  latestUserPrompt,
   listRunContextSnapshots,
   listRuns,
   markRunRunning,

@@ -12,6 +12,7 @@ import type {
   Goal,
   PermissionMode,
 } from '@qywork/core'
+import { taskPrompt } from '@qywork/core'
 import { batch, createSignal } from 'solid-js'
 import { produce } from 'solid-js/store'
 import { ApiError } from '../client.ts'
@@ -757,7 +758,7 @@ export function sendMessage(content: string, attachments?: Attachment[], steer =
    * `conversation.busy` 覆盖同一项。携带 `requestId` 是为了在该指令被拒时
    * 撤销此次预置（`applyRejected`）：被拒的指令服务端从未置忙，不会有忙闲事件到达。
    */
-  prepayBusy(id, requestId)
+  prepayBusy(id, requestId, taskPrompt(content, attachments))
   return true
 }
 

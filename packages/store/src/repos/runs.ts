@@ -16,6 +16,7 @@ import {
   type RunUsage,
   type StepId,
   type StopReason,
+  taskPrompt,
   type WorkspaceId,
 } from '@qywork/core'
 import { type RunOwner, readJson, type Store, writeJson } from '../db.ts'
@@ -208,11 +209,35 @@ export function getRun(store: Store, id: RunId): Run | null {
   return row ? rowToRun(row) : null
 }
 
+/** 轮内的用户追加输入晚于本轮首条消息。回执、执行通知和目标自动继续不替换用户输入。 */
+export function latestUserPrompt(store: Store, id: ConversationId): string {
+  const row = store.db
+    .query<{ text: string; attachments: string | null }, [string]>(
+      `SELECT COALESCE(s.content, m.content) AS text,
+              CASE WHEN s.id IS NULL THEN m.attachments ELSE json_extract(s.payload, '$.attachments') END AS attachments
+       FROM runs r JOIN messages m ON m.id = r.user_message_id
+       JOIN conversations c ON c.id = r.conversation_id AND c.parent_conversation_id IS NULL AND c.source IS NULL
+       LEFT JOIN steps s ON s.id = (
+         SELECT id FROM steps WHERE run_id = r.id AND kind = 'user'
+           AND json_extract(payload, '$.origin') IS NULL
+           AND COALESCE(json_extract(payload, '$.notice'), 0) = 0
+         ORDER BY seq DESC LIMIT 1
+       )
+       WHERE r.conversation_id = ? AND (s.id IS NOT NULL OR
+         (m.origin IS NULL AND r.client_request_id NOT GLOB 'goal:*'))
+       ORDER BY r.created_at DESC, r.id DESC LIMIT 1`,
+    )
+    .get(id)
+  if (!row) return ''
+  return taskPrompt(row.text, readJson<{ name: string }[]>(row.attachments, [], 'attachments'))
+}
+
 /** 只投影主会话的标题和最近一轮终态。启动前被拒绝时没有本轮记录，不能沿用上一轮结果。 */
 export function conversationResult(
   store: Store,
   conversationId: ConversationId,
   source: 'latest' | 'rejected',
+  prompt?: string,
 ): ConversationResult | null {
   const row = store.db
     .query<
@@ -228,13 +253,10 @@ export function conversationResult(
     )
     .get(conversationId)
   if (!row) return null
-  if (source === 'rejected' || row.status === 'failed')
-    return { title: row.title, outcome: 'failed' }
+  const title = (prompt ?? latestUserPrompt(store, conversationId)) || row.title
+  if (source === 'rejected' || row.status === 'failed') return { title, outcome: 'failed' }
   if (row.status !== 'done') return null
-  return {
-    title: row.title,
-    outcome: row.stop_reason === 'awaiting_user' ? 'awaiting_user' : 'done',
-  }
+  return { title, outcome: row.stop_reason === 'awaiting_user' ? 'awaiting_user' : 'done' }
 }
 
 export function markRunRunning(store: Store, id: RunId): void {

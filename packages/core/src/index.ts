@@ -389,6 +389,7 @@ export {
   type ToolCallCheck,
   type ToolOutcomeWire,
   type ToolSchemaMode,
+  taskPrompt,
   todoContinuation,
   todoProgress,
   todoReason,

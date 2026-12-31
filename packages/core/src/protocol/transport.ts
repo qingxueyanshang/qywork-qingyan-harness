@@ -88,6 +88,8 @@ export interface HelloOkFrame {
    * 快照与增量经由同一个连接，才不存在先后顺序不确定的窗口。
    */
   busyConversations: ConversationId[]
+  /** 运行中的主会话按会话编号提供最近用户输入摘要。 */
+  busyPrompts?: Record<string, string>
   /** 仅在无法补发时携带断线期间结束的主会话结果。 */
   settledConversations?: { conversationId: ConversationId; result: ConversationResult }[]
   /** 截至 currentSeq 的共享页签。只发给建立连接的客户端。 */

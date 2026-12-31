@@ -369,6 +369,8 @@ export interface AppState {
    * 快照在握手时下发（`HelloOkFrame.busyConversations`）。
    */
   busyConversations: string[]
+  /** 随忙态更新的运行中任务摘要。未开始执行的队列消息不计入。 */
+  busyPrompts: Record<string, string>
   /**
    * 上下文占用。`breakdown` 表示占用的构成，`omitted` 表示被移除的内容。
    * 只有前者时信息不完整：占用下降时无法得知下降的来源。
@@ -462,6 +464,7 @@ const initial: AppState = {
   activeConversation: null,
   views: {},
   busyConversations: [],
+  busyPrompts: {},
   context: null,
   contextError: null,
   fileVersion: 0,
@@ -677,13 +680,16 @@ export function ledgerRevision(): string {
  * 置闲时一并清除该会话的开始时刻：此时没有运行中的轮次。按回车时写入的开始时刻在指令被拒、
  * 启动前报错时没有 `run.finished` 来清除，不清除时「开始时刻非空即有一轮在运行」不再成立。
  */
-function markBusy(id: string, busy: boolean): void {
-  setState('busyConversations', (list) =>
-    busy ? (list.includes(id) ? list : [...list, id]) : list.filter((x) => x !== id),
-  )
-  if (busy) return
+function markBusy(id: string, busy: boolean, prompt?: string): void {
   setState(
     produce((s) => {
+      if (busy) {
+        if (!s.busyConversations.includes(id)) s.busyConversations.push(id)
+        if (prompt !== undefined) s.busyPrompts[id] = prompt
+        return
+      }
+      s.busyConversations = s.busyConversations.filter((x) => x !== id)
+      delete s.busyPrompts[id]
       const v = s.views[id]
       if (v) v.runStartedAt = null
     }),
@@ -706,15 +712,16 @@ const prepaidBusy = new Map<string, string>()
  *
  * 会话已在运行时不记录：该忙态由服务端写入，即使本条指令被拒也不应修改它。
  */
-export function prepayBusy(id: string, requestId: string): void {
-  if (!isConversationRunning(id)) prepaidBusy.set(id, requestId)
-  markBusy(id, true)
+export function prepayBusy(id: string, requestId: string, prompt: string): void {
+  if (isConversationRunning(id)) return
+  prepaidBusy.set(id, requestId)
+  markBusy(id, true, prompt)
 }
 
 /** 服务端已裁决该会话的忙闲状态。乐观忙态到此结束，此后到达的拒绝回执不再冲销它。 */
-export function settleBusy(id: string, busy: boolean): void {
+export function settleBusy(id: string, busy: boolean, prompt?: string): void {
   prepaidBusy.delete(id)
-  markBusy(id, busy)
+  markBusy(id, busy, prompt)
 }
 
 /** 只核对执行端确认过的忙态，未受理的发送不对应账本中的上一轮。 */
@@ -723,9 +730,9 @@ export function confirmedBusy(): ConversationId[] {
 }
 
 /** 握手快照：服务端当前的全部忙态，整表替换，全部乐观忙态随之作废。 */
-export function syncBusy(ids: readonly string[]): void {
+export function syncBusy(ids: readonly string[], prompts: Record<string, string> = {}): void {
   prepaidBusy.clear()
-  setState('busyConversations', [...ids])
+  setState({ busyConversations: [...ids], busyPrompts: prompts })
 }
 
 /**

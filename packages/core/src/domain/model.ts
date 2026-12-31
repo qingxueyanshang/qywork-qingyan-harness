@@ -293,6 +293,14 @@ export function deriveConversationTitle(prompt: string): string {
   return chars.length > TITLE_MAX ? `${chars.slice(0, TITLE_MAX).join('')}…` : line
 }
 
+/** 任务列表与提醒共用的单行摘要。纯附件输入显示文件名。 */
+export function taskPrompt(
+  text: string,
+  attachments?: readonly Pick<Attachment, 'name'>[],
+): string {
+  return deriveConversationTitle(text.trim() || attachments?.map((a) => a.name).join('、') || '')
+}
+
 /** 用户发送的一条消息。助手回复与工具记录保存在 run 的 steps 中，不在此处。 */
 export interface Message {
   id: MessageId

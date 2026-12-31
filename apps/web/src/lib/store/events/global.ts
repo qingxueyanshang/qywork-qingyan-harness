@@ -106,7 +106,7 @@ export const globalEvents = handlers({
   'conversation.busy': {
     process(ev) {
       batch(() => {
-        settleBusy(ev.conversationId, ev.busy)
+        settleBusy(ev.conversationId, ev.busy, ev.prompt)
         if (!ev.busy && ev.result) receivePetResult(ev.conversationId, ev.result)
       })
     },

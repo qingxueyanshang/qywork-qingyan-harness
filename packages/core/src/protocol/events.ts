@@ -174,11 +174,13 @@ export interface ConversationBusyEvent {
   type: 'conversation.busy'
   conversationId: ConversationId
   busy: boolean
+  /** 运行中主会话的最近一条用户输入摘要，不随回执改变。 */
+  prompt?: string
   /** 仅顶层会话结束时附带。中断及轮次交接不产生结果。 */
   result?: ConversationResult
 }
 
-/** 供未订阅该会话的客户端显示提醒，不包含消息正文与轮次明细。 */
+/** 提醒标题取最近一条用户输入摘要，不发送整条消息或轮次明细。 */
 export interface ConversationResult {
   title: string
   outcome: 'done' | 'awaiting_user' | 'failed'
