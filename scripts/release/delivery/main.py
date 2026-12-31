@@ -148,34 +148,40 @@ def import_desktop(staged, target):
         shutil.copyfile(staged / name, target / name)
 
 
-def prepare(home, db, args):
-    version = (ROOT / "VERSION").read_text("utf8").strip()
-    commit = source()
+def check_source(db, args, version, commit):
     tags = git("tag", "--merged", "HEAD", "--list", "v*").splitlines()
     baseline = max(
         (t[1:] for t in tags if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", t)), key=ledger.version_tuple
     )
-    ledger.check_version(args.kind, version, baseline)
     if args.channel == "stable" and git("branch", "--show-current") != "master":
         raise ValueError("正式渠道只能使用已核验的主分支提交")
-    if getattr(args, "github", False):
-        if args.channel != "stable" or args.notes is not None:
-            raise ValueError("发行草稿仅使用正式渠道与仓库内的版本说明")
+    if args.kind == "release" and args.channel == "stable":
+        tag = f"v{version}"
+        if git("tag", "--list", tag):
+            # 分批发行时，只允许同一提交补齐尚未交付的平台。
+            if baseline != version or git("rev-parse", f"refs/tags/{tag}^{{commit}}") != commit:
+                raise ValueError("发行标签与待构建提交不一致")
+            published = db.execute(
+                "select os from delivery where channel='stable' and kind='release' "
+                "and version=? and source=? and state='published'", (version, commit)
+            ).fetchall()
+            if not published or any(entry["os"] == args.os for entry in published):
+                raise ValueError("不能复用已发行的平台或历史标签")
+            return
+    ledger.check_version(args.kind, version, baseline)
+
+
+def prepare(home, db, args):
+    version = (ROOT / "VERSION").read_text("utf8").strip()
+    commit = source()
+    if os.environ.get("QYWORK_UPDATE_COMMIT", commit) != commit:
+        raise ValueError("门禁通过后源码提交发生变化")
+    check_source(db, args, version, commit)
+    if args.kind == "release" and args.channel == "stable":
         notes = (ROOT / ".github/release-notes" / f"v{version}.md").read_text("utf8").strip()
-        row = ledger.reserve(
-            db,
-            system=args.os,
-            channel=args.channel,
-            version=version,
-            source=commit,
-            notes=notes,
-            kind=args.kind,
-            module_key="",
-            floor=args.floor,
-            github=True,
-        )
-        print(json.dumps({"commit": commit, args.os: row["build"]}))
-        return
+        if args.notes is not None and args.notes.strip() != notes:
+            raise ValueError("正式发行须使用当前提交的版本说明")
+        args.notes = notes
     reissue = getattr(args, "reissue", None)
     if reissue is None and not args.notes:
         raise ValueError("请指定 --notes 更新说明")
@@ -218,8 +224,8 @@ def prepare(home, db, args):
         flush=True,
     )
     if args.os == "macos" and args.kind != "web":
-        print("已保留构建号。请在对应提交上执行 macOS 构建，验收后使用 receive 导入。")
-        return
+        print("已登记，请在本机执行 macOS 通用构建。")
+        return row["id"]
     env.update(
         QYWORK_UPDATE_CHANNEL=args.channel,
         QYWORK_UPDATE_KIND=args.kind,
@@ -252,6 +258,7 @@ def prepare(home, db, args):
         raise
     ledger.finish(db, row["id"], files)
     print(f"已核验，尚未分发：{target}")
+    return row["id"]
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -281,9 +288,24 @@ def confirm(db, row, folder):
                 h.update(chunk)
             if src.status != 200 or h.hexdigest() != sha:
                 raise ValueError(f"线上文件不匹配：{name}")
+    if row["channel"] == "stable" and row["kind"] == "release":
+        ensure_tag(row)
     if row["state"] == "verified":
         ledger.published(db, row["id"])
     print("分发清单及全部文件核对通过")
+
+
+def ensure_tag(row):
+    tag = f"v{row['version']}"
+    if not git("tag", "--list", tag):
+        try:
+            git("tag", tag, row["source"])
+        except subprocess.CalledProcessError:
+            # 其他平台可能刚完成同一版本的线上复核。
+            if not git("tag", "--list", tag):
+                raise
+    if git("rev-parse", f"refs/tags/{tag}^{{commit}}") != row["source"]:
+        raise ValueError("本地发行标签与线上提交不一致")
 
 
 def main():
@@ -299,8 +321,6 @@ def main():
             description.add_argument("--reissue", type=int, help="重签当前已分发的原生补丁，指定原记录号")
         else:
             cmd.add_argument("--notes", required=kind == "web")
-        if kind == "release":
-            cmd.add_argument("--github", action="store_true", help="只登记发行草稿的构建号，不签名或上传")
         cmd.add_argument("--floor", type=int, default=0, help="首次接管时指定历史最高原生构建号")
         cmd.add_argument("--base", type=int, required=kind == "web", help="界面补丁对应的原生构建号")
     tasks.add_parser("history")
@@ -322,7 +342,7 @@ def main():
                 print(json.dumps(dict(row), ensure_ascii=False))
         elif args.kind in ("patch", "release", "web"):
             (ROOT / ".tmp").mkdir(exist_ok=True)
-            prepare(home, db, args)
+            print(json.dumps({"id": prepare(home, db, args)}))
         else:
             row = ledger.get(db, args.id)
             folder = directory(home, row)

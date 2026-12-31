@@ -2,8 +2,11 @@
 
 import base64
 import json
+import os
 import plistlib
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,6 +15,9 @@ from unittest.mock import patch
 import ledger
 import macos
 import main
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "macos"))
+import build
 
 
 class MacPatch(unittest.TestCase):
@@ -43,7 +49,8 @@ class MacPatch(unittest.TestCase):
         (self.bundle / "dmg").mkdir()
         (self.bundle / "dmg/QyWork_1.2.3_universal.dmg").write_bytes(b"disk image")
         self.checksum = self.work / "SHA256SUMS-macos-universal-unsigned.txt"
-        self.checksum.write_bytes(b"checksum")
+        dmg = self.bundle / "dmg/QyWork_1.2.3_universal.dmg"
+        self.checksum.write_text(f"{macos.digest(dmg)}  {dmg.name}\n", "ascii")
 
     def test_rejects_incomplete_patch_and_wrong_commit(self):
         for name, value in (
@@ -124,6 +131,12 @@ class MacPatch(unittest.TestCase):
         for target in data["platforms"].values():
             self.assertIn("/stable/macos/100200301/", target["url"])
 
+    def test_rejects_changed_dmg_before_collecting(self):
+        (self.bundle / "dmg/QyWork_1.2.3_universal.dmg").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "校验和"):
+            macos.collect(self.row, self.bundle, self.checksum, self.output)
+        self.assertFalse(self.output.exists())
+
     def test_version_and_signature_are_required(self):
         for key, value in (("version", "1.2.4"), ("build", 100200302)):
             with self.assertRaises(ValueError):
@@ -132,3 +145,125 @@ class MacPatch(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 macos.collect(self.row, self.bundle, self.checksum, self.output)
         self.assertFalse((self.update / "latest.json").exists())
+
+    def reserve(self, system="macos", kind="patch"):
+        return ledger.reserve(
+            self.db,
+            system=system,
+            channel="stable",
+            kind=kind,
+            version="1.2.3",
+            source="a" * 40,
+            notes="正式说明",
+            module_key=self.env["QYWORK_WEB_PUBLIC_KEY"],
+        )
+
+    def test_compile_environment_has_no_signing_or_ssh_credentials(self):
+        env = dict(self.env, QYWORK_UPDATER_PUBLIC_KEY="public")
+        secrets = {
+            "TAURI_SIGNING_PRIVATE_KEY": "secret",
+            "QYWORK_PREVIEW_TOKEN": "b" * 64,
+            "QYWORK_MACOS_PASSWORD": "password",
+        }
+        row = dict(self.reserve())
+        with patch.dict(os.environ, {**env, **secrets}):
+            stable = build.parameters(row, secrets)
+            self.assertEqual(set(stable), set(env))
+            self.assertEqual(stable["QYWORK_UPDATE_NOTES"], row["notes"])
+            preview = build.parameters(dict(row, channel="preview"), secrets)
+            self.assertEqual(set(preview) - set(stable), {"QYWORK_PREVIEW_TOKEN"})
+            with self.assertRaisesRegex(ValueError, "公钥"):
+                build.parameters(dict(row, module_key="different"), secrets)
+
+    def test_release_rechecks_source_after_other_platform_creates_tag(self):
+        first = self.reserve("windows", "release")
+        row = self.reserve(kind="release")
+        root = self.work / "repo"
+        notes = root / ".github/release-notes/v1.2.3.md"
+        notes.parent.mkdir(parents=True)
+        notes.write_text(row["notes"], "utf8")
+        (root / "VERSION").write_text(row["version"], "ascii")
+        tagged = False
+        head = row["source"]
+
+        def git(op, *args):
+            if op == "tag":
+                if "--merged" in args:
+                    return "v1.2.3" if tagged else "v1.2.2"
+                return "v1.2.3" if tagged else ""
+            return {"status": "", "branch": "master", "rev-parse": head}[op]
+
+        def publish(*args):
+            nonlocal tagged
+            ledger.finish(self.db, first["id"], {"latest.json": "digest"})
+            ledger.published(self.db, first["id"])
+            tagged = True
+
+        with (
+            patch.object(build, "ROOT", root),
+            patch.object(main, "git", side_effect=git),
+            patch.object(main, "check_source", wraps=main.check_source) as guard,
+            patch.object(build.local_vm, "build", side_effect=publish),
+            patch.dict(os.environ, dict(self.env, QYWORK_UPDATER_PUBLIC_KEY="public")),
+            patch.object(subprocess, "run"),
+            patch.object(macos, "collect"),
+        ):
+            build.prepare(
+                self.db,
+                row,
+                self.work,
+                {"TAURI_SIGNING_PRIVATE_KEY": "key", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD": ""},
+            )
+            self.assertEqual(guard.call_count, 2)
+            self.assertTrue(tagged)
+            build.check_source(self.db, row)
+            head = "b" * 40
+            with self.assertRaisesRegex(ValueError, "提交"):
+                build.check_source(self.db, row)
+
+    def test_failure_consumes_build_and_does_not_touch_other_platform(self):
+        row = self.reserve()
+        other = self.reserve("linux")
+        with (
+            patch.object(build, "ROOT", self.work / "repo"),
+            patch.object(build, "prepare", side_effect=RuntimeError) as prepare,
+        ):
+            with self.assertRaises(ValueError):
+                build.build(self.work, other["id"], {})
+            with self.assertRaises(RuntimeError):
+                build.build(self.work, row["id"], {})
+            with self.assertRaises(ValueError):
+                build.build(self.work, row["id"], {})
+            self.assertEqual(prepare.call_count, 1)
+        self.assertEqual(ledger.get(self.db, other["id"])["state"], "building")
+        self.assertEqual(ledger.get(self.db, row["id"])["state"], "failed")
+        self.assertGreater(self.reserve()["build"], row["build"])
+
+    def test_local_entry_receives_and_verifies_only_update(self):
+        row = self.reserve()
+        root = self.work / "isolated"
+        delivery = root / "scripts/release/delivery"
+        delivery.mkdir(parents=True)
+        for name in ("main.py", "ledger.py", "installation.py", "web_patch.py"):
+            shutil.copyfile(build.DELIVERY / name, delivery / name)
+
+        def stage(db, entry, work, secrets):
+            with patch.object(subprocess, "run"):
+                macos.collect(entry, self.bundle, self.checksum, work / "result")
+
+        with (
+            patch.object(build, "ROOT", root),
+            patch.object(build, "DELIVERY", delivery),
+            patch.object(build, "prepare", side_effect=stage),
+        ):
+            build.build(self.work, row["id"], {})
+            with self.assertRaises(ValueError):
+                build.build(self.work, row["id"], {})
+        result = ledger.get(self.db, row["id"])
+        self.assertEqual(result["state"], "verified")
+        output = self.work / "review/macos" / str(row["build"])
+        self.assertEqual(
+            set(main.verify(output / "update", result)), {macos.ARCHIVE, "latest.json"}
+        )
+        self.assertTrue((output / "review" / self.checksum.name).is_file())
+        self.assertTrue((output / "review/QyWork_1.2.3_universal.dmg").is_file())

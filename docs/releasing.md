@@ -1,22 +1,22 @@
-# 发布 Windows 安装包
+# 本地构建与发布
 
-Windows 安装包通过 `.github/workflows/release-windows.yml` 构建。工作流只能手动触发，
-构建完成后先创建 GitHub 草稿 Release，不会自动公开。
+Windows 使用本机，Linux 使用 WSL 或 Linux 主机，安卓使用本机工具链，macOS 使用本机 Mac 环境。各平台共用一份提交，单独登记、签名和投放。完整发行与补丁均不依赖远程任务。iOS 在[受控 Mac](../apps/ios/README.md) 上归档和签名，分发仍通过 Apple。
 
 ## 发布前
 
-首次发布自动更新版本前，在仓库 Actions 中配置：
+由受控构建机注入签名参数：
 
-- Variable `QYWORK_UPDATER_PUBLIC_KEY`：Tauri updater 公钥全文；
-- Secret `TAURI_SIGNING_PRIVATE_KEY`：对应的私钥全文；
-- Secret `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`：私钥密码（无密码时留空）。
+- `QYWORK_UPDATER_PUBLIC_KEY`：Tauri 更新公钥全文；
+- `TAURI_SIGNING_PRIVATE_KEY`：对应的私钥全文；
+- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`：私钥密码（无密码时留空）；
+- `QYWORK_WEB_PUBLIC_KEY`：对应渠道的界面验签公钥。
 
 使用 `bun run --cwd apps/desktop tauri signer generate` 生成密钥，私钥另行备份且不入库。
-同一发布渠道必须持续使用同一对密钥。工作流把公钥编入客户端，同时校验发布构建的签名配置；
+同一发布渠道必须持续使用同一对密钥。本机构建把公钥编入客户端，同时校验发布构建的签名配置；
 缺少密钥会停止发布。Updater 签名用于验证下载来源，与 Windows Authenticode 是两回事。
 
 日常 `bun run tauri:build` 不生成更新签名产物，仍可在没有私钥时构建本地测试包。
-正式工作流通过构建配置启用更新产物和签名；这份配置不改写仓库的本地打包设置。
+正式构建使用独立目录和已登记的构建参数，不改写日常测试包的设置。
 
 ### 核对软件许可
 
@@ -43,38 +43,26 @@ bun run gate
 git diff --check
 ```
 
-确认代码、文档和版本号属于同一次发布后，将提交推送到 GitHub。
+确认代码、文档、版本号和 `.github/release-notes/v<版本>.md` 一致后提交到本地主分支，不推送。补丁不改产品版本或原版发布说明。
 
 ## 生成安装包
 
-1. 打开仓库的 **Actions** 页面。
-2. 选择 **Windows Release**。
-3. 点击 **Run workflow**，确认分支为 `master` 后运行。工作流会拒绝其它分支。
-4. 等待 Sidecar 构建、全量门禁（第一步为版本检查）和 NSIS 打包完成。
-
-工作流会按 `VERSION` 创建 `v<version>` 标签对应的草稿 Release，并上传：
-
-- Windows x64 NSIS 安装程序；
-- 安装包的 `.sig` 签名与 `latest.json` 更新清单；
-- `SHA256SUMS-windows-x86_64.txt` 完整性校验文件；
-- GitHub 根据提交记录生成的版本说明。
-- `WINDOWS-SIGNATURES.json`：安装包及解压后全部 EXE、DLL 的 Authenticode 状态、签名者与 SHA-256。
-
-工作流使用仓库自带的 `GITHUB_TOKEN` 写入 Release，不需要配置 SSH 或个人访问令牌。
+1. 运行 `bun run release:plan` 和 `bun run release:local history`，对照本机标签和逐平台交付记录确定本次范围。先确认前一产品版本已公开。
+2. 按[本机构建入口](../scripts/release/delivery/README.md)选择完整发行、原生补丁或界面补丁。安装序号不能复用。正式发行从当前提交读取版本说明。
+3. 通过受控构建机按平台构建和验签。Mac 交付一份双架构更新包；完整新版本另交付 DMG 和校验文件。安卓的两个架构必须一并交付。构建不公开文件。
 
 ## 公开发布
 
-在 GitHub 的 **Releases** 页面打开草稿，完成以下检查：
+用 `bun run release:local verify <记录号>` 复核安装包和对应渠道，完成以下检查：
 
-1. 标签和标题中的版本与 `VERSION` 一致；
+1. 提交、平台、构建号及版本与登记一致；
 2. 安装程序可以在 Windows x64 上完成安装、启动和卸载；
-3. 安装包的 SHA-256 与 `SHA256SUMS-windows-x86_64.txt` 一致；
+3. 安装包的 SHA-256 与已登记清单一致；
 4. 版本说明准确描述本次变化。
 5. `latest.json` 的版本、Windows x64 下载地址及签名指向同一安装包；
 6. 用上一版带相同更新公钥的客户端完成下载、重启更新，并确认项目与配置保留。
 
-检查通过后再点击 **Publish release**。草稿不会出现在公开下载页，发布后 README 的下载入口
-才会面向访客提供安装包。
+获准后按平台、渠道、构建号及清单摘要向官网服务器投放。Windows、Linux 先发，其他平台可按同一提交补齐。线上清单与完整文件均通过校验后，`bun run release:local confirm <记录号>` 将该记录标为已分发；完整正式版同时建立或核对本地标签。不得覆盖已发布文件。
 
 ## 本机安装
 
@@ -92,24 +80,16 @@ bun run install:release
 ## 官网下载与应用内更新
 
 官网（`https://qywork.io`）的下载按钮与桌面端的应用内更新都从官网服务器取得安装包，不直接访问 GitHub。
-服务器每 10 分钟检查一次 GitHub 最新的正式版本，下载全部附件并按各平台的 `SHA256SUMS` 核对，
-全部通过后才切换到新版本；草稿不会被同步。公开发布后 10 分钟内确认：
+完整正式版经服务器校验后，更新对应平台的安装包、校验文件与下载清单。版本公告按站点原有设置处理。补丁只更新应用内清单，不替换原版安装文件。完整发行后核对：
 
 ```bash
 curl -s https://qywork.io/download/latest.json | head -c 200   # version 为本次版本，下载地址指向 qywork.io
 curl -sI https://qywork.io/download/windows                     # 302 跳转到本次版本的安装包
 ```
 
-应用内更新的清单地址写在 `apps/desktop/src-tauri/src/updater.rs` 的 `ENDPOINT` 中。
+应用内清单位于 `/download/updates/<渠道>/<平台>/latest.json`。同版本原生补丁在此检查，不以官网展示的产品版本为准。
 
-当前安装包没有 Authenticode 签名，Windows 可能显示 SmartScreen 提示；这不阻塞草稿构建和
-GitHub Release 上传。启用了应用程序控制的设备还可能阻止内部后台程序启动。
-
-Windows 工作流使用 7-Zip 解压本次安装包，再检查实际包内程序；缺少主程序或 `externalBin`
-声明的程序时检查失败。默认仅报告签名状态并显示警告，不把未签名包标记为已通过签名验证。
-取得可信代码签名证书并接入签名后，将仓库 Variable `QYWORK_REQUIRE_WINDOWS_SIGNATURE` 设为
-`true`，任何文件未通过 Authenticode 检查都会使工作流失败。该变量只启用检查，不执行签名。
-失败时已生成的草稿仍须保持未发布，签名报告会上传到该草稿。
+Windows 安装包没有 Authenticode 签名时，系统可能显示 SmartScreen 提示。启用了应用程序控制的设备还可能阻止后台程序启动。使用 7-Zip 检查实际安装包中的程序，不以更新签名代替操作系统签名。
 
 本地检查已解压的安装包：
 
@@ -144,5 +124,4 @@ Windows 安装版验证签名后运行完整安装包；下载缓存在当前进
 本地改动、领先提交或分叉会阻止更新，不自动暂存或覆盖。失败记录位于 `.tmp/update/`，
 下次启动会显示更新失败原因。源码更新不修改全局项目数据或配置。
 
-远程连接的 Web 页面没有本机更新入口。当前自动应用更新范围为 Windows；未支持的平台提供
-官网下载入口。正式发布与实际跨版本安装验收必须在签名配置完成后执行。
+远程连接的 Web 页面没有本机更新入口。正式发布与实际跨版本安装验收必须在相应的签名配置完成后执行。

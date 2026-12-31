@@ -1,4 +1,4 @@
-"""一次只执行一个阶段。外测、正式提审和上线仅检查人工提供的条件。"""
+"""直接在受控本地 Mac 执行，不依赖远程工作流。默认仅验证；签名、上传和分发分别授权。"""
 
 import argparse
 import os
@@ -14,18 +14,24 @@ from version import ROOT, build_number, product_version
 
 
 MANUAL = {
-    'external': ('Ready to Submit', 'Ready to Test', 'Testing'),
-    'review': ('Ready for Review',),
-    'release': ('Pending Developer Release',),
+    'external': ('仅检查 TestFlight 外测条件，不邀请测试者', ('Ready to Submit', 'Ready to Test', 'Testing')),
+    'review': ('仅检查 App Store 提审条件，不提交审核', ('Ready for Review',)),
+    'release': ('仅检查手动上线条件，不发布', ('Pending Developer Release',)),
 }
 
 
 def arguments(argv):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     actions = parser.add_subparsers(dest='stage')
-    actions.add_parser('unsigned', help='模拟器测试和未签名设备构建')
-    for name in ('archive', 'inspect', 'testflight', *MANUAL):
-        stage = actions.add_parser(name, allow_abbrev=False)
+    actions.add_parser('unsigned', help='默认：本机模拟器测试和未签名设备构建，不登记正式构建号')
+    descriptions = {
+        'archive': '登记构建号并签名归档，不上传',
+        'inspect': '核对本地归档，不发号、不上传',
+        'testflight': '实际上传既有归档至 App Store Connect，不分发给测试者',
+        **{name: description for name, (description, _) in MANUAL.items()},
+    }
+    for name, description in descriptions.items():
+        stage = actions.add_parser(name, allow_abbrev=False, help=description, description=description)
         stage.add_argument('--team', required=True)
         stage.add_argument('--build', type=build_number, required=True)
         if name != 'inspect':
@@ -37,7 +43,8 @@ def arguments(argv):
             stage.add_argument('--manual-distribution', action='store_true', required=True,
                                help='确认已在 App Store Connect 关闭测试组自动分发')
         if name in MANUAL:
-            stage.add_argument('--status', choices=MANUAL[name], required=True)
+            _, statuses = MANUAL[name]
+            stage.add_argument('--status', choices=statuses, required=True)
             if name == 'external':
                 stage.add_argument('--group', required=True)
             else:

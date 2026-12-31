@@ -2,25 +2,38 @@
 
 这是控制端样机，不是 iOS 执行端。首次打开 `https://qywork.io/cloud`，在主站网页中使用同一 QyWork 账号登录。项目列表、打开电脑或安卓项目、发送、停止、重新连接、撤权与退出均由正式网页和所属端处理。统一列表需要云端和所属端已支持统一工作区；应用不替换网页返回的设备管理页面，不建立本地项目或第二套身份。
 
-## 构建与测试
+## 受控本地 Mac 入口
 
-需要 macOS、Xcode 16.3 或更高版本、iOS 18.4 或更高版本的 SDK 和 iPhone 模拟器。最低系统版本由 WebKit 的公开文件选择委托决定。打开 `apps/ios/QyWork.xcodeproj`，选择共享方案 `QyWork`，选定模拟器后运行或测试。无第三方运行依赖，无需安装工程生成器。在仓库根目录执行：
+在受控 Mac 上，从待验证源码的仓库根目录直接运行 `apps/ios/distribute.py`。不需要推送、创建标签、触发 GitHub Actions 或等待其结果。使用同一份源码中的根 `VERSION`、`apps/ios/` 和 `scripts/release/delivery/installation.py`。不另建发号记录，不从 GitHub 下载归档。
+
+需要 Python 3.9 或更高版本、完整 Xcode 16.3 或更高版本、iOS 18.4 或更高版本的 SDK 和可用的 iPhone 模拟器。仅安装 Command Line Tools 不足以构建。分发另需 Xcode 和 iOS SDK 均至少为 26。先核对当前工具链：
 
 ```bash
-bash apps/ios/check.sh
+xcode-select -p
+xcodebuild -version
+xcrun --sdk iphoneos --show-sdk-version
+xcrun simctl list devices available
 ```
+
+### 默认验证，不签名发行
+
+```bash
+python3 -B apps/ios/distribute.py unsigned
+```
+
+不带参数也只执行 `unsigned`，由现有 `bash apps/ios/check.sh` 在本机完成。模拟器使用临时签名，设备构建禁用签名。本阶段不需要 Apple 分发凭据，不登记正式构建号。也可在 Xcode 打开 `apps/ios/QyWork.xcodeproj`，选择共享方案 `QyWork` 和模拟器运行测试。
 
 脚本从已安装的可用运行时选择 iPhone 模拟器，执行宿主应用内的 XCTest，再为通用 iOS 设备编译未签名的 Release 应用，核对 ARM64、仓库根 `VERSION` 和测试包隔离。产物位于 `.tmp/ios/DerivedData/Build/Products/Release-iphoneos/QyWork.app`，测试结果在 `.tmp/ios/DerivedData/Logs/Test/`。该应用不能直接安装或分发。宿主会访问正式入口；测试不输入账号、不发业务消息，不需要账号密钥。
 
-独立工作流 `.github/workflows/ios.yml` 在推送 `verify/ios-controller` 时运行。默认分支包含该工作流后可手动触发。推送、无参数 `workflow_dispatch` 以及 `workflow_call` 均执行 `unsigned`：离线分发检查、模拟器测试、未签名设备构建。统一调度在同一次运行的 job 中使用 `uses: ./.github/workflows/ios.yml`，授予 `contents: read`，不传 `with` 或 `secrets`，不使用 `secrets: inherit`。仅手动选择 `distribution-check` 时只执行离线检查。托管 macOS 只读代码，不导入密钥、不签名分发、不上传制品，不调用发布命令。
+### 离线检查，不调用真实 Apple 工具
 
-在 WSL 或 macOS 上使用 Python 3.9 及以上版本执行离线检查：
+在 WSL 或 macOS 上验证本地入口、构建号和授权边界，不需要 `.github/` 或 Git 元数据：
 
 ```bash
-python3 -B -m unittest discover -s apps/ios/Tests -p test_distribution.py -v
+python3 -B -m unittest discover -s apps/ios/Tests -p test_distribution.py -k DistributionTests -v
 ```
 
-测试在 `.tmp/ios/` 内建立临时记录和模拟归档，替代签名、描述文件、Xcode 及上传命令。通过不代表已完成 Apple 验证、签名或上传。
+测试在 `.tmp/ios/` 内使用临时记录、模拟归档及模拟工具，不访问实际签名记录、钥匙串或 Apple 服务。完整仓库中去掉 `-k DistributionTests` 可一并检查可选工作流的配置，不会触发工作流。GitHub 验证不承担签名或分发。
 
 ## 权限与生命周期
 
@@ -43,16 +56,23 @@ python3 -B -m unittest discover -s apps/ios/Tests -p test_distribution.py -v
 
 ## 受控 Mac 分阶段分发
 
-每次只授权一个阶段、一个构建。验证不授权签名，签名不授权上传，上传不授权分发、提审或上线。命令行的 `--authorize 阶段:构建号` 用于防止误操作，不能代替实际审批、Mac 登录权限或 Apple 角色。下面的示例分别执行，不要串联。`distribute.py` 无参数等同于 `unsigned`，只运行 `check.sh`。
+每次只授权一个阶段、一个构建。验证不授权签名，签名不授权上传，上传不授权内测、外测、提审或上线。命令行的 `--authorize 阶段:构建号` 用于防止误操作，不能代替实际审批、Mac 登录权限或 Apple 角色。下面的示例分别执行，不要串联。
+
+| 本地命令 | 实际操作 | 到此为止 |
+|---|---|---|
+| `archive` | 保留正式构建号，签名并核验本地归档 | 不上传 |
+| `inspect` | 核对指定归档及签名摘要 | 不发号、不上传 |
+| `testflight` | **实际上传**原归档至 App Store Connect | 不分配测试组、不提审、不上线 |
+| `external`、`review`、`release` | 只检查本地记录与人工输入的条件 | 各阶段另行授权，在 Apple 平台手动操作 |
 
 ### 1. 未签名验证
 
-在受控 Mac 上核对待分发源码、仓库根 `VERSION` 和上述验收记录，运行 `python3 -B apps/ios/distribute.py unsigned`。指定的版本必须是三段数字；不接受另传产品版本。验证不占用正式构建号。模拟器和本机开发使用的默认构建号不作为正式归档依据。
+在受控 Mac 上核对待分发源码、仓库根 `VERSION` 和上述验收记录，执行[默认验证](#默认验证不签名发行)。产品版本必须是三段数字；不接受另传产品版本。模拟器和本机开发使用的默认构建号不作为正式归档依据。
 
 ### 2. 单独授权签名归档
 
 - 使用一台固定 Mac 的同一受控用户，配置符合 [Apple 当前上传要求](https://developer.apple.com/news/upcoming-requirements/) 的 Xcode 和 iOS SDK（均至少 26），安装 Apple Distribution 证书及对应私钥、有效 App Store Connect 描述文件。只使用本机钥匙串和 Xcode 账号，不向仓库、工作流或命令行传递私钥和密码。团队标识为 10 位大写字母或数字，描述文件使用 UUID，应用标识固定为 `dev.qywork.ios`。真机开发测试使用开发签名，不能用分发归档代替。
-- 正式构建号使用无前导零的正整数。**首次启用**先核对所有历史归档（包括未上传的构建）、旧构建记录和 App Store Connect，在下方命令末尾仅此次追加 `--last-used "$HIGHEST_BUILD"`，确认无历史记录时才填 `0`。后续不再指定此参数。采用[统一的安装序号规则](../../scripts/release/delivery/README.md#安装序号)：产品版本前缀加两位批次，例如 `0.4.35` 首次归档为 `403500`，下次为 `403501`。遇到更高历史值则在该版本号段内顺延，超过 `99` 须提升产品版本。不同产品版本及 TestFlight 与正式分发共用本平台序列，使用同一归档不另行取号。并发操作被拒绝；签名启动前即保留号码，签名失败、中断或删除归档均不释放。
+- 正式构建号使用无前导零的正整数。**首次启用**先核对所有历史归档（包括未上传的构建）、旧构建记录和 App Store Connect，在下方命令末尾仅此次追加 `--last-used "$HIGHEST_BUILD"`，确认无历史记录时才填 `0`。后续不再指定此参数。采用[统一的安装序号规则](../../scripts/release/delivery/README.md#安装序号)：产品版本前缀加两位批次，例如 `0.4.35` 首次归档为 `403500`，下次为 `403501`。遇到更高历史值则在该版本号段内顺延，超过 `99` 须提升产品版本。安装批次与对外补丁号分开计算：同一产品版本首次成功归档只显示产品版本，后续从补丁 `01` 起计；失败保留安装序号，不占补丁号。不同产品版本及 TestFlight 与正式分发共用本平台序列，使用同一归档不另行取号。并发操作被拒绝；签名启动前即保留号码，签名失败、中断或删除归档均不释放。
 - 唯一记录目录是 `~/Library/Application Support/QyWork-iOS/dev.qywork.ios/`，由同一用户所有检出目录共用。备份 `history.json` 及所需归档。不得在不同机器或不同用户上各自发号。迁移须停用原机并完整恢复记录；记录缺失、损坏或历史最高号不确定时停止，不得从零重建。不得直接使用 Organizer 或自定义构建设置绕过登记。
 
 ```bash

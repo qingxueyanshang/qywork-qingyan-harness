@@ -16,7 +16,7 @@ qywork 自身的记忆存放于此，每条一个文件，下方每行对应一�
 - [修改 terminal.rs 前先读这四条](pty-lessons-before-removal.md) — PTY 必须在 Rust 侧、slave 端立即释放、字节流按累积缓冲 lossy 解码、默认 shell 固定为 powershell 且不读 COMSPEC
 - [dev 状态下修改源码会作用于用户正在使用的窗口](dev-edits-hit-the-running-app.md) — 修改前端触发热更新、修改 core 触发整页刷新、修改 packages 在运行中的 run 结束后重启 dev.ts 的 sidecar、修改 Rust 重启整个应用；取证须另行启动隔离实例
 - [PTY 是否存活以进程树为准](pty-alive-check-by-process-tree.md) — 外壳进程（开发实例 `qywork-dev.exe`）下有 `conhost.exe --headless` + shell 才视为存活；只有 webview 说明界面显示与实际不符
-- [本地打包产物收集到 .tmp/installer/](local-installer-lands-in-tmp.md) — `tauri:build` 末尾自动收集；正式发布通过 GitHub Actions 草稿 Release，不要把本地 exe 当作发布产物
+- [本地打包产物收集到 .tmp/installer/](local-installer-lands-in-tmp.md) — `tauri:build` 末尾自动收集；正式发布走本机登记与验签流程，不使用日常测试包
 - [计时测试在机器高负载时成批超时](timing-tests-fail-under-machine-load.md) — followup / goal-loop / 插件 e2e 的 10s 上限；套件总时长翻倍且只有这几条失败即为负载所致，待负载回落后重新运行
 - [在不影响用户窗口的前提下复现前端问题](probe-ui-with-isolated-instance.md) — 复制数据库到 .tmp/probe/home 并启动隔离 sidecar，`#t=token` 配对，用 Node 驱动 Playwright 获取 pageerror；外壳实例须用 `TAURI_CONFIG` 把 devUrl 改为 5181 再编译
 - [真机电脑控制任务会操作任何已打开的窗口](desktop-live-runs-can-type-into-this-session.md) — 曾输入 `exit` 结束主会话、曾导航用户的 Edge；运行前确认 run-task.ts 会隐藏运行前已打开的全部窗口，结束后用 scan-touched.ts 检查
@@ -25,7 +25,7 @@ qywork 自身的记忆存放于此，每条一个文件，下方每行对应一�
 - [云端仓库格式化须指定 biome 配置](cloud-biome-config-path.md) — 云端仓库没有 biome.json，不加 `--config-path ../qywork/biome.json` 会按默认配置重排整个文件，且无法再格式化恢复
 - [商业化云服务使用独立账号](commercial-cloud-standalone-accounts.md) — 邮箱加密码注册登录，不接第三方登录；后台录入模型接口并查看用户数据
 - [前一版本未发布时不升版本号](version-bump-only-after-publish.md) — v0.1.20 未公开时新改动并入 0.1.20，本地打包安装使用同一版本号，版本说明修改当前版本的那一份
-- [补丁与正式发行](publish-release-via-api.md) — Windows、Linux、安卓可本机构建，内测与正式隔离。补丁保留产品版本，正式发版另行授权；站点部署与苹果分发分开核对。
+- [补丁与正式发行](publish-release-via-api.md) — 各平台使用本地工具链，内测与正式隔离。补丁保留产品版本，正式发版另行授权；站点部署与苹果分发分开核对。
 - [执行 qy 必须隔离数据目录](qy-needs-isolated-home.md) — 同一条命令中设置 `QYWORK_HOME` 指向 .tmp；钩子 `scripts/guard-real-home.ts` 拦截未设置的命令；单个测试文件用 `bun run test <文件>`，不要进入包目录再 `bun test`（不加载预载）；误用过三次用户真实数据
 - [Git Bash 的 /tmp 指向已删除的测试目录](git-bash-tmp-points-at-deleted-test-dir.md) — bash 先输出「could not find /tmp」、shell 工具测试报「投递额度未开账」；用 `mount` 查看指向并重建该目录，不结束其他会话的 sh
 - [与并行会话修改了同一批文件时只提交本会话的段](partial-commit-shared-files.md) — 按内容判定归属、从 HEAD 构造内容写入索引、临时工作树自检、按索引提交；带 pathspec 会把对方的段一并提交

@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
+from types import SimpleNamespace
 import zipfile
 
 import ledger
@@ -59,10 +61,10 @@ class Delivery(unittest.TestCase):
                 ledger.finish(self.db, first["id"], None)
                 retry = self.reserve(system=system, version="0.4.35")
                 self.assertEqual((retry["build"], retry["patch"]), (403502, 1))
-                draft = self.reserve(
-                    system=system, version="0.4.36", kind="release", channel="stable", github=True
+                original = self.reserve(
+                    system=system, version="0.4.36", kind="release", channel="stable"
                 )
-                self.assertEqual((draft["build"], draft["state"], draft["patch"]), (403600, "reserved", None))
+                self.assertEqual((original["build"], original["state"], original["patch"]), (403600, "building", None))
                 patch = self.reserve(system=system, version="0.4.36")
                 self.assertEqual((patch["build"], patch["patch"]), (403601, 1))
                 stable = self.reserve(system=system, version="0.4.36", channel="stable")
@@ -71,9 +73,46 @@ class Delivery(unittest.TestCase):
                 self.assertEqual(major["build"], 100000000)
                 self.assertEqual(self.reserve(system=system, floor=100100056)["build"], 100100057)
                 self.assertEqual(self.reserve(system=system)["build"], 100100058)
-        for override in (dict(github=True), dict(floor=-1), dict(floor=1.5)):
+        for override in (dict(floor=-1), dict(floor=1.5)):
             with self.assertRaises(ValueError):
                 self.reserve(**override)
+
+    def test_local_tag_is_idempotent_and_never_moved(self):
+        with mock.patch.object(main, "ROOT", self.home):
+            main.git("init", "-q")
+            commit = ["-c", "user.name=Local", "-c", "user.email=local@example.com", "commit", "--allow-empty", "--no-gpg-sign", "-qm"]
+            main.git(*commit, "a")
+            first = main.git("rev-parse", "HEAD")
+            row = dict(source=first, version="1.1.0")
+            main.ensure_tag(row)
+            main.ensure_tag(row)
+            main.git(*commit, "b")
+            with self.assertRaises(ValueError):
+                main.ensure_tag(dict(row, source=main.git("rev-parse", "HEAD")))
+            self.assertEqual(main.git("rev-parse", "v1.1.0"), first)
+
+    def test_local_release_adds_only_missing_platforms_from_same_commit(self):
+        first = self.reserve(system="windows", kind="release", channel="stable")
+        with self.assertRaises(ValueError):
+            self.reserve(system="windows", kind="release", channel="stable")
+        with self.assertRaises(ValueError):
+            self.reserve(system="macos", kind="release", channel="stable", source="b" * 40)
+        args = SimpleNamespace(kind="release", channel="stable", os="macos")
+        with mock.patch.object(main, "git", side_effect=lambda op, *rest: {
+            "tag": "v1.1.0", "branch": "master", "rev-parse": first["source"]
+        }[op]):
+            with self.assertRaises(ValueError):
+                main.check_source(self.db, args, first["version"], first["source"])
+            ledger.finish(self.db, first["id"], {"latest.json": "hash"})
+            ledger.published(self.db, first["id"])
+            main.check_source(self.db, args, first["version"], first["source"])
+            with self.assertRaises(ValueError):
+                main.check_source(self.db, args, first["version"], "b" * 40)
+            args.os = "windows"
+            with self.assertRaises(ValueError):
+                main.check_source(self.db, args, first["version"], first["source"])
+        late = self.reserve(system="macos", kind="release", channel="stable")
+        self.assertEqual(late["build"], first["build"])
 
     def test_reissue_keeps_published_history_and_patch(self):
         self.config["version"] = "0.4.35"

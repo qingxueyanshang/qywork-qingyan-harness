@@ -139,7 +139,7 @@ Graph 由 Agent 根据任务生成，不需要事先写固定流程。临时子 
 
 ## 快速开始
 
-1. 从 [GitHub Releases](https://github.com/qingxueyanshang/qywork-qingyan-harness/releases/latest) 下载对应系统与架构的安装包：Windows x64 `.exe`、macOS `.dmg`（Intel 与 Apple 芯片通用）、Linux x64 `.deb` 或 `.AppImage`。
+1. 从 [QyWork 官网](https://qywork.io/) 下载对应系统与架构的安装包：Windows x64 `.exe`、macOS `.dmg`（Intel 与 Apple 芯片通用）、Linux x64 `.deb` 或 `.AppImage`。
 2. 首次启动时登录 QyWork 账号即可使用内置模型；也可选择“使用自己的 API key”，在“系统设置”中填写接口地址、API Key 和模型名称。
 3. 点击“新建 work”，选择项目目录，输入任务。
 
@@ -148,12 +148,12 @@ macOS 使用 Homebrew（未安装 Homebrew 时，git 与 Python 使用系统的�
 
 关闭窗口会最小化到系统托盘；完全退出需使用托盘菜单中的“退出”。
 安装包未进行 Authenticode 签名，Windows 可能显示 SmartScreen 提示；
-Release 中各平台的 `SHA256SUMS-*.txt` 可用于校验文件完整性。
+官网各平台的 `SHA256SUMS-*.txt` 可用于校验文件完整性。
 
 ## Linux 与 macOS
 
-Releases 同时提供 Linux x86_64 的 `.deb`、`.AppImage` 与 macOS 的 `.dmg`（Intel 与 Apple 芯片通用），
-可分别通过本地 Linux 环境和 macOS [发布工作流](.github/workflows/)构建。三个系统都支持应用内安装更新：macOS 上应用须位于「应用程序」文件夹，
+官网同时提供 Linux x86_64 的 `.deb`、`.AppImage` 与 macOS 的 `.dmg`（Intel 与 Apple 芯片通用），
+可分别通过[本地 Linux 环境](scripts/release/local/README.md)和[本地 Mac 环境](scripts/release/delivery/macos.md)构建。三个系统都支持应用内安装更新：macOS 上应用须位于「应用程序」文件夹，
 从下载位置或磁盘映像中直接打开时无法替换应用；Linux 上 AppImage 原地替换文件，deb 安装时由系统提示输入管理员密码。
 
 - **deb**：依赖已写入包内（`at-spi2-core`，推荐 PipeWire 与 `xdg-desktop-portal`），
@@ -206,7 +206,7 @@ cd qywork-qingyan-harness
 
 ## 多平台构建与更新
 
-同一批客户端使用根目录 `VERSION`。`bun run release:plan` 只预览当前工作区与最近本地正式标签之间的差异，不修改版本、构建或发布。也可指定比较标签和范围，如 `bun run release:plan v0.4.35 auto`。Windows、Linux 和安卓支持[本机构建和补丁登记](scripts/release/delivery/README.md)，无需触发远程构建。正式发行可由 [QyWork Release](.github/workflows/product-release.yml) 按各平台最近交付的版本调度。网页工作区需单独部署，iOS 的未签名验证不等于已上架。
+同一批客户端使用根目录 `VERSION`。`bun run release:plan` 只预览当前工作区与最近本地正式标签之间的差异，不修改版本、构建或发布。也可指定比较标签和范围，如 `bun run release:plan v0.4.35 auto`。Windows、Linux、安卓和 macOS 的新版本与补丁均通过[本机构建和登记](scripts/release/delivery/README.md)，分平台验签和发布。网页工作区需单独部署，iOS 通过[本地 Mac 归档](apps/ios/README.md)，上架仍需 Apple 审核。
 
 各系统按当前安装检查更新，不按正在访问的设备检查。桌面版和安卓可以分批提供安装包；[官网](https://qywork.io/)按平台列出可用下载。设置中的「更新」显示当前版本和构建号。内测版和正式版分别检查更新；同一产品版本的补丁以构建号区分。独立界面补丁只更新与当前构建匹配的签名资源，不替换原生程序。安卓整包更新必须使用相同签名和更高构建号，详见[签名与发行检查](apps/android/scripts/release.md)。
 

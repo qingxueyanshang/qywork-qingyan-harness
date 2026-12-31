@@ -287,8 +287,11 @@ class DistributionTests(unittest.TestCase):
     def test_unsigned_shell_with_simulated_tools(self):
         ios = self.root / 'apps' / 'ios'
         ios.mkdir(parents=True)
-        for name in ('check.sh', 'version.py'):
+        for name in ('check.sh', 'version.py', 'distribute.py', 'signing.py'):
             shutil.copyfile(IOS / name, ios / name)
+        numbering = Path('scripts/release/delivery/installation.py')
+        (self.root / numbering).parent.mkdir(parents=True)
+        shutil.copyfile(IOS.parents[1] / numbering, self.root / numbering)
         tools = self.root / 'bin'
         tools.mkdir()
         for name in ('xcodebuild', 'xcrun', 'plutil'):
@@ -310,17 +313,37 @@ case "${0##*/}:$1" in
 esac
 ''')
             command.chmod(0o700)
-        env = dict(os.environ, PATH=f'{tools}:{os.environ["PATH"]}')
+        env = dict(os.environ, PATH=f'{tools}:{os.environ["PATH"]}', HOME=str(self.root))
         result = subprocess.run(['bash', 'apps/ios/check.sh', 'archive'], cwd=self.root, env=env, capture_output=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.root / 'commands').exists())
-        subprocess.run(['bash', 'apps/ios/check.sh'], cwd=self.root, env=env, check=True)
+        subprocess.run([sys.executable, '-B', 'apps/ios/distribute.py', 'unsigned'],
+                       cwd=self.root, env=env, check=True)
+        self.assertFalse((self.root / 'Library/Application Support/QyWork-iOS').exists())
         calls = (self.root / 'commands').read_text()
         self.assertIn('platform=iOS Simulator,id=test-id -parallel-testing-enabled NO test', calls)
         self.assertIn('generic/platform=iOS CODE_SIGNING_ALLOWED=NO build', calls)
         self.assertIn('-verify_arch arm64', calls)
         self.assertNotRegex(calls, r'archive|exportArchive|upload|DEVELOPMENT_TEAM')
 
+    def test_xcode_build_phase_reads_only_root_version(self):
+        env = dict(os.environ, SCRIPT_INPUT_FILE_1=str(IOS / 'Controller/Info.plist'),
+                   SCRIPT_OUTPUT_FILE_0=str(self.root / 'out.plist'), CURRENT_PROJECT_VERSION='42',
+                   MARKETING_VERSION='99.99.99', ACTION='install', QYWORK_ARCHIVE_BUILD='')
+        phase = [sys.executable, '-B', str(IOS / 'version.py')]
+        result = subprocess.run(phase, env=env, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        for action, reserved in [('install', '42'), ('build', '')]:
+            subprocess.run(phase, env=dict(env, ACTION=action, QYWORK_ARCHIVE_BUILD=reserved), check=True)
+            actual = plistlib.loads((self.root / 'out.plist').read_bytes())
+            self.assertEqual(actual['CFBundleShortVersionString'], (IOS.parents[1] / 'VERSION').read_text().strip())
+            self.assertEqual(actual['CFBundleVersion'], '$(CURRENT_PROJECT_VERSION)')
+        (self.root / 'VERSION').write_text('2.3.4\n2.3.5')
+        with self.assertRaises(ValueError):
+            version.product_version()
+
+
+class WorkflowTests(unittest.TestCase):
     def test_workflow_has_no_distribution_path(self):
         text = (IOS.parents[1] / '.github/workflows/ios.yml').read_text(encoding='utf-8')
         self.assertIn('branches: [verify/ios-controller]', text)
@@ -341,19 +364,3 @@ esac
         self.assertIn('!inputs.action', condition.split(' || '))
         self.assertNotIn('github.event.inputs', text)
         self.assertNotIn('secrets: inherit', text)
-
-    def test_xcode_build_phase_reads_only_root_version(self):
-        env = dict(os.environ, SCRIPT_INPUT_FILE_1=str(IOS / 'Controller/Info.plist'),
-                   SCRIPT_OUTPUT_FILE_0=str(self.root / 'out.plist'), CURRENT_PROJECT_VERSION='42',
-                   MARKETING_VERSION='99.99.99', ACTION='install', QYWORK_ARCHIVE_BUILD='')
-        phase = [sys.executable, '-B', str(IOS / 'version.py')]
-        result = subprocess.run(phase, env=env, capture_output=True)
-        self.assertNotEqual(result.returncode, 0)
-        for action, reserved in [('install', '42'), ('build', '')]:
-            subprocess.run(phase, env=dict(env, ACTION=action, QYWORK_ARCHIVE_BUILD=reserved), check=True)
-            actual = plistlib.loads((self.root / 'out.plist').read_bytes())
-            self.assertEqual(actual['CFBundleShortVersionString'], (IOS.parents[1] / 'VERSION').read_text().strip())
-            self.assertEqual(actual['CFBundleVersion'], '$(CURRENT_PROJECT_VERSION)')
-        (self.root / 'VERSION').write_text('2.3.4\n2.3.5')
-        with self.assertRaises(ValueError):
-            version.product_version()

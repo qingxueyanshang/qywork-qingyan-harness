@@ -62,7 +62,6 @@ def reserve(
     module_key,
     base=None,
     floor=0,
-    github=False,
     reissue=None,
 ):
     if system not in SYSTEMS or channel not in CHANNELS or kind not in ("patch", "release", "web"):
@@ -79,10 +78,16 @@ def reserve(
     version_tuple(version)
     if type(floor) is not int or floor < 0:
         raise ValueError("历史构建号下限无效")
-    if github and (kind != "release" or channel != "stable"):
-        raise ValueError("发行草稿仅接受正式发行构建")
     db.execute("begin immediate")
     try:
+        if kind == "release" and channel == "stable":
+            pending = db.execute(
+                "select os,source from delivery where channel='stable' and kind='release' "
+                "and version=? and state in ('building','verified','published')", (version,)
+            )
+            for entry in pending:
+                if entry["source"] != source or entry["os"] == system:
+                    raise ValueError("正式版本须使用同一提交，各平台只交付一次，请先核对已有登记")
         number = None
         if reissue is not None:
             current = db.execute(
@@ -140,8 +145,8 @@ def reserve(
         if not (0 < build <= LIMIT and 0 <= revision <= LIMIT):
             raise ValueError("构建号或修订号超出范围")
         key = db.execute(
-            """insert into delivery(os,channel,kind,version,build,revision,source,notes,module_key,patch,state)
-            values(?,?,?,?,?,?,?,?,?,?,?)""",
+            """insert into delivery(os,channel,kind,version,build,revision,source,notes,module_key,patch)
+            values(?,?,?,?,?,?,?,?,?,?)""",
             (
                 system,
                 channel,
@@ -153,7 +158,6 @@ def reserve(
                 notes,
                 module_key,
                 number,
-                "reserved" if github else "building",
             ),
         ).lastrowid
         db.commit()

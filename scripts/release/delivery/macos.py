@@ -56,6 +56,11 @@ def collect(row, bundle, checksum, output):
         raise ValueError("应用内版本或构建号与登记参数不符")
     app = bundle / "macos/QyWork.app.tar.gz"
     dmg = bundle / "dmg" / f"QyWork_{row['version']}_universal.dmg"
+    if (
+        not dmg.stat().st_size
+        or checksum.read_text("ascii").strip() != f"{digest(dmg)}  {dmg.name}"
+    ):
+        raise ValueError("通用安装镜像与校验和不一致")
     output.mkdir()
     update = output / "update"
     review = output / "review"
