@@ -174,8 +174,12 @@ export function Sidebar(props: { needsProject?: boolean; onClose?: () => void })
             提示一个不存在的交互比没有交互更糟。 */}
         <span class="brand">QyWork</span>
         <div class="head-actions">
-          <Show when={embedded}>
-            <button class="sidebar-back" type="button" onClick={() => postBack('requested')}>
+          <Show when={embedded || !hasOwnProjects()}>
+            <button
+              class="sidebar-back"
+              type="button"
+              onClick={() => (embedded ? postBack('requested') : location.assign('/cloud/devices'))}
+            >
               返回
               <IconChevron size={14} dir="right" />
             </button>

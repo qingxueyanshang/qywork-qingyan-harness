@@ -47,6 +47,7 @@ import {
   loadAnnouncements,
   popupUnreadAnnouncements,
 } from './lib/store/announcements.ts'
+import { screenReady } from './lib/store/appearance/preferences.ts'
 import { observeClientErrors, report } from './lib/store/client-log.ts'
 import { cloudState, refreshCloudState } from './lib/store/cloud.ts'
 import {
@@ -184,7 +185,7 @@ export function App() {
     const unreachable =
       state.connection === 'offline' || (isRemoteWorkspace() && state.connection === 'reconnecting')
     if (!booted() && (awaitingDevice() || unreachable)) setBooted(true)
-    if (booted() || state.connection !== 'ready') return
+    if (booted() || state.connection !== 'ready' || !screenReady()) return
     if (
       loadingHistory() &&
       !view().error &&

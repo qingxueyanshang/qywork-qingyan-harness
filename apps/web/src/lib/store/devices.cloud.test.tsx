@@ -147,7 +147,18 @@ test('网页工作区同时保留账号、设备管理和目标设备支持的�
     const { refreshCloudState } = await import('./cloud.ts')
     await refreshCloudState()
     expect(host.querySelector('.foot-account-name')?.textContent).toBe('本人')
-    expect(host.querySelector('[aria-label="设备管理"]')).not.toBeNull()
+    const back = host.querySelector<HTMLButtonElement>('.sidebar-head .sidebar-back')
+    expect(back?.textContent?.trim()).toBe('返回')
+    expect(host.querySelector('.foot-row [aria-label="设备管理"]')).toBeNull()
+    const assign = location.assign
+    const visited: string[] = []
+    try {
+      location.assign = ((url: string) => visited.push(url)) as typeof location.assign
+      back!.click()
+      expect(visited).toEqual(['/cloud/devices'])
+    } finally {
+      location.assign = assign
+    }
     expect(requests.some((r) => r.path === '/api/workspaces')).toBe(false)
     expect(requests.find((r) => r.path === '/api/cloud/state')).toMatchObject({
       origin: PHONE,
@@ -170,6 +181,36 @@ test('网页工作区同时保留账号、设备管理和目标设备支持的�
   } finally {
     dispose()
     host.remove()
+  }
+})
+
+test('网页首屏等账号字号生效再显示，偏好读取失败也能结束加载', async () => {
+  const { screenReady } = await import('./appearance/preferences.ts')
+  const original = globalThis.fetch
+  for (const ok of [true, false]) {
+    const pending = Promise.withResolvers<Response>()
+    globalThis.fetch = ((input, init) =>
+      String(input).includes('/api/me/ui-preferences')
+        ? pending.promise
+        : original(input, init)) as typeof fetch
+    const stop = store.observePreferences()
+    try {
+      expect(screenReady()).toBe(false)
+      pending.resolve(
+        ok
+          ? json({
+              preferences: { theme: 'light', fontScale: 1.1, followUpMode: 'queue' },
+              updatedAt: 1,
+            })
+          : json({ message: '读取失败' }, 503),
+      )
+      await until(screenReady, '完成首次字号读取')
+      if (ok) expect(document.documentElement.style.getPropertyValue('--font-scale')).toBe('1.1')
+      else expect(store.preferencesError()).toBeTruthy()
+    } finally {
+      globalThis.fetch = original
+      stop()
+    }
   }
 })
 

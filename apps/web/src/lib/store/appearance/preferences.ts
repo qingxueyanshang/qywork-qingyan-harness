@@ -31,6 +31,10 @@ import { clearAccountScreen, readAccountScreen, saveAccountScreen } from './pref
 
 export const [preferencesError, setPreferencesError] = createSignal<string | null>(null)
 
+// 网页没有本机的账号首屏记录。首次读取与连接设备并行，失败时仍可进入工作区。
+const [screenReady, setScreenReady] = createSignal(host !== 'cloud')
+export { screenReady }
+
 const CREDITS_KEY = 'qywork.hideChatCredits'
 const MIGRATION_KEY = 'qywork.preferences.migrationDevice'
 const DRAFT_SAVE_MS = 250
@@ -252,6 +256,7 @@ async function loadEntry(s: Session): Promise<void> {
   } catch (e) {
     if (s === active && revision === s.revision) setPreferencesError(explainApiError(e, '读取失败'))
   } finally {
+    if (host === 'cloud' && s === active) setScreenReady(true)
     release(s)
   }
 }
@@ -473,6 +478,7 @@ export function observePreferences(): () => void {
     clearTimeout(active.timer)
     if (active.source === 'account') clearAccountSettings()
     active = session(null, null)
+    if (host === 'cloud') setScreenReady(false)
     bindAccountSettings(undefined)
     window.removeEventListener('focus', refresh)
     window.removeEventListener('online', refresh)
