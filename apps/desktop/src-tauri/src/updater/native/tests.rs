@@ -66,7 +66,8 @@ async fn read(
     let (address, request) = serve_once(data.to_string());
     let builder = builder(source, &address, pending.map(|(v, _)| v.into()));
     let result = query(source, builder, pending.map(|(v, b)| (v.into(), b))).await;
-    let header = request.recv().unwrap();
+    // 请求在发出前失败时服务线程不会收到连接，限时等待避免门禁永久挂起。
+    let header = request.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
     assert_eq!(
         header.contains(&format!("authorization: Bearer {TOKEN}")),
         source.channel == "preview"

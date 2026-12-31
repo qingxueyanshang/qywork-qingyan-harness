@@ -65,7 +65,8 @@ log = "0.4"
 dunce = "1"
 
 [dev-dependencies]
-tauri = { version = "2", features = ["test"] }
+# macOS 门禁从 `.tmp/cargo-gate` 符号链接路径运行测试；允许该路径，测试仍会解析到真实可执行文件。
+tauri = { version = "2", features = ["test", "process-relaunch-dangerous-allow-symlink-macos"] }
 # 回归测试以虚拟时间模拟超过 20 秒的慢启动，不实际等待。
 tokio = { version = "1", features = ["test-util"] }
 
