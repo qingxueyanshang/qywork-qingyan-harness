@@ -90,7 +90,13 @@ def prepare(db, row, work, secrets):
     probe.write_bytes((ROOT / "VERSION").read_bytes())
     sign(probe, signing)
     subprocess.run(["node", ROOT / "scripts/release/local/verify.mjs", probe], check=True)
-    local_vm.build(ROOT, work, env, secrets.get("QYWORK_MACOS_PASSWORD"))
+    local_vm.build(
+        ROOT,
+        work,
+        env,
+        secrets.get("QYWORK_MACOS_PASSWORD"),
+        secrets.get("QYWORK_MACOS_KEYCHAIN_PASSWORD") or secrets.get("QYWORK_MACOS_PASSWORD"),
+    )
     check_source(db, row)
     bundle = work / "bundle"
     sign(bundle / "macos/QyWork.app.tar.gz", signing)
@@ -149,6 +155,7 @@ if __name__ == "__main__":
         "TAURI_SIGNING_PRIVATE_KEY_PASSWORD",
         "QYWORK_PREVIEW_TOKEN",
         "QYWORK_MACOS_PASSWORD",
+        "QYWORK_MACOS_KEYCHAIN_PASSWORD",
         "QYWORK_WEB_SIGNING_KEY",
         "TAURI_SIGNING_PRIVATE_KEY_PATH",
     )

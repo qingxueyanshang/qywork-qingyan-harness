@@ -10,13 +10,13 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
-CHECKSUM = "SHA256SUMS-macos-universal-unsigned.txt"
+CHECKSUM = "SHA256SUMS-macos-universal.txt"
 
 
 def options():
     file = Path(__file__).with_name("guest.local.json")
     settings = json.loads(file.read_text("utf8")) if file.exists() else {}
-    for name in ("user", "port", "fingerprint", "root", "office_python", "jobs"):
+    for name in ("user", "port", "fingerprint", "root", "office_python", "jobs", "signing_identity", "notary_profile"):
         value = os.getenv("QYWORK_MACOS_" + name.upper())
         if value:
             settings[name] = value
@@ -140,11 +140,15 @@ def retrieve(sftp, job, work, version):
             raise ValueError(f"传输摘要不一致：{name}")
 
 
-def build(root, work, env, password):
+def build(root, work, env, password, keychain_password=None):
     commit = env["QYWORK_UPDATE_COMMIT"]
     archive = work / "source.pack"
     pack(root, commit, archive)
     config = options()
+    identity = config.get("signing_identity")
+    profile = config.get("notary_profile")
+    if not identity or not str(identity).startswith("Developer ID Application: ") or not profile:
+        raise ValueError("须配置 macOS Developer ID 签名身份和公证钥匙串配置")
     with (
         connection(config, password) as ssh,
         ssh.open_sftp() as sftp,
@@ -159,6 +163,8 @@ def build(root, work, env, password):
                 compile=env,
                 jobs=int(config.get("jobs", 4)),
                 office=config.get("office_python", "office-venv/bin/python"),
+                signing=dict(identity=identity, notary_profile=profile),
+                keychain_password=keychain_password or password,
             ),
         )
         retrieve(sftp, job, work, (root / "VERSION").read_text("ascii").strip())

@@ -4,6 +4,8 @@ import fcntl
 import json
 import os
 import platform
+import plistlib
+import pwd
 import resource
 import shutil
 import subprocess
@@ -25,8 +27,8 @@ OFFLINE = [
 ]
 
 
-def run(*args):
-    subprocess.run(args, check=True)
+def run(*args, **kwargs):
+    subprocess.run(args, check=True, **kwargs)
 
 
 def output(*args):
@@ -45,6 +47,10 @@ def environment(job, options):
     resource.setrlimit(resource.RLIMIT_NOFILE, (min(8192, hard) if hard > 0 else 8192, hard))
     (job / "tmp").mkdir()
     (job / "home").mkdir()
+    (job / "home/Library").mkdir()
+    (job / "home/Library/Keychains").symlink_to(
+        Path(pwd.getpwuid(os.getuid()).pw_dir) / "Library/Keychains", target_is_directory=True
+    )
     os.environ.update(
         PATH=f"{base}/tools/bin:/usr/bin:/bin:/usr/sbin:/sbin",
         HOME=str(job / "home"),
@@ -171,7 +177,7 @@ def merge():
         run("lipo", path, "-verify_arch", "arm64", "x86_64")
 
 
-def settings(env):
+def settings(env, signing):
     run(
         "textutil",
         "-convert",
@@ -198,13 +204,24 @@ def settings(env):
         "LICENSE"
     ).read_text().rstrip("\n"):
         raise ValueError("DMG 许可文本不一致")
+    entitlements = Path(".tmp/entitlements.plist").resolve()
+    entitlements.write_bytes(
+        plistlib.dumps(
+            {
+                "com.apple.security.cs.allow-jit": True,
+                "com.apple.security.cs.allow-unsigned-executable-memory": True,
+                "com.apple.security.cs.disable-library-validation": True,
+            }
+        )
+    )
     config = {
         "bundle": {
             "createUpdaterArtifacts": True,
             "macOS": {
                 "bundleVersion": env["QYWORK_BUILD_NUMBER"],
-                "signingIdentity": "-",
-                "hardenedRuntime": False,
+                "signingIdentity": signing["identity"],
+                "hardenedRuntime": True,
+                "entitlements": str(entitlements),
             },
             "licenseFile": "../../../.tmp/LICENSE.rtf",
         },
@@ -214,8 +231,8 @@ def settings(env):
 
 
 def package(env):
-    print("编译 universal-apple-darwin，签署应用并生成 DMG 和更新归档")
-    # Tauri 先生成归档，再请求更新私钥。只接受归档完成后的指定错误，实际签名在 Windows 执行。
+    print("编译 universal-apple-darwin，Developer ID 签署应用并生成 DMG 和更新归档")
+    # Tauri 先生成归档，再请求更新私钥。只接受归档完成后的指定错误，更新包签名在 Windows 执行。
     cmd = [
         *OFFLINE,
         "bun",
@@ -247,24 +264,103 @@ def package(env):
                 print(line.rstrip().replace(env.get("QYWORK_PREVIEW_TOKEN", "\0"), "[已隐藏]"))
         if process.wait() != 1 or not missing:
             raise RuntimeError("打包未到达独立更新签名步骤")
-    print("应用签名与归档完成，更新签名待本机执行")
+    print("应用签名与归档完成，待 Apple 公证，更新签名待本机执行")
+
+
+def notarize(path, profile):
+    result = subprocess.run(
+        [
+            "xcrun",
+            "notarytool",
+            "submit",
+            str(path),
+            "--keychain-profile",
+            profile,
+            "--wait",
+            "--output-format",
+            "json",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    try:
+        payload = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        payload = {}
+    if result.returncode or payload.get("status") != "Accepted":
+        detail = payload.get("status") or result.stderr.strip() or f"退出码 {result.returncode}"
+        raise RuntimeError(f"Apple 公证未通过：{path.name} · {detail}")
+    print(f"Apple 公证通过：{path.name} · {payload.get('id')}")
+
+
+def staple(path):
+    run("xcrun", "stapler", "staple", str(path))
+    run("xcrun", "stapler", "validate", str(path))
+
+
+def seal(options):
+    identity = options["signing"]["identity"]
+    profile = options["signing"]["notary_profile"]
+    version = Path("VERSION").read_text().strip()
+    bundle = Path(".tmp/cargo-target/universal-apple-darwin/release/bundle")
+    app = bundle / "macos/QyWork.app"
+    archive = app.with_name("QyWork.app.tar.gz")
+    dmg = bundle / "dmg" / f"QyWork_{version}_universal.dmg"
+    zip = Path(".tmp/QyWork-app.zip")
+    run("ditto", "-c", "-k", "--keepParent", str(app), str(zip))
+    notarize(zip, profile)
+    staple(app)
+    subprocess.run(
+        ["tar", "-czf", str(archive), "-C", str(app.parent), app.name],
+        check=True,
+        env={**os.environ, "COPYFILE_DISABLE": "1"},
+    )
+    rw = Path(".tmp/QyWork-rw.dmg")
+    mount = Path(".tmp/QyWork-mount")
+    run("hdiutil", "convert", str(dmg), "-format", "UDRW", "-o", str(rw))
+    mount.mkdir()
+    run(
+        "hdiutil",
+        "attach",
+        str(rw),
+        "-nobrowse",
+        "-readwrite",
+        "-mountpoint",
+        str(mount),
+        input=b"Y\n",
+    )
+    try:
+        target = mount / "QyWork.app"
+        if target.exists():
+            shutil.rmtree(target)
+        run("ditto", str(app), str(target))
+    finally:
+        run("hdiutil", "detach", str(mount))
+    run("hdiutil", "convert", str(rw), "-format", "UDZO", "-o", str(dmg), "-ov")
+    run("codesign", "--force", "--timestamp", "--sign", identity, str(dmg))
+    notarize(dmg, profile)
+    staple(dmg)
 
 
 def main():
     job = Path.cwd()
     options = json.load(sys.stdin)
     env = options["compile"]
+    if options.get("keychain_password"):
+        keychain = Path(pwd.getpwuid(os.getuid()).pw_dir) / "Library/Keychains/login.keychain-db"
+        run("security", "unlock-keychain", "-p", options["keychain_password"], str(keychain))
     cache = environment(job, options)
     with (cache / "build.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         dependencies(job.parent, cache)
         gate()
         merge()
-        settings(env)
+        settings(env, options["signing"])
         package(env)
+        seal(options)
         run("git", "diff", "--exit-code", "--quiet", "HEAD")
         Path(".tmp/cargo-target/universal-apple-darwin/release/bundle").rename(job / "bundle")
-        verify.check(job, env)
+        verify.check(job, env, options["signing"])
 
 
 if __name__ == "__main__":

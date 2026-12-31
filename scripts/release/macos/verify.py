@@ -22,7 +22,10 @@ def digest(file):
     return hashlib.sha256(file.read_bytes()).hexdigest()
 
 
-def inspect(app, env, version):
+def inspect(app, env, version, identity):
+    team = re.search(r"\(([A-Z0-9]{10})\)$", identity)
+    if not team:
+        raise ValueError("Developer ID 签名身份缺少团队标识")
     plist = plistlib.loads((app / "Contents/Info.plist").read_bytes())
     if (
         plist["CFBundleShortVersionString"] != version
@@ -40,11 +43,15 @@ def inspect(app, env, version):
         run("lipo", path, "-verify_arch", "arm64", "x86_64")
         run("codesign", "--verify", "--strict", "--all-architectures", path)
         for arch in ("x86_64", "arm64"):
-            info = run(
-                "codesign", "-dv", "--arch", arch, path, stderr=subprocess.STDOUT
-            ).splitlines()
-            if "Signature=adhoc" not in info or "TeamIdentifier=not set" not in info:
-                raise ValueError(f"{path.name} {arch} 的临时签名不符")
+            report = run("codesign", "-dv", "--arch", arch, path, stderr=subprocess.STDOUT)
+            info = report.splitlines()
+            if (
+                f"Authority={identity}" not in info
+                or f"TeamIdentifier={team[1]}" not in info
+                or "Timestamp=" not in report
+                or "(runtime)" not in report
+            ):
+                raise ValueError(f"{path.name} {arch} 的 Developer ID 签名或强化运行时不符")
             if path.name == "qywork":
                 if "Identifier=dev.qywork.desktop" not in info:
                     raise ValueError(f"{arch} 签名标识不符")
@@ -58,7 +65,7 @@ def inspect(app, env, version):
                 ):
                     if env[key].encode() not in data:
                         raise ValueError(f"{arch} 缺少登记值：{key}")
-            print(f"{path.name} {arch} 临时签名已验证")
+            print(f"{path.name} {arch} Developer ID 签名已验证")
     if not {"qywork", "qy", "qy-computer-host"} <= binaries:
         raise ValueError("应用包缺少原生程序")
 
@@ -143,7 +150,7 @@ def launch(app, version):
             raise RuntimeError("测试 sidecar 未随外壳退出")
 
 
-def check(job, env):
+def check(job, env, signing):
     version = Path("VERSION").read_text().strip()
     original = job / "bundle/macos/QyWork.app"
     archive = original.with_name("QyWork.app.tar.gz")
@@ -153,7 +160,15 @@ def check(job, env):
     run("tar", "-xzf", archive, "-C", directory)
     app = directory / "QyWork.app"
     run("diff", "-qr", original, app)
-    inspect(app, env, version)
+    inspect(app, env, version, signing["identity"])
+    run("xcrun", "stapler", "validate", app)
+    assessed = run(
+        "spctl", "--assess", "--type", "execute", "--verbose=2", app, stderr=subprocess.STDOUT
+    )
+    if "accepted" not in assessed or "Notarized Developer ID" not in assessed:
+        raise ValueError("Gatekeeper 未认可 Apple 公证")
+    run("codesign", "--verify", "--strict", dmg)
+    run("xcrun", "stapler", "validate", dmg)
     mount = job / "mount"
     run("hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mount, dmg, input="Y\n")
     try:

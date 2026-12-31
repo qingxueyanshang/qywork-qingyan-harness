@@ -48,7 +48,7 @@ class MacPatch(unittest.TestCase):
         (self.bundle / "macos/QyWork.app.tar.gz.sig").write_bytes(b"signature\n")
         (self.bundle / "dmg").mkdir()
         (self.bundle / "dmg/QyWork_1.2.3_universal.dmg").write_bytes(b"disk image")
-        self.checksum = self.work / "SHA256SUMS-macos-universal-unsigned.txt"
+        self.checksum = self.work / "SHA256SUMS-macos-universal.txt"
         dmg = self.bundle / "dmg/QyWork_1.2.3_universal.dmg"
         self.checksum.write_text(f"{macos.digest(dmg)}  {dmg.name}\n", "ascii")
 
