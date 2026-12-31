@@ -1,2 +1,6 @@
 [build]
 target-dir = ".tmp/cargo-target"
+
+[env]
+# 桌面 Tauri 测试使用全局更新状态；并发执行在 macOS 上会争用 AppKit 并挂起。
+RUST_TEST_THREADS = "1"
