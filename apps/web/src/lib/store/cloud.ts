@@ -31,14 +31,15 @@ function advanceRead(current: AnnouncementRead | null | undefined, next: Announc
   }
 }
 
+/** 项目连接与窗口恢复共用在途查询。登录或退出后，先前的查询不再代表当前账号。 */
+let readingState: Promise<CloudState> | undefined
+
 function setCloudState(next: CloudState): void {
   const current = cloudState()
-  if (
-    current?.state === 'signed_in' &&
-    next.state === 'signed_in' &&
-    current.email === next.email &&
-    next.announcementRead !== undefined
-  ) {
+  const same =
+    current?.state === 'signed_in' && next.state === 'signed_in' && current.email === next.email
+  if (!same) readingState = undefined
+  if (same && next.announcementRead !== undefined) {
     const announcementRead = advanceRead(current.announcementRead, next.announcementRead)
     replaceCloudState({ ...next, announcementRead })
   } else {
@@ -58,11 +59,17 @@ export async function refreshCloudState(): Promise<void> {
     setCloudState({ state: 'unavailable' })
     return
   }
-  const state = await client.api<CloudState>('/api/cloud/state')
-  setCloudState(state)
-  // 不再是同一账号（已退出、设备被移除、另一端换了账号）：不再显示上一个账号的概览。
-  if (state.state !== 'signed_in' || state.email !== cloudOverview()?.state.email) {
-    setCloudOverview(null)
+  readingState ??= client.api<CloudState>('/api/cloud/state')
+  const request = readingState
+  try {
+    const state = await request
+    if (readingState !== request) return
+    setCloudState(state)
+    // 换账号或设备被移除时，不再显示上一个账号的概览。
+    if (state.state !== 'signed_in' || state.email !== cloudOverview()?.state.email)
+      setCloudOverview(null)
+  } finally {
+    if (readingState === request) readingState = undefined
   }
 }
 

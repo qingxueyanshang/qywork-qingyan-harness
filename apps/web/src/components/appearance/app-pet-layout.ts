@@ -97,16 +97,22 @@ export function appPetLayout(
     })
   })
   const maxX = () => Math.max(0, bounds().w - width())
-  const maxY = () => Math.max(0, bounds().edge - height())
-  const minY = () => Math.max(0, 4 - trim())
-  const fit = (x: number, y: number) => ({ x: clamp(x, 0, maxX()), y: clamp(y, minY(), maxY()) })
-  const dock = () => {
+  const maxY = () => bounds().edge - height()
+  const fit = (x: number, y: number) => ({
+    x: clamp(x, 0, maxX()),
+    // 高度不足时可将头顶已裁切的留白移出会话区，避免站姿截取输入框上沿的触摸。
+    y: clamp(Math.max(0, y), 4 - trim(), maxY()),
+  })
+  const dock = (dropX?: number) => {
     const { right, edge, h } = bounds()
     if (!hasPerch()) return fit(right - width() * 0.8, maxY())
     // 与桌面端共用手臂接触点。只有停靠姿态可以越过输入框上沿。
     const offset = perchOffset(width() - 2 * PET_PAD)
+    // 松手时允许站姿帧的右半部对准输入框右上角；停靠后按趴姿接触点定位。
+    const reach =
+      dropX === undefined ? offset.x : clamp(right - dropX, width() / 2, width() - PET_PAD)
     return {
-      x: clamp(right - offset.x, 0, maxX()),
+      x: clamp(right - reach, 0, maxX()),
       y: Math.min(edge - offset.y, h - height()),
     }
   }
@@ -115,11 +121,11 @@ export function appPetLayout(
     locate: (p: PetPoint | null) => (p ? fit(p.x * maxX(), p.y * maxY()) : dock()),
     move: (x: number, y: number) => fit(x - bounds().left, y - bounds().top),
     drop: (p: PetPoint) => {
-      const contact = dock()
-      // 站姿不能越过上沿。把趴姿接触点投到同一可拖动区域，再比较松手距离。
+      const contact = dock(p.x)
+      // 站姿不能越过上沿，须在同一可拖动区域内比较松手距离。
       const anchor = fit(contact.x, contact.y)
       if (Math.hypot(anchor.x - p.x, anchor.y - p.y) <= PET_PAD) return null
-      return { x: p.x / Math.max(1, maxX()), y: p.y / Math.max(1, maxY()) }
+      return { x: p.x / Math.max(1, maxX()), y: clamp(p.y / Math.max(1, maxY()), 0, 1) }
     },
     popup: (p: PetPoint, preferred: number, wanted: number) => {
       const gap = 8

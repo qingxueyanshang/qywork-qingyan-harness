@@ -24,6 +24,8 @@ let cloud: typeof import('../../cloud.ts')
 let account: object
 let local: UiPreferencesEntry
 let config: Record<string, unknown>
+let configStatus = 200
+let stateRequest: Promise<Response> | undefined
 let writes: Record<string, unknown>[]
 let remote: UiPreferencesEntry
 let reply: (init: RequestInit) => Response | Promise<Response> | undefined
@@ -43,9 +45,11 @@ beforeAll(async () => {
   })
   globalThis.fetch = (async (url: string, init: RequestInit = {}) => {
     const path = new URL(url).pathname
+    if (path === '/api/cloud/state' && stateRequest) return stateRequest
     if (path === '/api/cloud/state' || path === '/api/cloud/login' || path === '/api/cloud/logout')
       return json(account)
     if (path === '/api/config') {
+      if (configStatus !== 200) return json({ message: '配置暂不可用' }, configStatus)
       if (init.method === 'PUT') {
         expect(new Headers(init.headers).get('X-QyWork-Device-Id')).toBe(
           (account as { deviceId: string }).deviceId,
@@ -90,6 +94,8 @@ afterAll(uninstallPage)
 beforeEach(async () => {
   calls.length = 0
   config = { providers: {} }
+  configStatus = 200
+  stateRequest = undefined
   writes = []
   localStorage.clear()
   localStorage.setItem('qywork.theme', 'light')
@@ -459,6 +465,73 @@ test('旧账号迟到的空记录不触发初始化，不支持控制会话的�
   ])
   expect(store.theme()).toBe('dark')
   expect(puts()).toEqual([])
+})
+
+test('刷新期间退出账号，迟到的登录状态不得重新载入原账号的偏好', async () => {
+  stop = store.observePreferences()
+  await settle()
+  const delayed = Promise.withResolvers<Response>()
+  stateRequest = delayed.promise
+  const query = cloud.refreshCloudState()
+  account = { state: 'signed_out' }
+  await cloud.cloudLogout()
+  delayed.resolve(json(signed('a')))
+  await query
+  await settle()
+  expect(cloud.cloudState()?.state).toBe('signed_out')
+  expect(store.fontScale()).toBe(original.fontScale)
+  expect(localStorage.getItem('qywork.preferences.account')).toBeNull()
+  expect(calls.map((r) => r.path)).toEqual([CLOUD, LOCAL])
+})
+
+test('首次导入无法读取本机配置时仍采用手机已保存的字号，重试只补充电脑历史', async () => {
+  jest.useFakeTimers()
+  remote = accountPreferencesEntry({ fontScale: 1.25 }, 1, false)
+  configStatus = 503
+  stop = store.observePreferences()
+  await settle()
+  expect(store.fontScale()).toBe(1.25)
+  expect(store.preferencesError()).toBe('配置暂不可用')
+  expect(writes).toEqual([])
+  expect(puts()).toEqual([])
+  configStatus = 200
+  reply = (init) =>
+    init.method === 'PUT'
+      ? json(accountPreferencesEntry({ ...original, fontScale: 1.25 }, 2, true))
+      : undefined
+  window.dispatchEvent(new Event('online'))
+  jest.advanceTimersByTime(1100)
+  await settle()
+  expect(puts()).toEqual([{ path: CLOUD, id: 'a', condition: '*', patch: original }])
+  expect([store.fontScale(), store.theme(), store.preferencesError()]).toEqual([
+    1.25,
+    'light',
+    null,
+  ])
+})
+
+test('断网未送达的偏好在恢复后只提交改动字段，保留其他设备的最新值', async () => {
+  jest.useFakeTimers()
+  stop = store.observePreferences()
+  await settle()
+  reply = () => {
+    throw new TypeError('连接中断')
+  }
+  store.editPreferences({ fontScale: 1.2 })
+  jest.advanceTimersByTime(300)
+  await settle()
+  expect(store.preferencesError()).not.toBeNull()
+  expect(store.fontScale()).toBe(1.2)
+  expect(puts()).toHaveLength(1)
+  reply = () => undefined
+  remote = { preferences: original, updatedAt: 9 }
+  window.dispatchEvent(new Event('online'))
+  jest.advanceTimersByTime(1100)
+  await settle()
+  expect(puts()[1]).toEqual({ path: CLOUD, id: 'a', condition: null, patch: { fontScale: 1.2 } })
+  expect(remote.preferences).toEqual({ ...original, fontScale: 1.2 })
+  expect([store.theme(), store.fontScale(), store.preferencesError()]).toEqual(['light', 1.2, null])
+  expect(localStorage.getItem('qywork.fontScale')).toBe('1.1')
 })
 
 test('设备被移除后取消此前的草稿，再次登录时读取账号偏好', async () => {

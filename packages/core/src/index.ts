@@ -17,6 +17,13 @@ export {
   parseAccountPreferencePatch,
   parseAccountPreferencesEntry,
 } from './domain/appearance/account-settings.ts'
+export {
+  encodePetBundle,
+  PET_BUNDLE_MAX_BYTES,
+  PET_IMAGE_MAX_BYTES,
+  parsePetBundle,
+  petBundleIndex,
+} from './domain/appearance/bundle/pet.ts'
 // 个性化：格式、校验与合并。个性化接口、personalize 工具与界面共用
 export {
   backdropVisible,

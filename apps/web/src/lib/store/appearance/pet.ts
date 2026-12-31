@@ -24,6 +24,7 @@ import { batch, createEffect, createMemo, createRoot, createSignal, on, onCleanu
 import { androidHost, host, remoteTarget } from '../../devices/target.ts'
 import { activateWorkspace, selectConversation } from '../actions.ts'
 import { client } from '../client.ts'
+import { cloudState } from '../cloud.ts'
 import { homeClient, isLocalExecution } from '../devices.ts'
 import { isDesktopShell } from '../shell.ts'
 import { setState, state } from '../state.ts'
@@ -100,7 +101,7 @@ const petClient = inAppPet ? client : homeClient
 // 远程查看时保留尚未迁入本机的选择，但不向另一台设备发送。
 const localPet = host === 'local' && petClient === homeClient
 const stored = readPrefs()
-let initialPack = localPet ? stored.pack : null
+let initialPack = localPet && !androidHost ? stored.pack : null
 const [prefs, setPrefsSignal] = createSignal<PetPrefs>({ place: stored.place, pack: initialPack })
 const CURRENT = '/api/personalization/pet'
 const [results, setResults] = createSignal<readonly PetResult[]>([])
@@ -118,11 +119,15 @@ export const petPack = pack
 const [selectionError, setPetSelectionError] = createSignal<string | null>(null)
 export const petSelectionError = selectionError
 
+/** 安卓查看电脑工作区时，选择仍来自电脑，同版本的动画优先使用手机已下载的原帧。 */
+const onPhone = new WeakSet<PetPackEntry>()
+
 /** 用户宠物包某一帧的直链。`v` 取修改时间，理由同 `skinImageUrl`。 */
 export function petFrameUrl(entry: PetPackEntry, name: string): string {
   const prefix = inAppPet ? CURRENT : '/api/pets'
   const path = `${prefix}/${encodeURIComponent(entry.id)}/files/${encodeURIComponent(name)}`
-  return petClient.assetUrl(`${path}?v=${Math.round(entry.updatedAt)}`)
+  const source = onPhone.has(entry) ? homeClient : petClient
+  return source.assetUrl(`${path}?v=${Math.round(entry.updatedAt)}`)
 }
 
 export async function readPetOptions() {
@@ -165,6 +170,12 @@ async function loadPack(pick?: string | null): Promise<void> {
         ? { cache: 'no-store' }
         : { method: 'PUT', body: JSON.stringify({ id, initialize }) },
     )
+    if (entry && androidHost && remoteTarget && cloudState()?.state === 'signed_in') {
+      const cached = await homeClient
+        .api<PetPackEntry | null>(CURRENT, { cache: 'no-store' })
+        .catch(() => null)
+      if (cached?.id === entry.id && cached.updatedAt === entry.updatedAt) onPhone.add(entry)
+    }
     if (pick === undefined && current !== revision) return
     if (initialPack) {
       initialPack = null
@@ -198,14 +209,14 @@ function choosePack(id: string | null) {
   })
 }
 
-/** 只同步选择，不将另一台设备不存在的宠物写成默认形象。 */
+/** 手机服务在完整包落盘后广播选择；界面不以尚未下载的编号覆盖已有形象。 */
 export async function applyAccountPet(settings: AccountSettings, current: () => boolean) {
   const { petVisible, petId } = settings
   if (petVisible !== undefined) {
     const place = petVisible ? (inAppPet ? 'app' : 'desktop') : 'hidden'
     if (prefs().place !== place) setPrefsSignal((p) => ({ ...p, place }))
   }
-  if (!localPet || petId === undefined || saving) return
+  if (androidHost || !localPet || petId === undefined || saving) return
   if (pack() === undefined) await loadPack()
   if (!current() || saving || pack() === undefined || petId === prefs().pack) return
   if (petId && !(await readPetOptions()).some((item) => item.id === petId)) return
@@ -380,6 +391,27 @@ export function observePet(): () => void {
         },
       ),
     )
+
+    if (androidHost) {
+      createEffect(
+        on(
+          () => {
+            const account = cloudState()
+            return account?.state === 'signed_in' ? account.deviceId : account?.state
+          },
+          (identity, previous) => {
+            if (!identity || identity === previous) return
+            if (previous) {
+              revision++
+              setPack(undefined)
+              setPrefsSignal((p) => ({ ...p, pack: null }))
+            }
+            if (state.connection === 'ready' && (previous || !remoteTarget)) void loadPack()
+          },
+          { defer: true },
+        ),
+      )
+    }
 
     // 关闭应用内显示时，通用设置仍需显示设备的当前选择。
     const needsPack = createMemo(

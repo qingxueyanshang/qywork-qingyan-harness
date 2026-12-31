@@ -31,6 +31,7 @@ export {
   readPet,
   savePet,
   selectedPet,
+  selectedPetId,
   selectPet,
 } from './appearance/pets.ts'
 // 界面偏好：server 的界面偏好接口读写

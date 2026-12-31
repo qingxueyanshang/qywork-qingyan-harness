@@ -12,6 +12,7 @@ import {
   isPetId,
   isPetImageName,
   PET_IMAGE_EXTENSIONS,
+  PET_IMAGE_MAX_BYTES,
   type PetEntry,
   parsePetPack,
   petFrameFiles,
@@ -19,8 +20,7 @@ import {
 import { renameWithRetry } from '@qywork/tools'
 import { configDir } from '../config.ts'
 
-/** 单张帧图片的上限。宠物显示尺寸不超过 160 像素，更大的图片不带来可见差异。 */
-export const PET_IMAGE_MAX_BYTES = 4 * 1024 * 1024
+export { PET_IMAGE_MAX_BYTES }
 
 const PET_FILE = 'pet.json'
 
@@ -86,19 +86,23 @@ export async function readPet(id: string): Promise<PetEntry | null> {
 }
 
 /** 选择记录属于设备。未初始化时可从本机界面迁入，明确选择内置宠物后不再导入。 */
-export async function selectedPet(): Promise<PetEntry | null | undefined> {
-  const file = join(petsDir(), 'selected.json')
+export async function selectedPetId(dir = petsDir()): Promise<string | null | undefined> {
+  const file = join(dir, 'selected.json')
   const raw = await readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
     if (error.code !== 'ENOENT') throw error
     return undefined
   })
   if (raw === undefined) return undefined
   const id: unknown = JSON.parse(raw)
-  return typeof id === 'string' ? readPet(id) : null
+  return typeof id === 'string' && isPetId(id) ? id : null
 }
 
-export async function selectPet(id: string | null): Promise<void> {
-  const dir = petsDir()
+export async function selectedPet(): Promise<PetEntry | null | undefined> {
+  const id = await selectedPetId()
+  return typeof id === 'string' ? readPet(id) : id
+}
+
+export async function selectPet(id: string | null, dir = petsDir()): Promise<void> {
   await mkdir(dir, { recursive: true })
   const file = join(dir, 'selected.json')
   const temp = `${file}.${crypto.randomUUID()}.tmp`

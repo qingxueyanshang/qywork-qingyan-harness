@@ -27,6 +27,7 @@ import {
   takeInitialDevices,
 } from '../devices/target.ts'
 import { discardSession, sessionSignal } from '../session.ts'
+import { flushAccountSettings } from './appearance/preferences/changes.ts'
 import { client, homeClient, requestClient } from './client.ts'
 import { purgePanelRecords } from './panel-record.ts'
 import { setState, state } from './state.ts'
@@ -349,6 +350,9 @@ export async function switchDevice(
     })
     if (seq !== switchSeq) return
     if ('id' in input && ws.id !== input.id) throw new Error('项目不存在')
+    // 页面重载会中断尚未提交的偏好编辑。等待期间仍允许改选项目。
+    await flushAccountSettings?.()
+    if (seq !== switchSeq) return
     const project = { id: ws.id, root: ws.rootPath, name: ws.name }
     if (deviceId === null || !grant) return commitTarget(null, project)
     const device = devices().find((d) => d.id === deviceId)

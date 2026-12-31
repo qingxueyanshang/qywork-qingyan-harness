@@ -1,6 +1,6 @@
 /**
  * 界面偏好按本人账号同步。原生端的账号请求固定经本机，主站使用网页登录态。
- * 未登录或接口尚不可用时沿用设备偏好。账号值只用于当前页面，不写入设备与首屏记录。
+ * 本机确认登录状态后选择偏好来源。账号首屏记录与未登录时的设备历史隔离。
  */
 
 import {
@@ -20,12 +20,14 @@ import { state } from '../state.ts'
 import { applyTheme, readTheme, theme } from '../theme.ts'
 import { applyFollowUpMode, followUpMode, readFollowUpMode, settingsPage } from '../ui.ts'
 import { applyFontScale, fontScale, readFontScale } from './font-scale.ts'
+import { applyAccountAppearance } from './personalization.ts'
 import { bindAccountSettings } from './preferences/changes.ts'
 import {
   applyAccountSettings,
   clearAccountSettings,
   desktopSettings,
 } from './preferences/linked.ts'
+import { clearAccountScreen, readAccountScreen, saveAccountScreen } from './preferences/screen.ts'
 
 export const [preferencesError, setPreferencesError] = createSignal<string | null>(null)
 
@@ -85,7 +87,7 @@ function claimHistory(deviceId: string): boolean {
   }
 }
 
-type Source = 'account' | 'device' | 'browser'
+type Source = 'identity' | 'account' | 'device' | 'browser'
 type Patch = AccountPreferencePatch
 
 /** 账号变更时整体替换。定时器、在途响应和设备推送均不得跨账号生效。 */
@@ -99,7 +101,7 @@ function session(deviceId: string | null, email: string | null, initialize = fal
     loaded: false,
     appliedAt: -1,
     nextRead: 0,
-    busy: null as 'read' | 'write' | null,
+    busy: null as { kind: 'read' | 'write'; task: Promise<void> } | null,
     timer: undefined as ReturnType<typeof setTimeout> | undefined,
     pending: null as Patch | null,
     revision: 0,
@@ -131,8 +133,10 @@ async function request(s: Session, patch?: Patch, initialize = false): Promise<U
       clearTimeout(s.timer)
       s.timer = undefined
       s.pending = null
-      if (s.deviceId) void refreshCloudState().catch(() => {})
-      else {
+      if (s.deviceId) {
+        clearAccountScreen()
+        void refreshCloudState().catch(() => {})
+      } else {
         clearAccountSettings()
         apply(DEFAULT_UI_PREFERENCES, false)
         setHideChatCredits(undefined)
@@ -165,6 +169,10 @@ async function read(s: Session): Promise<UiPreferencesEntry | null> {
     )
       throw e
     bindAccountSettings(undefined)
+    if (s.deviceId) {
+      clearAccountScreen()
+      clearAccountSettings()
+    }
     s.source = awaitingDevice() ? 'browser' : 'device'
     if (s.source === 'browser') return { preferences: stored(), updatedAt: 0 }
     if (host === 'cloud' && state.connection !== 'ready') return null
@@ -193,10 +201,15 @@ async function initial(s: Session, entry: UiPreferencesEntry): Promise<UiPrefere
   return isDefault(history) || s.pending ? entry : request(s, history)
 }
 
+function display(s: Session, entry: UiPreferencesEntry): void {
+  if (s.source === 'account' && s.deviceId) saveAccountScreen(s.deviceId, entry)
+  apply({ ...entry.preferences, ...s.pending }, s.source !== 'account')
+}
+
 async function accept(s: Session, entry: UiPreferencesEntry): Promise<void> {
   s.loaded = true
   setPreferencesError(null)
-  apply({ ...entry.preferences, ...s.pending }, s.source !== 'account')
+  display(s, entry)
   if (s.source !== 'account' || s.pending || !entry.settings || s.appliedAt === entry.updatedAt)
     return
   const current = () => active === s && !s.pending
@@ -205,23 +218,35 @@ async function accept(s: Session, entry: UiPreferencesEntry): Promise<void> {
 }
 
 /** 在途请求期间有新修改时优先提交；其他窗口的变更仅触发一次核对。 */
-function release(s: Session): void {
+function release(s: Session, retryLater = false): void {
   s.busy = null
-  if (s !== active) return
+  if (s !== active || retryLater) return
   if (s.pending) return void flush(s)
   s.refreshAfter?.()
   s.refreshAfter = null
 }
 
-async function load(s: Session): Promise<void> {
-  if (s.busy || s.pending || s.source === 'browser') return
-  s.busy = 'read'
+function load(s: Session): void {
+  if (s.busy || s.source === 'browser') return
+  if (s.loaded && s.pending) return void flush(s)
+  s.busy = { kind: 'read', task: loadEntry(s) }
+}
+
+async function loadEntry(s: Session): Promise<void> {
   s.nextRead = Date.now() + THROTTLE_MS
   const revision = s.revision
   try {
+    if (s.source === 'identity') return await refreshCloudState()
     let entry = await read(s)
     if (!entry || s !== active || revision !== s.revision) return
-    entry = await initial(s, entry)
+    try {
+      entry = await initial(s, entry)
+    } catch (e) {
+      // 导入失败不应阻止已保存的账号偏好生效，也不应将默认配置写回尚未导入的电脑。
+      if (s === active && s.source === 'account' && !(e instanceof ApiError && e.status === 401))
+        display(s, entry)
+      throw e
+    }
     if (s !== active || revision !== s.revision) return
     await accept(s, entry)
   } catch (e) {
@@ -232,8 +257,9 @@ async function load(s: Session): Promise<void> {
 }
 
 /** 同一账号串行提交。较早保存的答复只能更新后续编辑未涉及的字段。 */
-async function flush(s: Session): Promise<void> {
-  if (s !== active || s.busy || s.timer !== undefined || !s.pending) return
+function flush(s: Session): void {
+  if (s !== active || s.busy || s.timer !== undefined || !s.pending || s.source === 'identity')
+    return
   const patch = s.pending
   s.pending = null
   if (s.source === 'browser') {
@@ -242,85 +268,142 @@ async function flush(s: Session): Promise<void> {
     } catch {}
     return
   }
-  s.busy = 'write'
+  s.busy = { kind: 'write', task: submit(s, patch) }
+}
+
+async function submit(s: Session, patch: Patch): Promise<void> {
+  let retryLater = false
+  let saved = false
   try {
     const entry = await request(s, patch)
+    saved = true
     if (s !== active) return
     await accept(s, entry)
   } catch (e) {
     if (s !== active) return
     setPreferencesError(explainApiError(e, '保存失败'))
+    // 只在本人设备上保留未送达的字段，等待下一次正常刷新。配置应用失败不重复提交。
+    if (
+      !saved &&
+      s.source === 'account' &&
+      s.deviceId &&
+      ((e instanceof ApiError && (e.status === 0 || e.status >= 500)) ||
+        (e instanceof DOMException && e.name === 'TimeoutError'))
+    ) {
+      s.pending = merge(patch, s.pending)
+      retryLater = true
+    }
     if (s.source === 'device' && !s.pending) {
       const entry = await request(s).catch(() => null)
       if (entry && s === active && !s.pending) apply(entry.preferences, true)
     }
   } finally {
-    release(s)
+    release(s, retryLater)
   }
+}
+
+function saveNow(s: Session) {
+  clearTimeout(s.timer)
+  s.timer = undefined
+  flush(s)
+}
+
+/** 只在有编辑时等待。读取期间产生的编辑由 release 在读取结束后提交。 */
+async function saveBeforeReload(s: Session) {
+  if (!s.pending && s.busy?.kind !== 'write') return
+  saveNow(s)
+  while (s === active && s.busy && (s.pending || s.busy.kind === 'write')) await s.busy.task
 }
 
 /** 立即应用到本端，停顿后只提交改动的字段。 */
 export function editPreferences(patch: Partial<UiPreferences>): void {
-  apply({ ...current(), ...patch }, active.source !== 'account')
+  apply({ ...current(), ...patch }, active.source === 'device' || active.source === 'browser')
   enqueue(active, patch)
+}
+
+function merge(earlier: Patch | null, later: Patch | null): Patch {
+  const patch = { ...earlier, ...later }
+  if (earlier?.modelEfforts && later?.modelEfforts)
+    patch.modelEfforts = { ...earlier.modelEfforts, ...later.modelEfforts }
+  return patch
 }
 
 function enqueue(s: Session, patch: Patch) {
   if (s !== active || !Object.keys(patch).length) return
-  const earlier = s.pending?.modelEfforts
-  s.pending = { ...s.pending, ...patch }
-  if (earlier && patch.modelEfforts) s.pending.modelEfforts = { ...earlier, ...patch.modelEfforts }
+  s.pending = merge(s.pending, patch)
   clearTimeout(s.timer)
   s.timer = setTimeout(() => {
     s.timer = undefined
-    void flush(s)
+    flush(s)
   }, DRAFT_SAVE_MS)
 }
 
 /** 仅设备偏好接收 `preferences.changed`，在途读取的版本早于推送。 */
 export function receivePreferences(p: UiPreferences): void {
-  if (active.source !== 'device' || active.busy === 'write' || active.pending) return
+  if (active.source !== 'device' || active.busy?.kind === 'write' || active.pending) return
   active.revision++
   apply(p, true)
 }
 
 function selectAccount(account: ReturnType<typeof cloudState>): boolean {
-  const signed = account?.state === 'signed_in' ? account : null
+  if (!account) return false
+  const signed = account.state === 'signed_in' ? account : null
   // 暂时无法访问账号服务时会缺少设备标识，不等同于退出。
+  const waiting = signed && !signed.deviceId && signed.credits === null
   if (
-    signed &&
-    !signed.deviceId &&
-    signed.credits === null &&
-    active.deviceId &&
-    (!signed.email || signed.email === active.email)
+    waiting &&
+    (active.source === 'identity' ||
+      (active.deviceId && (!signed.email || signed.email === active.email)))
   )
     return false
   const deviceId = signed?.deviceId || null
   const email = signed?.email ?? null
-  if (deviceId === active.deviceId && email === active.email) return false
+  if (active.source !== 'identity' && deviceId === active.deviceId && email === active.email)
+    return false
+  const screen = readAccountScreen()
+  const same = deviceId && screen?.deviceId === deviceId
+  const pending = active.source === 'identity' && (same || !screen) ? active.pending : null
   clearTimeout(active.timer)
-  if (active.source === 'account') {
-    clearAccountSettings()
-    apply(deviceId ? DEFAULT_UI_PREFERENCES : stored(), false)
+  if (active.source === 'account' || (screen && !same)) clearAccountSettings()
+  if (same) {
+    apply({ ...screen.preferences, ...pending }, false)
+    applyAccountAppearance(screen.appearance)
+  } else {
+    clearAccountScreen()
+    if (screen || active.source === 'account')
+      apply({ ...(signed ? DEFAULT_UI_PREFERENCES : stored()), ...pending }, false)
     setHideChatCredits(undefined)
   }
   active = session(deviceId, email, !!deviceId && !androidHost && claimHistory(deviceId))
+  if (waiting) active.source = 'identity'
+  active.pending = pending
   setPreferencesError(null)
   return true
 }
 
 /** 前台与网络恢复共用一次读取。跨设备没有偏好推送，仅可见窗口定期核对。 */
 export function observePreferences(): () => void {
+  // 未确认身份时只恢复外观，不启用上次登录的提交权限、金额显示和跟进方式。
+  if (host === 'local') {
+    active.source = 'identity'
+    const screen = readAccountScreen()
+    if (screen) {
+      applyTheme(screen.preferences.theme, false)
+      applyFontScale(screen.preferences.fontScale, false)
+      applyAccountAppearance(screen.appearance)
+    }
+  }
   let timer: ReturnType<typeof setTimeout> | undefined
   const visible = () => document.visibilityState === 'visible' && navigator.onLine !== false
   const refresh = () => {
     const s = active
-    if (s.source !== 'account' || !visible() || timer !== undefined || s.busy || s.pending) return
+    if (s.source !== 'account' && s.source !== 'identity') return
+    if (!visible() || timer !== undefined || s.busy) return
     const wait = s.nextRead - Date.now()
-    if (wait <= 0) return void load(s)
+    if (wait <= 0) return load(s)
     timer = setTimeout(() => {
       timer = undefined
-      if (s === active && visible()) void load(s)
+      if (s === active && visible()) load(s)
     }, wait)
   }
   const changed = (event: StorageEvent) => {
@@ -328,11 +411,7 @@ export function observePreferences(): () => void {
     if (active.busy || active.pending) active.refreshAfter = refresh
     else refresh()
   }
-  const save = () => {
-    clearTimeout(active.timer)
-    active.timer = undefined
-    void flush(active)
-  }
+  const save = () => saveNow(active)
   const visibility = () => (document.visibilityState === 'hidden' ? save() : refresh())
   window.addEventListener('focus', refresh)
   window.addEventListener('online', refresh)
@@ -360,18 +439,27 @@ export function observePreferences(): () => void {
             clearTimeout(timer)
             timer = undefined
           }
-          // 切换或重连远程项目不改变本人账号。
+          // 首次登录状态由宿主读取。未确认时不加载设备偏好，也不把本机历史写入账号。
+          if (active.source === 'identity') {
+            bindAccountSettings(undefined)
+            return
+          }
           if (!previous || switched) {
             const s = active
-            bindAccountSettings(s.source === 'account' ? (patch) => enqueue(s, patch) : undefined)
+            if (s.source === 'account')
+              bindAccountSettings(
+                (patch) => enqueue(s, patch),
+                () => saveBeforeReload(s),
+              )
+            else bindAccountSettings(undefined)
             if (ready || active.source === 'account' || (host === 'local' && isRemoteWorkspace()))
-              void load(active)
+              load(active)
           } else if (
             ready &&
             !previous[0] &&
             (active.source === 'device' || !isRemoteWorkspace())
           ) {
-            void load(active)
+            load(active)
           }
         },
       ),

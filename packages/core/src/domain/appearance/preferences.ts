@@ -39,6 +39,8 @@ export interface UiPreferencesEntry {
   updatedAt: number
   settings?: AccountSettings
   desktopImported?: boolean
+  /** 服务端已收到的当前宠物包版本。null 表示已选中，文件尚未到达。 */
+  petVersion?: number | null
 }
 
 export const DEFAULT_UI_PREFERENCES: UiPreferences = {

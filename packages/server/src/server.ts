@@ -62,6 +62,7 @@ import type { ServerWebSocket } from 'bun'
 import { uiMediaPort } from './api/canvas.ts'
 import { watchConfig } from './api/config.ts'
 import { handleApi, json } from './api/index.ts'
+import { announcePet } from './appearance.ts'
 import { serveArt } from './art.ts'
 import { BrowserBridge } from './browser/bridge.ts'
 import { browserCapability } from './browser/capability.ts'
@@ -451,6 +452,7 @@ export function serve(opts: ServeOptions) {
   const cloud = origin
     ? new CloudAccount(opts.config, origin, {
         onChange: () => remote.sync(),
+        onPetChanged: (id) => announcePet(bus, id, false),
         onModelsRenamed: (renamed) => renameCloudConversations(opts.store, bus, renamed),
       })
     : null

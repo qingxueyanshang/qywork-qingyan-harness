@@ -102,13 +102,16 @@ export const handleAppearanceApi: ApiHandler = async (url, req, d) => {
     return new Response(Bun.file(path), { headers: { 'cache-control': 'no-cache' } })
   }
 
+  const mobile = p.startsWith('/api/personalization/pet') ? d.cloud?.pets.mobile() : null
   if (p === '/api/personalization/pet/options') {
     if (req.method !== 'GET') return json({ error: '只允许读取宠物选项' }, 405)
+    if (mobile) return json({ pets: await mobile.options() })
     const { pets } = await listPets()
     return json({ pets: pets.map(({ id, pack }) => ({ id, name: pack.name })) })
   }
   if (p === '/api/personalization/pet') {
-    if (req.method === 'GET') return json((await selectedPet()) ?? null)
+    const selected = () => (mobile ? mobile.selected() : selectedPet())
+    if (req.method === 'GET') return json((await selected()) ?? null)
     if (req.method !== 'PUT') return json({ error: '只允许读取或选择宠物' }, 405)
     const body = (await req.json().catch(() => null)) as {
       id?: unknown
@@ -117,11 +120,15 @@ export const handleAppearanceApi: ApiHandler = async (url, req, d) => {
     if (d.remoteClient && body?.initialize) return json({ error: '只能在本机迁入宠物选择' }, 403)
     const id = body?.id
     if (id !== null && typeof id !== 'string') return json({ error: '请选择宠物' }, 422)
-    const current = await selectedPet()
+    const current = await selected()
     if (body?.initialize && current !== undefined) return json(current)
-    const entry = id === null ? null : await readPet(id)
+    const entry = id === null ? null : mobile ? await mobile.read(id) : await readPet(id)
     if (id !== null && !entry && !body?.initialize) return json({ error: '宠物不存在' }, 404)
-    await selectPet(entry?.id ?? null)
+    if (mobile) {
+      if (mobile !== d.cloud?.pets.mobile()) return json({ error: '账号已变更' }, 401)
+      d.cloud.pets.cancel()
+      await mobile.select(entry?.id ?? null)
+    } else await selectPet(entry?.id ?? null)
     const changed = entry ?? current
     if (changed) announcePet(d.bus, changed.id, false)
     return json(entry)
@@ -148,6 +155,17 @@ export const handleAppearanceApi: ApiHandler = async (url, req, d) => {
     const id = decodeURIComponent(petFile[2] as string)
     const name = decodeURIComponent(petFile[3] as string)
     if (petFile[1] === 'personalization/pet') {
+      if (mobile) {
+        const frame = await mobile.frame(id, name)
+        if (!frame || mobile !== d.cloud?.pets.mobile()) return json({ error: '图片不存在' }, 404)
+        return new Response(frame, {
+          headers: {
+            'cache-control': 'no-store',
+            'content-security-policy': "default-src 'none'; sandbox",
+            'x-content-type-options': 'nosniff',
+          },
+        })
+      }
       const selected = await selectedPet()
       if (!selected || selected.id !== id || !petFrameFiles(selected.pack).includes(name))
         return json({ error: '图片不存在' }, 404)

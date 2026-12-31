@@ -65,6 +65,7 @@ import {
 import { writeConfig } from '../api/config.ts'
 import { hostLabel } from '../http-util.ts'
 import { DeviceControl } from './control.ts'
+import { AccountPets } from './pets/sync.ts'
 
 /** 读取型号清单的请求（`/v1/catalog`、`/v1/account`）声明本机支持的对话协议，云端只下发其中协议的型号。 */
 const PROTOCOLS_DECLARED = { [CLOUD_PROTOCOLS_HEADER]: PROVIDER_KINDS.join(',') }
@@ -260,6 +261,7 @@ export class CloudAccountError extends Error {
 export interface CloudAccountOptions {
   /** 云端接口写入或删除之后。 */
   onChange?: () => void
+  onPetChanged?: (id: string) => void
   /**
    * 每次写入型号清单之后，传入「旧型号 id → 对外编号」（`renamedModels`），没有时不调用。装配方据此改写会话记录的型号：
    * 会话按记录的型号 id 发送，云端只接受对外编号。
@@ -416,6 +418,7 @@ function controlDenied(): CloudAccountError {
 }
 
 export class CloudAccount {
+  readonly pets: AccountPets
   private readonly control: DeviceControl
   private wasRevoked = false
   /** 吊销与删除密钥期间，账号资料的并发刷新不得恢复设置同步。 */
@@ -447,6 +450,12 @@ export class CloudAccount {
     options: CloudAccountOptions = {},
   ) {
     this.control = new DeviceControl(origin)
+    this.pets = new AccountPets(
+      this,
+      origin,
+      () => (this.signingOut ? undefined : cloudProviderOf(this.live, this.origin)?.apiKey),
+      options.onPetChanged ?? (() => {}),
+    )
     this.onChange = options.onChange ?? (() => {})
     this.onModelsRenamed = options.onModelsRenamed ?? (() => {})
     this.timeoutMs = options.timeoutMs ?? 20_000
@@ -836,6 +845,7 @@ export class CloudAccount {
     }
     const entry = parseAccountPreferencesEntry(data)
     if (!entry.ok) throw new CloudAccountError('云端界面偏好无效')
+    this.pets.sync(deviceId, entry.value)
     return entry.value
   }
 
@@ -1236,6 +1246,7 @@ export class CloudAccount {
    * 模型库覆盖层中由云端同步写入的字段按空清单清除（`withSpecs`），否则退出后模型库仍列出云端型号。
    */
   private async remove(): Promise<void> {
+    this.pets.cancel()
     const key = cloudProviderOf(this.live, this.origin)?.apiKey
     if (key) await this.control.set(key, null)
     setCloudEncoding(this.origin, '', null)

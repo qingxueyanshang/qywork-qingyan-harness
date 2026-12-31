@@ -382,6 +382,58 @@ test('应用内显示执行设备选中的宠物和停靠帧，切回内置宠�
   }
 })
 
+test('横屏时仅在输入框右上角附近恢复趴姿，矮屏站姿利用顶部留白避开输入框', async () => {
+  const { createRoot } = await import('solid-js')
+  const { PET_PAD, perchOffset } = await import('../../lib/pet-protocol.ts')
+  const { appPetLayout } = await import('./app-pet-layout.ts')
+  const size = 144
+  const width = size + 2 * PET_PAD
+  const { main, close } = await mount()
+  const layer = main.querySelector<HTMLElement>('.petw-layer')!
+  const area = new DOMRect(233, 37, 906, 675)
+  const input = new DOMRect(326, 591, 720, 105)
+  layer.getBoundingClientRect = () => area
+  main.querySelector('.composer-body')!.getBoundingClientRect = () => input
+  const { bounds, dispose } = createRoot((dispose) => ({
+    bounds: appPetLayout(
+      () => layer,
+      () => width,
+      () => PET_PAD,
+      () => true,
+    ),
+    dispose,
+  }))
+  try {
+    const drop = (center: number, bottom: number) =>
+      bounds.drop(bounds.move(center - width / 2, bottom - size - PET_PAD))
+    const point = drop(input.right - 66, input.top)
+    expect(point).toBeNull()
+    const dock = bounds.locate(point)
+    const contact = perchOffset(size)
+    expect(area.left + dock.x + contact.x).toBeCloseTo(input.right)
+    expect(area.top + dock.y + contact.y).toBeCloseTo(input.top)
+    expect(drop(input.right - width / 2, input.top)).toBeNull()
+    expect(drop(input.right, input.top)).toBeNull()
+    expect(drop(input.right - 66, input.top - PET_PAD - 1)).not.toBeNull()
+    expect(drop(input.left + input.width / 2, input.top)).not.toBeNull()
+    expect(drop(area.left + width / 2, input.top)).not.toBeNull()
+
+    const short = new DOMRect(0, 37, 655, 283)
+    const bar = new DOMRect(12, 193, 631, 111)
+    layer.getBoundingClientRect = () => short
+    main.querySelector('.composer-body')!.getBoundingClientRect = () => bar
+    main.classList.add('empty')
+    await until(() => bounds.locate(null).x === short.width - width, '重新测量横屏输入框')
+    const floating = drop(short.width / 2, bar.top)!
+    expect(floating.y).toBe(0)
+    expect(short.top + bounds.locate(floating).y + size + PET_PAD).toBe(bar.top)
+    expect(drop(bar.right - 66, bar.top)).toBeNull()
+  } finally {
+    dispose()
+    close()
+  }
+})
+
 test('屏幕坐标恒为零时仍按页面坐标拖动，取消不改动位置，返回输入框后重新停靠', async () => {
   const { readPetPoint, savePetPoint } = await import('./app-pet-layout.ts')
   const { main, pet, close } = await mount()

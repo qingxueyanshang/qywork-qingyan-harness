@@ -3,7 +3,9 @@ import type { AccountSettings } from '@qywork/core'
 
 type Save = (patch: AccountSettings) => void
 export let saveAccountSettings: Save | undefined
+export let flushAccountSettings: (() => Promise<void>) | undefined
 
-export function bindAccountSettings(save: Save | undefined) {
+export function bindAccountSettings(save: Save | undefined, flush?: () => Promise<void>) {
   saveAccountSettings = save
+  flushAccountSettings = flush
 }

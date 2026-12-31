@@ -25,6 +25,7 @@ beforeAll(async () => {
     fail: null,
   }
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    if (String(url).includes('/api/cloud/state')) return Response.json({ state: 'signed_out' })
     if (!String(url).includes('/api/preferences')) throw new Error(`unexpected ${url}`)
     if (init?.method === 'PUT') {
       const patch = JSON.parse(String(init.body)) as Partial<UiPreferences>
@@ -35,6 +36,7 @@ beforeAll(async () => {
     return new Response(JSON.stringify(server.entry), { status: 200 })
   }) as unknown as typeof fetch
   store = await import('../index.ts')
+  await (await import('../cloud.ts')).refreshCloudState()
 })
 
 afterAll(async () => {

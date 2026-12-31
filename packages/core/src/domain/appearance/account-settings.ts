@@ -149,6 +149,16 @@ export function parseAccountPreferencesEntry(raw: unknown): Parsed<UiPreferences
     if (Object.keys(settings).length && !parseAccountPreferencePatch(settings).ok) return invalid
     value.settings = settings
   }
+  const version = raw.petVersion
+  if (version !== undefined) {
+    if (!value.settings?.petId) return invalid
+    if (
+      version !== null &&
+      (typeof version !== 'number' || !Number.isFinite(version) || version <= 0)
+    )
+      return invalid
+    value.petVersion = version
+  }
   if (desktopImported !== undefined) value.desktopImported = desktopImported
   return { ok: true, value }
 }
