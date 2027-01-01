@@ -6,6 +6,8 @@ import android.net.LocalSocketAddress
 import android.os.Process
 import android.system.Os
 import android.util.Log
+import dev.qywork.android.browser.BrowserHost
+import dev.qywork.android.render.DocumentRenderHost
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.Executors
@@ -20,6 +22,8 @@ import kotlin.concurrent.thread
  * | `PUT /secrets/<name>` | 204，已落盘；503 Keystore 不可用 |
  * | `DELETE /secrets/<name>` | 204 |
  * | `POST /tree` | 授权文件夹的操作，请求与答复见 [TreeRequest] 与 [DocumentTrees] |
+ * | `POST /video` | 由 [VideoCodecHost] 核对本次交接标识并处理视频 |
+ * | `POST /render/key`、`GET /render/status` | 更新专用渲染凭据、查询前台渲染窗口 |
  *
  * 鉴权依据是内核给出的对端进程号，只接受服务进程本身：同一应用的其他进程具有相同的 UID，
  * 只核对 UID 时，服务启动的插件与命令同样能读取凭据。日志不记录正文。
@@ -28,6 +32,7 @@ class HostSocket(
     directory: File,
     private val secrets: SecretVault,
     private val trees: DocumentTrees,
+    private val video: VideoCodecHost? = null,
     private val peer: () -> Int?,
 ) {
     private val file = File(directory, "host.sock")
@@ -75,7 +80,12 @@ class HostSocket(
                 }
                 it.soTimeout = TIMEOUT_MS
                 val request = HostRequest.read(it.inputStream)
-                val (status, body) = if (request == null) BAD_REQUEST to EMPTY else answer(request)
+                val (status, body) = when {
+                    request == null -> BAD_REQUEST to EMPTY
+                    request.path == "/render/key" || request.path == "/render/status" ->
+                        DocumentRenderHost.answer(request, credentials.pid, peer)
+                    else -> answer(request)
+                }
                 if (request != null) Log.i(Host.TAG, "宿主接口 ${request.method} ${request.path} $status")
                 // 204 答复不允许带 Content-Length。
                 val length = if (status == NO_CONTENT) "" else "Content-Length: ${body.size}\r\n"
@@ -93,6 +103,14 @@ class HostSocket(
             val (status, body) = trees.answer(request.body)
             return status to body.toByteArray()
         }
+        if (request.method == "POST" && request.path == "/video" && video != null) return video.answer(request.body)
+        if (request.method == "POST" && request.path == "/browser/profile") {
+            val identity = request.body.toString(Charsets.UTF_8)
+            if (identity.isNotEmpty() && !identity.matches(Regex("[0-9a-f]{64}"))) return BAD_REQUEST to EMPTY
+            BrowserHost.profile(identity.ifEmpty { null })
+            return NO_CONTENT to EMPTY
+        }
+        if (request.method == "POST" && request.path == "/browser") return BrowserHost.answer(request.body)
         val name = SECRET_PATH.matchEntire(request.path)?.groupValues?.get(1) ?: return BAD_REQUEST to EMPTY
         return try {
             when (request.method) {

@@ -130,6 +130,13 @@ export function petFrameUrl(entry: PetPackEntry, name: string): string {
   return source.assetUrl(`${path}?v=${Math.round(entry.updatedAt)}`)
 }
 
+/** 安卓的宠物选择和可选列表都属于本次设备登记。 */
+export function petLibraryIdentity() {
+  if (!androidHost) return undefined
+  const account = cloudState()
+  return account?.state === 'signed_in' ? account.deviceId : account?.state
+}
+
 export async function readPetOptions() {
   const { pets } = await petClient.api<{ pets: { id: string; name: string }[] }>(
     `${CURRENT}/options`,
@@ -158,9 +165,11 @@ let revision = 0
 let saving: Promise<void> | null = null
 async function loadPack(pick?: string | null): Promise<void> {
   const current = ++revision
+  const owner = petLibraryIdentity()
+  const stale = () => owner !== petLibraryIdentity() || (pick === undefined && current !== revision)
   const pending = saving
   if (pending) await pending
-  if (pick === undefined && current !== revision) return
+  if (stale()) return
   const id = pick === undefined ? (initialPack ?? undefined) : pick
   const initialize = pick === undefined
   try {
@@ -176,7 +185,7 @@ async function loadPack(pick?: string | null): Promise<void> {
         .catch(() => null)
       if (cached?.id === entry.id && cached.updatedAt === entry.updatedAt) onPhone.add(entry)
     }
-    if (pick === undefined && current !== revision) return
+    if (stale()) return
     if (initialPack) {
       initialPack = null
       savePlace()
@@ -189,7 +198,7 @@ async function loadPack(pick?: string | null): Promise<void> {
       setPrefsSignal((p) => (p.pack === selected ? p : { ...p, pack: selected }))
     })
   } catch (e) {
-    if (pick === undefined ? current !== revision : prefs().pack !== pick) return
+    if (stale() || (pick !== undefined && prefs().pack !== pick)) return
     const message = e instanceof Error ? e.message : '无法读取或选择宠物'
     setPetSelectionError(message)
     if (id !== undefined) {
@@ -231,8 +240,10 @@ export function setPetPrefs({ place, pack }: Partial<PetPrefs>): void {
     else savePlace()
   }
   if (pack !== undefined) {
+    const owner = petLibraryIdentity()
     void choosePack(pack).then(() => {
-      if (prefs().pack === pack && !selectionError()) save?.({ petId: pack })
+      if (owner === petLibraryIdentity() && prefs().pack === pack && !selectionError())
+        save?.({ petId: pack })
     })
   }
 }
@@ -392,31 +403,25 @@ export function observePet(): () => void {
       ),
     )
 
+    // 关闭应用内显示时，通用设置仍需显示设备的当前选择。
+    const needsPack = createMemo(
+      () => !inAppPet || prefs().place === 'app' || settingsPage() === 'general',
+    )
     if (androidHost) {
       createEffect(
         on(
+          createMemo(petLibraryIdentity),
           () => {
-            const account = cloudState()
-            return account?.state === 'signed_in' ? account.deviceId : account?.state
-          },
-          (identity, previous) => {
-            if (!identity || identity === previous) return
-            if (previous) {
-              revision++
-              setPack(undefined)
-              setPrefsSignal((p) => ({ ...p, pack: null }))
-            }
-            if (state.connection === 'ready' && (previous || !remoteTarget)) void loadPack()
+            revision++
+            setPack(undefined)
+            setPetSelectionError(null)
+            setPrefsSignal((p) => ({ ...p, pack: null }))
+            if (state.connection === 'ready' && needsPack()) void loadPack()
           },
           { defer: true },
         ),
       )
     }
-
-    // 关闭应用内显示时，通用设置仍需显示设备的当前选择。
-    const needsPack = createMemo(
-      () => !inAppPet || prefs().place === 'app' || settingsPage() === 'general',
-    )
     createEffect(
       on(
         () => state.connection === 'ready' && needsPack(),

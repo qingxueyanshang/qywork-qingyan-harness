@@ -2,18 +2,29 @@ package dev.qywork.android
 
 import android.Manifest
 import android.app.Activity
+import android.app.KeyguardManager
+import android.app.PendingIntent
 import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.service.chooser.ChooserResult
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.ValueCallback
+import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -21,6 +32,8 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -31,12 +44,16 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.withResumed
+import dev.qywork.android.browser.BrowserHost
+import dev.qywork.android.render.DocumentRenderHost
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.util.UUID
 import org.json.JSONObject
 
 /** 应用的唯一界面：在 WebView 中显示本机服务提供的 QyWork 界面。 */
@@ -45,6 +62,18 @@ class MainActivity : ComponentActivity(), PageView.Listener, Updater.Prompts {
     private lateinit var root: FrameLayout
     private lateinit var saver: FileSaver
     private var page: PageView? = null
+    private val actions = SystemActions(this, ::fileChooserOpen) { host.setPicking(it) }
+    private val voice = PhoneVoice(this) { actions.revoke() }
+
+    private fun resetRealtime() {
+        actions.revoke()
+        voice.reset()
+    }
+
+    // 锁屏时可能还在系统授权页，录音和投屏服务均未启动，不能只等服务自行停机。
+    private val screenOff = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = resetRealtime()
+    }
 
     /** 只有接入点发生变化才重建 WebView；同源的界面更新通过刷新保留会话存储和草稿。 */
     private var loaded: Endpoint? = null
@@ -85,6 +114,7 @@ class MainActivity : ComponentActivity(), PageView.Listener, Updater.Prompts {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        ContextCompat.registerReceiver(this, screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
         Lab.applyIntent(this, intent)
         setContentView(R.layout.main)
         root = findViewById(R.id.root)
@@ -106,6 +136,7 @@ class MainActivity : ComponentActivity(), PageView.Listener, Updater.Prompts {
             this,
             object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
+                    if (BrowserHost.back()) return
                     // 页面以历史记录登记浮层，后退先关闭浮层；没有浮层时退到后台，不结束界面。
                     if (page?.canGoBack() == true) page?.goBack() else moveTaskToBack(true)
                 }
@@ -115,8 +146,14 @@ class MainActivity : ComponentActivity(), PageView.Listener, Updater.Prompts {
             showStatus(getString(R.string.webview_outdated), detail = null, retry = false)
             return
         }
+        BrowserHost.attach(this, root)
+        DocumentRenderHost.attach(this, root, host.engine.state)
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) { host.engine.state.collect(::render) }
+        }
+        // 系统共享允许切换到其他应用，后台也须响应本机连接失效。
+        lifecycleScope.launch {
+            host.tasks.status.collect { if (!it.confirmed) resetRealtime() }
         }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -145,7 +182,8 @@ class MainActivity : ComponentActivity(), PageView.Listener, Updater.Prompts {
         removePage()
         val view = PageView(this, endpoint.origin, this)
         val script = assets.open("host.js").bufferedReader().use { it.readText() }
-        PageBridge(lifecycleScope, saver, host.updater, ::chooseTree, ::applySurface).attach(view, script, endpoint.origin)
+        PageBridge(lifecycleScope, saver, host.updater, voice, actions, ::chooseTree, ::applySurface)
+            .attach(view, script, endpoint.origin)
         root.addView(
             view,
             0,
@@ -157,6 +195,7 @@ class MainActivity : ComponentActivity(), PageView.Listener, Updater.Prompts {
     }
 
     private fun removePage() {
+        resetRealtime()
         saver.abortAll()
         page?.let {
             root.removeView(it)
@@ -201,7 +240,9 @@ class MainActivity : ComponentActivity(), PageView.Listener, Updater.Prompts {
     }
 
     /** 系统选择器同时只能打开一个。 */
-    private fun choosing() = saveResult != null || fileResult != null || treeResult != null
+    private fun choosing() = fileChooserOpen() || actions.busy
+
+    private fun fileChooserOpen() = saveResult != null || fileResult != null || treeResult != null
 
     private suspend fun chooseSaveLocation(name: String, mime: String): Uri? {
         if (choosing()) throw IOException(CHOOSING)
@@ -268,7 +309,10 @@ class MainActivity : ComponentActivity(), PageView.Listener, Updater.Prompts {
         lifecycleScope.launch { saver.download(url, name, mime) }
     }
 
-    override fun onPageStarted() = saver.abortAll()
+    override fun onPageStarted() {
+        resetRealtime()
+        saver.abortAll()
+    }
 
     override fun onPageVisible() = hideStatus()
 
@@ -280,6 +324,18 @@ class MainActivity : ComponentActivity(), PageView.Listener, Updater.Prompts {
     override fun onStart() {
         super.onStart()
         page?.onResume()
+    }
+
+    override fun onPause() {
+        voice.pause()
+        actions.focus(false)
+        super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) voice.blur()
+        actions.focus(hasFocus)
     }
 
     /** 页面据此得知自己不可见，回到前台时立即重连。选择器打开期间同样触发。 */
@@ -296,6 +352,8 @@ class MainActivity : ComponentActivity(), PageView.Listener, Updater.Prompts {
     }
 
     override fun onDestroy() {
+        unregisterReceiver(screenOff)
+        BrowserHost.detach(this)
         fileResult?.onReceiveValue(null)
         saveResult?.complete(null)
         treeResult?.complete(null)
@@ -304,6 +362,7 @@ class MainActivity : ComponentActivity(), PageView.Listener, Updater.Prompts {
         host.setPicking(false)
         if (host.updater.prompts === this) host.updater.prompts = null
         removePage()
+        voice.close()
         super.onDestroy()
     }
 
@@ -341,5 +400,185 @@ class MainActivity : ComponentActivity(), PageView.Listener, Updater.Prompts {
     private companion object {
         const val ASKED = "asked-notifications"
         const val CHOOSING = "已有打开的文件选择窗口"
+    }
+}
+
+/** 每个请求独立登记系统回调。撤销后旧选择器不能把文件或结果交给下一次请求。 */
+internal class SystemActions(
+    private val activity: ComponentActivity,
+    private val choosing: () -> Boolean,
+    private val picking: (Boolean) -> Unit,
+) {
+    private var current: SystemAction? = null
+    private var awaitingFocus: CompletableDeferred<Unit>? = null
+    val busy get() = current != null
+
+    fun revoke(requestId: String? = null): Boolean {
+        val action = current ?: return false
+        return action.revoke(requestId ?: action.id)
+    }
+
+    fun focus(focused: Boolean) {
+        if (focused) awaitingFocus?.complete(Unit) else current?.loseForeground()
+    }
+
+    private fun available() = activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+        !activity.isFinishing && !activity.isDestroyed &&
+        !activity.getSystemService(KeyguardManager::class.java).isKeyguardLocked
+
+    suspend fun run(action: SystemAction, handoff: () -> Unit): JSONObject = coroutineScope {
+        if (busy || choosing()) throw IOException("已有系统操作等待确认")
+        if (!available() || !activity.hasWindowFocus()) throw IOException("请在应用前台确认操作")
+        current = action
+        val work = launch {
+            try {
+                confirm(action)
+                if (!action.active || !available() || !activity.hasWindowFocus()) {
+                    action.revoke(action.id)
+                    return@launch
+                }
+                handoff()
+                if (action.kind == "open") {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(action.value))
+                    if (intent.scheme == "https") intent.addCategory(Intent.CATEGORY_BROWSABLE)
+                    action.dispatch { activity.startActivity(intent) }
+                    action.finish("launched")
+                } else {
+                    picking(true)
+                    try {
+                        val intent = if (action.kind == "shareFile") chooseFile(action) else {
+                            Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, action.value)
+                        }
+                        if (intent == null) action.finish("cancelled") else share(action, intent)
+                    } finally {
+                        picking(false)
+                    }
+                }
+            } catch (error: ActivityNotFoundException) {
+                throw IOException("没有支持此操作的应用", error)
+            } catch (error: SecurityException) {
+                throw IOException("系统拒绝了此操作", error)
+            }
+        }
+        try {
+            action.reply()
+        } finally {
+            work.cancel()
+            current = null
+        }
+    }
+
+    /** 在主窗口内确认，不以新窗口夺取通话焦点；接管栏在确认界面上方仍可操作。 */
+    private suspend fun confirm(action: SystemAction) {
+        val root = activity.findViewById<FrameLayout>(R.id.root)
+        val padding = (activity.resources.displayMetrics.density * 20).toInt()
+        val prompt = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            isClickable = true
+            setBackgroundResource(R.color.surface)
+            setPadding(padding, padding * 4, padding, padding)
+            addView(ScrollView(activity).apply {
+                addView(TextView(activity).apply {
+                    text = action.prompt
+                    setTextColor(activity.getColor(R.color.on_surface))
+                    textSize = 16f
+                })
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            addView(LinearLayout(activity).apply {
+                gravity = Gravity.END
+                for ((label, allow) in listOf("取消" to false, "继续" to true)) {
+                    addView(Button(activity).apply {
+                        text = label
+                        filterTouchesWhenObscured = true
+                        setOnClickListener { if (allow) action.approve() else action.finish("cancelled") }
+                    })
+                }
+            })
+        }
+        val back = object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                action.finish("cancelled")
+            }
+        }
+        activity.onBackPressedDispatcher.addCallback(back)
+        root.addView(prompt)
+        try {
+            action.awaitApproval()
+        } finally {
+            back.remove()
+            root.removeView(prompt)
+        }
+    }
+
+    /** 只转交本次系统选择器授权的真实内容，接收方仅取得临时读取许可。 */
+    private suspend fun chooseFile(action: SystemAction): Intent? {
+        val answer = CompletableDeferred<Uri?>()
+        val picker = activity.activityResultRegistry.register(
+            UUID.randomUUID().toString(), ActivityResultContracts.OpenDocument(),
+        ) { if (action.pickerReturned()) answer.complete(it) }
+        val uri = try {
+            if (!action.beginPicker()) return null
+            picker.launch(arrayOf("*/*"))
+            answer.await() ?: return null
+        } finally {
+            picker.unregister()
+        }
+        if (uri.scheme != "content" || uri.authority.isNullOrEmpty()) throw IOException("文件地址无效")
+        // 系统可能先交回 URI，后恢复窗口焦点。期间若再次离开，本次请求已经撤销。
+        activity.lifecycle.withResumed { }
+        if (!activity.hasWindowFocus()) {
+            val ready = CompletableDeferred<Unit>()
+            awaitingFocus = ready
+            try {
+                ready.await()
+            } finally {
+                awaitingFocus = null
+            }
+        }
+        if (!action.active || !available() || !activity.hasWindowFocus()) {
+            action.revoke(action.id)
+            return null
+        }
+        val type = withContext(Dispatchers.IO) {
+            val resolver = activity.contentResolver
+            val descriptor = resolver.openFileDescriptor(uri, "r") ?: throw IOException("无法读取所选文件")
+            descriptor.use { resolver.getType(uri) ?: "application/octet-stream" }
+        }
+        return Intent(Intent.ACTION_SEND).setType(type).putExtra(Intent.EXTRA_STREAM, uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).apply { clipData = ClipData.newRawUri(null, uri) }
+    }
+
+    /** 只有系统选择回调能证明已选择接收应用，选择窗口关闭不能证明对方已收到或保存。 */
+    private suspend fun share(action: SystemAction, send: Intent) {
+        val key = "${activity.packageName}.SHARE.${UUID.randomUUID()}"
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action != key || !action.active) return
+                val selected = if (Build.VERSION.SDK_INT >= 35) {
+                    IntentCompat.getParcelableExtra(intent, Intent.EXTRA_CHOOSER_RESULT, ChooserResult::class.java)
+                        ?.selectedComponent
+                } else {
+                    IntentCompat.getParcelableExtra(intent, Intent.EXTRA_CHOSEN_COMPONENT, ComponentName::class.java)
+                }
+                action.finish(if (selected != null) "selected" else "unknown")
+            }
+        }
+        val flags = PendingIntent.FLAG_ONE_SHOT or
+            if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+        val callback = PendingIntent.getBroadcast(activity, 0, Intent(key).setPackage(activity.packageName), flags)
+        val chooser = activity.activityResultRegistry.register(key, ActivityResultContracts.StartActivityForResult()) {
+            action.finish("unknown")
+        }
+        ContextCompat.registerReceiver(activity, receiver, IntentFilter(key), ContextCompat.RECEIVER_NOT_EXPORTED)
+        try {
+            if (!available() || !activity.hasWindowFocus()) action.revoke(action.id)
+            else action.dispatch { chooser.launch(Intent.createChooser(send, null, callback.intentSender)) }
+            action.reply()
+        } finally {
+            callback.cancel()
+            chooser.unregister()
+            activity.unregisterReceiver(receiver)
+        }
     }
 }

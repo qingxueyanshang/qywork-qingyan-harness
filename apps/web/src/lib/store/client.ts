@@ -21,7 +21,7 @@ function wired(): ClientOptions {
 }
 
 const options: ClientOptions = {
-  onEvent: (frame) => wired().onEvent(frame),
+  onEvent: (frame, replay) => wired().onEvent(frame, replay),
   onState: (s, detail) => wired().onState(s, detail),
   onResync: () => wired().onResync(),
   onStreamChanged: () => wired().onStreamChanged(),

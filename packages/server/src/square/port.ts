@@ -7,6 +7,7 @@
 import type { SquareMineItem } from '@qywork/core'
 import type { SquarePort } from '@qywork/tools'
 import { CloudAccountError } from '../cloud/account.ts'
+import { canPublish } from './install.ts'
 import { type PublishContext, publishToSquare } from './publish.ts'
 
 /** 执行一次云端调用；云端有答复的失败改为以该答复的说明抛出。 */
@@ -21,7 +22,10 @@ async function cloudCall<T>(fn: () => Promise<T>): Promise<T> {
 
 export function squarePort(ctx: PublishContext): SquarePort {
   return {
-    publish: (input) => cloudCall(() => publishToSquare(input, ctx)),
+    async publish(input) {
+      if (!canPublish(input.source, false)) return { ok: false, error: '当前设备不支持此操作' }
+      return cloudCall(() => publishToSquare(input, ctx))
+    },
     mine: () => cloudCall(() => ctx.account.call<SquareMineItem[]>('/v1/square/mine')),
     remove: async (id) => {
       await cloudCall(() =>

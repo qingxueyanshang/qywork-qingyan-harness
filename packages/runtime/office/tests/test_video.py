@@ -4,6 +4,7 @@
 """
 
 import json
+import struct
 import unittest
 
 from PIL import Image
@@ -184,6 +185,46 @@ class FramesActionTest(unittest.TestCase):
 
 
 class GrabTest(unittest.TestCase):
+    def test_display_rotation_applied_once_to_png_preview_and_samples(self):
+        import av
+
+        with TempDir() as d:
+            path = d / "marked.mp4"
+            image = Image.new("RGB", (160, 96), "black")
+            image.paste("white", (0, 0, 40, 24))
+            with av.open(str(path), "w") as container:
+                stream = container.add_stream("mpeg4", rate=10)
+                stream.width, stream.height = image.size
+                stream.pix_fmt = "yuv420p"
+                for packet in stream.encode(av.VideoFrame.from_image(image)) + stream.encode():
+                    container.mux(packet)
+
+            # 同一编码帧只改变 MP4 轨道的显示矩阵。左上角白块区分正反方向及重复旋转。
+            data = bytearray(path.read_bytes())
+            header = data.index(b"tkhd") + 4
+            matrix = header + (52 if data[header] == 1 else 40)
+            for angle, cosine, sine, corner in [(0, 1, 0, 0), (90, 0, 1, 3),
+                                                (-90, 0, -1, 1), (180, -1, 0, 2)]:
+                a, b = cosine << 16, sine << 16
+                struct.pack_into(">9i", data, matrix, a, -b, 0, b, a, 0, 0, 0, 1 << 30)
+                path.write_bytes(data)
+                full = (96, 160) if sine else (160, 96)
+                small = tuple(side // 2 for side in full)
+                png = video.grab(path, d / "frame.png", 0)
+                jpeg = video.grab(path, d / "preview.jpg", 0, max_edge=80)
+                sample = video.sample(path, d / "frames", max_frames=1, max_edge=80)
+                frame = sample["frames"][0]
+                for file, info, size in [(d / "frame.png", png, full), (d / "preview.jpg", jpeg, small),
+                                         (frame["path"], frame, small)]:
+                    with self.subTest(angle=angle, file=str(file)), Image.open(file) as img:
+                        self.assertEqual(img.size, size)
+                        self.assertEqual((info["width"], info["height"]), size)
+                        x, y = img.width - 6, img.height - 6
+                        corners = [(5, 5), (x, 5), (x, y), (5, y)]
+                        self.assertEqual([i for i, p in enumerate(corners) if img.getpixel(p)[0] > 128], [corner])
+                with self.subTest(angle=angle, source=True):
+                    self.assertEqual((sample["width"], sample["height"]), full)
+
     def test_frame_at_time_is_full_size_png(self):
         with TempDir() as d:
             make_clip(d / "c.mp4", size=(320, 240))

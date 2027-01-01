@@ -1,4 +1,6 @@
 /** 工具调用与待办状态的周期指纹。连续重复由核心包统一判定。 */
+import { wyhash } from '@qywork/ai/text'
+
 /** 稳定序列化：对象键排序，保证相同内容得到相同字符串。 */
 function stable(value: unknown): string {
   if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null'
@@ -14,7 +16,7 @@ function stable(value: unknown): string {
  * 非加密哈希，不承担安全语义。
  */
 function digest(payload: string): string {
-  return Bun.hash(payload).toString(36)
+  return wyhash(payload).toString(36)
 }
 
 export function rejectedArguments(outcome: {

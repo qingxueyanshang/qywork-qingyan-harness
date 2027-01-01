@@ -138,6 +138,27 @@ test('删除通知先于旧列表响应时保留当前会话，删除当前会�
   expect(reads).toBe(1)
 })
 
+test('连续切换均失败时恢复已确认项目，较早的失败不覆盖后一次选择', async () => {
+  const first = Promise.withResolvers<never>()
+  const last = Promise.withResolvers<never>()
+  const requests = [first, last]
+  response = (path) => {
+    if (path === '/api/workspaces') return requests.shift()!.promise
+    if (path === '/api/conversations') return { conversations: [summary('cv_wrong')], seq: 1 }
+    return page(1, 1)
+  }
+  const openingB = store.activateWorkspace({ id: 'ws_b', rootPath: 'C:/b', name: '乙' })
+  const openingC = store.activateWorkspace({ id: 'ws_c', rootPath: 'C:/c', name: '丙' })
+  last.reject(new Error('丙已离线'))
+  await expect(openingC).rejects.toThrow('丙已离线')
+  first.reject(new Error('乙已离线'))
+  const late = await openingB.catch((error: unknown) => error)
+  expect(store.workspace()).toEqual(ws)
+  expect(late).toBeUndefined()
+  expect(state.activeConversation).toBe(id)
+  expect(state.conversations.map((c) => String(c.id))).toEqual([id, 'cv_b'])
+})
+
 test('切换项目失败时仍应用原项目期间的归档和新建通知', async () => {
   const pending = Promise.withResolvers<never>()
   response = (path) => (path.includes('/history') ? page(1, 1) : pending.promise)

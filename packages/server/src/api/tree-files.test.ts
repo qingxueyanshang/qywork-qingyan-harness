@@ -10,6 +10,7 @@ import {
   rename,
   rm,
   stat,
+  utimes,
   writeFile,
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -45,6 +46,7 @@ let transfer: string
 let remote: boolean
 let revoked: boolean
 let duplicate: boolean
+let beforeRead: ((abs: string, offset: number) => Promise<void>) | undefined
 const reads: { offset: number; length: number }[] = []
 
 async function entry(abs: string) {
@@ -92,6 +94,7 @@ async function host(url: unknown, init?: RequestInit) {
       expect(req.file).toMatch(/^[a-f0-9-]{36}$/)
       const file = join(transfer, req.file)
       if (req.op === 'read') {
+        await beforeRead?.(abs, req.offset ?? 0)
         const bytes = await readFile(abs)
         const offset = req.offset ?? 0
         const length = req.length ?? bytes.length
@@ -125,6 +128,7 @@ beforeEach(async () => {
   remote = false
   revoked = false
   duplicate = false
+  beforeRead = undefined
   reads.length = 0
   a = upsertWorkspace(store, treeFs.root(id), '项目')
   b = upsertWorkspace(store, treeFs.root(otherId), '项目')
@@ -453,6 +457,28 @@ test('下载按字节范围读取，完整下载按段交接，所有请求均�
     { offset: size - 31, length: 31 },
   ])
 }, 30_000)
+
+for (const from of ['原件', '会话中的原件引用']) {
+  test(`${from}分段交接期间发生等长外部修改，不拼接两份内容`, async () => {
+    remote = true
+    const path = '版本.mp4'
+    const size = 4 * 1024 * 1024 + 3
+    const cid = createConversation(store, { workspaceId: a.id, provider: 'p', model: 'm' }).id
+    await writeFile(join(original, path), Buffer.alloc(size, 1))
+    beforeRead = async (abs, offset) => {
+      if (!offset) return
+      await writeFile(abs, Buffer.alloc(size, 2))
+      await utimes(abs, 1, 1)
+    }
+    const response =
+      from === '原件'
+        ? await get('raw', path)
+        : await call(`/api/attachments/raw?ws=${a.id}&conversation=${cid}&path=${path}&download=1`)
+    await expect(response.arrayBuffer().then((bytes) => bytes.byteLength)).rejects.toThrow()
+    expect(reads.map((r) => r.offset)).toEqual([0, size - 3])
+    expect((await readFile(join(original, path))).every((b) => b === 2)).toBe(true)
+  })
+}
 
 test('原件在分段传输中撤权或取消时停止交接，不按成功的空文件处理', async () => {
   const path = '影片.mp4'

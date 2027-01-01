@@ -8,23 +8,16 @@ import type {
 } from '@qywork/agent'
 import { assembleMessages, mediaCapabilitiesOf, runDensity } from '@qywork/agent'
 import type { LlmAdapter, WireMessage } from '@qywork/ai'
-import {
-  diagnosticEndpoint,
-  estimateMessages,
-  reasoningReplay,
-  wirePrefixRouteKey,
-} from '@qywork/ai'
+import { diagnosticEndpoint, estimateMessages, reasoningReplay } from '@qywork/ai'
 import type { Attachment, ConversationId, MessageId } from '@qywork/core'
-import { envelopeHeadTokens } from '@qywork/core'
 import {
-  getRun,
   latestMediaRecovery,
   latestSentProviderRequest,
   replaceSkillMarker,
   type Store,
 } from '@qywork/store'
 import { CloudSkillPort, replaySkillText } from '@qywork/tools'
-import { anchorUsage, contextBasis } from '../../context-panel.ts'
+import { resumeHistory } from '../../mobile/resume.ts'
 import { buildHistory } from '../../transcript.ts'
 import { withAttachments } from '../attachments.ts'
 import type { SessionState } from '../types.ts'
@@ -161,57 +154,8 @@ export async function buildRunHistory(session: SessionState, ask: AskState): Pro
     resolvedTarget?.provider ?? '',
   )
 
-  /*
-   * 与面板共用账本基准：当前投影的真值回执，或压缩后的派生估算。
-   *
-   * 覆盖边界取该回执所属 run 的消息高水位：其后的历史消息未计入锚点。
-   * 压缩会使此前的真值失效；首个有效新回执到达前按 manifest 的估算推进。
-   * 没有可用基准时，loop 回退到本地估算并标记 `estimated`。
-   *
-   * 真值锚点属于「接口 × 协议 × 模型」这一路线，不只属于模型名。
-   * 同一 model id 配置在两个第三方接口上时，usage 统计口径与实际 tokenizer 都可能不同；
-   * 只有完整路线匹配的数据才可复用。迁移前缺少接口或协议的旧行仍保留用于诊断，
-   * 但不能参与当前上下文的裁决。
-   */
-  const {
-    sent: latestSent,
-    anchored,
-    compacted,
-    pendingFirstAfterCompaction,
-  } = contextBasis(store, conversationId, {
-    id: adapter.spec.id,
-    contextWindow: adapter.spec.contextWindow,
-    providerName: resolvedTarget?.provider ?? '',
-    providerKind: adapter.kind,
-  })
-  const anchorRun = anchored ? getRun(store, anchored.runId) : null
-  const anchor = anchored
-    ? {
-        ...anchorUsage(anchored),
-        throughMessageId: anchorRun?.messageIdUpperBound ?? null,
-        model: anchored.model,
-        headTokens: envelopeHeadTokens(anchored.sentCategories),
-        // 指纹不匹配时由 loop 替换头部（切换模型时才失效）：只有装配完成后才能确定本轮的信封。
-        envelopeFingerprint: anchored.cacheRouteFingerprint,
-        measured: anchored.measuredInputTokens,
-      }
-    : null
-  const previousWirePrefix = latestSent?.diagnostic?.prefix
-    ? {
-        requestId: latestSent.id,
-        routeKey: wirePrefixRouteKey(
-          latestSent.providerName,
-          latestSent.providerKind,
-          latestSent.model,
-        ),
-        fingerprint: latestSent.diagnostic.prefix.fingerprint,
-      }
-    : null
   return {
     ...inputs,
-    compacted,
-    pendingFirstAfterCompaction,
-    anchor,
-    previousWirePrefix,
+    ...resumeHistory(store, conversationId, adapter, resolvedTarget?.provider ?? ''),
   }
 }

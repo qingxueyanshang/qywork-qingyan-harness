@@ -340,6 +340,7 @@ export function meetsRuntimeFloor(version: string, floor = MIN_CHROMIUM_MAJOR): 
 
 /** 动作期间截获的选择文件请求：页面中承载它的文件输入框，以及能否多选。 */
 interface FileChooser {
+  docToken: string
   backendNodeId: number
   multiple: boolean
 }
@@ -1311,7 +1312,11 @@ export class BrowserCoordinator {
       if (event.method === 'Page.fileChooserOpened') {
         const node = Number(event.params.backendNodeId)
         if (Number.isFinite(node)) {
-          chosen.push({ backendNodeId: node, multiple: event.params.mode === 'selectMultiple' })
+          chosen.push({
+            docToken: record.docToken,
+            backendNodeId: node,
+            multiple: event.params.mode === 'selectMultiple',
+          })
         }
       }
       if (event.method === 'Page.javascriptDialogOpening') {
@@ -1474,12 +1479,20 @@ export class BrowserCoordinator {
     if (!chooser.multiple && input.paths.length > 1) {
       throw new BrowserArgumentError('该选择文件请求只接受一个文件')
     }
+    // 网页自行导航不经过 navigate。文件只能交给原文档尚未被替换的选择请求。
+    const doc = await readDocument(page)
+    if (control.choosers.get(page.tabId) !== chooser || !this.#alive(control)) {
+      throw new BrowserStaleRefError('选择文件请求已失效，请重新选择')
+    }
+    control.choosers.delete(page.tabId)
+    if (doc.token !== chooser.docToken) {
+      throw new BrowserStaleRefError('页面已更换文档，请重新选择文件')
+    }
     await page.client.send(
       'DOM.setFileInputFiles',
       { files: input.paths, backendNodeId: chooser.backendNodeId },
       { sessionId: page.sessionId },
     )
-    control.choosers.delete(page.tabId)
     return { files: input.paths }
   }
 

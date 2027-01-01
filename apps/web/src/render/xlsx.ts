@@ -23,7 +23,7 @@ import {
   substituteFont,
 } from '@qywork/ooxml/xlsx'
 import { xlsxBoundary } from '../components/office/boundary.ts'
-import { hostFont } from './fonts.ts'
+import { hostFamilies, hostFont } from './fonts.ts'
 import {
   boundaryList,
   createCanvas,
@@ -122,8 +122,9 @@ export async function renderXlsx(bytes: Uint8Array<ArrayBuffer>, emit: Emit): Pr
   const parsed = await parseXlsx(bytes)
   if (!parsed.ok) throw new Error(`无法解析：${parsed.failure.kind}`)
   const workbook = parsed.value
-  const fallbacks = fallbackFonts(workbook)
+  const fallbacks = fallbackFonts(workbook, await hostFamilies())
   const faces = await loadFonts([...new Set([...workbook.fontNames, ...fallbacks])])
+  if (!faces.length) throw new Error('主机上没有可用于排版的字体')
   const fonts = new FontSet(faces, fallbacks)
   const missingFonts = workbook.fontNames.filter((name) => !faces.some((f) => f.family === name))
   const sheets: SheetOut[] = []

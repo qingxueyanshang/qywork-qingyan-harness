@@ -36,7 +36,8 @@ export function squareAvailable(): boolean {
 /** 浏览不依赖本机程序。安装、卸载及发布需要执行端支持对应条目。 */
 export function squareActionAvailable(kind: SquareKind): boolean {
   if (!squareSupported()) return false
-  if (kind === 'plugin' || kind === 'mcp') return targetFeatures().extensions
+  if (kind === 'plugin') return targetFeatures().extensions
+  if (kind === 'mcp') return targetFeatures().mcpHttp && targetFeatures().mcpStdio
   if (kind === 'pet') return targetFeatures().pet
   return true
 }

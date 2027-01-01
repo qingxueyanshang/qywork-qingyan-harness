@@ -5,8 +5,7 @@
  * 「工作区相对 HEAD 有什么差别」，而界面上没有任何一处需要该信息。
  * 「该会话修改了哪些文件」由 step 账本回答（`apps/web` 的 `ChangeRecord`）。
  *
- * 直接以子进程调用 `git`，不使用 isomorphic-git：git 本身才是权威实现，
- * 任何 JS 重新实现在 worktree、submodule、稀疏检出、LFS、hooks 上都会存在差异。
+ * 电脑使用本机 Git；只读设备限于项目根目录内的普通仓库，不启动子进程。
  *
  * 加 `--no-optional-locks`：该命令会周期性刷新，不能因读取状态而占用
  * index.lock，否则用户在终端中执行 `git commit` 会随机失败。
@@ -14,7 +13,13 @@
 
 import { deviceFeatures } from '@qywork/core'
 import { collectSecrets, type QyConfig } from '@qywork/runtime'
-import { collectProcess, type ProcessLike, scrubbedEnv, spawnGuarded } from '@qywork/tools'
+import {
+  collectProcess,
+  type ProcessLike,
+  readGitBranches,
+  scrubbedEnv,
+  spawnGuarded,
+} from '@qywork/tools'
 
 /**
  * 本进程启动 git 所用的环境：与 `run_command` 相同的凭证剥离。`git switch` 执行仓库中的钩子，
@@ -79,6 +84,10 @@ async function git(
  * 「(detached)」并不能让用户执行任何操作。
  */
 export async function currentBranch(cwd: string, config: QyConfig): Promise<string | null> {
+  if (deviceFeatures(process.platform).gitRead) {
+    const refs = await readGitBranches(cwd, undefined, true).catch(() => [])
+    return refs.find((b) => b.current)?.name ?? null
+  }
   const r = await git(cwd, ['branch', '--show-current'], config)
   if (!r.ok) return null
   const name = r.out.trim()
@@ -105,6 +114,7 @@ export interface Branch {
 
 /** 本地分支清单，不含远程分支：切换到远程分支需要先创建本地跟踪分支，不属于本函数的范围。 */
 export async function branches(cwd: string, config: QyConfig): Promise<Branch[]> {
+  if (deviceFeatures(process.platform).gitRead) return readGitBranches(cwd)
   const r = await git(
     cwd,
     ['for-each-ref', '--format=%(HEAD)%09%(refname:short)', 'refs/heads'],
@@ -139,6 +149,7 @@ export async function switchTo(
   name: string,
   config: QyConfig,
 ): Promise<{ ok: boolean; message: string }> {
+  if (!deviceFeatures(process.platform).git) return { ok: false, message: '当前设备不支持切换分支' }
   if (!(await branches(cwd, config)).some((b) => b.name === name)) {
     return { ok: false, message: `本地分支不存在：${name}` }
   }

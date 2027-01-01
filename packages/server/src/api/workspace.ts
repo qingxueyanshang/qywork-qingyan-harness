@@ -473,14 +473,21 @@ export const handleWorkspaceApi: ApiHandler = async (url, req, d) => {
    */
   if (p === '/api/tools') {
     const { ToolRegistry } = await import('@qywork/agent')
-    const { registerToolCatalog } = await import('@qywork/tools')
+    const { androidTimelineAvailable, registerToolCatalog } = await import('@qywork/tools')
     const { acquireExtensions, releaseExtensions, pluginToolPrefix, toolNamePrefix } = await import(
       '@qywork/runtime'
     )
 
     const registry = new ToolRegistry()
     // 设置页列出各通道的完整工具目录；会话实际可用的工具仍由端口与配置决定。
-    registerToolCatalog(registry, MEDIA_OUTPUTS)
+    registerToolCatalog(registry, MEDIA_OUTPUTS, {
+      python: d.remoteClient === false && !d.renderRequest && !!d.pythonTerminal,
+      browser: !d.remoteClient && d.mobileBrowser?.capability().connected === true,
+      render:
+        !d.remoteClient && d.config.officeEnabled !== false && !!(await d.mobileRenderer?.port()),
+      timeline:
+        !d.remoteClient && process.platform === 'android' && (await androidTimelineAvailable()),
+    })
     const rows = registry.list().map((s) => toolRow(s, 'builtin'))
 
     const ext = await acquireExtensions(d.workspaceRoot)

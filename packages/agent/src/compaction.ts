@@ -32,7 +32,7 @@ import type {
   WireMessage,
   WireToolCall,
 } from '@qywork/ai'
-import { estimateMessages, estimateText, ProviderError } from '@qywork/ai'
+import { estimateMessages, estimateText, ProviderError } from '@qywork/ai/text'
 import type {
   ActionKind,
   CompactionCut,
@@ -45,6 +45,7 @@ import type {
   ToolCategory,
 } from '@qywork/core'
 import { FILE_TARGET_CATEGORIES } from '@qywork/core'
+import { digestText } from '#loop-host'
 import { fitSummaryDraft } from './bounded-summary.ts'
 import type { SinkPort } from './registry.ts'
 
@@ -1278,7 +1279,7 @@ function readProgressLine(p: FileReadProgress): string {
 /** 动作在事实清单中的名称：工具名加目标。未解决项按该名称逐字匹配核销。 */
 function actionLabel(a: CompactionAction): string {
   if (a.tool === 'run_command' && a.target && a.target.length > EXCERPT)
-    return `${a.tool} #${new Bun.CryptoHasher('sha256').update(a.target).digest('hex')}`
+    return `${a.tool} #${digestText(a.target)}`
   return `${a.tool}${a.target ? ` ${a.target}` : ''}`
 }
 

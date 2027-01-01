@@ -149,16 +149,3 @@ export function failureText(failure: { readonly kind: OpcFailure['kind'] }): str
       return '文件已损坏'
   }
 }
-
-/** 能力边界一行：按 `labels` 的顺序列出计数大于 0 的种类；都为 0 时为 `null`。 */
-export function boundaryText<K extends string>(
-  counts: Partial<Record<K, number>>,
-  labels: Readonly<Record<K, string>>,
-): string | null {
-  const parts: string[] = []
-  for (const [kind, label] of Object.entries(labels) as [K, string][]) {
-    const n = counts[kind] ?? 0
-    if (n > 0) parts.push(`${label} ${n}`)
-  }
-  return parts.length > 0 ? `未显示：${parts.join('、')}` : null
-}

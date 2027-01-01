@@ -1,22 +1,36 @@
 package dev.qywork.android
 
+import android.app.AlertDialog
 import android.content.Context
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import android.os.Process
+import android.view.ViewGroup
+import android.widget.TextView
+import androidx.core.view.children
+import androidx.core.view.descendants
+import androidx.lifecycle.Lifecycle
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** 覆盖依赖系统实现的部分：SecretVault、HostSocket、PagePolicy、PageBridge.surfaceColor 与 Engine.pidOf。 */
+/** 覆盖依赖系统实现的部分：SecretVault、HostSocket、PagePolicy、PageBridge.surfaceColor、系统动作撤销与 Engine.pidOf。 */
 @RunWith(AndroidJUnit4::class)
 class HostDeviceTest {
     private val context: Context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -105,6 +119,57 @@ class HostDeviceTest {
         assertEquals(Navigation.BLOCKED, decide("javascript:alert(1)"))
         assertEquals(Navigation.EXTERNAL, decide("https://example.com/"))
         assertEquals(Navigation.EXTERNAL, decide("http://127.0.0.1:4321@example.com/"))
+    }
+
+    /** 只在隔离应用中等待桥返回。确认页不按继续，不打开分享面板。 */
+    @Test
+    fun systemActionLosesFocusBeforeApproval() {
+        assumeTrue(context.packageName.endsWith(".lab"))
+        val intent = checkNotNull(context.packageManager.getLaunchIntentForPackage(context.packageName))
+        ActivityScenario.launch<MainActivity>(intent).use { scenario ->
+            lateinit var activity: MainActivity
+            scenario.onActivity { activity = it }
+            fun root() = activity.findViewById<ViewGroup>(R.id.root)
+            fun page() = root().children.filterIsInstance<PageView>().singleOrNull()
+            fun confirming() = root().descendants.filterIsInstance<TextView>().any { it.text == "选择文件并分享？" }
+            suspend fun await(condition: () -> Boolean) = withContext(Dispatchers.Main) {
+                withTimeout(30_000) { while (!condition()) delay(30) }
+            }
+            suspend fun evaluate(script: String): String {
+                val value = CompletableDeferred<String>()
+                withContext(Dispatchers.Main) { checkNotNull(page()).evaluateJavascript(script) { value.complete(it) } }
+                return withTimeout(5_000) { value.await() }
+            }
+            runBlocking {
+                for (id in listOf("blur", "pause")) {
+                    await { activity.hasWindowFocus() && page()?.progress == 100 && page()?.url != null }
+                    assertEquals("true", evaluate("typeof window.__QYWORK_ANDROID_ACTION__ === 'function'"))
+                    evaluate("""
+                        window.labShare = 'pending';
+                        window.__QYWORK_ANDROID_ACTION__({action:'shareFile', requestId:'$id'})
+                          .then(reply => window.labShare = reply.requestId + ':' + reply.status);
+                    """.trimIndent())
+                    await { confirming() }
+                    if (id == "blur") {
+                        val overlay = withContext(Dispatchers.Main) { AlertDialog.Builder(activity).setTitle("失焦测试").show() }
+                        try {
+                            await { !activity.hasWindowFocus() && !confirming() }
+                        } finally {
+                            withContext(Dispatchers.Main) { overlay.dismiss() }
+                        }
+                    } else {
+                        scenario.moveToState(Lifecycle.State.STARTED)
+                        withContext(Dispatchers.Main) { assertFalse(confirming()) }
+                        scenario.moveToState(Lifecycle.State.RESUMED)
+                    }
+                    await { activity.hasWindowFocus() }
+                    withTimeout(5_000) { while (evaluate("window.labShare") == "\"pending\"") delay(30) }
+                    assertEquals("\"$id:revoked\"", evaluate("window.labShare"))
+                    withContext(Dispatchers.Main) { assertFalse(confirming()) }
+                }
+                evaluate("delete window.labShare")
+            }
+        }
     }
 
     @Test

@@ -29,6 +29,7 @@ import {
   fontSmoothing,
   handleFontsApi,
   hostFaces,
+  readFileFaces,
   readSmoothingParameters,
   registeredFonts,
 } from './fonts.ts'
@@ -55,6 +56,45 @@ describe('字体目录', () => {
     expect(userFontDir('win32', {}, 'C:\\Users\\u')).toBeNull()
     expect(userFontDir('darwin', {}, '/Users/u')).toBe('/Users/u/Library/Fonts')
     expect(userFontDir('linux', {}, '/home/u')).toBe('/home/u/.local/share/fonts')
+  })
+
+  test('合集的后续表目录位于字形数据之后时，按文件内偏移取得每个字体', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'font-offset-'))
+    const path = join(dir, 'sample.ttc')
+    const data = Buffer.alloc(100_000)
+    data.write('ttcf')
+    data.writeUInt32BE(0x10000, 4)
+    data.writeUInt32BE(2, 8)
+    for (const [i, at] of [32, 96_000].entries()) {
+      data.writeUInt32BE(at, 12 + i * 4)
+      data.writeUInt32BE(0x10000, at)
+      data.writeUInt16BE(2, at + 4)
+      data.write('head', at + 12)
+      data.writeUInt32BE(128, at + 20)
+      data.writeUInt32BE(54, at + 24)
+      data.write('name', at + 28)
+      data.writeUInt32BE(200 + i * 20, at + 36)
+      data.writeUInt32BE(20, at + 40)
+      Buffer.from([0, 0, 0, 1, 0, 18, 0, 3, 0, 1, 4, 9, 0, 1, 0, 2, 0, 0, 0, 65 + i]).copy(
+        data,
+        200 + i * 20,
+      )
+    }
+    data.writeUInt32BE(0x5f0f3cf5, 128 + 12)
+    data.writeUInt16BE(1000, 128 + 18)
+    try {
+      await writeFile(path, data)
+      expect((await readFileFaces(path)).map((face) => face.local)).toEqual(['A', 'B'])
+      await writeFile(path, data.subarray(0, 96008))
+      await expect(readFileFaces(path)).rejects.toThrow('表目录')
+    } finally {
+      await rm(dir, { recursive: true })
+    }
+  })
+
+  test('安卓只扫描系统字体目录，不使用 Linux 的用户目录', () => {
+    expect(fontRoots('android', {}, '/data/app')).toEqual(['/system/fonts', '/product/fonts'])
+    expect(userFontDir('android', {}, '/data/app')).toBeNull()
   })
 
   test('macOS 与 Linux 为系统目录与用户主目录下的字体目录', () => {

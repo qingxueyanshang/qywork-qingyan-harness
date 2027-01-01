@@ -103,15 +103,18 @@ export const handleAppearanceApi: ApiHandler = async (url, req, d) => {
   }
 
   const mobile = p.startsWith('/api/personalization/pet') ? d.cloud?.pets.mobile() : null
+  const sameLibrary = () => mobile === d.cloud?.pets.mobile()
+  const changedLibrary = () => json({ error: '账号已变更' }, 401)
+  const petReply = (value: unknown) => (sameLibrary() ? json(value) : changedLibrary())
   if (p === '/api/personalization/pet/options') {
     if (req.method !== 'GET') return json({ error: '只允许读取宠物选项' }, 405)
-    if (mobile) return json({ pets: await mobile.options() })
+    if (mobile) return petReply({ pets: await mobile.options() })
     const { pets } = await listPets()
-    return json({ pets: pets.map(({ id, pack }) => ({ id, name: pack.name })) })
+    return petReply({ pets: pets.map(({ id, pack }) => ({ id, name: pack.name })) })
   }
   if (p === '/api/personalization/pet') {
     const selected = () => (mobile ? mobile.selected() : selectedPet())
-    if (req.method === 'GET') return json((await selected()) ?? null)
+    if (req.method === 'GET') return petReply((await selected()) ?? null)
     if (req.method !== 'PUT') return json({ error: '只允许读取或选择宠物' }, 405)
     const body = (await req.json().catch(() => null)) as {
       id?: unknown
@@ -121,14 +124,15 @@ export const handleAppearanceApi: ApiHandler = async (url, req, d) => {
     const id = body?.id
     if (id !== null && typeof id !== 'string') return json({ error: '请选择宠物' }, 422)
     const current = await selected()
-    if (body?.initialize && current !== undefined) return json(current)
+    if (body?.initialize && current !== undefined) return petReply(current)
     const entry = id === null ? null : mobile ? await mobile.read(id) : await readPet(id)
     if (id !== null && !entry && !body?.initialize) return json({ error: '宠物不存在' }, 404)
+    if (!sameLibrary()) return changedLibrary()
     if (mobile) {
-      if (mobile !== d.cloud?.pets.mobile()) return json({ error: '账号已变更' }, 401)
-      d.cloud.pets.cancel()
+      d.cloud?.pets.cancel()
       await mobile.select(entry?.id ?? null)
     } else await selectPet(entry?.id ?? null)
+    if (!sameLibrary()) return changedLibrary()
     const changed = entry ?? current
     if (changed) announcePet(d.bus, changed.id, false)
     return json(entry)
@@ -157,7 +161,7 @@ export const handleAppearanceApi: ApiHandler = async (url, req, d) => {
     if (petFile[1] === 'personalization/pet') {
       if (mobile) {
         const frame = await mobile.frame(id, name)
-        if (!frame || mobile !== d.cloud?.pets.mobile()) return json({ error: '图片不存在' }, 404)
+        if (!frame || !sameLibrary()) return json({ error: '图片不存在' }, 404)
         return new Response(frame, {
           headers: {
             'cache-control': 'no-store',

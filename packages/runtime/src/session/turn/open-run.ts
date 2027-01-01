@@ -5,26 +5,32 @@ import {
   appendMessage,
   createRun,
   markRunRunning,
+  type Store,
   setConversationTitle,
   touchRun,
-} from '@qywork/store'
+} from '@qywork/store/mobile'
 import type { AskOptions, SessionState } from '../types.ts'
 import type { AskState, TurnPlan } from './state.ts'
 
-export function openRun(
-  session: SessionState,
-  plan: TurnPlan,
+export function openRunRecord(
+  store: Store,
+  workspaceId: string,
+  plan: Pick<
+    TurnPlan,
+    'contextSnapshot' | 'conversation' | 'conversationId' | 'model' | 'startedAt'
+  > & {
+    resolvedTarget: { provider: string } | undefined
+  },
   prompt: string,
   options: AskOptions | undefined,
-): AskState {
-  const { store } = session.opts
+) {
   const { contextSnapshot, conversation, conversationId, model, resolvedTarget, startedAt } = plan
   /*
    * 追加用户消息、生成标题、创建轮次、标记 running 在同一个写事务中完成。`createRun` 发现该会话被
    * 另一个进程占用时抛出 `ConversationBusyError`，整个事务回滚：被拒绝的消息不写入数据库，
    * 不留下没有回答的用户消息。
    */
-  const run = store.tx(() => {
+  return store.tx(() => {
     const userMessageId = appendMessage(store, {
       conversationId,
       role: 'user',
@@ -47,7 +53,7 @@ export function openRun(
 
     const created = createRun(store, {
       conversationId,
-      workspaceId: session.workspaceId as never,
+      workspaceId: workspaceId as never,
       provider: resolvedTarget?.provider ?? '',
       model,
       clientRequestId: options?.clientRequestId ?? crypto.randomUUID(),
@@ -61,6 +67,16 @@ export function openRun(
     markRunRunning(store, created.id)
     return created
   })
+}
+
+export function openRun(
+  session: SessionState,
+  plan: TurnPlan,
+  prompt: string,
+  options: AskOptions | undefined,
+): AskState {
+  const { store } = session.opts
+  const run = openRunRecord(store, session.workspaceId, plan, prompt, options)
   const userMessageId = run.userMessageId
 
   /*

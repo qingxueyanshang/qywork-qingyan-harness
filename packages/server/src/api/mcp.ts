@@ -13,7 +13,7 @@
  */
 
 import { readFile } from 'node:fs/promises'
-import { parseMcpConfig } from '@qywork/core'
+import { deviceFeatures, parseMcpConfig } from '@qywork/core'
 import { MCP_CONFIG, mergeMcpServers, removeMcpServer } from '@qywork/runtime'
 import { type ApiHandler, json } from './types.ts'
 
@@ -94,6 +94,8 @@ export const handleMcpApi: ApiHandler = async (url, req, d) => {
    * 合并进来的条目会被整体忽略，界面不报任何错误。
    */
   if (p === '/api/mcp/import' && req.method === 'POST') {
+    if (d.remoteClient || !deviceFeatures(process.platform).fullAccess)
+      return json({ error: 'forbidden', message: '当前设备不支持路径导入' }, 403)
     const scope = writableScope(url.searchParams.get('scope'))
     if (!scope) return json({ error: 'bad request', message: '只能写入项目层或全局层' }, 400)
     const body = (await req.json().catch(() => null)) as { path?: string } | null

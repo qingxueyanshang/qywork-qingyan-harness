@@ -222,6 +222,7 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
     }
     if (path === '/v1/me') {
       return Response.json({
+        accountId: cloud.key === 'qyd_other_key' ? 'account-b' : 'account-a',
         email: 'me@example.com',
         name: cloud.name,
         credits: cloud.credits,
@@ -539,6 +540,7 @@ test('登录后写入云端接口：设备密钥只在该接口中，型号带�
   const state = await account.login('me@example.com', PASSWORD)
   expect(state).toEqual({
     state: 'signed_in',
+    accountId: 'account-a',
     email: 'me@example.com',
     name: '',
     credits: 12.5,
@@ -712,6 +714,7 @@ test('账号概览以设备密钥一次读取账号、用量、型号与第一�
   const overview = await account.overview(50)
   expect(overview.state).toMatchObject({
     state: 'signed_in',
+    accountId: 'account-a',
     email: 'me@example.com',
     credits: 12.5,
   })
@@ -1401,7 +1404,7 @@ test('公告已读位置：云端读取失败时沿用上一次取得的值；�
   expect(await account.login('me@example.com', PASSWORD)).toMatchObject({
     announcementRead: readAt('7'),
   })
-  expect(account.skillAccount()).toBe('me@example.com')
+  expect(account.skillAccount()).toBe('account-a')
   cloud.me = 'down'
   expect(await account.state()).toMatchObject({ credits: null, announcementRead: readAt('7') })
   cloud.me = 'ok'
@@ -1430,6 +1433,25 @@ test('公告已读位置：云端读取失败时沿用上一次取得的值；�
   expect(other).toMatchObject({ state: 'signed_in', credits: null })
   expect(other).not.toHaveProperty('announcementRead')
   expect(account.skillAccount()).toBeNull()
+})
+
+test('浏览器的本机资料只取已核实的账号，退出调用不等网络即撤回，未核实的新账号不沿用', async () => {
+  const identities: (string | null)[] = []
+  const client = new CloudAccount(live, origin, { onIdentity: (value) => identities.push(value) })
+  await client.login('me@example.com', PASSWORD)
+  expect(identities.at(-1)).toBe('account-a')
+  const signOut = client.logout()
+  expect(identities.at(-1)).toBeNull()
+  await signOut
+  cloud.me = 'down'
+  cloud.key = 'qyd_other_key'
+  const offline = await client.login('other@example.com', PASSWORD)
+  expect(offline).not.toHaveProperty('accountId')
+  expect(identities.at(-1)).toBeNull()
+  cloud.me = 'ok'
+  expect(await client.state()).toMatchObject({ accountId: 'account-b', email: 'me@example.com' })
+  expect(identities.at(-1)).toBe('account-b')
+  expect(client.skillAccount()).toBe('account-b')
 })
 
 test('更换头像：以设备密钥写入云端，状态中带头像；格式不正确时给出云端的原因', async () => {

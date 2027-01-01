@@ -18,7 +18,7 @@
  *   只计算 `m.content` 时该部分为 0。
  */
 
-import { type ImageSize, imageSizeOf } from '@qywork/core'
+import { decodeImageBytes, type ImageSize, imageSizeOf } from '@qywork/core'
 import { COMMON_HANZI } from './common-hanzi.ts'
 import type {
   AudioMeta,
@@ -296,7 +296,7 @@ export function imageSizeOfBase64(data: string): ImageSize | null {
   if (hit !== undefined) return hit
   let size: ImageSize | null = null
   for (const n of BASE64_HEADS) {
-    size = imageSizeOf(Buffer.from(data.slice(0, n), 'base64'))
+    size = imageSizeOf(decodeImageBytes(data.slice(0, n)))
     if (size || n >= data.length) break
   }
   if (sizeCache.size >= SIZE_CACHE_LIMIT) {

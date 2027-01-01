@@ -1,10 +1,7 @@
 /** 请求超限后的图片处理。原尺寸重新压缩与缩略图按内容、格式和目标尺寸分别复用。 */
 import { Worker } from 'node:worker_threads'
-import { THUMBNAIL_EDGE } from '@qywork/ai'
+import { THUMBNAIL_EDGE } from '@qywork/ai/text'
 import type { EncodedImage, ImageJob, ImageReply } from './thumbnail-worker.ts'
-
-/** 图片尺寸未知时的缩略图字节估算值。 */
-export const THUMBNAIL_BYTES = 64 * 1024
 
 /** 缓存按实际 base64 字节数计算，原尺寸与缩略图共用 128 MiB。 */
 const CACHE_BYTES = 128 * 1024 * 1024

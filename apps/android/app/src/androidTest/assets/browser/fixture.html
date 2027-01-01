@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>项目明细</title>
+<body>
+  <label>批号<input id="batch" type="text"></label>
+  <label>仓库<select id="store"><option value="east">东</option><option value="west">西</option><option disabled>关闭</option></select></label>
+  <button id="submit" onclick="document.querySelector('output').textContent = document.querySelector('#batch').value">核对</button>
+  <output>未核对</output>
+  <input id="file" aria-label="单个原件" type="file">
+  <input hidden id="hidden" type="file" multiple>
+  <button id="choose" onclick="document.querySelector('#hidden').click()">选择多个原件</button>
+  <a download="detail.html" href="./fixture.html">下载明细</a>
+  <a href="./fixture.html">再次打开</a>
+</body>
+</html>

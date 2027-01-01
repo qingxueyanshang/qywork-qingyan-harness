@@ -7,13 +7,25 @@ import { androidHost, host, remoteTarget } from './target.ts'
 const initialFeatures = deviceFeatures(
   remoteTarget?.platform ?? (androidHost ? 'android' : 'desktop'),
 )
-const legacyMobile = { ...deviceFeatures('android'), square: false }
+const legacyMobile = { ...deviceFeatures('ios'), square: false }
 const legacyDesktop = deviceFeatures('desktop')
 
 export function targetFeatures(): DeviceFeatures {
   const caps = state.capabilities
   if (!caps) return initialFeatures
-  return caps.features ?? (caps.hostTools === false ? legacyMobile : legacyDesktop)
+  const features = caps.features
+  if (!features) return caps.hostTools === false ? legacyMobile : legacyDesktop
+  // 旧服务仅同时开放插件和 MCP，不具备移动端新增的独立能力。
+  if (features.mcpHttp === undefined)
+    return {
+      ...features,
+      mcpHttp: features.extensions,
+      mcpStdio: features.extensions,
+      gitRead: false,
+      mobileOffice: false,
+      mobilePython: false,
+    }
+  return features
 }
 
 /** 当前项目是否由本机执行。 */

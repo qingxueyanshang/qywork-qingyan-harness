@@ -1,11 +1,21 @@
 import { createSignal, onCleanup, Show } from 'solid-js'
+import { androidHost } from '../lib/devices/target.ts'
 import { type SpeechRecognitionLike, speechRecognitionCtor } from '../lib/store/index.ts'
 import { IconMic } from './Icons.tsx'
+import { PhoneVoice, type VoiceBridge, type VoiceInput } from './voice/PhoneVoice.tsx'
 
 const VOICE_ERROR_MS = 5_000
 
+export function VoiceButton(props: VoiceInput) {
+  if (androidHost) {
+    const bridge = (globalThis as { __QYWORK_VOICE__?: VoiceBridge }).__QYWORK_VOICE__
+    return bridge && props.phone ? <PhoneVoice input={props} bridge={bridge} /> : null
+  }
+  return <BrowserDictation {...props} />
+}
+
 /**
- * 语音输入。
+ * 网页听写。
  *
  * 不经过服务端，与模型无关：使用浏览器内置的 `SpeechRecognition`，识别结果直接是文字，
  * 拼接到草稿即可。后端没有 STT 链路，不要在后端查找。
@@ -16,12 +26,7 @@ const VOICE_ERROR_MS = 5_000
  * 中间结果同样写入草稿。`interimResults` 已开启，说话过程中即可看到文字。基线是开始录音时的草稿，
  * 已定稿的部分追加在其后；不记录基线时，每段中间结果都会覆盖用户已输入的文字。
  */
-export function VoiceButton(props: {
-  draft: string
-  onText: (next: string) => void
-  /** 向提交方提供停止函数：发送时冻结当前草稿，不再接收此后到达的识别结果。 */
-  bindSubmitStop?: (stop: () => void) => void
-}) {
+function BrowserDictation(props: VoiceInput) {
   const Ctor = speechRecognitionCtor()
   const [recording, setRecording] = createSignal(false)
   const [failure, setFailure] = createSignal('')

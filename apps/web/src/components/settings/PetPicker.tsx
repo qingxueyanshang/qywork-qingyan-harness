@@ -1,5 +1,14 @@
-import { createEffect, createResource, createSignal, For, onCleanup, Show } from 'solid-js'
+import {
+  createEffect,
+  createMemo,
+  createResource,
+  createSignal,
+  For,
+  onCleanup,
+  Show,
+} from 'solid-js'
 import { loaded } from '../../lib/resource.ts'
+import { petLibraryIdentity } from '../../lib/store/appearance/pet.ts'
 import {
   explainApiError,
   inAppPet,
@@ -30,10 +39,18 @@ import { IconCheck, IconChevron, IconTrash } from '../Icons.tsx'
 export function PetPicker(props: { onError: (message: string | null) => void }) {
   const [open, setOpen] = createSignal(false)
   // 选项仅在设置页挂载期间读取。重连或宠物库变更时重新读取，丢弃已过期的响应。
+  const identity = createMemo(petLibraryIdentity)
   const [library] = createResource(
-    () => (inAppPet && state.connection !== 'ready' ? false : [state.connection, petsChange()]),
-    readPetOptions,
+    () =>
+      inAppPet && state.connection !== 'ready'
+        ? false
+        : { connection: state.connection, change: petsChange(), owner: identity() },
+    async ({ owner }) => ({ owner, pets: await readPetOptions() }),
   )
+  const entries = () => {
+    const result = loaded(library)
+    return result?.owner === identity() ? result?.pets : undefined
+  }
   createEffect(() => {
     props.onError(
       library.error ? explainApiError(library.error, '无法读取宠物列表') : petSelectionError(),
@@ -50,7 +67,7 @@ export function PetPicker(props: { onError: (message: string | null) => void }) 
     const id = petPrefs().pack
     if (!id) return petPack() === undefined ? '—' : DEFAULT_PET.name
     return (
-      loaded(library)?.find((e) => e.id === id)?.name ??
+      entries()?.find((e) => e.id === id)?.name ??
       (petPack()?.id === id ? petPack()?.pack.name : undefined) ??
       id
     )
@@ -194,7 +211,7 @@ export function PetPicker(props: { onError: (message: string | null) => void }) 
         <AnchoredMenu class="pet-pick-menu" anchor={trigger}>
           <div ref={menu} class="pet-pick-options">
             {row(null, DEFAULT_PET.name)}
-            <For each={loaded(library)}>{(entry) => row(entry.id, entry.name)}</For>
+            <For each={entries()}>{(entry) => row(entry.id, entry.name)}</For>
           </div>
         </AnchoredMenu>
       </Show>

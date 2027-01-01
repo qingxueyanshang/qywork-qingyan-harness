@@ -67,6 +67,20 @@ export class RenderQueue {
     private readonly limits: RenderLimits = LIMITS,
   ) {}
 
+  /** 只有等待领取或持有有效任务的窗口才算当前在线。 */
+  connected(): boolean {
+    return this.pollers.size > 0 || this.active.size > 0
+  }
+
+  disconnect(): void {
+    this.everOnline = false
+    this.busy = false
+    for (const poll of this.pollers) poll(null)
+    for (const job of [...this.waiting, ...this.active.values()]) {
+      job.finish({ ok: false, message: NO_RENDERER })
+    }
+  }
+
   /** 提交一份文件的渲染；`signal` 中止时以失败结束且不再等待。 */
   render(path: string, format: RenderFormat, signal: AbortSignal): Promise<RenderResult> {
     if (!this.everOnline && !this.expectRenderer) {
@@ -114,6 +128,7 @@ export class RenderQueue {
 
   /** 渲染窗口领取下一个任务；`poll` 内没有任务或 `signal` 中止时为 null。 */
   next(signal: AbortSignal): Promise<RenderJobInfo | null> {
+    if (signal.aborted) return Promise.resolve(null)
     this.everOnline = true
     this.busy = false
     const job = this.waiting.shift()

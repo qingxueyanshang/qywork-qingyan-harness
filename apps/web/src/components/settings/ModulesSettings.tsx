@@ -61,22 +61,22 @@ interface Module {
 }
 
 const FEATURE: Record<string, keyof DeviceFeatures> = {
-  code: 'shell',
   permission: 'fullAccess',
-  vcs: 'git',
   desktop: 'desktop',
   browser: 'browser',
-  office: 'office',
-  mcp: 'extensions',
-  mcp_call: 'extensions',
   plugins: 'extensions',
   plugin_call: 'extensions',
   square: 'square',
 }
 
 function supported(id: string): boolean {
+  const f = targetFeatures()
+  if (id === 'mcp' || id === 'mcp_call') return f.mcpHttp || f.mcpStdio
+  if (id === 'code') return f.shell || f.mobilePython === true
+  if (id === 'vcs') return f.git || f.gitRead
+  if (id === 'office') return f.office || f.mobileOffice
   const key = FEATURE[id]
-  return !key || targetFeatures()[key]
+  return !key || f[key]
 }
 
 const sandbox = () => state.capabilities?.sandbox ?? null
@@ -107,10 +107,11 @@ export function mediaSwitchOn(cfg: { mediaEnabled?: boolean } | null): boolean {
 }
 
 /**
- * Office 分组的可用状态：Python 与文档库均已安装才可用，缺失项在「通用 → 运行环境」中安装。
+ * 桌面 Office 读取本机 Python 和文档库状态；移动文档工具不依赖桌面环境。
  * 与该页的两行读取同一份检测结果（`environmentStore.ts`）。
  */
 function officeState(): { text: string | null; missing: boolean } {
+  if (targetFeatures().mobileOffice) return { text: '本机文档读写', missing: false }
   const failed = environmentError()
   if (failed) return { text: explainApiError(failed, '读取失败'), missing: true }
   const rows = environment()
@@ -141,6 +142,13 @@ function category(id: ToolCategory): Pick<Module, 'id' | 'label'> {
 const MEDIA_TOGGLE: NonNullable<Module['toggle']> = {
   on: () => mediaSwitchOn(config()),
   field: 'mediaEnabled',
+}
+
+const PYTHON_MODULE: Module = {
+  ...category('code'),
+  notes: [
+    { label: 'Python', text: () => '仅接收源码和标准输入，不访问目录或网络，不启动外部程序。' },
+  ],
 }
 
 const MODULES: Module[] = [
@@ -242,8 +250,13 @@ const MODULES: Module[] = [
     },
     notes: [
       {
-        label: 'office.app',
-        text: () => '公式重算、目录页码更新与导出 PDF 依赖本机的 Word 或 WPS，仅支持 Windows。',
+        get label() {
+          return targetFeatures().mobileOffice ? '移动端' : 'office.app'
+        },
+        text: () =>
+          targetFeatures().mobileOffice
+            ? '支持读取、新建、修改和部分公式重算。查看页面和导出 PDF 需要本机渲染窗口在线。'
+            : '公式重算、目录页码更新与导出 PDF 依赖本机的 Word 或 WPS，仅支持 Windows。',
       },
     ],
   },
@@ -352,7 +365,13 @@ const MODULES: Module[] = [
         label: 'FileChange',
         text: () => '改动统计实时显示在输入框上方，可在侧面板中逐个文件审阅。',
       },
-      { label: 'git', text: () => '提交与分支操作由模型执行 git 命令完成，不提供单独的工具。' },
+      {
+        label: 'git',
+        text: () =>
+          targetFeatures().gitRead
+            ? '只读查看项目的本地分支和未暂存改动。'
+            : '提交与分支操作由模型执行 git 命令完成，不提供单独的工具。',
+      },
     ],
   },
 ]
@@ -407,13 +426,17 @@ export function ModulesSettings() {
     const out: { mod: Module; rows: ToolRow[] }[] = []
     for (const row of loaded(data)?.tools ?? []) {
       if (!supported(row.category)) continue
+      if (row.category === 'code' && !targetFeatures().shell && row.name !== 'run_python') continue
       let g = out[out.length - 1]
       if (!g || g.mod.id !== row.category) {
         g = {
-          mod: MODULES.find((m) => m.id === row.category) ?? {
-            id: row.category,
-            label: TOOL_CATEGORY_HEADS[row.category as ToolCategory] ?? row.category,
-          },
+          mod:
+            row.category === 'code' && !targetFeatures().shell
+              ? PYTHON_MODULE
+              : (MODULES.find((m) => m.id === row.category) ?? {
+                  id: row.category,
+                  label: TOOL_CATEGORY_HEADS[row.category as ToolCategory] ?? row.category,
+                }),
           rows: [],
         }
         out.push(g)
@@ -421,7 +444,7 @@ export function ModulesSettings() {
       g.rows.push(row)
     }
     for (const m of MODULES) {
-      if (!m.notes || !supported(m.id)) continue
+      if (!m.notes || !supported(m.id) || (m.id === 'code' && !targetFeatures().shell)) continue
       if (!out.some((g) => g.mod.id === m.id)) out.push({ mod: m, rows: [] })
     }
     /*

@@ -102,6 +102,7 @@ test('未配置时按界面缺省值导入，手机不上传受限设置或空�
     idleCompaction: true,
     idleCompactionMinTokens: 200_000,
     mediaEnabled: true,
+    officeEnabled: true,
   })
   expect(configSettings(empty, computer)).toEqual({
     ...configSettings(empty, phone),
@@ -180,8 +181,9 @@ test('本端没有相应能力时忽略开关和新会话默认权限，保留�
     mode: 'full',
   } as const
   const restricted: RedactedConfig = { ...configured(), mode: 'auto' }
-  expect(withAccountSettings(restricted, settings, phone)).toBe(restricted)
-  const browserOnly = { ...phone, browser: true }
+  const limited = { ...phone, mobileOffice: false }
+  expect(withAccountSettings(restricted, settings, limited)).toBe(restricted)
+  const browserOnly = { ...limited, browser: true }
   expect(withAccountSettings(restricted, settings, browserOnly)).toEqual({
     ...restricted,
     browserEnabled: true,
@@ -192,11 +194,13 @@ test('本端没有相应能力时忽略开关和新会话默认权限，保留�
     ...restricted,
     updates: { autoCheck: false, autoDownload: false },
     compactPercent: { large: 35, medium: 75, small: 65 },
+    officeEnabled: true,
     mediaEnabled: true,
   })
   expect(configChanges(restricted, mobile, phone)).toEqual({
     autoDownload: false,
     compactMedium: 75,
+    officeEnabled: true,
     mediaEnabled: true,
   })
 })

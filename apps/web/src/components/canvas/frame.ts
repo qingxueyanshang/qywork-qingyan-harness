@@ -154,10 +154,13 @@ export function releaseVideo(video: HTMLVideoElement): void {
 export async function captureVideoFrame(src: string, at: number): Promise<Blob> {
   const video = await seekVideo(src, at)
   const canvas = document.createElement('canvas')
-  canvas.width = video.videoWidth
-  canvas.height = video.videoHeight
-  canvas.getContext('2d')!.drawImage(video, 0, 0)
-  releaseVideo(video)
+  try {
+    canvas.width = video.videoWidth
+    canvas.height = video.videoHeight
+    canvas.getContext('2d')!.drawImage(video, 0, 0)
+  } finally {
+    releaseVideo(video)
+  }
   return new Promise((resolve, reject) =>
     canvas.toBlob(
       (blob) => (blob ? resolve(blob) : reject(new Error('导出图片失败'))),

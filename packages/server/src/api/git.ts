@@ -15,7 +15,11 @@ import { type ApiHandler, json } from './types.ts'
 
 export const handleGitApi: ApiHandler = async (url, req, d) => {
   if (url.pathname === '/api/git/branches') {
-    return json({ branches: await git.branches(d.workspaceRoot, d.config) })
+    try {
+      return json({ branches: await git.branches(d.workspaceRoot, d.config) })
+    } catch {
+      return json({ error: '无法读取本地分支，请核对项目授权和仓库格式' }, 422)
+    }
   }
 
   if (url.pathname === '/api/git/switch' && req.method === 'POST') {

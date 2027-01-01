@@ -553,7 +553,16 @@ test('执行端能力变更时权限、分支和 @ 候选同步更新，迟到�
     if (path === '/api/team') return { roles: [{ id: 'writer', name: '写作' }] } as T
     if (path === '/api/team/cli')
       return { agents: [{ id: 'demo', vendor: 'demo', connected: true }] } as T
-    if (path === '/api/tools') return pending.promise as Promise<T>
+    if (path === '/api/tools') {
+      if (store.state.capabilities?.features?.gitRead)
+        return {
+          tools: [
+            { name: 'mobile_mcp', source: 'mcp:server' },
+            { name: 'ignored', source: 'plugin:other' },
+          ],
+        } as T
+      return pending.promise as Promise<T>
+    }
     throw new Error(path)
   }
   const device = (platform: string) =>
@@ -574,8 +583,10 @@ test('执行端能力变更时权限、分支和 @ 候选同步更新，迟到�
     device('android')
     await until(() => options().includes('writer'), '显示项目角色')
     expect(permission()).toBeNull()
-    expect(host.querySelector('.branch-picker')).toBeNull()
-    expect(calls).toEqual(['/api/team'])
+    expect(host.querySelector('.branch-picker')).not.toBeNull()
+    expect(calls.sort()).toEqual(['/api/team', '/api/tools'])
+    expect(options()).toContain('mobile_mcp')
+    expect(options()).not.toContain('ignored')
     store.setMode('full')
     expect(commands).toEqual([])
     pending.resolve({ tools: [{ name: 'demo_tool', source: 'plugin:demo' }] })

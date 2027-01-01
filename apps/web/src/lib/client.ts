@@ -67,7 +67,7 @@ export interface ClientOptions {
    * 服务端的订阅过滤无法覆盖 `subscribe` 指令的往返窗口。
    * 拆分参数后该字段无法传递，接收方只能假定收到的事件都属于已订阅的会话。
    */
-  onEvent(frame: EventEnvelope<AgentEvent>): void
+  onEvent(frame: EventEnvelope<AgentEvent>, replay?: boolean): void
   onState(state: ConnectionState, detail?: string): void
   /** 服务端无法补发时触发，调用方须重新获取全量数据。 */
   onResync(): void
@@ -280,6 +280,8 @@ function apiReason(status: number, body: string): string {
 export class QyClient {
   private ws: SocketLike | null = null
   private lastSeq = 0
+  /** 握手前产生的补发帧只用于恢复记录，不触发语音播报。 */
+  private replayThrough = 0
   /**
    * 服务端事件流的身份。`null` 表示尚未握手，此时 `lastSeq` 不能用于续传。
    *
@@ -483,6 +485,7 @@ export class QyClient {
         const previousStreamId = this.streamId
         const sameStream = ok.streamId === previousStreamId
         this.streamId = ok.streamId
+        this.replayThrough = ok.currentSeq
         if (!sameStream || ok.resync) this.lastSeq = ok.currentSeq
         this.opts.onCapabilities(ok.capabilities)
         this.opts.onBusy(ok.busyConversations, ok.settledConversations, ok.busyPrompts)
@@ -526,7 +529,7 @@ export class QyClient {
          */
         if (frame.seq <= this.lastSeq) return
         this.lastSeq = frame.seq
-        this.opts.onEvent(frame)
+        this.opts.onEvent(frame, frame.seq <= this.replayThrough)
       }
     })
 

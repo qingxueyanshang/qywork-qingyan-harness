@@ -1,4 +1,4 @@
-import type { Database } from 'bun:sqlite'
+import type { Database } from '../sqlite/driver.ts'
 import { type Migration, nextWindow, parsedObject, SCAN_ROWS } from './shared.ts'
 
 /** 停止时收尾写入的两种回执正文，与 `settleRunningSteps` 写入的原文相同。 */

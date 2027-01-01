@@ -37,6 +37,8 @@ import type { ToolContextBase, ToolRegistry } from '../registry.ts'
 
 export interface LoopDeps {
   adapter: LlmAdapter
+  /** UTF-8 文本的 SHA-256 小写十六进制摘要。无内置摘要的宿主必须提供。 */
+  sha256?: (text: string) => string
   /** 配置中的接口名，用于在逐请求记录中标明请求路由，不参与请求装配。 */
   providerName?: string
   registry: ToolRegistry

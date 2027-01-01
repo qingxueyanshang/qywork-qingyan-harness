@@ -8,7 +8,7 @@
  */
 
 import { type ModelSpec, type ReasoningReplay, reasoningReplay } from './catalog.ts'
-import { sendsStrict, strictify } from './providers/openai-compat.ts'
+import { sendsStrict, strictify } from './providers/chat-schema.ts'
 import {
   estimateMessages,
   estimateText,

@@ -4,7 +4,7 @@ import {
   estimateRequestForSpec,
   type LlmAdapter,
   type ProviderUsage,
-} from '@qywork/ai'
+} from '@qywork/ai/text'
 import {
   CLOUD_PROVIDER,
   emptyBreakdown,

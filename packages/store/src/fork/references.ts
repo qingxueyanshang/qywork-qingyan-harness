@@ -6,7 +6,7 @@ import type {
   Step,
   StepPayload,
 } from '@qywork/core'
-import { isStoredToolImage } from '../tool-images.ts'
+import { isStoredToolImage } from '@qywork/core'
 
 /** 只解析账本地址，不在用户原文、文件路径或工具正文中逐字替换 id。 */
 export class SnapshotReferences {

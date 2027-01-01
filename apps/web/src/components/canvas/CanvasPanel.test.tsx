@@ -429,6 +429,9 @@ async function mount(
           JSON.stringify({ error: 'not_found', message: '本次导出已结束或超时，请重新导出' }),
         )
       }
+      if (path.startsWith('/api/canvas/export/write')) return { ok: true }
+      if (path.startsWith('/api/canvas/export/finish'))
+        return { nodeId: 'exported', path: 'generated/成片.mp4' }
       if (path.startsWith('/api/canvas/export/abort')) return { ok: true }
       throw new Error('测试中不写入磁盘')
     }
@@ -7238,7 +7241,7 @@ describe('画布：时间线', () => {
     ])
   })
 
-  test('安卓执行端保留时间线编辑，普通和全屏界面均不提供成片导出', async () => {
+  test('安卓只在本地页面已确认编解码能力时开放普通和全屏成片导出', async () => {
     const { capabilitiesFor } = await import('../../lib/devices/page.test-helper.ts')
     const store = await import('../../lib/store/index.ts')
     const capabilities = store.state.capabilities
@@ -7247,6 +7250,9 @@ describe('画布：时间线', () => {
       const { host, refs } = await mount(TIMELINE)
       const tl = node(host, refs.$t!)
       expect(tl.querySelector('.canvas-tl-export')).toBeNull()
+      store.setState('capabilities', 'features', 'timelineExport', true)
+      expect(tl.querySelector('.canvas-tl-export')).not.toBeNull()
+      store.setState('capabilities', 'features', 'timelineExport', false)
       tl.querySelector<HTMLButtonElement>('.canvas-tl-full-btn')!.click()
       await waitFor(
         () => !!document.querySelector('.canvas-tl-layer .canvas-tl.full'),
@@ -7254,6 +7260,8 @@ describe('画布：时间线', () => {
       )
       expect(document.querySelector('.canvas-tl-layer .canvas-tl-export')).toBeNull()
       expect(document.querySelector('.canvas-tl-layer [aria-label="分割"]')).not.toBeNull()
+      store.setState('capabilities', 'features', 'timelineExport', true)
+      expect(document.querySelector('.canvas-tl-layer .canvas-tl-export')).not.toBeNull()
       store.setState({ capabilities: capabilitiesFor('linux') })
       expect(document.querySelector('.canvas-tl-layer .canvas-tl-export')).not.toBeNull()
     } finally {
@@ -7280,6 +7288,89 @@ describe('画布：时间线', () => {
       () => !document.querySelector('.canvas-tl-layer') && !!tl.querySelector('.canvas-tl-screen'),
       () => document.body.innerHTML.slice(-300),
     )
+  })
+
+  test('手动和模型请求向同一编码器交付原声、顺序及裁剪区间，换项目后不提交迟到的成片', async () => {
+    const renderer = await import('./render.ts')
+    const store = await import('../../lib/store/index.ts')
+    const initial = store.workspace()
+    const clips: unknown[] = []
+    const render = spyOn(renderer, 'renderTimeline').mockImplementation(
+      async (source, muted, _progress, _signal, write) => {
+        clips.push({ muted, source: source.map(({ name, in: start, out }) => [name, start, out]) })
+        if (clips.length === 3)
+          store.setWorkspace({ id: 'ws_other', root: 'C:/other', name: '其他项目' })
+        await write(new Uint8Array(8), 0)
+      },
+    )
+    try {
+      const { host, server, refs } = await mount(TIMELINE)
+      const button = node(host, refs.$t!).querySelector<HTMLButtonElement>('.canvas-tl-export')!
+      for (const requested of [false, true, false]) {
+        const before = server.exports.length
+        if (requested) store.setExportRequests([{ path: 'board.canvas.json', nodeId: refs.$t! }])
+        else button.click()
+        await waitFor(
+          () => server.exports.length > before && button.getAttribute('aria-label') === '导出',
+          () => JSON.stringify(server.exports),
+        )
+      }
+      expect(clips).toEqual(
+        Array(3).fill({
+          muted: false,
+          source: [
+            ['a.mp4', 0, 2],
+            ['b.mp4', 1, 4],
+          ],
+        }),
+      )
+      expect(server.exports).toEqual([
+        'start',
+        'write',
+        'finish',
+        'start',
+        'write',
+        'finish',
+        'start',
+        'abort',
+      ])
+    } finally {
+      render.mockRestore()
+      store.setWorkspace(initial)
+    }
+  })
+
+  test('导出已取消时编码器的迟到成功不能提交，手动和模型请求都释放本次会话', async () => {
+    const renderer = await import('./render.ts')
+    const render = spyOn(renderer, 'renderTimeline').mockImplementation(
+      async (_clips, _muted, progress, signal) => {
+        progress(0.5)
+        await new Promise<void>((resolve) =>
+          signal.addEventListener('abort', () => resolve(), { once: true }),
+        )
+      },
+    )
+    try {
+      const store = await import('../../lib/store/index.ts')
+      const { host, server, refs } = await mount(TIMELINE)
+      const button = node(host, refs.$t!).querySelector<HTMLButtonElement>('.canvas-tl-export')!
+      for (const requested of [false, true]) {
+        if (requested) store.setExportRequests([{ path: 'board.canvas.json', nodeId: refs.$t! }])
+        else button.click()
+        await waitFor(
+          () => button.textContent === '50%',
+          () => button.outerHTML,
+        )
+        button.click()
+        await waitFor(
+          () => button.getAttribute('aria-label') === '导出',
+          () => button.outerHTML,
+        )
+      }
+      expect(server.exports).toEqual(['start', 'abort', 'start', 'abort'])
+    } finally {
+      render.mockRestore()
+    }
   })
 
   test('导出失败：显示原因，通知服务端放弃本次导出，按钮恢复为可再次导出，不保留进度', async () => {
@@ -7468,6 +7559,7 @@ describe('画布：Art', () => {
       const capabilities = store.state.capabilities
       try {
         store.setState({ capabilities: capabilitiesFor('android') })
+        store.setState('capabilities', 'features', 'timelineExport', true)
         expect(tools().map((b) => b.textContent)).toEqual(['截图'])
       } finally {
         store.setState({ capabilities })

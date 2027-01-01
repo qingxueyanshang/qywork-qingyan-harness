@@ -7,7 +7,7 @@ import {
   type GenerateOutput,
   isTextCard,
 } from '@qywork/core'
-import { captureFrame, explainApiError } from '../../../lib/store/index.ts'
+import { captureFrame, client, explainApiError, workspace } from '../../../lib/store/index.ts'
 import { pngOf, recordArt } from '../art.ts'
 import type { CanvasController } from '../board/controller.ts'
 import { captureVideoFrame } from '../frame.ts'
@@ -111,13 +111,28 @@ export const capture = async (
   canvas.setMenu(null)
   const media = canvas.view() ? mediaOf(canvas.view()!, nodeId) : null
   if (!media?.path) return
+  const path = canvas.props.path
+  const ws = workspace()?.id
+  const base = client.base
+  const source = fileUrlOf(canvas.view(), media.path)
+  const current = () => ws === workspace()?.id && base === client.base && path === canvas.props.path
   try {
-    const blob = await captureVideoFrame(fileUrlOf(canvas.view(), media.path), at)
-    const r = await captureFrame(canvas.props.path, nodeId, frameLabel(at, duration), blob)
+    const blob = await captureVideoFrame(source, at)
+    if (!current()) return
+    const view = canvas.view()
+    if (
+      !view ||
+      mediaOf(view, nodeId).path !== media.path ||
+      fileUrlOf(view, media.path) !== source
+    ) {
+      return canvas.setFault('视频已变更，请重新取帧')
+    }
+    const r = await captureFrame(path, nodeId, frameLabel(at, duration), blob)
+    if (!current()) return
     canvas.setFault(null)
     canvas.setSelected(new Set([r.nodeId]))
     void canvas.load()
   } catch (e) {
-    canvas.setFault(explainApiError(e, '取帧失败'))
+    if (current()) canvas.setFault(explainApiError(e, '取帧失败'))
   }
 }

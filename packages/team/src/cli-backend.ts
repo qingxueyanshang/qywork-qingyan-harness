@@ -19,7 +19,7 @@
 import { readFile, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { currentEnv, whichCurrent } from '@qywork/agent'
-import type { EffortLevel } from '@qywork/core'
+import { deviceFeatures, type EffortLevel } from '@qywork/core'
 import {
   collectProcess,
   createStreamRedactor,
@@ -125,6 +125,9 @@ export async function runCli(
     onIdle?: () => void
   },
 ): Promise<CliRunResult> {
+  if (!deviceFeatures(process.platform).cli) {
+    return { ok: false, output: '', exitCode: -1, stderr: '', error: '执行设备不支持外部 CLI' }
+  }
   const template = input.resume ? (agent.resumeArgs ?? agent.args) : agent.args
   const { effort } = input
   const effortArgs =

@@ -21,7 +21,7 @@ import {
   TodoPort,
   type ToolContext,
   type ToolSpec,
-} from '@qywork/agent'
+} from '@qywork/agent/loop'
 import { EFFORT_ORDER, isEffortLevel, parseSubagentTarget, SUBAGENT_KIND_LABEL } from '@qywork/core'
 import { idArg } from './args.ts'
 

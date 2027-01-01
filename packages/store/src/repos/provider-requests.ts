@@ -20,8 +20,9 @@ import {
   type ProviderRequestStatus,
   type RunId,
 } from '@qywork/core'
-import { readJson, type Store, writeJson } from '../db.ts'
 import type { ProviderRequestRow } from '../rows.ts'
+import { readJson, writeJson } from '../sqlite/json.ts'
+import type { Store } from '../sqlite/store.ts'
 
 /**
  * 记录一次即将发出的模型请求。

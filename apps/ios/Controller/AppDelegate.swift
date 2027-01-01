@@ -14,13 +14,19 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
     private let workspace = WorkspaceController()
+    private let tabs = UITabBarController()
     private let shield = UIView()
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
                options connectionOptions: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
         let window = UIWindow(windowScene: scene)
-        window.rootViewController = workspace
+        let local = UINavigationController(rootViewController: LocalProjects())
+        workspace.tabBarItem = UITabBarItem(title: "远程", image: UIImage(systemName: "desktopcomputer"), tag: 0)
+        local.tabBarItem = UITabBarItem(title: "本机", image: UIImage(systemName: "folder"), tag: 1)
+        tabs.viewControllers = [workspace, local]
+        tabs.delegate = self
+        window.rootViewController = tabs
         window.makeKeyAndVisible()
         self.window = window
         shield.backgroundColor = .systemBackground
@@ -36,6 +42,12 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneDidBecomeActive(_ scene: UIScene) {
         shield.removeFromSuperview()
-        workspace.setActive(true)
+        workspace.setActive(tabs.selectedViewController === workspace)
+    }
+}
+
+extension SceneDelegate: UITabBarControllerDelegate {
+    func tabBarController(_ tabBarController: UITabBarController, didSelect viewController: UIViewController) {
+        workspace.setActive(viewController === workspace && window?.windowScene?.activationState == .foregroundActive)
     }
 }

@@ -13,7 +13,7 @@
  * 同一份按键记账另提供成功完成的通知（`nextCompletion`），供等待服务恢复的轮次在对端恢复后立即重发。
  */
 
-import { diagnosticEndpoint, ProviderError } from '@qywork/ai'
+import { diagnosticEndpoint, ProviderError } from '@qywork/ai/text'
 import { log } from '@qywork/core'
 
 /** 第三方接口在流内错误事件中报告并发超限时的 code。 */

@@ -25,13 +25,13 @@ import {
   variants,
   verifyApk,
 } from './apk.ts'
+import { packSidecar } from './python.ts'
 import {
   type Abi,
   bunRuntime,
   ensureToolchain,
   gradle,
   HOME,
-  jar,
   keytool,
   PROJECT,
   ROOT,
@@ -81,22 +81,7 @@ async function prepareRuntime(scripts: string): Promise<void> {
     // 安装程序只解压名称为 lib*.so 的文件，且应用只能执行该目录中的程序。
     await copyFile(await bunRuntime(abi), join(libraries, 'libbun.so'))
   }
-  const assets = join(RUNTIME, 'assets')
-  await mkdir(assets, { recursive: true })
-  const archive = join(assets, 'sidecar.zip')
-  // 固定条目时间，内容相同时标识相同，升级时不重复解压。
-  await run([
-    jar,
-    '--create',
-    '--no-manifest',
-    '--date=1980-01-01T00:00:02Z',
-    '--file',
-    archive,
-    '-C',
-    scripts,
-    '.',
-  ])
-  await Bun.write(join(assets, 'sidecar.id'), await sha256(archive))
+  await packSidecar(scripts, RUNTIME)
 }
 
 /** 发行构建及 GitHub Actions 不允许使用本机联调签名。 */

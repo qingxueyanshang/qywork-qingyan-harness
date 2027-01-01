@@ -27,6 +27,16 @@ const req = (permissions: PluginPermission[] = []) => ({
   permissions,
 })
 
+test('安卓不因本机存在 Node.js 而选择插件执行程序', () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  try {
+    Object.defineProperty(process, 'platform', { value: 'android' })
+    expect(() => resolvePluginRuntime(req())).toThrow('执行设备不支持本机插件')
+  } finally {
+    Object.defineProperty(process, 'platform', platform)
+  }
+})
+
 describe('沙箱参数', () => {
   test('Node 23+ 使用 --permission', () => {
     expect(sandboxArgs(24, req())?.args[0]).toBe('--permission')

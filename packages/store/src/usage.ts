@@ -17,9 +17,9 @@ import type {
   UsageTotals,
 } from '@qywork/core'
 import { log, newUsageId } from '@qywork/core'
-import type { Store } from './db.ts'
 import { type SavedCharge, saveRequestCharges } from './repos/charges.ts'
 import { appendRunMedia, getRun, updateRunUsage } from './repos/runs.ts'
+import type { Store } from './sqlite/store.ts'
 
 export interface UsageEntry {
   kind: UsageKind

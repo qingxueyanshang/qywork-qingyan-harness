@@ -33,10 +33,10 @@ import {
 } from '@qywork/runtime'
 import { getConversation, settledToolEvents } from '@qywork/store'
 import type { Role } from '@qywork/team'
-import { BrowserPort, BrowserSearchPort, CanvasPort, CommandPort, DesktopPort } from '@qywork/tools'
+import { CanvasPort, CommandPort, DesktopPort } from '@qywork/tools'
 import { artRenderOf, canvasPort } from './canvas/port.ts'
 import { commandPortOf, settleAfterRound } from './command-tasks/table.ts'
-import { builtinSkillPortOf, type CommandDeps, officePortsOf } from './deps.ts'
+import { builtinSkillPortOf, type CommandDeps, hostPortsOf } from './deps.ts'
 
 /**
  * 成员会话使用的「接口 × 模型」。优先级：角色指定 > 父会话当前的接口与模型 > 配置默认值。
@@ -269,7 +269,7 @@ export async function runBuiltinMember(
       input.conversationId
     const workspaceId = ownerWorkspace(deps.store, ownerConversation)
     let operator = ctx.operator
-    const officePorts = await officePortsOf(deps)
+    const hostPorts = await hostPortsOf(deps, ownerConversation, workspaceId)
 
     session = new Session({
       store: deps.store,
@@ -290,15 +290,7 @@ export async function runBuiltinMember(
          * `conversation.interrupt`，该指令只接受顶层会话（并连带停止其名下的子 agent）。
          * 记录成员会话 id 时，该按钮无法停止任何一轮。
          */
-        ...(deps.browser?.available() && workspaceId
-          ? [
-              provide(BrowserPort, deps.browser.portFor(ownerConversation, workspaceId)),
-              provide(
-                BrowserSearchPort,
-                deps.browser.searchPortFor(ownerConversation, workspaceId),
-              ),
-            ]
-          : []),
+        ...hostPorts,
         /*
          * 成员会话与顶层会话使用同一判定，并各自取得一份执行者身份：撤销按执行者记录，
          * 父会话停止时成员的 Session 被 abort，撤销的只是成员名下的排队请求。
@@ -310,7 +302,6 @@ export async function runBuiltinMember(
           ? [provide(DesktopPort, deps.desktop.portFor(ownerConversation))]
           : []),
         // 成员会话与顶层会话使用同一判定：处理文档的成员同样需要 `office`。
-        ...officePorts,
         // 内置技能按成员会话行上的接口判定，与顶层会话同一个函数。
         ...builtinSkillPortOf(
           deps,

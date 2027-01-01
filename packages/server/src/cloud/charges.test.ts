@@ -114,7 +114,7 @@ test('收尾后迟到的实扣在收齐时回填，离线读取和导出沿用�
   }
 })
 
-test('运行中已确认的实扣由轮次收尾复用，断流费用单列，后续查账无需联网', async () => {
+test('运行中已确认的实扣由原生收尾复用，断流费用单列，后续查账无需联网', async () => {
   const store = new Store({ path: ':memory:' })
   try {
     const workspaceId = upsertWorkspace(store, '/tmp/mobile-charge', 'mobile').id
@@ -167,27 +167,18 @@ test('运行中已确认的实扣由轮次收尾复用，断流费用单列，�
     })
     expect(live.cloud?.runs[run.id]).toBe(0.03)
     const batches: string[][] = []
-    const gateway = Bun.serve({
-      hostname: '127.0.0.1',
-      port: 0,
-      async fetch(req) {
-        batches.push((await req.json()) as string[])
-        return Response.json([
+    await settleRunCharges(
+      store,
+      run.id,
+      async (body) => {
+        batches.push(JSON.parse(body))
+        return [
           { id: 'rq_1', micro: 0, estimated: false, attempt: null, conversation: null },
           { id: 'rq_2', micro: 12000, estimated: true, attempt: null, conversation: null },
-        ])
+        ]
       },
-    })
-    try {
-      await settleRunCharges(
-        store,
-        run.id,
-        { kind: 'openai_responses', baseUrl: gateway.url.origin, apiKey: 'fixture', model: 'm' },
-        run.usage,
-      )
-    } finally {
-      gateway.stop(true)
-    }
+      run.usage,
+    )
     expect(batches.map((keys) => keys.sort())).toEqual([['rq_1', 'rq_2']])
     finishRun(store, run.id, { status: 'done', stopReason: 'completed' })
     expect(run.usage.cost).toBe(0.042)

@@ -6,6 +6,7 @@ import android.os.Process as AndroidProcess
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.edit
+import dev.qywork.android.browser.BrowserHost
 import dev.qywork.android.updates.WebModule
 import java.io.File
 import java.io.IOException
@@ -78,6 +79,7 @@ class Engine(private val app: Application, private val scope: CoroutineScope, tr
         directory = File(app.noBackupFilesDir, "host"),
         secrets = SecretVault(File(app.noBackupFilesDir, "secrets")),
         trees = trees,
+        video = VideoCodecHost(File(app.filesDir, "qywork/tree-transfer")),
         peer = { child?.pid },
     )
 
@@ -213,6 +215,7 @@ class Engine(private val app: Application, private val scope: CoroutineScope, tr
         } finally {
             process.destroyForcibly()
             child = null
+            BrowserHost.profile(null)
         }
     }
 

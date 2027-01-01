@@ -18,7 +18,7 @@
  * 就会丢失全部工具卡。该结论同样适用于模型侧。
  */
 
-import { recordAddress, stepStamp, toolReceipt, videoMessage } from '@qywork/agent'
+import { recordAddress, stepStamp, toolReceipt, videoMessage } from '@qywork/agent/loop'
 import type { ContentBlock, WireMessage, WireToolCall } from '@qywork/ai'
 import type {
   Attachment,
@@ -36,7 +36,7 @@ import {
   listRuns,
   listSteps,
   type Store,
-} from '@qywork/store'
+} from '@qywork/store/mobile'
 
 /** 旧轮次中系统生成的面板提示不能再充当当前任务的指令。保留原始快照与用户消息。 */
 function withoutPanelLine(text: string): string {

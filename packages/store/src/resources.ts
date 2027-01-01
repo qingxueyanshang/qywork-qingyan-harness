@@ -6,9 +6,9 @@
  */
 
 import { newResourceId, type ResourceId } from '@qywork/core'
-import type { Store } from './db.ts'
-import { readJson, writeJson } from './db.ts'
 import type { IntermediateResourceRow } from './rows.ts'
+import { readJson, writeJson } from './sqlite/json.ts'
+import type { Store } from './sqlite/store.ts'
 
 export type ResourceStatus = 'complete' | 'partial' | 'failed'
 

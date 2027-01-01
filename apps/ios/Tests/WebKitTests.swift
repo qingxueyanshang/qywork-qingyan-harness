@@ -25,6 +25,8 @@ final class WebKitTests: XCTestCase {
         let webView = WKWebView(frame: .zero, configuration: first)
         let result = try await webView.evaluateJavaScript("""
         typeof globalThis.webkit?.messageHandlers === 'undefined' &&
+        typeof globalThis.qyLocal === 'undefined' && typeof globalThis.__qyNative === 'undefined' &&
+        typeof globalThis.__qySQL === 'undefined' &&
         typeof globalThis.require === 'undefined' && typeof globalThis.process === 'undefined'
         """)
         XCTAssertEqual(result as? Bool, true)

@@ -63,8 +63,14 @@ export function createAttachmentIntake(setPending: SetPending) {
     return localUrl ? { localUrl } : {}
   }
   const controllers = new Set<AbortController>()
-  onCleanup(() => {
+  // 页面重载未必卸载组件。已登记的名称留给原会话重新选择，不接受旧页面的回执。
+  const abortUploads = () => {
     for (const controller of controllers) controller.abort()
+  }
+  window.addEventListener('pagehide', abortUploads)
+  onCleanup(() => {
+    window.removeEventListener('pagehide', abortUploads)
+    abortUploads()
     for (const url of localThumbs.values()) URL.revokeObjectURL(url)
   })
 

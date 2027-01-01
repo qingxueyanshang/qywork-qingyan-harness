@@ -158,6 +158,7 @@ test('安卓冷启动沿用本人首屏，身份恢复后读取最新字号，�
           baseVersion: 'phone-config',
           config: {
             ...baseConfig,
+            officeEnabled: false,
             idleCompaction: false,
             compactPercent: { small: 65 },
             updates: { autoCheck: true, autoDownload: false },

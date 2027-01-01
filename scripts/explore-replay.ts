@@ -60,6 +60,7 @@ import {
 import type { Attachment, ConversationId, MessageId, RunId } from '@qywork/core'
 import {
   buildHistory,
+  collectSecrets,
   compactPercentFor,
   dataPath,
   listMediaModels,
@@ -83,6 +84,7 @@ import {
 import {
   FileReadPort,
   HistoryPort,
+  redactSecrets,
   registerToolCatalog,
   SearchPort,
   SkillSourcePaths,
@@ -560,10 +562,10 @@ async function replay(
         'SELECT COALESCE(MAX(seq), 0) AS seq FROM steps WHERE run_id = ?',
       )
       .get(run.id)!.seq
-    const ledgerWrites = makePersistence({
-      opts: { store, content, config, workspaceRoot, signal: abort.signal },
-      seqCounter: new Map([[run.id, lastSeq]]),
-    })
+    const ledgerWrites = makePersistence(
+      { opts: { store, content }, seqCounter: new Map([[run.id, lastSeq]]) },
+      (value) => redactSecrets(value, collectSecrets(config)),
+    )
     let failure: string | null = null
     const lastTurn = store.db
       .query<{ n: number }, [string]>(

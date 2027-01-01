@@ -297,6 +297,9 @@ export const handleCanvasApi: ApiHandler = async (url, req, d) => {
     const source = conversationId ? { ...ws, ownerConversationId: conversationId } : ws
     // 优先撤销可取消的任务；无法撤销时暂停本地等待，保留原任务供取回。
     if (p === '/api/canvas/cancel') {
+      const runId = text(b.runId)
+      if (b.runId !== undefined && (!runId || d.remoteClient || process.platform !== 'android'))
+        return invalid('无效的本机画布任务编号')
       try {
         const outcome = await d.canvas.runs.cancel(
           d.workspaceRoot,
@@ -304,6 +307,7 @@ export const handleCanvasApi: ApiHandler = async (url, req, d) => {
           nodeId,
           d.canvas.runs.cancelTask,
           conversationId ?? undefined,
+          runId,
         )
         return json({ outcome })
       } catch (err) {

@@ -88,7 +88,7 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
  *
  * 正文的判定依次为：严格 UTF-8 合法时按 UTF-8；否则本机代码页能无错解码时按代码页；否则按 UTF-8 有损解码。
  * `read_file` 流式读取时按同一顺序判定（`files.ts` 的 `decodeFile` 与 `decodeCodePage`），
- * 两侧的正文必须相同，否则读取记录的哈希与写入前的核对始终不一致。
+ * 两侧的正文必须相同，才能按看到的文字定位替换；文件版本另按原始字节核对。
  *
  * `codec` 为 null 表示不能按字符串写回：有损解码，或按代码页重新编码后与原字节不完全相同。
  * 此时修改会改动未修改的部分，调用方不得以 `codec` 以外的方式写回。

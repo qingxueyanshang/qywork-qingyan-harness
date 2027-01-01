@@ -524,6 +524,12 @@ export {
   TOOL_CATEGORY_HEADS,
   type ToolCategory,
 } from './domain/tools/categories.ts'
+export {
+  decodeImageBytes,
+  isStoredToolImage,
+  MEDIA_REJECTION_NOTICE,
+  type StoredToolImage,
+} from './domain/tools/media.ts'
 export { type ToolVerb, VERB_KINDS } from './domain/tools/verbs.ts'
 // workflow 的跨层序列化契约与纯投影：team/server/web 共用，不能各自计算。
 export {

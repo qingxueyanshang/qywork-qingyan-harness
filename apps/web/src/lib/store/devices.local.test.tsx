@@ -156,6 +156,48 @@ test('切换到其他设备：目标确认之前不重新加载、不发出指�
   expect(draftOf('cv_1').text).toBe('本机草稿')
 })
 
+test('目标确认前撤销访问，随后到达的成功响应不能恢复目标或触发重载', async () => {
+  const delayed = Promise.withResolvers<Response>()
+  const reply = activate
+  activate = () => delayed.promise
+  openButton(1).click()
+  await until(() => toPhone().length === 1, '已发出项目确认请求')
+  const sent = toPhone()[0]!
+  directory = () => json({ deviceId: 'dev_pc', devices: [phone({ remote: false })] })
+  await devices.refreshDevices()
+  delayed.resolve(await reply(sent))
+  await Bun.sleep(0)
+  expect(reloads).toBe(0)
+  expect(sessionStorage.getItem('qywork.target')).toBeNull()
+  expect(sessionStorage.getItem('@dev_phone/qywork.workspace')).toBeNull()
+  expect(store.workspace()?.root).toBe(LOCAL.rootPath)
+  expect(store.client.frozen).toBe(false)
+})
+
+test('同机切换时旧项目行不能在尚未确认的新项目下创建对话', async () => {
+  const gate = Promise.withResolvers<Response>()
+  const next = { ...LOCAL, id: 'ws_next', rootPath: 'C:/next' }
+  respond((r) => {
+    if (r.path === '/api/workspaces' && r.method === 'POST') return gate.promise
+    if (r.path === '/api/workspaces') return json({ workspaces: [LOCAL, next] })
+    return undefined
+  })
+  store.setState('conversations', [{ id: 'cv_1', title: '甲', workspaceId: LOCAL.id }] as never)
+  const changing = store.activateWorkspace(next)
+  try {
+    const old = rows()[0]!.querySelector<HTMLButtonElement>('.project-new')!
+    old.click()
+    expect(requests.filter((r) => r.path === '/api/conversations' && r.method === 'POST')).toEqual(
+      [],
+    )
+  } finally {
+    gate.resolve(
+      json({ workspace: next, conversations: [{ id: 'cv_next', workspaceId: next.id }], seq: 1 }),
+    )
+    await changing
+  }
+})
+
 test('设备离线时切换失败：显示原因，保留原项目与发送能力', async () => {
   open = () => json({ error: 'cloud', message: '设备已离线' }, 409)
   openButton(1).click()

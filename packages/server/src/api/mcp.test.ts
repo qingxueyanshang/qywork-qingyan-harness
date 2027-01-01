@@ -171,6 +171,47 @@ describe('导入现有的 MCP 配置', () => {
   })
 })
 
+test('安卓设置仅返回受支持的 MCP 服务，拒绝本机导入和删除 stdio，保留原文件', async () => {
+  await withTempHome(async (home) => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    const { root, file } = await workspace()
+    const local = { command: 'fixture-not-runnable' }
+    const probe = { url: 'http://127.0.0.1:1/mcp', headers: { Authorization: 'fixture-token' } }
+    const off = { ...probe, enabled: false }
+    const original = JSON.stringify({ servers: { local, probe, off } })
+    await writeFile(file, original)
+    await writeFile(join(home, 'mcp.json'), JSON.stringify({ servers: { machine: local } }))
+    try {
+      Object.defineProperty(process, 'platform', { value: 'android' })
+      const res = await call(root, '/api/mcp')
+      const info = await res!.json()
+      expect(info).toMatchObject({
+        servers: [],
+        failures: [],
+        configured: [
+          { name: 'off', scope: 'project', disabled: true },
+          { name: 'probe', scope: 'project', pendingCommand: probe.url },
+        ],
+      })
+      expect(JSON.stringify(info)).not.toContain('fixture-token')
+      expect(
+        (
+          await call(root, '/api/mcp/import', {
+            method: 'POST',
+            body: JSON.stringify({ path: file }),
+          })
+        )?.status,
+      ).toBe(403)
+      expect((await call(root, '/api/mcp/local', { method: 'DELETE' }))?.status).toBe(422)
+      expect(await readFile(file, 'utf8')).toBe(original)
+      expect((await call(root, '/api/mcp/probe', { method: 'DELETE' }))?.status).toBe(200)
+      expect(await read(file)).toEqual({ servers: { local, off } })
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+    }
+  })
+})
+
 describe('删除 MCP 配置与停用状态', () => {
   test('删除项目层指定服务时保留其余条目', async () => {
     const { root, file } = await workspace()

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join, sep } from 'node:path'
-import { Ports, provide, type ToolContext, ToolRegistry } from '@qywork/agent'
+import { openBatchBudget, Ports, provide, type ToolContext, ToolRegistry } from '@qywork/agent'
 import { DEFAULT_DENSITY } from '@qywork/ai'
 import {
   type AgentEvent,
@@ -13,9 +13,19 @@ import {
   emptyCanvas,
   serializeCanvas,
 } from '@qywork/core'
+import { until } from '@qywork/core/until.test-helper'
 import { Store, upsertWorkspace } from '@qywork/store'
-import { CanvasPort, registerBuiltinTools, treeFs } from '@qywork/tools'
+import {
+  androidTimelineAvailable,
+  androidVideoDecoder,
+  CanvasPort,
+  registerBuiltinTools,
+  TimelineExportPort,
+  treeFs,
+  VideoDecoderPort,
+} from '@qywork/tools'
 import { type ApiDeps, handleApi } from '../api/index.ts'
+import { exportBytes } from './export.test-helper.ts'
 import { canvasPort } from './port.ts'
 import { CanvasService } from './service.ts'
 
@@ -195,9 +205,13 @@ test('原件在提交前发生变化时重新应用编辑，撤销不覆盖外�
   expect(await readdir(original)).toEqual([path])
 })
 
-function tools() {
+function tools(video?: VideoDecoderPort, timeline = false) {
   const registry = new ToolRegistry()
-  const ports = new Ports([provide(CanvasPort, canvasPort(service, { root, id: workspaceId }))])
+  const ports = new Ports([
+    provide(CanvasPort, canvasPort(service, { root, id: workspaceId })),
+    ...(video ? [provide(VideoDecoderPort, video)] : []),
+    ...(timeline ? [provide(TimelineExportPort, { available: androidTimelineAvailable })] : []),
+  ])
   registerBuiltinTools(registry, ports)
   const context: ToolContext = {
     workspaceRoot: root,
@@ -207,7 +221,7 @@ function tools() {
     contextWindow: 200_000,
     density: DEFAULT_DENSITY,
     vision: null,
-    state: new Map(),
+    state: openBatchBudget(new Map(), 100_000, 25_000),
     sink: null,
     port: ports.get,
     signal: new AbortController().signal,
@@ -248,6 +262,41 @@ test('画布工具从原目录读取操作文件和摘录，外部修改与删�
 })
 
 const png = Buffer.from('89504e470d0a1a0a0000000d494844520000028000000168000000000000000000', 'hex')
+
+test('本机解码只接收原视频交接编号，Agent 与手动取帧写回同一原目录，撤权后不保存', async () => {
+  const port = canvasPort(service, { id: workspaceId, root })
+  await port.create(path)
+  await writeFile(join(original, '镜头.mp4'), '原视频')
+  const { refs } = await port.edit(path, [{ op: 'add_file', path: '镜头.mp4', ref: '$v' }])
+  const manual = await api(`/frame?path=${path}&nodeId=${refs.$v}&label=1.5s`, png)
+  expect(await manual.json()).toMatchObject({ path: 'generated/镜头_1.5s.png' })
+  const host = globalThis.fetch
+  let revoke = false
+  globalThis.fetch = (async (url, init) => {
+    if (url !== 'http://host/video') return host(url, init)
+    const req = JSON.parse(String(init?.body))
+    if (req.op === 'probe') return new Response('frame')
+    expect(req).toEqual({ op: 'frame', at: 1.5, file: expect.stringMatching(/^[a-f0-9-]{36}$/) })
+    expect(await readFile(join(dir, 'tree-transfer', req.file), 'utf8')).toBe('原视频')
+    const times = Buffer.alloc(16)
+    times.writeDoubleBE(1.48, 0)
+    times.writeDoubleBE(3, 8)
+    if (revoke) revoked = true
+    return new Response(Buffer.concat([times, png]))
+  }) as typeof fetch
+  const run = tools(await androidVideoDecoder())
+  const capture = () => run('capture_canvas_frame', { path, node: refs.$v, at: 1.5 })
+  const frame = await capture()
+  expect(frame.status, frame.message).toBe('success')
+  expect(frame.message).toContain('1.48 秒')
+  expect(frame.data?.path).toBe('generated/镜头_1.5s-2.png')
+  expect(await readFile(join(original, String(frame.data?.path)))).toEqual(png)
+  revoke = true
+  expect((await capture()).status).toBe('failure')
+  revoked = false
+  expect((await port.read(path)).doc.nodes).toHaveLength(3)
+  expect(await readdir(join(original, 'generated'))).toHaveLength(2)
+})
 
 test('上传、重复上传与页面截图只在原目录保存，引用随资源变化更新', async () => {
   await writeFile(join(original, path), serializeCanvas(emptyCanvas()))
@@ -334,6 +383,139 @@ test('时间线校验原视频的时长，越界操作不改原件，视频移�
   expect(view.states[timelineId]?.state).toBe('normal')
   await rm(join(original, '片段.mp4'))
   expect((await service.docs.read(root, path)).states[timelineId]?.state).toBe('missing')
+})
+
+test('安卓本机页面具备时间线能力时仍不能录制 Art，不接受丢失声音或时长不符的成片', async () => {
+  const tree = globalThis.fetch
+  globalThis.fetch = (async (url, init) =>
+    url === 'http://host/video' ? new Response('timeline') : tree(url, init)) as typeof fetch
+  await service.docs.create(root, { path })
+  await writeFile(join(original, '输入.mp4'), exportBytes())
+  const { refs } = await service.docs.apply(root, path, [
+    { op: 'add_generate', output: 'art', name: '设计', ref: '$a' },
+    { op: 'add_timeline', name: '片段', clips: [{ path: '输入.mp4', in: 0, out: 2 }], ref: '$t' },
+  ])
+  expect((await api('/export/start', { path, nodeId: refs.$a })).status).toBe(422)
+  for (const bytes of [exportBytes(2, false), exportBytes(1), exportBytes()]) {
+    const start = await api('/export/start', { path, nodeId: refs.$t })
+    expect(start.status).toBe(200)
+    const { upload } = (await start.json()) as { upload: string }
+    expect((await api(`/export/write?upload=${upload}&at=0`, bytes)).status).toBe(200)
+    const result = await api('/export/finish', { upload })
+    expect(result.status).toBe(bytes.equals(exportBytes()) ? 200 : 422)
+  }
+  expect(await readdir(join(original, 'generated'))).toEqual(['片段.mp4'])
+  expect(await readFile(join(original, 'generated/片段.mp4'))).toEqual(exportBytes())
+})
+
+test('安卓 Agent 仅由本机页面认领，关闭原声后交付无声成片；同一请求仅创建一张新卡', async () => {
+  const tree = globalThis.fetch
+  globalThis.fetch = (async (url, init) =>
+    url === 'http://host/video' ? new Response('timeline') : tree(url, init)) as typeof fetch
+  await service.docs.create(root, { path })
+  await writeFile(join(original, '输入.mp4'), exportBytes())
+  const { refs } = await service.docs.apply(root, path, [
+    {
+      op: 'add_timeline',
+      name: '静音',
+      ref: '$t',
+      muted: true,
+      clips: [{ path: '输入.mp4', in: 0, out: 2 }],
+    },
+  ])
+  const nodeId = refs.$t!
+  const complete = tools(undefined, true)('export_timeline', { path, node: nodeId })
+  await until(() => events.some((e) => e.type === 'canvas.export'), '时间线导出请求')
+  const start = await api('/export/start', { path, nodeId, requested: true })
+  expect(start.status).toBe(200)
+  const { upload } = (await start.json()) as { upload: string }
+  expect((await api('/export/start', { path, nodeId, requested: true })).status).toBe(409)
+  const bytes = exportBytes(2, false)
+  expect((await api(`/export/write?upload=${upload}&at=0`, bytes)).status).toBe(200)
+  const finish = await api('/export/finish', { upload })
+  expect(finish.status).toBe(200)
+  const result = await complete
+  expect(result.status, result.message).toBe('success')
+  expect(result.data).toMatchObject((await finish.json()) as { path: string; nodeId: string })
+  expect(await readFile(join(original, 'generated/静音.mp4'))).toEqual(bytes)
+  expect((await service.docs.read(root, path)).doc.nodes).toHaveLength(2)
+})
+
+test('授权目录完成写入前取消、撤权或时间线被修改，均无成片和新增引用', async () => {
+  await service.docs.create(root, { path })
+  await writeFile(join(original, '输入.mp4'), exportBytes())
+  const { refs } = await service.docs.apply(root, path, [
+    { op: 'add_timeline', name: '成片', ref: '$t', clips: [{ path: '输入.mp4', in: 0, out: 2 }] },
+  ])
+  const nodeId = refs.$t!
+  const staged = async () => {
+    const id = await service.exports.exportStart(root, path, nodeId)
+    await service.exports.exportWrite(root, id, 0, exportBytes())
+    return id
+  }
+  const cancelled = await staged()
+  const finishing = service.exports.exportFinish(root, cancelled)
+  const failure = finishing.catch((e: Error) => e.message)
+  await service.exports.exportAbort(root, cancelled)
+  expect(await failure).toBe('已停止导出')
+  const removed = await staged()
+  revoked = true
+  await expect(service.exports.exportFinish(root, removed)).rejects.toThrow('EACCES')
+  revoked = false
+  const changed = await staged()
+  await service.docs.apply(root, path, [{ op: 'update', id: nodeId, muted: true }])
+  await expect(service.exports.exportFinish(root, changed)).rejects.toThrow('时间线已变更')
+  expect(await readdir(join(original, 'generated')).catch(() => [])).toEqual([])
+  expect((await service.docs.read(root, path)).doc.nodes).toHaveLength(1)
+  expect(service.exports.busyIn(root)).toBe(false)
+})
+
+test('授权宿主已经开始独占提交时停止，等待实际交付回执而非误报未写入', async () => {
+  const port = canvasPort(service, { root, id: workspaceId })
+  await port.create(path)
+  await writeFile(join(original, '输入.mp4'), exportBytes())
+  const { refs } = await service.docs.apply(root, path, [
+    { op: 'add_timeline', name: '成片', ref: '$t', clips: [{ path: '输入.mp4', in: 0, out: 2 }] },
+  ])
+  const cancel = new AbortController()
+  const outcome = port.exportTimeline(path, refs.$t!, cancel.signal).catch((e: Error) => e.message)
+  await until(() => events.some((e) => e.type === 'canvas.export'), '时间线导出请求')
+  const upload = await service.exports.exportStart(root, path, refs.$t!, true)
+  await service.exports.exportWrite(root, upload, 0, exportBytes())
+  beforeWrite = async () => {
+    beforeWrite = undefined
+    cancel.abort()
+  }
+  const delivered = await service.exports.exportFinish(root, upload)
+  expect(await outcome).toEqual(delivered)
+  expect(await readFile(join(original, delivered.path))).toEqual(exportBytes())
+  expect(await readdir(join(original, 'generated'))).toHaveLength(1)
+})
+
+test('时间线成片分段写入后仅在原目录交付，重名不覆盖，取消不保留临时文件', async () => {
+  await service.docs.create(root, { path })
+  const { refs } = await service.docs.apply(root, path, [
+    { op: 'add_timeline', name: '成片', ref: '$t' },
+  ])
+  const dir = join(original, 'generated')
+  await mkdir(dir)
+  await writeFile(join(dir, '成片.mp4'), '已有文件')
+  const upload = await service.exports.exportStart(root, path, refs.$t!)
+  const bytes = exportBytes()
+  await service.exports.exportWrite(root, upload, 8, bytes.subarray(8))
+  await service.exports.exportWrite(root, upload, 0, bytes.subarray(0, 8))
+  const saved = await service.exports.exportFinish(root, upload)
+  expect(saved.path).toBe('generated/成片-2.mp4')
+  expect(await readFile(join(original, saved.path))).toEqual(bytes)
+  expect(await readFile(join(dir, '成片.mp4'), 'utf8')).toBe('已有文件')
+  const other = await service.exports.exportStart(root, path, refs.$t!)
+  await service.exports.exportWrite(root, other, 0, bytes)
+  await service.exports.exportAbort(root, other)
+  await expect(service.exports.exportFinish(root, other)).rejects.toThrow('已结束')
+  expect((await readdir(dir)).sort()).toEqual(['成片-2.mp4', '成片.mp4'])
+  const view = await service.docs.read(root, path)
+  expect(view.doc.nodes).toHaveLength(2)
+  expect(view.doc.nodes[1]).toMatchObject({ type: 'file', path: saved.path, id: saved.nodeId })
 })
 
 test('生成端口桩收到原件的图片和最新文本，任务记录与结果只写入原目录', async () => {

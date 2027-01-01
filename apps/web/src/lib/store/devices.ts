@@ -131,6 +131,7 @@ function applyDirectory(next: Directory): void {
   setDirectory({ selfId: next.selfId, devices: mergeDirectory(previous, next.devices) })
   const allowed = new Set(next.devices.filter((d) => d.remote !== false).map((d) => d.id))
   const revoked = remoteTarget !== null && !allowed.has(remoteTarget.deviceId)
+  if (revoked || (switchingTo && !allowed.has(switchingTo))) cancelSwitch()
   if (revoked) discardSession()
   purgeDeviceRecords(allowed)
   purgePanelRecords(allowed)
@@ -310,10 +311,13 @@ export const switchingDevice = switching
 
 /** 每次切换递增。响应到达时已变，说明用户改选了其他项目，该响应作废。 */
 let switchSeq = 0
+/** 目录撤权时一并作废尚在确认的远程目标，不能由迟到的回执恢复授权。 */
+let switchingTo: string | null = null
 
 /** 放弃进行中的切换，恢复原项目的发送。用户改选其他项目时调用。 */
 export function cancelSwitch(): void {
   switchSeq++
+  switchingTo = null
   client.frozen = false
   setSwitching(false)
 }
@@ -330,6 +334,7 @@ export async function switchDevice(
 ): Promise<void> {
   cancelSwitch()
   const seq = switchSeq
+  switchingTo = deviceId
   client.frozen = true
   setSwitching(true)
   try {

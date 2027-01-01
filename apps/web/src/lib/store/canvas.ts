@@ -185,8 +185,9 @@ export function exportFinish(upload: string): Promise<{ nodeId: string; path: st
   })
 }
 
-export async function exportAbort(upload: string): Promise<void> {
-  await client.api('/api/canvas/export/abort', {
+export async function exportAbort(upload: string, workspaceId?: string): Promise<void> {
+  const query = workspaceId ? `?ws=${encodeURIComponent(workspaceId)}` : ''
+  await client.api(`/api/canvas/export/abort${query}`, {
     method: 'POST',
     body: JSON.stringify({ upload }),
   })

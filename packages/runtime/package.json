@@ -1,11 +1,18 @@
 {
   "name": "@qywork/runtime",
-  "version": "0.4.36",
+  "version": "0.4.37",
   "private": true,
   "license": "SEE LICENSE IN ../../LICENSE",
   "type": "module",
   "exports": {
     ".": "./src/index.ts"
+  },
+  "imports": {
+    "#compaction-host": {
+      "bun": "./src/compaction-host.ts",
+      "browser": "./src/mobile/text-context.ts",
+      "default": "./src/compaction-host.ts"
+    }
   },
   "dependencies": {
     "@qywork/agent": "workspace:*",

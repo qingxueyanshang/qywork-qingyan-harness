@@ -2,15 +2,25 @@
  * 覆盖范围：`loop/attempt.ts` 发出的 `run.request` / `run.retrying` 两条阶段事件的字段与顺序，
  * 内置接口的重发关联与 `provider_requests.last_content_at` 的推进判据（经由 `markRequestContent`）。
  * 故障端点来自 `@qywork/ai` 的 `providers/fault-server.test-helper.ts`。
+ * `text-entry.test-helper.ts` 直接打包同一循环与文本传输，验证无 Node 环境的工具回执和请求标识。
  *
  * 使用真实的 `@qywork/store`：断言检查事件中的 requestId 与账本记录行是否一致，
  * 用替身无法验证。step 相关的钩子为空实现，不在本文件的范围内。
  */
 
 import { expect, test } from 'bun:test'
+import { join } from 'node:path'
+import { runInNewContext } from 'node:vm'
 import { buildAdapter, DEFAULT_DENSITY, type WireMessage } from '@qywork/ai'
 import { type FaultServer, startFaultServer } from '@qywork/ai/fault-server.test-helper'
-import { type AgentEvent, CLOUD_PROVIDER, type ProviderRequest, type RunId } from '@qywork/core'
+import {
+  type AgentEvent,
+  CLOUD_PROVIDER,
+  type ProviderRequest,
+  REQUEST_INPUT_HEADER,
+  REQUEST_PROGRESS_HEADER,
+  type RunId,
+} from '@qywork/core'
 import {
   createConversation,
   createRun,
@@ -27,6 +37,7 @@ import {
 } from '@qywork/store'
 import { AgentLoop, type LoopPersistence, type ToolContextBase } from '../index.ts'
 import { ToolRegistry } from '../registry.ts'
+import type { textLoop } from './text-entry.test-helper.ts'
 
 interface Ledger {
   runId: RunId
@@ -145,6 +156,95 @@ async function runAgainst(
   }
   return events
 }
+
+test('无 Bun 和 Node 的循环执行文本工具，并将回执与用户输入标识交给下一次请求', async () => {
+  const built = await Bun.build({
+    entrypoints: [join(import.meta.dir, 'text-entry.test-helper.ts')],
+    target: 'browser',
+    format: 'iife',
+    plugins: [
+      {
+        name: 'host-boundary',
+        setup(build) {
+          build.onResolve({ filter: /^(node|bun):/ }, ({ path }) => {
+            throw new Error(`引入了宿主模块 ${path}`)
+          })
+        },
+      },
+    ],
+  })
+  expect(built.outputs).toHaveLength(1)
+  const scope = {
+    TextEncoder,
+    TextDecoder,
+    crypto,
+    AbortController,
+    AbortSignal,
+    setTimeout,
+    clearTimeout,
+    structuredClone,
+  }
+  const make: typeof textLoop = runInNewContext(
+    `${await built.outputs[0]!.text()}\n;globalThis.textLoop`,
+    scope,
+  )
+  const led = ledger()
+  try {
+    const prompt = '统计这段文字 🔖'
+    const ids: string[] = []
+    const digests: string[] = []
+    const input = `${prompt}：${crypto.randomUUID()}`
+    const sha256 = (text: string) => Bun.CryptoHasher.hash('sha256', text, 'hex')
+    let receipt: { tool_call_id: string; content: string } | undefined
+    const loop = make(
+      { makeToolContext: baseCtx, persist: led.persist, sha256 },
+      async function* (body, headers) {
+        ids.push(headers[REQUEST_PROGRESS_HEADER]!)
+        digests.push(headers[REQUEST_INPUT_HEADER]!)
+        expect(headers[REQUEST_INPUT_HEADER]).toBe(
+          `${prompt.length}.0.${sha256(`${Bun.hash.wyhash(body)}:${prompt}`)}`,
+        )
+        const first = ids.length === 1
+        if (!first) receipt = JSON.parse(body).messages.at(-1)
+        const delta = first
+          ? {
+              tool_calls: [
+                {
+                  index: 0,
+                  id: 'call_text',
+                  function: { name: 'measure_text', arguments: JSON.stringify({ text: input }) },
+                },
+              ],
+            }
+          : { content: '完成' }
+        const chunk = {
+          choices: [{ delta, finish_reason: first ? 'tool_calls' : 'stop' }],
+          usage: { prompt_tokens: 100, completion_tokens: 12 },
+        }
+        yield { status: 200, headers: {} }
+        yield {
+          bytes: new TextEncoder().encode(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`),
+        }
+      },
+    )
+    const events: AgentEvent[] = []
+    for await (const event of loop.run({
+      runId: led.runId,
+      signal: new AbortController().signal,
+      compactPercent: 80,
+      history: [{ role: 'user', content: prompt, _userText: prompt }],
+    }))
+      events.push(event)
+    expect(events.at(-1)).toMatchObject({ type: 'run.finished', status: 'done' })
+    expect(receipt?.tool_call_id).toBe('call_text')
+    expect(JSON.parse(receipt!.content).result.bytes).toBe(Buffer.byteLength(input))
+    expect(new Set(digests).size).toBe(2)
+    expect(ids).toEqual(led.rows().map((r) => r.id))
+    expect(led.rows().map((r) => r.status)).toEqual(['received', 'received'])
+  } finally {
+    led.close()
+  }
+})
 
 test('内置接口原样重发沿用首次请求号，进度关联号逐次对应本地请求行，不写入模型输入', async () => {
   const fault = startFaultServer('retry_after_then_ok')

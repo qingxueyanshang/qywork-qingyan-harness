@@ -82,6 +82,14 @@ def _fit(img, max_edge):
     return img.resize((max(1, int(img.width * scale)), max(1, int(img.height * scale))))
 
 
+def _display_image(frame, max_edge):
+    """先按长边缩小，再应用一次视频显示矩阵；静态图片不保留视频轨的旋转信息。"""
+    img = frame.to_image().convert("RGB")
+    if max_edge:
+        img = _fit(img, max_edge)
+    return img.rotate(frame.rotation, expand=True) if frame.rotation else img
+
+
 def _difference(a, b):
     return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
 
@@ -174,7 +182,11 @@ def sample(path, out_dir, start=None, end=None, max_frames=12, max_edge=1024):
                 continue
             seen.add(key)
             times.append(actual)
-            frames.append(_fit(frame.to_image().convert("RGB"), max_edge))
+            if not frames:
+                width, height = frame.width, frame.height
+                if frame.rotation % 180:
+                    width, height = height, width
+            frames.append(_display_image(frame, max_edge))
         if not frames:
             raise Unreadable(f"{path.name} 在区间 [{lo}, {hi}) 秒内没有可读取的画面")
         thumbs = [img.convert("L").resize((THUMB, THUMB)).tobytes() for img in frames]
@@ -189,8 +201,8 @@ def sample(path, out_dir, start=None, end=None, max_frames=12, max_edge=1024):
             out.append({"time": times[i], "path": str(target), "width": img.width, "height": img.height})
         return {
             "duration": duration,
-            "width": stream.codec_context.width,
-            "height": stream.codec_context.height,
+            "width": width,
+            "height": height,
             "fps": float(stream.average_rate) if stream.average_rate else None,
             "has_audio": has_audio,
             "start": lo,
@@ -203,7 +215,7 @@ def sample(path, out_dir, start=None, end=None, max_frames=12, max_edge=1024):
 def grab(path, target, t, max_edge=None):
     """时间点 t（秒）处的一帧。t 限定在 [0, 时长 - END_MARGIN]，越界时取首帧或尾帧。
 
-    生成素材使用原尺寸 PNG；远程预览指定长边上限，按显示方向缩小并写出 JPEG。
+    生成素材和远程预览均按显示方向输出。素材为原尺寸 PNG，预览为指定长边上限的 JPEG。
     """
     path = Path(path)
     with _open(path) as (container, stream):
@@ -218,11 +230,7 @@ def grab(path, target, t, max_edge=None):
         if got is None:
             raise Unreadable(f"{path.name} 在 {clock(at)} 无法解码出画面")
         actual, frame = got
-        img = frame.to_image().convert("RGB")
-        if max_edge:
-            img = _fit(img, max_edge)
-            if frame.rotation:
-                img = img.rotate(frame.rotation, expand=True)
+        img = _display_image(frame, max_edge)
     target = Path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     if max_edge:

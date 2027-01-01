@@ -23,10 +23,9 @@ import type {
   WorkspaceId,
 } from '@qywork/core'
 import { isDue, nextRunAt } from '@qywork/core'
-import type { Store } from './db.ts'
 import { createConversation } from './repos/conversations.ts'
-import { normalizeWorkspaceRoot } from './repos/workspaces.ts'
 import type { ScheduleRow } from './rows.ts'
+import type { Store } from './sqlite/store.ts'
 
 /** 一次认领成功的触发。调用方在事务提交之后把 prompt 发送到 `conversationId`。 */
 export interface ScheduleClaim {
@@ -110,7 +109,7 @@ export function listSchedules(store: Store, workspaceRoot: string, now: number):
     .query<ScheduleRow, [string]>(
       'SELECT * FROM schedules WHERE workspace_root = ? ORDER BY created_at ASC, id ASC',
     )
-    .all(normalizeWorkspaceRoot(workspaceRoot))
+    .all(store.host.normalizeWorkspaceRoot(workspaceRoot))
     .map((r) => scheduleView(store, rowToSchedule(r), now))
 }
 
@@ -156,7 +155,7 @@ export function createSchedule(
   const s: Schedule = {
     ...draft,
     id: `sch_${crypto.randomUUID().slice(0, 12)}`,
-    workspaceRoot: normalizeWorkspaceRoot(workspaceRoot),
+    workspaceRoot: store.host.normalizeWorkspaceRoot(workspaceRoot),
     enabled: true,
     createdAt: Date.now(),
     newConversation: separate,
@@ -194,7 +193,7 @@ export function updateSchedule(
       next.atMinute ?? null,
       next.enabled ? 1 : 0,
       id,
-      normalizeWorkspaceRoot(workspaceRoot),
+      store.host.normalizeWorkspaceRoot(workspaceRoot),
     ).changes
   return changed === 0 ? null : readOne(store, id)
 }
@@ -202,7 +201,8 @@ export function updateSchedule(
 /** 删除一条任务；不存在或不属于该工作区时返回 null。 */
 export function deleteSchedule(store: Store, id: string, workspaceRoot: string): Schedule | null {
   const found = readOne(store, id)
-  if (found === null || found.workspaceRoot !== normalizeWorkspaceRoot(workspaceRoot)) return null
+  if (found === null || found.workspaceRoot !== store.host.normalizeWorkspaceRoot(workspaceRoot))
+    return null
   store.db.query('DELETE FROM schedules WHERE id = ?').run(id)
   return found
 }
@@ -234,7 +234,7 @@ function workspaceIdForRoot(store: Store, root: string): WorkspaceId | null {
     .query<{ id: string }, [string]>(
       'SELECT id FROM workspaces WHERE root_path = ? AND removed_at IS NULL',
     )
-    .get(normalizeWorkspaceRoot(root))
+    .get(store.host.normalizeWorkspaceRoot(root))
   return row === null ? null : (row.id as WorkspaceId)
 }
 
@@ -322,7 +322,11 @@ function claimInTx(
  * 扫描全部已启用任务，不按启动时的工作区过滤：一个进程服务多个项目，按启动目录筛选
  * 会使其他项目的任务永远不触发。归属由每条任务自身的 `workspaceRoot` 决定。
  */
-export function claimDueSchedules(store: Store, input: ClaimInput): ScheduleClaim[] {
+export function claimDueSchedules(
+  store: Store,
+  input: ClaimInput,
+  canSubmit?: (schedule: Schedule) => boolean,
+): ScheduleClaim[] {
   return store.tx(() => {
     const claims: ScheduleClaim[] = []
     const rows = store.db
@@ -332,7 +336,7 @@ export function claimDueSchedules(store: Store, input: ClaimInput): ScheduleClai
       .all()
     for (const row of rows) {
       const s = rowToSchedule(row)
-      if (!isDue(s, input.now)) continue
+      if (!isDue(s, input.now) || canSubmit?.(s) === false) continue
       const result = claimInTx(store, s, input, true)
       if (result.ok) claims.push(result.claim)
     }
@@ -354,7 +358,7 @@ export function claimScheduleNow(
 ): ScheduleClaimResult {
   return store.tx(() => {
     const s = readOne(store, id)
-    if (s === null || s.workspaceRoot !== normalizeWorkspaceRoot(workspaceRoot)) {
+    if (s === null || s.workspaceRoot !== store.host.normalizeWorkspaceRoot(workspaceRoot)) {
       return { ok: false, reason: 'not_found' }
     }
     return claimInTx(store, s, input, false)

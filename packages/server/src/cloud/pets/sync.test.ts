@@ -16,6 +16,7 @@ import { writeConfig } from '../../api/config.ts'
 import { type ApiDeps, handleApi } from '../../api/index.ts'
 import { EventBus } from '../../bus.ts'
 import { CloudAccount } from '../account.ts'
+import { MobilePets } from './library.ts'
 
 const prior = process.env.QYWORK_HOME
 const platform = process.platform
@@ -165,6 +166,53 @@ test('电脑传输当前宠物，安卓不依赖控制会话，完整下载后�
   expect(await (await call(other, '/options')).json()).toEqual({ pets: [] })
   expect((await call(other, frame)).status).toBe(404)
   expect([puts, gets]).toEqual([1, 1])
+})
+
+test('安卓仅可选择当前资料中的完整包，换包后只可读当前帧，切换资料时丢弃旧读取', async () => {
+  Object.defineProperty(process, 'platform', { value: 'android' })
+  const first = new MobilePets(srv.url.origin, 'library-one')
+  const second = new MobilePets(srv.url.origin, 'library-two')
+  const other = { ...choice, id: 'whale', pack: { ...choice.pack, name: '蓝鲸' } }
+  const signal = new AbortController().signal
+  await first.install(choice.id, encodePetBundle(choice, frames), signal)
+  await first.install(other.id, encodePetBundle(other, frames), signal)
+  let library = first
+  const mobile = { pets: { mobile: () => library, cancel: () => {} } } as unknown as CloudAccount
+  expect(await (await call(mobile, '/options')).json()).toMatchObject({
+    pets: expect.arrayContaining([
+      { id: choice.id, name: choice.pack.name },
+      { id: other.id, name: other.pack.name },
+    ]),
+  })
+  expect(await (await call(mobile, '', { id: choice.id })).json()).toEqual(choice)
+  expect(await (await call(mobile, '', { id: other.id })).json()).toEqual(other)
+  expect((await call(mobile, `/${choice.id}/files/idle.png`)).status).toBe(404)
+  expect(await (await call(mobile, `/${other.id}/files/idle.png`)).bytes()).toEqual(frames[0]!)
+  expect((await call(mobile, '', { id: 'missing' })).status).toBe(404)
+  expect(await first.selected()).toEqual(other)
+  const options = first.options.bind(first)
+  first.options = async () => {
+    const result = await options()
+    library = second
+    return result
+  }
+  const staleOptions = await call(mobile, '/options')
+  expect(staleOptions.status).toBe(401)
+  expect(await staleOptions.text()).not.toContain(other.pack.name)
+  library = first
+  const selected = first.selected.bind(first)
+  first.selected = async () => {
+    const result = await selected()
+    library = second
+    return result
+  }
+  const staleEntry = await call(mobile)
+  expect(staleEntry.status).toBe(401)
+  expect(await staleEntry.text()).not.toContain(other.pack.name)
+  expect(await (await call(mobile, '/options')).json()).toEqual({ pets: [] })
+  expect(await (await call(mobile)).json()).toBeNull()
+  expect((await call(mobile, '', { id: other.id })).status).toBe(404)
+  expect((await call(mobile, `/${other.id}/files/idle.png`)).status).toBe(404)
 })
 
 test('同编号换帧时保留旧包至完整接收，切回默认后丢弃迟到的下载', async () => {

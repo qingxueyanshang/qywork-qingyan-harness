@@ -11,7 +11,7 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path
 
-from version import ROOT, product_version
+from version import ROOT, product_version, verify_runtime
 
 sys.path.insert(0, str(ROOT / 'scripts/release/delivery'))
 from installation import next_build
@@ -91,6 +91,7 @@ def check_archive(number, team, profile, version):
             re.fullmatch(r'iphoneos\d+(?:\.\d+)*', info['DTSDKName']) and
             int(info['DTSDKName'].removeprefix('iphoneos').split('.')[0]) >= 26, '归档不是符合要求的 iOS 设备构建')
     require(not any(app.rglob('*.xctest')), '归档包含测试包')
+    verify_runtime(app)
     run('/usr/bin/xcrun', 'lipo', app / 'QyWork', '-verify_arch', 'arm64')
     run('/usr/bin/codesign', '--verify', '--deep', '--strict', app)
     _, signature = run('/usr/bin/codesign', '-d', '--verbose=4', app)

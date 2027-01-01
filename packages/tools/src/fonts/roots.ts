@@ -8,7 +8,7 @@ import { posix, win32 } from 'node:path'
 
 /**
  * 当前用户的字体目录：安装到此处不需要管理员权限，且在 `fontRoots` 中，渲染器与技能脚本都能取得。
- * Windows 上缺少 `LOCALAPPDATA` 时为 null。
+ * 安卓或 Windows 上缺少 `LOCALAPPDATA` 时无用户字体目录。
  */
 export function userFontDir(
   platform: string = process.platform,
@@ -18,6 +18,7 @@ export function userFontDir(
   if (platform === 'win32') {
     return env.LOCALAPPDATA ? win32.join(env.LOCALAPPDATA, 'Microsoft', 'Windows', 'Fonts') : null
   }
+  if (platform === 'android') return null
   if (platform === 'darwin') return posix.join(home, 'Library', 'Fonts')
   return posix.join(home, '.local', 'share', 'fonts')
 }
@@ -36,6 +37,7 @@ export function fontRoots(
     if (user) roots.push(user)
     return roots
   }
+  if (platform === 'android') return ['/system/fonts', '/product/fonts']
   if (platform === 'darwin') return ['/System/Library/Fonts', '/Library/Fonts', user as string]
   return ['/usr/share/fonts', '/usr/local/share/fonts', user as string, posix.join(home, '.fonts')]
 }

@@ -1,10 +1,12 @@
-# QyWork iOS 控制端
+# QyWork iOS 客户端
 
-这是控制端样机，不是 iOS 执行端。首次打开 `https://qywork.io/cloud`，在主站网页中使用同一 QyWork 账号登录。项目列表、打开电脑或安卓项目、发送、停止、重新连接、撤权与退出均由正式网页和所属端处理。统一列表需要云端和所属端已支持统一工作区；应用不替换网页返回的设备管理页面，不建立本地项目或第二套身份。
+默认打开“远程”，由 `https://qywork.io/cloud` 处理网页登录和已授权设备的项目。切换至“本机”可使用原生设备登录，在应用内创建项目、选择型号和思考强度、导入文件副本、发送与停止任务、重新打开历史。切换页面不会转移任务。两个入口使用同一账号体系，分别验证登录，不共享凭证。
+
+本机登录要求设备服务在登录及资料接口返回相同的 `accountId` 和 `deviceId`，资料中的 `platform` 为 `ios`。保存在本机钥匙串的设备凭证不参与云端同步。同账号重新登记仍可读取这台设备上原有的项目；同账号换设备不自动复制项目。离线可查看已验证账号的本机历史，不能发起模型请求。
 
 ## 受控本地 Mac 入口
 
-在受控 Mac 上，从待验证源码的仓库根目录直接运行 `apps/ios/distribute.py`。不需要推送、创建标签、触发 GitHub Actions 或等待其结果。使用同一份源码中的根 `VERSION`、`apps/ios/` 和 `scripts/release/delivery/installation.py`。不另建发号记录，不从 GitHub 下载归档。
+在受控 Mac 上，从待验证源码的仓库根目录直接运行 `apps/ios/distribute.py`。不需要推送、创建标签、触发 GitHub Actions 或等待其结果。使用完整检出中的根 `VERSION`、`apps/ios/`、`packages/`、`scripts/release/delivery/installation.py` 与锁定的工作区依赖。先按根 `package.json` 的 `packageManager` 安装 Bun，执行 `bun install --frozen-lockfile`。Bun 只在构建机将共享循环打包为 `Local.js`，不随应用分发。不另建发号记录，不从 GitHub 下载归档。
 
 需要 Python 3.9 或更高版本、完整 Xcode 16.3 或更高版本、iOS 18.4 或更高版本的 SDK 和可用的 iPhone 模拟器。仅安装 Command Line Tools 不足以构建。分发另需 Xcode 和 iOS SDK 均至少为 26。先核对当前工具链：
 
@@ -38,10 +40,31 @@ python3 -B -m unittest discover -s apps/ios/Tests -p test_distribution.py -k Dis
 ## 权限与生命周期
 
 - WebKit 默认持久数据存储保留主站允许保存的登录状态，应用不复制 Cookie、设备凭据或网页存储。与 Safari 不共享登录保证。会话到期须由网页再次验证。
-- 顶层限正式 HTTPS 主机的 `/cloud`、其子路径、`/login` 与 `/account`。用户点击官网、条款和隐私链接时使用系统浏览器视图。设备子域只用作受限子框架或文件来源，不能替换主页面。应用不注册脚本消息接口，不授予网页摄像头、麦克风、任意本机路径或命令权限。
+- 顶层限正式 HTTPS 主机的 `/cloud`、其子路径、`/login` 与 `/account`。用户点击官网、条款和隐私链接时使用系统浏览器视图。设备子域只用作受限子框架或文件来源，不能替换主页面。远程控制页不注册脚本消息接口，不授予网页摄像头、麦克风、任意本机路径或命令权限。
 - 网页文件输入使用系统“文件”选择器，只接收明确选择的普通文件副本。取消不交付内容。网页按原会话上传字节，不应把 iOS 路径发送给执行端。不是相册或目录的长期授权。
 - 下载仅处理工作区文件、附件、会话导出接口和同源 Blob。由 WebKit 保留原请求，禁止下载重定向。主站异步创建的 Blob 无点击手势时另行确认，设备子框架不能自动下载。临时文件按次隔离，完成后在前台打开系统分享面板，选择“存储到‘文件’”或分享；取消、失败或分享完成后释放临时文件。网页生成 Blob 的内存开销仍须用真机验证。
 - 应用失去前台焦点时遮蔽窗口。网页仍在时不因换网或切回应用刷新，重连和草稿由网页处理。首屏失败可重试；断网后恢复或网页进程退出时仅在前台重新打开固定入口。不自动重发消息，不承诺保留已被系统回收的页面内存。没有后台常驻、待机接单或离线队列。
+
+## 本机执行与验证
+
+- 在会话文件菜单中导入或分享副本、打开网页、管理本次会话的 HTTPS MCP 服务。添加服务后，调用工具发送参数仍需逐次确认。只读 Git 不执行本机 Git 命令。文档渲染只使用随包资源和本机字体；导出的是没有可检索文本的图像型 PDF。画布文件菜单可取帧和导出时间线。
+- 通话、画面共享均需用户在前台发起。共享的单帧经确认保存到当前项目，不授予远程控制页本机访问权。离开会话停止采集，进入后台关闭本机执行上下文；重新打开按已保存的历史核对，不自动重新发送未完成的请求。
+- 定时任务仅在前台联网、打开本机会话时检查。发回原会话的任务要求原会话已打开；指定每次新建会话的任务使用当前项目所选型号与思考档位，不继承当前会话的受控网页或 MCP 授权。
+
+主应用将本机任务交给独立 JavaScriptCore 上下文中的 `createMobileRuntime`。原生设备凭证由调用方绑定到 `GatewayTransport`，不进入脚本、网页或项目文件。`ProjectFiles` 使用应用私有目录，导入为副本。项目读写、工具回执、停止和重开由 `Tests/LocalEngineTests.swift` 等测试覆盖。模型响应来自测试包，不代表真实账号、扣费、iPhone、iPad 或后台行为通过。控制端不会自动开启本机执行、录音或画面共享。
+
+在已有 JavaScriptCoreGTK 4.1、SQLite3、OpenSSL 开发库的 Linux 环境，可用同一临时目录验证主目标脚本及 C 驱动。`work` 须指向已创建的专用临时目录，`StorageBehavior.c` 要求其下 `storage` 尚不存在。以下测试不访问真实模型。
+
+```bash
+bun apps/ios/build-local.ts "$work/Local.js"
+bun build apps/ios/Tests/StorageBehavior.ts --target=browser --format=iife --outfile="$work/storage.js"
+gcc -std=gnu11 -Wall -Wextra -Werror -fPIC -shared apps/ios/Local/{Database,ProjectIO}.c -o "$work/ios.so" $(pkg-config --cflags --libs javascriptcoregtk-4.1 sqlite3 openssl)
+gcc -std=gnu11 -Wall -Wextra -Werror apps/ios/Local/{Database,ProjectIO}.c apps/ios/Tests/StorageBehavior.c -o "$work/check" $(pkg-config --cflags --libs javascriptcoregtk-4.1 sqlite3 openssl)
+"$work/check" "$work/storage" "$work/storage.js"
+python3 -B apps/ios/Tests/jsc_host.py "$work/ios.so" "$work/Local.js"
+```
+
+该对照使用真实 SQLite 和项目文件；Python 代替 Swift 的消息转发、系统基元和模型应答，不模拟 iOS 系统权限。此结果不能代替 Xcode 主目标、系统选择器、分享面板、录音或屏幕采集的真机验收。
 
 ## 探针与验收
 
@@ -49,7 +72,7 @@ python3 -B -m unittest discover -s apps/ios/Tests -p test_distribution.py -k Dis
 
 在已授权的测试设备上另行验收以下项目。记录系统、构建号、目标设备、项目和同一运行号，禁止记录令牌和含凭据的完整网址。
 
-1. 从 `/cloud` 登录，确认有可用设备时进入统一侧栏。冷启动确认登录保持；退出、换账号、撤销设备后验证旧项目和下载不再可用。确认没有 iOS 本地执行入口。
+1. 从 `/cloud` 登录，确认有可用设备时进入统一侧栏。冷启动确认登录保持；退出、换账号、撤销设备后验证旧项目和下载不再可用。切换到“本机”后，确认控制网页没有取得任何本机项目或原生工具权限。
 2. 分别在电脑和安卓同名项目发起任务，切换项目、停止、换网、锁屏、回前台和重启应用。对比原会话历史、运行号、产物位置和终态，不应重复发送或改由其他设备执行。断网冷启动和首屏失败分别核对恢复与手动重试。
 3. 通过系统选择器取消、单选和多选，在两端核对同名不同内容文件的长度与摘要。测试下载断线、保存与分享取消、文件过大、空间不足及 iPad 分享弹窗。失败时不得出现可分享的半文件。检查切换账号或页面时未完成的选择已失效。
 4. 在签名真机前台运行同一 XCTest，单独记录权限、文件提供程序、脚本、SQLite、系统回收和恢复结果。模拟器或其他系统的通过记录不代替真机验收。

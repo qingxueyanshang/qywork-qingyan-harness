@@ -1,8 +1,9 @@
-/** 非原生文件预览：独立页面在当前设备运行，依赖相邻文件的页面由项目所在设备打开。 */
+/** 手机本机文件在沙箱中预览。只有电脑浏览器可为依赖相邻文件的页面提供远程查看。 */
 import { createResource, createSignal, onCleanup, onMount, Show } from 'solid-js'
 import { ApiError, rawFilePath } from '../../lib/client.ts'
 import { loaded, suspendUntil } from '../../lib/resource.ts'
-import { browserReady, client, explainApiError } from '../../lib/store/index.ts'
+import { browserReady, localMobileBrowser } from '../../lib/store/browser.ts'
+import { client, explainApiError } from '../../lib/store/index.ts'
 import { loadArtPage, mountSandboxPage } from '../canvas/art.ts'
 import RemoteHtmlPreview from '../remote-browser/RemoteHtmlPreview.tsx'
 
@@ -43,7 +44,11 @@ export default function HtmlFilePreview(props: {
         if (!res.ok) throw new ApiError(res.status, path, await res.text().catch(() => ''))
         html = await res.text()
       }
-      return { html, url: new URL(path, client.base).href, needsHost: needsFileOrigin(html) }
+      return {
+        html,
+        url: new URL(path, client.base).href,
+        needsHost: !localMobileBrowser() && needsFileOrigin(html),
+      }
     },
   )
   suspendUntil(() => !page.loading, null)

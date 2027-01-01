@@ -364,6 +364,7 @@ describe('落盘门禁', () => {
           ...config,
           active: { provider: 'local', model: 'qwen' },
           mediaEnabled: false,
+          officeEnabled: true,
           idleCompaction: false,
         }
         for (const edit of [
@@ -373,7 +374,6 @@ describe('落盘门禁', () => {
           { desktopEnabled: true },
           { desktopForeground: true },
           { browserEnabled: true },
-          { officeEnabled: true },
           { officePython: file },
           { envAllowList: ['TEMP'] },
           { sandboxNetwork: 'allow' },
@@ -388,6 +388,7 @@ describe('落盘门禁', () => {
           ...initial,
           active: next.active,
           mediaEnabled: false,
+          officeEnabled: true,
           idleCompaction: false,
         })
       }

@@ -15,7 +15,7 @@ import {
   estimateVideo,
   type TokenDensity,
   type VideoMeta,
-} from '@qywork/ai'
+} from '@qywork/ai/text'
 import type { ImageSize, IntermediateResourceRef, ResourceCoverage, ResourceId } from '@qywork/core'
 import {
   type CompactThreshold,

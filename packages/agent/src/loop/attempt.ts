@@ -13,17 +13,18 @@ import {
   thinkingSource,
   transportFailureKind,
   wirePrefixRouteKey,
-} from '@qywork/ai'
+} from '@qywork/ai/text'
 import type { AgentEvent, ProviderRequestId, ProviderRetryDecision, StepId } from '@qywork/core'
 import {
   log,
+  MEDIA_REJECTION_NOTICE,
   RECOVERY_WAITS_MS,
   RESEND_LIMIT,
   resendDelay,
   TRANSIENT_RETRY_DELAYS_MS,
   transientRetryDelay,
 } from '@qywork/core'
-import { MEDIA_REJECTION_NOTICE } from '@qywork/store'
+import { digestText, media } from '#loop-host'
 import { COMPACTION_HARD_CAP_TOKENS } from '../delivery.ts'
 import { MediaPathPort } from '../ports/media-path.ts'
 import { concurrencyRejected, type SendOutcome, sendLane, sendLimiter } from '../send-limit.ts'
@@ -395,7 +396,7 @@ export async function* sendTurn(
       groupId: group.id,
       ...(text?.trim() && block?.startsWith(text)
         ? {
-            userInput: `${text.length}.${block.length - text.length}.${Bun.CryptoHasher.hash('sha256', `${hash}:${text}`, 'hex')}`,
+            userInput: `${text.length}.${block.length - text.length}.${digestText(`${hash}:${text}`, host.deps.sha256)}`,
           }
         : {}),
       branch: JSON.stringify([input.cacheKey ?? input.runId, adapter.kind, turn.req.model]),
@@ -483,7 +484,7 @@ export async function* sendTurn(
       release = await sendLimiter.acquire(sendLane(adapter), input.signal)
       // 同一次适配器调用可续接多个 HTTP 请求，发送时读取对应的新请求号。
       const request = run.cloud ? { ...prepared.request, cloudAttempt } : prepared.request
-      await using files = new AsyncDisposableStack()
+      await using files = media ? new AsyncDisposableStack() : undefined
       const opened = await host.openStream(run, request, files)
       sent = opened.media
       yield markSent(run, turn, resends)

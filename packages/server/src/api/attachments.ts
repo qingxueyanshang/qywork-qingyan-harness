@@ -15,7 +15,7 @@ import {
 } from '@qywork/core'
 import { configDir } from '@qywork/runtime'
 import { getWorkspace, type Store, workspaceOf } from '@qywork/store'
-import { syncAndroidPath, treeFs } from '@qywork/tools'
+import { syncAndroidPath, type TreeEntry, treeFs } from '@qywork/tools'
 import { treeResponse } from '../files.ts'
 import { resolvePanelPath, treeFileError } from './preview-file.ts'
 import { protectedRemoteFile } from './remote-file.ts'
@@ -66,7 +66,7 @@ async function scopedFile(root: string, id: ConversationId, path: string) {
     const source = await resolvePanelPath(root, path)
     if (await protectedRemoteFile(source, 'read')) return null
     const info = await treeFs.stat(source)
-    return info.kind === 'file' ? { source, size: info.size, uploaded: false } : null
+    return info.kind === 'file' ? { source, info, uploaded: false } : null
   }
   const home = await realpath(configDir())
   const uploads = join(home, 'attachments')
@@ -78,7 +78,7 @@ async function scopedFile(root: string, id: ConversationId, path: string) {
     if (!dir) return null
     const source = join(dir, file)
     const info = await lstat(source)
-    return info.isFile() ? { source, size: info.size, uploaded: true } : null
+    return info.isFile() ? { source, info, uploaded: true } : null
   }
   if (
     tree ||
@@ -89,7 +89,7 @@ async function scopedFile(root: string, id: ConversationId, path: string) {
   const source = await resolvePanelPath(root, abs, { mustExist: true })
   if (await protectedRemoteFile(source, 'read')) return null
   const info = await stat(source)
-  return info.isFile() ? { source, size: info.size, uploaded: false } : null
+  return info.isFile() ? { source, info, uploaded: false } : null
 }
 
 /** 重新按目标会话验证路径，包括队列编辑或刷新后重新提交的附件。只将核准的真实路径交给运行时。 */
@@ -115,7 +115,8 @@ export async function checkedAttachments(
     )
       return null
     const file = await scopedFile(ws.rootPath, id, a.path).catch(() => null)
-    if (!file || !file.size || ((file.uploaded || a.size > 0) && a.size !== file.size)) return null
+    if (!file || !file.info.size || ((file.uploaded || a.size > 0) && a.size !== file.info.size))
+      return null
     const type = attachmentTypeOf(file.source)
     if (a.type !== type) return null
     result.push({
@@ -123,7 +124,7 @@ export async function checkedAttachments(
       path: toPosixPath(file.source),
       name: a.name,
       mime: a.mime,
-      size: file.size,
+      size: file.info.size,
     })
   }
   return workspaceOf(store, id)?.id === ws.id && getWorkspace(store, ws.id, 'listed')
@@ -236,7 +237,7 @@ async function serveRaw(
   if (!download && !isInlineImage(path))
     return json({ error: 'unsupported', message: '只能读取图片' }, 415)
   let abs: string
-  let size: number
+  let source: Pick<TreeEntry, 'size' | 'mtimeMs'>
   if (id && (download || scopedAttachments(d.remoteClient))) {
     const file = await scopedFile(d.workspaceRoot, id, path).catch((error) =>
       treeFs.owns(d.workspaceRoot) ? treeFileError(error) : null,
@@ -244,13 +245,14 @@ async function serveRaw(
     if (file instanceof Response) return file
     if (!file || workspaceOf(d.store, id)?.id !== d.workspaceId) return missing()
     abs = file.source
-    size = file.size
+    source = file.info
   } else {
     abs = resolve(d.workspaceRoot, path)
     const info = await stat(abs).catch(() => null)
     if (!info?.isFile()) return missing()
-    size = info.size
+    source = info
   }
+  const { size } = source
   if (!download && size > MAX_PREVIEW_BYTES)
     return json({ error: 'too_large', message: '文件超出预览大小上限' }, 413)
   const headers = {
@@ -266,6 +268,6 @@ async function serveRaw(
       : {}),
   }
   return treeFs.owns(abs)
-    ? treeResponse(abs, size, req, headers)
+    ? treeResponse(abs, source, req, headers)
     : new Response(Bun.file(abs), { headers })
 }

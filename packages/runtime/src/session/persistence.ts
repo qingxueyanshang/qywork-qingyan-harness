@@ -5,15 +5,15 @@ import type { WireToolCall } from '@qywork/ai'
 import {
   appendStep,
   appendTextToStep,
+  type ContentStore,
   failThinkingSteps,
   markImagesUndelivered,
   markStepExecuting,
   recordCompactionStep,
+  type Store,
   settleToolStep,
-} from '@qywork/store'
-import { redactSecrets } from '@qywork/tools'
-import { collectSecrets } from '../config.ts'
-import { requestPersistence } from '../request-persistence.ts'
+} from '@qywork/store/mobile'
+import { requestLedger } from '../request-ledger.ts'
 import type { SessionState } from './types.ts'
 
 function nextSeq(session: Pick<SessionState, 'seqCounter'>, runId: string): number {
@@ -23,7 +23,8 @@ function nextSeq(session: Pick<SessionState, 'seqCounter'>, runId: string): numb
 }
 
 export function makePersistence(
-  session: Pick<SessionState, 'opts' | 'seqCounter'>,
+  session: Pick<SessionState, 'seqCounter'> & { opts: { store: Store; content: ContentStore } },
+  clean: (value: string) => string,
 ): LoopPersistence {
   const { store, content } = session.opts
   return {
@@ -95,11 +96,9 @@ export function makePersistence(
       recordCompactionStep(store, runId, seq, {
         kind: 'compaction',
         ...payload,
-        ...(payload.message
-          ? { message: redactSecrets(payload.message, collectSecrets(session.opts.config)) }
-          : {}),
+        ...(payload.message ? { message: clean(payload.message) } : {}),
       })
     },
-    ...requestPersistence(store, session.opts.config),
+    ...requestLedger(store, clean),
   }
 }

@@ -8,7 +8,8 @@ export function settingsAvailable(id: SettingsPage): boolean {
   if (awaitingDevice()) return id === 'general'
   const f = targetFeatures()
   if (id === 'access') return f.fullAccess || f.shell || f.desktop || f.browser
-  if (id === 'plugins' || id === 'mcp') return f.extensions
+  if (id === 'plugins') return f.extensions
+  if (id === 'mcp') return f.mcpHttp || f.mcpStdio
   return true
 }
 

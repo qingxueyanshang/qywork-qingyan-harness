@@ -27,7 +27,12 @@ import {
   tableBytes,
 } from '../../font/index.ts'
 import { type ClearTypeGlyphs, readClearTypeGlyphs } from '../../glyph/cleartype/index.ts'
-import { type TextFace, windowsFontSubstitute } from '../../text/index.ts'
+import {
+  fallbackFont,
+  type HostFamilies,
+  type TextFace,
+  windowsFontSubstitute,
+} from '../../text/index.ts'
 import type { Workbook } from '../model.ts'
 
 export interface LoadedFace {
@@ -49,13 +54,15 @@ export interface LoadedFace {
 }
 
 /**
- * 缺字时依次尝试的字体：宋体，其后为主题的简体中文正文字体。西文字体（如 Arial、Calibri）没有汉字字形时，
- * 中文版 WPS 的屏幕显示以宋体绘制这些汉字；主机上没有宋体时取主题字体。
+ * 先尝试宋体和主题的简体中文正文字体，再取主机可用的回退字体。
+ * 不能只依赖浏览器绘制时的字体替换，否则排版时宽度为零，右对齐的数字会落到裁剪框外。
  */
-export function fallbackFonts(wb: Workbook): string[] {
+export function fallbackFonts(wb: Workbook, host?: HostFamilies): string[] {
   const out = ['宋体']
   const ea = wb.minorFont?.eastAsian
   if (ea && ea !== '宋体') out.push(ea)
+  const family = host && fallbackFont(host)
+  if (family && !out.includes(family)) out.push(family)
   return out
 }
 

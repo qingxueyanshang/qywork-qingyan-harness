@@ -19,6 +19,11 @@ import { Tooltip } from './components/Tooltip.tsx'
 import { Transcript } from './components/Transcript.tsx'
 import { closeOnBack } from './lib/back-stack.ts'
 import { ApiError } from './lib/client.ts'
+import {
+  androidActionTarget,
+  createAndroidActions,
+  watchAndroidInteraction,
+} from './lib/devices/android-actions.ts'
 import { absoluteFilePath, fileLinkTarget, localHtmlUrl } from './lib/links.ts'
 import { appUpdate, observeAppUpdate } from './lib/store/app-update.ts'
 
@@ -39,7 +44,14 @@ const CanvasPicker = lazy(() =>
 const ReleaseNotesDialog = lazy(() => import('./components/ReleaseNotesDialog.tsx'))
 const AnnouncementsDialog = lazy(() => import('./components/AnnouncementsDialog.tsx'))
 
-import { IconCheck, IconDownload, IconMenu, IconPanel, IconSpinner } from './components/Icons.tsx'
+import {
+  IconCheck,
+  IconDownload,
+  IconMenu,
+  IconPanel,
+  IconPhone,
+  IconSpinner,
+} from './components/Icons.tsx'
 import { LoginGate } from './components/LoginGate.tsx'
 import { WindowControls } from './components/WindowControls.tsx'
 import {
@@ -65,6 +77,7 @@ import {
   closeSettings,
   composerSeed,
   exportActiveConversation,
+  holdOverlay,
   inAppPet,
   isDesktopShell,
   narrowScreen,
@@ -154,7 +167,100 @@ export function copyCode(e: MouseEvent): void {
   })
 }
 
+function AndroidActions(props: { owner: string }) {
+  const actions = createAndroidActions(props.owner)
+  holdOverlay(actions.opened)
+  closeOnBack(actions.opened, actions.close)
+  return (
+    <>
+      <button
+        class="icon-btn"
+        type="button"
+        aria-label="手机操作"
+        data-tip="手机操作"
+        aria-expanded={actions.opened()}
+        onClick={actions.open}
+      >
+        <IconPhone size={16} />
+      </button>
+      <Show when={actions.opened()}>
+        <button
+          class="backdrop-close"
+          type="button"
+          aria-label="关闭手机操作"
+          onClick={actions.close}
+        />
+        <div class="sheet-backdrop pass-through">
+          <div
+            class="confirm-dialog"
+            style={{ 'max-height': '100%', 'overflow-y': 'auto' }}
+            role="dialog"
+            aria-modal="true"
+            aria-label="手机操作"
+          >
+            <h2 class="confirm-title">手机操作</h2>
+            <select
+              class="np-input"
+              aria-label="操作"
+              disabled={!!actions.pending()}
+              value={actions.kind()}
+              onChange={(e) => actions.choose(e.currentTarget.value)}
+            >
+              <option value="open">打开链接</option>
+              <option value="shareText">分享文字</option>
+              <option value="shareFile">选择文件分享</option>
+            </select>
+            <div class="np-field">
+              <Show
+                when={actions.kind() !== 'shareFile'}
+                fallback={<div class="np-folder">由安卓系统选择文件</div>}
+              >
+                <textarea
+                  class="np-input"
+                  style={{ height: '88px', resize: 'none' }}
+                  aria-label={actions.kind() === 'open' ? '链接' : '分享文字'}
+                  placeholder={
+                    actions.kind() === 'open' ? 'https:// 或 geo:0,0?q=地点' : '输入分享文字'
+                  }
+                  disabled={!!actions.pending()}
+                  value={actions.value()}
+                  onInput={(e) => actions.edit(e.currentTarget.value)}
+                />
+              </Show>
+            </div>
+            <output
+              class="confirm-message truncate"
+              style={{ display: 'block', 'min-height': '1.6em' }}
+              data-tip={actions.status()}
+            >
+              {actions.status()}
+            </output>
+            <div class="confirm-actions">
+              <button type="button" class="btn-ghost" onClick={actions.close}>
+                {actions.pending() ? '撤销请求' : '关闭'}
+              </button>
+              <button
+                type="button"
+                class="btn-primary"
+                disabled={!!actions.pending()}
+                onClick={() => void actions.submit()}
+              >
+                {actions.kind() === 'open'
+                  ? '打开'
+                  : actions.kind() === 'shareText'
+                    ? '分享'
+                    : '选择文件'}
+              </button>
+            </div>
+          </div>
+        </div>
+      </Show>
+    </>
+  )
+}
+
 export function App() {
+  watchAndroidInteraction()
   // 尚未读取、加载中与加载失败都不能证明会话为空，保持最近一次已确认的布局。
   // 没有当前会话同属尚未读取：切换项目时新项目的会话在 upsert 返回前为空。
   const emptyLayout = createMemo((previous: boolean) => {
@@ -455,6 +561,9 @@ export function App() {
         </h1>
         <span class="spacer" />
         <div class="topbar-tools">
+          <Show when={androidActionTarget()} keyed>
+            {(owner) => <AndroidActions owner={owner} />}
+          </Show>
           <button
             class="icon-btn"
             type="button"

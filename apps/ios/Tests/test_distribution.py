@@ -1,6 +1,7 @@
 # 覆盖构建号保留、签名检查、分阶段授权和 Xcode 命令参数。测试不使用钥匙串或网络。
 from contextlib import redirect_stderr, redirect_stdout
 import datetime
+import hashlib
 import io
 import json
 import os
@@ -75,6 +76,9 @@ class DistributionTests(unittest.TestCase):
             info = dict(common, CFBundleExecutable='QyWork', DTPlatformName='iphoneos',
                         DTXcode='2610', DTSDKName='iphoneos26.1')
             (app / 'Info.plist').write_bytes(plistlib.dumps(info))
+            data = f'// QyWork {version.product_version()}\nglobalThis.qyLocal = {{}};'.encode('ascii')
+            (app / 'Local.js').write_bytes(data)
+            (app / 'Local.js.sha256').write_text(hashlib.sha256(data).hexdigest())
             return b'', b''
         if args[1] == '-exportArchive':
             path = args[args.index('-archivePath') + 1]
@@ -294,20 +298,28 @@ class DistributionTests(unittest.TestCase):
         shutil.copyfile(IOS.parents[1] / numbering, self.root / numbering)
         tools = self.root / 'bin'
         tools.mkdir()
-        for name in ('xcodebuild', 'xcrun', 'plutil'):
+        for name in ('xcodebuild', 'xcrun', 'plutil', 'bun'):
             command = tools / name
             command.write_text('''#!/bin/bash
 set -eu
 printf '%s %s\\n' "${0##*/}" "$*" >> commands
 case "${0##*/}:$1" in
   xcrun:simctl) echo '{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-18-4":[{"name":"iPhone","udid":"test-id","isAvailable":true}]}}' ;;
+  bun:apps/ios/build-local.ts)
+    printf '// QyWork %s\\nglobalThis.qyLocal = {};' "$(cat VERSION)" > "$2" ;;
   xcodebuild:-project)
     if [[ "$*" == *' build' ]]; then
-      app=.tmp/ios/DerivedData/Build/Products/Release-iphoneos/QyWork.app
-      mkdir -p "$app"
-      touch "$app/QyWork"
-      chmod +x "$app/QyWork"
-    fi ;;
+      product=Release-iphoneos
+    else
+      product=Debug-iphonesimulator
+    fi
+    app=.tmp/ios/DerivedData/Build/Products/$product/QyWork.app
+    mkdir -p "$app"
+    cp .tmp/ios/Local.js "$app/Local.js"
+    if [[ "${STALE_PRODUCT:-}" == "$product" ]]; then echo '// stale' >> "$app/Local.js"; fi
+    python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$app/Local.js" > "$app/Local.js.sha256"
+    touch "$app/QyWork"
+    chmod +x "$app/QyWork" ;;
   plutil:-extract)
     if [[ "$2" == CFBundleIdentifier ]]; then echo dev.qywork.ios; else cat VERSION; fi ;;
 esac
@@ -325,6 +337,32 @@ esac
         self.assertIn('generic/platform=iOS CODE_SIGNING_ALLOWED=NO build', calls)
         self.assertIn('-verify_arch arm64', calls)
         self.assertNotRegex(calls, r'archive|exportArchive|upload|DEVELOPMENT_TEAM')
+        for product in ('Debug-iphonesimulator', 'Release-iphoneos'):
+            result = subprocess.run(['bash', 'apps/ios/check.sh'], cwd=self.root,
+                                    env=dict(env, STALE_PRODUCT=product), capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(product.encode(), result.stdout + result.stderr)
+
+    def test_runtime_rejects_missing_entry_even_with_matching_digest(self):
+        for data in (b'// QyWork 2.3.4\n', b'// QyWork 2.3.4\nvoid 0;', b'// QyWork 2.3.4\nqyLocal\xff'):
+            (self.root / 'Local.js').write_bytes(data)
+            (self.root / 'Local.js.sha256').write_text(hashlib.sha256(data).hexdigest())
+            with self.assertRaises(ValueError):
+                version.verify_runtime(self.root)
+
+    def test_runtime_rejects_modified_bytes_and_stale_version(self):
+        data = b'// QyWork 2.3.4\nglobalThis.qyLocal = {};'
+        source = self.root / 'Local.js'
+        source.write_bytes(data)
+        (self.root / 'Local.js.sha256').write_text(hashlib.sha256(data).hexdigest())
+        version.verify_runtime(self.root)
+        source.write_bytes(data + b'changed')
+        with self.assertRaises(ValueError):
+            version.verify_runtime(self.root)
+        source.write_bytes(data)
+        (self.root / 'VERSION').write_text('2.3.5')
+        with self.assertRaises(ValueError):
+            version.verify_runtime(self.root)
 
     def test_xcode_build_phase_reads_only_root_version(self):
         env = dict(os.environ, SCRIPT_INPUT_FILE_1=str(IOS / 'Controller/Info.plist'),

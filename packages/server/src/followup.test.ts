@@ -271,6 +271,89 @@ function sentMessages(body: string): { role: string; content: unknown }[] {
 // ───────────────────────── 用例 ─────────────────────────
 
 describe('会话运行中发送消息', () => {
+  test('安卓本机端口只随已核验的消息提供，远程插入和排队均不能继承 Python', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    const held = gate(toolTurn('cross_device'))
+    let executed = 0
+    const mobilePython = {
+      async run() {
+        executed++
+        return { exitCode: 0, stdout: 'isolated-result', stderr: '' }
+      },
+    }
+    const send = (cv: ConversationId, remoteClient: boolean, content: string, steer = false) =>
+      handleCommand(
+        {
+          type: 'message.send',
+          clientRequestId: crypto.randomUUID(),
+          conversationId: cv,
+          content,
+          entry: 'android',
+          steer,
+        },
+        {
+          ...deps(),
+          ws: {
+            data: {
+              authed: true,
+              origin: 'mobile',
+              remoteClient,
+              localAndroid: true,
+              mobilePython,
+            },
+          } as never,
+        },
+      )
+    const has = (index: number) =>
+      JSON.parse(bodies[index]!).tools.some((tool: { name: string }) => tool.name === 'run_python')
+    try {
+      Object.defineProperty(process, 'platform', { value: 'android' })
+      const local = conversation()
+      const invoke = toolTurn('python', 'run_python', { code: 'print(42)' })
+      script = [ok(invoke), ok(textTurn('完成'))]
+      await send(local, false, '本机脚本')
+      await idle(local)
+      expect(has(0)).toBe(true)
+      expect(bodies[1]).toContain('isolated-result')
+      expect(executed).toBe(1)
+      const mixed = conversation()
+      script = [held.turn, ok(invoke), ok(textTurn('结束')), ok(textTurn('排队结束'))]
+      await send(mixed, false, '本机开始')
+      await until(() => bodies.length === 1, '接口收到本机请求')
+      await send(mixed, true, '远程调整', true)
+      await send(mixed, true, '远程排队')
+      held.release()
+      await idle(mixed)
+      expect(has(0)).toBe(true)
+      expect(has(1)).toBe(false)
+      expect(has(3)).toBe(false)
+      expect(executed).toBe(1)
+
+      // 最初由本机排队，但改由远端选择排队方式，不得保留原本机的解释器。
+      const queued = conversation()
+      const completing = gate(textTurn('当前任务结束'))
+      script = [completing.turn, ok(textTurn('跟进结束'))]
+      try {
+        await send(queued, false, '本机等待')
+        await until(() => bodies.length === 1, '等待排队')
+        await send(queued, false, '本机消息', true)
+        const item = runs.queueOf(queued)[0]!
+        await handleCommand(
+          { type: 'followup.steer', conversationId: queued, id: item.id, steer: false },
+          { ...deps(), ws: socket(true).ws },
+        )
+      } finally {
+        completing.release()
+      }
+      await idle(queued)
+      expect(has(0)).toBe(true)
+      expect(has(1)).toBe(false)
+    } finally {
+      held.release()
+      Object.defineProperty(process, 'platform', platform)
+    }
+  })
+
   test('同一会话在多个入口投递，排队随消息，追问按注入顺序更新，回执不改变操作端', async () => {
     const cv = conversation()
     const held = gate(toolTurn('call_switch'))
@@ -581,6 +664,7 @@ describe('操作端与执行设备', () => {
     })
     const read = spyOn(treeFs, 'read').mockImplementation(async (path) => {
       if (path === join(root, 'AGENTS.md')) return Buffer.from('甲\n乙\n')
+      if (path === join(root, '.agents', 'mcp.json')) return Buffer.from('{"mcpServers":{}}')
       throw new Error('不存在')
     })
     const cv = createConversation(store, {
@@ -617,6 +701,9 @@ describe('操作端与执行设备', () => {
       expect(body).not.toContain('CLAUDE.md')
       expect(body).not.toContain(id)
       expect(body).toContain('执行端可用能力包括：读取文件、写入文件')
+      expect(body).toContain('制作 Office 文档')
+      for (const name of ['read_git', 'write_office', 'write_mcp_server'])
+        expect(body).toContain(name)
       for (const name of [
         '完全访问',
         'Python',
@@ -624,12 +711,18 @@ describe('操作端与执行设备', () => {
         'run_command',
         'desktop_windows',
         'install_plugin',
-        'write_office',
-        'write_mcp_server',
+        'view_office',
+        'export_office_pdf',
       ]) {
-        expect(body.includes(name)).toBe(false)
+        expect(body, name).not.toContain(name)
       }
-      expect(read).toHaveBeenCalledTimes(2)
+      expect(new Set(read.mock.calls.map(([path]) => path))).toEqual(
+        new Set([
+          join(root, 'AGENTS.md'),
+          join(root, 'CLAUDE.md'),
+          join(root, '.agents', 'mcp.json'),
+        ]),
+      )
       expect(getWorkspace(store, project.id)?.name).toBe(project.name)
       stat.mockRejectedValue(new Error('授权已撤销'))
       await send('失去授权后的消息')

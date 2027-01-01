@@ -53,7 +53,7 @@ function need(bytes: Uint8Array, end: number, what: string): void {
 /**
  * 各字体的表目录偏移。单个字体文件返回 `[0]`。
  */
-function faceOffsets(bytes: Uint8Array): number[] {
+export function faceOffsets(bytes: Uint8Array): number[] {
   need(bytes, 12, '文件头')
   const v = view(bytes)
   if (v.getUint32(0) !== TTCF) return [0]
@@ -67,32 +67,35 @@ function faceOffsets(bytes: Uint8Array): number[] {
  * 解析文件中全部字体的表目录。
  *
  * `bytes` 必须从文件起点开始，覆盖 TTC 合集头与全部表目录；表数据本身可以不在其中，
- * 此时以 `fileSize` 核对各表是否越界。服务端建立索引时只读取文件开头，依赖这一约定。
+ * 此时以 `fileSize` 核对各表是否越界。
  */
 export function readFaces(bytes: Uint8Array, fileSize: number = bytes.byteLength): SfntFace[] {
+  return faceOffsets(bytes).map((at) => readFaceDirectory(bytes.subarray(at), fileSize))
+}
+
+/** 从一个字体的表目录起点读取，表记录中的位置仍相对整个文件。 */
+export function readFaceDirectory(bytes: Uint8Array, fileSize: number): SfntFace {
   const v = view(bytes)
-  return faceOffsets(bytes).map((at) => {
-    need(bytes, at + 12, '表目录')
-    const version = v.getUint32(at)
-    if (!SFNT_VERSIONS.has(version)) throw new FontFormatError('不是 TrueType 或 OpenType 字体')
-    const count = v.getUint16(at + 4)
-    need(bytes, at + 12 + 16 * count, '表目录')
-    const tables = new Map<string, TableRecord>()
-    for (let i = 0; i < count; i++) {
-      const rec = at + 12 + 16 * i
-      const record: TableRecord = {
-        tag: tagAt(v, rec),
-        checksum: v.getUint32(rec + 4),
-        offset: v.getUint32(rec + 8),
-        length: v.getUint32(rec + 12),
-      }
-      if (record.offset + record.length > fileSize) {
-        throw new FontFormatError(`表 ${record.tag} 超出文件范围`)
-      }
-      tables.set(record.tag, record)
+  need(bytes, 12, '表目录')
+  const version = v.getUint32(0)
+  if (!SFNT_VERSIONS.has(version)) throw new FontFormatError('不是 TrueType 或 OpenType 字体')
+  const count = v.getUint16(4)
+  need(bytes, 12 + 16 * count, '表目录')
+  const tables = new Map<string, TableRecord>()
+  for (let i = 0; i < count; i++) {
+    const rec = 12 + 16 * i
+    const record: TableRecord = {
+      tag: tagAt(v, rec),
+      checksum: v.getUint32(rec + 4),
+      offset: v.getUint32(rec + 8),
+      length: v.getUint32(rec + 12),
     }
-    return { version, tables }
-  })
+    if (record.offset + record.length > fileSize) {
+      throw new FontFormatError(`表 ${record.tag} 超出文件范围`)
+    }
+    tables.set(record.tag, record)
+  }
+  return { version, tables }
 }
 
 /** 表记录；字体缺少该表时抛出 `FontFormatError`。 */

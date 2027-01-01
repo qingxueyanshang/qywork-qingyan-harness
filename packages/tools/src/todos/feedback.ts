@@ -1,6 +1,12 @@
 /** 只依据本轮连续的清单提交和权限裁决引导下一步，不以提交次数决定轮次终态。 */
-import { DelegatePort, type ToolContext, todoSequence } from '@qywork/agent'
+import { DelegatePort, type ToolContext, todoSequence } from '@qywork/agent/loop'
 import type { TodoItem } from '@qywork/core'
+
+/** 条目由 parseTodos 归一化，所有字段均为字符串。 */
+export function sameTodo(a: TodoItem, b: TodoItem): boolean {
+  const keys = Object.keys(a) as (keyof TodoItem)[]
+  return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key])
+}
 
 function open(item: TodoItem): boolean {
   return item.status === 'pending' || item.status === 'in_progress'
@@ -8,7 +14,7 @@ function open(item: TodoItem): boolean {
 
 /** 待执行与进行中之间的切换不表示任务已经执行。 */
 function sameWork(a: TodoItem, b: TodoItem): boolean {
-  return open(a) && open(b) ? a.content === b.content : Bun.deepEquals(a, b)
+  return open(a) && open(b) ? a.content === b.content : sameTodo(a, b)
 }
 
 export function reviewSubmission(ctx: ToolContext, prior: TodoItem[], todos: TodoItem[]): string {
@@ -25,7 +31,7 @@ export function reviewSubmission(ctx: ToolContext, prior: TodoItem[], todos: Tod
     target &&
     before.content === target.content &&
     prior.length === todos.length &&
-    prior.every((item, i) => i === index || Bun.deepEquals(item, todos[i])) &&
+    prior.every((item, i) => i === index || sameTodo(item, todos[i]!)) &&
     !ctx.port(DelegatePort)?.inflight().length
   ) {
     const othersOpen = prior.some((item, i) => i !== index && open(item))

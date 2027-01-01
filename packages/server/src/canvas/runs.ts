@@ -232,6 +232,19 @@ export class CanvasRuns {
     return Math.max(this.states.running.size, Number(this.recovering))
   }
 
+  busyCanvas() {
+    return Array.from(
+      this.states.running.values(),
+      ({ runId, workspaceId, path, nodeId, ownerConversationId }) => ({
+        runId,
+        workspaceId,
+        path,
+        nodeId,
+        ...(ownerConversationId ? { ownerConversationId } : {}),
+      }),
+    )
+  }
+
   busyIn(workspaceId: string): boolean {
     return [...this.states.running.values()].some((entry) => entry.workspaceId === workspaceId)
   }
@@ -936,6 +949,9 @@ export class CanvasRuns {
       throw new CanvasFailure('应用正在更新或关闭，请稍后重试', 409)
     if (this.states.running.has(key)) throw new CanvasFailure('该卡片正在生成', 409)
     const entry: RunEntry = {
+      runId: crypto.randomUUID(),
+      path: rel,
+      nodeId: node.id,
       workspaceId: ws.id,
       ...(ws.ownerConversationId ? { ownerConversationId: ws.ownerConversationId } : {}),
       startedAt: Date.now(),
@@ -952,6 +968,7 @@ export class CanvasRuns {
   private progress(entry: RunEntry, path: string, nodeId: string) {
     this.deps.publish({
       type: 'canvas.run',
+      runId: entry.runId,
       workspaceId: entry.workspaceId,
       path,
       nodeId,
@@ -1052,12 +1069,21 @@ export class CanvasRuns {
     nodeId: string,
     cancelTask: CanvasCancelTask,
     conversationId?: string,
+    runId?: string,
   ): Promise<CanvasCancelOutcome> {
     const canvasKey = keyOf(workspaceRoot, path)
-    const node = (await this.docs.load(await this.docs.locate(workspaceRoot, path))).nodes.find(
-      (n) => n.id === nodeId,
-    )
-    const entry = node ? this.states.entryOf(workspaceRoot, canvasKey, node) : undefined
+    let entry: RunEntry | undefined
+    if (runId !== undefined) {
+      // 监控按发起位置和运行编号定位；同一文件名可能已被新的画布复用。
+      entry = this.states.running.get(`${canvasKey}#${nodeId}`)
+      if (entry && (entry.runId !== runId || entry.path !== path || entry.nodeId !== nodeId))
+        throw new CanvasFailure('该卡片的任务已更换', 409)
+    } else {
+      const node = (await this.docs.load(await this.docs.locate(workspaceRoot, path))).nodes.find(
+        (n) => n.id === nodeId,
+      )
+      if (node) entry = this.states.entryOf(workspaceRoot, canvasKey, node)
+    }
     if (!entry) throw new CanvasFailure('该卡片未在生成', 409)
     this.requireOwner(entry, conversationId)
     if (entry.cancelled) return 'cancelled'
@@ -1190,6 +1216,7 @@ export class CanvasRuns {
       }
       this.deps.publish({
         type: 'canvas.run',
+        ...(entry ? { runId: entry.runId } : {}),
         workspaceId: ws.id,
         path: home.path,
         nodeId: home.nodeId,

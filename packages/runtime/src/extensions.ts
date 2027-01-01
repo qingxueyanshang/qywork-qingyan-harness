@@ -6,14 +6,16 @@
  * 客户端会据此正常隐藏入口，缺陷因此无法被发现。
  */
 
-import { readFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { readFile, realpath } from 'node:fs/promises'
+import { join, relative, resolve } from 'node:path'
 import { globalScopeRoot, type ToolSpec } from '@qywork/agent'
 import {
   deviceFeatures,
   EFFORT_ORDER,
   isEffortLevel,
+  isHttpSpec,
   type McpConfig,
+  type McpServerSpec,
   parseMcpConfig,
 } from '@qywork/core'
 import { loadMcpServers, type McpRegistry, toolNamePrefix } from '@qywork/mcp'
@@ -26,6 +28,7 @@ import {
   type Scope,
   scopePaths,
   scopeRoots,
+  treeFs,
   withFileLocks,
 } from '@qywork/tools'
 import { makeCapabilityHandler } from './capabilities.ts'
@@ -184,9 +187,9 @@ async function refreshEntry(
           toolSpecs.push(spec)
         }
       }
-      const retired = [...entry.connections]
-        .filter(([name, value]) => connections.get(name) !== value)
-        .map(([, value]) => value)
+      const retired = [...entry.connections].filter(
+        ([name, value]) => connections.get(name) !== value,
+      )
       entry.connections = connections
       entry.configKey = configKey
       entry.snapshot = {
@@ -196,8 +199,26 @@ async function refreshEntry(
         mcpConfig: config,
         toolSpecs,
       }
-      // 当前连接的持有权已转移；旧会话仍持有的连接只由它们自己的 release 关闭。
-      const closed = await Promise.allSettled(retired.map(releaseConnection))
+      // 安卓只允许访问当前有效的 HTTP 服务。桌面端正常更新时由原会话释放旧连接。
+      const closed = await Promise.allSettled(
+        retired.map(async ([name, connection]) => {
+          const revoked =
+            process.platform === 'android' ||
+            !Object.hasOwn(config.servers, name) ||
+            config.pending.some((p) => p.name === name)
+          if (
+            revoked &&
+            connection.refs > 1 &&
+            connection.registry.servers.some((s) => s.client.transportKind === 'http')
+          ) {
+            try {
+              await connection.registry.stopAll()
+            } finally {
+              await releaseConnection(connection)
+            }
+          } else await releaseConnection(connection)
+        }),
+      )
       for (const result of closed)
         if (result.status === 'rejected')
           mcp.failures.push({
@@ -388,7 +409,14 @@ export async function loadWorkspaceMcp(
     stopAll: async () => {},
   }
 
-  const config = loadedConfig ?? (await loadScopedMcpConfig(workspaceRoot))
+  const config = loadedConfig
+    ? {
+        ...loadedConfig,
+        servers: Object.fromEntries(
+          Object.entries(loadedConfig.servers).filter(([, spec]) => supportsMcp(spec)),
+        ),
+      }
+    : await loadScopedMcpConfig(workspaceRoot)
   if (config.error) onLog?.(`[qy] ${MCP_FILE}：${config.error}`)
 
   if (Object.keys(config.servers).length === 0) return empty
@@ -404,6 +432,33 @@ export async function loadWorkspaceMcp(
       failures: [{ server: MCP_CONFIG, reason: err instanceof Error ? err.message : String(err) }],
     }),
   )
+}
+
+/** 已确认的服务同样受执行设备的传输能力约束。 */
+export function supportsMcp(spec: McpServerSpec): boolean {
+  const features = deviceFeatures(process.platform)
+  return isHttpSpec(spec) ? features.mcpHttp : features.mcpStdio
+}
+
+/** 授权目录必须读取原件。项目配置不能通过链接指向另一个目录的配置。 */
+export async function readMcpFile(
+  workspaceRoot: string,
+  scope: Scope,
+  path: string,
+): Promise<string | null> {
+  if (scope === 'project' && !deviceFeatures(process.platform).fullAccess) {
+    const base = treeFs.owns(workspaceRoot) ? workspaceRoot : await realpath(workspaceRoot)
+    const actual = await resolveInWorkspace(base, path, { literal: true })
+    if (relative(actual, join(base, MCP_CONFIG))) throw new Error('项目 MCP 配置路径指向其他位置')
+  }
+  try {
+    return treeFs.owns(path)
+      ? (await treeFs.read(path)).toString('utf8')
+      : await readFile(path, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
 }
 
 /** server 在配置中所属的层。设置页据此决定开关的归属层与是否可修改。 */
@@ -430,25 +485,35 @@ export async function loadScopedMcpConfig(workspaceRoot: string): Promise<Scoped
   const files: { scope: Scope; path: string }[] = []
   const pending: ScopedMcpConfig['pending'] = []
   const errors: string[] = []
-  if (!deviceFeatures(process.platform).extensions)
+  const features = deviceFeatures(process.platform)
+  if (!features.mcpHttp && !features.mcpStdio)
     return { servers, scopeOf, files, pending, error: null }
   const { approvals, error: approvalError } = await readApprovals()
   if (approvalError) errors.push(approvalError)
 
   for (const { scope, dir } of scopePaths(scopeRoots(workspaceRoot), '')) {
     const path = join(dir, MCP_FILE)
-    files.push({ scope, path })
-    const raw = await readFile(path, 'utf8').catch(() => null)
+    const shown = treeFs.owns(path) ? MCP_CONFIG : path
+    files.push({ scope, path: shown })
+    const raw = await readMcpFile(workspaceRoot, scope, path).catch(() => {
+      errors.push(`无法读取${scope === 'project' ? '项目' : '全局'} MCP 配置`)
+      return null
+    })
     if (raw === null) continue
     const parsed = parseMcpConfig(raw)
     if (parsed.error) {
-      errors.push(`${path}：${parsed.error}`)
+      errors.push(`${shown}：${parsed.error}`)
       continue
     }
     for (const [name, spec] of Object.entries(parsed.servers)) {
-      if (name in servers) continue
+      if (!supportsMcp(spec) || name in servers) continue
       // 项目层位于仓库内：只启动用户确认过当前内容的服务。所有启动时机都经过本函数。
-      if (scope === 'project' && !isApproved(approvals, workspaceRoot, name, spec)) {
+      const disabledOnPhone = process.platform === 'android' && spec.enabled === false
+      if (
+        scope === 'project' &&
+        !disabledOnPhone &&
+        !isApproved(approvals, workspaceRoot, name, spec)
+      ) {
         pending.push({
           name,
           command: 'url' in spec ? spec.url : formatCommandLine(spec.command, spec.args ?? []),

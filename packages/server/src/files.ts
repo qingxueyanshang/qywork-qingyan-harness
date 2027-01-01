@@ -572,13 +572,13 @@ async function archiveEntries(
 /** 按需交接单个字节段，避免大文件整体进入内存或返回已失效的交接文件路径。 */
 export function treeResponse(
   abs: string,
-  size: number,
+  source: Pick<TreeEntry, 'size' | 'mtimeMs'>,
   req: Request | undefined,
   headers: Record<string, string>,
 ): Response {
   return rangeResponse(
     req,
-    size,
+    source.size,
     (start, end) => {
       let offset = start
       return new ReadableStream<Uint8Array>({
@@ -586,9 +586,9 @@ export function treeResponse(
           req?.signal.throwIfAborted()
           if (offset === end) return controller.close()
           const length = Math.min(4 * 1024 * 1024, end - offset)
-          const bytes = await treeFs.read(abs, offset, length)
+          const bytes = await treeFs.read(abs, offset, length, source)
           req?.signal.throwIfAborted()
-          if (!bytes.length || bytes.length > length) throw new Error('原文件大小已变化')
+          if (bytes.length !== length) throw new Error('原文件大小已变化')
           offset += bytes.length
           controller.enqueue(bytes)
         },
@@ -606,11 +606,10 @@ export async function openRaw(abs: string, relPath: string, req?: Request) {
   const mime = classify(relPath).mime
   return {
     mime,
+    mtime: info.mtimeMs,
     get body() {
       const headers = { 'content-type': mime }
-      return tree
-        ? treeResponse(abs, info.size, req, headers)
-        : new Response(Bun.file(abs), { headers })
+      return tree ? treeResponse(abs, info, req, headers) : new Response(Bun.file(abs), { headers })
     },
   }
 }

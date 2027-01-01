@@ -282,6 +282,12 @@ export const handleConfigApi: ApiHandler = async (url, req, d) => {
       for (const key of Object.keys(HOST_FIELDS) as (keyof QyConfig)[]) {
         if (
           !features[HOST_FIELDS[key]!] &&
+          !(key === 'officeEnabled' && features.mobileOffice) &&
+          !(
+            key === 'browserEnabled' &&
+            d.mobileBrowser?.capability().connected &&
+            !d.remoteClient
+          ) &&
           JSON.stringify(current[key]) !== JSON.stringify(next[key])
         )
           return json({ error: 'invalid_config', message: '当前设备不支持此设置' }, 422)

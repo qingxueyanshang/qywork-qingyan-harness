@@ -13,16 +13,25 @@
  * 不放在适配器实例上：同一个适配器会被并发请求共用。
  */
 
-import {
-  CLIENT_VERSION_HEADER,
-  type ProviderTransportReading,
-  REQUEST_GROUP_HEADER,
-  REQUEST_INPUT_HEADER,
-  REQUEST_PROGRESS_HEADER,
-} from '@qywork/core'
-import pkg from '../package.json' with { type: 'json' }
 import { ENCODING } from './transfer/packet.ts'
 import { PacketSender } from './transfer/send.ts'
+import {
+  CLOUD_REQUEST_ID_HEADER,
+  cloudHeaders,
+  count,
+  readErrorBytes,
+  type TransportTrace,
+} from './transfer/trace.ts'
+
+export {
+  CLOUD_MAX_REQUEST_BYTES,
+  CLOUD_REQUEST_ID_HEADER,
+  ERROR_BODY_TIMEOUT_MS,
+  newTrace,
+  readTransport,
+  type TransportTrace,
+} from './transfer/trace.ts'
+
 import type { ChatRequest } from './types.ts'
 
 let cloud: { origin: string; device: string; sender: PacketSender } | undefined
@@ -39,90 +48,7 @@ export function setCloudEncoding(origin: string, key: string, encoding: string |
   }
 }
 
-/**
- * 云端模型网关在响应头中返回的请求号，即云端请求记录（`request_log`）的 id。成功、失败与网关自身的拒绝都返回。
- * 不使用 `x-request-id` 或 `request-id`：上游以这两个名称返回自己的请求号，同名时无法区分是哪一方的编号。
- * 云端引用本常量，名称只定义一处。
- */
-export const CLOUD_REQUEST_ID_HEADER = 'x-qywork-request-id'
-
-/** 云端模型网关接收的完整请求体（UTF-8 字节），与网关入口共用。 */
-export const CLOUD_MAX_REQUEST_BYTES = 256 * 1024 * 1024
-
-export interface TransportTrace {
-  sentAt: number
-  status: number | null
-  headersAt: number | null
-  bytes: number
-  lastByteAt: number | null
-  keepAliveLines: number
-  /** 非 2xx 响应的正文（`boundedErrorBody` 读取的部分）。2xx 与未收到响应时为 null。 */
-  errorBody: string | null
-  /** 响应头中的云端请求号（`CLOUD_REQUEST_ID_HEADER`）；未收到响应或不是经云端的请求时为 null。 */
-  cloudRequestId: string | null
-}
-
-export function newTrace(now = Date.now()): TransportTrace {
-  return {
-    sentAt: now,
-    status: null,
-    headersAt: null,
-    bytes: 0,
-    lastByteAt: null,
-    keepAliveLines: 0,
-    errorBody: null,
-    cloudRequestId: null,
-  }
-}
-
-/**
- * 失败时刻的读数。时长均相对于 `now`，写入诊断后不再依赖绝对时刻。
- *
- * `headersAt` 是例外：请求账的对应列记录的是时刻，非 2xx 时只有此路径能将它传出适配器。
- */
-export function readTransport(trace: TransportTrace, now = Date.now()): ProviderTransportReading {
-  return {
-    status: trace.status,
-    headersAfterMs: trace.headersAt === null ? null : trace.headersAt - trace.sentAt,
-    headersAt: trace.headersAt,
-    bytes: trace.bytes,
-    sinceLastByteMs: trace.lastByteAt === null ? null : now - trace.lastByteAt,
-    keepAliveLines: trace.keepAliveLines,
-    ...(trace.cloudRequestId ? { cloudRequestId: trace.cloudRequestId } : {}),
-  }
-}
-
-/**
- * 非 2xx 正文的诊断读取上限。这是读取错误正文的上限，不是模型的时限：
- * 错误正文由端点一次写完，在上限内未读完说明后续内容不会到达。
- *
- * 达到上限即结束，已读取的前缀连同状态码与响应头原样交给错误分类：容量拒绝的判据在正文中，
- * 只按状态码分类会将「上下文超限」与「参数错误」混为同一种 400。
- * 不要将这两个值调到模型时限的量级：一条永不结束的错误正文会使整轮请求阻塞于此。
- */
-export const ERROR_BODY_TIMEOUT_MS = 2_000
-const ERROR_BODY_MAX_BYTES = 32 * 1024
-
-const COLON = 0x3a
-const LF = 0x0a
-
 export type Fetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>
-
-/**
- * 将一批字节记入 `trace`，返回下一批的行首状态。
- *
- * 注释行按行首为 `:` 计数，行首状态跨分片保持：一条保活行可能被分割在两个分片中。
- */
-function count(trace: TransportTrace, chunk: Uint8Array, lineStart: boolean): boolean {
-  trace.bytes += chunk.byteLength
-  trace.lastByteAt = Date.now()
-  let atLineStart = lineStart
-  for (const byte of chunk) {
-    if (atLineStart && byte === COLON) trace.keepAliveLines++
-    atLineStart = byte === LF
-  }
-  return atLineStart
-}
 
 /**
  * 记录读数的 2xx 响应体。读取出错时释放连接，错误原样交给读取方。
@@ -173,34 +99,12 @@ async function boundedErrorBody(
   body: ReadableStream<Uint8Array>,
   release: () => void,
 ): Promise<Response> {
-  const reader = body.getReader()
-  const parts: Uint8Array[] = []
-  let total = 0
-  let lineStart = true
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const deadline = new Promise<null>((resolve) => {
-    timer = setTimeout(() => resolve(null), ERROR_BODY_TIMEOUT_MS)
-  })
+  let joined: Uint8Array
   try {
-    while (total < ERROR_BODY_MAX_BYTES) {
-      const result = await Promise.race([reader.read(), deadline])
-      if (result === null || result.done) break
-      lineStart = count(trace, result.value, lineStart)
-      parts.push(result.value)
-      total += result.value.byteLength
-    }
+    joined = await readErrorBytes(trace, body.getReader())
   } finally {
-    clearTimeout(timer)
-    await reader.cancel().catch(() => {})
     release()
   }
-  const joined = new Uint8Array(total)
-  let offset = 0
-  for (const part of parts) {
-    joined.set(part, offset)
-    offset += part.byteLength
-  }
-  trace.errorBody = new TextDecoder().decode(joined)
   return new Response(joined, {
     status: res.status,
     statusText: res.statusText,
@@ -231,17 +135,11 @@ export function traceFetch(
     const signal = caller ? AbortSignal.any([caller, closing.signal]) : closing.signal
     let pending: Promise<Response> | undefined
     if (cloudAttempt && typeof init?.body === 'string') {
-      const { requestId, groupId, branch, userInput } = cloudAttempt(
-        Bun.hash.wyhash(init.body),
-        Buffer.byteLength(init.body),
-      )
+      const { branch, fields } = cloudHeaders(init.body, cloudAttempt)
       const headers = new Headers(
         init?.headers ?? (input instanceof Request ? input.headers : undefined),
       )
-      headers.set(REQUEST_PROGRESS_HEADER, requestId)
-      headers.set(REQUEST_GROUP_HEADER, groupId)
-      if (userInput) headers.set(REQUEST_INPUT_HEADER, userInput)
-      headers.set(CLIENT_VERSION_HEADER, pkg.version)
+      for (const [name, value] of Object.entries(fields)) headers.set(name, value)
       init = { ...init, headers }
       if (cloud && init.method?.toUpperCase() === 'POST' && !headers.has('content-encoding')) {
         const url = new URL(input instanceof Request ? input.url : input)

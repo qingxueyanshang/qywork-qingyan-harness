@@ -11,6 +11,7 @@
  */
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
+import { capabilitiesFor } from '../../lib/devices/page.test-helper.ts'
 
 beforeAll(() => GlobalRegistrator.register({ url: 'http://localhost/' }))
 afterAll(async () => {
@@ -199,6 +200,77 @@ test('分组标题开关：缺省视为启用，单击后写入 desktopEnabled',
   } finally {
     dispose()
     host.remove()
+  }
+})
+
+test('移动文档开关仅控制读写，HTTP MCP 与只读 Git 不依赖桌面程序', async () => {
+  const { render } = await import('solid-js/web')
+  const store = await import('../../lib/store/index.ts')
+  const { reloadConfig } = await import('./configStore.ts')
+  const { ModulesSettings } = await import('./ModulesSettings.tsx')
+  const { settingsAvailable } = await import('./pages.ts')
+  const previous = store.state.capabilities
+  const original = store.client.api
+  const requests: string[] = []
+  let saved: Record<string, unknown> = { providers: {} }
+  const device = capabilitiesFor('android')
+  store.setState({ capabilities: device })
+  store.client.api = async <T,>(path: string, init?: RequestInit) => {
+    requests.push(path)
+    if (path === '/api/tools')
+      return {
+        tools: ['office', 'mcp', 'mcp_call', 'plugin_call', 'plugins', 'code'].map((category) => ({
+          ...TOOLS.tools[0],
+          name: category === 'code' ? 'run_python' : `${category}_tool`,
+          category,
+        })),
+      } as T
+    if (path !== '/api/config') throw new Error(path)
+    if (init?.method === 'PUT') saved = JSON.parse(String(init.body)).config
+    return { config: saved, notices: [], problems: [], defaultEnvAllowList: [] } as T
+  }
+  await reloadConfig()
+  const host = document.createElement('div')
+  document.body.append(host)
+  const dispose = render(() => <ModulesSettings />, host)
+  try {
+    expect(await until(() => host.textContent!.includes('mcp_tool'))).toBe(true)
+    expect(isOn(host, '文档读写')).toBe(true)
+    expect(host.textContent).toContain('office_tool')
+    expect(host.textContent).toContain('部分公式重算')
+    expect(host.textContent).toContain('本机渲染窗口在线')
+    expect(host.textContent).not.toMatch(
+      /安装 Python|文档库|仅支持 Windows|WPS|plugin_call_tool|plugins_tool/,
+    )
+    expect(host.textContent).toContain('只读查看')
+    expect(settingsAvailable('mcp')).toBe(true)
+    expect(settingsAvailable('plugins')).toBe(false)
+    expect(host.textContent).toContain('mcp_call_tool')
+    expect(host.textContent).not.toContain('run_python')
+    store.setState('capabilities', {
+      ...device,
+      features: { ...device.features!, mobilePython: true },
+    })
+    expect(host.textContent).toContain('run_python')
+    expect(host.textContent).toContain('不访问目录或网络')
+    expect(host.textContent).not.toMatch(/bash|PowerShell|无内核沙箱|run_command/)
+    click(switchOf(host, '文档读写')!)
+    expect(await until(() => saved.officeEnabled === false)).toBe(true)
+    store.setState({
+      capabilities: {
+        ...device,
+        features: { ...device.features!, mobileOffice: false, mcpHttp: false, gitRead: false },
+      },
+    })
+    expect(switchOf(host, '文档读写')).toBeNull()
+    expect(settingsAvailable('mcp')).toBe(false)
+    expect(host.textContent).not.toMatch(/版本控制|mcp_tool|office_tool/)
+    expect(requests).not.toContain('/api/host/environment')
+  } finally {
+    dispose()
+    host.remove()
+    store.client.api = original
+    store.setState({ capabilities: previous })
   }
 })
 

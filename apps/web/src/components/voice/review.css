@@ -1,0 +1,57 @@
+.voice-review {
+  position: fixed;
+  inset: 0;
+  width: min(92vw, 480px);
+  height: min(80dvh, 640px);
+  padding: 12px;
+  margin: auto;
+  border: 1px solid var(--border-default);
+  border-radius: 12px;
+  box-shadow: var(--shadow-lg);
+  color: var(--text-primary);
+  background: var(--bg-raised);
+  font-size: var(--fs-sm);
+}
+.voice-review[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.voice-review::backdrop {
+  background: rgb(0 0 0 / 48%);
+}
+.voice-review-target {
+  overflow-wrap: anywhere;
+  max-height: 4em;
+  overflow: auto;
+}
+.voice-review-source,
+.voice-review-image:not([hidden]) {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.voice-review-image canvas {
+  max-width: 100%;
+  max-height: 100%;
+  touch-action: none;
+}
+.voice-review-actions {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.voice-review button {
+  color: var(--text-primary);
+  background: var(--bg-inset);
+  padding: 8px;
+  border-radius: 6px;
+}
+.voice-review button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--accent-fg);
+}

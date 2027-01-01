@@ -675,6 +675,8 @@ export interface FileChangedEvent {
  */
 export interface CanvasRunEvent {
   type: 'canvas.run'
+  /** 同一次生成或取回的身份，随卡片移动而保留，不是远端任务号。 */
+  runId?: string
   /** 画布所在的项目。同时打开多个项目时据此丢弃其他项目的事件，与 `git.state` 相同。 */
   workspaceId: string
   /** 画布文件的工作区相对路径（正斜杠）。 */

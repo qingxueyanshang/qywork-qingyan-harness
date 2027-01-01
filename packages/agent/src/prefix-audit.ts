@@ -18,6 +18,7 @@
  */
 
 import type { SystemBlock } from '@qywork/ai'
+import { digestText } from '#loop-host'
 
 /**
  * 冻结区的边界是最后一个缓存断点（含该断点）。
@@ -35,20 +36,12 @@ export function frozenBlocks(system: SystemBlock[]): SystemBlock[] {
   return lastBreak < 0 ? [] : system.slice(0, lastBreak + 1)
 }
 
-export function hashFrozen(system: SystemBlock[]): string {
-  const h = new Bun.CryptoHasher('sha256')
-  for (const b of frozenBlocks(system)) {
-    h.update(b.text)
-    /*
-     * 分隔符不能省略：`['ab','']` 与 `['a','b']` 拼接结果相同，但它们是不同的前缀。
-     *
-     * 必须写为转义 `\0`，不能写入原始 NUL 字节：0x00 在源码中不可见，
-     * 且会使 grep 把整个文件视为二进制（`Binary file matches`），
-     * 导致在本文件中 grep 任何内容都无法得到匹配行。
-     */
-    h.update('\0')
-  }
-  return h.digest('hex').slice(0, 16)
+export function hashFrozen(system: SystemBlock[], sha256?: (text: string) => string): string {
+  // 每块都包含末尾分隔符，区分相同文本的不同分块以及末尾空块。
+  const text = frozenBlocks(system)
+    .map((b) => `${b.text}\0`)
+    .join('')
+  return digestText(text, sha256).slice(0, 16)
 }
 
 // ───────────────────────── 静态审计 ─────────────────────────
@@ -137,9 +130,11 @@ export interface DriftReport {
 export class PrefixAudit {
   private readonly seen = new Map<string, { hash: string; blocks: string[]; drifts: number }>()
 
+  constructor(private readonly sha256?: (text: string) => string) {}
+
   observe(cacheKey: string, system: SystemBlock[]): DriftReport | null {
     const blocks = frozenBlocks(system).map((b) => b.text)
-    const hash = hashFrozen(system)
+    const hash = hashFrozen(system, this.sha256)
     const prev = this.seen.get(cacheKey)
 
     if (!prev) {

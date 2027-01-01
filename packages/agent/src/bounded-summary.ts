@@ -1,4 +1,4 @@
-import { estimateText, type TokenDensity } from '@qywork/ai'
+import { estimateText, type TokenDensity } from '@qywork/ai/text'
 import type { CompactionCut } from '@qywork/core'
 import type { SinkPort } from './registry.ts'
 

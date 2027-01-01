@@ -12,6 +12,7 @@ import type {
   WirePrefixComparison,
   WirePrefixFingerprint,
 } from '@qywork/core'
+import { wyhash } from '#text-bytes'
 
 /** 落盘分段哈希上限；条目数不超过此值时步长为 1，可定位到精确消息下标。 */
 export const MAX_PREFIX_SEGMENTS = 64
@@ -50,7 +51,7 @@ export function wirePrefixRouteKey(
 }
 
 function hashString(text: string): string {
-  return Bun.hash(text).toString(36)
+  return wyhash(text).toString(36)
 }
 
 function hashJson(value: unknown): string {

@@ -301,7 +301,7 @@ test('安卓本机直连拒绝宿主操作和路径导入，允许项目选择�
       ['/api/plugins/a', 'DELETE'],
       ['/api/plugins/a/call', 'POST'],
       ['/api/mcp/import', 'POST'],
-      ['/api/mcp/a', 'DELETE'],
+      ['/api/git/branches', 'POST'],
       ['/api/skills/import', 'POST'],
       ['/api/canvas/import', 'POST'],
     ] as const)
@@ -331,6 +331,40 @@ test('已授权的网页可管理电脑上的扩展，但不能代本机打开�
   }
 })
 
+test('安卓 Python 总路由和工具目录拒绝远程、未自检及渲染入口', async () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  const path = `/api/python/terminal?ws=${a.id}`
+  const catalog = async () =>
+    (
+      (await (await call(`/api/tools?ws=${a.id}`)).json()) as { tools: { name: string }[] }
+    ).tools.map((t) => t.name)
+  let starts = 0
+  try {
+    Object.defineProperty(process, 'platform', { value: 'android' })
+    deps.remoteClient = false
+    expect((await call(path, 'POST')).status).toBe(403)
+    expect(await catalog()).not.toContain('run_python')
+    deps.pythonTerminal = async (_url, _req, d) => {
+      expect(d.workspaceId).toBe(a.id)
+      starts++
+      return Response.json({ ok: true })
+    }
+    deps.remoteClient = true
+    expect(await catalog()).not.toContain('run_python')
+    expect((await call(path, 'POST')).status).toBe(403)
+    expect((await call(`/api/python/terminal/input?ws=${a.id}`, 'POST')).status).toBe(403)
+    deps.remoteClient = false
+    deps.renderRequest = true
+    expect((await call(path, 'POST')).status).toBe(403)
+    deps.renderRequest = false
+    expect(await catalog()).toContain('run_python')
+    expect((await call(path, 'POST')).status).toBe(200)
+    expect(starts).toBe(1)
+  } finally {
+    Object.defineProperty(process, 'platform', platform)
+  }
+})
+
 test('安卓执行端允许本机和远程浏览广场、读取角色和模型，拒绝原生操作', async () => {
   const platform = process.platform
   const card = { kind: 'plugin', id: 'sq_demo', title: '示例插件', installName: 'demo' }
@@ -344,6 +378,9 @@ test('安卓执行端允许本机和远程浏览广场、读取角色和模型�
   } as unknown as ApiDeps['cloud']
   try {
     Object.defineProperty(process, 'platform', { value: 'android' })
+    expect((await call(`/api/git/branches?ws=${a.id}`)).status).toBe(422)
+    await mkdir(join(a.rootPath, '.git', 'refs', 'heads'), { recursive: true })
+    await writeFile(join(a.rootPath, '.git', 'HEAD'), 'ref: refs/heads/main\n')
     for (const remote of [false, true]) {
       deps.remoteClient = remote
       const ws = `?ws=${a.id}`
@@ -351,7 +388,10 @@ test('安卓执行端允许本机和远程浏览广场、读取角色和模型�
       expect(await list.json()).toEqual({ items: [{ ...card, installed: false }], next: null })
       expect(await (await call(`/api/square/items/sq_demo${ws}`)).json()).toMatchObject(card)
       expect(await (await call(`/api/square/mine${ws}`)).json()).toEqual([])
-      for (const path of ['team', 'team/raw', 'models', 'memory']) {
+      expect(await (await call(`/api/git/branches${ws}`)).json()).toEqual({
+        branches: [{ name: 'main', current: true }],
+      })
+      for (const path of ['team', 'team/raw', 'models', 'memory', 'mcp']) {
         expect((await call(`/api/${path}${ws}`)).status).toBe(200)
       }
       const catalog = (await (await call(`/api/tools${ws}`)).json()) as {
@@ -361,14 +401,23 @@ test('安卓执行端允许本机和远程浏览广场、读取角色和模型�
       for (const name of ['read_file', 'read_skill', 'read_canvas', 'generate_image', 'web_search'])
         expect(names).toContain(name)
       for (const name of [
+        'read_git',
+        'square',
+        'write_mcp_server',
+        'read_office_guide',
+        'read_office',
+        'write_office',
+      ])
+        expect(names).toContain(name)
+      for (const name of [
         'run_command',
         'install_plugin',
-        'write_mcp_server',
         'pet',
         'export_timeline',
         'browser_tabs',
         'desktop_windows',
-        'write_office',
+        'view_office',
+        'export_office_pdf',
       ])
         expect(names).not.toContain(name)
       for (const [path, method] of [
@@ -376,9 +425,8 @@ test('安卓执行端允许本机和远程浏览广场、读取角色和模型�
         ['host/install', 'POST'],
         ['plugins', 'GET'],
         ['plugins/demo/call', 'POST'],
-        ['mcp', 'GET'],
-        ['mcp/demo', 'DELETE'],
-        ['git/branches', 'GET'],
+        ['mcp/import', 'POST'],
+        ['git/branches', 'POST'],
         ['git/switch', 'POST'],
         ['team/cli', 'GET'],
         ['browser/pages', 'POST'],

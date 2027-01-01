@@ -22,7 +22,7 @@ import {
   recordBatchSpent,
   type ToolContext,
   type ToolOutcome,
-} from '@qywork/agent'
+} from '@qywork/agent/loop'
 import type { TokenDensity } from '@qywork/ai'
 import type { IntermediateResourceRef, ResourceId } from '@qywork/core'
 import type { BrowserElement, BrowserObservation, BrowserOptionsPage } from './browser/port.ts'

@@ -15,7 +15,19 @@ import type {
   UnsupportedCounts as XlsxCounts,
   UnsupportedKind as XlsxKind,
 } from '@qywork/ooxml/xlsx'
-import { boundaryText } from './document.ts'
+
+/** 能力边界一行：按 `labels` 的顺序列出计数大于 0 的种类；都为 0 时为 `null`。 */
+function boundaryText<K extends string>(
+  counts: Partial<Record<K, number>>,
+  labels: Readonly<Record<K, string>>,
+): string | null {
+  const parts: string[] = []
+  for (const [kind, label] of Object.entries(labels) as [K, string][]) {
+    const n = counts[kind] ?? 0
+    if (n > 0) parts.push(`${label} ${n}`)
+  }
+  return parts.length > 0 ? `未显示：${parts.join('、')}` : null
+}
 
 /** 能力边界中各种类的名称，按此顺序列出。 */
 const PPTX_LABEL: Record<PptxKind, string> = {

@@ -4,7 +4,7 @@ import { viewingOf } from '@qywork/store'
 import { checkedAttachments, scopedAttachments } from '../api/attachments.ts'
 import { startRun, submitMessage } from '../run-control.ts'
 import { handlers } from './handler.ts'
-import { messageOperator } from './operation.ts'
+import { messageOperator, restrictSteer } from './operation.ts'
 import { reject, rejectChildConversation } from './reject.ts'
 
 export const messageCommands = handlers({
@@ -67,14 +67,15 @@ export const messageCommands = handlers({
        * 两种状态在同一个同步块中判定，理由同 `message.send`：客户端持有的忙闲状态是上一次
        * 事件留下的值，点击时可能已经不成立。
        */
+      const item = deps.runs.queueOf(cmd.conversationId).find((f) => f.id === cmd.id)
       if (deps.runs.hasRun(cmd.conversationId)) {
+        restrictSteer(item?.operator, deps.ws.data)
         if (!deps.runs.setSteer(cmd.conversationId, cmd.id, cmd.steer)) {
           reject(deps.ws, cmd.type, 'conflict', '该跟进消息已不在队列中')
         }
         return
       }
       if (rejectChildConversation(deps, cmd.type, cmd.conversationId)) return
-      const item = deps.runs.queueOf(cmd.conversationId).find((f) => f.id === cmd.id)
       if (!item || !deps.runs.removeFollowUp(cmd.conversationId, cmd.id, true)) {
         reject(deps.ws, cmd.type, 'conflict', '该跟进消息已不在队列中')
         return
@@ -84,6 +85,7 @@ export const messageCommands = handlers({
        * 把回执放回队列，用户点击「发送」后条目原样留在队列中。点击是用户的操作，不受该检查约束。
        * 该消息若是子 agent 的回执，来源须一并写入消息行。
        */
+      restrictSteer(item.operator, deps.ws.data)
       await startRun(
         cmd.conversationId,
         item.content,

@@ -2,6 +2,7 @@ import { createResource, createSignal, For, Show } from 'solid-js'
 import { nativeProject } from '../../lib/devices/native.ts'
 import { loaded, suspendUntil } from '../../lib/resource.ts'
 import { sessionSignal } from '../../lib/session.ts'
+import { targetFeatures } from '../../lib/store/devices.ts'
 import {
   askInChat,
   deleteMcp,
@@ -174,7 +175,11 @@ export default function McpSettings() {
                 <button
                   class="btn-ghost sm"
                   type="button"
-                  onClick={() => askInChat(newMcpPrompt(scope()))}
+                  onClick={() =>
+                    askInChat(
+                      newMcpPrompt(scope(), targetFeatures().mcpStdio, targetFeatures().mcpHttp),
+                    )
+                  }
                 >
                   新增
                 </button>

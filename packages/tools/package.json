@@ -1,17 +1,20 @@
 {
   "name": "@qywork/tools",
-  "version": "0.4.36",
+  "version": "0.4.37",
   "private": true,
   "license": "SEE LICENSE IN ../../LICENSE",
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./image": "./src/image.ts"
+    "./image": "./src/image.ts",
+    "./file-reads": "./src/files/port.ts",
+    "./mobile": "./src/mobile/index.ts"
   },
   "dependencies": {
     "@qywork/agent": "workspace:*",
     "@qywork/ai": "workspace:*",
     "@qywork/core": "workspace:*",
+    "@qywork/ooxml": "workspace:*",
     "@silvia-odwyer/photon-node": "0.3.4",
     "fflate": "0.8.2",
     "unpdf": "^1.8.1"

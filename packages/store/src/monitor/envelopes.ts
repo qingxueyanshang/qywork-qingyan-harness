@@ -8,9 +8,9 @@
 
 import type { ContextBreakdown, ContextGroup } from '@qywork/core'
 import { alignGroupItems } from '@qywork/core'
-import type { Store } from '../db.ts'
-import { readJson } from '../db.ts'
 import type { RequestEnvelopeRow } from '../rows.ts'
+import { readJson } from '../sqlite/json.ts'
+import type { Store } from '../sqlite/store.ts'
 
 export type EnvelopeGroup = Extract<ContextGroup, 'systemPrompt' | 'systemTools' | 'mcpTools'>
 

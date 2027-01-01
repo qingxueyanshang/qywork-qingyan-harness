@@ -1,16 +1,22 @@
 /** 覆盖共享扩展缓存、配置写入、工具注册、Session 当轮刷新及 stdio 关闭。 */
 import { afterEach, beforeEach, expect, test } from 'bun:test'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openBatchBudget, Ports, provide, type ToolContext, ToolRegistry } from '@qywork/agent'
 import { DEFAULT_DENSITY } from '@qywork/ai'
 import { parseMcpConfig } from '@qywork/core'
 import { ContentStore, Store } from '@qywork/store'
-import { McpConfigPort, registerBuiltinTools } from '@qywork/tools'
-import { acquireExtensions, type Extensions } from './extensions.ts'
+import { McpConfigPort, registerBuiltinTools, treeFs } from '@qywork/tools'
+import {
+  acquireExtensions,
+  type Extensions,
+  loadScopedMcpConfig,
+  loadWorkspaceMcp,
+} from './extensions.ts'
 import { approveMcpServers } from './mcp-approvals.ts'
-import { makeMcpConfigPort } from './mcp-config-store.ts'
+import { makeMcpConfigPort, mergeMcpServers, removeMcpServer } from './mcp-config-store.ts'
 import { loadExtensionTools } from './session/extension-tools.ts'
 import type { SessionState } from './session/types.ts'
 import { Session } from './session.ts'
@@ -116,6 +122,267 @@ function mcp() {
     },
   }
 }
+
+test('安卓混合配置只连接已确认的 HTTP 服务，不加载插件或启动 stdio，撤销后注销工具', async () => {
+  const service = mcp()
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  const marker = join(root, 'started.txt')
+  const stdio = {
+    command: process.execPath,
+    args: ['-e', `require('fs').writeFileSync(${JSON.stringify(marker)}, 'started')`],
+  }
+  const file = join(root, '.agents', 'mcp.json')
+  const http = { url: `${service.url}/first` }
+  await mkdir(join(root, '.agents'))
+  await writeFile(file, JSON.stringify({ servers: { local: stdio, approved: stdio, probe: http } }))
+  await approveMcpServers(root, { approved: stdio })
+  await writeFile(join(home, 'mcp.json'), JSON.stringify({ servers: { machine: stdio } }))
+  await mkdir(join(home, 'plugins', 'broken'), { recursive: true })
+  await writeFile(join(home, 'plugins', 'broken', 'qywork.plugin.json'), '{')
+  try {
+    Object.defineProperty(process, 'platform', { value: 'android' })
+    const ext = await acquire(root, true)
+    expect(ext.mcpConfig.pending).toEqual([{ name: 'probe', command: http.url }])
+    expect(ext.mcp.servers).toHaveLength(0)
+    expect(ext.plugins.failures).toEqual([])
+    expect(service.initialized()).toBe(0)
+    const port = makeMcpConfigPort(root)
+    expect((await port.enableServer({ name: 'probe' })).activation?.connected).toBe(true)
+    expect(ext.mcp.servers.map((s) => s.name)).toEqual(['probe'])
+    expect((await call(ext, 'mcp__probe__ping')).message).toContain('/first:pong')
+    const injected = await loadWorkspaceMcp(root, undefined, {
+      ...ext.mcpConfig,
+      servers: { local: stdio },
+    })
+    try {
+      expect(injected.servers).toEqual([])
+    } finally {
+      await injected.stopAll()
+    }
+    expect(existsSync(marker)).toBe(false)
+    const held = await acquire()
+    await writeFile(file, JSON.stringify({ servers: { probe: { url: `${service.url}/second` } } }))
+    expect((await acquire()).toolSpecs).toEqual([])
+    expect(ext.mcpConfig.pending[0]?.command).toBe(`${service.url}/second`)
+    expect(ext.toolSpecs).toEqual([])
+    expect(service.initialized()).toBe(1)
+    expect((await call(held, 'mcp__probe__ping')).status).toBe('failure')
+    expect(service.closed()).toBe(1)
+  } finally {
+    Object.defineProperty(process, 'platform', platform)
+  }
+})
+
+test('安卓写入、迁移、启用、合并和删除只接受 HTTP 服务，原有 stdio 配置保持不变', async () => {
+  const service = mcp()
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  const port = makeMcpConfigPort(root)
+  const file = join(root, '.agents', 'mcp.json')
+  const local = { command: 'fixture-not-runnable' }
+  const original = JSON.stringify({ servers: { local } })
+  await mkdir(join(root, '.agents'))
+  await writeFile(file, original)
+  try {
+    Object.defineProperty(process, 'platform', { value: 'android' })
+    const change = { name: 'local', fromScope: 'project' as const, toScope: 'global' as const }
+    expect(
+      (await port.writeServer({ name: 'demo', configJson: JSON.stringify(local), scope: 'global' }))
+        .ok,
+    ).toBe(false)
+    expect((await port.enableServer({ name: 'local' })).ok).toBe(false)
+    expect((await port.moveServer(change)).ok).toBe(false)
+    expect(
+      (await mergeMcpServers(root, 'global', { remote: { url: service.url }, local })).ok,
+    ).toBe(false)
+    expect((await removeMcpServer(root, 'project', 'local')).ok).toBe(false)
+    expect(await readFile(file, 'utf8')).toBe(original)
+    expect(existsSync(join(home, 'mcp.json'))).toBe(false)
+    const configJson = JSON.stringify({ url: service.url })
+    expect((await port.writeServer({ name: 'local', scope: 'project', configJson })).ok).toBe(false)
+    expect(
+      (await port.writeServer({ name: 'web', scope: 'project', configJson })).activation?.connected,
+    ).toBe(true)
+    expect((await port.moveServer({ ...change, name: 'web' })).activation?.connected).toBe(true)
+    expect((await loadScopedMcpConfig(root)).scopeOf).toEqual({ web: 'global' })
+    expect((await removeMcpServer(root, 'global', 'web')).ok).toBe(true)
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual(JSON.parse(original))
+  } finally {
+    Object.defineProperty(process, 'platform', platform)
+  }
+})
+
+test('安卓项目根采用系统别名时仍可批准和改写 HTTP MCP，项目内部的目录链接不能替代配置目录', async () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  const service = mcp()
+  const alias = join(home, 'project')
+  const linked = await mkdtemp(join(tmpdir(), 'mcp-linked-'))
+  const link = process.platform === 'win32' ? 'junction' : 'dir'
+  await symlink(root, alias, link)
+  await mkdir(join(root, '.agents'))
+  await symlink(join(root, '.agents'), join(linked, '.agents'), link)
+  const file = join(root, '.agents', 'mcp.json')
+  const probe = { url: `${service.url}/first` }
+  await writeFile(file, JSON.stringify({ servers: { probe } }))
+  try {
+    Object.defineProperty(process, 'platform', { value: 'android' })
+    expect((await loadScopedMcpConfig(alias)).pending).toEqual([
+      { name: 'probe', command: probe.url },
+    ])
+    const port = makeMcpConfigPort(alias)
+    const ext = await acquire(alias, true)
+    expect((await port.enableServer({ name: 'probe' })).activation?.connected).toBe(true)
+    expect((await call(ext, 'mcp__probe__ping')).message).toContain('/first:pong')
+    const input = {
+      name: 'probe',
+      scope: 'project' as const,
+      configJson: JSON.stringify({ url: `${service.url}/second` }),
+    }
+    expect((await port.writeServer({ ...input, targetProject: alias })).activation?.connected).toBe(
+      true,
+    )
+    expect((await call(ext, 'mcp__probe__pong')).message).toContain('/second:pong')
+    expect((await loadScopedMcpConfig(linked)).error).not.toBeNull()
+    expect(
+      (await makeMcpConfigPort(linked).writeServer({ ...input, configJson: JSON.stringify(probe) }))
+        .ok,
+    ).toBe(false)
+    expect(JSON.parse(await readFile(file, 'utf8')).servers.probe.url).toBe(`${service.url}/second`)
+  } finally {
+    Object.defineProperty(process, 'platform', platform)
+  }
+})
+
+test('安卓停用 HTTP MCP 后旧会话不能调用，确认工具不能把禁用配置报告为已启用', async () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  const service = mcp()
+  try {
+    Object.defineProperty(process, 'platform', { value: 'android' })
+    const registry = new ToolRegistry()
+    registerBuiltinTools(registry, new Ports([provide(McpConfigPort, makeMcpConfigPort(root))]))
+    const set = (enabled: boolean) =>
+      registry.execute(
+        'write_mcp_server',
+        {
+          name: 'probe',
+          config_json: JSON.stringify({ url: `${service.url}/first`, enabled }),
+        },
+        context(),
+      )
+    const live = await acquire(root, true)
+    expect((await set(true)).status).toBe('success')
+    const held = await acquire()
+    expect((await call(held, 'mcp__probe__ping')).message).toContain('/first:pong')
+    expect((await set(false)).message).toContain('已禁用')
+    expect(live.toolSpecs).toEqual([])
+    expect((await call(held, 'mcp__probe__ping')).status).toBe('failure')
+    expect(service.closed()).toBe(1)
+    const enable = await registry.execute('enable_mcp_server', { name: 'probe' }, context())
+    expect(enable.status).toBe('failure')
+    expect(enable.message).not.toContain('已启用')
+    expect(service.initialized()).toBe(1)
+    expect((await set(true)).status).toBe('success')
+    expect((await call(live, 'mcp__probe__ping')).message).toContain('/first:pong')
+    expect((await call(held, 'mcp__probe__ping')).status).toBe('failure')
+  } finally {
+    Object.defineProperty(process, 'platform', platform)
+  }
+})
+
+test('安卓删除项目服务后同名全局服务可用，旧会话不能继续访问项目地址', async () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  const service = mcp()
+  try {
+    Object.defineProperty(process, 'platform', { value: 'android' })
+    const port = makeMcpConfigPort(root)
+    const live = await acquire(root, true)
+    const project = { url: `${service.url}/first` }
+    await port.writeServer({ scope: 'project', name: 'probe', configJson: JSON.stringify(project) })
+    await port.writeServer({
+      scope: 'global',
+      name: 'probe',
+      configJson: JSON.stringify({ url: `${service.url}/second` }),
+    })
+    const held = await acquire()
+    expect((await call(held, 'mcp__probe__ping')).message).toContain('/first:pong')
+    expect((await removeMcpServer(root, 'project', 'probe')).ok).toBe(true)
+    expect((await call(live, 'mcp__probe__pong')).message).toContain('/second:pong')
+    expect((await call(held, 'mcp__probe__ping')).status).toBe('failure')
+    await writeFile(
+      join(root, '.agents', 'mcp.json'),
+      JSON.stringify({ servers: { probe: project } }),
+    )
+    expect((await acquire()).mcpConfig.pending.map((p) => p.name)).toEqual(['probe'])
+    expect(service.initialized()).toBe(2)
+  } finally {
+    Object.defineProperty(process, 'platform', platform)
+  }
+})
+
+test('安卓授权文件夹的 MCP 只使用原配置，改写核对版本，撤权后不再连接', async () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  const service = mcp()
+  const socket = process.env.QYWORK_HOST_SOCKET
+  const fetch = globalThis.fetch
+  const id = 'c'.repeat(64)
+  const project = treeFs.root(id)
+  const local = join(project, '.agents', 'mcp.json')
+  await mkdir(join(project, '.agents'), { recursive: true })
+  await writeFile(local, '同名副本')
+  let revoked = false
+  let conflict = false
+  let bytes = Buffer.from(JSON.stringify({ servers: { http: { url: `${service.url}/first` } } }))
+  try {
+    Object.defineProperty(process, 'platform', { value: 'android' })
+    process.env.QYWORK_HOST_SOCKET = 'fixture'
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      if (url !== 'http://host/tree') return fetch(url, init)
+      const req = JSON.parse(String(init?.body))
+      expect(req.id).toBe(id)
+      if (revoked) return Response.json({ code: 'EACCES' }, { status: 403 })
+      if (req.op === 'stat')
+        return Response.json({
+          name: req.path,
+          kind: req.path.endsWith('.json') ? 'file' : 'dir',
+          size: bytes.length,
+          mtimeMs: 1,
+        })
+      if (req.op === 'mkdir') return Response.json({ code: 'EEXIST' }, { status: 409 })
+      expect(req.path).toBe('.agents/mcp.json')
+      const file = join(home, 'tree-transfer', req.file)
+      if (req.op === 'read') await writeFile(file, bytes, { flag: 'wx' })
+      else if (req.op === 'write') {
+        expect(req.expected).toBe(new Bun.CryptoHasher('sha256').update(bytes).digest('hex'))
+        if (conflict) return Response.json({ code: 'ESTALE' }, { status: 409 })
+        bytes = Buffer.from(await readFile(file))
+      } else throw new Error('不应操作其他文件')
+      return Response.json({})
+    }) as typeof fetch
+    const port = makeMcpConfigPort(project)
+    expect((await loadScopedMcpConfig(project)).pending.map((s) => s.name)).toEqual(['http'])
+    const input = {
+      scope: 'project' as const,
+      name: 'http',
+      configJson: JSON.stringify({ url: `${service.url}/second` }),
+    }
+    conflict = true
+    expect((await port.writeServer(input)).ok).toBe(false)
+    expect(service.initialized()).toBe(0)
+    conflict = false
+    const saved = await port.writeServer(input)
+    expect(saved.activation?.connected).toBe(true)
+    expect(saved.path).toBe('.agents/mcp.json')
+    expect(JSON.parse(bytes.toString()).servers.http.url).toBe(`${service.url}/second`)
+    revoked = true
+    expect((await loadScopedMcpConfig(project)).servers).toEqual({})
+    expect((await port.writeServer(input)).ok).toBe(false)
+    expect(await readFile(local, 'utf8')).toBe('同名副本')
+  } finally {
+    globalThis.fetch = fetch
+    if (socket === undefined) delete process.env.QYWORK_HOST_SOCKET
+    else process.env.QYWORK_HOST_SOCKET = socket
+    Object.defineProperty(process, 'platform', platform)
+  }
+})
 
 test('连接失败后重新提交相同配置会重新握手，不永久复用失败缓存', async () => {
   const service = mcp()

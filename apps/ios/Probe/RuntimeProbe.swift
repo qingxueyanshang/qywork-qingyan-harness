@@ -1,3 +1,8 @@
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 import Foundation
 import JavaScriptCore
 import SQLite3
@@ -28,7 +33,10 @@ enum RuntimeProbe {
     static func persistedSum() throws -> Int32 {
         let files = try ProbeFiles()
         defer { withExtendedLifetime(files) {} }
-        let path = files.directory.appendingPathComponent("probe.sqlite").path
+        // 只解析测试临时目录，保留 SQLite 对最终文件的链接检查。
+        guard let directory = realpath(files.directory.path, nil) else { throw Failure.sqlite(SQLITE_CANTOPEN) }
+        defer { free(directory) }
+        let path = String(cString: directory) + "/probe.sqlite"
         func openDatabase(_ flags: Int32) throws -> OpaquePointer {
             var handle: OpaquePointer?
             let code = sqlite3_open_v2(path, &handle, flags | SQLITE_OPEN_NOFOLLOW, nil)

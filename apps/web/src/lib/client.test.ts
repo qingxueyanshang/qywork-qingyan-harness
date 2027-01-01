@@ -42,6 +42,7 @@ function client(token = 'tk') {
   const sockets: FakeSocket[] = []
   const states: { state: string; detail?: string }[] = []
   const frames: EventEnvelope<AgentEvent>[] = []
+  const live: number[] = []
   const rejected: CommandRejectedFrame[] = []
   const resyncs: number[] = []
   const streamChanges: number[] = []
@@ -49,7 +50,10 @@ function client(token = 'tk') {
   const panels: unknown[] = []
   const c = new QyClient(
     {
-      onEvent: (f) => frames.push(f),
+      onEvent: (f, replay) => {
+        frames.push(f)
+        if (!replay) live.push(f.seq)
+      },
       onState: (state, detail) => states.push({ state, ...(detail ? { detail } : {}) }),
       onResync: () => resyncs.push(1),
       onStreamChanged: () => streamChanges.push(1),
@@ -69,7 +73,7 @@ function client(token = 'tk') {
       },
     },
   )
-  return { c, sockets, states, frames, rejected, resyncs, streamChanges, busy, panels }
+  return { c, sockets, states, frames, live, rejected, resyncs, streamChanges, busy, panels }
 }
 
 describe('握手', () => {
@@ -104,6 +108,21 @@ describe('握手', () => {
         panelTabs,
       })
     expect(panels).toEqual([[tab], []])
+  })
+
+  test('握手前的事件可恢复文本但不能重复触发实时语音', () => {
+    const { c, sockets, frames, live } = client()
+    c.connect()
+    const ws = sockets[0]!
+    ws.fire('open')
+    const hello = { type: 'hello.ok', streamId: 's', capabilities: {}, resync: false }
+    ws.deliver({ ...hello, currentSeq: 1 })
+    ws.deliver({ ...hello, currentSeq: 3 })
+    for (const seq of [2, 3, 3, 4])
+      ws.deliver({ seq, event: { type: 'text.delta', delta: '内容' } })
+    expect(frames.map((frame) => frame.seq)).toEqual([2, 3, 4])
+    expect(live).toEqual([4])
+    c.close()
   })
 
   test('没有令牌时不连接，直接报告未配对', () => {

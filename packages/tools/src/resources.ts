@@ -30,7 +30,8 @@ import {
   type ToolSpec,
   tokensToBytes,
   tokensToMaxBytes,
-} from '@qywork/agent'
+} from '@qywork/agent/loop'
+import { utf8Length } from '@qywork/ai/text'
 import { badIntMessage, intArg } from './args.ts'
 import { MIN_DELIVERY_BYTES } from './sink.ts'
 
@@ -350,7 +351,7 @@ function searchResource(
   const before = countLinesBefore(sink, resourceId, offset)
   if (before === null) return readFailure(resourceId)
 
-  const decoder = new TextDecoder('utf-8')
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
   const hits: Hit[] = []
   let lineNo = before
   let budget = pageBytes
@@ -370,13 +371,13 @@ function searchResource(
     lineNo++
     const index = line.indexOf(query)
     if (index < 0) return true
-    const lineBytes = Buffer.byteLength(line, 'utf8')
+    const lineBytes = utf8Length(line)
     if (lineBytes > budget && hits.length > 0) return false
     const text = lineBytes <= budget ? line : hitWindow(line, index, query.length)
-    budget -= Buffer.byteLength(text, 'utf8')
+    budget -= utf8Length(text)
     hits.push({
       line: lineNo,
-      offset: lineStart + Buffer.byteLength(line.slice(0, index), 'utf8'),
+      offset: lineStart + utf8Length(line.slice(0, index)),
       lineOffset: lineStart,
       text,
       // 片段覆盖整行时同样视为整行。
@@ -385,18 +386,22 @@ function searchResource(
     return true
   }
 
-  for (let pos = offset; pos < totalBytes && nextOffset === null; pos += SCAN_STEP) {
-    const raw = sink.read(resourceId, pos, Math.min(SCAN_STEP, totalBytes - pos))
+  for (let pos = offset; pos < totalBytes && nextOffset === null; ) {
+    const raw = sink.read(resourceId, pos, Math.min(SCAN_STEP + 1, totalBytes - pos))
     if (!raw) return readFailure(resourceId)
-    let slice = raw
+    // 按码点边界切分，避免依赖宿主的增量解码状态。
+    let end = Math.min(raw.length, SCAN_STEP)
+    while (end > SCAN_STEP - MAX_UTF8_SPAN && end < raw.length && isContinuation(raw[end]!)) end--
+    if (!end) return readFailure(resourceId)
+    let slice = raw.subarray(0, end)
     if (pos === offset) {
       // 起点对齐只跳过续字节，续字节中不含换行符，行号计算不受影响。
       start = offset + alignStart(raw)
       carryStart = start
-      slice = raw.subarray(start - offset)
+      slice = slice.subarray(start - offset)
     }
-    // stream:true 使跨步长边界的多字节字符正确拼接，不产生替换符。
-    const chunk = carry + decoder.decode(slice, { stream: true })
+    pos += end
+    const chunk = carry + decoder.decode(slice)
     const lines = chunk.split('\n')
     // 最后一段可能是不完整的行，留到下一轮处理。
     carry = lines.pop() ?? ''
@@ -404,7 +409,7 @@ function searchResource(
     let consumed = 0
     for (const line of lines) {
       const lineStart = carryStart + consumed
-      consumed += Buffer.byteLength(line, 'utf8') + 1
+      consumed += utf8Length(line) + 1
       if (!take(line, lineStart)) {
         nextOffset = lineStart
         break

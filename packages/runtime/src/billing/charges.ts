@@ -1,5 +1,6 @@
 /** 平台费用只取请求结算记录。用量迟报、重发与摘要均不改变扣款归属。 */
-import { CLOUD_REQUEST_ID_HEADER, type ProviderProfile } from '@qywork/ai'
+import type { ProviderProfile } from '@qywork/ai'
+import { CLOUD_REQUEST_ID_HEADER } from '@qywork/ai/text'
 import {
   CLOUD_PROVIDER,
   type RunId,
@@ -14,10 +15,10 @@ import {
   savedCharges,
   saveRequestCharges,
   updateRunUsage,
-} from '@qywork/store'
+} from '@qywork/store/mobile'
 
 import type { QyConfig } from '../config.ts'
-import { saveUsage } from '../request-persistence.ts'
+import { saveUsage } from '../request-ledger.ts'
 
 type BillingProfile = Partial<Pick<ProviderProfile, 'baseUrl' | 'apiKey'>>
 
@@ -30,11 +31,13 @@ interface Charge {
 }
 
 type Read = (path: string, init: RequestInit) => Promise<Charge[]>
+/** 原生传输只接收本站结算编号，不向脚本提供密钥或任意网络请求。 */
+export type ChargeReader = (body: string, signal: AbortSignal) => Promise<Charge[]>
 
 type Batch = Promise<Charge[]>
 const pendingCharges = new Map<string | object, Map<string, Batch>>()
 
-/** 同一账号的会话、子会话和收尾共享在途编号。 */
+/** 同一账号的会话、子会话和收尾共享在途编号。原生传输按宿主提供的读取函数隔离。 */
 export async function readCharges(
   keys: Set<string>,
   read: Read,
@@ -136,16 +139,26 @@ function confirmed(store: Store, runId: RunId, attempts: Attempt[], usage: RunUs
 }
 
 /** 只查询本次调用的账号。流结束可能早于结算事务提交，只复查缺少结算的成功请求。 */
-async function settled(profile: BillingProfile, attempts: Attempt[], stop?: AbortSignal) {
+async function settled(
+  profile: BillingProfile | ChargeReader,
+  attempts: Attempt[],
+  stop?: AbortSignal,
+) {
   const amounts = new Map<string, Charge>()
-  if (!profile.baseUrl || !profile.apiKey || !attempts.length) return amounts
-  const origin = profile.baseUrl
+  if (!attempts.length || (typeof profile !== 'function' && (!profile.baseUrl || !profile.apiKey)))
+    return amounts
   const limit = AbortSignal.timeout(5000)
   const signal = stop ? AbortSignal.any([limit, stop]) : limit
   const read: Read = async (path, init) => {
+    if (typeof profile === 'function') return profile(init.body as string, signal)
     const headers = new Headers(init.headers)
     headers.set('authorization', `Bearer ${profile.apiKey}`)
-    const res = await fetch(new URL(path, origin), { ...init, headers, signal, redirect: 'error' })
+    const res = await fetch(new URL(path, profile.baseUrl), {
+      ...init,
+      headers,
+      signal,
+      redirect: 'error',
+    })
     if (!res.ok) {
       await res.body?.cancel()
       throw new Error(String(res.status))
@@ -303,7 +316,7 @@ function attemptsOf(store: Store, runId: RunId) {
 async function reconcile(
   store: Store,
   runId: RunId,
-  profile: BillingProfile,
+  profile: BillingProfile | ChargeReader,
   usage: RunUsage,
   attempts: Attempt[],
   amounts: Map<string, Charge>,
@@ -317,6 +330,7 @@ async function reconcile(
       .filter((p) => waiting.has(p.id) && p.responseId && p.cloudId && amounts.has(p.id))
       .map(async (p) => {
         if (amounts.get(p.id)?.estimated) return { p, report: null }
+        if (typeof profile === 'function') return { p, report: undefined }
         const limit = AbortSignal.timeout(5000)
         const signal = stop ? AbortSignal.any([limit, stop]) : limit
         const report = await responseUsage(profile, p.responseId!, p.cloudId!, signal).catch(
@@ -362,7 +376,7 @@ async function reconcile(
 export async function settleRunCharges(
   store: Store,
   runId: RunId,
-  profile: ProviderProfile,
+  profile: ProviderProfile | ChargeReader,
   usage: RunUsage,
 ) {
   const attempts = attemptsOf(store, runId)

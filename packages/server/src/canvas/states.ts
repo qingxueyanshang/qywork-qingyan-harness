@@ -43,6 +43,10 @@ export interface CanvasTask {
 
 /** 一张卡的一次生成（运行或取回）。 */
 export interface RunEntry {
+  /** 本次运行的身份及起始位置。移动画布后，终态的路径可能不同。 */
+  runId: string
+  path: string
+  nodeId: string
   workspaceId: string
   ownerConversationId?: string
   startedAt: number

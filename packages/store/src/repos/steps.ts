@@ -6,6 +6,7 @@ import {
   type AgentEvent,
   type ConversationId,
   type FileChange,
+  MEDIA_REJECTION_NOTICE,
   type NodeState,
   newStepId,
   nodeSettled,
@@ -16,9 +17,10 @@ import {
   TOOL_CATEGORY_HEADS,
   type ToolActionStatus,
 } from '@qywork/core'
-import type { ContentStore } from '../content.ts'
-import { readJson, type Store, writeJson } from '../db.ts'
 import type { StepRow } from '../rows.ts'
+import type { ContentStore } from '../sqlite/content.ts'
+import { readJson, writeJson } from '../sqlite/json.ts'
+import type { Store } from '../sqlite/store.ts'
 import { hasImageBytes, storeToolImages } from '../tool-images.ts'
 
 /** 按当前投影的修订号查找压缩结果。未写入投影的后续尝试不改变本次结果。 */
@@ -584,15 +586,6 @@ export function listConversationCanvasTargets(
     .all(conversationId, conversationId, `%${head}%`, head)
     .map((r) => r.target)
 }
-
-/** 拒绝通知会发往后续模型，只使用本地文案，不引用接口返回的请求内容。 */
-export const MEDIA_REJECTION_NOTICE = {
-  imagesRejected: '含图请求被拒，本轮不再发图，下一轮可重新读取。',
-  videosRejected:
-    '接口拒绝视频输入。仅在该轮剩余请求中改用 read_file 按时间抽帧，下一轮可重新读取视频。',
-  audioRejected:
-    '接口拒绝音频输入。仅在该轮剩余请求中停止发送音频，可在本地转写或请用户提供文字稿，下一轮可重新读取音频。',
-} as const
 
 /** 历史页与模型回放共用此映射。已有的媒体拒绝通知同样按执行事实生成。 */
 export function rowToStep(r: StepRow): Step {

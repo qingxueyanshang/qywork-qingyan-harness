@@ -20,3 +20,10 @@ export interface OfficePort {
 }
 
 export const OfficePort = definePort<OfficePort>('office')
+
+/** 宿主提供受控的项目文件读写时才注入。随包的文档工具只接受结构化内容，不启动脚本。 */
+export interface MobileOfficePort {
+  enabled(): boolean
+}
+
+export const MobileOfficePort = definePort<MobileOfficePort>('mobile-office')

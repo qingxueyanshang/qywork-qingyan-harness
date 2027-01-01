@@ -1,12 +1,20 @@
 {
   "name": "@qywork/agent",
-  "version": "0.4.36",
+  "version": "0.4.37",
   "private": true,
   "license": "SEE LICENSE IN ../../LICENSE",
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./loop": "./src/loop/index.ts",
     "./fixtures.test-helper": "./src/loop/fixtures.test-helper.ts"
+  },
+  "imports": {
+    "#loop-host": {
+      "bun": "./src/loop/bun-host.ts",
+      "browser": "./src/loop/text-host.ts",
+      "default": "./src/loop/bun-host.ts"
+    }
   },
   "dependencies": {
     "@qywork/ai": "workspace:*",

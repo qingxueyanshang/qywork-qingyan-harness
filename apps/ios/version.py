@@ -1,5 +1,6 @@
 """产品版本只取自仓库根目录。Xcode 归档必须使用分发命令已分配的构建号。"""
 
+import hashlib
 import os
 import plistlib
 import re
@@ -14,6 +15,17 @@ def product_version():
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+\n?', text):
         raise ValueError('根 VERSION 必须是三段数字版本号')
     return text.rstrip('\n')
+
+
+def verify_runtime(app):
+    data = (app / 'Local.js').read_bytes()
+    expected = (app / 'Local.js.sha256').read_text(encoding='ascii').strip()
+    if (not data.startswith(f'// QyWork {product_version()}\n'.encode('ascii')) or
+            hashlib.sha256(data).hexdigest() != expected):
+        raise ValueError('本机执行资源或版本校验失败')
+    # 归档检查不得执行包内脚本。接口可调用性由构建阶段和宿主测试分别验证。
+    if 'qyLocal' not in data.decode('utf-8'):
+        raise ValueError('本机执行资源缺少宿主入口')
 
 
 def build_number(value):

@@ -145,6 +145,7 @@ const FALLBACK_FONTS = [
   'Noto Serif SC',
   'Noto Sans CJK SC',
   'Noto Sans SC',
+  'PingFang SC',
 ]
 
 /** 主机上的缺字字体名（`FALLBACK_FONTS` 中主机有的第一个）；都没有时为 `null`，调用方取文档字体中主机已有的第一个。 */

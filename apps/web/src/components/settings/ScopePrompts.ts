@@ -23,11 +23,15 @@ export function newSkillPrompt(scope: Scope): string {
   )
 }
 
-export function newMcpPrompt(scope: Scope): string {
+export function newMcpPrompt(scope: Scope, stdio = true, http = true): string {
   return (
     `当前设置页选择的是${selected(scope)}。为该作用域接入一个 MCP 服务。` +
     '先说明 MCP 服务在 QyWork 中如何配置与连接，配置写在哪个文件；' +
-    '然后询问用户要接入哪一个服务、使用本机命令还是 HTTP。' +
+    (stdio && http
+      ? '然后询问用户要接入哪一个服务、使用本机命令还是 HTTP。'
+      : stdio
+        ? '然后询问用户要接入的本机 MCP 命令。'
+        : '当前设备仅支持 HTTP MCP。请询问用户要接入的服务地址。') +
     `最终写入必须调用 write_mcp_server 并明确传入 scope=${scope}。` +
     '若用户要迁移已有服务，必须调用 move_mcp_server 完成迁移，迁移成功后不能在两个作用域中同时保留。'
   )

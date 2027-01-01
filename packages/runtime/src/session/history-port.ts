@@ -1,6 +1,13 @@
 /** 已折叠历史的读取通道（`HistoryPort`）：按地址取回消息与执行记录，以及全文搜索。 */
 
-import { audiosOf, envelopeResult, imagesOf, textsOf, toolMediaData, videosOf } from '@qywork/agent'
+import {
+  audiosOf,
+  envelopeResult,
+  imagesOf,
+  textsOf,
+  toolMediaData,
+  videosOf,
+} from '@qywork/agent/loop'
 import type { ConversationId, RunId, Step } from '@qywork/core'
 import {
   type ContentStore,
@@ -10,7 +17,7 @@ import {
   listSteps,
   loadToolImages,
   type Store,
-} from '@qywork/store'
+} from '@qywork/store/mobile'
 import type { HistoryPort, HistoryStep } from '@qywork/tools'
 
 /**

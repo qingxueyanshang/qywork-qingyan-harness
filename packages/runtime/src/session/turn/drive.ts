@@ -207,7 +207,9 @@ export function makeLoop(
     },
     makeToolContext: (runId, emit) =>
       makeToolContext(session, runId, emit, target, adapter, conversationId, assignmentTable),
-    persist: makePersistence(session),
+    persist: makePersistence(session, (value) =>
+      redactSecrets(value, collectSecrets(session.opts.config)),
+    ),
     ...(compaction ? { compaction } : {}),
   })
 }

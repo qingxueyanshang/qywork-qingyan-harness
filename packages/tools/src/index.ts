@@ -7,16 +7,21 @@
  */
 
 import { Ports, provide, type ToolRegistry, type ToolSpec } from '@qywork/agent'
+import { BrowserPort } from './browser/port.ts'
 import { browserTools } from './browser.ts'
 import { CanvasPort } from './canvas/port.ts'
+import { TimelineExportPort } from './canvas/video.ts'
 import { newConversationTool } from './conversation/new-conversation.ts'
 import { desktopTools } from './desktop/tools.ts'
 import { editFileTool, listDirTool, readFileTool, writeFileTool } from './files.ts'
+import { gitReadTool } from './git/read.ts'
 import { readGoalTool, updateGoalTool } from './goals.ts'
 import { enableMcpServerTool, moveMcpServerTool, writeMcpServerTool } from './mcp-config.ts'
 import { deleteMemoryTool, moveMemoryTool, readMemoryTool, writeMemoryTool } from './memory.ts'
+import { RenderPort } from './office/render-port.ts'
 import { pauseRunTool } from './pause-run.ts'
 import { commandShell } from './process/command-shell.ts'
+import { MobilePythonPort, mobilePythonTool } from './process/python/tool.ts'
 import { readResourceTool } from './resources.ts'
 import { createScheduleTool, deleteScheduleTool, listSchedulesTool } from './schedules.ts'
 import { globTool, grepTool } from './search.ts'
@@ -54,6 +59,13 @@ export {
   type LocalFileCheck,
 } from './browser/port.ts'
 export { type CanvasEditResult, CanvasPort, type CanvasRender } from './canvas/port.ts'
+export {
+  androidTimelineAvailable,
+  androidVideoDecoder,
+  desktopVideoDecoder,
+  TimelineExportPort,
+  VideoDecoderPort,
+} from './canvas/video.ts'
 export {
   type CloudSkillErrorCode,
   CloudSkillPort,
@@ -99,6 +111,7 @@ export {
   resumeMedia,
   taskHeldElsewhere,
 } from './generate.ts'
+export { readGitBranches } from './git/read.ts'
 export { GoalPort } from './goals/port.ts'
 export { HistoryPort, type HistoryStep } from './history/port.ts'
 // 画布按图片文件头的宽高确定节点尺寸。
@@ -127,7 +140,7 @@ export {
 } from './memory.ts'
 // 网络访问：供 runtime/capabilities.ts 实现插件的 host.net.fetch
 export { safeFetch } from './net-safety.ts'
-export { OfficePort } from './office/port.ts'
+export { MobileOfficePort, OfficePort } from './office/port.ts'
 export {
   NO_RENDERER,
   type RenderedPage,
@@ -172,6 +185,8 @@ export {
   commandShell,
   probeBash,
 } from './process/command-shell.ts'
+export { detectMobilePython, type MobilePython } from './process/python/host.ts'
+export { MobilePythonPort } from './process/python/tool.ts'
 // 沙箱：cli 的 doctor/config 与 server 的握手均报告沙箱状态
 export { detectSandbox } from './process/sandbox.ts'
 export { setCommandRunner, spawnGuarded } from './process/spawn.ts'
@@ -269,8 +284,7 @@ import {
 import { defineRoleTool } from './define-role.ts'
 import { MEDIA_TOOLS, retrieveMediaTool } from './generate.ts'
 import { readHistoryTool } from './history.ts'
-import { OfficePort } from './office/port.ts'
-import { officeTools } from './office.ts'
+import { mobileOfficeTools, officeTools } from './office.ts'
 import { getViewingTool, openInPanelTool } from './panel.ts'
 
 export { ViewingPort } from './panel.ts'
@@ -325,17 +339,22 @@ type BuiltinOptions = NonNullable<Parameters<typeof registerBuiltinTools>[2]>
  * 工具目录：各通道的端口都提供时，一个顶层会话注册的内置工具。设置页的 `/api/tools` 使用它。
  *
  * 与 `registerBuiltinTools` 使用同一份候选与同一组条件，端口取候选声明的全部 `requires`，只判定是否注册、
- * 不调用端口；Office 端口按已安装视频解码库提供。不要在调用方另列端口清单：另列的清单遗漏新端口时，
+ * 不调用端口。不要在调用方另列端口清单：另列的清单遗漏新端口时，
  * 目录缺少该端口的工具而不会报错。
  */
 export function registerToolCatalog(
   registry: ToolRegistry,
   media: readonly MediaOutput[] | null,
+  mobile: { browser?: boolean; timeline?: boolean; render?: boolean; python?: boolean } = {},
 ): void {
   const keys = new Set(builtinCandidates(new Ports(), { media }).flatMap((s) => s.requires ?? []))
-  const ports = new Ports(
-    [...keys].map((key) => provide(key, key === OfficePort ? { videoDecoder: true } : {})),
-  )
+  if (process.platform === 'android') {
+    if (mobile.browser) keys.add(BrowserPort)
+    if (mobile.timeline) keys.add(TimelineExportPort)
+    if (!mobile.render) keys.delete(RenderPort)
+    if (!mobile.python) keys.delete(MobilePythonPort)
+  }
+  const ports = new Ports([...keys].map((key) => provide(key, {})))
   registerBuiltinTools(registry, ports, { media })
 }
 
@@ -370,16 +389,22 @@ function builtinCandidates(ports: Ports, opts: BuiltinOptions): ToolSpec[] {
     withDeferredControl(updateGoalTool),
     webFetchTool,
     webSearchTool,
-    ...(features.browser ? browserTools.map(withDeferredControl) : []),
+    ...(features.browser || (process.platform === 'android' && ports.has(BrowserPort))
+      ? browserTools.map(withDeferredControl)
+      : []),
     ...(features.desktop ? desktopTools.map(withDeferredControl) : []),
-    ...(features.office ? officeTools : []),
+    ...(features.mobileOffice ? mobileOfficeTools : features.office ? officeTools : []),
+    ...(features.gitRead ? [gitReadTool] : []),
+    ...(user && process.platform === 'android' ? [mobilePythonTool] : []),
     withDeferredControl(readMemoryTool),
     ...(user ? [writeMemoryTool, deleteMemoryTool, moveMemoryTool] : []),
     importSkillTool,
     withDeferredControl(readSkillTool),
     writeSkillTool,
     moveSkillTool,
-    ...(features.extensions ? [writeMcpServerTool, moveMcpServerTool, enableMcpServerTool] : []),
+    ...(features.mcpHttp || features.mcpStdio
+      ? [writeMcpServerTool, moveMcpServerTool, enableMcpServerTool]
+      : []),
     // 生成工具按类别注册：没有图像模型时，图像生成工具的调用必然失败（B5）。
     ...(media ?? []).map((output) => MEDIA_TOOLS[output]),
     ...(media?.length ? [retrieveMediaTool] : []),
@@ -391,12 +416,9 @@ function builtinCandidates(ports: Ports, opts: BuiltinOptions): ToolSpec[] {
           runCanvasTool,
           retrieveCanvasTool,
           cancelCanvasTool,
-          ...(features.mediaExport ? [exportTimelineTool] : []),
+          captureCanvasFrameTool,
+          ...(features.mediaExport || ports.has(TimelineExportPort) ? [exportTimelineTool] : []),
         ]
-      : []),
-    // 取帧还需要视频解码库：缺少时调用必然失败（B5）。
-    ...(features.office && media && ports.get(OfficePort)?.videoDecoder === true
-      ? [captureCanvasFrameTool]
       : []),
     // 面板由界面打开：没有界面呈现本会话时调用没有效果（B5）。画布端口只由服务端提供给有界面的会话。
     ...(user && ports.has(CanvasPort) ? [openInPanelTool] : []),
@@ -413,7 +435,7 @@ function builtinCandidates(ports: Ports, opts: BuiltinOptions): ToolSpec[] {
     withDeferredControl(waitSubagentsTool),
     workflowTool,
     ...(features.extensions ? [installPluginTool] : []),
-    ...(features.square && features.extensions ? [squareTool] : []),
+    ...(user && features.square ? [squareTool] : []),
   ]
 }
 

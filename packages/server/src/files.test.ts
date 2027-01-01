@@ -12,7 +12,7 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import { lstat, mkdir, mkdtemp, readFile, stat, symlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { deflateSync } from 'node:zlib'
@@ -196,6 +196,41 @@ describe('改名与删除', () => {
     expect((await listTree(dir, '', 1)).map((n) => n.name)).not.toContain('src')
     expect(deleteEntry(join(dir, 'src'))).rejects.toThrow()
   })
+})
+
+test('远程文件搜索结果可用于另存原件，保留名称、长度和文件版本', async () => {
+  const dir = await workspace()
+  const url = new URL('http://x/api/files/find?q=main')
+  const found = await handleWorkspaceFsApi(url, new Request(url.href), {
+    workspaceRoot: dir,
+    remoteClient: true,
+  } as never)
+  const info = await stat(join(dir, 'src', 'main.ts'))
+  expect(await found!.json()).toMatchObject({
+    matches: [
+      { name: 'main.ts', path: 'src/main.ts', kind: 'file', mtime: info.mtimeMs, size: info.size },
+    ],
+  })
+})
+
+test('远程另存窗口期间原件改为同长度的不同内容时拒绝旧版本，新版本仍可下载', async () => {
+  const dir = await workspace()
+  const file = join(dir, '批号.txt')
+  await writeFile(file, '甲')
+  const first = (await stat(file)).mtimeMs
+  const save = async (mtime: number) => {
+    const url = new URL(`http://x/api/files/raw?path=批号.txt&v=${mtime}&download=1`)
+    return (await handleWorkspaceFsApi(url, new Request(url.href), {
+      workspaceRoot: dir,
+      remoteClient: true,
+    } as never))!
+  }
+  await writeFile(file, '乙')
+  await utimes(file, 1, 1)
+  expect((await save(first)).status).toBe(409)
+  const fresh = await save((await stat(file)).mtimeMs)
+  expect(fresh.headers.get('cache-control')).toBe('no-store')
+  expect(await fresh.text()).toBe('乙')
 })
 
 describe('按名称搜索', () => {

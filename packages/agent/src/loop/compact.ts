@@ -1,7 +1,7 @@
 /** 按配置阈值和请求体上限触发轮内压缩；工具投递额度不触发历史压缩。 */
 
 import type { ProviderError } from '@qywork/ai'
-import { estimateMessages } from '@qywork/ai'
+import { estimateMessages } from '@qywork/ai/text'
 import type { AgentEvent, CompactionStage } from '@qywork/core'
 import { envelopeHeadTokens, log } from '@qywork/core'
 import { type CompactionOutcome, compactionRecordOf } from '../compaction.ts'

@@ -4,6 +4,7 @@ import { type CanvasView, canvasMediaOf } from '@qywork/core'
 import { createEffect, untrack } from 'solid-js'
 import { ApiError } from '../../../lib/client.ts'
 import {
+  client,
   explainApiError,
   exportAbort,
   exportFinish,
@@ -12,6 +13,7 @@ import {
   exportWrite,
   setExportRequests,
   state,
+  workspace,
 } from '../../../lib/store/index.ts'
 import { type CanvasController, normPath } from '../board/controller.ts'
 import { fileUrlOf, mediaOf } from '../GeneratePanel.tsx'
@@ -142,35 +144,56 @@ export const exportVideo = async (
   const path = 'props' in target ? target.props.path : target.path
   if (canvas?.exportAborts.has(id)) return null
   const ac = new AbortController()
+  const ws = workspace()?.id
+  const base = client.base
+  const check = () => {
+    ac.signal.throwIfAborted()
+    if (workspace()?.id !== ws || client.base !== base || (canvas && canvas.props.path !== path)) {
+      throw new DOMException('已切换项目或画布', 'AbortError')
+    }
+  }
   canvas?.exportAborts.set(id, ac)
   canvas?.setExports((x) => ({ ...x, [id]: 0 }))
   let upload: string | null = null
+  let cleanup: Promise<void> | undefined
+  const abort = () => {
+    if (upload && client.base === base) cleanup ??= exportAbort(upload, ws).catch(() => {})
+  }
   try {
     const session = await exportStart(path, id, requested)
     upload = session
+    check()
+    ac.signal.addEventListener('abort', abort, { once: true })
     await encode(
-      (bytes, at) => exportWrite(session, at, bytes),
+      (bytes, at) => {
+        check()
+        return exportWrite(session, at, bytes)
+      },
       (ratio) => canvas?.setExports((x) => ({ ...x, [id]: ratio })),
       ac.signal,
     )
+    check()
     const r = await exportFinish(session)
     upload = null
+    check()
     canvas?.setFault(null)
     void canvas?.load()
     return r.nodeId
   } catch (e) {
     // 未完成的文件由服务端删除；该请求失败时，服务端在空闲超时后同样会删除。
-    if (upload) void exportAbort(upload).catch(() => {})
+    abort()
+    await cleanup
     const notThisUi =
       requested &&
       e instanceof ApiError &&
       (e.status === 409 || (upload !== null && e.status === 404))
-    if ((e as Error).name !== 'AbortError' && !notThisUi) {
+    if (!ac.signal.aborted && (e as Error).name !== 'AbortError' && !notThisUi) {
       if (!canvas) throw e
       canvas.setFault(explainApiError(e, failText))
     }
     return null
   } finally {
+    ac.signal.removeEventListener('abort', abort)
     canvas?.exportAborts.delete(id)
     canvas?.setExports(({ [id]: _, ...rest }) => rest)
   }
@@ -186,23 +209,18 @@ export const exportTimeline = async (
   const view = 'props' in target ? target.view() : target
   const n = view?.doc.nodes.find((node) => node.id === id)
   if (n?.type !== 'timeline' || !n.clips.length) return
+  const clips = n.clips.map((c) => ({
+    url: fileUrlOf(view, c.path),
+    name: c.path.split('/').pop() ?? c.path,
+    in: c.in,
+    out: c.out,
+  }))
+  const muted = !!n.muted
   const created = await exportVideo(
     target,
     id,
     '导出失败',
-    (write, progress, signal) =>
-      renderTimeline(
-        n.clips.map((c) => ({
-          url: fileUrlOf(view, c.path),
-          name: c.path.split('/').pop() ?? c.path,
-          in: c.in,
-          out: c.out,
-        })),
-        !!n.muted,
-        progress,
-        signal,
-        write,
-      ),
+    (write, progress, signal) => renderTimeline(clips, muted, progress, signal, write),
     requested,
   )
   if (created && 'props' in target && owner === state.activeConversation && !target.fullscreen())

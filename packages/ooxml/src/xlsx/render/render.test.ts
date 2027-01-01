@@ -61,7 +61,14 @@ import type {
 import { Axis } from './axis.ts'
 import { type CellBox, cellContent, layoutCell, resolveHorizontal } from './cell-text.ts'
 import { ConditionalFormats } from './conditional.ts'
-import { FontSet, type LoadedFace, loadFace, substituteFont, syntheticBoldExtra } from './fonts.ts'
+import {
+  FontSet,
+  fallbackFonts,
+  type LoadedFace,
+  loadFace,
+  substituteFont,
+  syntheticBoldExtra,
+} from './fonts.ts'
 import {
   buildGeometry,
   columnPixels,
@@ -785,6 +792,26 @@ describe('单元格文字', () => {
     expect(n.fragments[0]!.x + n.fragments[0]!.width).toBe(200 - 2)
     const t = layout(str('ab'), style(), box(100, 200))!
     expect(t.fragments[0]!.x).toBe(103)
+  })
+  test('主机没有 Calibri、Arial 和宋体时，数字按已加载的回退字体测宽并靠右完整显示', () => {
+    const st = style({ font: { ...font, name: 'Calibri', size: 11 } })
+    const wb = workbook(sheetOf({}), [st])
+    for (const name of ['Noto Sans CJK SC', 'Noto Serif CJK SC']) {
+      const local = [name, 'Roboto']
+      const families = fallbackFonts(wb, {
+        local,
+        names: local.map((n) => n.toLowerCase()),
+        language: 2052,
+      })
+      const set = new FontSet([fakeFace(name, { cjk: true, digit: 0.555 })], families)
+      for (const value of [2, 3, 6, 236]) {
+        const f = layout(num(value), st, box(0, 144), set)!.fragments[0]!
+        expect(f.text).toBe(String(value))
+        expect(f.run.chain.css).toBe(`"${name}"`)
+        expect(f.width).toBeCloseTo(((0.555 * 11 * 4) / 3) * f.text.length, 6)
+        expect(f.x + f.width).toBeCloseTo(142, 6)
+      }
+    }
   })
   test('靠下时文字行的下沿与下网格线重合', () => {
     const t = layout(str('ab'), style(), box(0, 100))!

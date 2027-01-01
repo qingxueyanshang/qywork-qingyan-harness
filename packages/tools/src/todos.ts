@@ -22,7 +22,7 @@
  * 缺少原因的受阻与失败无法审计，也无法在最终回复中逐项说明。
  */
 
-import { TodoPort, type ToolSpec } from '@qywork/agent'
+import { TodoPort, type ToolSpec } from '@qywork/agent/loop'
 import {
   type RunId,
   TODO_BLOCKERS,
@@ -31,7 +31,7 @@ import {
   type TodoItem,
   todoProgress,
 } from '@qywork/core'
-import { reviewSubmission } from './todos/feedback.ts'
+import { reviewSubmission, sameTodo } from './todos/feedback.ts'
 import { TodoBroadcast } from './todos/port.ts'
 
 /** 待办条目上限。超过此数说明应拆分任务，而不是把清单当作笔记使用。 */
@@ -130,7 +130,10 @@ export const writeTodosTool: ToolSpec = {
     const prior = ctx.port(TodoPort)?.read(ctx.runId as RunId)
     const previous = prior && parseTodos(prior)
     const guidance = reviewSubmission(ctx, previous?.ok ? previous.todos : [], todos)
-    const unchanged = previous?.ok && Bun.deepEquals(previous.todos, todos)
+    const unchanged =
+      previous?.ok &&
+      previous.todos.length === todos.length &&
+      previous.todos.every((item, i) => sameTodo(item, todos[i]!))
     // 重复提交可能与实际工作交替出现，不以 noEffect 中止任务。
     if (!unchanged) ctx.port(TodoBroadcast)?.(todos)
     const message = unchanged

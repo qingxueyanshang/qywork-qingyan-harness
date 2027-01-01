@@ -5,12 +5,13 @@
  */
 
 import { beforeAll, describe, expect, test } from 'bun:test'
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Ports, provide, type ToolContext } from '@qywork/agent'
 import { DEFAULT_DENSITY } from '@qywork/ai'
 import type { SquareMineItem } from '@qywork/core'
+import { treeFs } from '../files/tree-fs.ts'
 import { SquarePort } from './port.ts'
 import { squareTool } from './tool.ts'
 
@@ -55,7 +56,10 @@ const MINE: SquareMineItem[] = [
   },
 ]
 
-function setup(reply: Reply = { ok: true, id: 'sq_1', version: 1, status: 'pending' }) {
+function setup(
+  reply: Reply = { ok: true, id: 'sq_1', version: 1, status: 'pending' },
+  project = workspaceRoot,
+) {
   const sent: Request[] = []
   const removed: string[] = []
   const port: SquarePort = {
@@ -70,7 +74,7 @@ function setup(reply: Reply = { ok: true, id: 'sq_1', version: 1, status: 'pendi
     },
   }
   const ctx = {
-    workspaceRoot,
+    workspaceRoot: project,
     conversationId: 'cv_test',
     runId: 'rn_test',
     model: 'test',
@@ -86,6 +90,98 @@ function setup(reply: Reply = { ok: true, id: 'sq_1', version: 1, status: 'pendi
   } as unknown as ToolContext
   return { sent, removed, run: (args: Record<string, unknown>) => squareTool.fn(args, ctx) }
 }
+
+test('安卓广场工具只声明可发布类型，拒绝本机扩展、宠物和演示文稿，保留作品与本人条目管理', async () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  try {
+    Object.defineProperty(process, 'platform', { value: 'android' })
+    const { run, sent, removed } = setup()
+    const props = squareTool.parameters.properties as { kind: { enum: string[] } }
+    expect(props.kind.enum).toEqual(['work', 'canvas', 'skill', 'skin'])
+    for (const kind of ['plugin', 'pet', 'mcp', 'work']) {
+      const result = await run({ action: 'publish', kind, target: 'deck.PPTX', title: '示例' })
+      expect(result.status).toBe('failure')
+    }
+    expect(sent).toEqual([])
+    expect(
+      (await run({ action: 'publish', kind: 'work', title: '示例', target: 'icon.png' })).status,
+    ).toBe('success')
+    expect(sent[0]?.source).toEqual({ kind: 'work', path: 'icon.png' })
+    expect((await run({ action: 'list' })).message).toContain('sq_a')
+    expect((await run({ action: 'remove', item_id: 'sq_a' })).status).toBe('success')
+    expect(removed).toEqual(['sq_a'])
+  } finally {
+    Object.defineProperty(process, 'platform', platform)
+  }
+})
+
+test('安卓会话选择的封面路径保留文件名中的百分号', async () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  try {
+    Object.defineProperty(process, 'platform', { value: 'android' })
+    await writeFile(join(workspaceRoot, 'icon%20test.png'), PNG)
+    await writeFile(join(workspaceRoot, 'icon test.png'), '另一张图片')
+    const { run, sent } = setup()
+    const outcome = await run({
+      action: 'publish',
+      kind: 'work',
+      title: '示例',
+      target: 'clip.mp4',
+      cover: 'icon%20test.png',
+    })
+    expect(outcome.status).toBe('success')
+    expect(sent[0]!.cover).toEqual(PNG)
+  } finally {
+    Object.defineProperty(process, 'platform', platform)
+  }
+})
+
+test('会话发布的自定义封面读取用户授权的原件，撤权不发布同名副本', async () => {
+  const id = 'd'.repeat(64)
+  const root = treeFs.root(id)
+  const transfer = join(process.env.QYWORK_HOME!, 'tree-transfer')
+  await mkdir(root, { recursive: true })
+  await writeFile(join(root, 'cover.png'), '同名副本')
+  const socket = process.env.QYWORK_HOST_SOCKET
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  const fetch = globalThis.fetch
+  let revoked = false
+  try {
+    Object.defineProperty(process, 'platform', { value: 'android' })
+    process.env.QYWORK_HOST_SOCKET = 'fixture'
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      expect(url).toBe('http://host/tree')
+      const req = JSON.parse(String(init?.body))
+      expect(req.id).toBe(id)
+      expect(req.path).toBe('cover.png')
+      if (revoked) return Response.json({ code: 'EACCES' }, { status: 403 })
+      if (req.op === 'stat')
+        return Response.json({ kind: 'file', name: req.path, size: PNG.length, mtimeMs: 1 })
+      expect(req.op).toBe('read')
+      await writeFile(join(transfer, req.file), PNG, { flag: 'wx' })
+      return Response.json({})
+    }) as typeof fetch
+    const { run, sent } = setup(undefined, root)
+    const args = {
+      action: 'publish',
+      kind: 'work',
+      title: '作品',
+      target: 'clip.mp4',
+      cover: 'cover.png',
+    }
+    expect((await run(args)).status).toBe('success')
+    expect(new Uint8Array(sent[0]!.cover!)).toEqual(PNG)
+    revoked = true
+    expect((await run(args)).status).toBe('failure')
+    expect(sent).toHaveLength(1)
+    expect(await readdir(transfer)).toEqual([])
+  } finally {
+    globalThis.fetch = fetch
+    if (socket === undefined) delete process.env.QYWORK_HOST_SOCKET
+    else process.env.QYWORK_HOST_SOCKET = socket
+    Object.defineProperty(process, 'platform', platform)
+  }
+})
 
 describe('square：发布', () => {
   test('技能按名称找到项目技能的目录，封面图片按工作区路径读取后交给端口', async () => {

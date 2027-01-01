@@ -14,7 +14,7 @@
  */
 
 import type { ConversationId, RunId, TodoItem } from '@qywork/core'
-import type { Store } from './db.ts'
+import type { Store } from './sqlite/store.ts'
 
 /**
  * 会话当前的待办清单；从未提交时为 `null`。

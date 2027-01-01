@@ -3,9 +3,6 @@
  * 工具结果信封与媒体物化。
  */
 
-import { statSync } from 'node:fs'
-import { open, readFile, stat } from 'node:fs/promises'
-import { relative } from 'node:path'
 import type {
   AudioMeta,
   AudioRule,
@@ -40,8 +37,10 @@ import {
   imageSizeOfBase64,
   TEXT_FEATURES,
   THUMBNAIL_EDGE,
+  utf8Length,
   videoOutOfRange,
-} from '@qywork/ai'
+  wyhash,
+} from '@qywork/ai/text'
 import type {
   ContextBreakdown,
   ProviderRequestConfiguration,
@@ -49,8 +48,15 @@ import type {
   RunUsage,
   VideoReplay,
 } from '@qywork/core'
-import { COMPACT_TRIGGER_FLOOR, compactTierOf, emptyBreakdown, mimeOf } from '@qywork/core'
-import { type EnvelopeItem, isStoredToolImage } from '@qywork/store'
+import {
+  COMPACT_TRIGGER_FLOOR,
+  compactTierOf,
+  emptyBreakdown,
+  isStoredToolImage,
+  mimeOf,
+} from '@qywork/core'
+import type { EnvelopeItem } from '@qywork/store'
+import { media } from '#loop-host'
 import { condenseMessage, IMAGES_OMITTED } from '../compaction.ts'
 import { type MediaPathPort, mediaFileVersion } from '../ports/media-path.ts'
 import {
@@ -59,10 +65,7 @@ import {
   type SinkPort,
   type ToolRegistry,
 } from '../registry.ts'
-import { videoMetaOf } from '../video-meta.ts'
-import { imageDecodable } from './image-input.ts'
 import { projectDeferred } from './oversized.ts'
-import { cachedImage, recompressedOf, THUMBNAIL_BYTES, thumbnailOf } from './thumbnail.ts'
 import { projectVisibleReads } from './visible-reads.ts'
 
 /** 与装配的请求一同写入请求账；之后修改模型设置不会改写本次申报。 */
@@ -229,7 +232,7 @@ function fingerprintContent(
   if (!Array.isArray(content)) return content
   return content.map((b) => {
     if (b.type === 'text' || b.source.kind !== 'base64') return b
-    const data = Bun.hash(b.source.data).toString(36)
+    const data = wyhash(b.source.data).toString(36)
     if (size) size.extra += b.source.data.length - data.length
     return { ...b, source: { ...b.source, data } }
   })
@@ -253,8 +256,8 @@ export function payloadSnapshotOf(
   )
   const serialized = JSON.stringify([req.system, messages, req.tools])
   return {
-    hash: Bun.hash(serialized).toString(36),
-    bytes: Buffer.byteLength(serialized) + size.extra + referenceExpansion(req, video),
+    hash: wyhash(serialized).toString(36),
+    bytes: utf8Length(serialized) + size.extra + referenceExpansion(req, video),
   }
 }
 
@@ -310,7 +313,7 @@ export function envelopeHashOf(
   const head = [req.model, req.system, req.tools]
   const hint = developerInstructionHint(req.system, spec)
   if (hint) head.push(hint)
-  return Bun.hash(JSON.stringify(head)).toString(36)
+  return wyhash(JSON.stringify(head)).toString(36)
 }
 
 /**
@@ -331,7 +334,7 @@ function nextPrefix(prev: string, m: WireMessage): string {
     m.responseReasoning?.items ?? null,
     ...(m.videoReplay ? [m.videoReplay] : []),
   ]
-  return Bun.hash(`${prev}\u0000${JSON.stringify(wire)}`).toString(36)
+  return wyhash(`${prev}\u0000${JSON.stringify(wire)}`).toString(36)
 }
 
 /** 整份请求的前缀指纹：该请求产生的原生推理条目记录此值。 */
@@ -795,7 +798,7 @@ function imageOriginalBytes(b: ImageBlock): number {
   if (b.source.kind === 'resource') return b.source.bytes
   if (b.source.kind !== 'path') return 0
   try {
-    return statSync(b.source.path).size
+    return media?.statSync(b.source.path).size ?? 0
   } catch {
     return 0
   }
@@ -813,6 +816,8 @@ function imageBlockSizeOf(b: ImageBlock): { width: number; height: number } | nu
  */
 const THUMBNAIL_ORIGINAL_RATIO = 0.165
 const THUMBNAIL_BYTES_PER_PIXEL = 0.37
+/** 图片尺寸未知时的缩略图字节估算值。 */
+export const THUMBNAIL_BYTES = 64 * 1024
 
 /**
  * 单个图片块缩小为缩略图后的估算解码字节数。
@@ -895,7 +900,7 @@ function blockBytes(b: ContentBlock, caps: InputMediaCapabilities): number {
   if (b.source.kind === 'resource') return b.source.bytes
   if (b.source.kind !== 'path') return 0
   // 文件已不存在：`materialize` 会将其替换为一行说明，不计媒体字节。
-  const meta = b.meta ?? videoMetaOf(b.source.path)
+  const meta = b.meta ?? media?.videoMetaOf(b.source.path)
   return meta && videoDelivery(meta, caps.video, caps.mediaUploadAbove) === 'inline'
     ? meta.bytes
     : 0
@@ -912,7 +917,7 @@ export function inlineBytesExceed(
     if (!Array.isArray(m.content)) continue
     for (const b of m.content) {
       if (b.type === 'text') {
-        if (m.role === 'user') bytes += Buffer.byteLength(b.text)
+        if (m.role === 'user') bytes += utf8Length(b.text)
         if (bytes > limit) return true
         continue
       }
@@ -1122,7 +1127,7 @@ function projectLoadResults(messages: WireMessage[]): WireMessage[] {
       receipt.executed === true &&
       !receipt.result_omitted &&
       typeof receipt.summary === 'string' &&
-      Bun.hash(receipt.summary).toString(36) === definitionVersion
+      wyhash(receipt.summary).toString(36) === definitionVersion
     if (full) previous = m.content
     const summary = full && same ? '完整定义与前文最近一次完整加载的结果相同。' : receipt.summary
     return { ...m, content: JSON.stringify({ ...receipt, summary, result }) }
@@ -1318,7 +1323,7 @@ export function assembleMessages(
       ? projectedHistory
       : projectedHistory.map((m) => (m.videoReplay ? condenseMessage(m) : m))
   const thumbnails =
-    rules.caps.mediaRecovery?.level === 'thumbnail'
+    media && rules.caps.mediaRecovery?.level === 'thumbnail'
       ? shrinkImages(visible, rules.caps, rules.caps.mediaRecovery.budget)
       : null
   const retained = thumbnails?.levels.size
@@ -1479,7 +1484,8 @@ function audioMetadata(b: AudioBlock): AudioMeta | null {
   const s = b.source
   if (s.kind === 'path') return b.meta ?? null
   if (s.kind === 'url') return null
-  const bytes = s.kind === 'resource' ? s.bytes : Buffer.byteLength(s.data, 'base64')
+  if (!media) return null
+  const bytes = s.kind === 'resource' ? s.bytes : media.decodedLength(s.data)
   return { bytes, seconds: b.meta?.seconds ?? null }
 }
 
@@ -1608,7 +1614,7 @@ function cachedResourceImage(block: ImageBlock, sink: SinkPort | null): ImageBlo
   if (block.source.kind !== 'resource') return
   const meta = sink?.stat(block.source.resourceId)
   if (!meta?.contentHash || meta.sizeBytes !== block.source.bytes) return
-  const hit = cachedImage(meta.contentHash, block.mimeType, !!block.thumbnail)
+  const hit = media?.cachedImage(meta.contentHash, block.mimeType, !!block.thumbnail)
   if (!hit) return
   if (!block.thumbnail && hit.data.length === base64BytesOf(meta.sizeBytes)) {
     return { ...block, source: { kind: 'base64', data: hit.data } }
@@ -1627,7 +1633,7 @@ async function recompressLoaded(
 ): Promise<ContentBlock> {
   if (original.type !== 'image' || original.thumbnail) return loaded
   if (loaded.type !== 'image' || loaded.source.kind !== 'base64') return loaded
-  const reduced = await recompressedOf(Buffer.from(loaded.source.data, 'base64'), loaded.mimeType)
+  const reduced = await media?.recompressedOf(media.decode(loaded.source.data), loaded.mimeType)
   if (!reduced || reduced.data.length >= loaded.source.data.length) return loaded
   return encodedBlock(reduced)
 }
@@ -1681,6 +1687,27 @@ async function loadBlock(
     )
   }
 
+  // 独立宿主只从本会话的正文库取工具图片，不读取本机路径或访问外部地址。
+  if (!media && b.type === 'image' && capabilities.image === true) {
+    const source = b.source
+    if (source.kind === 'base64') return b
+    if (source.kind === 'resource') {
+      const info = sink?.stat(source.resourceId)
+      if (
+        !info ||
+        info.sizeBytes !== source.bytes ||
+        info.mimeType !== b.mimeType ||
+        (source.contentHash && source.contentHash !== info.contentHash)
+      ) {
+        return note('正文缺失或版本不符，此图片未发送')
+      }
+      const body = await sourceBytes(source, sink)
+      if (!body) return note('正文不完整，此图片未发送')
+      return encodedBlock({ data: body.toBase64(), mime: b.mimeType })
+    }
+  }
+  if (!media) return note('当前执行端不支持媒体输入，未发送')
+  const { stat, relative, videoMetaOf, open, imageDecodable, thumbnailOf } = media
   // 历史工具图片按读取时保存的字节检查，不用当前路径替换。原生视频帧与音轨按采样协议成组回放。
   if (b.type === 'image' && (b.thumbnail || b.source.kind === 'resource')) {
     const original = await sourceBytes(b.source, sink)
@@ -1688,14 +1715,12 @@ async function loadBlock(
     if (!videoFrame && !(await imageDecodable(original)))
       return note('图片不完整或无法解码，未发送')
     const thumb = b.thumbnail ? await thumbnailOf(original, b.mimeType) : null
-    return encodedBlock(
-      thumb ?? { data: Buffer.from(original).toString('base64'), mime: b.mimeType },
-    )
+    return encodedBlock(thumb ?? { data: media.encode(original), mime: b.mimeType })
   }
   if (b.source.kind === 'resource') {
     const body = await sourceBytes(b.source, sink)
     if (!body) return note('已不存在')
-    return { ...b, source: { kind: 'base64', data: Buffer.from(body).toString('base64') } }
+    return { ...b, source: { kind: 'base64', data: media.encode(body) } }
   }
   if (b.source.kind !== 'path') return b
   const original = b.source.path
@@ -1770,11 +1795,12 @@ async function loadBlock(
 
 /** 媒体块的原始字节。正文库中已不存在、长度与记录不符或文件无法读取时返回 null。 */
 async function sourceBytes(source: ImageSource, sink: SinkPort | null): Promise<Uint8Array | null> {
-  if (source.kind === 'base64') return Buffer.from(source.data, 'base64')
   if (source.kind === 'resource') {
     const body = sink?.read(source.resourceId, 0, source.bytes) ?? null
     return body?.byteLength === source.bytes ? body : null
   }
-  if (source.kind === 'path') return readFile(source.path).catch(() => null)
+  if (!media) return null
+  if (source.kind === 'base64') return media.decode(source.data)
+  if (source.kind === 'path') return media.readFile(source.path).catch(() => null)
   return null
 }

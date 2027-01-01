@@ -74,8 +74,21 @@ test('网页取消不读取；系统选择位置期间切换项目仍取原项�
   expect(url.searchParams.get('ws')).toBe(A.id)
   expect(url.searchParams.get('path')).toBe(product.path)
   expect(url.searchParams.get('v')).toBe('1234')
+  expect(url.searchParams.get('download')).toBe('1')
   expect(out.bytes).toEqual([...responseBytes])
   expect(out.result).toEqual(['saved'])
+})
+
+test('保存窗口未返回时离开设备页面，迟到的位置回执不再读取或提交', async () => {
+  const out = sink()
+  const pick = Promise.withResolvers<typeof out.stream>()
+  Reflect.set(window, '__QYWORK_SAVE_FILE__', () => pick.promise)
+  const pending = save.saveAttachment(product, 'cv_a')
+  window.dispatchEvent(new Event('pagehide'))
+  pick.resolve(out.stream)
+  await pending
+  expect(requests).toEqual([])
+  expect(out.result).toEqual(['aborted'])
 })
 
 test('安卓保存桥只接收建议名与字节，取消不请求，响应截断不提交', async () => {

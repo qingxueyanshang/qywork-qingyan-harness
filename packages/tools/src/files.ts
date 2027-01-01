@@ -35,8 +35,9 @@ import { imageSizeOf, isInlineImage, isInlineVideo, mimeOf } from '@qywork/core'
 import { badIntMessage, intArg } from './args.ts'
 import { CanvasPort } from './canvas/port.ts'
 import { cloudReadOnly, cloudTarget, listCloudDir, readCloudFile } from './cloud-skills/source.ts'
-import { dominantEol, eolInsensitivePattern, fromLf, toLf } from './eol.ts'
+import { dominantEol, fromLf, toLf } from './eol.ts'
 import { withFileLocks } from './file-lock.ts'
+import { applyEdits } from './files/edits.ts'
 import {
   decodeText,
   strictDecoder,
@@ -46,7 +47,6 @@ import {
 } from './files/encoding.ts'
 import { focusLength } from './files/focus-range.ts'
 import { FileReadPort } from './files/port.ts'
-import { matchQuoteStyle, quoteInsensitive, straightQuotes } from './files/quotes.ts'
 import { parseReadRange, readRangeSchema } from './files/read-range.ts'
 import { readTokens } from './files/read-size.ts'
 import { fileInfo, fitBudget, readEntries, SCAN_LIMITS, truncationNote } from './files/scan.ts'
@@ -60,7 +60,7 @@ import {
   type ZoomedImage,
   zoomImage,
 } from './image.ts'
-import { OfficePort } from './office/port.ts'
+import { MobileOfficePort, OfficePort } from './office/port.ts'
 import { readVideoFrames } from './office-worker.ts'
 import {
   displayPath,
@@ -102,10 +102,7 @@ export function readHashes(ctx: ToolContext): ReadHashes {
 }
 
 /**
- * 读取记录的哈希：正文按 UTF-8 编码后的 SHA-256。
- *
- * 读取一侧边读取边计算（`scanLines`），写入与编辑一侧对整份正文计算，两侧必须使用同一个函数。
- * 不要换成只能一次性计算的哈希：流式读取时整份正文不在内存中。
+ * 文件版本使用原始字节的 SHA-256。解码会将不同的无效序列替换为同一个字符，不能以解码后的正文判断版本。
  */
 function hash(content: string | Uint8Array): string {
   return new Bun.CryptoHasher('sha256').update(content).digest('hex')
@@ -124,13 +121,13 @@ const PDF_STATE_KEY = 'files.pdfText'
  * 而翻页正是模型收到「已截断」之后必然执行的操作（实测一页约 550 ms，
  * 两百页的文档每翻一页都要付出解析整份文档的开销）。
  *
- * 本机文件以 `mtimeMs:size` 为指纹。授权目录的提供方不一定报告修改时间，按实际字节的摘要判定。
+ * 文件提供方的时间精度不一，以同一份原件字节计算版本并提取正文。
  */
 async function pdfText(
   ctx: ToolContext,
   abs: string,
   stamp: string,
-  source?: Uint8Array,
+  source: Uint8Array,
 ): Promise<string> {
   let cache = ctx.state.get(PDF_STATE_KEY) as Map<string, string> | undefined
   if (!cache) {
@@ -144,7 +141,7 @@ async function pdfText(
   // 动态 import：`unpdf` 大小为 2.4 MB，绝大多数会话不读取任何 PDF，
   // 顶层引入会使每次启动进程都付出一次解析开销。
   const { extractText, getDocumentProxy } = await import('unpdf')
-  const bytes = new Uint8Array(source ?? (await readFile(abs)))
+  const bytes = new Uint8Array(source)
   const doc = await getDocumentProxy(bytes)
   // `mergePages: true` 时返回单个字符串；类型上仍是联合类型，此处收窄一次。
   const { text } = await extractText(doc, { mergePages: true })
@@ -162,18 +159,17 @@ async function pdfText(
 // biome-ignore lint/suspicious/noControlCharactersInRegex: 有意匹配 NUL，这是判断文件是否为二进制的标准做法
 const BINARY_SNIFF = /\x00/
 
-/** 一次按行读取的结果：请求范围内保留下来的行、文件总行数、整份正文的 UTF-8 字节数、范围内的行是否全部保留、整份正文的哈希。 */
+/** 按行读取的结果。字节数用于估算正文的 token 数，不表示磁盘文件长度。 */
 interface LineScan {
   lines: string[]
   total: number
   bytes: number
   complete: boolean
-  digest: string
 }
 
 /**
  * 按行读取正文：只保留从第 `offset` 行起至多 `limit` 行、累计不超过 `keepBytes` 的行（至少一行），
- * 同时统计总行数并计算整份正文的哈希。行按 LF 切分并去除行尾的 CR，结果与先 `toLf` 再按 `\n` 切分相同。
+ * 同时统计总行数。行按 LF 切分并去除行尾的 CR，结果与先 `toLf` 再按 `\n` 切分相同。
  *
  * 开头 4096 个字符中有 NUL 即判定为二进制，不再继续读取。
  * 不要改为把整份文件读入内存再切分：数百 MB 的日志放入一个字符串即占用数百 MB 的 UTF-16 内存，
@@ -185,7 +181,6 @@ async function scanLines(
   limit: number,
   keepBytes: number,
 ): Promise<LineScan | 'binary'> {
-  const hasher = new Bun.CryptoHasher('sha256')
   const lines: string[] = []
   let kept = 0
   let total = 0
@@ -204,7 +199,6 @@ async function scanLines(
     kept += Buffer.byteLength(line) + 1
   }
   for await (const text of chunks) {
-    hasher.update(text)
     bytes += Buffer.byteLength(text)
     const buf = pending + text
     if (!sniffed && buf.length >= 4096) {
@@ -224,7 +218,7 @@ async function scanLines(
   }
   if (!sniffed && BINARY_SNIFF.test(pending.slice(0, 4096))) return 'binary'
   take(pending)
-  return { lines, total, bytes, complete, digest: hasher.digest('hex') }
+  return { lines, total, bytes, complete }
 }
 
 /** 分行 JSON 的预览只省略单独占一行的长字符串值；相邻字段、行号与原文位置保持不变。 */
@@ -258,12 +252,17 @@ function approxTokens(tokens: number): string {
  * 把文件正文按 UTF-8 流式解码为字符串片段，`invalid.found` 记录是否遇到非法序列。
  *
  * 使用 `StringDecoder` 而不是 `TextDecoder`：前者与 `readFile(abs, 'utf8')` 规则相同（保留 BOM、
- * 非法字节的替换方式相同），与 `decodeText` 的有损解码一致；两侧解码不一致时会始终判定为读取之后已被修改。
+ * 非法字节的替换方式相同），与 `decodeText` 的有损解码一致。
  */
-async function* decodeFile(abs: string, invalid: { found: boolean }): AsyncGenerator<string> {
+async function* decodeFile(
+  abs: string,
+  invalid: { found: boolean },
+  hasher: Bun.CryptoHasher,
+): AsyncGenerator<string> {
   const decoder = new StringDecoder('utf8')
   const strict = strictDecoder('utf-8')
   for await (const chunk of createReadStream(abs)) {
+    hasher.update(chunk as Buffer)
     if (!invalid.found) {
       try {
         strict.decode(chunk as Buffer, { stream: true })
@@ -286,9 +285,14 @@ async function* decodeFile(abs: string, invalid: { found: boolean }): AsyncGener
 }
 
 /** 按代码页严格解码的流式版本，遇到非法序列即抛出异常。判定顺序见 `decodeText`。 */
-async function* decodeCodePage(abs: string, charset: string): AsyncGenerator<string> {
+async function* decodeCodePage(
+  abs: string,
+  charset: string,
+  hasher: Bun.CryptoHasher,
+): AsyncGenerator<string> {
   const decoder = strictDecoder(charset)
   for await (const chunk of createReadStream(abs)) {
+    hasher.update(chunk as Buffer)
     const text = decoder.decode(chunk as Buffer, { stream: true })
     if (text) yield text
   }
@@ -307,11 +311,21 @@ async function* oneChunk(text: string): AsyncGenerator<string> {
  * 必须给出下一步，并明确说明不要再次读取。只返回「无法作为文本读取」时，模型只能更换
  * 参数再读取一次，而每次都会失败。音视频在此之前单独分派。
  */
-function notText(path: string, office: boolean): { status: 'failure'; message: string } {
-  if (office && OFFICE_FILE.test(path)) {
+function notText(path: string, ctx: ToolContext): { status: 'failure'; message: string } {
+  const mobile = ctx.port(MobileOfficePort)
+  if (
+    (OFFICE_FILE.test(path) && ctx.port(OfficePort)?.enabled()) ||
+    (mobile?.enabled() && /\.(docx|xlsx|pptx)$/i.test(path))
+  ) {
     return {
       status: 'failure',
       message: `${path} 是 Office 文件，read_file 无法读取其内容。用 read_office 读取其结构与文字。`,
+    }
+  }
+  if (mobile || process.platform === 'android') {
+    return {
+      status: 'failure',
+      message: `${path} 不是文本文件，当前无法读取。请用户提供可读取的格式。`,
     }
   }
   return {
@@ -340,33 +354,13 @@ const OFFICE_FILE = /\.(docx|dotx|xlsx|xltx|pptx|potx)$/i
  * 及 `read_office` 写入 `file_reads` 的规则一致，供写入校验与同模型父子交接共用。
  */
 export async function fileVersionHash(abs: string): Promise<string> {
-  const office = OFFICE_FILE.test(abs)
-  return treeFs.owns(abs)
-    ? treeFs.withFile(abs, (file) => localVersionHash(file, office))
-    : localVersionHash(abs, office)
+  return treeFs.owns(abs) ? treeFs.withFile(abs, byteHash) : byteHash(abs)
 }
 
 async function byteHash(file: string): Promise<string> {
   const hasher = new Bun.CryptoHasher('sha256')
   for await (const chunk of createReadStream(file)) hasher.update(chunk as Buffer)
   return hasher.digest('hex')
-}
-
-async function localVersionHash(abs: string, office: boolean): Promise<string> {
-  if (office) return byteHash(abs)
-  const hashStream = async (chunks: AsyncIterable<string>): Promise<string> => {
-    const hasher = new Bun.CryptoHasher('sha256')
-    for await (const text of chunks) hasher.update(text)
-    return hasher.digest('hex')
-  }
-  const invalid = { found: false }
-  const digest = await hashStream(decodeFile(abs, invalid))
-  const charset = localCharset()
-  if (invalid.found && charset !== 'utf-8') {
-    const again = await hashStream(decodeCodePage(abs, charset)).catch(() => null)
-    if (again !== null) return again
-  }
-  return digest
 }
 
 /**
@@ -546,6 +540,7 @@ export const readFileTool: ToolSpec = withSubject(
       if (cloud) return 'status' in cloud ? cloud : readCloudFile(ctx, cloud, selection)
       const abs = await resolveInWorkspace(rootsOf(ctx), String(args.path), { mustExist: true })
       const info = await fileInfo(abs)
+      ctx.signal.throwIfAborted()
       if (info.isDirectory()) {
         return { status: 'failure', message: `${args.path} 是目录，请用 list_dir` }
       }
@@ -596,16 +591,9 @@ export const readFileTool: ToolSpec = withSubject(
             message: `图片过大（${Math.round(info.size / 1024 / 1024)} MB），上限 10 MB`,
           }
         }
-        /*
-         * 记录一次读取，且只在图像确实返回时记录。图片不经过下方文本分支的 `readHashes(...).set`，
-         * 此处不记录时，模型读取图片后对同一路径执行 `write_file` 会被拒绝为「尚未读取」，
-         * 按提示重新读取后仍被拒绝，该提示即为错误陈述。
-         *
-         * 按 `decodeText` 解码后再计算哈希，不按原始字节计算。判据是与校验方计算的值是否相同：
-         * `write_file` 一侧按 `decodeText` 解码。对二进制而言该解码有损，但它是确定性的，两侧计算结果一致即可。
-         */
+        // 只有实际交付图片时才登记原图版本，不取缩图或裁剪后的字节。
         const raw = tree
-          ? await treeFs.read(abs, 0, MAX_IMAGE_BYTES + 1)
+          ? await treeFs.read(abs, 0, MAX_IMAGE_BYTES + 1, info)
           : new Uint8Array(await readFile(abs))
         if (tree && raw.length > MAX_IMAGE_BYTES) {
           return { status: 'failure', message: '图片过大，上限 10 MB' }
@@ -630,7 +618,8 @@ export const readFileTool: ToolSpec = withSubject(
             return { status: 'failure', message: `${shown} 无法解码，不能截取局部` }
           }
           const { box, source, size } = zoom
-          readHashes(ctx).set(abs, hash(decodeText(raw).text))
+          ctx.signal.throwIfAborted()
+          readHashes(ctx).set(abs, hash(raw))
           chargeImage(ctx, size)
           return {
             status: 'success',
@@ -644,7 +633,8 @@ export const readFileTool: ToolSpec = withSubject(
           }
         }
         const fit = await shrinkImage(raw, mimeOf(abs))
-        readHashes(ctx).set(abs, hash(decodeText(raw).text))
+        ctx.signal.throwIfAborted()
+        readHashes(ctx).set(abs, hash(raw))
         const shrunk = { data: Buffer.from(fit.bytes).toString('base64'), mime: fit.mime }
         chargeImage(ctx, imageSizeOf(fit.bytes))
         return {
@@ -669,11 +659,17 @@ export const readFileTool: ToolSpec = withSubject(
       }
 
       if (isInlineVideo(abs) || audio) {
-        const read = (source: string) => readMedia(ctx, abs, info, selection, source)
-        return tree ? treeFs.withFile(abs, read) : read(abs)
+        const read = async (source: string) => {
+          ctx.signal.throwIfAborted()
+          const result = await readMedia(ctx, abs, info, selection, source)
+          ctx.signal.throwIfAborted()
+          return result
+        }
+        return tree ? treeFs.withFile(abs, read, 0, undefined, info) : read(abs)
       }
 
       let pdf: string | null = null
+      let pdfVersion: string | undefined
       if (abs.toLowerCase().endsWith('.pdf')) {
         if (info.size > MAX_PDF_BYTES) {
           return {
@@ -681,12 +677,13 @@ export const readFileTool: ToolSpec = withSubject(
             message: `PDF 过大（${Math.round(info.size / 1024 / 1024)} MB），上限 20 MB`,
           }
         }
-        const raw = tree ? await treeFs.read(abs, 0, MAX_PDF_BYTES + 1) : undefined
-        if (raw && raw.length > MAX_PDF_BYTES) {
+        const raw = tree ? await treeFs.read(abs, 0, MAX_PDF_BYTES + 1, info) : await readFile(abs)
+        ctx.signal.throwIfAborted()
+        if (raw.length > MAX_PDF_BYTES) {
           return { status: 'failure', message: 'PDF 过大，上限 20 MB' }
         }
-        const stamp = raw ? hash(raw) : `${Math.trunc(info.mtimeMs)}:${info.size}`
-        pdf = await pdfText(ctx, abs, stamp, raw).catch(() => null)
+        pdfVersion = hash(raw)
+        pdf = await pdfText(ctx, abs, pdfVersion, raw).catch(() => null)
         if (pdf === null) {
           return { status: 'failure', message: `${args.path} 解析失败，可能不是有效的 PDF` }
         }
@@ -745,36 +742,48 @@ export const readFileTool: ToolSpec = withSubject(
       const defaultInlineCap = defaultPage || focus != null ? firstPageCap(ctx) : cap
       const keepBytes = Math.max(MIN_DELIVERY_BYTES, tokensToMaxBytes(defaultInlineCap))
       const scanRange = async (file: string) => {
+        ctx.signal.throwIfAborted()
         const invalid = { found: false }
+        const hasher = new Bun.CryptoHasher('sha256')
         const result = await scanLines(
-          pdf === null ? decodeFile(file, invalid) : oneChunk(pdf),
+          pdf === null ? decodeFile(file, invalid, hasher) : oneChunk(pdf),
           offset,
           limit,
           keepBytes,
         )
         const charset = localCharset()
         if (result !== 'binary' && invalid.found && charset !== 'utf-8') {
+          const retryHash = new Bun.CryptoHasher('sha256')
           const again = await scanLines(
-            decodeCodePage(file, charset),
+            decodeCodePage(file, charset, retryHash),
             offset,
             limit,
             keepBytes,
           ).catch(() => null)
           if (again !== null && again !== 'binary')
-            return { scan: again, encodingNote: `，${charset} 编码` }
+            return {
+              scan: again,
+              digest: retryHash.digest('hex'),
+              encodingNote: `，${charset} 编码`,
+            }
         }
-        return { scan: result, encodingNote: '' } as const
+        return {
+          scan: result,
+          digest: pdfVersion ?? hasher.digest('hex'),
+          encodingNote: '',
+        } as const
       }
       const readRange = () =>
-        pdf === null && tree ? treeFs.withFile(abs, scanRange) : scanRange(abs)
-      let { scan, encodingNote } = await readRange()
+        pdf === null && tree ? treeFs.withFile(abs, scanRange, 0, undefined, info) : scanRange(abs)
+      let { scan, digest, encodingNote } = await readRange()
       // 在搜索与读取之间变化的文件不能继续沿用已经失效的位置。
       if (anchor && (scan === 'binary' || scan.lines[0]?.trim() !== anchor.text)) {
         anchor = undefined
         offset = 1
-        ;({ scan, encodingNote } = await readRange())
+        ;({ scan, digest, encodingNote } = await readRange())
       }
-      if (scan === 'binary') return notText(String(args.path), ctx.port(OfficePort) !== null)
+      ctx.signal.throwIfAborted()
+      if (scan === 'binary') return notText(String(args.path), ctx)
       if (focus != null && focus > scan.total)
         return {
           status: 'failure',
@@ -842,7 +851,7 @@ export const readFileTool: ToolSpec = withSubject(
       // 哈希按磁盘原文计算：它表示磁盘上的当前内容；改用归一后的文本时，
       // 无法检测到文件行尾被他人修改。只有交给模型的正文经过归一。
       // 只有返回正文的读取才能登记版本。
-      const markRead = () => readHashes(ctx).set(abs, scan.digest)
+      const markRead = () => readHashes(ctx).set(abs, digest)
 
       /*
        * 投递：所请求的范围能够整份容纳时整份返回；否则返回可容纳的最长行前缀与下一行的 offset，
@@ -1064,7 +1073,7 @@ export async function writeWholeFile(
           if (tree) {
             await withFileLocks([abs], async () => {
               ctx.signal.throwIfAborted()
-              await treeFs.write(abs, content)
+              await treeFs.write(abs, content, undefined, ctx.signal)
             })
           } else if (platform() === 'android') {
             // 新文件的内容和目录项都同步后才可向远端报告创建成功。
@@ -1199,10 +1208,11 @@ async function modifyExisting(
     const { text: current, codec } = decodeText(source)
     const reads = readHashes(ctx)
     const seen = reads.get(abs)
+    const version = hash(source)
     const versionError =
       seen === null
         ? '本会话尚未登记文件版本，请使用 read_file 读取文件。'
-        : seen !== hash(current)
+        : seen !== version
           ? '文件内容已发生变化，请使用 read_file 重新读取并核对。'
           : null
     if (typeof update === 'string' && versionError) {
@@ -1250,7 +1260,7 @@ async function modifyExisting(
     if (tree) {
       ctx.signal.throwIfAborted()
       try {
-        await treeFs.write(abs, encoded, hash(source))
+        await treeFs.write(abs, encoded, version, ctx.signal)
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code === 'ESTALE') return stale()
         throw err
@@ -1278,7 +1288,7 @@ async function modifyExisting(
       }
     }
     // 局部匹配不能证明会话已读取其余内容，只有已核对的版本可随写入更新。
-    if (!versionError) reads.set(abs, hash(next))
+    if (!versionError) reads.set(abs, hash(encoded))
     const change: FileChange = {
       path: displayPath(ctx.workspaceRoot, abs),
       changeType: 'modified',
@@ -1309,91 +1319,6 @@ async function modifyExisting(
       fileChanges: [change],
     }
   })
-}
-
-function applyEdits(
-  current: string,
-  edits: Record<string, unknown>[],
-  versionError: string | null,
-) {
-  /*
-   * 定位时不区分行尾，在原文上执行。
-   *
-   * 模型看到的正文经过归一（`read_file` 返回时去除了 CR），它复述的
-   * `old_string` 必然是 LF；而 CRLF 文件中各行之间是 `\r\n`。用原串精确匹配时，
-   * 跨行的 old_string 在 CRLF 文件上始终无法匹配，而目标仓库的行尾不受本仓库控制。
-   *
-   * 只替换命中的片段，其余字节原样保留：混合行尾的文件不会因一次单行编辑
-   * 被整份重写。
-   *
-   * 定位时同样不区分直双引号与弯双引号，替换文本按命中原文的引号写法改写（`files/quotes.ts`）。
-   *
-   * 各项逐一生效，未命中的项跳过。不要改为整组不写入：一项未命中即须重发全部项。
-   */
-  const eol = dominantEol(current)
-  let next = current
-  const skipped: {
-    index: number
-    message: string
-    errorKind: 'no_match' | 'ambiguous_match' | 'invalid_tool_arguments' | 'stale_write'
-  }[] = []
-  edits.forEach((edit, index) => {
-    const oldStr = edit?.old_string
-    const newStr = edit?.new_string
-    if (typeof oldStr !== 'string' || oldStr.length === 0 || typeof newStr !== 'string') {
-      skipped.push({
-        index,
-        message:
-          typeof oldStr !== 'string' || oldStr.length === 0
-            ? '必须提供非空字符串 old_string'
-            : '必须提供字符串 new_string；删除原文时请显式传入空字符串',
-        errorKind: 'invalid_tool_arguments',
-      })
-      return
-    }
-    const replaceAll = edit.replace_all === true
-    if (replaceAll && versionError) {
-      skipped.push({ index, message: versionError, errorKind: 'stale_write' })
-      return
-    }
-    const pattern = new RegExp(quoteInsensitive(eolInsensitivePattern(oldStr)), 'g')
-    const hits: { at: number; text: string }[] = []
-    let count = 0
-    for (let m = pattern.exec(next); m; m = pattern.exec(next)) {
-      count++
-      if (replaceAll || count === 1) hits.push({ at: m.index, text: m[0] })
-      // 局部定位须计入重叠命中；行首的 CRLF 只算一个换行。
-      if (!replaceAll) pattern.lastIndex = m.index + (m[0].startsWith('\r\n') ? 2 : 1)
-    }
-    if (hits.length === 0) {
-      skipped.push({
-        index,
-        message: `未找到待替换的原文，请重新读取相关内容后修改${mismatchAt(next, oldStr)}。`,
-        errorKind: 'no_match',
-      })
-      return
-    }
-    if (count > 1 && !replaceAll) {
-      skipped.push({
-        index,
-        message: `待替换的原文匹配 ${count} 处，请补充上下文以明确修改位置。`,
-        errorKind: 'ambiguous_match',
-      })
-      return
-    }
-    // 替换片段按文件的主导行尾编码。从后向前拼接：从前向后拼接时，前一次替换会使后续下标全部偏移。
-    const replacement = fromLf(newStr, eol)
-    for (let i = (replaceAll ? hits.length : 1) - 1; i >= 0; i--) {
-      const hit = hits[i]
-      if (!hit) continue
-      next =
-        next.slice(0, hit.at) +
-        matchQuoteStyle(replacement, oldStr, hit.text) +
-        next.slice(hit.at + hit.text.length)
-    }
-  })
-
-  return { next, skipped }
 }
 
 export const listDirTool: ToolSpec = {
@@ -1452,35 +1377,6 @@ export const listDirTool: ToolSpec = {
       data: { entries: fit.items, ...(truncated ? { truncated } : {}) },
     }
   },
-}
-
-/** 指出不一致位置所需的最短一致前缀；更短的前缀在文件中多处出现的可能大，给出的位置不可靠。 */
-const MISMATCH_MIN_PREFIX = 10
-
-/**
- * old_string 未命中时，指出它与原文从哪里开始不一致。模型复述数百字的原文时常有一至两个字的出入，
- * 回执只写未找到时，它无从得知差异所在，会带着同一处出入重发。
- * 取 old_string 在文件中能找到的最长前缀；前缀过短或在文件中不止一处时不给出位置，返回空串。
- */
-function mismatchAt(content: string, oldStr: string): string {
-  // 比较时引号统一为直引号，与定位的规则一致；引号写法不同不是不一致之处。显示时取原文。
-  const raw = toLf(content)
-  const rawOld = toLf(oldStr)
-  const text = straightQuotes(raw)
-  const old = straightQuotes(rawOld)
-  let lo = 0
-  let hi = old.length
-  while (lo < hi) {
-    const mid = Math.ceil((lo + hi) / 2)
-    if (text.includes(old.slice(0, mid))) lo = mid
-    else hi = mid - 1
-  }
-  const prefix = old.slice(0, lo)
-  const at = text.indexOf(prefix)
-  if (lo < MISMATCH_MIN_PREFIX || text.indexOf(prefix, at + 1) >= 0) return ''
-  const line = text.slice(0, at + lo).split('\n').length
-  const quote = (t: string) => JSON.stringify(t.slice(0, 24))
-  return `。前 ${lo} 字与原文一致，第 ${line} 行此后的原文为 ${quote(raw.slice(at + lo))}，old_string 为 ${quote(rawOld.slice(lo))}`
 }
 
 /**

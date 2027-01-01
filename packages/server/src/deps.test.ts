@@ -1,9 +1,18 @@
 import { describe, expect, test } from 'bun:test'
-import { Ports } from '@qywork/agent'
+import { Ports, ToolRegistry } from '@qywork/agent'
 import { CLOUD_PROVIDER, type ConversationId } from '@qywork/core'
 import { type OfficeHost, type OfficeStatus, OfficeStatusPort } from '@qywork/runtime'
-import { CloudSkillPort, LockedSkillsPort, OfficePort } from '@qywork/tools'
-import { builtinSkillPortOf, officePortsOf } from './deps.ts'
+import {
+  BrowserPort,
+  BrowserSearchPort,
+  CloudSkillPort,
+  LockedSkillsPort,
+  MobileOfficePort,
+  OfficePort,
+  registerBuiltinTools,
+} from '@qywork/tools'
+import { createMobileBrowser, type MobileFiles } from './browser/mobile/index.ts'
+import { builtinSkillPortOf, hostPortsOf } from './deps.ts'
 
 const port: CloudSkillPort = {
   scope: 'account',
@@ -53,6 +62,7 @@ describe('内置技能端口', () => {
  */
 describe('Office 端口', () => {
   const officePort = { python: 'python', worker: 'worker.py' } as OfficePort
+  const config = { providers: {} }
   /** 第 `readyAfter` 次探测起可用的宿主。 */
   const host = (readyAfter: number, enabled = true) => {
     let probes = 0
@@ -71,7 +81,7 @@ describe('Office 端口', () => {
 
   test('不可用时先重新探测，刚装好的文档库在本轮即注册', async () => {
     const h = host(1)
-    const ports = new Ports(await officePortsOf({ office: h.office }))
+    const ports = new Ports(await hostPortsOf({ office: h.office, config }, CONVERSATION, 'ws_1'))
     expect(h.probes()).toBe(1)
     expect(ports.get(OfficePort)).toBe(officePort)
     expect(ports.get(OfficeStatusPort)?.status().available).toBe(true)
@@ -79,19 +89,70 @@ describe('Office 端口', () => {
 
   test('可用时不重新探测；仍不可用时只提供状态；开关关闭时不探测', async () => {
     const ready = host(0)
-    await officePortsOf({ office: ready.office })
+    await hostPortsOf({ office: ready.office, config }, CONVERSATION, 'ws_1')
     expect(ready.probes()).toBe(0)
 
     const broken = host(Number.POSITIVE_INFINITY)
-    const ports = new Ports(await officePortsOf({ office: broken.office }))
+    const ports = new Ports(
+      await hostPortsOf({ office: broken.office, config }, CONVERSATION, 'ws_1'),
+    )
     expect(broken.probes()).toBe(1)
     expect(ports.get(OfficePort)).toBeNull()
     expect(ports.get(OfficeStatusPort)?.status().available).toBe(false)
 
     const off = host(Number.POSITIVE_INFINITY, false)
-    await officePortsOf({ office: off.office })
+    await hostPortsOf({ office: off.office, config }, CONVERSATION, 'ws_1')
     expect(off.probes()).toBe(0)
 
-    expect(await officePortsOf({})).toEqual([])
+    expect(await hostPortsOf({ config }, CONVERSATION, 'ws_1')).toEqual([])
   })
+})
+
+test('安卓只提供已接通的网页和文档端口，成员不共用页面控制权，关闭或丢失授权后不再注册', async () => {
+  const platform = process.platform
+  let ready = false
+  const config = { providers: {}, officeEnabled: true, browserEnabled: true }
+  const mobileBrowser = createMobileBrowser(
+    async ({ requestId }) => ({
+      requestId,
+      ok: true,
+      data: { ready, isolated: true, epoch: 'native-session' },
+    }),
+    {} as MobileFiles,
+    () => config.browserEnabled,
+  )
+  async function open(member = false) {
+    const ports = new Ports(await hostPortsOf({ config, mobileBrowser }, CONVERSATION, 'ws_1'))
+    const tools = new ToolRegistry()
+    registerBuiltinTools(tools, ports, { member })
+    return { ports, tools }
+  }
+  try {
+    Object.defineProperty(process, 'platform', { value: 'android' })
+    const initial = await open()
+    expect(initial.tools.has('browser_tabs')).toBe(false)
+    expect(initial.tools.has('write_office')).toBe(true)
+    expect(initial.ports.has(OfficePort)).toBe(false)
+    expect(initial.tools.has('view_office')).toBe(false)
+    ready = true
+    const main = await open()
+    const member = await open(true)
+    for (const { ports, tools } of [main, member]) {
+      expect(tools.list().filter((t) => t.name.startsWith('browser_'))).toHaveLength(7)
+      expect(ports.has(BrowserSearchPort)).toBe(false)
+    }
+    expect(main.ports.get(BrowserPort)).not.toBe(member.ports.get(BrowserPort))
+    config.officeEnabled = false
+    config.browserEnabled = false
+    expect(main.ports.get(MobileOfficePort)?.enabled()).toBe(false)
+    const off = await open()
+    expect(off.tools.has('browser_tabs')).toBe(false)
+    expect(off.tools.has('read_office')).toBe(false)
+    config.browserEnabled = true
+    ready = false
+    expect((await open()).ports.has(BrowserPort)).toBe(false)
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform })
+    await mobileBrowser.stop()
+  }
 })

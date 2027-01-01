@@ -10,9 +10,10 @@ import {
   type PermissionMode,
   type WorkspaceId,
 } from '@qywork/core'
-import { readJson, type Store, writeJson } from '../db.ts'
 import { pruneRequestEnvelopes } from '../monitor/envelopes.ts'
 import type { ConversationRow } from '../rows.ts'
+import { readJson, writeJson } from '../sqlite/json.ts'
+import type { Store } from '../sqlite/store.ts'
 
 export function createConversation(
   store: Store,

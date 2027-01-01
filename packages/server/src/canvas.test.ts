@@ -20,6 +20,7 @@ import {
 } from '@qywork/core'
 import { until } from '@qywork/core/until.test-helper'
 import { CanvasFailure, type CanvasIo } from './canvas/docs.ts'
+import { exportBytes } from './canvas/export.test-helper.ts'
 import { CanvasService } from './canvas/service.ts'
 
 const PATH = 'board.canvas.json'
@@ -611,10 +612,7 @@ describe('画布服务：取帧', () => {
 })
 
 describe('画布服务：时间线导出', () => {
-  /** ftyp 头 + 一段内容：导出完成时只核对 ftyp。 */
-  const MP4 = new Uint8Array([
-    0, 0, 0, 16, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0, 0, 0, 0, 1, 2, 3, 4,
-  ])
+  const MP4 = new Uint8Array(exportBytes())
 
   async function withTimeline(idleMs?: number) {
     const root = await workspace()
@@ -654,7 +652,8 @@ describe('画布服务：时间线导出', () => {
     const { root, svc, timeline } = await withTimeline()
     const first = await svc.exports.exportStart(root, PATH, timeline)
     const second = await svc.exports.exportStart(root, PATH, timeline)
-    const other = new Uint8Array([...MP4, 9, 9])
+    const other = MP4.slice()
+    other[other.length - 1] = 9
     await svc.exports.exportWrite(root, first, 0, MP4)
     await svc.exports.exportWrite(root, second, 0, other)
     const [a, b] = await Promise.all([
@@ -683,6 +682,19 @@ describe('画布服务：时间线导出', () => {
     expect(svc.exports.busyIn(root)).toBe(false)
     expect(await parts(root)).toEqual([])
     expect((await readdir(join(root, 'generated'))).filter((n) => n.endsWith('.mp4'))).toEqual([])
+  })
+
+  test('不接收只有文件头、被截断或中间漏写数据的成片', async () => {
+    const { root, svc, timeline } = await withTimeline()
+    for (const end of [16, MP4.length - 1, MP4.length]) {
+      const upload = await svc.exports.exportStart(root, PATH, timeline)
+      if (end === MP4.length) {
+        await svc.exports.exportWrite(root, upload, 0, MP4.slice(0, -20))
+        await svc.exports.exportWrite(root, upload, end - 2, MP4.slice(-2))
+      } else await svc.exports.exportWrite(root, upload, 0, MP4.slice(0, end))
+      expect((await failure(svc.exports.exportFinish(root, upload))).status).toBe(422)
+    }
+    expect(await readdir(join(root, 'generated'))).toEqual([])
   })
 
   test('Art 节点录制的视频保存为 generated/<节点名>.mp4，放在该节点右侧', async () => {

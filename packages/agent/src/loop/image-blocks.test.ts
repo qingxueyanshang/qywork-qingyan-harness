@@ -39,11 +39,11 @@ import {
   omitImages,
   payloadSnapshotOf,
   shrinkImages,
+  THUMBNAIL_BYTES,
   thumbnailBytes,
   toolResultContent,
   videoDelivery,
 } from './request.ts'
-import { THUMBNAIL_BYTES } from './thumbnail.ts'
 
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',

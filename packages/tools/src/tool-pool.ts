@@ -20,8 +20,8 @@
  * 因此按总量而不是 server 数量分档，见 `EXTERNAL_SCHEMA_BUDGET_TOKENS`。
  */
 
-import { deferredDefinition, type ToolRegistry, type ToolSpec } from '@qywork/agent'
-import { estimateSchemas, type TokenDensity } from '@qywork/ai'
+import { deferredDefinition, type ToolRegistry, type ToolSpec } from '@qywork/agent/loop'
+import { estimateSchemas, type TokenDensity, wyhash } from '@qywork/ai/text'
 
 /**
  * 外部工具 schema 的常驻预算。总量不超过它时照常全量注册，超过时全部改为按需。
@@ -136,7 +136,7 @@ export function makeLoadToolTool(registry: ToolRegistry): ToolSpec {
           loaded: names.filter((n) => registry.get(n)?.deferred),
           // 仅完整加载的回执提供版本。版本依据本次实际返回的参数与说明，不依据工具名称。
           ...(definitions.length === names.length
-            ? { definitionVersion: Bun.hash(message).toString(36) }
+            ? { definitionVersion: wyhash(message).toString(36) }
             : {}),
         },
       }

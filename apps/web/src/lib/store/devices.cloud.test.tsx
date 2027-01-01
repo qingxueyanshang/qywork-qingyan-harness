@@ -315,7 +315,8 @@ test('网页按握手分项显示安卓设置与广场；再次握手缺少分�
     })
     for (const label of ['记忆', '技能', '用量', '定时任务', 'Agent Team'])
       expect(button(label)).toBeDefined()
-    for (const label of ['权限', '插件', 'MCP']) expect(button(label)).toBeUndefined()
+    expect(button('MCP')).toBeDefined()
+    for (const label of ['权限', '插件']) expect(button(label)).toBeUndefined()
     button('模型')!.click()
     await until(() => !!button('添加接口') && !!button('模型库'), '显示模型设置')
     button('Agent Team')!.click()
@@ -326,8 +327,10 @@ test('网页按握手分项显示安卓设置与广场；再次握手缺少分�
     expect(host.textContent).toContain('generate_demo')
     expect(host.textContent).toContain('web_demo')
     expect(host.textContent).not.toMatch(
-      /desktop_demo|browser_demo|code_demo|mcp_demo|plugins_demo|office_demo|sandboxNetwork|版本控制/,
+      /desktop_demo|browser_demo|code_demo|plugins_demo|sandboxNetwork/,
     )
+    expect(host.textContent).toContain('mcp_demo')
+    expect(host.textContent).toContain('office_demo')
     expect(
       requests.some((r) =>
         ['/api/team/cli', '/api/plugins', '/api/host/environment'].includes(r.path),
@@ -367,6 +370,7 @@ test('网页按握手分项显示安卓设置与广场；再次握手缺少分�
     expect(panelTargetOf({ workbench: plugin.workbench })).toBeNull()
     store.setState('activeConversation', null)
     renew({ hostTools: false }, 'legacy-mobile')
+    expect(settingsAvailable('mcp')).toBe(false)
     expect(settingsAvailable('access')).toBe(false)
     expect(squareAvailable()).toBe(false)
     renew({}, 'legacy-desktop')

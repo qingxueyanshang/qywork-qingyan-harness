@@ -1,5 +1,5 @@
-import type { Database } from 'bun:sqlite'
-import type { ContentStore } from '../content.ts'
+import type { ContentStore } from '../sqlite/content.ts'
+import type { Database } from '../sqlite/driver.ts'
 import { hasImageBytes, storeToolImages } from '../tool-images.ts'
 import { type Migration, parsedObject } from './shared.ts'
 

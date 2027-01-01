@@ -35,7 +35,7 @@ import {
   type ToolContext,
   type ToolOutcome,
   tokensToBytes,
-} from '@qywork/agent'
+} from '@qywork/agent/loop'
 import type {
   IntermediateResourceRef,
   ResourceCoverage,
@@ -172,8 +172,10 @@ export function clampBody(
   const tailBytes = budget - headBytes
   const head = decodeUtf8Boundary(body.subarray(0, headBytes), 'head')
   const tail = decodeUtf8Boundary(body.subarray(body.byteLength - tailBytes), 'tail')
+  const encoder = new TextEncoder()
   const deliveredBytes =
-    Math.min(headBytes, Buffer.byteLength(head)) + Math.min(tailBytes, Buffer.byteLength(tail))
+    Math.min(headBytes, encoder.encode(head).byteLength) +
+    Math.min(tailBytes, encoder.encode(tail).byteLength)
   const omitted = body.byteLength - deliveredBytes
 
   return {

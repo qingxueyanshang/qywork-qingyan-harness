@@ -19,6 +19,8 @@ import {
   requestWithPrevious,
   workspaceOf,
 } from '@qywork/store'
+import { androidTimelineAvailable } from '@qywork/tools'
+import { handleMobileBrowserApi } from '../browser/mobile/api.ts'
 import { handleAppearanceApi } from './appearance.ts'
 import { handleAttachmentsApi } from './attachments.ts'
 import { handleBrowserApi } from './browser.ts'
@@ -118,22 +120,56 @@ const HANDLERS: ApiHandler[] = [
 const HOST_ROUTES: [RegExp, keyof DeviceFeatures][] = [
   [/^\/api\/host(?:\/|$)/, 'shell'],
   [/^\/api\/(?:canvas|skills)\/import$/, 'fullAccess'],
-  [/^\/api\/(?:mcp|plugins)(?:\/|$)/, 'extensions'],
+  [/^\/api\/mcp\/import$/, 'fullAccess'],
+  [/^\/api\/plugins(?:\/|$)/, 'extensions'],
   [/^\/api\/team\/cli$/, 'cli'],
-  [/^\/api\/git(?:\/|$)/, 'git'],
+
   [/^\/api\/browser(?:\/|$)/, 'browser'],
   [/^\/api\/render(?:\/|$)/, 'office'],
   [/^\/api\/pets(?:\/|$)/, 'pet'],
-  [/^\/api\/canvas\/export\//, 'mediaExport'],
   [/^\/api\/square(?:\/|$)/, 'square'],
 ]
 
 /** 返回 `null` 表示没有任何域处理该路径，交给调用方进行静态托管或返回 404。 */
 export async function handleApi(url: URL, req: Request, d: ApiDeps): Promise<Response | null> {
   const path = url.pathname
+  // 隔离渲染页只能访问队列任务和系统字体，不解析用户项目或预览文件。
+  if (d.renderRequest && !d.remoteClient && d.mobileRenderer) {
+    const scoped = { ...d, workspaceRoot: '', workspaceId: '' }
+    return path.startsWith('/api/render/')
+      ? handleRenderApi(url, req, scoped)
+      : handleFontsApi(url, req, scoped)
+  }
+  const features = deviceFeatures(process.platform)
   const required = HOST_ROUTES.find(([pattern]) => pattern.test(path))
-  if (required && !deviceFeatures(process.platform)[required[1]])
+  if (path.startsWith('/api/canvas/export/') && !features.mediaExport) {
+    // 已经创建的导出可以在编码器失效后清理，远程连接不能接管本机编码。
+    if (
+      process.platform !== 'android' ||
+      d.remoteClient ||
+      !process.env.QYWORK_HOST_SOCKET ||
+      (path !== '/api/canvas/export/abort' && !(await androidTimelineAvailable()))
+    )
+      return json({ error: 'forbidden', message: '当前设备不能导出时间线' }, 403)
+  }
+  if (
+    (required &&
+      !features[required[1]] &&
+      !(path === '/api/browser/show' && d.mobileBrowser && !d.remoteClient)) ||
+    (/^\/api\/mcp(?:\/|$)/.test(path) && !features.mcpHttp && !features.mcpStdio) ||
+    (/^\/api\/git(?:\/|$)/.test(path) &&
+      !features.git &&
+      !(features.gitRead && path === '/api/git/branches' && req.method === 'GET'))
+  )
     return json({ error: 'forbidden', message: '当前设备不支持此操作' }, 403)
+  if (
+    path.startsWith('/api/python/') &&
+    (process.platform !== 'android' ||
+      d.remoteClient !== false ||
+      d.renderRequest ||
+      !d.pythonTerminal)
+  )
+    return json({ error: 'forbidden', message: '请在支持隔离 Python 的本机项目中操作' }, 403)
   if (d.remoteClient && !remoteOperation(path, req.method)) {
     return json({ error: 'forbidden', message: '请在项目所在设备操作' }, 403)
   }
@@ -175,6 +211,9 @@ export async function handleApi(url: URL, req: Request, d: ApiDeps): Promise<Res
     return json({ error: 'not_found', message: '项目中没有此记录' }, 404)
   }
   const rd: ApiRequestDeps = { ...d, workspaceRoot: ws.root, workspaceId: ws.id }
+  if (path.startsWith('/api/python/') && d.pythonTerminal) return d.pythonTerminal(url, req, rd)
+  if (path === '/api/browser/show')
+    return handleMobileBrowserApi(url, req, rd, d.mobileBrowser ?? null)
   if (d.remoteClient && d.remotePages && path.startsWith('/api/browser/')) {
     rd.browserPages = d.remotePages(ws.id, ws.root)
   }

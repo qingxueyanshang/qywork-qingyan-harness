@@ -1,4 +1,4 @@
-import { definePort } from '@qywork/agent'
+import { definePort } from '@qywork/agent/loop'
 import type { Schedule, ScheduleDraft, ScheduleView } from '@qywork/core'
 
 /**

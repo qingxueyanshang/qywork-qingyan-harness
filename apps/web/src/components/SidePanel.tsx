@@ -56,11 +56,11 @@ import {
 import { NoticeCard } from './NoticeCard.tsx'
 import { OverviewPanel } from './OverviewPanel.tsx'
 import { OfficePicker } from './office/OfficePicker.tsx'
+import { hasPythonTerminal, PythonTerminal } from './PythonTerminal.tsx'
 import { ChangeRecord } from './side-panel/ChangeRecord.tsx'
 import { FileBrowser, FileTab } from './side-panel/FileBrowser.tsx'
 
-// 懒加载：xterm 及其样式只在打开终端时下载。手机端和浏览器无法打开终端页，
-// 静态引入会使它们多下载一份永远不执行的代码。
+// xterm 及其样式只在打开桌面 PTY 时下载。移动解释器按行交互，不依赖 PTY。
 const TerminalPanel = lazy(() => import('./TerminalPanel.tsx'))
 
 // 同样懒加载：不打开浏览器页的用户无需承担它的首屏加载成本。
@@ -118,7 +118,12 @@ const VIEW_ORDER = Object.keys(VIEWS) as PanelView[]
 const TAB_VIEWS: {
   readonly [K in PanelTab['kind']]: Component<{ tab: PanelTab & { kind: K }; visible: boolean }>
 } = {
-  terminal: (p) => <TerminalPanel id={p.tab.id} />,
+  terminal: (p) =>
+    hasPythonTerminal() ? (
+      <PythonTerminal id={p.tab.id} />
+    ) : nativeProject() ? (
+      <TerminalPanel id={p.tab.id} />
+    ) : null,
   browser: (p) =>
     nativeProject() ? (
       <BrowserPanel id={p.tab.id} visible={p.visible} />
@@ -161,7 +166,7 @@ const [officePick, setOfficePick] = createSignal<OfficeFormat | null>(null)
  * 「新开预览」看板的各行。**每一行都会新开一页**，因此固定页签不在此处：
  * 它们始终位于页签栏上，列出后点击也不会新开一页。
  *
- * 各行的可用条件如下，不要按标签推测：终端依赖 Rust 侧的 PTY，只在桌面端可用；内置浏览器由
+ * 各行的可用条件如下：桌面终端依赖 Rust 侧的 PTY，安卓只在本机提供已自检的 Python 终端；内置浏览器由
  * 桌面外壳的宿主承载（Windows 嵌入面板，macOS 与 Linux 显示在浏览器的独立窗口中），
  * 宿主连接后才可用，其他端经服务端远程查看；宿主未连接时其他端改用 HTTP 网页预览（iframe，只读）。无限画布打开与左栏共用的画布检索面板；
  * Word、PPT 与 Excel 打开工作区文件选择框（只列出 `packages/server/src/files.ts` 的 `classify` 归入 docx、pptx
@@ -177,9 +182,11 @@ const PREVIEW_SOURCES: {
 }[] = [
   {
     key: 'terminal',
-    label: '终端',
+    get label() {
+      return hasPythonTerminal() ? 'Python 终端' : '终端'
+    },
     icon: IconTerminal,
-    show: nativeProject,
+    show: () => nativeProject() || hasPythonTerminal(),
     open: () => openPanelTab('terminal'),
   },
   {

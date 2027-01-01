@@ -56,6 +56,7 @@ function helloDeps(
     unsubscribers,
     config: { active: { provider: 'p', model: 'm' }, providers: {} },
     runs,
+    busyCanvas: () => [],
     browser: () => ({
       connected: false,
       runtimeSupported: false,
@@ -140,12 +141,77 @@ describe('握手报告当前运行中的会话', () => {
           desktop: false,
           square: true,
           extensions: false,
+          mcpHttp: true,
+          mcpStdio: false,
+          gitRead: true,
+          git: false,
+          mobileOffice: true,
+          office: false,
+          browser: false,
         },
       })
       Object.defineProperty(process, 'platform', { value: 'win32' })
       const desktop = shake(new EventBus(), { origin: 'mobile' }).ok().capabilities
       expect(desktop).not.toHaveProperty('hostTools')
       expect(desktop.features).toMatchObject({ fullAccess: true, shell: true, square: true })
+    } finally {
+      Object.defineProperty(process, 'platform', { value: platform })
+    }
+  })
+
+  test('隔离 Python 只出现在自检成功的安卓本机移动握手，不允许远程自报本机', () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    try {
+      Object.defineProperty(process, 'platform', { value: 'android' })
+      for (const [remoteClient, origin, python, expected] of [
+        [false, 'mobile', true, true],
+        [true, 'mobile', true, false],
+        [false, 'cli', true, false],
+        [false, 'mobile', false, false],
+      ] as const) {
+        const sock = fakeSocket()
+        sock.ws.data.remoteClient = remoteClient
+        handleHello(
+          sock.ws,
+          { type: 'hello', origin, token: 'tk' },
+          { ...helloDeps(new EventBus()), mobilePython: python },
+        )
+        expect(sock.ok().capabilities?.features).toMatchObject({
+          mobilePython: expected,
+          fullAccess: false,
+          shell: false,
+          mcpStdio: false,
+          extensions: false,
+        })
+      }
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+    }
+  })
+
+  test('安卓本机任务监控重连恢复画布；其他连接不接收画布快照', () => {
+    const platform = process.platform
+    const task = { workspaceId: 'w', runId: 'r', path: 'a.canvas.json', nodeId: 'n' }
+    const open = (remoteClient: boolean, origin: 'desktop' | 'cli') => {
+      const sock = fakeSocket()
+      sock.ws.data.remoteClient = remoteClient
+      handleHello(
+        sock.ws,
+        { type: 'hello', token: 'tk', origin, subscribe: [], canvas: null },
+        {
+          ...helloDeps(new EventBus()),
+          busyCanvas: () => [task],
+        },
+      )
+      return sock.ok()
+    }
+    try {
+      Object.defineProperty(process, 'platform', { value: 'android' })
+      expect(open(false, 'cli').busyCanvas).toEqual([task])
+      expect(open(true, 'cli')).not.toHaveProperty('busyCanvas')
+      expect(open(false, 'desktop')).not.toHaveProperty('busyCanvas')
+      Object.defineProperty(process, 'platform', { value: 'win32' })
+      expect(open(false, 'cli')).not.toHaveProperty('busyCanvas')
     } finally {
       Object.defineProperty(process, 'platform', { value: platform })
     }

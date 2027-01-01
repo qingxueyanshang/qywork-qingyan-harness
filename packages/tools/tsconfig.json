@@ -6,5 +6,5 @@
     "types": ["bun"]
   },
   "include": ["src/**/*.ts"],
-  "references": [{ "path": "../core" }, { "path": "../agent" }]
+  "references": [{ "path": "../core" }, { "path": "../agent" }, { "path": "../ooxml" }]
 }

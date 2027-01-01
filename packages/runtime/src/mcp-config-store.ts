@@ -5,9 +5,10 @@
  * 根目录规则，避免出现界面可以导入、而模型写入的配置因另一套规则被忽略的情况。
  */
 
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative } from 'node:path'
-import { type McpConfig, parseMcpConfig } from '@qywork/core'
+import { deviceFeatures, type McpConfig, parseMcpConfig } from '@qywork/core'
 import { toolNamePrefix } from '@qywork/mcp'
 import {
   formatCommandLine,
@@ -16,9 +17,17 @@ import {
   resolveWritablePath,
   scopeDir,
   scopeRoots,
+  treeFs,
   withFileLocks,
 } from '@qywork/tools'
-import { acquireExtensions, MCP_FILE, refreshExtensions } from './extensions.ts'
+import {
+  acquireExtensions,
+  MCP_CONFIG,
+  MCP_FILE,
+  readMcpFile,
+  refreshExtensions,
+  supportsMcp,
+} from './extensions.ts'
 import { approveMcpServers } from './mcp-approvals.ts'
 
 type ApprovedSpec = McpConfig['servers'][string]
@@ -43,7 +52,12 @@ function configFile(workspaceRoot: string, scope: WritableMcpScope): string {
 
 async function loadLayer(workspaceRoot: string, scope: WritableMcpScope): Promise<LayerResult> {
   const file = configFile(workspaceRoot, scope)
-  const raw = await readFile(file, 'utf8').catch(() => null)
+  let raw: string | null
+  try {
+    raw = await readMcpFile(workspaceRoot, scope, file)
+  } catch {
+    return { ok: false, error: `无法读取 ${scope} 层 MCP 配置` }
+  }
   if (raw === null || !raw.trim()) {
     return { ok: true, doc: { file, raw, root: {}, key: 'mcpServers', servers: {} } }
   }
@@ -69,22 +83,43 @@ async function loadLayer(workspaceRoot: string, scope: WritableMcpScope): Promis
   }
 }
 
+const shownPath = (file: string) => (treeFs.owns(file) ? MCP_CONFIG : file)
+const digest = (data: string) => createHash('sha256').update(data).digest('hex')
+
 async function saveLayer(doc: LayerDocument): Promise<void> {
   doc.root[doc.key] = doc.servers
+  const text = `${JSON.stringify(doc.root, null, 2)}\n`
+  if (treeFs.owns(doc.file)) {
+    await treeFs.mkdir(dirname(doc.file), true)
+    await treeFs.write(doc.file, text, doc.raw === null ? undefined : digest(doc.raw))
+    return
+  }
   await mkdir(dirname(doc.file), { recursive: true })
   const temporary = `${doc.file}.${crypto.randomUUID()}.tmp`
   try {
-    await writeFile(temporary, `${JSON.stringify(doc.root, null, 2)}\n`, 'utf8')
+    await writeFile(temporary, text, 'utf8')
     await rename(temporary, doc.file)
   } finally {
     await unlink(temporary).catch(() => undefined)
   }
 }
 
+/** 迁移失败时仅回退本次写入的授权目录版本。 */
+async function restoreLayer(doc: LayerDocument): Promise<void> {
+  if (treeFs.owns(doc.file)) {
+    const written = `${JSON.stringify(doc.root, null, 2)}\n`
+    if (doc.raw !== null) return treeFs.write(doc.file, doc.raw, digest(written))
+    if ((await treeFs.read(doc.file)).toString('utf8') !== written) throw new Error('原配置已变更')
+    return treeFs.remove(doc.file)
+  }
+  if (doc.raw === null) await unlink(doc.file).catch(() => undefined)
+  else await writeFile(doc.file, doc.raw, 'utf8')
+}
+
 function validateServer(
   name: string,
   raw: unknown,
-): { ok: true; value: unknown } | { ok: false; error: string } {
+): { ok: true; value: ApprovedSpec } | { ok: false; error: string } {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     return { ok: false, error: '单个 server 配置必须是 JSON 对象' }
   }
@@ -92,7 +127,16 @@ function validateServer(
   const value = parsed.servers[name]
   if (!value) return { ok: false, error: parsed.error ?? 'server 配置缺少 command 或 url' }
   if (parsed.error) return { ok: false, error: parsed.error }
+  if (!supportsMcp(value)) return { ok: false, error: '执行设备不支持此 MCP 传输方式' }
   return { ok: true, value }
+}
+
+/** 仅支持部分传输的设备不能覆盖、迁移或删除其他种类的配置。 */
+function restrictedEntry(doc: LayerDocument, name: string): string | null {
+  const features = deviceFeatures(process.platform)
+  if ((features.mcpStdio && features.mcpHttp) || !Object.hasOwn(doc.servers, name)) return null
+  const checked = validateServer(name, doc.servers[name])
+  return checked.ok ? null : checked.error
 }
 
 async function activate(
@@ -163,7 +207,7 @@ export async function mergeMcpServers(
       const checked = validateServer(name, incoming[name])
       if (!checked.ok) return { ok: false, kind: 'invalid', error: `${name}：${checked.error}` }
       layer.doc.servers[name] = checked.value
-      approved[name] = checked.value as ApprovedSpec
+      approved[name] = checked.value
     }
     await saveLayer(layer.doc)
     // 导入由用户在设置页发起：写入项目层的条目即已确认。
@@ -171,7 +215,7 @@ export async function mergeMcpServers(
     return {
       ok: true,
       saved: true,
-      path: layer.doc.file,
+      path: shownPath(layer.doc.file),
       names,
       activation: await activate(workspaceRoot, scope === 'global', names),
     }
@@ -197,8 +241,11 @@ export async function removeMcpServer(
         error: `该层没有名为 ${name} 的 server`,
       }
     }
+    const problem = restrictedEntry(layer.doc, name)
+    if (problem) return { ok: false as const, kind: 'invalid' as const, error: problem }
     delete layer.doc.servers[name]
     await saveLayer(layer.doc)
+    if (scope === 'project') await approveMcpServers(workspaceRoot, { [name]: null })
     return { ok: true as const }
   })
   if (removed.ok) await refreshExtensions(workspaceRoot, scope === 'global').catch(() => {})
@@ -223,6 +270,8 @@ export function makeMcpConfigPort(workspaceRoot: string): McpConfigPort {
       }
       const root = targetProject ?? workspaceRoot
       const savedOnly = relative(workspaceRoot, root) !== ''
+      if (savedOnly && !deviceFeatures(process.platform).fullAccess)
+        return { ok: false, error: '仅可管理当前项目的 MCP 服务' }
       const file = configFile(root, scope)
       return withFileLocks([file], async () => {
         let raw: unknown
@@ -233,8 +282,8 @@ export function makeMcpConfigPort(workspaceRoot: string): McpConfigPort {
         }
         const checked = validateServer(input.name, raw)
         if (!checked.ok) return { ok: false, error: checked.error }
-        if (targetProject !== undefined) {
-          // 显式指定的目标只能是该项目自身的配置文件，不接受链接重定向。
+        if (targetProject !== undefined && deviceFeatures(process.platform).fullAccess) {
+          // 桌面端显式指定目标时额外核验链接；受限设备的项目配置统一在读取时核验。
           try {
             const actual = await resolveWritablePath(root, file, { literal: true })
             if (relative(file, actual))
@@ -245,15 +294,17 @@ export function makeMcpConfigPort(workspaceRoot: string): McpConfigPort {
         }
         const layer = await loadLayer(root, scope)
         if (!layer.ok) return { ok: false, error: layer.error }
+        const problem = restrictedEntry(layer.doc, input.name)
+        if (problem) return { ok: false, error: problem }
         const replaced = Object.hasOwn(layer.doc.servers, input.name)
         layer.doc.servers[input.name] = checked.value
         try {
           await saveLayer(layer.doc)
-          const result = { ok: true, path: layer.doc.file, replaced, saved: true }
+          const result = { ok: true, path: shownPath(layer.doc.file), replaced, saved: true }
           if (savedOnly) return { ...result, savedOnly: true }
           // 本项目经工具写入即确认：auto 下其命令已经过 `decideCommand`。
           if (input.scope === 'project') {
-            await approveMcpServers(workspaceRoot, { [input.name]: checked.value as ApprovedSpec })
+            await approveMcpServers(workspaceRoot, { [input.name]: checked.value })
           }
           return {
             ...result,
@@ -286,6 +337,8 @@ export function makeMcpConfigPort(workspaceRoot: string): McpConfigPort {
             }
           }
 
+          const problem = restrictedEntry(source.doc, input.name)
+          if (problem) return { ok: false, error: problem }
           target.doc.servers[input.name] = source.doc.servers[input.name]
           try {
             await saveLayer(target.doc)
@@ -296,7 +349,7 @@ export function makeMcpConfigPort(workspaceRoot: string): McpConfigPort {
             const checked = validateServer(input.name, target.doc.servers[input.name])
             if (checked.ok) {
               await approveMcpServers(workspaceRoot, {
-                [input.name]: checked.value as ApprovedSpec,
+                [input.name]: checked.value,
               })
             }
           }
@@ -306,8 +359,7 @@ export function makeMcpConfigPort(workspaceRoot: string): McpConfigPort {
             await saveLayer(source.doc)
           } catch (err) {
             try {
-              if (target.doc.raw === null) await unlink(target.doc.file).catch(() => undefined)
-              else await writeFile(target.doc.file, target.doc.raw, 'utf8')
+              await restoreLayer(target.doc)
             } catch (rollbackError) {
               return {
                 ok: false,
@@ -320,10 +372,12 @@ export function makeMcpConfigPort(workspaceRoot: string): McpConfigPort {
             }
           }
 
+          if (input.fromScope === 'project')
+            await approveMcpServers(workspaceRoot, { [input.name]: null })
           return {
             ok: true,
-            fromPath: source.doc.file,
-            toPath: target.doc.file,
+            fromPath: shownPath(source.doc.file),
+            toPath: shownPath(target.doc.file),
             saved: true,
             activation: await activate(workspaceRoot, true, [input.name]),
           }
@@ -336,20 +390,24 @@ export function makeMcpConfigPort(workspaceRoot: string): McpConfigPort {
       if (!layer.ok || !(input.name in layer.doc.servers)) return null
       const checked = validateServer(input.name, layer.doc.servers[input.name])
       if (!checked.ok) return null
-      const spec = checked.value as ApprovedSpec
+      const spec = checked.value
       return 'url' in spec ? null : formatCommandLine(spec.command, spec.args ?? [])
     },
 
-    async enableServer(input) {
-      const layer = await loadLayer(workspaceRoot, 'project')
-      if (!layer.ok) return { ok: false, error: layer.error }
-      if (!(input.name in layer.doc.servers)) {
-        return { ok: false, error: `项目配置中没有 MCP 服务 ${input.name}` }
-      }
-      const checked = validateServer(input.name, layer.doc.servers[input.name])
-      if (!checked.ok) return { ok: false, error: checked.error }
-      await approveMcpServers(workspaceRoot, { [input.name]: checked.value as ApprovedSpec })
-      return { ok: true, activation: await activate(workspaceRoot, false, [input.name]) }
+    async enableServer({ name }) {
+      return withFileLocks([configFile(workspaceRoot, 'project')], async () => {
+        const layer = await loadLayer(workspaceRoot, 'project')
+        if (!layer.ok) return { ok: false, error: layer.error }
+        if (!Object.hasOwn(layer.doc.servers, name)) {
+          return { ok: false, error: `项目配置中没有 MCP 服务 ${name}` }
+        }
+        const checked = validateServer(name, layer.doc.servers[name])
+        if (!checked.ok) return { ok: false, error: checked.error }
+        if (checked.value.enabled === false)
+          return { ok: false, error: '该服务已在配置中禁用，请先修改配置' }
+        await approveMcpServers(workspaceRoot, { [name]: checked.value })
+        return { ok: true, activation: await activate(workspaceRoot, false, [name]) }
+      })
     },
   }
 }

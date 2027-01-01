@@ -2,6 +2,12 @@ import { describe, expect, test } from 'bun:test'
 import { newMcpPrompt, newMemoryPrompt, newSkillPrompt } from './ScopePrompts.ts'
 
 describe('设置页将当前作用域传给模型', () => {
+  test('仅支持 HTTP MCP 时不询问用户本机命令，桌面仍可配置两种传输', () => {
+    const mobile = newMcpPrompt('project', false, true)
+    expect(mobile).toContain('仅支持 HTTP MCP')
+    expect(mobile).not.toContain('本机命令')
+    expect(newMcpPrompt('global', true, true)).toContain('本机命令还是 HTTP')
+  })
   test.each([
     ['记忆', newMemoryPrompt, 'write_memory', 'move_memory'],
     ['技能', newSkillPrompt, 'write_skill', 'move_skill'],

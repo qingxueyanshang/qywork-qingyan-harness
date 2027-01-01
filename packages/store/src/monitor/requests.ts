@@ -26,9 +26,9 @@ import {
   reconcileBreakdown,
 } from '@qywork/core'
 import type { Store } from '../db.ts'
-import { readJson } from '../db.ts'
 import { rowToProviderRequest } from '../repos/provider-requests.ts'
 import type { ProviderRequestRow, RunRow } from '../rows.ts'
+import { readJson } from '../sqlite/json.ts'
 import { conversationToolTotals, requestToolDurations } from './tool-usage.ts'
 
 /** 一条压缩记录：压缩步骤的 payload 与该步骤的创建时刻。 */

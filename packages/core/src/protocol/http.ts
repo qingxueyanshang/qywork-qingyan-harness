@@ -236,6 +236,8 @@ export type CloudState =
   | { state: 'signed_out'; reason?: 'revoked' }
   | {
       state: 'signed_in'
+      /** 账号编号在各设备间一致；不能用于鉴权。 */
+      accountId?: string
       /** 云端确认的本机登记；缺失时不合并远程项目。 */
       deviceId?: string
       /** 首次从已有安装访问其他设备，或控制会话已过期。 */

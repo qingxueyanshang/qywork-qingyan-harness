@@ -19,25 +19,10 @@
  * 下一轮请求在该处的前缀缓存失效一次。
  */
 
-import { type ImageSize, imageSizeOf, log, type Step } from '@qywork/core'
-import type { ContentStore } from './content.ts'
-import type { Store } from './db.ts'
+import { decodeImageBytes, imageSizeOf, isStoredToolImage, log, type Step } from '@qywork/core'
 import { getResource, registerResource } from './resources.ts'
-
-/**
- * 账本中一张图像的引用。`mime` 与写入前相同，`bytes` 为解码后的字节数，`size` 为像素宽高（估算按它计算，
- * 文件头无法识别时为 null），其余字段原样保留。
- *
- * `size` 由入库时写入；迁移 72 补齐之前写入的记录没有该键，读取方按尺寸未知处理。
- */
-export interface StoredToolImage {
-  resourceId: string
-  /** 观察时写入的正文摘要；旧记录缺省，不据此判断两张图相同。 */
-  contentHash?: string
-  mime: string
-  bytes: number
-  size?: ImageSize | null
-}
+import type { ContentStore } from './sqlite/content.ts'
+import type { Store } from './sqlite/store.ts'
 
 function withBytes(entry: unknown): entry is { data: string; mime: string } {
   return (
@@ -45,17 +30,6 @@ function withBytes(entry: unknown): entry is { data: string; mime: string } {
     typeof entry === 'object' &&
     typeof (entry as { data?: unknown }).data === 'string' &&
     typeof (entry as { mime?: unknown }).mime === 'string'
-  )
-}
-
-export function isStoredToolImage(entry: unknown): entry is StoredToolImage {
-  return (
-    !!entry &&
-    typeof entry === 'object' &&
-    typeof (entry as { resourceId?: unknown }).resourceId === 'string' &&
-    typeof (entry as { mime?: unknown }).mime === 'string' &&
-    typeof (entry as { bytes?: unknown }).bytes === 'number' &&
-    !('data' in entry)
   )
 }
 
@@ -88,7 +62,7 @@ export function storeToolImages(
     images: images.map((entry) => {
       if (!withBytes(entry)) return entry
       const { data: base64, ...rest } = entry
-      const raw = Buffer.from(base64, 'base64')
+      const raw = decodeImageBytes(base64)
       const blob = content.put(raw)
       const res = registerResource(store, {
         runId: at.runId,
@@ -134,7 +108,7 @@ export function loadToolImages(store: Store, content: ContentStore, steps: Step[
         return []
       }
       const { resourceId: _id, contentHash: _hash, bytes: _bytes, size: _size, ...rest } = entry
-      return [{ ...rest, data: Buffer.from(bytes).toString('base64') }]
+      return [{ ...rest, data: bytes.toBase64() }]
     })
     if (missing) {
       log.warn('store', '工具结果的图像正文缺失', { stepId: step.id, missing })

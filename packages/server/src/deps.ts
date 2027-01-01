@@ -6,16 +6,33 @@
  */
 
 import { type PortEntry, provide } from '@qywork/agent'
-import { CLOUD_PROVIDER, type ConversationId } from '@qywork/core'
+import { CLOUD_PROVIDER, type ConversationId, deviceFeatures } from '@qywork/core'
 import { type OfficeHost, OfficeStatusPort, type QyConfig } from '@qywork/runtime'
 import type { ContentStore, Store } from '@qywork/store'
-import { CloudSkillPort, LockedSkillsPort, OfficePort, RenderPort, SquarePort } from '@qywork/tools'
+import {
+  androidTimelineAvailable,
+  androidVideoDecoder,
+  BrowserPort,
+  BrowserSearchPort,
+  CloudSkillPort,
+  desktopVideoDecoder,
+  LockedSkillsPort,
+  MobileOfficePort,
+  type MobilePython,
+  OfficePort,
+  RenderPort,
+  SquarePort,
+  TimelineExportPort,
+  VideoDecoderPort,
+} from '@qywork/tools'
 import type { ServerWebSocket } from 'bun'
 import type { BrowserCoordinator } from './browser/coordinator.ts'
+import type { MobileBrowser } from './browser/mobile/index.ts'
 import type { EventBus } from './bus.ts'
 import type { CanvasService } from './canvas/service.ts'
 import type { CommandTaskTable } from './command-tasks/table.ts'
 import type { DesktopCoordinator } from './desktop/coordinator.ts'
+import type { AndroidRenderer } from './render/android.ts'
 import type { RenderQueue } from './render/queue.ts'
 import type { RunManager } from './runs.ts'
 import type { SubagentRegistry } from './subagents.ts'
@@ -47,6 +64,7 @@ export interface CommandDeps {
    * 本轮是否提供浏览器能力，不提供必然报错的端口。
    */
   browser?: BrowserCoordinator
+  mobileBrowser?: MobileBrowser
   /**
    * 电脑控制的协调器。**没有宿主凭据时不传入**：会话装配据此决定本轮是否提供
    * 桌面能力；用户是否启用由协调器按配置实时判定。
@@ -58,12 +76,61 @@ export interface CommandDeps {
   office?: OfficeHost
   /** 页面渲染的任务队列：Office 工具经它请求后台渲染窗口绘制页面。未传入时无法查看页面。 */
   renders?: RenderQueue
+  mobileRenderer?: AndroidRenderer
   /** 从云端读取当前的型号与倍率并写入配置。未配置云端地址时不传入。 */
   syncCloudPrices?: () => Promise<void>
   /** 会话的内置技能读取端口，沿用该会话已用过的技能版本；未登录时为 null，空清单仍需处理其他账号的历史标记。 */
   builtinSkills?: (conversationId: ConversationId) => CloudSkillPort | null
   /** 工作区 `workspaceRoot` 的创作广场端口；未登录时为 null。未配置云端地址时不传入。 */
   squarePort?: (workspaceRoot: string) => SquarePort | null
+}
+
+/** 主会话、成员和面板共用同一判定。每次装配各自持有控制身份，不将手机网页当作桌面搜索宿主。 */
+export async function hostPortsOf(
+  deps: Pick<
+    CommandDeps,
+    'config' | 'office' | 'renders' | 'browser' | 'mobileBrowser' | 'mobileRenderer'
+  >,
+  owner: ConversationId,
+  workspaceId: string | null,
+): Promise<PortEntry[]> {
+  const features = deviceFeatures(process.platform)
+  const ports: PortEntry[] = []
+  if (features.office && deps.office) {
+    const status = deps.office.status()
+    if (status.enabled && !status.available) await deps.office.refresh()
+    ports.push(...officePortsOf(deps.office, deps.renders))
+  }
+  if (!workspaceId) return ports
+  const media = deps.config.mediaEnabled !== false
+  if (process.platform === 'android') {
+    const mobile = deps.mobileBrowser
+    const [decoder, timeline, browser, renderer] = await Promise.all([
+      media && androidVideoDecoder(),
+      media && androidTimelineAvailable(),
+      deps.config.browserEnabled !== false && mobile?.refresh(),
+      deps.config.officeEnabled !== false && deps.mobileRenderer?.port(),
+    ])
+    if (decoder) ports.push(provide(VideoDecoderPort, decoder))
+    if (timeline) ports.push(provide(TimelineExportPort, { available: androidTimelineAvailable }))
+    if (browser && mobile?.available())
+      ports.push(provide(BrowserPort, mobile.portFor(owner, workspaceId)))
+    const enabled = () => deps.config.officeEnabled !== false
+    if (features.mobileOffice && enabled()) {
+      ports.push(provide(MobileOfficePort, { enabled }))
+      if (renderer) ports.push(provide(RenderPort, renderer))
+    }
+    return ports
+  }
+  const worker = media && deps.office?.decoder?.()
+  if (worker) ports.push(provide(VideoDecoderPort, desktopVideoDecoder(worker)))
+  if (deps.config.browserEnabled !== false && deps.browser?.available()) {
+    ports.push(
+      provide(BrowserPort, deps.browser.portFor(owner, workspaceId)),
+      provide(BrowserSearchPort, deps.browser.searchPortFor(owner, workspaceId)),
+    )
+  }
+  return ports
 }
 
 /**
@@ -73,18 +140,12 @@ export interface CommandDeps {
  * 开关开启而文档库不可用时先重新探测：模型或用户在上一轮之后以命令安装了文档库时，本轮即注册 `office`，
  * 不要求重启或打开设置页。探测只读取已安装的包与注册表（本机实测约 0.12 秒），可用时不重新探测。
  */
-export async function officePortsOf(
-  deps: Pick<CommandDeps, 'office' | 'renders'>,
-): Promise<PortEntry[]> {
-  const office = deps.office
-  if (!office) return []
-  const now = office.status()
-  if (now.enabled && !now.available) await office.refresh()
+function officePortsOf(office: OfficeHost, renders?: RenderQueue): PortEntry[] {
   const port = office.port()
   return [
     provide(OfficeStatusPort, { status: () => office.status() }),
     ...(port ? [provide(OfficePort, port)] : []),
-    ...(deps.renders ? [provide(RenderPort, deps.renders)] : []),
+    ...(renders ? [provide(RenderPort, renders)] : []),
   ]
 }
 
@@ -120,6 +181,9 @@ export interface SocketData {
   authed: boolean
   /** 在升级时由监听器写入，不采信客户端的 origin。 */
   remoteClient?: boolean
+  /** 升级请求属于应用的同源回环连接。远程监听器不能设置。 */
+  localAndroid?: boolean
+  mobilePython?: MobilePython
   remoteToken?: string
   releaseGrant?: () => void
   origin: 'desktop' | 'mobile' | 'cli' | 'external'

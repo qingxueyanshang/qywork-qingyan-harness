@@ -27,7 +27,7 @@ import {
   referencedContentHashes,
   registerResource,
   type Store,
-} from '@qywork/store'
+} from '@qywork/store/mobile'
 
 export class RuntimeSink implements SinkPort {
   constructor(

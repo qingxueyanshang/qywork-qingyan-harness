@@ -261,6 +261,8 @@ export class CloudAccountError extends Error {
 export interface CloudAccountOptions {
   /** 云端接口写入或删除之后。 */
   onChange?: () => void
+  /** 云端已确认身份，或本机开始退出。退出时先撤销，不等待网络请求。 */
+  onIdentity?: (accountId: string | null) => void
   onPetChanged?: (id: string) => void
   /**
    * 每次写入型号清单之后，传入「旧型号 id → 对外编号」（`renamedModels`），没有时不调用。装配方据此改写会话记录的型号：
@@ -292,6 +294,7 @@ function toRequest({ status, errorCode, failure: label, ...r }: GatewayRequest):
 
 /** 云端 `/v1/me` 的应答；云端未返回的可选字段取缺省值（`meOf`）。 */
 interface MeReply {
+  accountId?: string
   deviceControl?: boolean
   deviceId?: string
   email: string
@@ -308,6 +311,7 @@ type Me = Required<MeReply>
 
 function meOf(me: MeReply): Me {
   return {
+    accountId: typeof me.accountId === 'string' ? me.accountId.trim() : '',
     deviceControl: me.deviceControl === true,
     deviceId: me.deviceId ?? '',
     email: me.email,
@@ -427,7 +431,12 @@ export class CloudAccount {
   /** 上一次从云端取得的用户名，云端暂时无法访问时沿用；退出或设备被移除时清除。 */
   private name = ''
   /** 云端确认的设备标识与公告已读位置仅对取得它们时的设备密钥有效。 */
-  private seen: { key: string; deviceId: string; read: AnnouncementRead | null } | null = null
+  private seen: {
+    key: string
+    accountId: string
+    deviceId: string
+    read: AnnouncementRead | null
+  } | null = null
   /** 上一次把云端型号清单写入配置的时刻；本进程尚未写入过为 0。 */
   private syncedAt = 0
   /**
@@ -440,6 +449,7 @@ export class CloudAccount {
   /** 进行中的后台同步，同一时刻只有一个。 */
   private syncing: Promise<void> | null = null
   private readonly onChange: () => void
+  private readonly onIdentity: CloudAccountOptions['onIdentity']
   private readonly onModelsRenamed: (renamed: ReadonlyMap<string, string>) => void
   private readonly timeoutMs: number
   private readonly resendDelaysMs: readonly number[]
@@ -457,6 +467,7 @@ export class CloudAccount {
       options.onPetChanged ?? (() => {}),
     )
     this.onChange = options.onChange ?? (() => {})
+    this.onIdentity = options.onIdentity
     this.onModelsRenamed = options.onModelsRenamed ?? (() => {})
     this.timeoutMs = options.timeoutMs ?? 20_000
     this.resendDelaysMs = options.resendDelaysMs ?? [300, 1000]
@@ -516,7 +527,12 @@ export class CloudAccount {
       provider: CLOUD_PROVIDER,
       origin: this.origin,
       recharge: false,
-      ...(this.seen?.key === provider.apiKey ? { announcementRead: this.seen.read } : {}),
+      ...(this.seen?.key === provider.apiKey && !this.signingOut
+        ? {
+            announcementRead: this.seen.read,
+            ...(this.seen.accountId ? { accountId: this.seen.accountId } : {}),
+          }
+        : {}),
       support: false,
       supportUnread: 0,
     }
@@ -524,9 +540,11 @@ export class CloudAccount {
 
   /** 记录本次取得的账号资料，云端暂时无法访问时沿用。 */
   private remember(me: Me, key: string): void {
+    if (this.signingOut || key !== cloudProviderOf(this.live, this.origin)?.apiKey) return
     this.email = me.email
     this.name = me.name
-    this.seen = { key, deviceId: me.deviceId, read: me.announcementRead }
+    this.seen = { key, accountId: me.accountId, deviceId: me.deviceId, read: me.announcementRead }
+    this.onIdentity?.(me.accountId || null)
   }
 
   private async signedIn(
@@ -542,6 +560,7 @@ export class CloudAccount {
     }
     return {
       state: 'signed_in',
+      ...(me.accountId ? { accountId: me.accountId } : {}),
       ...(me.deviceId ? { deviceId: me.deviceId } : {}),
       ...(me.deviceControl && me.deviceId
         ? { verifyDevice: control?.deviceId !== me.deviceId }
@@ -606,7 +625,7 @@ export class CloudAccount {
   /** 仅使用当前设备登录后由云端确认的账号，避免沿用其他账号的资料。 */
   skillAccount(): string | null {
     const key = cloudProviderOf(this.live, this.origin)?.apiKey
-    return key && this.seen?.key === key ? this.email : null
+    return !this.signingOut && key && this.seen?.key === key ? this.seen.accountId || null : null
   }
 
   /** 内置技能（上一次取得的型号清单）；未登录或尚未取得清单时为空。 */
@@ -644,7 +663,10 @@ export class CloudAccount {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ id, publishedAt: read.publishedAt, popupAt: read.popupAt }),
     })
-    if (key) this.seen = { key, read, deviceId: this.seen?.key === key ? this.seen.deviceId : '' }
+    if (key && !this.signingOut && key === cloudProviderOf(this.live, this.origin)?.apiKey) {
+      this.seen =
+        this.seen?.key === key ? { ...this.seen, read } : { key, read, deviceId: '', accountId: '' }
+    }
     return this.state()
   }
 
@@ -720,6 +742,7 @@ export class CloudAccount {
   /** 云端答复本设备已被移除（网关或隧道）：删除本地接口，账号界面显示原因。 */
   async revoked(): Promise<void> {
     this.signingOut = true
+    this.onIdentity?.(null)
     this.email = null
     this.name = ''
     await this.remove()
@@ -729,6 +752,7 @@ export class CloudAccount {
   /** 退出：先请求云端吊销本设备（失败时仍在本地退出），再删除本地接口。 */
   async logout(): Promise<void> {
     this.signingOut = true
+    this.onIdentity?.(null)
     this.wasRevoked = false
     this.email = null
     this.name = ''
@@ -746,7 +770,7 @@ export class CloudAccount {
   async verifyDevice(password: string): Promise<CloudState> {
     const key = cloudProviderOf(this.live, this.origin)?.apiKey
     if (!key) throw new CloudAccountError('未登录')
-    const email = this.skillAccount()
+    const email = !this.signingOut && this.seen?.key === key ? this.email : null
     if (!email) throw new CloudAccountError('请先刷新账号资料')
     return this.signIn('/v1/login', email, password, undefined, key)
   }

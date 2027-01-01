@@ -169,6 +169,37 @@ function client(over: Record<string, unknown> = {}) {
   })
 }
 
+test('安卓 HTTP MCP 不向重定向目标发送经过批准的请求及凭据', async () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  const seen: string[] = []
+  const target = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(req) {
+      seen.push(req.headers.get('x-api-key') ?? '')
+      return new Response('', { status: 403 })
+    },
+  })
+  const redirect = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch() {
+      return Response.redirect(target.url.href, 307)
+    },
+  })
+  const c = client({ url: redirect.url.href, headers: { 'x-api-key': 'fixture-key' } })
+  try {
+    Object.defineProperty(process, 'platform', { value: 'android' })
+    await expect(c.start()).rejects.toThrow()
+    expect(seen).toEqual([])
+  } finally {
+    await c.stop()
+    Object.defineProperty(process, 'platform', platform)
+    await target.stop(true)
+    await redirect.stop(true)
+  }
+})
+
 describe('两种响应格式都能正确接收', () => {
   /**
    * 规范允许 server 对同一个 POST 返回单条 JSON 或一条 SSE 流。

@@ -76,11 +76,12 @@ import {
 } from '@qywork/store'
 import {
   BrowserPort,
-  BrowserSearchPort,
   CanvasPort,
   CommandPort,
   ConversationPort,
   DesktopPort,
+  type MobilePython,
+  MobilePythonPort,
   PersonalizationPort,
   PetPort,
   PluginPort,
@@ -90,9 +91,10 @@ import {
 import { personalizationPort, petPort } from './appearance.ts'
 import { artRenderOf, canvasPort } from './canvas/port.ts'
 import { commandPortOf } from './command-tasks/table.ts'
+import { pythonFor } from './commands/operation.ts'
 import { conversationPortOf } from './conversations/open.ts'
 import { makeDelegate } from './delegate.ts'
-import { builtinSkillPortOf, type CommandDeps, officePortsOf, squarePortOf } from './deps.ts'
+import { builtinSkillPortOf, type CommandDeps, hostPortsOf, squarePortOf } from './deps.ts'
 import { publishGitState } from './http-util.ts'
 import { makePluginPort } from './plugin-port.ts'
 import type { GoalArm } from './runs.ts'
@@ -102,7 +104,7 @@ function topLevelPorts(
   ws: Workspace,
   conversationId: ConversationId,
   runProvider: string | undefined,
-  officePorts: Awaited<ReturnType<typeof officePortsOf>>,
+  hostPorts: Awaited<ReturnType<typeof hostPortsOf>>,
   viewing: (previous: number) => FollowUp['viewing'] = () => undefined,
   operator: () => FollowUp['operator'] = () => undefined,
 ): Ports {
@@ -164,19 +166,7 @@ function topLevelPorts(
         ),
       ),
     ),
-    /*
-     * 浏览器控制**按当前宿主状态实时判定**，不缓存。
-     *
-     * 宿主未连接或运行时版本不满足要求时不提供端口，本轮不注册浏览器工具；
-     * 若先提供端口、调用时再报错，模型会得到一个必然失败的能力。
-     * 联网搜索的内置浏览器来源同一判定：不提供时该来源不列出。
-     */
-    ...(deps.browser?.available()
-      ? [
-          provide(BrowserPort, deps.browser.portFor(conversationId, ws.id)),
-          provide(BrowserSearchPort, deps.browser.searchPortFor(conversationId, ws.id)),
-        ]
-      : []),
+    ...hostPorts,
     /*
      * 电脑控制同样**实时判定**：用户的启用开关、宿主连接、worker 就绪与系统授权四项
      * 由协调器一次判定，缺少任一项时不提供端口，本轮不注册桌面工具。
@@ -187,8 +177,6 @@ function topLevelPorts(
     ...(deps.desktop?.available()
       ? [provide(DesktopPort, deps.desktop.portFor(conversationId))]
       : []),
-    // Office 同样实时判定：开关关闭或本机缺少 Python 与文档库时不提供端口，本轮没有 `office`。
-    ...officePorts,
     // 内置技能只在本轮经云端接口发送时提供。
     ...builtinSkillPortOf(deps, runProvider, conversationId),
     // 设计稿渲染使用内置浏览器的隐藏页，与浏览器端口同样实时判定；宿主不可用时画布端口不提供渲染。
@@ -218,14 +206,12 @@ export async function topLevelPanelEnvelope(
   ws: Workspace,
   conversationId: ConversationId,
   options: Parameters<typeof panelEnvelopeFor>[0],
+  python?: MobilePython | null,
 ) {
-  const ports = topLevelPorts(
-    deps,
-    ws,
-    conversationId,
-    options.providerName,
-    await officePortsOf(deps),
-  )
+  const ports = topLevelPorts(deps, ws, conversationId, options.providerName, [
+    ...(await hostPortsOf(deps, conversationId, ws.id)),
+    ...(python ? [provide(MobilePythonPort, python)] : []),
+  ])
   try {
     return panelEnvelopeFor({ ...options, ports, workspaceRoot: ws.rootPath })
   } finally {
@@ -424,7 +410,7 @@ export async function startRun(
       /*
        * 使用云端型号时先同步云端的当前倍率：后台调价后，配置中的旧倍率会使本轮按旧价记账，与云端扣费不一致。
        * 同步失败（云端无法访问、超时）时沿用已保存的价格，不阻止本轮。准备阶段的 await 只有这里与下方的
-       * Office 端口（`officePortsOf`），占位已在上方同步完成，同一会话的另一条消息仍按「已有任务在执行」排队。
+       * Office 端口（`hostPortsOf`），占位已在上方同步完成，同一会话的另一条消息仍按「已有任务在执行」排队。
        */
       const runProvider = resolveModel(
         deps.config,
@@ -439,6 +425,9 @@ export async function startRun(
       }
       const views: FollowUp['viewing'][] = source ? [] : [message?.viewing]
       let operator = source?.kind === 'goal' ? source.arm.operator : message?.operator
+      const python = pythonFor(operator)
+      const hostPorts = await hostPortsOf(deps, conversationId, ws.id)
+      if (python) hostPorts.push(provide(MobilePythonPort, python))
       session = new Session({
         store: deps.store,
         config: deps.config,
@@ -450,7 +439,7 @@ export async function startRun(
           ws,
           conversationId,
           runProvider,
-          await officePortsOf(deps),
+          hostPorts,
           (previous) => views[views.length - 1 - previous],
           () => operator,
         ),
@@ -460,6 +449,8 @@ export async function startRun(
             // 多条消息可能同时送达。没有文件的用户消息也占一位，防止错取上一条的文件。
             for (const item of taken) {
               if (item.origin) continue
+              // 跨端插入的消息不能继承本轮的本机执行授权。
+              if (python && pythonFor(item.operator) !== python) session?.revokeMobilePython()
               views.push(item.viewing)
               operator = item.operator
             }

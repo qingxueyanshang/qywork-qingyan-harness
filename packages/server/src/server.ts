@@ -58,15 +58,18 @@ import {
   recoverStaleRuns,
   upsertWorkspace,
 } from '@qywork/store'
+import { androidTimelineAvailable, detectMobilePython, type MobilePython } from '@qywork/tools'
 import type { ServerWebSocket } from 'bun'
 import { uiMediaPort } from './api/canvas.ts'
 import { watchConfig } from './api/config.ts'
 import { handleApi, json } from './api/index.ts'
+import { createPythonTerminalApi } from './api/python-terminal.ts'
 import { announcePet } from './appearance.ts'
 import { serveArt } from './art.ts'
 import { BrowserBridge } from './browser/bridge.ts'
 import { browserCapability } from './browser/capability.ts'
 import { BrowserCoordinator } from './browser/coordinator.ts'
+import { createAndroidBrowser } from './browser/mobile/index.ts'
 import { browserPages, browserTabsOf, publishBrowserTabs } from './browser/remote/pages.ts'
 import { watchUploads } from './browser/remote/uploads.ts'
 import { BrowserView } from './browser/remote/view.ts'
@@ -97,6 +100,7 @@ import { extractToken, Pairing, timingSafeEqual } from './pairing.ts'
 import { servePluginUi } from './plugin-ui.ts'
 import { type PowerPort, startPowerGuard } from './power.ts'
 import { sanitizeProcessExitObservation } from './process-exit.ts'
+import { AndroidRenderer } from './render/android.ts'
 import { RenderQueue } from './render/queue.ts'
 import { compactConversation, submitMessage, topLevelPanelEnvelope } from './run-control.ts'
 import { RunManager } from './runs.ts'
@@ -227,6 +231,8 @@ function bootstrapWorkspace(store: Store, explicitRoot?: string): string | null 
 export function serve(opts: ServeOptions) {
   const bus = new EventBus()
   watchConfig(opts.config, () => {
+    if (origin && cloud) void mobileBrowser?.identify(origin, cloud.skillAccount())
+    void mobileRenderer?.identify(cloud?.skillAccount() ?? null)
     remote.sync()
     bus.publish({ type: 'config.changed' })
   })
@@ -277,6 +283,10 @@ export function serve(opts: ServeOptions) {
    * 浏览器宿主连接与控制协调器。没有凭据时两者都不创建：宿主路径不接受连接，
    * 会话装配也无法取得端口，界面不会出现点击即报错的入口。
    */
+  const mobileBrowser = createAndroidBrowser(() => opts.config.browserEnabled !== false)
+  const offMobileBrowser = mobileBrowser?.onChange((browser) =>
+    bus.publish({ type: 'browser.state', browser }),
+  )
   const browserBridge = opts.hostKey ? new BrowserBridge(opts.hostKey) : null
   const browser = browserBridge
     ? new BrowserCoordinator(
@@ -338,6 +348,26 @@ export function serve(opts: ServeOptions) {
    * 否则没有渲染窗口，查看页面时立即答复不可用。
    */
   const renders = new RenderQueue(Boolean(opts.hostKey))
+  const mobileRenderer =
+    process.platform === 'android' && process.env.QYWORK_HOST_SOCKET
+      ? new AndroidRenderer(renders, process.env.QYWORK_HOST_SOCKET)
+      : null
+  // 只在本机用户通过鉴权后自检。多个页面共用同一个结果，终端表与服务同寿命。
+  const pythonLife = new AbortController()
+  let pythonReady: Promise<MobilePython | null> | undefined
+  let terminal: ReturnType<typeof createPythonTerminalApi> | undefined
+  function localPython() {
+    pythonReady ??= detectMobilePython(false, pythonLife.signal)
+      .then((host) => {
+        if (host) terminal = createPythonTerminalApi(host)
+        return host
+      })
+      .catch(() => {
+        if (!pythonLife.signal.aborted) log.warn('server', '本机隔离 Python 自检未通过')
+        return null
+      })
+    return pythonReady
+  }
   const gitWatch = createGitWatch(opts.store, bus, opts.config)
   // 令牌只有这一个持有者。外部注入的令牌也传给它，使鉴权只有一条路径。
   const pairing = new Pairing({
@@ -452,6 +482,10 @@ export function serve(opts: ServeOptions) {
   const cloud = origin
     ? new CloudAccount(opts.config, origin, {
         onChange: () => remote.sync(),
+        onIdentity: (account) => {
+          void mobileBrowser?.identify(origin, account)
+          void mobileRenderer?.identify(account)
+        },
         onPetChanged: (id) => announcePet(bus, id, false),
         onModelsRenamed: (renamed) => renameCloudConversations(opts.store, bus, renamed),
       })
@@ -491,7 +525,9 @@ export function serve(opts: ServeOptions) {
     canvas,
     office,
     renders,
+    ...(mobileRenderer ? { mobileRenderer } : {}),
     ...(browser ? { browser } : {}),
+    ...(mobileBrowser ? { mobileBrowser } : {}),
     ...(desktop ? { desktop } : {}),
     ...cloudDeps,
   }
@@ -553,7 +589,9 @@ export function serve(opts: ServeOptions) {
             canvas,
             office,
             renders,
+            ...(mobileRenderer ? { mobileRenderer } : {}),
             ...(browser ? { browser } : {}),
+            ...(mobileBrowser ? { mobileBrowser } : {}),
             ...(desktop ? { desktop } : {}),
             ...cloudDeps,
           },
@@ -683,6 +721,13 @@ export function serve(opts: ServeOptions) {
 
     async fetch(req: Request, srv: Bun.Server<SocketData>, remoteClient = false) {
       const url = new URL(req.url)
+      const localAndroid = () =>
+        process.platform === 'android' &&
+        !remoteClient &&
+        srv.requestIP(req)?.address === '127.0.0.1' &&
+        url.origin === `http://127.0.0.1:${boundPort}` &&
+        (req.headers.get('origin') === url.origin ||
+          (req.method === 'GET' && url.pathname !== '/stream' && !req.headers.has('origin')))
 
       if (url.pathname === '/internal/app-update') {
         const address = srv.requestIP(req)?.address
@@ -756,6 +801,7 @@ export function serve(opts: ServeOptions) {
             id: crypto.randomUUID(),
             authed: false,
             remoteClient,
+            localAndroid: localAndroid(),
             origin: remoteClient
               ? 'external'
               : ((url.searchParams.get('origin') as SocketData['origin']) ?? 'external'),
@@ -820,11 +866,25 @@ export function serve(opts: ServeOptions) {
 
       if (url.pathname.startsWith('/api/')) {
         const credential = extractToken(req)
-        if (!pairing.verify(credential, remoteClient)) {
+        const renderRequest =
+          mobileRenderer?.accepts(url, req, remoteClient, srv.requestIP(req)?.address) === true
+        if (!credential || (!renderRequest && !pairing.verify(credential, remoteClient))) {
           return withCors(json({ error: 'unauthorized', message: '令牌无效' }, 401))
         }
         try {
+          const pythonRoute = url.pathname.startsWith('/api/python/')
+          const python =
+            !renderRequest &&
+            localAndroid() &&
+            req.headers.has('authorization') &&
+            (pythonRoute ||
+              url.pathname === '/api/tools' ||
+              /^\/api\/conversations\/[^/]+\/context$/.test(url.pathname))
+              ? await localPython()
+              : null
+          if (python && url.pathname === '/api/python/terminal') srv.timeout(req, 0)
           const res = await handleApi(url, req, {
+            ...(python && terminal ? { pythonTerminal: terminal } : {}),
             store: opts.store,
             config: opts.config,
             bus,
@@ -832,6 +892,7 @@ export function serve(opts: ServeOptions) {
             commands,
             canvas,
             renders,
+            ...(mobileRenderer ? { mobileRenderer, renderRequest } : {}),
             remoteClient,
             pairing,
             token: credential,
@@ -854,7 +915,7 @@ export function serve(opts: ServeOptions) {
               })
             },
             topLevelEnvelope: (id, workspace, options) =>
-              topLevelPanelEnvelope(sessionDeps, workspace, id, options),
+              topLevelPanelEnvelope(sessionDeps, workspace, id, options, python),
             watchGit: () => gitWatch.retarget(),
             collectGarbage,
             forkConversation: (id, title) =>
@@ -863,7 +924,10 @@ export function serve(opts: ServeOptions) {
               ),
             loadToolImages: (steps) => loadToolImages(opts.store, content, steps),
             closeBrowserPages: (conversationId) =>
-              browser?.closeConversation(conversationId) ?? Promise.resolve(),
+              mobileBrowser?.closeConversation(conversationId) ??
+              browser?.closeConversation(conversationId) ??
+              Promise.resolve(),
+            ...(mobileBrowser ? { mobileBrowser } : {}),
             browserPages: browserBridge && !remoteClient ? browserPages(browserBridge) : null,
             ...(browserBridge && remoteClient
               ? {
@@ -926,14 +990,35 @@ export function serve(opts: ServeOptions) {
         }
 
         if (frame.type === 'hello') {
+          let timelineExport = false
+          let python: MobilePython | null = null
+          if (
+            process.platform === 'android' &&
+            !ws.data.remoteClient &&
+            frame.origin === 'mobile' &&
+            pairing.verify(frame.token, false)
+          ) {
+            const [timeline, isolated] = await Promise.all([
+              androidTimelineAvailable(),
+              ws.data.localAndroid && ws.data.remoteClient === false ? localPython() : null,
+              mobileBrowser?.refresh(),
+            ])
+            python = isolated
+            if (ws.readyState !== 1) return
+            timelineExport = timeline
+          }
+          if (python && !ws.data.authed) ws.data.mobilePython = python
           handleHello(ws, frame, {
+            timelineExport,
+            mobilePython: !!python,
             bus,
             verify: (candidate) => pairing.verify(candidate, ws.data.remoteClient),
             unsubscribers,
             config: opts.config,
             runs,
+            busyCanvas: () => canvas.runs.busyCanvas(),
             office,
-            browser: () => browserCapability(browserBridge),
+            browser: () => mobileBrowser?.capability() ?? browserCapability(browserBridge),
             desktop: () => desktopCapability(desktopBridge),
             announceGit: () => gitWatch.announce(),
             announceDesktopTarget: () => {
@@ -945,6 +1030,7 @@ export function serve(opts: ServeOptions) {
             panelTabs: () => listPanelTabs(opts.store),
           })
           if (ws.data.authed && !ws.data.releaseGrant) bindGrant(ws)
+          if (ws.data.authed && !ws.data.remoteClient) void mobileBrowser?.refresh()
           return
         }
 
@@ -1054,6 +1140,7 @@ export function serve(opts: ServeOptions) {
     streamId: bus.streamId,
   })
   remote.sync()
+  void mobileRenderer?.identify(cloud?.skillAccount() ?? null)
 
   // 分支名跟随 `.git/HEAD`，理由与边界见 `git-watch.ts`。
   gitWatch.retarget()
@@ -1106,10 +1193,12 @@ export function serve(opts: ServeOptions) {
       log.info('server', '停止服务', { port: boundPort })
       clearTimeout(migrationTimer)
       extensionsLoading.abort()
+      pythonLife.abort()
       scheduler.stop()
       idleCompaction.stop()
       power?.stop()
       gitWatch.stop()
+      offMobileBrowser?.()
       offBrowserHost?.()
       offBrowserTabs?.()
       offBrowserUploads?.()
@@ -1122,7 +1211,12 @@ export function serve(opts: ServeOptions) {
       subagents.interruptAll()
       // 后台命令同理：应用退出即结束全部命令。
       commands.stopAll()
-      await canvas.stop()
+      await Promise.all([
+        canvas.stop(),
+        mobileBrowser?.stop(),
+        mobileRenderer?.stop(),
+        pythonReady?.then((host) => host?.idle()),
+      ])
       // 被中止的轮次与子 agent 在此写入终态。调用方随后关闭账本并退出进程，不等待时它们停留在 running，
       // 下次启动按进程退出回收，与正常关闭的轮次记为不同的结论。
       await Promise.all([runs.idle(), subagents.idle()])

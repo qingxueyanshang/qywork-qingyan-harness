@@ -43,6 +43,9 @@ export function handleHello(
     config: QyConfig
     /** 报告「当前哪些会话在运行」的权威，见 `busyConversations`。 */
     runs: RunManager
+    busyCanvas(): NonNullable<HelloOkFrame['busyCanvas']>
+    timelineExport?: boolean
+    mobilePython?: boolean
     /** Office 执行程序的宿主。「运行环境」中文档库一行读取其最近一次的探测结果。 */
     office?: OfficeHost
     /**
@@ -130,6 +133,13 @@ export function handleHello(
   })
 
   const features = deviceFeatures(process.platform)
+  const browser = deps.browser()
+  if (process.platform === 'android' && !ws.data.remoteClient) {
+    features.browser = browser.connected
+    features.timelineExport = deps.timelineExport === true
+    features.mobilePython =
+      ws.data.remoteClient === false && origin === 'mobile' && deps.mobilePython === true
+  }
   const busyConversations = deps.runs.busyConversations()
   const ok: HelloOkFrame = {
     type: 'hello.ok',
@@ -144,6 +154,9 @@ export function handleHello(
      * 状态：相应的轮次早已执行完毕，左栏却一直显示运行中。
      */
     busyConversations,
+    ...(process.platform === 'android' && origin === 'cli' && !ws.data.remoteClient
+      ? { busyCanvas: deps.busyCanvas() }
+      : {}),
     busyPrompts: deps.runs.busyPrompts(busyConversations),
     ...(resync && busyBefore.length
       ? { settledConversations: deps.runs.settledConversations(busyBefore) }
@@ -158,7 +171,7 @@ export function handleHello(
       features,
       ...(!features.shell ? { hostTools: false } : {}),
       sandbox: sandboxCapability(),
-      browser: deps.browser(),
+      browser,
       desktop: deps.desktop(),
     },
     serverTime: Date.now(),

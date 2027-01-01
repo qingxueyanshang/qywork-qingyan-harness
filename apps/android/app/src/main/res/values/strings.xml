@@ -9,6 +9,7 @@
     <string name="save_failed">保存失败</string>
     <string name="task_channel">任务运行状态</string>
     <string name="task_running">任务运行中</string>
+    <string name="task_checking">正在核对任务状态</string>
     <string name="task_finished">任务已结束</string>
     <string name="task_stop">停止</string>
 </resources>

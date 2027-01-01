@@ -12,7 +12,7 @@
  * `followFinalSymlink: false`：跟随末段符号链接时，删除与重命名会作用于链接指向的目标。
  */
 
-import { realpath } from 'node:fs/promises'
+import { lstat, realpath } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { CANVAS_FILE_KINDS, canvasFileKind } from '@qywork/core'
 import { treeFs } from '@qywork/tools'
@@ -109,7 +109,21 @@ const handleFiles: ApiHandler = async (url, req, d) => {
       const accept = (path: string) => classify(path).office === office
       return json(await findByName(d.workspaceRoot, query, undefined, accept))
     }
-    if (kinds === null) return json(await findByName(d.workspaceRoot, query))
+    if (kinds === null) {
+      const result = await findByName(d.workspaceRoot, query)
+      if (treeFs.owns(d.workspaceRoot)) return json(result)
+      // 搜索结果与文件树共用另存菜单。只为命中文件取属性，不遍历其余文件的元数据。
+      const matches = await Promise.all(
+        result.matches.map(async (hit) => {
+          if (hit.kind !== 'file') return hit
+          const info = await lstat(join(d.workspaceRoot, hit.path)).catch(() => null)
+          return info?.isFile()
+            ? { ...hit, name: basename(hit.path), size: info.size, mtime: info.mtimeMs }
+            : null
+        }),
+      )
+      return json({ matches: matches.filter(Boolean), truncated: result.truncated })
+    }
     const wanted = new Set(kinds.split(','))
     if (![...wanted].every((k) => (CANVAS_FILE_KINDS as readonly string[]).includes(k))) {
       return json({ error: 'invalid', message: `类别不合法：${kinds}` }, 422)
@@ -256,7 +270,12 @@ const handleFiles: ApiHandler = async (url, req, d) => {
     const raw = await openRaw(abs, rel, req)
     if (!raw) return json({ error: 'not_found', message: '文件不存在' }, 404)
     const tree = treeFs.owns(abs)
-    const cache = q.get('v') && !tree ? 'private, max-age=31536000, immutable' : 'no-store'
+    // 预览的 v 也可能是画布修订号。只有另存原件明确按选择时的文件修改时间校验。
+    const download = q.get('download') === '1'
+    if (download && q.get('v') !== String(raw.mtime))
+      return json({ error: 'conflict', message: '原文件已发生变化，请刷新后重新保存' }, 409)
+    const cache =
+      q.get('v') && !tree && !download ? 'private, max-age=31536000, immutable' : 'no-store'
     const withSource = <T>(use: (path: string) => Promise<T>) =>
       tree ? treeFs.withFile(abs, use) : use(abs)
     if (frame !== null) {

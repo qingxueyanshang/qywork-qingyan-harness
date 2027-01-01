@@ -24,7 +24,9 @@ import {
   openBrowserPage,
   parkBrowserView,
 } from '../browser.ts'
+import { isLocalExecution } from '../devices/features.ts'
 import { nativeProject } from '../devices/native.ts'
+import { androidHost } from '../devices/target.ts'
 import { localHtmlUrl } from '../links.ts'
 import { client } from './client.ts'
 import { targetFeatures } from './devices.ts'
@@ -54,10 +56,35 @@ export function browserTab(tabId: string): NativeTab | undefined {
 
 /**
  * 当前客户端是否可以使用内置浏览器（手动浏览）：服务端报告宿主已连接。桌面外壳经外壳调用宿主，
- * 其他客户端经服务端远程查看。宿主未连接时不降级为 iframe：iframe 是另一种能力，不是同一功能的备用路径。
+ * 安卓本机在原生浏览器打开，远程客户端经服务端查看。宿主未连接时不把 iframe 当作内置浏览器。
  */
 export function browserReady(): boolean {
-  return targetFeatures().browser && state.capabilities?.browser.connected === true
+  return (
+    targetFeatures().browser &&
+    state.capabilities?.browser.connected === true &&
+    (!localMobileBrowser() || Boolean(workspace()?.id && state.activeConversation))
+  )
+}
+
+/** 仅安卓自身的项目使用本机原生任务页。手机访问电脑项目仍显示执行设备的远程画面。 */
+export function localMobileBrowser(): boolean {
+  return androidHost && isLocalExecution()
+}
+
+/** 不传 tabId 时显示该会话的浏览器，指定时接管原页。页签与登录资料只在原生宿主管理。 */
+export async function showMobileBrowser(tabId?: string, url?: string): Promise<void> {
+  const conversationId = state.activeConversation
+  const ws = workspace()?.id
+  if (!localMobileBrowser() || !browserReady() || !conversationId || !ws)
+    throw new Error('本机浏览器不可用')
+  await client.api(`/api/browser/show?ws=${encodeURIComponent(ws)}`, {
+    method: 'POST',
+    body: JSON.stringify({
+      conversationId,
+      ...(tabId !== undefined ? { tabId } : {}),
+      ...(url !== undefined ? { url } : {}),
+    }),
+  })
 }
 
 /**
@@ -151,11 +178,11 @@ export function navigateRemotePage(
 const showWhenListed = new Map<string, { workspaceId: string; conversationId: string | null }>()
 
 /**
- * 服务端推送的页签清单（`browser.tabs`），只在桌面外壳以外的客户端采用：桌面外壳读取宿主的推送。
+ * 服务端推送的页签清单（`browser.tabs`）仅用于远程查看。桌面本机读取外壳推送，手机本机由原生窗口管理。
  * 清单不带创建序号、缩放与历史，按清单顺序编号，其余取默认值；远程查看的界面不使用它们。
  */
 export function projectRemoteTabs(list: readonly BrowserTabView[]): void {
-  if (nativeProject()) return
+  if (nativeProject() || localMobileBrowser()) return
   project(
     list.map((t, i) => ({
       ...t,
@@ -204,6 +231,7 @@ export async function openBrowserTab(url?: string): Promise<void> {
   const workspaceId = workspace()?.id
   const conversationId = state.activeConversation
   if (!workspaceId) return
+  if (localMobileBrowser()) return showMobileBrowser(undefined, url)
   if (!nativeProject()) {
     const tab = await createRemotePage(url)
     if (tabs().some((t) => t.tabId === tab.tabId))
@@ -277,6 +305,10 @@ export function openLinkInPanel(url: string): void {
     }
   }
   if (ws && browserReady()) {
+    if (localMobileBrowser() && local) {
+      failed('本机浏览器不支持打开本地文件。')
+      return
+    }
     const target = local ?? url
     const address = comparableUrl(target)
     const open = panelTabs().find((t) => t.kind === 'browser' && comparableUrl(t.url) === address)

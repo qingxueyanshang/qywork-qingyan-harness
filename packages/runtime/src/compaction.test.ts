@@ -1798,16 +1798,10 @@ test('输入骤降后重发：被丢弃的正文和思考留作诊断，不进�
     })
     const h = await history(store, conv.id)
     const signal = new AbortController().signal
-    const persist = makePersistence({
-      opts: {
-        store,
-        content: blobs,
-        workspaceRoot: process.cwd(),
-        config: { active: { provider: 'p', model: 'm' }, providers: {} },
-        signal,
-      },
-      seqCounter: new Map(),
-    })
+    const persist = makePersistence(
+      { opts: { store, content: blobs }, seqCounter: new Map() },
+      (value) => value,
+    )
     const good = '已恢复的有效答复'
     const partial = '基于缺失历史的答复'
     const thought = '基于缺失历史的思考'

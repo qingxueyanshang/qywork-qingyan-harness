@@ -32,7 +32,9 @@ export { type PixelVerticalMetrics, readPixelVerticalMetrics } from './pixel-met
 export {
   extractFace,
   FontFormatError,
+  faceOffsets,
   isCffOutline,
+  readFaceDirectory,
   readFaces,
   type SfntFace,
   type TableRecord,

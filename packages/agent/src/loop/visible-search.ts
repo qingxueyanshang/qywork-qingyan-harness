@@ -1,4 +1,4 @@
-import type { WireMessage } from '@qywork/ai'
+import { utf8Length, type WireMessage } from '@qywork/ai/text'
 
 export type VisibleSource = { start: number; rows: string[]; record: string }
 
@@ -74,7 +74,7 @@ export function projectSearchContext(
         '@N:行号区间 表示这些邻域行的正文已在本次上下文的第 N 个来源记录（从 1 起）中给出。命中行保留原文。',
     },
   })
-  return Buffer.byteLength(content) < Buffer.byteLength(m.content) ? { ...m, content } : m
+  return utf8Length(content) < utf8Length(m.content) ? { ...m, content } : m
 }
 
 function same(source: VisibleSource, n: number, displayed: string): boolean {

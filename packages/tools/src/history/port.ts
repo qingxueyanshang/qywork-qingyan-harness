@@ -1,4 +1,4 @@
-import { type audiosOf, type DeclaredText, definePort, type videosOf } from '@qywork/agent'
+import { type audiosOf, type DeclaredText, definePort, type videosOf } from '@qywork/agent/loop'
 
 /**
  * 一条执行记录的取回形态。

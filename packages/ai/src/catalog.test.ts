@@ -985,8 +985,10 @@ describe('目录中的价格与档位', () => {
     expect(spec('gpt-5.6-cyber').contextWindow).toBe(400_000)
   })
 
+  const flashPromoTime = Date.UTC(2026, 11, 31, 23, 59, 59)
+
   test('Gemini 3.8 Flash 的规格、档位与促销价逐项与官方模型页一致', () => {
-    const flash = spec('gemini-3.8-flash')
+    const flash = lookupModel('gemini-3.8-flash', 'openai_chat_completions', flashPromoTime)
     expect(flash.displayName).toBe('Gemini 3.8 Flash')
     expect(flash.vendor).toBe('google')
     expect(flash.contextWindow).toBe(1_048_576)
@@ -1000,9 +1002,13 @@ describe('目录中的价格与档位', () => {
   })
 
   test('Gemini Flash 两代促销价相同；已弃用的 3.7 与 3.5 不收录', () => {
-    // 两个型号均不是 0.3/2.5。
-    expect(spec('gemini-3.8-flash').pricing.output).toBe(3.75)
-    expect(spec('gemini-3.6-flash').pricing.output).toBe(3.75)
+    for (const id of ['gemini-3.8-flash', 'gemini-3.6-flash']) {
+      expect(lookupModel(id, 'openai_chat_completions', flashPromoTime).pricing).toMatchObject({
+        input: 0.75,
+        output: 3.75,
+        cacheRead: 0.075,
+      })
+    }
     expect(spec('gemini-3.6-flash').effortLevels).toEqual(['minimal', 'low', 'medium', 'high'])
     expect(spec('gemini-3.8-flash').contextWindow).toBe(1_048_576)
     expect(spec('gemini-3.8-flash').maxOutputTokens).toBe(65_536)
@@ -1010,13 +1016,11 @@ describe('目录中的价格与档位', () => {
       expect(lookupModel(id, 'openai_chat_completions').catalogued).toBe(false)
   })
 
-  test('Gemini 3.8 Flash 在促销结束后恢复标准价', () => {
-    const pricing = lookupModel(
-      'gemini-3.8-flash',
-      'openai_chat_completions',
-      Date.UTC(2027, 0, 1),
-    ).pricing
-    expect(pricing).toMatchObject({ input: 1.5, output: 7.5, cacheRead: 0.15 })
+  test('Gemini Flash 两代在促销结束后均恢复标准价', () => {
+    for (const id of ['gemini-3.8-flash', 'gemini-3.6-flash']) {
+      const pricing = lookupModel(id, 'openai_chat_completions', Date.UTC(2027, 0, 1)).pricing
+      expect(pricing).toMatchObject({ input: 1.5, output: 7.5, cacheRead: 0.15 })
+    }
   })
 
   test('Grok 的档位：4.6 有 xhigh，4.5 没有，均没有 max', () => {

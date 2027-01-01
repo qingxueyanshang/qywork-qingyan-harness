@@ -13,7 +13,12 @@
 
 import { type ChildProcess, spawn } from 'node:child_process'
 import { currentPath } from '@qywork/agent'
-import { createLineFramer, type HttpServerSpec, type StdioServerSpec } from '@qywork/core'
+import {
+  createLineFramer,
+  deviceFeatures,
+  type HttpServerSpec,
+  type StdioServerSpec,
+} from '@qywork/core'
 
 /**
  * stdio 与 SSE 的单行上限（字符）。一条 JSON-RPC 消息占一行，图片以 base64 内嵌其中：
@@ -32,7 +37,7 @@ export interface TransportHandlers {
 export interface McpTransport {
   start(handlers: TransportHandlers): Promise<void>
   /** 发送一条消息。HTTP 传输下每次发送都是一次实际请求，可能 reject。 */
-  send(payload: Record<string, unknown>): Promise<void>
+  send(payload: Record<string, unknown>, signal?: AbortSignal): Promise<void>
   stop(): Promise<void>
   /** 已经断开时返回原因；连接正常时返回 null。 */
   deadReason(): string | null
@@ -66,6 +71,7 @@ export class StdioTransport implements McpTransport {
   ) {}
 
   async start(handlers: TransportHandlers): Promise<void> {
+    if (!deviceFeatures(process.platform).mcpStdio) throw new Error('执行设备不支持 stdio MCP')
     this.handlers = handlers
     const proc = spawn(this.spec.command, this.spec.args ?? [], {
       cwd: this.cwd,
@@ -250,6 +256,7 @@ export class HttpTransport implements McpTransport {
   ) {}
 
   async start(handlers: TransportHandlers): Promise<void> {
+    if (!deviceFeatures(process.platform).mcpHttp) throw new Error('执行设备不支持 HTTP MCP')
     this.handlers = handlers
     // 此处不预先建立连接。streamable HTTP 没有「已连接」状态，
     // 第一次 POST（即 initialize）本身就是连通性测试。
@@ -260,7 +267,7 @@ export class HttpTransport implements McpTransport {
     this.protocolVersion = protocolVersion
   }
 
-  async send(payload: Record<string, unknown>): Promise<void> {
+  async send(payload: Record<string, unknown>, signal?: AbortSignal): Promise<void> {
     if (this.stopped) throw new Error(this.dead ?? '传输已关闭')
     const isRequest = payload.id !== undefined && payload.id !== null
 
@@ -276,6 +283,7 @@ export class HttpTransport implements McpTransport {
     try {
       res = await fetch(this.spec.url, {
         method: 'POST',
+        redirect: 'error',
         headers: {
           'content-type': 'application/json',
           // 两种类型都接受：server 可以返回单条 JSON，也可以返回 SSE 流。
@@ -286,7 +294,7 @@ export class HttpTransport implements McpTransport {
           ...(this.spec.headers ?? {}),
         },
         body: JSON.stringify(payload),
-        signal: abort.signal,
+        signal: signal ? AbortSignal.any([abort.signal, signal]) : abort.signal,
       })
     } catch (err) {
       clearTimeout(timer)
@@ -368,6 +376,7 @@ export class HttpTransport implements McpTransport {
       if (this.sessionId) {
         const response = await fetch(this.spec.url, {
           method: 'DELETE',
+          redirect: 'error',
           headers: {
             'mcp-session-id': this.sessionId,
             ...(this.protocolVersion ? { 'mcp-protocol-version': this.protocolVersion } : {}),

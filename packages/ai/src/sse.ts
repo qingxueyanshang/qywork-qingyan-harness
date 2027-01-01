@@ -15,6 +15,8 @@
  *   协议错误：断流与流内错误事件的重试语义不同。
  */
 
+import type { ByteReader } from './transfer/trace.ts'
+
 /** chat/completions 的终止标记。它不是协议事件，没有 JSON 体。 */
 export const SSE_DONE = '[DONE]'
 
@@ -127,9 +129,9 @@ function frameOf(text: string): SseFrame | null {
 }
 
 export async function* readSse(
-  body: ReadableStream<Uint8Array>,
+  body: ReadableStream<Uint8Array> | ByteReader,
 ): AsyncGenerator<SseFrame, void, unknown> {
-  const reader = body.getReader()
+  const reader = 'getReader' in body ? body.getReader() : body
   const splitter = new SseSplitter()
   try {
     for (;;) {

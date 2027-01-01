@@ -227,7 +227,10 @@ function fakeDevtools(marker: string): Devtools {
     onCommand: null,
     calls: [],
     request: null,
-    emit: send,
+    emit(method, params) {
+      if (method === 'Page.frameNavigated') docGen += 1
+      send(method, params)
+    },
     resourceTree: { frame: { id: 'frame-1', url: 'http://127.0.0.1:1/page' }, resources: [] },
     searchPage: { ready: 'complete', host: 'cn.bing.com', items: [], none: true, blank: false },
   }
@@ -2870,6 +2873,30 @@ test('动作期间页面要求选择文件时写入动作事实，不带 ref 的
   // 请求已提交：再次不带 ref 上传时没有目标。
   const again = await failure(port?.upload({ tabId, paths: ['C:/a.txt'] }))
   expect(again).toMatchObject({ executed: false, errorKind: 'invalid_argument' })
+})
+
+test('网页自行导航后不向旧选择请求交付文件，即使新文档仍有同名按钮', async () => {
+  const { handle, devtools } = await ready()
+  const port = handle.browser!.portFor('cv_1', WS)
+  const { tabId } = await port.open('http://127.0.0.1:1/page')
+  const ref = firstRef(await port.observe({ tabId }))
+  devtools.onCommand = (method) => {
+    if (method !== 'Input.dispatchMouseEvent') return
+    devtools.onCommand = null
+    devtools.emit('Page.fileChooserOpened', {
+      frameId: 'frame-1',
+      mode: 'selectSingle',
+      backendNodeId: 77,
+    })
+  }
+  const click = await port.act({ tabId, action: 'click', ref })
+  expect(click.activity?.fileChooser).toEqual({ multiple: false })
+  devtools.emit('Page.frameNavigated', { frame: { id: 'frame-1' } })
+  await expect(port.upload({ tabId, paths: ['C:/a.txt'] })).rejects.toMatchObject({
+    executed: false,
+    errorKind: 'stale_ref',
+  })
+  expect(devtools.calls.some((c) => c.method === 'DOM.setFileInputFiles')).toBe(false)
 })
 
 test('动作缺省 screenshot 时观察不带截图，也不发出截图命令', async () => {

@@ -19,8 +19,9 @@ import {
   taskPrompt,
   type WorkspaceId,
 } from '@qywork/core'
-import { type RunOwner, readJson, type Store, writeJson } from '../db.ts'
 import type { RunRow } from '../rows.ts'
+import { readJson, writeJson } from '../sqlite/json.ts'
+import type { RunOwner, Store } from '../sqlite/store.ts'
 import { interruptRunningNodes, settleRunningSteps, validPayload } from './steps.ts'
 
 /** 每轮独立的初始用量对象：每次调用返回新的 `turns` 数组，避免跨轮共享可变引用。 */
@@ -107,7 +108,7 @@ function liveHolder(
        WHERE conversation_id = ? AND status IN ('running','queued')`,
     )
     .all(conversationId)
-  const held = rows.find((r) => !isOrphan(r.owner_pid, r.heartbeat_at))
+  const held = rows.find((r) => !isOrphan(store, r.owner_pid, r.heartbeat_at))
   if (!held) return null
   const kind = held.owner_kind
   return {
@@ -165,7 +166,7 @@ function insertRun(store: Store, input: Parameters<typeof createRun>[1]): Run {
       // 归属在建行时即写入。若延后到开始执行之后补写，createRun 后立即崩溃留下的
       // 无归属行仍会被下一个进程按无归属规则回收，结果正确；
       // 但同一条路径上会多出一段判据不同的时间窗口。
-      process.pid,
+      store.host.process?.pid ?? null,
       store.owner,
       now,
       run.dispatchStepId,
@@ -426,7 +427,7 @@ export function recoverStaleRuns(
     )
     .all()
 
-  const rows = all.filter((r) => isOrphan(r.ownerPid, r.heartbeatAt))
+  const rows = all.filter((r) => isOrphan(store, r.ownerPid, r.heartbeatAt))
   const heldByOthers = all.length - rows.length
 
   // 不能在此处提前返回。下方还有一次针对终态 run 下孤儿 step 的扫描，
@@ -551,7 +552,7 @@ export function recoverStaleRuns(
     const orphanOwners = new Map(orphanSteps.map((o) => [o.run_id as RunId, o.ownerPid]))
     for (const [runId, ownerPid] of orphanOwners) {
       settleRunningSteps(store, runId)
-      if (!ownerAlive(ownerPid)) interruptRunningNodes(store, runId)
+      if (!ownerAlive(store, ownerPid)) interruptRunningNodes(store, runId)
     }
     corruptSteps.push(...orphanSteps.filter((o) => Number(o.corrupt) === 1).map((o) => o.id))
 
@@ -603,8 +604,8 @@ const HEARTBEAT_STALE_MS = 60_000
  *
  * pid 判据只会因 pid 复用而误判，心跳判据只会因崩溃后立即重启而误判，因此两者都必须保留。
  */
-function isOrphan(ownerPid: unknown, heartbeatAt: unknown): boolean {
-  if (!ownerAlive(ownerPid)) return true
+function isOrphan(store: Store, ownerPid: unknown, heartbeatAt: unknown): boolean {
+  if (!ownerAlive(store, ownerPid)) return true
   const beat = Number(heartbeatAt)
   return !Number.isFinite(beat) || Date.now() - beat > HEARTBEAT_STALE_MS
 }
@@ -615,19 +616,11 @@ function isOrphan(ownerPid: unknown, heartbeatAt: unknown): boolean {
  * 终态 run 不再更新心跳（`touchRun`），判断其派发任务卡上的节点是否仍有进程处理时只能使用本函数。
  * pid 被复用时会判为存活，该卡上的节点推迟到之后某次启动时回收。
  */
-function ownerAlive(ownerPid: unknown): boolean {
+function ownerAlive(store: Store, ownerPid: unknown): boolean {
+  const proc = store.host.process
+  if (!proc) return false
   const pid = Number(ownerPid)
-  return Number.isInteger(pid) && pid > 0 && pid !== process.pid && pidAlive(pid)
-}
-
-function pidAlive(pid: number): boolean {
-  try {
-    // 信号 0 不投递信号，只做存在性与权限检查。
-    process.kill(pid, 0)
-    return true
-  } catch (err) {
-    return (err as NodeJS.ErrnoException)?.code === 'EPERM'
-  }
+  return Number.isInteger(pid) && pid > 0 && pid !== proc.pid && proc.pidAlive(pid)
 }
 
 export function listRuns(store: Store, conversationId: ConversationId): Run[] {

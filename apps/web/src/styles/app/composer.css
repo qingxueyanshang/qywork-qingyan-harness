@@ -69,10 +69,12 @@
   left: 0;
   right: 0;
   margin-bottom: var(--composer-stack-gap);
-  padding: 0 var(--s-5);
+  padding: 0 max(var(--s-5), var(--pet-dock-width, 0px));
   display: flex;
   /* chip 是唯一参与排列的内容。不要在两侧补不对称的占位来稳定按钮位置：
-     那样操作提示出现时 chip 偏离输入框中线，宽度不足时向另一侧偏移。 */
+     那样操作提示出现时 chip 偏离输入框中线，宽度不足时向另一侧偏移。
+     停靠宠物时两侧对称预留它的宽度，状态条仍相对输入区居中；读数过长时
+     对称向内收窄，避免被宠物遮住。 */
   justify-content: center;
   pointer-events: none;
 }
@@ -945,7 +947,7 @@
 @media (max-width: 820px) {
   .run-status {
     --status-gap: 6px;
-    padding: 0 var(--s-3);
+    padding: 0 max(var(--s-3), var(--pet-dock-width, 0px));
     font-size: var(--fs-xs);
   }
   .changes-chip {

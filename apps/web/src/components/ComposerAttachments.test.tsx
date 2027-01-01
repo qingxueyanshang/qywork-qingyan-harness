@@ -231,6 +231,17 @@ test('取消不接受迟到回执，刷新只保留名称与归属，重新选�
   expect(sent[0]?.attachments.map((a) => a.name)).toEqual(['继续.txt'])
 })
 
+test('页面退出后忽略迟到的上传回执，不继续交付同批后续文件', async () => {
+  const { host, paste } = await mount()
+  paste(new File(['甲'], '批号.txt'), new File(['乙'], '批号.txt'))
+  window.dispatchEvent(new Event('pagehide'))
+  uploads[0]!.reply()
+  await Bun.sleep(0)
+  expect(uploads).toHaveLength(1)
+  expect(uploads[0]!.signal.aborted).toBe(true)
+  expect(host.querySelector('.attach-chip.file')).toBeNull()
+})
+
 test('已发送后收到拒绝回执，只在原会话恢复文字和已提交附件，重试无需再次上传', async () => {
   const { host, textarea, enter, paste } = await mount()
   textarea.value = '请核对文件'

@@ -1,5 +1,5 @@
 /**
- * Office 工具分别提供操作说明、读取、制作与页面查看，共用一个执行程序（Python worker）。
+ * 桌面 Office 工具共用 Python worker；移动端使用结构化读写，页面查看和图像型 PDF 另需本机渲染端口。
  *
  * 模型编写 Python 制作脚本，由 `write` 执行；办公软件只以只读方式打开文件，用于重算、目录页码回填与导出 PDF，
  * 交付文件从不经由办公软件另存（WPS 另存会写入最近文档与账号打开记录，并重写整个文件包）。
@@ -10,7 +10,7 @@
  */
 
 import { readFile, stat } from 'node:fs/promises'
-import { basename, extname, join, resolve } from 'node:path'
+import { extname, join, resolve } from 'node:path'
 import { chargeImage, type ToolContext, type ToolOutcome, type ToolSpec } from '@qywork/agent'
 import type { FileChange } from '@qywork/core'
 import { imageSizeOf } from '@qywork/core'
@@ -18,6 +18,7 @@ import { readHashes } from './files.ts'
 import { userFontDir } from './fonts/roots.ts'
 import { landFiles } from './generate.ts'
 import { downscaleNote, shrinkImage, zoomImage } from './image.ts'
+import { pageFileName, pageOptions, regionOf } from './office/mobile-pages.ts'
 import { OfficePort } from './office/port.ts'
 import { ensureRendered, type RenderSummary, savePages } from './office/render-cache.ts'
 import {
@@ -49,6 +50,8 @@ const WRITE_TIMEOUT_MS = 600_000
  * `response.json`；已提交的调用目录随即删除。
  */
 const SCRIPT_OUTPUT_CHARS = 4000
+
+export { mobileOfficeTools } from './office/mobile.ts'
 
 const FORMATS = ['docx', 'pptx', 'xlsx'] as const
 type Format = (typeof FORMATS)[number]
@@ -387,12 +390,6 @@ async function saveTarget(
   return { dir: abs }
 }
 
-/** 目录中每页的文件名：`<源文件名>-p<页码>.png`，xlsx 为 `<源文件名>-<工作表名>-<页码>.png`，局部图另加 `-region`。 */
-function pageFileName(source: string, key: string, region: boolean): string {
-  const tag = /^\d+$/.test(key) ? `p${key}` : key.replace(/[\\/:*?"<>|\s]+/g, '-')
-  return `${basename(source, extname(source))}-${tag}${region ? '-region' : ''}.png`
-}
-
 /** 两个路径是否指向同一文件：Windows 上不区分大小写，分隔符与相对写法按解析后的绝对路径比较。 */
 /**
  * 页面中以其他字体代替的字体：写明字体名与当前用户的字体目录。模型可联网查找并安装后重新查看（缺少字体的渲染结果不缓存，
@@ -416,14 +413,6 @@ function stringList(v: unknown): string[] {
   if (Array.isArray(v)) return v.map((x) => String(x ?? '').trim()).filter(Boolean)
   if (typeof v === 'string' && v.trim()) return [v.trim()]
   return []
-}
-
-function regionOf(v: unknown): { left: number; top: number; width: number; height: number } | null {
-  if (!v || typeof v !== 'object') return null
-  const r = v as Record<string, unknown>
-  const n = (k: string) => Math.min(1, Math.max(0, Number(r[k])))
-  const out = { left: n('left'), top: n('top'), width: n('width'), height: n('height') }
-  return Object.values(out).every(Number.isFinite) && out.width > 0 && out.height > 0 ? out : null
 }
 
 function failArgs(message: string): ToolOutcome {
@@ -561,32 +550,7 @@ export const viewOfficeTool: ToolSpec = {
         type: 'string',
         description: '文件的工作区相对路径，支持 .docx / .pptx / .xlsx / .pdf',
       },
-      pages: {
-        type: 'array',
-        items: { type: 'string' },
-        description: '页码，可一次提供多页，默认第 1 页；xlsx 写「工作表名:页码」',
-      },
-      region: {
-        type: 'object',
-        properties: {
-          left: { type: 'number' },
-          top: { type: 'number' },
-          width: { type: 'number' },
-          height: { type: 'number' },
-        },
-        required: ['left', 'top', 'width', 'height'],
-        additionalProperties: false,
-        description:
-          '可选，按页面比例（0 到 1）指定局部区域，从原始渲染图裁剪并放大到长边 1568（至多 4 倍）。' +
-          '整页图缩小发送，细线、描边、残影、小字要用它放大后再判断',
-      },
-      save_to: {
-        type: 'string',
-        description:
-          '可选，把渲染出的页面原图（PNG，渲染分辨率，不缩放；给出 region 时为局部原图）保存到工作区。' +
-          '一页时可写 .png 文件路径；写目录时每页保存为「文件名-p页码.png」，多页时必须写目录。' +
-          '已存在的文件不覆盖，改名追加 -2、-3，回执写明保存位置',
-      },
+      ...pageOptions,
     },
     required: ['path'],
     additionalProperties: false,

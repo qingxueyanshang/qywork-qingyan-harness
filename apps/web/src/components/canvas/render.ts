@@ -19,6 +19,21 @@ export interface RenderClip {
   out: number
 }
 
+/** 安卓主框架按实际输出尺寸选择可用的 H.264 编码配置。 */
+interface TimelineEncoder {
+  codec: string
+  bitrate: number
+  audioBitrate: number
+}
+
+type TimelineHost = {
+  __QYWORK_TIMELINE_ENCODER__?: (
+    width: number,
+    height: number,
+    fps: number,
+  ) => Promise<TimelineEncoder | null>
+}
+
 /** 导出与录制的帧率。 */
 export const FPS = 30
 const RATE = 48000
@@ -56,7 +71,9 @@ export async function renderTimeline(
   signal: AbortSignal,
   write: (bytes: Uint8Array<ArrayBuffer>, at: number) => Promise<void>,
 ): Promise<void> {
+  signal.throwIfAborted()
   const mb = await import('mediabunny')
+  signal.throwIfAborted()
   const inputs = clips.map(
     (c) =>
       new mb.Input({
@@ -64,79 +81,110 @@ export async function renderTimeline(
         formats: mb.ALL_FORMATS,
       }),
   )
-  const aborted = () => new DOMException('导出已取消', 'AbortError')
+  const dispose = () => {
+    for (const input of inputs) input.dispose()
+  }
+  signal.addEventListener('abort', dispose, { once: true })
   try {
-    const tracks = await Promise.all(inputs.map((i) => i.getPrimaryVideoTrack()))
-    for (const [i, track] of tracks.entries()) {
-      if (track && !(await track.canDecode())) {
-        throw new Error(`「${clips[i]!.name}」的视频编码（${track.codec ?? '未知'}）无法在本机解码`)
-      }
-    }
-    const first = tracks.find(Boolean)
+    const tracks = await Promise.all(
+      inputs.map(async (input, i) => {
+        const track = await input.getPrimaryVideoTrack()
+        if (!track) throw new Error(`「${clips[i]!.name}」中没有视频轨道`)
+        if (!(await track.canDecode())) {
+          throw new Error(
+            `「${clips[i]!.name}」的视频编码（${track.codec ?? '未知'}）无法在本机解码`,
+          )
+        }
+        return track
+      }),
+    )
+    const voices = muted
+      ? []
+      : await Promise.all(
+          inputs.map(async (input, i) => {
+            const track = await input.getPrimaryAudioTrack()
+            if (track && !(await track.canDecode())) {
+              throw new Error(
+                `「${clips[i]!.name}」的音频编码（${track.codec ?? '未知'}）无法在本机解码`,
+              )
+            }
+            return track
+          }),
+        )
+    signal.throwIfAborted()
+    const first = tracks[0]
     if (!first) throw new Error('片段中没有画面')
     const { width, height } = outputSize(first.displayWidth, first.displayHeight)
 
-    const total = clips.reduce((n, c) => n + Math.max(1, Math.round((c.out - c.in) * FPS)), 0)
-    const length = clips.reduce((n, c) => n + c.out - c.in, 0)
-    const { output, video, ctx } = mp4Output(mb, width, height, total, write)
+    const length = clips.reduce((n, c) => n + (c.out - c.in), 0)
+    const total = Math.max(1, Math.round(length * FPS))
+    const select = (globalThis as TimelineHost).__QYWORK_TIMELINE_ENCODER__
+    const encoder = await select?.(width, height, FPS)
+    signal.throwIfAborted()
+    if (encoder === null)
+      throw new Error(`本机不支持 ${width}×${height}、${FPS} 帧/秒的 H.264 编码`)
+    const { output, video, ctx } = mp4Output(mb, width, height, total, write, encoder)
     const audio = muted
       ? null
-      : new mb.AudioBufferSource({ codec: 'aac', bitrate: mb.QUALITY_HIGH })
+      : new mb.AudioBufferSource({
+          codec: 'aac',
+          bitrate: encoder?.audioBitrate ?? mb.QUALITY_HIGH,
+        })
     // 编码器在开头输出预热包、在结尾补齐最后一包：按时长计算的包数再加 10% 与固定余量。
     const packets = Math.ceil(((length * RATE) / AAC_FRAME) * 1.1) + 64
     if (audio) output.addAudioTrack(audio, { maximumPacketCount: packets })
 
     try {
-      const voices = audio
-        ? await Promise.all(
-            inputs.map(async (input) => {
-              const track = await input.getPrimaryAudioTrack()
-              return track && (await track.canDecode()) ? track : null
-            }),
-          )
-        : []
       /** 声音已写入到成片的第几秒。 */
       let mixedTo = 0
       const mixUntil = async (t: number) => {
         while (audio && mixedTo < Math.min(t, length)) {
           const to = Math.min(mixedTo + WINDOW, length)
-          await audio.add(await mixWindow(mb, voices, clips, mixedTo, to, signal))
+          const buffer = await mixWindow(mb, voices, clips, mixedTo, to, signal)
+          signal.throwIfAborted()
+          await audio.add(buffer)
           mixedTo = to
         }
       }
       await output.start()
 
       let done = 0
+      let start = 0
       for (const [i, c] of clips.entries()) {
-        const track = tracks[i]
-        const frames = Math.max(1, Math.round((c.out - c.in) * FPS))
-        const times = Array.from({ length: frames }, (_, k) => c.in + k / FPS)
-        const sink = track
-          ? new mb.CanvasSink(track, { width, height, fit: 'contain', poolSize: 1 })
-          : null
-        const pictures = sink ? sink.canvasesAtTimestamps(times) : null
-        for (let k = 0; k < frames; k++) {
-          if (signal.aborted) throw aborted()
-          // 声音领先画面一段：写入该帧之前，先写入其所在段的声音。
+        // 按成片时间统一取整，逐段取整会使音画偏差随剪辑次数累积。
+        const end = start + (c.out - c.in)
+        const last = i === clips.length - 1 ? total : Math.round(end * FPS)
+        const times = Array.from(
+          { length: last - done },
+          (_, k) => c.in + Math.max(0, (done + k) / FPS - start),
+        )
+        start = end
+        if (!times.length) continue
+        const sink = new mb.CanvasSink(tracks[i]!, { width, height, fit: 'contain', poolSize: 1 })
+        for await (const picture of sink.canvasesAtTimestamps(times)) {
+          signal.throwIfAborted()
+          if (!picture) throw new Error(`「${c.name}」未能解码指定时刻的画面`)
           if (done / FPS >= mixedTo) await mixUntil(mixedTo + WINDOW)
-          const picture = pictures ? (await pictures.next()).value : null
           ctx.fillStyle = '#000'
           ctx.fillRect(0, 0, width, height)
-          if (picture) ctx.drawImage(picture.canvas, 0, 0)
+          ctx.drawImage(picture.canvas, 0, 0)
           await video.add(done / FPS, 1 / FPS)
           done++
           onProgress(done / total)
         }
-        await pictures?.return(undefined)
+        if (done !== last) throw new Error(`「${c.name}」的视频解码不完整`)
       }
       await mixUntil(length)
+      signal.throwIfAborted()
       await output.finalize()
+      signal.throwIfAborted()
     } catch (err) {
       await output.cancel().catch(() => {})
       throw err
     }
   } finally {
-    for (const input of inputs) input.dispose()
+    signal.removeEventListener('abort', dispose)
+    dispose()
   }
 }
 
@@ -150,6 +198,7 @@ export function mp4Output(
   height: number,
   frames: number,
   write: (bytes: Uint8Array<ArrayBuffer>, at: number) => Promise<void>,
+  encoder?: TimelineEncoder,
 ) {
   const canvas = new OffscreenCanvas(width, height)
   const ctx = canvas.getContext('2d')!
@@ -158,14 +207,19 @@ export function mp4Output(
     { chunked: true, chunkSize: CHUNK },
   )
   const output = new mb.Output({ format: new mb.Mp4OutputFormat({ fastStart: 'reserve' }), target })
-  const video = new mb.CanvasSource(canvas, { codec: 'avc', bitrate: mb.QUALITY_HIGH })
+  // 不指定完整编码串时，编码库会重新选择 High 档位。
+  const video = new mb.CanvasSource(canvas, {
+    codec: 'avc',
+    bitrate: encoder?.bitrate ?? mb.QUALITY_HIGH,
+    ...(encoder ? { fullCodecString: encoder.codec } : {}),
+  })
   output.addVideoTrack(video, { frameRate: FPS, maximumPacketCount: frames })
   return { output, video, ctx }
 }
 
 /**
  * 成片 `[from, to)` 区间的离线混音：每段视频在成片中的位置与该区间相交的部分，取对应的源音频排入。
- * `voices[i]` 为 `null` 的段（没有音轨或无法解码）为静音。
+ * `voices[i]` 为 `null` 的段没有音轨，按静音处理。
  */
 async function mixWindow(
   mb: typeof import('mediabunny'),

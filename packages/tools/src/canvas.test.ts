@@ -8,7 +8,7 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -28,6 +28,13 @@ import {
   emptyCanvas,
 } from '@qywork/core'
 import { CanvasPort } from './canvas/port.ts'
+import {
+  androidTimelineAvailable,
+  androidVideoDecoder,
+  desktopVideoDecoder,
+  TimelineExportPort,
+  VideoDecoderPort,
+} from './canvas/video.ts'
 import {
   cancelCanvasTool,
   captureCanvasFrameTool,
@@ -1008,6 +1015,35 @@ describe('canvas 工具', () => {
   })
 })
 
+async function inAndroidHost(
+  test: (home: string) => Promise<void>,
+  answer: (op: string, body: Record<string, unknown>, home: string) => Promise<Response>,
+) {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  const socket = process.env.QYWORK_HOST_SOCKET
+  const home = process.env.QYWORK_HOME
+  const fetch = globalThis.fetch
+  const dir = await mkdtemp(join(tmpdir(), 'qy-video-'))
+  try {
+    Object.defineProperty(process, 'platform', { value: 'android' })
+    process.env.QYWORK_HOST_SOCKET = join(dir, 'host.sock')
+    process.env.QYWORK_HOME = dir
+    globalThis.fetch = (async (url, init) => {
+      expect(url).toBe('http://host/video')
+      const body = JSON.parse(String(init?.body))
+      return answer(body.op, body, dir)
+    }) as typeof globalThis.fetch
+    await test(dir)
+  } finally {
+    globalThis.fetch = fetch
+    Object.defineProperty(process, 'platform', platform)
+    if (socket === undefined) delete process.env.QYWORK_HOST_SOCKET
+    else process.env.QYWORK_HOST_SOCKET = socket
+    if (home === undefined) delete process.env.QYWORK_HOME
+    else process.env.QYWORK_HOME = home
+  }
+}
+
 describe('export_timeline', () => {
   /** 两段片段的时间线「成片」（id tl）与一张生成卡「镜头」；导出后右侧多一张视频卡。 */
   const board = (exported: boolean): CanvasView => {
@@ -1049,6 +1085,32 @@ describe('export_timeline', () => {
     expect(out.message).toContain('已导出「成片」（2 段，共 7.5 秒）')
     expect(out.message).toContain('成片保存为 generated/成片.mp4')
     expect(out.fileChanges).toEqual([{ path: 'generated/成片.mp4', changeType: 'created' }])
+  })
+
+  test('安卓本机页面与解码器分别探测，未注入、能力丢失或页面未确认时不发起导出', async () => {
+    const { port } = fakePort(DONE)
+    port.read = async () => board(false)
+    port.exportTimeline = async () => ({ nodeId: 'out', path: 'generated/成片.mp4' })
+    const args = { path: 'board.canvas.json', node: '成片' }
+    let ready = false
+    await inAndroidHost(
+      async () => {
+        const c = ctx(port)
+        expect((await exportTimelineTool.fn(args, c)).status).toBe('failure')
+        const ports = new Ports([
+          provide(CanvasPort, port),
+          provide(TimelineExportPort, { available: androidTimelineAvailable }),
+        ])
+        const run = () => exportTimelineTool.fn(args, { ...c, port: ports.get })
+        expect((await run()).status).toBe('failure')
+        ready = true
+        expect((await run()).data?.path).toBe('generated/成片.mp4')
+        ready = false
+        expect((await run()).status).toBe('failure')
+        expect(await androidVideoDecoder()).toBeUndefined()
+      },
+      async (op) => new Response(op === 'timeline' && ready ? 'timeline' : ''),
+    )
   })
 
   test('不是时间线或名称不存在时不调用端口；端口报错时原文交给模型', async () => {
@@ -1125,13 +1187,17 @@ describe('capture_canvas_frame', () => {
     return { root, view: { path: PATH, doc: b.doc, states: {} } }
   }
 
-  function frameCtx(root: string, port: CanvasPort, office: OfficePort | null = OFFICE) {
+  const decoder = desktopVideoDecoder(OFFICE)
+
+  function frameCtx(root: string, port: CanvasPort, video: VideoDecoderPort | null = decoder) {
     return {
       ...ctx(port),
       workspaceRoot: root,
       state: openBatchBudget(new Map(), 100_000, 25_000),
-      port: new Ports([provide(CanvasPort, port), ...(office ? [provide(OfficePort, office)] : [])])
-        .get,
+      port: new Ports([
+        provide(CanvasPort, port),
+        ...(video ? [provide(VideoDecoderPort, video)] : []),
+      ]).get,
     }
   }
 
@@ -1154,7 +1220,7 @@ describe('capture_canvas_frame', () => {
     return { port, captures }
   }
 
-  test('有画布通道、Office 执行程序与视频解码库时才注册，需要写权限', () => {
+  test('只要求画布通道与视频解码器，文档端口不能替代解码器，需要写权限', () => {
     const has = (ports: Ports) => {
       const registry = new ToolRegistry()
       registerBuiltinTools(registry, ports)
@@ -1162,9 +1228,10 @@ describe('capture_canvas_frame', () => {
     }
     const canvas = provide(CanvasPort, fakePort(DONE).port)
     const office = provide(OfficePort, OFFICE)
-    const noDecoder = provide(OfficePort, { ...OFFICE, videoDecoder: false })
-    expect(has(new Ports([canvas, office]))).toBe(true)
-    expect(has(new Ports([canvas, noDecoder]))).toBe(false)
+    const video = provide(VideoDecoderPort, decoder)
+    expect(has(new Ports([canvas, video]))).toBe(true)
+    expect(has(new Ports([canvas, office]))).toBe(false)
+    expect(has(new Ports([video]))).toBe(false)
     expect(has(new Ports([canvas]))).toBe(false)
     expect(has(new Ports([office]))).toBe(false)
     expect(resolveAction(captureCanvasFrameTool, {}).kind).toBe('write')
@@ -1200,7 +1267,65 @@ describe('capture_canvas_frame', () => {
     expect(tail.message).toContain('5.96 秒处的一帧')
   })
 
-  test('不是视频卡、只有待取回版本、时刻不合法或没有 Office 执行程序时不取帧；解码失败时返回原因', async () => {
+  test('关闭文档功能不应禁用已提供的视频解码器', async () => {
+    const { root, view } = await board()
+    const { port, captures } = capturing(view)
+    const c = frameCtx(root, port)
+    c.port = new Ports([
+      provide(CanvasPort, port),
+      provide(VideoDecoderPort, decoder),
+      provide(OfficePort, { ...OFFICE, enabled: () => false }),
+    ]).get
+    const result = await captureCanvasFrameTool.fn({ path: PATH, node: 'id2', at: 1 }, c)
+    expect(result.status).toBe('success')
+    expect(captures.map((x) => x.label)).toEqual(['1s'])
+  })
+
+  test('安卓普通项目按次交接实体文件，解码失败不留交接副本或图片卡', async () => {
+    const { root, view } = await board()
+    const { port, captures } = capturing(view)
+    await inAndroidHost(
+      async (home) => {
+        const video = await androidVideoDecoder()
+        expect(video).toBeDefined()
+        const out = await captureCanvasFrameTool.fn(
+          { path: PATH, node: 'id2', at: 0 },
+          frameCtx(root, port, video!),
+        )
+        expect(out.message).toContain('本机无法解码')
+        expect(await readdir(join(home, 'tree-transfer'))).toEqual([])
+        expect(captures).toEqual([])
+      },
+      async (op, body, home) => {
+        if (op === 'probe') return new Response('frame')
+        expect(body.file).toMatch(/^[a-f0-9-]{36}$/)
+        expect(await readFile(join(home, 'tree-transfer', String(body.file)), 'utf8')).toBe('mp4')
+        return new Response('', { status: 422 })
+      },
+    )
+  })
+
+  test('解码完成时已经停止，迟到的帧不保存也不添加新卡', async () => {
+    const { root, view } = await board()
+    const { port, captures } = capturing(view)
+    const ac = new AbortController()
+    const c = frameCtx(root, port, {
+      async capture(...args) {
+        const frame = await decoder.capture(...args)
+        ac.abort()
+        return frame
+      },
+    })
+    const result = await captureCanvasFrameTool.fn(
+      { path: PATH, node: 'id2', at: 1 },
+      { ...c, signal: ac.signal },
+    )
+    expect(result.status).toBe('failure')
+    expect(ac.signal.aborted).toBe(true)
+    expect(captures).toEqual([])
+  })
+
+  test('不是视频卡、只有待取回版本、时刻不合法或没有解码器时不取帧；解码失败时返回原因', async () => {
     const { root, view } = await board()
     const { port, captures } = capturing(view)
     const c = frameCtx(root, port)
@@ -1215,9 +1340,7 @@ describe('capture_canvas_frame', () => {
     for (const at of [-1, '3', Number.NaN, null]) {
       expect(await run({ at })).toMatchObject({ errorKind: 'invalid_tool_arguments' })
     }
-    expect((await run({}, frameCtx(root, port, null))).message).toContain('没有 Office 执行程序')
-    const off = frameCtx(root, port, { ...OFFICE, enabled: () => false })
-    expect((await run({}, off)).message).toBe('Office 文档已关闭')
+    expect((await run({}, frameCtx(root, port, null))).message).toContain('没有可用的视频解码器')
     const broken = await run({ node: '坏视频' })
     expect(broken.status).toBe('failure')
     expect(broken.message).toContain('broken.mp4 无法打开')

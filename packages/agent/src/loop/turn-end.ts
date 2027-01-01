@@ -3,7 +3,7 @@
  * 可执行时的停机判定。
  */
 
-import { estimateContent } from '@qywork/ai'
+import { estimateContent } from '@qywork/ai/text'
 import type { AgentEvent } from '@qywork/core'
 import { envelopeHeadTokens, log, todoContinuation, todoReason } from '@qywork/core'
 import { DelegatePort } from '../ports/delegate.ts'

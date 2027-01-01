@@ -1,4 +1,8 @@
-import { definePort } from '@qywork/agent'
+import { definePort } from '@qywork/agent/loop'
+
+export { dominantEol, fromLf } from '../eol.ts'
+export { redactByShape } from '../secrets.ts'
+export { applyEdits } from './edits.ts'
 
 /**
  * 会话核对过的文件版本，供整份覆盖、全部替换与 Office 写入校验。

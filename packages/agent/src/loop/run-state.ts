@@ -16,7 +16,7 @@ import type {
   WireMessage,
   WireToolCall,
 } from '@qywork/ai'
-import { estimateMessages } from '@qywork/ai'
+import { estimateMessages } from '@qywork/ai/text'
 import type {
   AgentEvent,
   ContextBreakdown,
@@ -61,7 +61,7 @@ export interface LoopHost {
   openStream(
     run: RunState,
     req: ChatRequest,
-    files: AsyncDisposableStack,
+    files?: AsyncDisposableStack,
   ): Promise<{ stream: AsyncIterable<ProviderEvent>; media: ReadonlySet<string> }>
   buildRequest(run: RunState): ChatRequest
   /** 按 `buildRequest` 的同一装配估算消息部分，投影取 `project`（`CompactionRunInput.measure`）。 */

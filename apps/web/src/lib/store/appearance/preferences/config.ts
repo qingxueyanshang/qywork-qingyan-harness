@@ -36,7 +36,7 @@ function switches(features: DeviceFeatures) {
     ['browserEnabled', features.browser],
     ['desktopEnabled', features.desktop],
     ['desktopForeground', features.desktop],
-    ['officeEnabled', features.office],
+    ['officeEnabled', features.office || features.mobileOffice],
   ] as const
 }
 

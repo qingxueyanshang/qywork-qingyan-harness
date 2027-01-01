@@ -74,18 +74,23 @@ export function isApproved(
   return approvals[normalizeWorkspaceRoot(workspaceRoot)]?.[name] === specDigest(spec)
 }
 
-/** 记录本项目这些服务的当前内容已经确认。写入为「临时文件 + 改名」，中途失败时不留下不完整的文件。 */
+/** 记录项目服务的确认摘要。移除项目配置时传入 null，同时撤销该名称的确认。 */
 export async function approveMcpServers(
   workspaceRoot: string,
-  servers: Record<string, McpServerSpec>,
+  servers: Record<string, McpServerSpec | null>,
 ): Promise<void> {
   const path = approvalsPath()
   await withFileLocks([path], async () => {
     const { approvals } = await readApprovals()
     const root = normalizeWorkspaceRoot(workspaceRoot)
     const entry = { ...(approvals[root] ?? {}) }
-    for (const [name, spec] of Object.entries(servers)) entry[name] = specDigest(spec)
-    approvals[root] = entry
+    for (const [name, spec] of Object.entries(servers)) {
+      if (spec === null) delete entry[name]
+      else entry[name] = specDigest(spec)
+    }
+    if (Object.keys(entry).length) approvals[root] = entry
+    else if (approvals[root]) delete approvals[root]
+    else return
     await mkdir(dirname(path), { recursive: true })
     const temporary = `${path}.${crypto.randomUUID()}.tmp`
     try {

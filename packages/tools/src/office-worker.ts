@@ -160,7 +160,7 @@ export async function releaseMediaRun(ctx: WorkerScope): Promise<void> {
 /** 启动一次 worker 并读取 `response.json`；超时、取消或未取得结果时以 `cleanup` 处理残留的办公软件进程。 */
 export async function runWorker(
   ctx: WorkerScope,
-  port: OfficePort,
+  port: Pick<OfficePort, 'python' | 'worker'>,
   request: Record<string, unknown>,
   limit: WorkerLimit,
 ): Promise<WorkerRun> {
@@ -522,7 +522,7 @@ export interface VideoFrame {
  */
 export async function grabVideoFrame(
   ctx: ToolContext,
-  port: OfficePort,
+  port: Pick<OfficePort, 'python' | 'worker'>,
   abs: string,
   shown: string,
   at: number,

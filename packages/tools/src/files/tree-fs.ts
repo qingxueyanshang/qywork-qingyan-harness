@@ -1,5 +1,5 @@
 /** 安卓系统授权的项目目录。项目根是账本中的稳定标识；外部文件只由持有系统授权的宿主读写。 */
-import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { globalScopeRoot } from '@qywork/agent'
 
@@ -72,9 +72,27 @@ async function transfer(files: AsyncDisposableStack) {
 }
 
 /** 音视频适配器可延迟至流式请求中读取文件，临时文件由本次请求持有。 */
-async function stage(abs: string, files: AsyncDisposableStack, offset?: number, length?: number) {
+async function stage(
+  abs: string,
+  files: AsyncDisposableStack,
+  offset = 0,
+  length?: number,
+  expected?: Pick<TreeEntry, 'size' | 'mtimeMs'>,
+) {
   const { file, local } = await transfer(files)
   await request(abs, 'read', { file, offset, length })
+  // 交接期间可能撤权或更换原件。文件提供方未报告长度时，不能把零当作实际长度。
+  const staged = await lstat(local)
+  const source = await request<TreeEntry>(abs, 'stat')
+  const remaining = Math.max(0, source.size - offset)
+  if (
+    !staged.isFile() ||
+    source.kind !== 'file' ||
+    (expected && (source.size !== expected.size || source.mtimeMs !== expected.mtimeMs)) ||
+    (source.size > 0 && staged.size !== Math.min(remaining, length ?? remaining))
+  ) {
+    throw failure('ESTALE', '原文件已发生变化或读取不完整')
+  }
   return local
 }
 
@@ -83,9 +101,10 @@ async function withFile<T>(
   use: (file: string) => Promise<T>,
   offset?: number,
   length?: number,
+  expected?: Pick<TreeEntry, 'size' | 'mtimeMs'>,
 ): Promise<T> {
   await using files = new AsyncDisposableStack()
-  return await use(await stage(abs, files, offset, length))
+  return await use(await stage(abs, files, offset, length, expected))
 }
 
 async function makeDirectory(abs: string, recursive = false) {
@@ -116,12 +135,23 @@ export const treeFs = {
   list: (abs: string) => request<TreeEntry[]>(abs, 'list'),
   withFile,
   stage,
-  read: (abs: string, offset?: number, length?: number) =>
-    withFile(abs, (local) => readFile(local), offset, length),
-  async write(abs: string, content: string | Uint8Array, expected?: string) {
+  read: (
+    abs: string,
+    offset?: number,
+    length?: number,
+    expected?: Pick<TreeEntry, 'size' | 'mtimeMs'>,
+  ) => withFile(abs, (local) => readFile(local), offset, length, expected),
+  async write(
+    abs: string,
+    content: string | Uint8Array | AsyncIterable<Uint8Array>,
+    expected?: string,
+    signal?: AbortSignal,
+  ) {
     await using files = new AsyncDisposableStack()
     const { file, local } = await transfer(files)
-    await writeFile(local, content, { flag: 'wx', mode: 0o600 })
+    await writeFile(local, content, { flag: 'wx', mode: 0o600, signal })
+    // 提交之后必须等待原宿主的实际结果，不能用中止网络请求代替撤回写入。
+    signal?.throwIfAborted()
     await request(abs, 'write', { file, expected })
   },
   mkdir: makeDirectory,

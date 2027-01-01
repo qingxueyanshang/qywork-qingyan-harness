@@ -1,6 +1,7 @@
 /** 平台实扣按本地尝试编号归属。只有金额与结算方式均已确认的请求才可免查。 */
 import type { RunUsage } from '@qywork/core'
-import { readJson, type Store } from '../db.ts'
+import { readJson } from '../sqlite/json.ts'
+import type { Store } from '../sqlite/store.ts'
 
 export interface SavedCharge {
   micro: number

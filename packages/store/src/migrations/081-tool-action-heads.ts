@@ -1,4 +1,4 @@
-import type { Database } from 'bun:sqlite'
+import type { Database } from '../sqlite/driver.ts'
 import { type Migration, parsedObject } from './shared.ts'
 
 /** 迁移 81 每批处理的工具行数。每行解析并改写一次 payload，单批耗时主要在 JSON 解析。 */

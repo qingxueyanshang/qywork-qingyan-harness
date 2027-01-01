@@ -45,6 +45,8 @@ export interface OfficeHost {
   status(): OfficeStatus
   /** 本轮可用时返回端口，否则返回 `undefined`（不注册工具）。 */
   port(): OfficePort | undefined
+  /** 解码只依赖同一次探测得到的解释器、脚本和视频库，不读取文档启用开关。 */
+  decoder?(): Pick<OfficePort, 'python' | 'worker'> | undefined
 }
 
 /**
@@ -284,6 +286,14 @@ export function createOfficeHost(config: () => QyConfig): OfficeHost {
       return pending
     },
     status: () => ({ ...current, enabled: enabled() }),
+    decoder: () =>
+      current.videoDecoder &&
+      current.python &&
+      worker &&
+      !current.pythonTooOld &&
+      !current.archMismatch
+        ? { python: current.python, worker }
+        : undefined,
     port() {
       if (!enabled() || !current.available || !current.python || !worker || !current.apps) {
         return undefined

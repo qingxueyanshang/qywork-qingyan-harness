@@ -108,7 +108,7 @@ write_file 新建用 mode=create，不覆盖；重名时使用并告知回执中
  *
  * 文件交付规则仅提供给可写文件的会话。planning 由「工作方式」中的待办段落负责。
  */
-const CAPABILITY_LINES: { tool: string; with?: string; line: string }[] = [
+const CAPABILITY_LINES: { tool: string; with?: string; line: string; mobile?: string }[] = [
   {
     tool: 'write_file',
     line: '- 作品交付：用户要求制作完整作品时，将交付物写入工作区，在回复中用实际路径提供 Markdown 文件链接。「只返回一个完整的 SVG」等格式和数量要求按文件交付。用户只要求展示源码、提供代码示例或明确要求不写文件时，直接在对话中回答，源码用标明语言的围栏代码块完整展示。',
@@ -163,6 +163,8 @@ const CAPABILITY_LINES: { tool: string; with?: string; line: string }[] = [
   },
   {
     tool: 'browser_tabs',
+    mobile:
+      '- 内置浏览器：使用应用内的独立网页，不操作系统浏览器。登录或验证码由用户在原页完成；接管后停止操作，交还后重新观察。',
     line:
       '- 内置浏览器：browser_tabs、browser_navigate、browser_observe、browser_act、browser_wait、browser_upload 与 browser_download 操作应用内置的浏览器。' +
       '页面以页签显示在界面右侧面板中，用户可以查看并接手操作；登录状态保存在应用的浏览器配置中，后续会话持续有效。' +
@@ -198,10 +200,16 @@ const CAPABILITY_LINES: { tool: string; with?: string; line: string }[] = [
   },
   {
     tool: 'write_office',
-    line: '- Office 制作：制作、修改 Word / PPT / Excel 使用 write_office，不用 run_command 另行实现生成或导出流程。',
+    line: '- Office 制作：制作、修改 Word / PPT / Excel 使用 write_office。',
+  },
+  {
+    tool: 'write_office',
+    with: 'run_command',
+    line: '- Office 命令：不用 run_command 另行实现生成或导出流程。',
   },
   {
     tool: 'view_office',
+    mobile: '- Office 页面：用 view_office 检查 Word、PPT、Excel 页面，不支持查看 PDF。',
     line: '- Office 页面：交付前用 view_office 检查页面；查看 PDF 的扫描件、图表与版式也使用该工具。',
   },
   {
@@ -346,9 +354,10 @@ export function buildSystemPrompt(
   const caps = CAPABILITY_LINES.filter(
     (c) => toolNames.has(c.tool) && (c.with === undefined || toolNames.has(c.with)),
   ).map((c) => {
-    if (!deferredTools.has(c.tool) || noted.has(c.tool)) return c.line
+    const line = process.platform === 'android' && c.mobile ? c.mobile : c.line
+    if (!deferredTools.has(c.tool) || noted.has(c.tool)) return line
     noted.add(c.tool)
-    return `${c.line}（先用 load_tool 读定义。）`
+    return `${line}（先用 load_tool 读定义。）`
   })
   /*
    * 外部 schema 小于预算时直接注册，不存在 `load_tool`。此时同样需要解释输入区的
@@ -756,8 +765,12 @@ export function buildTailNotes(input: {
       input.tools.has('web_search') && '联网搜索',
       input.tools.has('edit_canvas') && '编辑画布',
       shell && '执行命令',
-      features.office && input.tools.has('write_office') && '制作 Office 文档',
-      features.browser && input.tools.has('browser_tabs') && '内置浏览器',
+      input.tools.has('run_python') && '隔离 Python（仅标准输入输出，无目录或网络访问）',
+      (features.office || features.mobileOffice) &&
+        input.tools.has('write_office') &&
+        '制作 Office 文档',
+      input.tools.has('browser_tabs') && '内置浏览器',
+      input.tools.has('read_git') && '只读 Git',
       features.desktop && input.tools.has('desktop_windows') && '电脑控制',
     ].filter(Boolean)
     if (available.length)

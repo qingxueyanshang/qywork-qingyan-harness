@@ -7,6 +7,51 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A10100000000000000000020 /* LocalBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000020; };
+		A10100000000000000000021 /* BrowserTab.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000021; };
+		A10100000000000000000022 /* BrowserPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000022; };
+		A10100000000000000000023 /* BrowserTransfer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000023; };
+		A10100000000000000000024 /* BrowserOrigin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000024; };
+		A10100000000000000000025 /* BrowserActivation.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000025; };
+		A10100000000000000000028 /* BrowserCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000028; };
+		A10100000000000000000019 /* fixture.html in Resources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000019; };
+		A10100000000000000000018 /* VideoCodec.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000018; };
+		A10100000000000000000001 /* Database.c in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000001; };
+		A10100000000000000000002 /* ProjectIO.c in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000002; };
+		A10100000000000000000003 /* ProjectFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000003; };
+		A10100000000000000000004 /* LocalEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000004; };
+		A10100000000000000000032 /* OfficeRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000032; };
+		A10100000000000000000033 /* OfficeFonts.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000033; };
+		A10100000000000000000034 /* OfficePageScript.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000034; };
+		A10100000000000000000035 /* GitDigest.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000035; };
+		A10100000000000000000037 /* LocalChat.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000037; };
+		A10100000000000000000038 /* LocalProjects.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000038; };
+		A10100000000000000000039 /* CanvasMedia.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000039; };
+		A10100000000000000000040 /* McpHTTP.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000040; };
+		A10100000000000000000043 /* LocalCanvasMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000043; };
+		A10100000000000000000044 /* LocalServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000044; };
+		A10100000000000000000045 /* CanvasJob.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000045; };
+		A10100000000000000000030 /* LocalAccount.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000030; };
+		A10100000000000000000036 /* BrowserRunTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000036; };
+		A10100000000000000000041 /* CanvasMediaTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000041; };
+		A10100000000000000000042 /* OfficeRendererTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000042; };
+		A10100000000000000000046 /* CanvasJobTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000046; };
+		A10100000000000000000031 /* LocalAccountTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000031; };
+		A10100000000000000000005 /* ModelTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000005; };
+		A10100000000000000000006 /* LocalActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000006; };
+		A10100000000000000000007 /* LocalConversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000007; };
+		A10100000000000000000008 /* Local.js in Resources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000008; };
+		A10100000000000000000009 /* Local.js.sha256 in Resources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000009; };
+		A10100000000000000000010 /* PhoneVoice.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000010; };
+		A10100000000000000000011 /* PhoneScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000011; };
+		A10100000000000000000012 /* PhoneSpeech.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000012; };
+		A10100000000000000000013 /* PhoneVoiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000013; };
+		A10100000000000000000014 /* ProjectFilesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000014; };
+		A10100000000000000000015 /* LocalEngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000015; };
+		A10100000000000000000016 /* LocalActionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000016; };
+		A10100000000000000000026 /* LocalBrowserTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000026; };
+		A10100000000000000000027 /* VideoCodecTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000027; };
+		A10100000000000000000017 /* JavaScriptCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = BEDBD9495BDFEFF4EFDA940E; };
 		04DEB2CB6E7CF0FF64A03906 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A74EF0F746706E0D64FFE3BE /* AppDelegate.swift */; };
 		143448555AEE4061F23C4FBB /* DownloadFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 748D76B79A7942FEB3FF21EB /* DownloadFile.swift */; };
 		27FA20C1A2063DF5AB7F5B36 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B2E9D222C8D03F10DCFA3D36 /* Foundation.framework */; };
@@ -37,6 +82,51 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		A10200000000000000000020 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalBrowser.swift; sourceTree = "<group>"; };
+		A10200000000000000000021 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserTab.swift; sourceTree = "<group>"; };
+		A10200000000000000000022 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserPanel.swift; sourceTree = "<group>"; };
+		A10200000000000000000023 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserTransfer.swift; sourceTree = "<group>"; };
+		A10200000000000000000024 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserOrigin.swift; sourceTree = "<group>"; };
+		A10200000000000000000025 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserActivation.swift; sourceTree = "<group>"; };
+		A10200000000000000000028 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserCheck.swift; sourceTree = DERIVED_FILE_DIR; };
+		A10200000000000000000019 = {isa = PBXFileReference; lastKnownFileType = text.html; name = fixture.html; path = "../../packages/server/src/browser/mobile/fixture.html"; sourceTree = SOURCE_ROOT; };
+		A10200000000000000000018 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoCodec.swift; sourceTree = "<group>"; };
+		A10200000000000000000000 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Storage.h; sourceTree = "<group>"; };
+		A10200000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Database.c; sourceTree = "<group>"; };
+		A10200000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = ProjectIO.c; sourceTree = "<group>"; };
+		A10200000000000000000003 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectFiles.swift; sourceTree = "<group>"; };
+		A10200000000000000000004 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalEngine.swift; sourceTree = "<group>"; };
+		A10200000000000000000032 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfficeRenderer.swift; sourceTree = "<group>"; };
+		A10200000000000000000033 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfficeFonts.swift; sourceTree = "<group>"; };
+		A10200000000000000000034 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfficePageScript.swift; sourceTree = DERIVED_FILE_DIR; };
+		A10200000000000000000035 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitDigest.swift; sourceTree = "<group>"; };
+		A10200000000000000000037 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalChat.swift; sourceTree = "<group>"; };
+		A10200000000000000000038 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalProjects.swift; sourceTree = "<group>"; };
+		A10200000000000000000039 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasMedia.swift; sourceTree = "<group>"; };
+		A10200000000000000000040 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = McpHTTP.swift; sourceTree = "<group>"; };
+		A10200000000000000000043 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalCanvasMenu.swift; sourceTree = "<group>"; };
+		A10200000000000000000044 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalServices.swift; sourceTree = "<group>"; };
+		A10200000000000000000045 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasJob.swift; sourceTree = "<group>"; };
+		A10200000000000000000030 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalAccount.swift; sourceTree = "<group>"; };
+		A10200000000000000000036 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserRunTests.swift; sourceTree = "<group>"; };
+		A10200000000000000000041 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasMediaTests.swift; sourceTree = "<group>"; };
+		A10200000000000000000042 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfficeRendererTests.swift; sourceTree = "<group>"; };
+		A10200000000000000000046 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasJobTests.swift; sourceTree = "<group>"; };
+		A10200000000000000000031 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalAccountTests.swift; sourceTree = "<group>"; };
+		A10200000000000000000005 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelTransport.swift; sourceTree = "<group>"; };
+		A10200000000000000000006 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalActions.swift; sourceTree = "<group>"; };
+		A10200000000000000000007 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalConversation.swift; sourceTree = "<group>"; };
+		A10200000000000000000008 = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = Local.js; sourceTree = DERIVED_FILE_DIR; };
+		A10200000000000000000009 = {isa = PBXFileReference; lastKnownFileType = text; path = Local.js.sha256; sourceTree = DERIVED_FILE_DIR; };
+		A10200000000000000000010 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneVoice.swift; sourceTree = "<group>"; };
+		A10200000000000000000011 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneScreen.swift; sourceTree = "<group>"; };
+		A10200000000000000000012 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneSpeech.swift; sourceTree = "<group>"; };
+		A10200000000000000000013 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneVoiceTests.swift; sourceTree = "<group>"; };
+		A10200000000000000000014 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectFilesTests.swift; sourceTree = "<group>"; };
+		A10200000000000000000015 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalEngineTests.swift; sourceTree = "<group>"; };
+		A10200000000000000000016 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalActionsTests.swift; sourceTree = "<group>"; };
+		A10200000000000000000026 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalBrowserTests.swift; sourceTree = "<group>"; };
+		A10200000000000000000027 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoCodecTests.swift; sourceTree = "<group>"; };
 		2154D65F1C09129E09978C82 /* ProbeTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ProbeTests.swift; sourceTree = "<group>"; };
 		380B117073826517E0067721 /* ProbeFiles.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ProbeFiles.swift; sourceTree = "<group>"; };
 		5FEFCAFD8BF7F72B8D4233DE /* WebKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WebKit.framework; path = System/Library/Frameworks/WebKit.framework; sourceTree = SDKROOT; };
@@ -74,12 +164,57 @@
 			files = (
 				4A60704A8222F1B8A735414A /* Foundation.framework in Frameworks */,
 				AC4A9CC6E376A3FFE3BE6E15 /* WebKit.framework in Frameworks */,
+				A10100000000000000000017 /* JavaScriptCore.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		A10300000000000000000002 /* Browser */ = {
+			isa = PBXGroup;
+			children = (
+				A10200000000000000000020,
+				A10200000000000000000021,
+				A10200000000000000000022,
+				A10200000000000000000023,
+				A10200000000000000000024,
+				A10200000000000000000025,
+				A10200000000000000000028,
+			);
+			path = Browser;
+			sourceTree = "<group>";
+		};
+		A10300000000000000000001 /* Local */ = {
+			isa = PBXGroup;
+			children = (
+				A10200000000000000000000,
+				A10200000000000000000001,
+				A10200000000000000000002,
+				A10200000000000000000003,
+				A10200000000000000000004,
+				A10200000000000000000032,
+				A10200000000000000000033,
+				A10200000000000000000034,
+				A10200000000000000000035,
+				A10200000000000000000037,
+				A10200000000000000000038,
+				A10200000000000000000039,
+				A10200000000000000000040,
+				A10200000000000000000043,
+				A10200000000000000000044,
+				A10200000000000000000045,
+				A10200000000000000000030,
+				A10200000000000000000005,
+				A10200000000000000000006,
+				A10200000000000000000007,
+				A10200000000000000000018,
+				A10200000000000000000008,
+				A10200000000000000000009,
+			);
+			path = Local;
+			sourceTree = "<group>";
+		};
 		180AF2EF3392046AE54C3E02 /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
@@ -94,6 +229,8 @@
 				FF9F92646620A26BC67EE03E /* Products */,
 				180AF2EF3392046AE54C3E02 /* Frameworks */,
 				C86030927C79353ED6D0AE13 /* Controller */,
+				A10300000000000000000001 /* Local */,
+				A10300000000000000000002 /* Browser */,
 				CDA7DC3FC82FB6DBC9696EA3 /* Probe */,
 				918850CF37E9374B6230D77C /* Tests */,
 			);
@@ -102,6 +239,18 @@
 		918850CF37E9374B6230D77C /* Tests */ = {
 			isa = PBXGroup;
 			children = (
+				A10200000000000000000013,
+				A10200000000000000000014,
+				A10200000000000000000036,
+				A10200000000000000000041,
+				A10200000000000000000042,
+				A10200000000000000000046,
+				A10200000000000000000031,
+				A10200000000000000000015,
+				A10200000000000000000016,
+				A10200000000000000000026,
+				A10200000000000000000027,
+				A10200000000000000000019,
 				2154D65F1C09129E09978C82 /* ProbeTests.swift */,
 				7E2726C840A1383C320B4102 /* RecoveryTests.swift */,
 				6DA9C100B3197807336D9824 /* WebKitTests.swift */,
@@ -124,6 +273,9 @@
 		C86030927C79353ED6D0AE13 /* Controller */ = {
 			isa = PBXGroup;
 			children = (
+				A10200000000000000000010,
+				A10200000000000000000011,
+				A10200000000000000000012,
 				A74EF0F746706E0D64FFE3BE /* AppDelegate.swift */,
 				748D76B79A7942FEB3FF21EB /* DownloadFile.swift */,
 				ECDF503CEADF75087BB57AE4 /* FileTransfers.swift */,
@@ -164,6 +316,7 @@
 			buildConfigurationList = 325F070A5604A06C1398ABAB /* Build configuration list for PBXNativeTarget "QyWork" */;
 			buildPhases = (
 				EC5E616558A8172F40703AF1 /* Read version from VERSION */,
+				A10400000000000000000001 /* Bundle shared runtime */,
 				411755F03EA89C4B5C46C172 /* Sources */,
 				98C6980FBF9F04202944F8AD /* Frameworks */,
 				2F72605B203D57F8CEB15E1A /* Resources */,
@@ -240,6 +393,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				9A6C2C7EC88082C527CC8B77 /* Assets.xcassets in Resources */,
+				A10100000000000000000008 /* Local.js in Resources */,
+				A10100000000000000000009 /* Local.js.sha256 in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -247,12 +402,59 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A10100000000000000000019 /* fixture.html in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
+		A10400000000000000000001 /* Bundle shared runtime */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = (
+				"$(SRCROOT)/build-local.ts",
+				"$(SRCROOT)/Local/entry.ts",
+				"$(SRCROOT)/Local/database.ts",
+				"$(SRCROOT)/Local/environment.ts",
+				"$(SRCROOT)/Local/native.ts",
+				"$(SRCROOT)/Local/browser.ts",
+				"$(SRCROOT)/Local/office.ts",
+				"$(SRCROOT)/Local/office-page.ts",
+				"$(SRCROOT)/Local/office-fonts.ts",
+				"$(SRCROOT)/Local/canvas.ts",
+				"$(SRCROOT)/Local/canvas/generation.ts",
+				"$(SRCROOT)/Local/canvas/jobs.ts",
+				"$(SRCROOT)/Local/canvas/request.ts",
+				"$(SRCROOT)/Local/project-tools.ts",
+				"$(SRCROOT)/Local/project-web.ts",
+				"$(SRCROOT)/Local/git.ts",
+				"$(SRCROOT)/Local/mcp.ts",
+				"$(SRCROOT)/../web/src/render/docx.ts",
+				"$(SRCROOT)/../web/src/render/pptx.ts",
+				"$(SRCROOT)/../web/src/render/xlsx.ts",
+				"$(SRCROOT)/../web/src/render/page.ts",
+				"$(SRCROOT)/../web/src/components/office/boundary.ts",
+				"$(SRCROOT)/../../VERSION",
+				"$(SRCROOT)/../../package.json",
+				"$(SRCROOT)/../../packages",
+				"$(SRCROOT)/../../node_modules",
+				"$(SRCROOT)/../../bun.lock",
+				"$(SRCROOT)/../../bunfig.toml",
+			);
+			name = "Bundle shared runtime";
+			outputPaths = (
+				"$(DERIVED_FILE_DIR)/Local.js",
+				"$(DERIVED_FILE_DIR)/Local.js.sha256",
+				"$(DERIVED_FILE_DIR)/BrowserCheck.swift",
+				"$(DERIVED_FILE_DIR)/OfficePageScript.swift",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -eu\nexport PATH=\"$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"\nexec bun \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_OUTPUT_FILE_0\" \"$SCRIPT_OUTPUT_FILE_2\" \"$SCRIPT_OUTPUT_FILE_3\"\n";
+		};
 		EC5E616558A8172F40703AF1 /* Read version from VERSION */ = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
@@ -283,6 +485,36 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A10100000000000000000001 /* Database.c in Sources */,
+				A10100000000000000000002 /* ProjectIO.c in Sources */,
+				A10100000000000000000003 /* ProjectFiles.swift in Sources */,
+				A10100000000000000000004 /* LocalEngine.swift in Sources */,
+				A10100000000000000000032 /* OfficeRenderer.swift in Sources */,
+				A10100000000000000000033 /* OfficeFonts.swift in Sources */,
+				A10100000000000000000034 /* OfficePageScript.swift in Sources */,
+				A10100000000000000000035 /* GitDigest.swift in Sources */,
+				A10100000000000000000037 /* LocalChat.swift in Sources */,
+				A10100000000000000000038 /* LocalProjects.swift in Sources */,
+				A10100000000000000000039 /* CanvasMedia.swift in Sources */,
+				A10100000000000000000040 /* McpHTTP.swift in Sources */,
+				A10100000000000000000043 /* LocalCanvasMenu.swift in Sources */,
+				A10100000000000000000044 /* LocalServices.swift in Sources */,
+				A10100000000000000000045 /* CanvasJob.swift in Sources */,
+				A10100000000000000000030 /* LocalAccount.swift in Sources */,
+				A10100000000000000000005 /* ModelTransport.swift in Sources */,
+				A10100000000000000000006 /* LocalActions.swift in Sources */,
+				A10100000000000000000007 /* LocalConversation.swift in Sources */,
+				A10100000000000000000018 /* VideoCodec.swift in Sources */,
+				A10100000000000000000020 /* LocalBrowser.swift in Sources */,
+				A10100000000000000000021 /* BrowserTab.swift in Sources */,
+				A10100000000000000000022 /* BrowserPanel.swift in Sources */,
+				A10100000000000000000023 /* BrowserTransfer.swift in Sources */,
+				A10100000000000000000024 /* BrowserOrigin.swift in Sources */,
+				A10100000000000000000025 /* BrowserActivation.swift in Sources */,
+				A10100000000000000000028 /* BrowserCheck.swift in Sources */,
+				A10100000000000000000010 /* PhoneVoice.swift in Sources */,
+				A10100000000000000000011 /* PhoneScreen.swift in Sources */,
+				A10100000000000000000012 /* PhoneSpeech.swift in Sources */,
 				04DEB2CB6E7CF0FF64A03906 /* AppDelegate.swift in Sources */,
 				143448555AEE4061F23C4FBB /* DownloadFile.swift in Sources */,
 				429511B437DAA44A2105F7C1 /* FileTransfers.swift in Sources */,
@@ -296,6 +528,17 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A10100000000000000000013 /* PhoneVoiceTests.swift in Sources */,
+				A10100000000000000000014 /* ProjectFilesTests.swift in Sources */,
+				A10100000000000000000036 /* BrowserRunTests.swift in Sources */,
+				A10100000000000000000041 /* CanvasMediaTests.swift in Sources */,
+				A10100000000000000000042 /* OfficeRendererTests.swift in Sources */,
+				A10100000000000000000046 /* CanvasJobTests.swift in Sources */,
+				A10100000000000000000031 /* LocalAccountTests.swift in Sources */,
+				A10100000000000000000015 /* LocalEngineTests.swift in Sources */,
+				A10100000000000000000016 /* LocalActionsTests.swift in Sources */,
+				A10100000000000000000026 /* LocalBrowserTests.swift in Sources */,
+				A10100000000000000000027 /* VideoCodecTests.swift in Sources */,
 				3E14D36F9B7F3D221C8D7737 /* ProbeFiles.swift in Sources */,
 				541EB5FE2017C652A3D9B7A3 /* RuntimeProbe.swift in Sources */,
 				2D3455A561B94F672BB411A5 /* ProbeTests.swift in Sources */,
@@ -324,6 +567,8 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				INFOPLIST_FILE = "$(DERIVED_FILE_DIR)/QyWork-Info.plist";
+				SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/Local/Storage.h";
+				OTHER_LDFLAGS = ("$(inherited)", "-lsqlite3", );
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -426,6 +671,8 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				INFOPLIST_FILE = "$(DERIVED_FILE_DIR)/QyWork-Info.plist";
+				SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/Local/Storage.h";
+				OTHER_LDFLAGS = ("$(inherited)", "-lsqlite3", );
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",

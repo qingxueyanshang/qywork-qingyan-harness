@@ -31,10 +31,11 @@ import { join, win32 } from 'node:path'
 import { log } from '@qywork/core'
 import {
   extractFace,
+  faceOffsets,
   isCffOutline,
   LANGUAGE_EN_US,
   localFamilyName,
-  readFaces,
+  readFaceDirectory,
   readFamilyNames,
   readHead,
   type TableRecord,
@@ -143,9 +144,7 @@ function fontRegistry(withValues: boolean): { values: string[]; stamp: string } 
 }
 
 /**
- * 建立索引时每个文件只读取开头这一段，从中解析合集头与全部表目录，再按表记录单独读取 `name` 与 `head`。
- * 实测 Windows 字体目录（164 个文件，2026-11-01）中表目录的最大结束位置为 1944 字节；
- * 表目录超出这一段的文件按无法解析处理。
+ * TTC 的后续表目录可能位于数十 MiB 的字形数据之后。按合集头提供的偏移分别读取，避免为索引载入全部字形。
  */
 const DIRECTORY_PROBE = 64 * 1024
 
@@ -204,14 +203,19 @@ function hostLanguage(): number {
   return uiLanguage
 }
 
-async function readFileFaces(path: string): Promise<IndexedFace[]> {
+export async function readFileFaces(path: string): Promise<IndexedFace[]> {
   const fh = await open(path, 'r')
   try {
     const { size } = await fh.stat()
-    const faces = readFaces(await readAt(fh, 0, Math.min(size, DIRECTORY_PROBE)), size)
+    const header = await readAt(fh, 0, Math.min(size, DIRECTORY_PROBE))
+    const offsets = faceOffsets(header)
     const table = (record: TableRecord) => readAt(fh, record.offset, record.length)
     const out: IndexedFace[] = []
-    for (const [index, face] of faces.entries()) {
+    for (const [index, offset] of offsets.entries()) {
+      if (offset > size - 12) throw new Error('表目录超出文件范围')
+      const directory =
+        offset === 0 ? header : await readAt(fh, offset, Math.min(size - offset, DIRECTORY_PROBE))
+      const face = readFaceDirectory(directory, size)
       const nameTable = await table(tableRecord(face, 'name'))
       const names = readFamilyNames(nameTable)
       const { bold, italic } = readHead(await table(tableRecord(face, 'head')))

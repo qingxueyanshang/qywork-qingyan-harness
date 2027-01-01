@@ -29,6 +29,7 @@ import {
   type SquareLocal,
   type SquareMetaByKind,
   type SquareNamedKind,
+  type SquarePublishSource,
 } from '@qywork/core'
 import {
   globalPluginsDir,
@@ -47,9 +48,22 @@ import { stageSnapshot } from './files.ts'
 /** 浏览与使用分开判定。未提供相应宿主功能时，不读取本机安装目录或配置。 */
 export function supportsSquareKind(kind: SquareKind): boolean {
   const features = deviceFeatures(process.platform)
-  if (kind === 'plugin' || kind === 'mcp') return features.extensions
+  if (!features.square) return false
+  if (kind === 'plugin') return features.extensions
+  if (kind === 'mcp') return features.mcpHttp && features.mcpStdio
   if (kind === 'pet') return features.pet
   return true
+}
+
+/** 广场快照含有本机资源时，预检、界面和会话发布都在读取来源前判定。 */
+export function canPublish(source: SquarePublishSource, remote: boolean): boolean {
+  if (!supportsSquareKind(source.kind)) return false
+  if (source.kind === 'pet') return !remote
+  return (
+    source.kind !== 'work' ||
+    !/\.pptx$/i.test(source.path) ||
+    deviceFeatures(process.platform).office
+  )
 }
 
 export type InstallableKind = Exclude<SquareKind, 'work'>

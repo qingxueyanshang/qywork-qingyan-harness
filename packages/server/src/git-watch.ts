@@ -109,11 +109,14 @@ export function createGitWatch(store: Store, bus: EventBus, config: QyConfig): G
   }
 
   const retarget = () => {
-    if (!deviceFeatures(process.platform).git) return
+    const features = deviceFeatures(process.platform)
+    if (!features.git && !features.gitRead) return
     const recent = mostRecentWorkspace(store)
-    if (!recent || recent.rootPath === root) return
+    if (!recent || (features.git && recent.rootPath === root)) return
     root = recent.rootPath
     workspaceId = recent.id
+    // 授权文件夹只有宿主可访问，重新进入项目和握手时读取当前分支，不监听内部标识路径。
+    if (!features.git) return announce()
     inner?.close()
     inner = null
     stopPolling()

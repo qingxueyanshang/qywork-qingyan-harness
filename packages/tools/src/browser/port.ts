@@ -1,4 +1,4 @@
-import { definePort } from '@qywork/agent'
+import { definePort } from '@qywork/agent/loop'
 
 export interface BrowserTabInfo {
   tabId: string
@@ -107,6 +107,8 @@ export interface BrowserObservation {
    * 重新观察即可取得，不要据此推断该帧为空。
    */
   framesPending?: string[]
+  /** 宿主无法读取的帧，不表示帧为空或正在加载。 */
+  unavailableFrames?: string[]
   /** 主文档没有打开的原因。省略表示网页已打开。 */
   loadFailure?: BrowserLoadFailure
   /** 按需截图，仅在 `screenshot` 为真时产生。 */
@@ -267,9 +269,9 @@ export interface BrowserActivity {
   /** 主文档已更换（跳转、刷新）。动作之后未取得观察时省略：无法判定。 */
   navigated?: boolean
   /** 动作开始之后页面发出的网络请求数，各类型均计入，含 WebSocket 发送的帧。 */
-  requests: number
-  /** 动作开始之后 DOM 有变化。探针失效而无法判定时为 true。 */
-  domChanged: boolean
+  requests?: number
+  /** 动作开始之后 DOM 有变化。未测量时省略。 */
+  domChanged?: boolean
   /** 本次动作期间页面打开、归属本会话的新标签页。 */
   opened?: BrowserTabInfo[]
   /** 本次动作期间被宿主拦截的下载（未经 `browser_download` 授权）。 */
@@ -329,6 +331,8 @@ export interface BrowserRefusal {
     | 'credential_path'
     | 'stale_ref'
     | 'target_blocked'
+    | 'unsupported'
+    | 'browser_login_required'
   executed: false
 }
 
@@ -341,7 +345,7 @@ export type LocalFileCheck = (url: string) => Promise<string | null>
 /**
  * 内置浏览器端口：本机原生浏览器资源的窄接口。
  *
- * **为什么是端口。** 真实浏览器由桌面外壳持有，服务端经宿主连接操作它，而桌面外壳与宿主连接
+ * **为什么是端口。** 真实浏览器由执行设备的原生宿主持有，原生实现与宿主连接
  * 在依赖图上均**高于** tools。因此接口定义在 tools，实现由装配方注入。
  *
  * **不注入即无此能力。** 没有原生宿主连接时装配方不注入，浏览器工具在 `requires` 中声明本端口，
@@ -354,8 +358,8 @@ export type LocalFileCheck = (url: string) => Promise<string | null>
  */
 export interface BrowserPort {
   /**
-   * 设置本次执行中页面读取本机文件（file 协议）的裁决。浏览器工具在每次调用其他方法之前，按本次调用的
-   * 读取范围设置一次；未设置时一律拒绝。
+   * 浏览器工具调用前设置本次读取范围和取消信号；未提供读取范围时拒绝本机文件。
+   * 手机宿主禁止页面直接加载 file 地址，交付上传文件之前按此范围再次核对。
    *
    * 裁决作用于两处，结论相同：
    * - 已控制的页发出的每个 file 请求（顶层导航、框架导航与子资源），拒绝的请求以「拒绝访问」失败；
@@ -363,7 +367,7 @@ export interface BrowserPort {
    *   两次执行之间、用户接管之前）加载的内容未经裁决，其中有拒绝的文件时本次读取被拒绝
    *   （`credential_path`），重新加载该页即按裁决加载。
    */
-  localFiles(check: LocalFileCheck): void
+  localFiles(check: LocalFileCheck, signal?: AbortSignal): void
   /** 本工作区、本会话的可见页，包括用户手动打开的页。 */
   tabs(): Promise<BrowserTabInfo[]>
   /**

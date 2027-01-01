@@ -1,4 +1,4 @@
-import type { Database } from 'bun:sqlite'
+import type { Database } from '../sqlite/driver.ts'
 import { type Migration, parsedObject } from './shared.ts'
 
 /**

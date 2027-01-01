@@ -29,6 +29,7 @@ import type { ApiRequestDeps } from '../api/types.ts'
 import { CanvasService } from '../canvas/service.ts'
 import { CloudAccount } from '../cloud/account.ts'
 import { squareDir } from './files.ts'
+import { squarePort } from './port.ts'
 
 const enc = (s: string) => new TextEncoder().encode(s)
 const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex')
@@ -530,6 +531,12 @@ test('安卓浏览插件与 MCP，按云端详情拒绝原生安装、卸载和�
   const platform = process.platform
   try {
     Object.defineProperty(process, 'platform', { value: 'android' })
+    const session = squarePort({
+      account: deps.cloud!,
+      workspaceRoot,
+      config: deps.config,
+      office: undefined,
+    })
     const plugin = publish(
       'sq_native',
       'plugin',
@@ -547,10 +554,24 @@ test('安卓浏览插件与 MCP，按云端详情拒绝原生安装、卸载和�
       },
     )
     publish('sq_process', 'mcp', { name: 'example', server: { command: 'demo' } }, {})
+    const anim = { frames: ['pet.png'], fps: 4 }
+    publish(
+      'sq_mobile_pet',
+      'pet',
+      {},
+      {
+        'pet.json': JSON.stringify({
+          name: '示例',
+          size: 96,
+          states: { desktop: anim, failed: anim, working: anim, done: anim, idle: anim },
+        }),
+        'pet.png': PNG,
+      },
+    )
     const preview = await call(`/api/square/files/${plugin.files[0]!.hash}`)
     expect(await preview.text()).toContain('native.example')
     const before = fileRanges.length
-    for (const id of ['sq_native', 'sq_process']) {
+    for (const id of ['sq_native', 'sq_process', 'sq_mobile_pet']) {
       const detail = await call(`/api/square/items/${id}`)
       expect(await detail.json()).toMatchObject({ id, installed: false })
       const request = { method: 'POST', body: JSON.stringify({ id, kind: 'skill' }) }
@@ -567,12 +588,17 @@ test('安卓浏览插件与 MCP，按云端详情拒绝原生安装、卸载和�
       { kind: 'mcp', name: 'example' },
       { kind: 'pet', id: 'sample' },
       { kind: 'work', path: 'slides.PPTX' },
-    ]) {
+    ] as const) {
       expect(
         (await call('/api/square/inspect', { method: 'POST', body: JSON.stringify({ source }) }))
           .status,
       ).toBe(403)
       expect((await publishLocal({ source, title: '示例' })).status).toBe(403)
+      expect(uploaded).toBeNull()
+      expect(await session.publish({ source, title: '测试', summary: '' })).toMatchObject({
+        ok: false,
+        error: '当前设备不支持此操作',
+      })
       expect(uploaded).toBeNull()
     }
     publish(
@@ -589,8 +615,36 @@ test('安卓浏览插件与 MCP，按云端详情拒绝原生安装、卸载和�
     const image = await publishLocal({ title: '示例', source: { kind: 'work', path: '作品.png' } })
     expect(image.status).toBe(200)
     expect(uploaded!.manifest).toMatchObject({ kind: 'work', title: '示例' })
+    const result = await session.publish({
+      title: '会话发布',
+      summary: '',
+      source: { kind: 'work', path: '作品.png' },
+    })
+    expect(result.ok).toBe(true)
+    expect(uploaded!.manifest).toMatchObject({ kind: 'work', title: '会话发布' })
+    expect(uploaded!.files.get('image.png')).toEqual(PNG)
   } finally {
     Object.defineProperty(process, 'platform', { value: platform })
+  }
+})
+
+test('安卓广场按原文件名预检并打包，百分号文件名不指向其他文件或演示文稿', async () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  const chosen = 'photo%20test.png'
+  const pending = { kind: 'work', path: chosen }
+  const inspect = (source: object) =>
+    call('/api/square/inspect', { method: 'POST', body: JSON.stringify({ source }) })
+  try {
+    Object.defineProperty(process, 'platform', { value: 'android' })
+    await writeFile(join(workspaceRoot, chosen), PNG)
+    await writeFile(join(workspaceRoot, 'photo test.png'), grayPng(2, 2))
+    await writeFile(join(workspaceRoot, 'demo.pptx'), '占位')
+    expect((await inspect({ kind: 'work', path: 'demo%2epptx' })).status).not.toBe(200)
+    expect(await (await inspect(pending)).json()).toMatchObject({ bytes: PNG.length })
+    expect((await publishLocal({ source: pending, title: '示例' })).status).toBe(200)
+    expect(uploaded!.files.get('image.png')).toEqual(PNG)
+  } finally {
+    Object.defineProperty(process, 'platform', platform)
   }
 })
 
@@ -611,6 +665,9 @@ test('授权目录的广场预检和发布读取系统原件，不采用私有�
     ['demo.canvas.json', enc(doc)],
   ])
   const reads: string[] = []
+  let changing = false
+  let mtimeMs = 1
+  const folders = new Set(['', '条目 sq_tree'])
   try {
     Object.defineProperty(process, 'platform', { value: 'android' })
     process.env.QYWORK_HOST_SOCKET = 'square-test'
@@ -621,11 +678,24 @@ test('授权目录的广场预检和发布读取系统原件，不采用私有�
       if (url !== 'http://host/tree') return fetch(url, init)
       const req = JSON.parse(String(init?.body))
       expect(req.id).toBe(id)
+      if (req.op === 'mkdir') {
+        if (folders.has(req.path)) return Response.json({ code: 'EEXIST' }, { status: 409 })
+        folders.add(req.path)
+        return Response.json({})
+      }
+      if (req.op === 'write') {
+        if (files.has(req.path)) return Response.json({ code: 'EEXIST' }, { status: 409 })
+        files.set(req.path, new Uint8Array(await readFile(join(transfer, req.file))))
+        return Response.json({})
+      }
+      if (req.op === 'stat' && folders.has(req.path))
+        return Response.json({ kind: 'dir', name: req.path, size: 0, mtimeMs: 1 })
       const bytes = files.get(req.path)
       if (!bytes) return Response.json({ code: 'ENOENT' }, { status: 404 })
       if (req.op === 'stat')
-        return Response.json({ kind: 'file', name: req.path, size: bytes.length, mtimeMs: 1 })
+        return Response.json({ kind: 'file', name: req.path, size: bytes.length, mtimeMs })
       expect(req.op).toBe('read')
+      if (changing) mtimeMs++
       expect(req.file).toMatch(/^[a-f0-9-]{36}$/)
       reads.push(req.path)
       await writeFile(join(transfer, req.file), bytes, { flag: 'wx' })
@@ -651,6 +721,26 @@ test('授权目录的广场预检和发布读取系统原件，不采用私有�
       expect(uploaded!.files.get(uploadedPath)).toEqual(PNG)
       expect(await readdir(transfer)).toEqual([])
     }
+    publish(
+      'sq_tree',
+      'canvas',
+      {},
+      { 'canvas.json': doc, 'files/photo.png': PNG, 'cover.png': PNG },
+    )
+    const imported = await install('sq_tree')
+    expect(imported.status).toBe(200)
+    const path = '条目 sq_tree-2/条目 sq_tree.canvas.json'
+    expect(imported.body.canvas).toBe(path)
+    const saved = parseCanvas(new TextDecoder().decode(files.get(path)))
+    expect(saved.ok && saved.doc.nodes[0]).toMatchObject({ path: '条目 sq_tree-2/photo.png' })
+    expect(files.get('条目 sq_tree-2/photo.png')).toEqual(PNG)
+    expect(await readdir(deps.workspaceRoot)).toEqual(['photo.png'])
+    changing = true
+    const stale = await publishLocal({ title: '示例', source: { kind: 'work', path: 'photo.png' } })
+    expect(stale.status).not.toBe(200)
+    expect(stale.body.message).toContain('原文件已发生变化')
+    expect(uploaded).toBeNull()
+    expect(await readdir(transfer)).toEqual([])
   } finally {
     deps.workspaceRoot = previous
     globalThis.fetch = fetch

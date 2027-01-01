@@ -55,14 +55,20 @@ async function destination(name: string): Promise<WritableStream<Uint8Array> | n
 
 /** 隧道移除 Content-Length，提交前以选择时的文件记录核对接收长度。 */
 async function save(name: string, path: string, expected: number | undefined) {
-  const output = await destination(name)
-  if (output === null) return
   const controller = new AbortController()
+  let output: WritableStream<Uint8Array> | null | undefined
   const cancel = () => controller.abort()
   window.addEventListener('pagehide', cancel)
   try {
+    output = await destination(name)
+    if (output === null) return
+    if (controller.signal.aborted) return await output?.abort()
     if (switchingDevice()) throw new Error('正在切换设备')
-    const response = await client.raw(path, { signal: controller.signal, redirect: 'error' })
+    const response = await client.raw(path, {
+      signal: controller.signal,
+      redirect: 'error',
+      cache: 'no-store',
+    })
     if (!response.ok)
       throw new ApiError(response.status, path, await response.text().catch(() => ''))
     if (!response.body) throw new Error('未收到文件内容')
@@ -84,7 +90,9 @@ async function save(name: string, path: string, expected: number | undefined) {
       await stream.pipeTo(output, { signal: controller.signal })
       return
     }
-    const url = URL.createObjectURL(await new Response(stream).blob())
+    const blob = await new Response(stream).blob()
+    controller.signal.throwIfAborted()
+    const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
     link.download = name
@@ -111,6 +119,6 @@ export async function saveAttachment(file: Source, conversation: string | null) 
 export async function saveProduct(file: Source & { mtime: number }) {
   const ws = workspace()?.id
   if (!ws || switchingDevice()) return
-  const path = `${rawFilePath(file.path, file.mtime)}&ws=${encodeURIComponent(ws)}`
+  const path = `${rawFilePath(file.path, file.mtime)}&ws=${encodeURIComponent(ws)}&download=1`
   await save(baseNameOf(file.name), path, file.size)
 }

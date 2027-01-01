@@ -9,6 +9,7 @@
 
 import type { ToolContext, ToolOutcome, ToolSpec } from '@qywork/agent'
 import {
+  deviceFeatures,
   SQUARE_KIND_LABEL,
   SQUARE_KINDS,
   SQUARE_LIMITS,
@@ -17,6 +18,7 @@ import {
   type SquareMineItem,
   type SquarePublishSource,
 } from '@qywork/core'
+import { treeFs } from '../files/tree-fs.ts'
 import { OfficePort } from '../office/port.ts'
 import { grabVideoFrame } from '../office-worker.ts'
 import { resolveInWorkspace, rootsOf } from '../paths.ts'
@@ -33,6 +35,16 @@ const failure = (message: string, errorKind?: string): ToolOutcome => ({
 })
 
 const VIDEO = /\.(mp4|webm)$/i
+
+function publishKinds() {
+  const features = deviceFeatures(process.platform)
+  return SQUARE_KINDS.filter((kind) => {
+    if (kind === 'plugin') return features.extensions
+    if (kind === 'mcp') return features.mcpHttp && features.mcpStdio
+    if (kind === 'pet') return features.pet
+    return true
+  })
+}
 
 /** 由类型与对象组成发布来源；对象缺失或未找到时返回原因。 */
 async function sourceOf(
@@ -67,7 +79,13 @@ async function sourceOf(
 
 /** 工作区中的封面图片；超过图片的上限时返回原因。 */
 async function readCover(ctx: ToolContext, path: string): Promise<Uint8Array | string> {
-  const abs = await resolveInWorkspace(rootsOf(ctx), path, { mustExist: true })
+  const abs = await resolveInWorkspace(rootsOf(ctx), path, { mustExist: true, literal: true })
+  if (treeFs.owns(abs)) {
+    const info = await treeFs.stat(abs)
+    if (info.size > SQUARE_LIMITS.image) return `${path} 超过图片的大小上限`
+    const bytes = await treeFs.read(abs, 0, undefined, info)
+    return bytes.byteLength > SQUARE_LIMITS.image ? `${path} 超过图片的大小上限` : bytes
+  }
   const file = Bun.file(abs)
   if (file.size > SQUARE_LIMITS.image) return `${path} 超过图片的大小上限`
   return new Uint8Array(await file.arrayBuffer())
@@ -82,7 +100,7 @@ async function firstFrame(ctx: ToolContext, path: string): Promise<Uint8Array | 
       'invalid_tool_arguments',
     )
   }
-  const abs = await resolveInWorkspace(rootsOf(ctx), path, { mustExist: true })
+  const abs = await resolveInWorkspace(rootsOf(ctx), path, { mustExist: true, literal: true })
   const frame = await grabVideoFrame(ctx, office, abs, path, 0)
   return 'status' in frame ? frame : frame.png
 }
@@ -97,7 +115,13 @@ async function publish(
   if (!(SQUARE_KINDS as readonly unknown[]).includes(kind)) {
     return failure('发布需要合法的 kind', 'invalid_tool_arguments')
   }
-  const source = await sourceOf(kind as SquareKind, text(args.target), text(args.prompt), ctx)
+  const target = text(args.target)
+  if (
+    !publishKinds().includes(kind as SquareKind) ||
+    (kind === 'work' && /\.pptx$/i.test(target ?? '') && !deviceFeatures(process.platform).office)
+  )
+    return failure('当前设备不支持此操作', 'invalid_tool_arguments')
+  const source = await sourceOf(kind as SquareKind, target, text(args.prompt), ctx)
   if (typeof source === 'string') return failure(source, 'invalid_tool_arguments')
   const coverPath = text(args.cover)
   let cover: Uint8Array | undefined
@@ -111,6 +135,7 @@ async function publish(
     cover = frame
   }
   const itemId = text(args.item_id)
+  ctx.signal.throwIfAborted()
   const result = await port.publish({
     title: typeof args.title === 'string' ? args.title : '',
     summary: typeof args.summary === 'string' ? args.summary : '',
@@ -169,23 +194,35 @@ const VERBS = { publish: '发布', list: '列出', remove: '下架' } as const
 export const squareTool: ToolSpec = {
   name: 'square',
   deferred: { brief: '在创作广场发布本机内容，或列出、下架本人发布的条目' },
-  description:
-    '以用户登录的账号管理创作广场中本人的条目。' +
-    'action=publish 发布本机内容，发布的版本经审核后上架，返回条目 id。' +
-    'target 按 kind 填写：work 与 canvas 为工作区中的文件路径（作品为图片、mp4 或 webm 视频、PPTX），' +
-    'plugin 为已安装插件的 id，skill 为项目技能或全局技能的名称，mcp 为 MCP 服务的名称，pet 为宠物 id，' +
-    'skin 不填写（发布当前皮肤）。' +
-    'cover 为封面图片的工作区路径：work 与 canvas 可用于设置自定义封面（视频作品不填写时截取首帧）；' +
-    'plugin、skill 与 mcp 的封面是创作广场列表中的图标；pet 与 skin 的封面取自内容，不使用 cover。' +
-    'item_id 给出时发布该条目的新版本，类型须与条目相同；条目有待审核的版本时，新版本在该版本审核通过或驳回之后才能发布，' +
-    '审核由创作广场的管理员进行，没有固定时间。' +
-    'action=list 列出本人发布的条目：id、类型、标题、最新版本与审核状态，与发布记录相同。' +
-    'action=remove 下架 item_id 指定的条目，下架后不再出现在创作广场与发布记录中。',
+  get description() {
+    const kinds = publishKinds()
+    return (
+      '以用户登录的账号管理创作广场中本人的条目。' +
+      'action=publish 发布本机内容，发布的版本经审核后上架，返回条目 id。' +
+      `target 按 kind 填写：work 与 canvas 为工作区中的文件路径（作品为图片、mp4 或 webm 视频${deviceFeatures(process.platform).office ? '、PPTX' : ''}），` +
+      (kinds.includes('plugin') ? 'plugin 为已安装插件的 id，' : '') +
+      (kinds.includes('mcp') ? 'mcp 为 MCP 服务的名称，' : '') +
+      (kinds.includes('pet') ? 'pet 为宠物 id，' : '') +
+      'skill 为项目技能或全局技能的名称，skin 不填写（发布当前皮肤）。' +
+      'cover 为封面图片的工作区路径：work 与 canvas 使用自定义封面，视频作品没有解码器时须提供封面。' +
+      `可用作列表图标的类型：${kinds.filter((k) => k === 'plugin' || k === 'mcp' || k === 'skill').join('、')}。` +
+      'item_id 给出时发布该条目的新版本，类型须与条目相同；条目有待审核的版本时，新版本在该版本审核通过或驳回之后才能发布，' +
+      '审核由创作广场的管理员进行，没有固定时间。' +
+      'action=list 列出本人发布的条目：id、类型、标题、最新版本与审核状态，与发布记录相同。' +
+      'action=remove 下架 item_id 指定的条目，下架后不再出现在创作广场与发布记录中。'
+    )
+  },
   parameters: {
     type: 'object',
     properties: {
       action: { type: 'string', enum: [...ACTION_NAMES] },
-      kind: { type: 'string', enum: [...SQUARE_KINDS], description: '发布的类型，publish 时必填' },
+      kind: {
+        type: 'string',
+        get enum() {
+          return publishKinds()
+        },
+        description: '发布的类型，publish 时必填',
+      },
       target: { type: 'string', description: '发布的对象，按 kind 填写，skin 不填写' },
       title: {
         type: 'string',

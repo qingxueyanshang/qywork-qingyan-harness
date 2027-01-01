@@ -15,6 +15,7 @@ import {
   readHashes,
   writeFileTool,
 } from '../files.ts'
+import { MobileOfficePort } from '../office/port.ts'
 import {
   PathEscapeError,
   PathNotFoundError,
@@ -36,6 +37,7 @@ interface Fixture {
   revoked: boolean
   revokeOn?: 'list' | 'read'
   beforeWrite?: (path: string) => Promise<void>
+  afterRead?: (local: string) => Promise<void>
 }
 
 const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
@@ -113,6 +115,7 @@ async function fixture(run: (f: Fixture) => Promise<void>) {
           await writeFile(file, bytes.subarray(offset, offset + (req.length ?? bytes.length)), {
             flag: 'wx',
           })
+          await f.afterRead?.(file)
         } else if (req.op === 'write') {
           await f.beforeWrite?.(abs)
           const bytes = await readFile(file)
@@ -189,6 +192,57 @@ test('撤权后解析现有文件与新文件均失败，不改用私有同名�
     await expect(globTool.fn({ pattern: '**/*' }, f.ctx)).rejects.toThrow('EACCES')
     await expect(grepTool.fn({ pattern: '文件' }, f.ctx)).rejects.toThrow('EACCES')
     expect(await readdir(root)).toEqual(['a.md'])
+  })
+})
+
+test('授权文件交接完成前撤权或交接内容截断时不向使用方交付临时路径', async () => {
+  await fixture(async (f) => {
+    const abs = join(f.ctx.workspaceRoot, '批号.txt')
+    await writeFile(join(f.original, '批号.txt'), '原件批号')
+    const received: string[] = []
+    const consume = () =>
+      treeFs.withFile(abs, async (local) => received.push(await readFile(local, 'utf8')))
+    f.afterRead = async () => {
+      f.revoked = true
+    }
+    await expect(consume()).rejects.toMatchObject({ code: 'EACCES' })
+    f.revoked = false
+    f.afterRead = (file) => writeFile(file, '原件')
+    await expect(consume()).rejects.toMatchObject({ code: 'ESTALE' })
+    expect(received).toEqual([])
+    delete f.afterRead
+    await consume()
+    expect(received).toEqual(['原件批号'])
+  })
+})
+
+test('原件读取中取消，不返回已取消的内容或登记覆盖权限', async () => {
+  await fixture(async (f) => {
+    const controller = new AbortController()
+    const path = '批号.txt'
+    await writeFile(join(f.original, path), '甲')
+    f.afterRead = async () => controller.abort()
+    await expect(
+      readFileTool.fn({ path }, { ...f.ctx, signal: controller.signal }),
+    ).rejects.toThrow()
+    expect(readHashes(f.ctx).get(join(f.ctx.workspaceRoot, path))).toBeNull()
+  })
+})
+
+test('外部改动替换了同长度的无效字节，不能按相同的解码结果覆盖原件', async () => {
+  await fixture(async ({ ctx, original }) => {
+    const path = '批号.txt'
+    const file = join(original, path)
+    const before = Buffer.from([97, 255])
+    const changed = Buffer.from([97, 254])
+    await writeFile(file, before)
+    expect((await readFileTool.fn({ path }, ctx)).data?.content).toBe('1\ta�')
+    await writeFile(file, changed)
+    const out = await writeFileTool.fn({ path, mode: 'overwrite', content: '错误覆盖' }, ctx)
+    expect(out.errorKind).toBe('stale_write')
+    expect(await readFile(file)).toEqual(changed)
+    expect(readHashes(ctx).get(join(ctx.workspaceRoot, path))).toBe(sha(before))
+    expect(await fileVersionHash(join(ctx.workspaceRoot, path))).toBe(sha(changed))
   })
 })
 
@@ -319,6 +373,21 @@ test('同一文件的并发局部编辑串行写入；宿主复核失败时保�
   })
 })
 
+test('移动文档仅在端口已启用且支持原件格式时提示 read_office', async () => {
+  await fixture(async ({ ctx, original }) => {
+    for (const path of ['表格.xlsx', '报告.docx', '幻灯片.pptx', '模板.dotx']) {
+      await writeFile(join(original, path), Buffer.from([80, 75, 0, 1]))
+      for (const enabled of [true, false]) {
+        const port = ((key: unknown) =>
+          key === MobileOfficePort ? { enabled: () => enabled } : null) as ToolContext['port']
+        const out = await readFileTool.fn({ path }, { ...ctx, port })
+        expect(out.message.includes('read_office')).toBe(enabled && !path.endsWith('.dotx'))
+        expect(out.message).not.toContain('view_office')
+      }
+    }
+  })
+})
+
 test('授权目录中的 PDF 在二进制检测前提取文字', async () => {
   await fixture(async ({ ctx, original }) => {
     const body = 'BT /F1 12 Tf 10 30 Td (Source) Tj ET'
@@ -340,6 +409,12 @@ test('授权目录中的 PDF 在二进制检测前提取文字', async () => {
     await writeFile(join(original, '文本.pdf'), pdf)
     const out = await readFileTool.fn({ path: '文本.pdf' }, ctx)
     expect(out.data?.content).toBe('1\tSource')
+    await writeFile(join(original, '扫描.pdf'), pdf.replace('Source', '      '))
+    const port = ((key: unknown) =>
+      key === MobileOfficePort ? { enabled: () => true } : null) as ToolContext['port']
+    const scan = await readFileTool.fn({ path: '扫描.pdf' }, { ...ctx, port })
+    expect(scan.message).toContain('没有文字层')
+    expect(scan.message).not.toContain('view_office')
   })
 })
 

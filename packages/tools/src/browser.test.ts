@@ -1,5 +1,5 @@
 /**
- * 七个内置浏览器工具。**覆盖范围**：`browser.ts` 的参数校验、路径裁决、终态判定、
+ * 七个内置浏览器工具。**覆盖范围**：`browser.ts` 与 `browser/tools.ts` 的参数校验、路径裁决、终态判定、
  * 观察投递与注册元数据。
  *
  * 端口一侧由 `packages/server/src/browser/*.test.ts` 覆盖。此处使用一个记录调用的假端口：
@@ -1678,6 +1678,37 @@ describe('对话框', () => {
 })
 
 describe('建页附带观察', () => {
+  test('原生浏览器交还登录页时保留页签编号，不继续读取标题或传送页面内容', async () => {
+    const { port, calls } = fakeBrowser({
+      observe: async () => {
+        throw Object.assign(new Error('需要本人验证'), {
+          executed: false,
+          errorKind: 'browser_login_required',
+        })
+      },
+    })
+    const r = await browserTools
+      .find((t) => t.name === 'browser_tabs')!
+      .fn({ action: 'create', url: 'https://a/?private=yes' }, ctxWith('/w', port))
+    expect(r).toMatchObject({
+      status: 'failure',
+      executed: true,
+      errorKind: 'browser_login_required',
+      data: { tab: { tabId: 'bt_9' } },
+    })
+    expect(JSON.stringify(r)).not.toContain('private=yes')
+    expect(calls.map((c) => c.method)).toEqual(['open'])
+  })
+  test('文件夹不能作为上传文件，整批不交给端口', async () => {
+    const root = await workspace()
+    const { port, calls } = fakeBrowser()
+    const r = await browserUploadTool.fn(
+      { tabId: 'bt_1', paths: ['a.txt', root] },
+      ctxWith(root, port),
+    )
+    expect(r).toMatchObject({ status: 'failure', executed: false })
+    expect(calls).toHaveLength(0)
+  })
   test('建页之后观察失败时建页仍为成功，写明未取得观察的原因', async () => {
     const { port } = fakeBrowser({
       observe: async () => {

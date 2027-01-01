@@ -1,8 +1,7 @@
 /**
  * 终端桥：xterm 与 Rust PTY 之间的唯一中间层。
  *
- * 仅桌面端存在。PTY 是本机进程与一对系统句柄，无法跨网络使用；调用方应在渲染
- * 入口之前用 `isDesktopShell()` 排除非桌面端，而不是由此处抛出异常（CLAUDE.md B5）。
+ * 终端只属于桌面外壳的本机项目。远程项目不能依照同名路径或页签编号使用本机进程。
  *
  * 事件订阅全局只注册一次，按会话 id 分发。若每打开一个终端各注册一个监听，
  * 已关闭终端的监听不会被注销，输出会被投递给已销毁的 xterm 实例。
@@ -14,7 +13,12 @@
  * 起始偏移小于结束偏移的输出已包含在回放中，不再写入。
  */
 
+import { nativeProject } from './devices/native.ts'
 import { tauriInvoke, tauriListen } from './store/index.ts'
+
+function requireLocalTerminal() {
+  if (!nativeProject()) throw new Error('终端仅在本机桌面项目中可用')
+}
 
 /** `terminal_list` 的一行。与 Rust `TerminalSession` 结构相同。 */
 export interface TerminalSession {
@@ -96,6 +100,7 @@ export async function openTerminal(
   rows: number,
   on: { output: OutputHandler; exit: ExitHandler },
 ): Promise<void> {
+  requireLocalTerminal()
   const entry: Attached = { output: on.output, early: [], end: 0 }
   attached.set(id, entry)
   exits.set(id, on.exit)
@@ -120,11 +125,13 @@ export async function openTerminal(
   }
 }
 
-export function writeTerminal(id: string, data: string): Promise<void> {
+export async function writeTerminal(id: string, data: string): Promise<void> {
+  requireLocalTerminal()
   return tauriInvoke<void>('terminal_write', { id, data })
 }
 
-export function resizeTerminal(id: string, cols: number, rows: number): Promise<void> {
+export async function resizeTerminal(id: string, cols: number, rows: number): Promise<void> {
+  requireLocalTerminal()
   return tauriInvoke<void>('terminal_resize', { id, cols, rows })
 }
 
@@ -133,7 +140,8 @@ export function resizeTerminal(id: string, cols: number, rows: number): Promise<
  *
  * 结束之前读线程可能仍有残余输出；下限使它们不会写入同一 id 重新打开的终端。
  */
-export function closeTerminal(id: string): Promise<void> {
+export async function closeTerminal(id: string): Promise<void> {
+  requireLocalTerminal()
   attached.delete(id)
   exits.delete(id)
   const seq = floors.get(id)

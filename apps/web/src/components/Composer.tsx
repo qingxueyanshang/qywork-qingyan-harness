@@ -181,8 +181,14 @@ export function Composer(props: {
    * 结果，`#` / `@` 会显示上一个项目的技能、角色与 MCP。异步请求也绑定发起时的
    * workspace id；切换过程中返回的旧结果直接丢弃。
    */
-  const suggestionKey = () =>
-    `${workspace()?.id ?? ''}:${extensionsRevision()}:${targetFeatures().cli}:${targetFeatures().extensions}`
+  const suggestionKey = () => {
+    const f = targetFeatures()
+    return `${workspace()?.id ?? ''}:${extensionsRevision()}:${f.cli}:${f.extensions}:${f.mcpHttp}:${f.mcpStdio}`
+  }
+  const toolSources = () => {
+    const f = targetFeatures()
+    return [f.mcpHttp || f.mcpStdio ? 'MCP' : '', f.extensions ? '插件' : ''].filter(Boolean)
+  }
   let suggestionWorkspace: string | null | undefined
   let suggestionEpoch = 0
   createEffect(() => {
@@ -235,10 +241,12 @@ export function Composer(props: {
      * 三个来源互不影响：本机外部 CLI 探测失败，不应使已连接的 MCP 与项目角色
      * 一并消失。失败项在面板末尾报告，成功项仍可选择。
      */
+    const features = targetFeatures()
+    const mcp = features.mcpHttp || features.mcpStdio
     const [toolsResult, teamResult, cliResult] = await Promise.allSettled([
-      targetFeatures().extensions ? loadTools() : { tools: [] },
+      features.extensions || mcp ? loadTools() : { tools: [] },
       loadTeam(),
-      targetFeatures().cli ? loadTeamClis() : { agents: [] },
+      features.cli ? loadTeamClis() : { agents: [] },
     ])
     if (epoch !== suggestionEpoch || (workspace()?.id ?? null) !== owner) return
 
@@ -250,10 +258,12 @@ export function Composer(props: {
     const tools =
       toolsResult.status === 'fulfilled'
         ? toolsResult.value.tools.filter(
-            (tool) => tool.source.startsWith('mcp:') || tool.source.startsWith('plugin:'),
+            (tool) =>
+              (mcp && tool.source.startsWith('mcp:')) ||
+              (features.extensions && tool.source.startsWith('plugin:')),
           )
         : []
-    if (toolsResult.status === 'rejected') failed.push('MCP / 插件')
+    if (toolsResult.status === 'rejected') failed.push(toolSources().join(' / '))
 
     setTargetOptions([
       ...roles.map(roleOption),
@@ -392,8 +402,10 @@ export function Composer(props: {
       if (skillLoad() === 'error') return skillLoadNote()
       return hits.length ? null : '没有匹配的技能'
     }
-    if (targetLoad() === 'loading' || targetLoad() === 'idle')
-      return targetFeatures().extensions ? '正在读取 MCP、插件与子 Agent…' : '正在读取子 Agent…'
+    if (targetLoad() === 'loading' || targetLoad() === 'idle') {
+      const sources = toolSources().join('、')
+      return sources ? `正在读取 ${sources} 与子 Agent…` : '正在读取子 Agent…'
+    }
     return targetLoadNote() ?? (hits.length ? null : '没有匹配的调用目标')
   }
 
@@ -556,7 +568,7 @@ export function Composer(props: {
           </Show>
           {/* 分支只在确为 git 仓库时显示：非仓库时显示一个空分支，
               等于提示用户「此处应有分支名」。 */}
-          <Show when={targetFeatures().git && state.git?.branch}>
+          <Show when={(targetFeatures().git || targetFeatures().gitRead) && state.git?.branch}>
             <BranchPicker />
           </Show>
         </div>
@@ -723,11 +735,59 @@ export function Composer(props: {
 
             <span class="spacer" />
 
-            {/* 语音输入。特性检测不通过时组件自身不渲染，见 VoiceButton。 */}
+            {/* 听写写入原草稿；通话只提交本句和本次明确选定的图片。 */}
             <Show when={state.activeConversation} keyed>
               {(conversationId) => (
                 <VoiceButton
                   draft={draftOf(conversationId).text}
+                  phone={{
+                    conversation: conversationId,
+                    get blocked() {
+                      return submitPending()
+                    },
+                    attach: async (file) => {
+                      if (
+                        state.activeConversation !== conversationId ||
+                        activeModelRow()?.vision !== true
+                      )
+                        return
+                      await takeFiles([file])
+                      const matches = draftOf(conversationId).attachments.filter(
+                        (item) =>
+                          item.name === file.name &&
+                          item.size === file.size &&
+                          item.type === 'image',
+                      )
+                      return matches.length === 1 ? matches[0]?.path : undefined
+                    },
+                    send: (content, requestId, image) => {
+                      if (
+                        state.activeConversation !== conversationId ||
+                        submitPending() ||
+                        !checkMessageModel()
+                      )
+                        return false
+                      const selected = image
+                        ? pending().find((file) => file.path === image && file.type === 'image')
+                        : undefined
+                      if (image && (!selected || activeModelRow()?.vision !== true)) return false
+                      if (
+                        !sendMessage(
+                          content,
+                          selected ? [selected] : undefined,
+                          followUpMode() === 'steer',
+                          requestId,
+                        )
+                      )
+                        return false
+                      if (selected)
+                        setPending(
+                          (items) => items.filter((item) => item !== selected),
+                          conversationId,
+                        )
+                      return true
+                    },
+                  }}
                   bindSubmitStop={(stop) => {
                     stopVoiceForSubmit = stop
                   }}

@@ -6,7 +6,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { mkdir, mkdtemp, readFile, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rename, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -27,6 +27,7 @@ import {
   upsertWorkspace,
   usageTotals,
 } from '@qywork/store'
+import { exportBytes } from '../canvas/export.test-helper.ts'
 import { CanvasService } from '../canvas/service.ts'
 import { type CanvasQuoteResponse, uiMediaPort } from './canvas.ts'
 import type { ModelsResponse } from './conversations.ts'
@@ -212,9 +213,7 @@ describe('画布接口', () => {
         d,
       ) as Promise<Response>
     }
-    const mp4 = new Uint8Array([
-      0, 0, 0, 16, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0, 0, 0, 0,
-    ])
+    const mp4 = new Uint8Array(exportBytes())
     const started = await call(d, '/api/canvas/export/start', { path: PATH, nodeId: timeline })
     const { upload } = (await started.json()) as { upload: string }
     expect((await write(`upload=${upload}&at=-1`, mp4)).status).toBe(422)
@@ -261,6 +260,69 @@ describe('画布接口', () => {
     }
     await done()
     expect(usageTotals(d.store).entries).toBe(1)
+  })
+
+  test('画布任务快照与增量共用运行编号，改名后仍能按原归属停止，旧通知不能取消新任务', async () => {
+    const { d, root, nodeId, events } = await setup()
+    const owner = createConversation(d.store, {
+      workspaceId: d.workspaceId as never,
+      provider: 'ds',
+      model: 'qwen-plus',
+    }).id
+    const request = { path: PATH, nodeId, conversationId: owner }
+    const platform = process.platform
+    held = new Promise((resolve) => {
+      release = resolve
+    })
+    try {
+      expect((await call(d, '/api/canvas/run', request)).status).toBe(200)
+      const first = d.canvas.runs.busyCanvas()[0]!
+      expect(first).toEqual({
+        runId: expect.any(String),
+        workspaceId: d.workspaceId,
+        path: PATH,
+        nodeId,
+        ownerConversationId: owner,
+      })
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: 'canvas.run',
+          state: 'running',
+          runId: first.runId,
+          progress: expect.objectContaining({ ownerConversationId: owner }),
+        }),
+      )
+      const stop = { ...request, runId: first.runId }
+      Object.defineProperty(process, 'platform', { value: 'android' })
+      expect((await call({ ...d, remoteClient: true }, '/api/canvas/cancel', stop)).status).toBe(
+        422,
+      )
+      expect((await call(d, '/api/canvas/cancel', { ...stop, runId: '' })).status).toBe(422)
+      expect(
+        (await call(d, '/api/canvas/cancel', { path: PATH, nodeId, runId: first.runId })).status,
+      ).toBe(409)
+      const moved = join(root, 'moved.canvas.json')
+      await rename(join(root, PATH), moved)
+      expect((await call(d, '/api/canvas/cancel', stop)).status).toBe(200)
+      expect(d.canvas.runs.busyCanvas()).toEqual([])
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: 'canvas.run',
+          state: 'failed',
+          runId: first.runId,
+        }),
+      )
+      await rename(moved, join(root, PATH))
+      expect((await call(d, '/api/canvas/run', request)).status).toBe(200)
+      const second = d.canvas.runs.busyCanvas()[0]!
+      expect(second.runId).not.toBe(first.runId)
+      expect((await call(d, '/api/canvas/cancel', stop)).status).toBe(409)
+      expect(d.canvas.runs.busyCanvas()).toEqual([second])
+    } finally {
+      Object.defineProperty(process, 'platform', { value: platform })
+      release()
+      await d.canvas.stop()
+    }
   })
 
   test('同一画布由两个会话先后运行，每次只计入发起会话，项目合计不重复', async () => {

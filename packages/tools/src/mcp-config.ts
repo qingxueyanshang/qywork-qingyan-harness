@@ -6,6 +6,7 @@
  */
 
 import type { ToolContext, ToolSpec } from '@qywork/agent'
+import { deviceFeatures } from '@qywork/core'
 import { jsonArg } from './args.ts'
 import { type McpActivation, McpConfigPort } from './mcp-config/port.ts'
 import { projectTargetProperty, resolveProjectTarget } from './project-target.ts'
@@ -39,16 +40,25 @@ async function requireSessionProject(
 export const writeMcpServerTool: ToolSpec = {
   name: 'write_mcp_server',
   deferred: { brief: '新增或更新一个 MCP 服务的配置' },
-  description:
-    '新增或更新一个 MCP server。config_json 只写单个 server 的配置对象。默认写项目层；用户明确要求全局时 scope 必须传 global。本项目和全局配置保存后连接并发现工具；写入其他项目仅保存配置，不批准或连接服务。',
+  get description() {
+    const target = deviceFeatures(process.platform).fullAccess
+      ? '写入其他项目仅保存配置，不批准或连接服务。'
+      : ''
+    return `新增或更新一个 MCP server。config_json 只写单个 server 的配置对象。默认写项目层；用户明确要求全局时 scope 必须传 global。本项目和全局配置保存后连接并发现工具。${target}`
+  },
   parameters: {
     type: 'object',
     properties: {
       name: { type: 'string', description: 'server 名称' },
       config_json: {
         type: 'string',
-        description:
-          '单个 server 的 JSON 对象；stdio 使用 command/args/env/cwd，HTTP 使用 url/headers，二者不能混用',
+        get description() {
+          const f = deviceFeatures(process.platform)
+          if (!f.mcpStdio) return '仅支持 HTTP MCP，填写包含 url 和可选 headers 的 JSON 对象'
+          if (!f.mcpHttp)
+            return '仅支持 stdio MCP，填写包含 command 和可选 args、env、cwd 的 JSON 对象'
+          return '单个 server 的 JSON 对象；stdio 使用 command/args/env/cwd，HTTP 使用 url/headers，二者不能混用'
+        },
       },
       target_project: projectTargetProperty,
       scope: scopeProperty(),
@@ -183,7 +193,7 @@ export const enableMcpServerTool: ToolSpec = {
   name: 'enable_mcp_server',
   deferred: { brief: '取得用户同意后，启用项目配置（.agents/mcp.json）中尚未启用的 MCP 服务' },
   description:
-    '启用项目配置（.agents/mcp.json）中尚未启用的 MCP 服务。项目文件中的服务经用户确认后才启动；启用即以用户权限运行其命令，因此先向用户列出该命令并取得同意，再调用本工具。服务内容此后被修改时回到未启用。',
+    '启用项目配置（.agents/mcp.json）中尚未启用的 MCP 服务。先向用户列出 HTTP 服务地址或将以用户权限运行的本机命令，取得同意后再调用本工具。服务内容此后被修改时回到未启用。',
   parameters: {
     type: 'object',
     properties: {

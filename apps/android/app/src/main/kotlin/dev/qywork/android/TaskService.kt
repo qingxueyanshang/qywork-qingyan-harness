@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.Uri
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -33,11 +34,12 @@ class TaskService : LifecycleService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
         if (intent?.action == ACTION_STOP) {
-            host.tasks.interruptAll()
+            host.tasks.interruptAll(intent.data?.schemeSpecificPart)
+            if (!following) stopSelf(startId)
             return START_NOT_STICKY
         }
         try {
-            ServiceCompat.startForeground(this, NOTIFICATION, notification(host.tasks.running.value), TYPE)
+            ServiceCompat.startForeground(this, NOTIFICATION, notification(host.tasks.status.value), TYPE)
         } catch (error: IllegalStateException) {
             // 当日的后台运行时限已用尽，或系统不允许从后台启动。任务继续执行，直到系统冻结或终止进程。
             Log.w(Host.TAG, "系统未允许前台服务：${error.message}")
@@ -53,23 +55,22 @@ class TaskService : LifecycleService() {
 
     private fun follow() {
         lifecycleScope.launch {
-            combine(host.tasks.running, host.foreground, host.engine.state) { running, foreground, engine ->
-                running to (running == 0 && (foreground || engine !is EngineState.Ready))
-            }.collectLatest { (running, finished) ->
+            combine(host.tasks.status, host.foreground, host.engine.state) { status, foreground, engine ->
+                status to (foreground || engine !is EngineState.Ready)
+            }.collectLatest { (status, canStop) ->
                 // 空闲宽限期只保留服务和隧道，不保持处理器唤醒。
-                if (running == 0) {
+                if (status.running == 0) {
                     releaseWakeLock()
                 } else if (wakeLock == null) {
                     wakeLock = getSystemService(PowerManager::class.java)
                         .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "qywork:task")
                         .apply { acquire(WAKE_LIMIT_MS) }
                 }
-                if (finished) {
-                    // 排队的下一条消息会紧接着开始，不在两轮之间撤下通知。
+                // 延时只用于撤下通知，结束时立即移除停止操作。
+                getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification(status))
+                if (status.running == 0 && canStop) {
                     delay(SETTLE_MS)
-                    stopSelf()
-                } else {
-                    getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification(running))
+                    if (host.tasks.status.value === status) stopSelf()
                 }
             }
         }
@@ -91,7 +92,7 @@ class TaskService : LifecycleService() {
         super.onDestroy()
     }
 
-    private fun notification(running: Int): Notification {
+    private fun notification(status: TaskStatus): Notification {
         val open = PendingIntent.getActivity(
             this,
             0,
@@ -100,17 +101,18 @@ class TaskService : LifecycleService() {
         )
         val builder = NotificationCompat.Builder(this, channel(this))
             .setSmallIcon(R.drawable.ic_status)
-            .setContentTitle(getString(if (running > 0) R.string.task_running else R.string.task_finished))
+            .setContentTitle(getString(status.title))
             .setContentIntent(open)
             .setOngoing(true)
             .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-        if (running > 0) {
+        status.actionId?.let { actionId ->
             val stop = PendingIntent.getService(
                 this,
                 1,
-                Intent(this, TaskService::class.java).setAction(ACTION_STOP),
+                Intent(this, TaskService::class.java).setAction(ACTION_STOP)
+                    .setData(Uri.fromParts("qywork-task", actionId, null)),
                 PendingIntent.FLAG_IMMUTABLE,
             )
             builder.addAction(0, getString(R.string.task_stop), stop)
@@ -143,3 +145,10 @@ class TaskService : LifecycleService() {
         }
     }
 }
+
+internal val TaskStatus.title: Int
+    get() = when {
+        !confirmed -> R.string.task_checking
+        running > 0 -> R.string.task_running
+        else -> R.string.task_finished
+    }

@@ -20,6 +20,10 @@
     <string>$(CURRENT_PROJECT_VERSION)</string>
     <key>LSRequiresIPhoneOS</key>
     <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>在您开始听写或语音对话后采集语音，停止后关闭麦克风。</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>将您在本机会话中说出的内容转换为文字。</string>
     <key>UIApplicationSceneManifest</key>
     <dict>
         <key>UIApplicationSupportsMultipleScenes</key>

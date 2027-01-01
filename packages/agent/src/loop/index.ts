@@ -22,7 +22,7 @@ import {
   estimateSchemasForSpec,
   ProviderError,
   reasoningReplay,
-} from '@qywork/ai'
+} from '@qywork/ai/text'
 import type { AgentEvent, ContextOmitted, StepId } from '@qywork/core'
 import { emptyOmitted, log, waitOrAbort } from '@qywork/core'
 import { stepStamp } from '../compaction.ts'
@@ -49,6 +49,90 @@ import { executeCalls } from './tool-wave.ts'
 import { concludeWithoutTools, settleResponse } from './turn-end.ts'
 import type { CompactionPort, LoopDeps, RunInput } from './types.ts'
 
+export {
+  advanceCondense,
+  type CompactionAction,
+  type CompactionInput,
+  type CompactionOutcome,
+  compact,
+  condenseCutOf,
+  condensedLedger,
+  condenseMessage,
+  cutKey,
+  projectManifest,
+  recordAddress,
+  type Summarizer,
+  stepStamp,
+  summaryCutOf,
+  summaryHeadroom,
+  toolEvidence,
+  unitKey,
+} from '../compaction.ts'
+// 便携工具只需输入校验与结果投递，不引入本机文件和命令执行器。
+export {
+  COMPACTION_HARD_CAP_TOKENS,
+  COMPACTION_PROJECTION_FLOOR_TOKENS,
+  COMPACTION_TARGET_TOKENS,
+  chargeBatchBudget,
+  continuationNote,
+  decodeUtf8Boundary,
+  deliveredTokens,
+  deliveryCap,
+  firstPageCap,
+  headBytesWithin,
+  landHead,
+  outcomeTokens,
+  recordBatchSpent,
+  recordCappedSpent,
+  tailRetain,
+  tokensToBytes,
+  tokensToMaxBytes,
+} from '../delivery.ts'
+export { checkDuration, checkHeldKeys, checkKeyPhases, checkPath, INPUT_LIMITS } from '../keys.ts'
+export {
+  DelegatePort,
+  type SubagentHandoff,
+  type SubagentHandoffFile,
+  type SubagentSummary,
+} from '../ports/delegate.ts'
+export { definePort, type PortEntry, type PortKey, Ports, provide } from '../ports/key.ts'
+export { TodoPort, todoSequence } from '../ports/todos.ts'
+export { CloudUsagePort } from '../ports/usage.ts'
+export {
+  compactionEpoch,
+  deferredDefinition,
+  markCompacted,
+  type PermissionVerdict,
+  type SinkPort,
+  type ToolContext,
+  type ToolContextBase,
+  type ToolOutcome,
+  ToolRegistry,
+  type ToolSpec,
+} from '../registry.ts'
+export { concurrencyRejected, type SendOutcome, sendLane, sendLimiter } from '../send-limit.ts'
+export { transientErrorCode } from './attempt.ts'
+export {
+  audiosOf,
+  type DeclaredText,
+  envelopeResult,
+  imagesOf,
+  runDensity,
+  softLimit,
+  textsOf,
+  toolMediaData,
+  toolReceipt,
+  videoMessage,
+  videosOf,
+} from './request.ts'
+export type {
+  CompactionPort,
+  CompactionRunInput,
+  LoopDeps,
+  LoopPersistence,
+  RunInput,
+} from './types.ts'
+
 export class AgentLoop {
   /**
    * 前缀审计。
@@ -58,7 +142,7 @@ export class AgentLoop {
    * 跨 run 的稳定性由 `PrefixAudit` 按 cacheKey 区分，
    * 装配方（runtime）传入的是 conversationId。
    */
-  private readonly audit = new PrefixAudit()
+  private readonly audit: PrefixAudit
 
   /** 上一次装配省略的原文量。由 `buildRequest` 写入，`context` 事件与账本读取。 */
   private lastOmitted: ContextOmitted = emptyOmitted()
@@ -75,6 +159,7 @@ export class AgentLoop {
   private readonly host: LoopHost
 
   constructor(private readonly deps: LoopDeps) {
+    this.audit = new PrefixAudit(deps.sha256)
     this.compaction = deps.compaction ?? {
       project: (messages) => messages,
       run: async () => ({ status: 'skipped', reasonCode: 'nothing_to_fold' }),
@@ -120,7 +205,7 @@ export class AgentLoop {
   private async openStream(
     run: RunState,
     req: ChatRequest,
-    files: AsyncDisposableStack,
+    files?: AsyncDisposableStack,
   ): ReturnType<LoopHost['openStream']> {
     // 超限恢复的图片已在预检前编码，此处只物化其余媒体。
     const { mediaRecovery: _recovery, ...caps } = mediaCapabilitiesOf(this.deps.adapter, run)

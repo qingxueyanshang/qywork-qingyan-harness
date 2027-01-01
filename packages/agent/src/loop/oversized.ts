@@ -1,5 +1,5 @@
 /** 超限时只替换尚未送达的纯文本读取结果，不改写附件、媒体块或工具执行记录。 */
-import type { MediaSource, WireMessage } from '@qywork/ai'
+import { type MediaSource, utf8Length, type WireMessage } from '@qywork/ai/text'
 
 const READ_TOOLS = new Set([
   'read_file',
@@ -25,7 +25,7 @@ function readNotice(m: WireMessage): string | null {
     // 只计读取正文，不将调用元数据和摘要的长度作为替换短结果的依据。
     const body =
       typeof env.result.content === 'string' ? env.result.content : JSON.stringify(env.result)
-    return Buffer.byteLength(body) > Buffer.byteLength(notice) ? notice : null
+    return utf8Length(body) > utf8Length(notice) ? notice : null
   } catch {
     return null
   }
@@ -52,7 +52,7 @@ export function deferRead(
     if (typeof m.content !== 'string' || !calls.some((c) => c.id === m.toolCallId)) continue
     const notice = readNotice(m)
     if (!notice) continue
-    const reduction = Buffer.byteLength(m.content) - Buffer.byteLength(notice)
+    const reduction = utf8Length(m.content) - utf8Length(notice)
     if (reduction > saved) {
       saved = reduction
       selected = m._record

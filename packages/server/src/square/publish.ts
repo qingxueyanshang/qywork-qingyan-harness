@@ -92,14 +92,14 @@ export interface PublishContext {
 /** 授权目录的素材预检只取大小。提交时由宿主交接原件，不能以授权标识读取私有目录。 */
 interface PackedFile {
   path: string
-  file: Blob | { treePath: string; size: number }
+  file: Blob | { treePath: string; size: number; mtimeMs: number }
 }
 
 async function projectMedia(abs: string): Promise<PackedFile['file']> {
   if (!treeFs.owns(abs)) return Bun.file(abs)
   const entry = await treeFs.stat(abs)
   if (entry.kind !== 'file') throw new Error('素材不是文件')
-  return { treePath: abs, size: entry.size }
+  return { treePath: abs, size: entry.size, mtimeMs: entry.mtimeMs }
 }
 
 /** `cleanup` 删除打包时生成的临时文件，在上传结束之后调用。 */
@@ -191,7 +191,10 @@ type Packers = {
 
 const PACKERS: Packers = {
   async work(src, ctx, input, opts) {
-    const abs = await resolveInWorkspace(ctx.workspaceRoot, src.path, { mustExist: true })
+    const abs = await resolveInWorkspace(ctx.workspaceRoot, src.path, {
+      mustExist: true,
+      literal: true,
+    })
     const ext = extname(abs).toLowerCase()
     const meta = { ...(src.prompt?.trim() ? { prompt: src.prompt } : {}) }
     const file = await projectMedia(abs)
@@ -365,9 +368,10 @@ async function collectCanvasFiles(
   canvasPath: string,
   workspaceRoot: string,
 ): Promise<{ ok: true; files: PackedFile[]; images: string[] } | { ok: false; error: string }> {
-  const abs = await resolveInWorkspace(workspaceRoot, canvasPath, { mustExist: true }).catch(
-    () => null,
-  )
+  const abs = await resolveInWorkspace(workspaceRoot, canvasPath, {
+    mustExist: true,
+    literal: true,
+  }).catch(() => null)
   if (!abs) return fail(`画布文件不存在：${canvasPath}`)
   const parsed = parseCanvas(await readTextFile(abs))
   if (!parsed.ok) return fail(parsed.error)
@@ -383,13 +387,20 @@ async function collectCanvasFiles(
     n.type === 'generate' ? n.versions.flatMap((v) => v.made.inputs.map((i) => i.path)) : [],
   )
   for (const path of inputs) {
-    if (await resolveInWorkspace(workspaceRoot, path, { mustExist: true }).catch(() => null)) {
+    if (
+      await resolveInWorkspace(workspaceRoot, path, { mustExist: true, literal: true }).catch(
+        () => null,
+      )
+    ) {
       refs.add(path)
     }
   }
   for (const ref of [...refs]) {
     if (!ref.toLowerCase().endsWith('.html')) continue
-    const page = await resolveInWorkspace(workspaceRoot, ref, { mustExist: true }).catch(() => null)
+    const page = await resolveInWorkspace(workspaceRoot, ref, {
+      mustExist: true,
+      literal: true,
+    }).catch(() => null)
     const html = page ? await readTextFile(page).catch(() => null) : null
     if (html === null) continue
     for (const rel of artMediaRefs(html)) {
@@ -399,7 +410,10 @@ async function collectCanvasFiles(
   }
   const files: PackedFile[] = [generated('canvas.json', serializeCanvas(doc))]
   for (const ref of refs) {
-    const file = await resolveInWorkspace(workspaceRoot, ref, { mustExist: true }).catch(() => null)
+    const file = await resolveInWorkspace(workspaceRoot, ref, {
+      mustExist: true,
+      literal: true,
+    }).catch(() => null)
     if (!file) return fail(`画布引用的文件不存在：${ref}`)
     files.push({ path: `files/${ref}`, file: await projectMedia(file) })
   }
@@ -431,6 +445,7 @@ export async function inspectPublishSource(
     case 'work': {
       const abs = await resolveInWorkspace(ctx.workspaceRoot, source.path, {
         mustExist: true,
+        literal: true,
       }).catch(() => null)
       if (!abs) return fail(`作品文件不存在：${source.path}`)
       const ext = extname(abs).toLowerCase()
@@ -624,7 +639,10 @@ async function upload(
   const files: { path: string; file: Blob }[] = []
   for (const { path, file } of packed) {
     opts?.signal?.throwIfAborted()
-    const blob = 'treePath' in file ? Bun.file(await treeFs.stage(file.treePath, transfer)) : file
+    const blob =
+      'treePath' in file
+        ? Bun.file(await treeFs.stage(file.treePath, transfer, 0, undefined, file))
+        : file
     files.push({ path, file: blob })
   }
   const snapshot = await Promise.all(

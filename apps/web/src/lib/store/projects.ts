@@ -100,11 +100,11 @@ async function switchTo(
   key: string,
 ): Promise<void> {
   setOpeningProject(key)
+  const seq = choice
   try {
     await switchDevice(deviceId, input)
-  } catch (e) {
-    if (openingProject() === key) setOpeningProject(null)
-    throw e
+  } finally {
+    if (seq === choice) setOpeningProject(null)
   }
 }
 

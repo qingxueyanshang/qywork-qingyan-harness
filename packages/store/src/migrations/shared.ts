@@ -3,8 +3,8 @@
  * 只被一条迁移使用的辅助函数写在该迁移的文件中。
  */
 
-import type { Database } from 'bun:sqlite'
-import type { ContentStore } from '../content.ts'
+import type { ContentStore } from '../sqlite/content.ts'
+import type { Database } from '../sqlite/driver.ts'
 
 export interface Migration {
   id: number

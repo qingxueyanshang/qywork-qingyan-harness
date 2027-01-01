@@ -356,7 +356,7 @@ export function Timeline(props: TimelineProps) {
   })
 
   const exportButton = () => (
-    <Show when={targetFeatures().mediaExport}>
+    <Show when={targetFeatures().mediaExport || targetFeatures().timelineExport}>
       <button
         type="button"
         class="canvas-tl-export"

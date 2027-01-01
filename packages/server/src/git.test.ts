@@ -115,6 +115,32 @@ test('切换分支时钩子取得剥离凭证后的环境', async () => {
   }
 })
 
+test('安卓原项目可读取本地分支，不运行命令也不能切换分支', async () => {
+  const dir = await repoWithCommit()
+  const git = (...args: string[]) => Bun.spawnSync(['git', ...args], { cwd: dir })
+  expect(git('branch', 'other/主题').exitCode).toBe(0)
+  expect(git('pack-refs', '--all').exitCode).toBe(0)
+  expect(git('branch', 'latest').exitCode).toBe(0)
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  const path = process.env.PATH
+  try {
+    Object.defineProperty(process, 'platform', { value: 'android' })
+    process.env.PATH = ''
+    expect(await currentBranch(dir, CONFIG)).toBe('main')
+    expect(await branches(dir, CONFIG)).toEqual([
+      { name: 'latest', current: false },
+      { name: 'main', current: true },
+      { name: 'other/主题', current: false },
+    ])
+    expect((await switchTo(dir, 'latest', CONFIG)).ok).toBe(false)
+    expect(await currentBranch(dir, CONFIG)).toBe('main')
+  } finally {
+    Object.defineProperty(process, 'platform', platform)
+    if (path === undefined) delete process.env.PATH
+    else process.env.PATH = path
+  }
+})
+
 test('经命令 runner 读取和切换分支，缺失 Git 时仍返回空状态', async () => {
   const dir = await repoWithCommit()
   const empty = await mkdtemp(join(tmpdir(), 'qy-runner-nopath-'))

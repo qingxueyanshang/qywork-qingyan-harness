@@ -3,7 +3,13 @@ import { canPickFolder } from '../lib/devices/folder.ts'
 import { embedded, postBack } from '../lib/embed.ts'
 import { createHeld, loaded } from '../lib/resource.ts'
 import { sessionSignal } from '../lib/session.ts'
-import { devices, hasOwnProjects, reachable, refreshDevices } from '../lib/store/devices.ts'
+import {
+  devices,
+  hasOwnProjects,
+  reachable,
+  refreshDevices,
+  switchingDevice,
+} from '../lib/store/devices.ts'
 import {
   canvasPickerOpen,
   explainApiError,
@@ -259,6 +265,8 @@ export function Sidebar(props: { needsProject?: boolean; onClose?: () => void })
                     }
                   }}
                   onNewChat={() => {
+                    // 保留显示的项目可能已不是请求所属的项目。
+                    if (!isCurrent() || switchingDevice()) return
                     setCollapsedId(null)
                     void newConversation().catch((e: unknown) =>
                       setError(`无法新建会话：${explainApiError(e, '请求失败')}`),
@@ -283,7 +291,7 @@ export function Sidebar(props: { needsProject?: boolean; onClose?: () => void })
 
                 {/* 收起只改变左栏的显示，不取消当前会话，也不停止正在运行的任务。 */}
                 <Show when={expanded()}>
-                  <ul class="nav-list">
+                  <ul class="nav-list" inert={!isCurrent() || switchingDevice()}>
                     <For each={shownList().conversations}>
                       {(c) => (
                         <li>

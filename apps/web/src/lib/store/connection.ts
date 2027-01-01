@@ -6,6 +6,7 @@
 import type { AgentEvent, CommandRejectedFrame, EventEnvelope } from '@qywork/core'
 import { batch } from 'solid-js'
 import { produce } from 'solid-js/store'
+import { voiceEvent, voiceRejected } from '../../components/voice/events.ts'
 import type { ConnectionState } from '../client.ts'
 import { receivePetResult } from './appearance/pet.ts'
 import { wireClient } from './client.ts'
@@ -123,7 +124,10 @@ wireClient({
       location.reload()
     }
   },
-  onEvent: (frame) => applyEvent(frame),
+  onEvent: (frame, replay) => {
+    applyEvent(frame)
+    if (!replay) voiceEvent(frame)
+  },
   onRejected: (frame) => applyRejected(frame),
   onRequest: (timing) => reportRequest(timing),
   unavailableMessage: () => {
@@ -146,6 +150,7 @@ export function applyRejected(frame: CommandRejectedFrame): void {
   setState('notice', { message: frame.message, reason: frame.reason })
   restoreRejected(frame.clientRequestId)
   refundBusy(frame.clientRequestId)
+  voiceRejected(frame.clientRequestId)
 }
 
 /** 未知事件类型的条目：没有处理器，只经过归属判定与 flush。 */

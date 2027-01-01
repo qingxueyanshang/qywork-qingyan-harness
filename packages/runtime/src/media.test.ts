@@ -26,7 +26,14 @@ import {
   runCosts,
 } from '@qywork/core'
 import { ContentStore, getRun, Store } from '@qywork/store'
-import { CanvasPort, generateMedia, type MediaPort, OfficePort, resumeMedia } from '@qywork/tools'
+import {
+  CanvasPort,
+  generateMedia,
+  type MediaPort,
+  OfficePort,
+  resumeMedia,
+  VideoDecoderPort,
+} from '@qywork/tools'
 import type { QyConfig } from './config.ts'
 import { listMediaModels } from './config.ts'
 import { makeMediaPort, operationOf } from './media.ts'
@@ -786,7 +793,11 @@ describe('生成花费', () => {
 
 describe('画布与生成开关', () => {
   /** 有画布通道的会话注册的工具名。 */
-  const names = async (over: Partial<QyConfig>, office?: OfficePort) => {
+  const names = async (
+    over: Partial<QyConfig>,
+    office?: OfficePort,
+    decoder?: VideoDecoderPort,
+  ) => {
     const store = new Store({ path: ':memory:' })
     const s = new Session({
       content: blobs,
@@ -797,6 +808,7 @@ describe('画布与生成开关', () => {
       ports: new Ports([
         provide(CanvasPort, {} as CanvasPort),
         ...(office ? [provide(OfficePort, office)] : []),
+        ...(decoder ? [provide(VideoDecoderPort, decoder)] : []),
       ]),
     })
     const list = (
@@ -826,7 +838,7 @@ describe('画布与生成开关', () => {
     expect(off).toContain('read_file')
   })
 
-  test('取帧工具按 Office 端口的视频解码库注册；关闭画布与生成时不注册', async () => {
+  test('取帧工具要求独立解码和画布端口，不受 Office 开关影响', async () => {
     const office = (videoDecoder: boolean): OfficePort => ({
       python: process.execPath,
       worker: 'worker.py',
@@ -838,7 +850,18 @@ describe('画布与生成开关', () => {
       videoDecoder,
       enabled: () => true,
     })
-    expect(await names({}, office(true))).toContain('capture_canvas_frame')
+    const decoder: VideoDecoderPort = {
+      capture: async () => {
+        throw new Error('仅检查注册')
+      },
+    }
+    expect(await names({}, office(true))).not.toContain('capture_canvas_frame')
+    expect(await names({ officeEnabled: false }, undefined, decoder)).toContain(
+      'capture_canvas_frame',
+    )
+    expect(await names({ mediaEnabled: false }, undefined, decoder)).not.toContain(
+      'capture_canvas_frame',
+    )
     expect(await names({}, office(false))).not.toContain('capture_canvas_frame')
     expect(await names({})).not.toContain('capture_canvas_frame')
     expect(await names({ mediaEnabled: false }, office(true))).not.toContain('capture_canvas_frame')

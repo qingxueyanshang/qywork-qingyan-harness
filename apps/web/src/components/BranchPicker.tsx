@@ -1,4 +1,5 @@
 import { createSignal, For, onCleanup, Show } from 'solid-js'
+import { targetFeatures } from '../lib/devices/features.ts'
 import { client, state } from '../lib/store/index.ts'
 import { IconBranch, IconChevron } from './Icons.tsx'
 
@@ -48,6 +49,7 @@ export function BranchPicker() {
   }
 
   const pick = async (name: string) => {
+    if (!targetFeatures().git) return
     setError(null)
     try {
       await client.api('/api/git/switch', {
@@ -71,7 +73,12 @@ export function BranchPicker() {
 
   return (
     <div class="branch-picker">
-      <button class="mode-chip" type="button" data-tip="切换分支" onClick={toggle}>
+      <button
+        class="mode-chip"
+        type="button"
+        data-tip={targetFeatures().git ? '切换分支' : '查看本地分支（只读）'}
+        onClick={toggle}
+      >
         <IconBranch size={13} />
         <span class="truncate">{state.git?.branch}</span>
         <IconChevron size={11} dir={open() ? 'up' : 'down'} />
@@ -87,7 +94,7 @@ export function BranchPicker() {
                 type="button"
                 role="option"
                 aria-selected={b.current}
-                disabled={b.current}
+                disabled={b.current || !targetFeatures().git}
                 onClick={() => void pick(b.name)}
               >
                 <span class="truncate">{b.name}</span>

@@ -12,7 +12,7 @@ import {
   type Step,
 } from '@qywork/core'
 import type { ContentStore } from '../content.ts'
-import { readJson, type Store, writeJson } from '../db.ts'
+import type { Store } from '../db.ts'
 import { forkGoalEvents } from '../goals.ts'
 import {
   createConversation,
@@ -23,6 +23,7 @@ import {
 import { listMessages } from '../repos/messages.ts'
 import { rowToStep } from '../repos/steps.ts'
 import type { IntermediateResourceRow, RunRow, StepRow } from '../rows.ts'
+import { readJson, writeJson } from '../sqlite/json.ts'
 import { SnapshotReferences, snapshotPayload } from './references.ts'
 import { listConversationTreeIds } from './tree.ts'
 

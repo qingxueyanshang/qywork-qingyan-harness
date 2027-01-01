@@ -6,6 +6,7 @@
 
 import { batch } from 'solid-js'
 import { produce } from 'solid-js/store'
+import { androidHost } from '../../devices/target.ts'
 import { dropConversations } from '../actions.ts'
 import { loadAnnouncements } from '../announcements.ts'
 import { setPersonalizationChange } from '../appearance/personalization.ts'
@@ -16,7 +17,7 @@ import { readCanvas, setExportRequests } from '../canvas.ts'
 import { client } from '../client.ts'
 import { report } from '../client-log.ts'
 import { applyListChange, noteListChange } from '../conversation-list.ts'
-import { interfaceClient, isRemoteWorkspace } from '../devices.ts'
+import { interfaceClient, isLocalExecution, isRemoteWorkspace, targetFeatures } from '../devices.ts'
 import { openFileInPanel } from '../files.ts'
 import { setConfigChange } from '../settings.ts'
 import { setState, settleBusy, state } from '../state.ts'
@@ -120,7 +121,17 @@ export const globalEvents = handlers({
    */
   'browser.state': {
     process(ev) {
-      setState('capabilities', (caps) => (caps ? { ...caps, browser: ev.browser } : caps))
+      setState('capabilities', (caps) => {
+        if (!caps) return caps
+        const features = caps.features
+        if (features && androidHost && isLocalExecution())
+          return {
+            ...caps,
+            browser: ev.browser,
+            features: { ...features, browser: ev.browser.connected },
+          }
+        return { ...caps, browser: ev.browser }
+      })
     },
   },
 
@@ -192,6 +203,7 @@ export const globalEvents = handlers({
   'canvas.export': {
     process(ev) {
       if (ev.workspaceId !== workspace()?.id) return
+      if (!targetFeatures().mediaExport && !targetFeatures().timelineExport) return
       if (ev.ownerConversationId && ev.ownerConversationId !== state.activeConversation) {
         void Promise.all([readCanvas(ev.path), import('../../../components/canvas/input/clips.ts')])
           .then(([view, { exportTimeline }]) => {

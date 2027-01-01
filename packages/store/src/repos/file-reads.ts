@@ -3,7 +3,7 @@
  */
 
 import type { ConversationId } from '@qywork/core'
-import type { Store } from '../db.ts'
+import type { Store } from '../sqlite/store.ts'
 
 /**
  * 记录会话读取某个文件时的内容哈希，供写入前的新鲜度校验使用。

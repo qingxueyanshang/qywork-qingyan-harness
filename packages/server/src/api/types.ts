@@ -13,6 +13,7 @@
 import type { Conversation, ConversationId, Step, TransferReading, Workspace } from '@qywork/core'
 import type { CurrentEnvelope, OfficeHost, panelEnvelopeFor, QyConfig } from '@qywork/runtime'
 import type { ScheduleClaim, Store } from '@qywork/store'
+import type { MobileBrowser } from '../browser/mobile/index.ts'
 import type { BrowserPages } from '../browser/remote/pages.ts'
 import type { EventBus } from '../bus.ts'
 import type { CanvasService } from '../canvas/service.ts'
@@ -20,6 +21,7 @@ import type { CloudAccount } from '../cloud/account.ts'
 import type { RemoteAccess } from '../cloud/remote.ts'
 import type { CommandTaskTable } from '../command-tasks/table.ts'
 import type { Pairing } from '../pairing.ts'
+import type { AndroidRenderer } from '../render/android.ts'
 import type { RenderQueue } from '../render/queue.ts'
 import type { RunManager } from '../runs.ts'
 
@@ -36,6 +38,10 @@ export interface ApiDeps {
   canvas: CanvasService
   /** 页面渲染的任务队列，后台渲染窗口经 `/api/render/*` 领取任务。 */
   renders: RenderQueue
+  mobileRenderer?: AndroidRenderer
+  /** 仅向通过自检的安卓本机请求注入，按服务共用终端表。 */
+  pythonTerminal?: ApiHandler
+  renderRequest?: boolean
   pairing: Pairing
   token: string
   port: number
@@ -84,6 +90,7 @@ export interface ApiDeps {
   closeBrowserPages(conversationId: ConversationId): Promise<void>
   /** 桌面外壳以外的客户端新建、关闭与导航内置浏览器的页面（`/api/browser/pages`）；没有宿主凭据时为 null。 */
   browserPages: BrowserPages | null
+  mobileBrowser?: MobileBrowser
   remotePages?(workspaceId: string, root: string): BrowserPages
   /** 请求浏览器宿主重新查找浏览器并重启（运行环境安装专用 Chromium 之后）；没有宿主凭据时为 null。 */
   restartBrowser: (() => Promise<void>) | null

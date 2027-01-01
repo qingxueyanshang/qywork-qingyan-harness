@@ -16,6 +16,27 @@ import { McpClient } from './client.ts'
 import { loadMcpServers } from './load.ts'
 import { permissionLabel, renderContent, specFor, toolName } from './register.ts'
 
+test('安卓直接请求 stdio 传输也不会启动进程', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'mcp-transport-'))
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  const client = new McpClient({
+    name: 'test',
+    cwd,
+    spec: {
+      command: process.execPath,
+      args: ['-e', "require('fs').writeFileSync('marker','yes')"],
+    },
+  })
+  try {
+    Object.defineProperty(process, 'platform', { value: 'android' })
+    await expect(client.start()).rejects.toThrow('执行设备不支持 stdio MCP')
+    expect(await Bun.file(join(cwd, 'marker')).exists()).toBe(false)
+  } finally {
+    await client.stop()
+    Object.defineProperty(process, 'platform', platform)
+  }
+})
+
 /**
  * 一个最小但真实的 MCP server。
  *
@@ -370,6 +391,7 @@ describe('工具装配', () => {
     const out = await spec.fn({ text: 'x' }, callCtx(ac.signal))
     expect(out.status).toBe('failure')
     expect(out.message).toContain('已取消')
+    expect(out.executed).toBe(false)
     await c.stop()
   })
 

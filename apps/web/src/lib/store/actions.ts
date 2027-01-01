@@ -94,8 +94,15 @@ export type WorkspaceTarget =
   | WorkspaceInput
   | { id: string; rootPath: string; name: string; unavailable?: boolean }
 
-/** 每次切换项目递增；响应到达时序号已变说明期间又切换了项目，该响应作废。 */
-let activation = 0
+/** 选择变更后旧请求失效。连续预览共用首次选择前的项目，不回到尚未确认的中间项。 */
+interface Activation {
+  previous?: {
+    workspace: WorkspaceInfo | null
+    conversations: ConversationSummary[]
+    active: string | null
+  }
+}
+let activation: Activation = {}
 let listRequest = 0
 let selection = 0
 
@@ -158,13 +165,18 @@ function switchTo(
  * 换用另一个键读取：终端中的命令继续运行，浏览器页面保持不变，切回后仍是原状态。
  */
 export async function activateWorkspace(target: WorkspaceTarget): Promise<void> {
-  const seq = ++activation
   const started = Date.now()
-  const previous = workspace()
-  const previousConversations = state.conversations
-  const previousActive = state.activeConversation
   // 目录已标记为不可用时先向服务端确认是否恢复，不预先显示该项目及其历史。
   const preview = 'id' in target && !target.unavailable
+  const seq: Activation = {}
+  if (preview || activation.previous) {
+    seq.previous = activation.previous ?? {
+      workspace: workspace(),
+      conversations: state.conversations,
+      active: state.activeConversation,
+    }
+  }
+  activation = seq
   if (preview) {
     const saved = readSession<string>(conversationKey(target.id)) ?? null
     void switchTo({ id: target.id, root: target.rootPath, name: target.name }, [], saved)
@@ -175,22 +187,24 @@ export async function activateWorkspace(target: WorkspaceTarget): Promise<void> 
       addWorkspace('id' in target ? { id: target.id } : target).catch((error: unknown) => ({
         // 恢复原项目时也须合并请求期间的通知，不能恢复已移除的会话。
         error,
-        workspace: previous,
-        conversations: previousConversations.map((c) => ({ ...c })),
+        workspace: seq.previous?.workspace ?? null,
+        conversations: seq.previous?.conversations.map((c) => ({ ...c })) ?? [],
         seq: 0,
       })),
     (r) => r.workspace?.id,
   )
+  if (seq !== activation) return
+  const previous = seq.previous
+  delete seq.previous
   if ('error' in result) {
-    if (seq === activation && preview) {
+    if (previous) {
       const list = result.conversations
-      const pick = list.find((c) => c.id === previousActive) ?? list[0]
-      await switchTo(previous, list, pick?.id ?? null)
-      if (previous && !pick && seq === activation) await loadConversations()
+      const pick = list.find((c) => c.id === previous.active) ?? list[0]
+      await switchTo(previous.workspace, list, pick?.id ?? null)
+      if (previous.workspace && !pick && seq === activation) await loadConversations()
     }
     throw result.error
   }
-  if (seq !== activation) return
   await openSnapshot(result)
   const ms = Date.now() - started
   if (ms >= 1000) report('info', '切换项目', { ms, conversations: result.conversations.length })
@@ -215,7 +229,7 @@ export async function removeProject(id: string): Promise<boolean> {
     (r) => r.workspace.id,
   )
   if (!next || workspace()?.id !== id) return false
-  activation++
+  activation = {}
   await openSnapshot(next)
   return true
 }
@@ -235,7 +249,8 @@ async function defaultWorkspace(): Promise<WorkspaceInfo | null> {
 
 /** 恢复本页的项目。记录失效时清除原会话，再查询服务端最近可用的项目。 */
 export async function restoreWorkspaceSession(): Promise<void> {
-  const seq = ++activation
+  const seq = {}
+  activation = seq
   let ws: WorkspaceInfo | null
   try {
     ws = await (workspace() ? loadWorkspace() : defaultWorkspace())
@@ -708,12 +723,16 @@ function newRequestId(): string {
  * `steer` 由调用方提供：Enter 使用默认值，Ctrl+Enter 使用相反值（`Composer.tsx`）。
  * 没有 run 运行时该参数无意义，两种取值都会立即开始一轮。
  */
-export function sendMessage(content: string, attachments?: Attachment[], steer = false): boolean {
+export function sendMessage(
+  content: string,
+  attachments?: Attachment[],
+  steer = false,
+  requestId = newRequestId(),
+): boolean {
   const id = state.activeConversation
   // 只有附件没有文字也是有效消息：用户可能只要求模型查看图片，
   // 不应要求额外输入文字。
   if (!id || (!content.trim() && !attachments?.length)) return false
-  const requestId = newRequestId()
   const viewing = viewingAtSend()
   if (
     !client.send({

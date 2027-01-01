@@ -5,6 +5,9 @@
  * - `__QYWORK_SAVE_FILE__(name)`：系统「另存为」，返回可写流，用户取消时返回 null。
  * - `__QYWORK_PICK_TREE__()`：由用户在系统中选择并授权一个文件夹，返回 `{id, name}`，用户取消时返回 null。
  * - `__QYWORK_APP_UPDATE__(action)`：本机安装的更新，参数与返回值见 `core/protocol/updates.ts`。
+ * - `__QYWORK_VOICE__(command)`：语音与只读共享；事件 `qywork-voice` 带本次交互标识。
+ * - `__QYWORK_ANDROID_ACTION__({requestId, action, ...})`：本人确认后打开链接、分享文字或选择文件分享。
+ * - `__QYWORK_ANDROID_REVOKE__(requestId)` 撤销指定动作；切换身份时调用 `__QYWORK_ANDROID_RESET__()`。
  * - WebView 不下载 `blob:` 与 `data:` 地址，带 `download` 属性的链接在此处改走同一个另存为流程。
  * - 页面底色报告给宿主，用于系统栏区域。
  *
@@ -19,6 +22,10 @@
   const pending = new Map()
   host.onmessage = (event) => {
     const reply = JSON.parse(event.data)
+    if (reply.voice) {
+      window.dispatchEvent(new CustomEvent('qywork-voice', { detail: reply.voice }))
+      return
+    }
     const call = pending.get(reply.id)
     if (!call) return
     pending.delete(reply.id)
@@ -56,6 +63,10 @@
   globalThis.__QYWORK_SAVE_FILE__ = (name) => openFile({ name: String(name) })
   globalThis.__QYWORK_PICK_TREE__ = () => request('tree.pick')
   globalThis.__QYWORK_APP_UPDATE__ = (action) => request('update', { action })
+  globalThis.__QYWORK_VOICE__ = (command) => request('voice', command)
+  globalThis.__QYWORK_ANDROID_ACTION__ = (command) => request('system.action', { command })
+  globalThis.__QYWORK_ANDROID_REVOKE__ = (requestId) => request('system.revoke', { requestId })
+  globalThis.__QYWORK_ANDROID_RESET__ = () => request('realtime.reset')
 
   // 页面在 click() 之后立即撤销地址，此时读取已失败，因此保留地址对应的 Blob，点击时直接取用。
   const blobs = new Map()

@@ -188,6 +188,7 @@ describe('主机没有的字体名', () => {
       'Noto Serif CJK SC',
     )
     expect(fallbackFont(host('Noto Sans SC'))).toBe('Noto Sans SC')
+    expect(fallbackFont(host('Arial', 'PingFang SC'))).toBe('PingFang SC')
     expect(fallbackFont(host('Arial', 'DejaVu Sans'))).toBeNull()
   })
 

@@ -1,7 +1,6 @@
-import type { Database } from 'bun:sqlite'
-import { type ImageSize, imageSizeOf } from '@qywork/core'
-import type { ContentStore } from '../content.ts'
-import { isStoredToolImage } from '../tool-images.ts'
+import { type ImageSize, imageSizeOf, isStoredToolImage } from '@qywork/core'
+import type { ContentStore } from '../sqlite/content.ts'
+import type { Database } from '../sqlite/driver.ts'
 import { type Migration, parsedObject } from './shared.ts'
 
 /** 迁移 72 每批读取的候选行数。图像已移入正文库，每行只有引用，单批耗时主要在读取文件头。 */

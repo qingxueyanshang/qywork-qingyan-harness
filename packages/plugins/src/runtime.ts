@@ -24,7 +24,7 @@
 
 import { pathToFileURL } from 'node:url'
 import { whichCurrent } from '@qywork/agent'
-import type { PluginPermission } from '@qywork/core'
+import { deviceFeatures, type PluginPermission } from '@qywork/core'
 import { ensureNetGuardScript, netGuardDir, supportsNetGuard } from './netguard.ts'
 
 export interface PluginRuntime {
@@ -139,6 +139,7 @@ export function sandboxArgs(
 }
 
 export function resolvePluginRuntime(req: RuntimeRequest): PluginRuntime {
+  if (!deviceFeatures(process.platform).extensions) throw new Error('执行设备不支持本机插件')
   const node = probeNode()
   if (!node) throw new Error('插件需要 node 20 以上版本，PATH 中未找到 node。')
   const sandbox = sandboxArgs(node.major, req, node.minor)

@@ -86,6 +86,26 @@ const run = (agent: CliAgent, root: string) =>
     signal: new AbortController().signal,
   })
 
+test('仅有 HTTP MCP 和只读 Git 的执行设备不能使用已解析的外部 CLI', async () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  const root = await mkdtemp(join(tmpdir(), 'qy-no-cli-'))
+  try {
+    Object.defineProperty(process, 'platform', { value: 'android' })
+    const result = await run(
+      {
+        ...echo,
+        command: process.execPath,
+        args: ['-e', "require('fs').writeFileSync('started','yes');console.log('ok')"],
+      },
+      root,
+    )
+    expect(await Bun.file(join(root, 'started')).exists()).toBe(false)
+    expect(result).toMatchObject({ ok: false, error: '执行设备不支持外部 CLI' })
+  } finally {
+    Object.defineProperty(process, 'platform', platform)
+  }
+})
+
 /** 真实子进程回放厂商输出，验证进程退出与结构化终态共同参与判定。 */
 describe('CLI 执行结果', () => {
   const replay = (output: string, exitCode = 0, stderr = ''): CliAgent => ({

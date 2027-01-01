@@ -88,6 +88,14 @@ export interface HelloOkFrame {
    * 快照与增量经由同一个连接，才不存在先后顺序不确定的窗口。
    */
   busyConversations: ConversationId[]
+  /** 安卓本机任务监控的画布快照。只包含本次取消需要的定位信息。 */
+  busyCanvas?: {
+    runId: string
+    workspaceId: string
+    path: string
+    nodeId: string
+    ownerConversationId?: string
+  }[]
   /** 运行中的主会话按会话编号提供最近用户输入摘要。 */
   busyPrompts?: Record<string, string>
   /** 仅在无法补发时携带断线期间结束的主会话结果。 */

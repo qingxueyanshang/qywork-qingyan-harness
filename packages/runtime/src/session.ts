@@ -200,6 +200,11 @@ export class Session {
     }
   }
 
+  /** 非本机消息注入后，后续模型请求与执行均不再提供隔离解释器。 */
+  revokeMobilePython(): void {
+    this.state.registry.replaceOwned(new Set(['run_python']), [])
+  }
+
   /**
    * 释放本会话对扩展的引用。会话结束时必须调用。
    *

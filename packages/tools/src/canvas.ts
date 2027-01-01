@@ -2,7 +2,7 @@
  * 画布工具：大模型经画布端口（`CanvasPort`）创建、读取、修改、运行工作区中的 `*.canvas.json`。
  *
  * 读取、编辑、运行、取回、取消与取帧分别声明工具及参数；取回只查询已有任务，不重新提交生成；
- * 取消与界面卡片上的取消相同；取帧经 Office 执行程序解码视频，落盘与界面取帧相同。
+ * 取消与界面卡片上的取消相同；取帧经本机视频端口解码，落盘与界面取帧相同。
  *
  * 读写与运行全部由服务端画布服务执行，与界面共用同一个实例：写入次序、运行中状态与失败原文只有一份，
  * 大模型写入的节点在写入时即推送给界面，不等待本次工具调用结束。
@@ -37,11 +37,10 @@ import {
 } from '@qywork/core'
 import { jsonArg } from './args.ts'
 import { type CanvasEditResult, CanvasPort, type CanvasRender } from './canvas/port.ts'
+import { TimelineExportPort, VideoDecoderPort } from './canvas/video.ts'
 import { treeFs } from './files/tree-fs.ts'
 import { MediaPort } from './generate/port.ts'
 import { shrinkImage } from './image.ts'
-import { OfficePort } from './office/port.ts'
-import { grabVideoFrame } from './office-worker.ts'
 import { fileResourceKeys, resolveInWorkspace, rootsOf } from './paths.ts'
 import { backgroundable } from './shell/detach.ts'
 
@@ -1115,13 +1114,12 @@ export const captureCanvasFrameTool: ToolSpec = {
   summary: '从画布视频卡截取一帧',
   targetExtractor: (a) => text(a.path) ?? null,
   permissionEffect: 'write',
-  requires: [CanvasPort, OfficePort],
+  requires: [CanvasPort, VideoDecoderPort],
   async fn(args, ctx) {
     const canvas = ctx.port(CanvasPort)
     if (!canvas) return failure('当前执行不支持画布操作')
-    const office = ctx.port(OfficePort)
-    if (!office) return failure('本次执行没有 Office 执行程序，无法解码视频')
-    if (!office.enabled()) return failure('Office 文档已关闭')
+    const decoder = ctx.port(VideoDecoderPort)
+    if (!decoder) return failure('本次执行没有可用的视频解码器')
     const path = text(args.path)
     if (!path) return failure('缺少 path', 'invalid_tool_arguments')
     const ref = text(args.node)
@@ -1138,8 +1136,11 @@ export const captureCanvasFrameTool: ToolSpec = {
       const video = videoOf(node)
       if ('error' in video) return failure(video.error, 'invalid_tool_arguments')
       const abs = await resolveInWorkspace(rootsOf(ctx), video.path, { mustExist: true })
-      const frame = await grabVideoFrame(ctx, office, abs, video.path, at)
+      ctx.signal.throwIfAborted()
+      const frame = await decoder.capture(ctx, abs, video.path, at)
       if ('status' in frame) return frame
+      if (treeFs.owns(abs)) await treeFs.stat(abs)
+      ctx.signal.throwIfAborted()
       const label = frameLabel(at, frame.duration ?? Number.POSITIVE_INFINITY)
       const landed = await canvas.captureFrame(path, node.id, label, frame.png)
       const card = (await canvas.read(path)).doc.nodes.find((n) => n.id === landed.nodeId)
@@ -1197,6 +1198,10 @@ export const exportTimelineTool: ToolSpec = backgroundable(
       const ref = text(args.node)
       if (!ref) return failure('缺少 node', 'invalid_tool_arguments')
       try {
+        if (process.platform === 'android' && !(await ctx.port(TimelineExportPort)?.available())) {
+          return failure('本机界面当前无法导出时间线')
+        }
+        ctx.signal.throwIfAborted()
         const { doc } = await canvas.read(path)
         const found = cardIdOf(doc, ref)
         if (!found.ok) return failure(found.error, 'invalid_tool_arguments')
