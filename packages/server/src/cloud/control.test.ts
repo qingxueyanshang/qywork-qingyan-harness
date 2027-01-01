@@ -1,4 +1,4 @@
-/** 覆盖本人控制授权、原设备补验证、目录和打开路由、失效及账号切换。 */
+/** 一次登录同时建立本人设备控制会话，退出和撤权后不得使用原会话。 */
 import { afterAll, expect, test } from 'bun:test'
 import { CLOUD_PROVIDER } from '@qywork/core'
 import { loadConfig } from '@qywork/runtime'
@@ -49,7 +49,7 @@ afterAll(() => {
   server.stop(true)
 })
 
-test('控制会话与设备密钥分离；失效后原设备补验证，退出后无法再打开', async () => {
+test('登录一次即可访问本人设备；失效后只经正常登录恢复，沿用设备登记，退出后立即失效', async () => {
   const live = await loadConfig()
   delete live.providers[CLOUD_PROVIDER]
   const account = new CloudAccount(live, server.url.origin)
@@ -63,7 +63,9 @@ test('控制会话与设备密钥分离；失效后原设备补验证，退出�
       email: 'test@example.com',
       password: 'example-password',
     })
-    expect(await signed.json()).toMatchObject({ deviceId: 'source', verifyDevice: false })
+    const state = await signed.json()
+    expect(state).toMatchObject({ deviceId: 'source', state: 'signed_in' })
+    expect(state).not.toHaveProperty('verifyDevice')
     expect(JSON.stringify(await loadConfig())).not.toContain(token)
     expect(JSON.stringify(await account.state())).not.toContain(token)
     if (process.platform === 'win32') {
@@ -82,13 +84,14 @@ test('控制会话与设备密钥分离；失效后原设备补验证，退出�
     expired = true
     expect((await request('devices')).status).toBe(401)
     expired = false
-    expect(await account.state()).toMatchObject({ state: 'signed_in', verifyDevice: true })
+    expect(await account.state()).toMatchObject({ state: 'signed_in', deviceId: 'source' })
     expect((await request('devices/target/open', {})).status).toBe(401)
-    expect((await request('verify', { password: 'wrong' })).status).toBe(400)
-    expect(await (await request('verify', { password: 'example-password' })).json()).toMatchObject({
-      deviceId: 'source',
-      verifyDevice: false,
-    })
+    const login = (email: string, password: string) => request('login', { email, password })
+    expect((await login('other@example.com', 'example-password')).status).toBe(400)
+    expect((await login('test@example.com', 'wrong')).status).toBe(400)
+    expect((await request('devices/target/open', {})).status).toBe(401)
+    const renewed = await login('test@example.com', 'example-password')
+    expect(await renewed.json()).toMatchObject({ deviceId: 'source', state: 'signed_in' })
     expect(seen).toEqual(['register', 'renew'])
     expect(live.providers[CLOUD_PROVIDER]?.apiKey).toBe(key)
     expect((await request('devices/target/open', {})).status).toBe(200)

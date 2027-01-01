@@ -172,13 +172,6 @@ beforeAll(async () => {
       return structuredClone(cloud) as T
     }
     if (path === '/api/cloud/devices') return { deviceId: 'source', devices: [] } as T
-    if (path === '/api/cloud/verify' && cloud.state === 'signed_in') {
-      const { password } = JSON.parse(String(init?.body))
-      if (password !== 'password-123')
-        throw new ApiError(400, path, JSON.stringify({ message: '邮箱或密码错误' }))
-      cloud = { ...cloud, verifyDevice: false }
-      return structuredClone(cloud) as T
-    }
     if (path === '/api/cloud/logout') {
       cloud = { state: 'signed_out' }
       return structuredClone(cloud) as T
@@ -380,33 +373,26 @@ async function mount(view: () => JSX.Element) {
   }
 }
 
-test('已登记的设备可补验证，密码错误可重试，不自动打开入站访问', async () => {
-  cloud = {
-    ...(SIGNED_IN as Extract<CloudState, { state: 'signed_in' }>),
-    deviceId: 'source',
-    verifyDevice: true,
-  }
+test('恢复旧安装的登录后，打开和重开账号页都只显示远程开关，不再索取账号密码', async () => {
+  // 旧宿主在没有控制会话时仍会返回此字段，不能让新界面重复索取密码。
+  const restored = { ...SIGNED_IN, deviceId: 'source', verifyDevice: true }
+  cloud = restored
   await cloudStore.refreshCloudState()
-  const view = await dialog()
-  try {
-    await until(() => !!view.button('验证身份'))
-    const form = view.host.querySelector('form.pair-verify')!
-    const verify = (value: string) => {
-      view.fill('password', value)
-      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+  for (let i = 0; i < 2; i++) {
+    const view = await dialog()
+    try {
+      await until(() => !!view.host.querySelector('.pair-toggle input'))
+      expect(view.text()).toContain('允许其他设备和网页访问本机项目')
+      expect(view.host.querySelectorAll('input[type="password"]')).toHaveLength(0)
+      expect(view.text()).not.toContain('验证身份')
+      expect(view.host.querySelector<HTMLInputElement>('.pair-toggle input')?.checked).toBe(false)
+    } finally {
+      view.close()
     }
-    verify('wrong')
-    await until(() => view.text().includes('邮箱或密码错误'))
-    expect(view.host.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe('')
-    verify('password-123')
-    await until(() => !view.button('验证身份'))
-    expect(cloudStore.cloudState()).toMatchObject({ deviceId: 'source', verifyDevice: false })
-    expect(view.host.querySelector<HTMLInputElement>('.pair-toggle input')?.checked).toBe(false)
-    expect(calls).not.toContain('POST /api/cloud/login')
-    expect(calls).not.toContain('POST /api/pairing/remote')
-  } finally {
-    view.close()
   }
+  expect(calls).not.toContain('POST /api/cloud/verify')
+  expect(calls).not.toContain('POST /api/cloud/login')
+  expect(calls).not.toContain('POST /api/pairing/remote')
 })
 
 /** 挂载侧栏最底部一行。`account` 是账号按钮（未配置云端服务时为 null），`settings` 是只有图标的系统设置按钮。 */
@@ -486,6 +472,9 @@ test('登录表单：密码错误时显示原因；登录成功后弹窗显示�
   ;(view.host.querySelector('form') as HTMLFormElement).requestSubmit()
   await until(() => view.text().includes('使用记录') && view.text().includes('429 请求过多'))
   expect(view.text()).toContain('me@example.com')
+  expect(view.host.querySelector('input[type="password"]')).toBeNull()
+  expect(calls).toContain('GET /api/cloud/devices')
+  expect(calls).not.toContain('POST /api/cloud/verify')
   expect(view.text()).toContain('12.50')
   expect(view.text()).toContain('1.50')
   // 累计 Token 为四项之和；「输入」含缓存命中。

@@ -55,7 +55,7 @@ export class DeviceControl {
     }
   }
 
-  /** 补验证与退出按发生顺序保存；迟到的过期答复不得使新会话失效。 */
+  /** 登录与退出按发生顺序保存；迟到的过期答复不得使新会话失效。 */
   set(key: string, session: ControlSession | null): Promise<void> {
     const name = this.name(key)
     this.entry = { name, session: Promise.resolve(session) }

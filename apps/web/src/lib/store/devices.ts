@@ -105,7 +105,7 @@ async function readDirectory(): Promise<Directory> {
 let latest = 0
 let reading = 0
 
-/** 重新读取设备目录。登录、验证身份、退出与修改远程访问之后调用。不抛出。 */
+/** 重新读取设备目录。登录、退出与修改远程访问之后调用。不抛出。 */
 export async function refreshDevices(): Promise<void> {
   if (host === 'direct') return
   const request = ++latest
@@ -176,7 +176,7 @@ function openLater(renewing: boolean, ms: number): void {
 /** 打开设备的失败说明。主站与本机宿主的响应格式不同，按状态码给出同一说明。 */
 const DEVICE_ERRORS: Record<number, string> = {
   0: '无法连接',
-  401: '请在账号中验证身份',
+  401: '登录已失效，请重新登录 QyWork',
   404: '设备不存在',
   409: '设备离线',
   504: '设备未响应',

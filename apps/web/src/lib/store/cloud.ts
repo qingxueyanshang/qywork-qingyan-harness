@@ -128,16 +128,6 @@ export async function cloudSignIn(
   void reloadModelCatalog()
 }
 
-/** 补验证只更新本机的设备控制会话，不重置模型和本地项目。 */
-export async function verifyDevice(password: string): Promise<void> {
-  const state = await client.api<CloudState>('/api/cloud/verify', {
-    method: 'POST',
-    body: JSON.stringify({ password }),
-  })
-  setCloudState(state)
-  await refreshDevices()
-}
-
 export async function cloudLogout(): Promise<void> {
   setCloudOverview(null)
   setCloudState(await client.api<CloudState>('/api/cloud/logout', { method: 'POST' }))

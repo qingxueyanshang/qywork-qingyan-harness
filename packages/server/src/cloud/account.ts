@@ -295,7 +295,6 @@ function toRequest({ status, errorCode, failure: label, ...r }: GatewayRequest):
 /** 云端 `/v1/me` 的应答；云端未返回的可选字段取缺省值（`meOf`）。 */
 interface MeReply {
   accountId?: string
-  deviceControl?: boolean
   deviceId?: string
   email: string
   name?: string
@@ -312,7 +311,6 @@ type Me = Required<MeReply>
 function meOf(me: MeReply): Me {
   return {
     accountId: typeof me.accountId === 'string' ? me.accountId.trim() : '',
-    deviceControl: me.deviceControl === true,
     deviceId: me.deviceId ?? '',
     email: me.email,
     name: me.name ?? '',
@@ -418,7 +416,8 @@ function unreachable(err: unknown): CloudAccountError {
 }
 
 function controlDenied(): CloudAccountError {
-  return new CloudAccountError('请在账号中验证身份', { status: 401, message: '请验证身份' })
+  const message = '跨设备登录已失效，请重新登录 QyWork'
+  return new CloudAccountError(message, { status: 401, message })
 }
 
 export class CloudAccount {
@@ -551,7 +550,7 @@ export class CloudAccount {
     me: Me,
     key: string,
   ): Promise<Extract<CloudState, { state: 'signed_in' }>> {
-    const pending = me.deviceControl && me.deviceId ? this.control.get(key) : null
+    const pending = me.deviceId ? this.control.get(key) : null
     const control = await pending
     if (key !== cloudProviderOf(this.live, this.origin)?.apiKey)
       throw new CloudAccountError('账号已变更')
@@ -562,9 +561,6 @@ export class CloudAccount {
       state: 'signed_in',
       ...(me.accountId ? { accountId: me.accountId } : {}),
       ...(me.deviceId ? { deviceId: me.deviceId } : {}),
-      ...(me.deviceControl && me.deviceId
-        ? { verifyDevice: control?.deviceId !== me.deviceId }
-        : {}),
       email: me.email,
       name: me.name,
       credits: me.credits,
@@ -578,9 +574,25 @@ export class CloudAccount {
     }
   }
 
-  /** 以邮箱密码登录。已登录时直接返回当前状态。 */
-  login(email: string, password: string): Promise<CloudState> {
-    return this.signIn('/v1/login', email, password)
+  /** 登录同时取得设备控制会话。已有登记的同一账号沿用设备编号和密钥。 */
+  async login(email: string, password: string): Promise<CloudState> {
+    const key = cloudProviderOf(this.live, this.origin)?.apiKey
+    if (!key) return this.signIn('/v1/login', email, password)
+    const current = await this.state()
+    if (
+      current.state !== 'signed_in' ||
+      !current.email ||
+      this.signingOut ||
+      this.seen?.key !== key
+    )
+      throw new CloudAccountError('请先刷新账号资料')
+    if (email.toLowerCase() !== current.email.toLowerCase())
+      throw new CloudAccountError('请先退出当前账号')
+    const session = await this.control.get(key)
+    if (this.signingOut || key !== cloudProviderOf(this.live, this.origin)?.apiKey)
+      throw new CloudAccountError('账号已变更')
+    if (session && session.deviceId === current.deviceId) return current
+    return this.signIn('/v1/login', current.email, password, undefined, key)
   }
 
   /** 注册并登录。`inviteCode` 为邀请人的邀请码，可省略；云端在创建账号之前检查，不存在时注册失败。 */
@@ -766,26 +778,19 @@ export class CloudAccount {
     await this.remove()
   }
 
-  /** 已登记的设备仅补充本人验证，不更换密钥，不重新登记。 */
-  async verifyDevice(password: string): Promise<CloudState> {
-    const key = cloudProviderOf(this.live, this.origin)?.apiKey
-    if (!key) throw new CloudAccountError('未登录')
-    const email = !this.signingOut && this.seen?.key === key ? this.email : null
-    if (!email) throw new CloudAccountError('请先刷新账号资料')
-    return this.signIn('/v1/login', email, password, undefined, key)
-  }
-
-  /** 控制凭据只发往主站。读取请求体和接收答复期间若已退出、换账号或重新验证，原请求失效。 */
+  /** 控制凭据只发往主站。退出、换账号或重新登录后，原请求失效。 */
   private async controlRequest(
     path: string,
     prepare: (deviceId: string) => RequestInit | Promise<RequestInit>,
   ) {
     const key = cloudProviderOf(this.live, this.origin)?.apiKey
-    if (!key) return null
-    // 同一设备补验证也会更换会话。比较凭据服务返回的同一 Promise，避免迟到的 401 清除新会话。
+    if (!key || this.signingOut) return null
+    // 同一设备重新登录也会更换会话，迟到的 401 不得清除新会话。
     const pending = this.control.get(key)
     const current = () =>
-      key === cloudProviderOf(this.live, this.origin)?.apiKey && pending === this.control.get(key)
+      !this.signingOut &&
+      key === cloudProviderOf(this.live, this.origin)?.apiKey &&
+      pending === this.control.get(key)
     const session = await pending
     if (!session || !current()) return null
     const init = await prepare(session.deviceId)
@@ -969,7 +974,10 @@ export class CloudAccount {
       throw new CloudAccountError('账号服务未提供设备授权')
     try {
       if (!verifiedKey) await this.complete(key)
-      if (key !== cloudProviderOf(this.live, this.origin)?.apiKey)
+      if (
+        (verifiedKey && this.signingOut) ||
+        key !== cloudProviderOf(this.live, this.origin)?.apiKey
+      )
         throw new CloudAccountError('账号已变更')
       if (reply.controlToken && reply.deviceId) {
         await this.control.set(key, { controlToken: reply.controlToken, deviceId: reply.deviceId })

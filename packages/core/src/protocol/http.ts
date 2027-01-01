@@ -240,8 +240,6 @@ export type CloudState =
       accountId?: string
       /** 云端确认的本机登记；缺失时不合并远程项目。 */
       deviceId?: string
-      /** 首次从已有安装访问其他设备，或控制会话已过期。 */
-      verifyDevice?: boolean
       email: string
       /**
        * 用户名：只用于显示，可以重名，不用于登录；未设置时为空字符串，界面此时显示邮箱。

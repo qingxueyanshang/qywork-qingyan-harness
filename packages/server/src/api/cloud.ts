@@ -88,14 +88,6 @@ const ROUTES: Record<string, Route> = {
     run: async (account) => json(await account.devices()),
     offline: { deviceId: null, devices: [] },
   },
-  'POST /api/cloud/verify': {
-    run: async (account, req) => {
-      const { password } = await bodyOf(req)
-      return typeof password === 'string' && password
-        ? json(await account.verifyDevice(password))
-        : invalid('请输入密码')
-    },
-  },
   'POST /api/cloud/login': { run: signIn('login') },
   'POST /api/cloud/register': { run: signIn('register') },
   'POST /api/cloud/logout': {

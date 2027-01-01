@@ -8,7 +8,6 @@ import {
   Switch,
 } from 'solid-js'
 import { loaded, suspendUntil } from '../lib/resource.ts'
-import { cloudState, verifyDevice } from '../lib/store/cloud.ts'
 import { homeClient as client, refreshDevices } from '../lib/store/devices.ts'
 import { explainApiError } from '../lib/store/index.ts'
 
@@ -41,60 +40,11 @@ function Status(props: { tone: 'success' | 'muted' | 'danger' | 'warning'; text:
   )
 }
 
-/** 本机作为控制端时需要本人验证，不要求开放入站访问。 */
-function VerifyDevice() {
-  const [busy, setBusy] = createSignal(false)
-  const [error, setError] = createSignal('')
-  let password!: HTMLInputElement
-  const verify = async (event: SubmitEvent) => {
-    event.preventDefault()
-    if (!password.value || busy()) return
-    setError('')
-    setBusy(true)
-    try {
-      await verifyDevice(password.value)
-    } catch (err) {
-      setError(explainApiError(err, '验证失败'))
-    } finally {
-      password.value = ''
-      setBusy(false)
-    }
-  }
-  return (
-    <form class="pair-verify" onSubmit={verify}>
-      <input
-        class="account-input"
-        type="password"
-        autocomplete="current-password"
-        required
-        disabled={busy()}
-        ref={password}
-        placeholder="输入账号密码以访问其他设备"
-        aria-label="账号密码"
-      />
-      <button type="submit" class="btn-ghost sm" disabled={busy()}>
-        验证身份
-      </button>
-      <Show when={error()}>
-        {(message) => (
-          <span role="alert" data-tip={message()}>
-            {message()}
-          </span>
-        )}
-      </Show>
-    </form>
-  )
-}
-
 /**
  * 远程访问：开启后，其他经过同一账号授权的客户端可以打开本机项目。
  * 它是账号窗口中的一节（远程访问依赖账号），整节由本组件输出，未登录时不出现。
  */
 export default function PairPanel() {
-  const needsVerification = () => {
-    const state = cloudState()
-    return state?.state === 'signed_in' && state.verifyDevice
-  }
   const [info, { refetch, mutate }] = createResource(() => client.api<RemoteInfo>('/api/pairing'))
   // 首次读取完成之前挂起账号窗口的 Suspense：本节在读取后才出现，窗口打开后高度不应再变化。
   suspendUntil(() => !info.loading)
@@ -152,9 +102,6 @@ export default function PairPanel() {
     <Show when={loaded(info)?.available || info.error}>
       <section class="pair-section">
         <h3 class="account-section">远程访问</h3>
-        <Show when={needsVerification()}>
-          <VerifyDevice />
-        </Show>
         <Show
           when={loaded(info)}
           fallback={<p class="pair-hint">{explainApiError(info.error, '无法读取接入信息')}</p>}

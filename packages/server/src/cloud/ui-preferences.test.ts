@@ -145,7 +145,7 @@ test('恢复登录后只需云端确认本机登记，无控制会话也可同�
   account = new CloudAccount(live, server.url.origin)
   expect((await call()).status).toBe(401)
   expect(requests).toHaveLength(0)
-  expect(await account.state()).toMatchObject({ deviceId: source, verifyDevice: true })
+  expect(await account.state()).toMatchObject({ state: 'signed_in', deviceId: source })
   expect(await (await call()).json()).toEqual(entry)
   expect(await (await call(put({ petVisible: true }))).json()).toEqual(entry)
   expect(requests[1]?.body).toBe('{"petVisible":true}')
@@ -357,7 +357,8 @@ test('同一密钥下云端变更设备登记，原设备的在途答复与后�
   const read = call({ headers })
   await sent.promise
   source = 'other'
-  expect(await account.state()).toMatchObject({ deviceId: source, verifyDevice: true })
+  expect(await account.state()).toMatchObject({ state: 'signed_in', deviceId: source })
+  expect(await session).toBeNull()
   pending.resolve(Response.json(entry))
   expect((await read).status).toBe(401)
   expect((await call(put({ theme: 'dark' }, headers))).status).toBe(401)
@@ -392,7 +393,7 @@ test('账号配置仅接受本机已确认的设备标识，远程仅可按原�
   session = Promise.resolve(null)
   account = new CloudAccount(live, server.url.origin)
   expect((await saveSettings(device())).status).toBe(401)
-  expect(await account.state()).toMatchObject({ deviceId: source, verifyDevice: true })
+  expect(await account.state()).toMatchObject({ state: 'signed_in', deviceId: source })
   expect((await saveSettings(device(), true)).status).toBe(403)
   expect((await saveSettings(device(''))).status).toBe(401)
   expect((await saveSettings(device('other'))).status).toBe(401)
