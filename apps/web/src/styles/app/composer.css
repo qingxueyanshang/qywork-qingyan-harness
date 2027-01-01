@@ -69,12 +69,9 @@
   left: 0;
   right: 0;
   margin-bottom: var(--composer-stack-gap);
-  padding: 0 max(var(--s-5), var(--pet-dock-width, 0px));
+  padding: 0 var(--s-5);
   display: flex;
-  /* chip 是唯一参与排列的内容。不要在两侧补不对称的占位来稳定按钮位置：
-     那样操作提示出现时 chip 偏离输入框中线，宽度不足时向另一侧偏移。
-     停靠宠物时两侧对称预留它的宽度，状态条仍相对输入区居中；读数过长时
-     对称向内收窄，避免被宠物遮住。 */
+  /* 只按输入区宽度居中，悬浮宠物不参与状态条排版。 */
   justify-content: center;
   pointer-events: none;
 }
@@ -107,6 +104,13 @@
      使用正文色会使这个小 chip 比上方的读数条更醒目。 */
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
+}
+/* 仅将标签置于宠物上方，标签两侧仍可拖动宠物或选择正文。 */
+:where(.main:has(> .petw-layer)) .changes-chip {
+  z-index: 3;
+  background:
+    linear-gradient(var(--bg-hover), var(--bg-hover)),
+    color-mix(in srgb, var(--bg-app) 80%, transparent);
 }
 .changes-chip > svg {
   flex: none;
@@ -947,7 +951,7 @@
 @media (max-width: 820px) {
   .run-status {
     --status-gap: 6px;
-    padding: 0 max(var(--s-3), var(--pet-dock-width, 0px));
+    padding: 0 var(--s-3);
     font-size: var(--fs-xs);
   }
   .changes-chip {

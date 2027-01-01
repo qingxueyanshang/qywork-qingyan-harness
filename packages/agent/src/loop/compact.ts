@@ -5,7 +5,7 @@ import { estimateMessages } from '@qywork/ai/text'
 import type { AgentEvent, CompactionStage } from '@qywork/core'
 import { envelopeHeadTokens, log } from '@qywork/core'
 import { type CompactionOutcome, compactionRecordOf } from '../compaction.ts'
-import { COMPACTION_HARD_CAP_TOKENS } from '../delivery.ts'
+import { batchReserve, COMPACTION_HARD_CAP_TOKENS } from '../delivery.ts'
 import { drainUntil } from '../event-queue.ts'
 import { markCompacted } from '../registry.ts'
 import { breakdownOf, envelopeHashOf, measureRequest, softLimit } from './request.ts'
@@ -26,15 +26,25 @@ function compactionMessage(outcome: CompactionOutcome) {
   return 'message' in outcome && outcome.message ? { message: outcome.message } : {}
 }
 
+/** 避免在同一批工具前后反复请求摘要。窗口余量不足两批时，至多消耗一半余量再尝试。 */
+function retryAt(run: RunState, occupancy: number): number {
+  const remaining = run.threshold.contextWindow - occupancy
+  if (remaining <= 0) return run.threshold.contextWindow
+  return occupancy + Math.min(batchReserve(run.threshold), Math.ceil(remaining / 2))
+}
+
 /** 收纳结果始终用于计量；只有压缩成功（含无需摘要的收纳）才启用首笔限制。 */
 function applyProjection(
   run: RunState,
   outcome: Extract<CompactionOutcome, { status: 'compacted' }>,
+  occupancy: number,
 ) {
   run.anchor = null
   run.contextEstimate = outcome.manifest.contextAfter
-  run.summaryFailed = !!outcome.reasonCode
-  run.pendingFirstAfterCompaction = !run.summaryFailed
+  run.summaryRetryAt = outcome.reasonCode
+    ? retryAt(run, run.contextEstimate?.total ?? occupancy)
+    : null
+  run.pendingFirstAfterCompaction = !outcome.reasonCode
 }
 
 /**
@@ -134,10 +144,9 @@ async function* compactOverSoftLimit(
   const { occupancy } = at
   const limit = softLimit(run.threshold)
   const overCap = run.firstAfterCompaction() && occupancy > COMPACTION_HARD_CAP_TOKENS
-  if (occupancy < limit) run.summaryFailed = false
-  if (!at.bodyOverflow && !overCap) {
-    if (occupancy < limit || (run.summaryFailed && occupancy < adapter.spec.contextWindow))
-      return 'unchanged'
+  if (occupancy < limit) run.summaryRetryAt = null
+  if (!at.bodyOverflow && !overCap && occupancy < Math.max(limit, run.summaryRetryAt ?? 0)) {
+    return 'unchanged'
   }
 
   run.compactedAt = run.transcript.length
@@ -221,14 +230,14 @@ async function* compactOverSoftLimit(
      * 此处不应用信封修正（`RunState.rebaseAnchor`）：压缩替换的是消息侧的主要部分，
      * 头部修正只覆盖信封的三项，修正后的数值仍是折叠前的数值。
      */
-    applyProjection(run, outcome)
+    applyProjection(run, outcome, occupancy)
     // 压缩修改的是投影，必须重新装配：发送旧请求会使本次压缩无效。
     turn.req = host.buildRequest(run)
     turn.breakdown = breakdownOf(turn.req, density, adapter.spec)
     return 'compacted'
   } else {
     if (outcome.status === 'failed') {
-      run.summaryFailed = true
+      run.summaryRetryAt = retryAt(run, occupancy)
       run.pendingFirstAfterCompaction = false
     }
     // **skipped 与 failed 分开报告**：「没有可压缩的内容」不是失败，
@@ -390,7 +399,7 @@ export async function* recoverFromOverflow(
         ...(outcome.reasonCode ? { reasonCode: outcome.reasonCode } : {}),
       }
       run.compactedAt = transcript.length
-      applyProjection(run, outcome)
+      applyProjection(run, outcome, cap.reportedInputTokens ?? run.occupancyOf(turn.req))
       // 用压缩后的计量基准重新计算输出上限，避免沿用被拒请求的占用。
       turn.req = host.buildRequest(run)
       turn.breakdown = breakdownOf(turn.req, density, adapter.spec)
@@ -509,7 +518,7 @@ export async function* recoverFromDroppedInput(
         ...(outcome.reasonCode ? { reasonCode: outcome.reasonCode } : {}),
       }
       run.compactedAt = transcript.length
-      applyProjection(run, outcome)
+      applyProjection(run, outcome, occupancy)
       return 'recovered'
     }
   }

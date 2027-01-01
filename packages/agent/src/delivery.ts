@@ -108,6 +108,11 @@ export function tailRetain(threshold: CompactThreshold): number {
   return Math.floor((thresholdBasis(threshold) * 5) / 1600)
 }
 
+/** 一批工具结果的预留量，也是摘要失败后重新评估所需的新增占用。 */
+export function batchReserve(threshold: CompactThreshold): number {
+  return Math.floor(tailRetain(threshold) / 2)
+}
+
 /**
  * 压后完整请求的总量目标（token），含固定头、当前环境与受保护的历史。能压到目标时不超出目标：
  * 定向保留与尾部只在目标以内选取。超出目标只因必须保留的内容（固定开销、最近两条本人指令、尚未读取的末批结果），

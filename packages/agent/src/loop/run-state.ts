@@ -126,8 +126,8 @@ export class RunState {
    * （`turn-end.ts` 的 `settleResponse`）；被拒绝、出错或中断的请求不清除。
    */
   pendingFirstAfterCompaction = false
-  /** 摘要失败后，本轮持续超过软阈值时不在每次工具调用前后重复请求摘要。 */
-  summaryFailed = false
+  /** 摘要失败后下一次允许自动压缩的占用。回到触发线以下或成功压缩即清除。 */
+  summaryRetryAt: number | null = null
   /** 本会话上一笔已发送主请求的协议前缀指纹；同一 run 内保留内存逐条哈希，跨 run 由 RunInput 注入。 */
   lastWirePrefix: PreviousWirePrefix | null
 

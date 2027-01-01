@@ -21,13 +21,6 @@ export function AppPet() {
     return pet && petSnapshot(pet, perched())
   })
   const width = () => (view()?.pack.size ?? 0) + 2 * PET_PAD
-  // 停靠时宠物占据输入区右侧，让状态条按宠物宽度避让；隐藏或拖离后恢复。
-  createEffect(() => {
-    const host = layer?.parentElement
-    if (!host) return
-    host.style.setProperty('--pet-dock-width', docked() && view() ? `${width()}px` : '0px')
-    onCleanup(() => host.style.removeProperty('--pet-dock-width'))
-  })
   const { trim, placeBadge } = petBadgeLayout(view, perched)
   const layout = appPetLayout(
     () => layer,

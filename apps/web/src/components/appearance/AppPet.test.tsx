@@ -357,7 +357,7 @@ test('应用内显示执行设备选中的宠物和停靠帧，切回内置宠�
       method: 'GET',
     })
     expect(main.querySelector<HTMLElement>('.petw-dock')!.style.width).toBe('136px')
-    expect(main.style.getPropertyValue('--pet-dock-width')).toBe('136px')
+    expect(main.style.getPropertyValue('--pet-dock-width')).toBe('')
     const figure = main.querySelector('.petw-pet')!
     await until(
       () => requests.some((r) => r.path.endsWith('/files/idle.png')),

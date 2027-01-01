@@ -6,7 +6,7 @@
 import type { WireMessage, WireToolCall } from '@qywork/ai'
 import type { AgentEvent, RunId, ToolOutcomeWire } from '@qywork/core'
 import { recordAddress } from '../compaction.ts'
-import { COMPACTION_HARD_CAP_TOKENS, openBatchBudget, tailRetain } from '../delivery.ts'
+import { batchReserve, COMPACTION_HARD_CAP_TOKENS, openBatchBudget } from '../delivery.ts'
 import type { EventQueue } from '../event-queue.ts'
 import { drainUntil } from '../event-queue.ts'
 import { cycleFingerprint, rejectedArguments } from '../progress.ts'
@@ -57,10 +57,10 @@ export async function* executeCalls(
     const deliveryLimit = run.firstAfterCompaction()
       ? Math.min(limit, COMPACTION_HARD_CAP_TOKENS)
       : limit
-    const reserve = Math.floor(tailRetain(run.threshold) / 2)
+    const reserve = batchReserve(run.threshold)
     // 摘要失败且仍超过软阈值时，工具可用本批预留量，不得耗尽窗口。
     const room =
-      run.summaryFailed && reading.occupancy >= limit
+      run.summaryRetryAt !== null && reading.occupancy >= limit
         ? Math.min(reserve, run.threshold.contextWindow - reading.occupancy - 1)
         : deliveryLimit - reading.occupancy
     openBatchBudget(ctx.state, room * reading.scale, reserve)

@@ -207,6 +207,11 @@ export const IMAGES_OMITTED =
 
 const AUDIO_OMITTED = '本次请求未携带该音频。需要时可用 read_history 按 step_id 取回。'
 
+/** 预算按 UTF-16 码元计；两端截在代理对中间时舍去残缺部分，避免整份摘要被接口拒收。 */
+export function sliceExcerpt(text: string, start: number, end?: number): string {
+  return text.slice(start, end).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/gu, '')
+}
+
 export function toolEvidence(tool: unknown, result: unknown): string | undefined {
   if (!result || typeof result !== 'object') return undefined
   const d = result as Record<string, unknown>
@@ -220,7 +225,7 @@ export function toolEvidence(tool: unknown, result: unknown): string | undefined
     // 短小的定位片段原样交接，保留缩进；长段、整文件及预览只交接读取范围。
     if (d.focusLine === d.startLine && !d.preview && typeof d.content === 'string') {
       const first = d.content.split('\n', 3).join('\n')
-      return `${range}\n${first.length <= EXCERPT ? first : `${first.slice(0, EXCERPT)}…`}`
+      return `${range}\n${first.length <= EXCERPT ? first : `${sliceExcerpt(first, 0, EXCERPT)}…`}`
     }
     const partial = d.startLine > 1 || d.endLine < d.totalLines
     return partial &&
@@ -263,7 +268,9 @@ export function toolEvidence(tool: unknown, result: unknown): string | undefined
       )
       .filter(Boolean)
     const cap = Math.floor((STEP_EXCERPT - 24) / Math.max(1, streams.length))
-    const output = streams.map((v) => (v.length <= cap ? v : `…${v.slice(1 - cap)}`)).join('；')
+    const output = streams
+      .map((v) => (v.length <= cap ? v : `…${sliceExcerpt(v, 1 - cap)}`))
+      .join('；')
     return `退出码 ${d.exitCode}${output ? `；输出摘录：${output}` : ''}`
   }
   return undefined
@@ -393,7 +400,7 @@ function foldValue(value: unknown, key: string, budget: number): unknown {
     const size = Math.min(EXCERPT, Math.max(24, budget))
     return value.length <= size
       ? value
-      : `${value.slice(0, size - 24)}…[已折叠 ${value.length} 字符]`
+      : `${sliceExcerpt(value, 0, size - 24)}…[已折叠 ${value.length} 字符]`
   }
   if (Array.isArray(value)) {
     if (value.every((item) => typeof item === 'string') && pathField.test(key)) return value
@@ -1655,5 +1662,5 @@ function factsContent(f: CompactionFacts): string {
 
 function excerpt(value: string, limit: number): string {
   const flat = value.replace(/\s+/g, ' ').trim()
-  return flat.length <= limit ? flat : `${flat.slice(0, limit)}…`
+  return flat.length <= limit ? flat : `${sliceExcerpt(flat, 0, limit)}…`
 }

@@ -24,6 +24,7 @@ import {
   stepStamp,
   summaryCutOf,
   summaryHeadroom,
+  toolEvidence,
   unitKey,
 } from './compaction.ts'
 import { createSummaryTrace } from './loop/summary-trace.ts'
@@ -238,6 +239,39 @@ describe('收纳段：只保留信封，保留部分逐字不变', () => {
     expect(JSON.parse(String(args.ops_json)).paths).toHaveLength(1000)
     expect(args.rows).toEqual({ foldedItems: 4000 })
     expect(JSON.stringify(out).length).toBeLessThan(JSON.stringify(m).length / 10)
+  })
+
+  test('命令尾部与正文开头截断到同一符号中间时，摘要只包含完整字符', async () => {
+    const tail = '验'.repeat(134)
+    const data = { exitCode: 0, stdout: `检查结果🔄${tail}` }
+    const evidence = toolEvidence('run_command', data)!
+    const head = '文'.repeat(319)
+    const content = `${head}🔄继续`
+    let prompt = ''
+    const result = await compact(
+      input({ actions: [{ ...actions[2]!, summary: content, evidence }] }),
+      async (text) => {
+        prompt = text
+        return '继续检查。'
+      },
+    )
+    expect(result.status).toBe('compacted')
+    expect(prompt).toContain(`输出摘录：…${tail}`)
+    expect(prompt).toContain(`结果=${head}…`)
+    expect(new TextDecoder().decode(new TextEncoder().encode(prompt))).toBe(prompt)
+    expect(toolEvidence('run_command', { ...data, stdout: data.stdout.slice(0, -1) })).toContain(
+      `…🔄${tail.slice(1)}`,
+    )
+    expect(
+      toolEvidence('read_file', { content, startLine: 1, endLine: 2, totalLines: 6, focusLine: 1 }),
+    ).toEndWith(`${head}…`)
+    const arg = `${'字'.repeat(295)}🔄${tail}`
+    const folded = condenseMessage({
+      role: 'assistant',
+      content: '',
+      toolCalls: [{ id: 'c', name: 'edit_file', arguments: { text: arg } }],
+    })
+    expect(folded.toolCalls![0]!.arguments.text).toStartWith(`${'字'.repeat(295)}…`)
   })
 
   test('参考文件用途、精确路径、用户来源一同进入实际保留清单与摘要输入', async () => {

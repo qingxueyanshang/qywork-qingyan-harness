@@ -62,6 +62,7 @@ export {
   projectManifest,
   recordAddress,
   type Summarizer,
+  sliceExcerpt,
   stepStamp,
   summaryCutOf,
   summaryHeadroom,

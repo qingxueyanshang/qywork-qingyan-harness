@@ -27,7 +27,10 @@ const historyMessage: WireMessage = {
 
 type FirstUsage = 'immediate' | 'deferred' | 'missing'
 
-function compacted(total: number, measured: number): CompactionOutcome {
+function compacted(
+  total: number,
+  measured: number,
+): Extract<CompactionOutcome, { status: 'compacted' }> {
   return {
     status: 'compacted',
     summarized: false,
@@ -157,7 +160,7 @@ async function runAfterCompaction(mode: FirstUsage) {
   return { rooms, sent, errors, runs: state.runs }
 }
 
-test('摘要失败后仍超过软阈值：同轮工具仍能投递结果，后续请求不重复自动压缩', async () => {
+test('摘要失败后仍超过软阈值：同批工具仍能投递结果，小幅增长不立即重复压缩', async () => {
   const rooms: number[] = []
   const requests: ChatRequest[] = []
   const adapter = scriptedAdapter('missing')
@@ -206,6 +209,95 @@ test('摘要失败后仍超过软阈值：同轮工具仍能投递结果，后�
   expect(requests).toHaveLength(2)
   expect(requests[1]?.messages.at(-1)?.role).toBe('tool')
   expect(events.at(-1)).toMatchObject({ type: 'run.finished', status: 'done' })
+})
+
+describe('自动压缩失败后仍能在同一轮恢复', () => {
+  for (const { partial, window } of [
+    { partial: false, window: 1_050_000 },
+    { partial: true, window: 1_050_000 },
+    { partial: false, window: 610_000 },
+  ]) {
+    test(`${partial ? '仅完成收纳' : '未产生投影'}：窗口 ${window} 内持续增长可重新压缩`, async () => {
+      const rooms: number[] = []
+      const sent: number[] = []
+      const attempts: number[] = []
+      const persist = noopPersistence()
+      persist.openRequest = (row) => {
+        sent.push(row.occupancyTokens!)
+        return `pr_${sent.length}`
+      }
+      const totals = [490_606, 501_000, window === 610_000 ? 550_000 : 651_000]
+      const history = [{ ...historyMessage, content: '历'.repeat(409_000) }]
+      const project = (messages: WireMessage[]) =>
+        attempts.length > 1 ? messages.filter((m) => m._messageId !== 'ms_old') : messages
+      const adapter: LlmAdapter = {
+        ...scriptedAdapter('immediate'),
+        spec: { ...spec, contextWindow: window },
+        async *stream(req): AsyncGenerator<ProviderEvent, void, unknown> {
+          yield { type: 'request_prepared', measuredInputTokens: estimateRequestForSpec(req, spec) }
+          const n = sent.length
+          if (n > totals.length) {
+            yield { type: 'text_delta', delta: '完成', at: Date.now() }
+            yield { type: 'done', stopReason: 'end_turn', rawStopReason: '' }
+            return
+          }
+          yield { type: 'tool_calls', calls: [call('grab', { page: n })], at: Date.now() }
+          yield {
+            type: 'usage',
+            usage: {
+              source: 'provider',
+              inputTokens: totals[n - 1]!,
+              outputTokens: 5,
+              cachedTokens: null,
+              cacheWriteTokens: null,
+              reasoningTokens: 0,
+            },
+          }
+          yield { type: 'done', stopReason: 'tool_use', rawStopReason: '' }
+        },
+      }
+      const loop = new AgentLoop({
+        adapter,
+        registry: registryWith(rooms),
+        systemPrompt: 'sys',
+        persist,
+        makeToolContext: baseCtx,
+        compaction: {
+          project,
+          async run(i) {
+            attempts.push(sent.length)
+            if (attempts.length > 1) return compacted(90_000, i.measure(project))
+            const failure = { reasonCode: 'summary_error', message: 'HTTP 400 请求无效' }
+            if (!partial) return { status: 'failed', ...failure }
+            return { ...compacted(483_434, i.estimatedOccupancy), ...failure }
+          },
+        },
+      })
+      const events = []
+      for await (const ev of loop.run({
+        compactPercent: window === 610_000 ? 75 : 45,
+        runId: 'rn_resume' as never,
+        history,
+        anchor: {
+          tokens: 485_238,
+          throughMessageId: 'ms_old' as never,
+          model: spec.id,
+          headTokens: 0,
+          prompt: 485_238,
+          measured: 452_020,
+          envelopeFingerprint: null,
+        },
+        signal: new AbortController().signal,
+      }))
+        events.push(ev)
+      expect(attempts).toEqual([0, 3])
+      expect(sent).toHaveLength(4)
+      expect(sent[3]).toBeLessThan(COMPACTION_HARD_CAP_TOKENS)
+      expect(rooms).toHaveLength(3)
+      expect(rooms.every((room) => room > 0)).toBe(true)
+      expect(events.at(-1)).toMatchObject({ type: 'run.finished', status: 'done' })
+    })
+  }
 })
 
 describe('压后首个请求完成响应后解除硬顶约束', () => {

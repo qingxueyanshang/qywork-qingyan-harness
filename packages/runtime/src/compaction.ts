@@ -28,6 +28,7 @@ import {
   cutKey,
   projectManifest,
   recordAddress,
+  sliceExcerpt,
   softLimit,
   summaryCutOf,
   summaryHeadroom,
@@ -1195,7 +1196,7 @@ function selectedSourceText(
     try {
       const text: unknown = JSON.parse(m.content).result?.content
       if (typeof text !== 'string' || !text.trim()) continue
-      const excerpt = text.slice(0, Math.min(chars, 1500))
+      const excerpt = sliceExcerpt(text, 0, Math.min(chars, 1500))
       out.push(`[action:${m._record}]\n${excerpt}`)
       chars -= excerpt.length
     } catch {

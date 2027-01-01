@@ -598,12 +598,12 @@ describe('整轮状态条随轮次显示，不随忙碌状态显示', () => {
     }
   })
 
-  test('停靠宠物时状态条两侧对称留白，保持相对输入区居中', () => {
+  test('状态条始终按输入区居中，悬浮宠物不占用两侧空间', () => {
     const css = readFileSync(new URL('../styles/app/composer.css', import.meta.url), 'utf8')
     const base = css.match(/\.run-status \{[^}]*\}/)?.[0] ?? ''
-    expect(base).toContain('padding: 0 max(var(--s-5), var(--pet-dock-width, 0px));')
-    expect(base).not.toContain('var(--s-5) + var(--pet-dock-width')
-    expect(css).toContain('padding: 0 max(var(--s-3), var(--pet-dock-width, 0px));')
+    expect(base).toContain('justify-content: center;')
+    expect(base).toContain('pointer-events: none;')
+    expect(css).not.toContain('--pet-dock-width')
   })
 
   test('run.finished 到达后立即隐藏，不等待 conversation.busy 帧', async () => {

@@ -4,7 +4,15 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { chromium, webkit } from 'playwright'
 
-const css = ['tokens', 'base', 'app/shell', 'app/transcript', 'app/composer', 'app/utility']
+const css = [
+  'tokens',
+  'base',
+  'app/shell',
+  'app/transcript',
+  'app/composer',
+  'pet-window',
+  'app/utility',
+]
   .map((file) =>
     readFileSync(new URL(`../apps/web/src/styles/${file}.css`, import.meta.url), 'utf8'),
   )
@@ -44,6 +52,61 @@ for (const engine of [webkit, chromium]) {
         assert.equal(first, settled, `${width}px，${lines} 行`)
         if (lines <= 6) assert(first < 143)
       }
+    }
+  })
+
+  test(`${engine.name()}：宠物停靠和拖离均不压缩或遮挡运行标签`, async (t) => {
+    const browser = await engine.launch()
+    t.after(() => browser.close())
+    const page = await browser.newPage({ isMobile: true, hasTouch: true })
+    await page.setContent(`<meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style>
+      <div class="app"><header class="topbar"></header><main class="main">
+        <div class="conversation-scroll transcript"><div class="conversation-stream-inner transcript-inner">
+          <article style="height:1200px">正文</article>
+          <div class="run-strip"><span></span><span class="run-readout">
+            <span class="run-values"><span class="run-metric">647.9s ↓266K ↑17K 命中 92%</span></span>
+            <span class="run-live">正在执行…</span>
+          </span></div>
+        </div></div>
+        <div class="composer-wrap">
+          <div class="run-status"><div class="changes-chip">
+            <button class="run-jump">已完成 3 / 5</button><span class="sep">·</span>
+            <button class="run-jump">7 个文件<span class="add">+133</span><span class="del">-28</span></button>
+          </div></div>
+          <div class="composer-body" style="height:111px"></div>
+        </div>
+        <div class="petw-layer"><div class="petw-dock" style="width:172px;--pet-height:158px;--pet-trim:0px">
+          <div class="petw-grab"></div>
+        </div></div>
+      </main></div>`)
+    for (const width of [320, 375, 430, 712]) {
+      await page.setViewportSize({ width, height: 812 })
+      const [away, docked] = await page.evaluate(() => {
+        const scroll = document.querySelector('.transcript')
+        scroll.scrollTop = scroll.scrollHeight
+        const pet = document.querySelector('.petw-dock')
+        const input = document.querySelector('.composer-body').getBoundingClientRect()
+        const layer = pet.parentElement.getBoundingClientRect()
+        return [false, true].map((dock) => {
+          pet.style.transform = `translate(${layer.width - 172}px, ${dock ? input.y - layer.top - 149 : 0}px)`
+          const chip = document.querySelector('.changes-chip').getBoundingClientRect()
+          const controls = Array.from(document.querySelectorAll('.run-live, .run-jump'))
+          return {
+            width: chip.width,
+            center: chip.x + chip.width / 2 - (input.x + input.width / 2),
+            readable: controls.every((el) => {
+              const r = el.getBoundingClientRect()
+              const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)
+              return el.clientWidth > 0 && el.scrollWidth <= el.clientWidth && el.contains(hit)
+            }),
+          }
+        })
+      })
+      assert.deepEqual(docked, away)
+      assert(
+        Math.abs(docked.center) < 1 && docked.readable,
+        `${width}px：${JSON.stringify(docked)}`,
+      )
     }
   })
 
