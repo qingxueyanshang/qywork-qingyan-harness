@@ -18,6 +18,7 @@ import type {
 } from '@qywork/core'
 import { log, newUsageId } from '@qywork/core'
 import type { Store } from './db.ts'
+import { type SavedCharge, saveRequestCharges } from './repos/charges.ts'
 import { appendRunMedia, getRun, updateRunUsage } from './repos/runs.ts'
 
 export interface UsageEntry {
@@ -94,26 +95,41 @@ export function recordUsage(store: Store, entry: UsageEntry, id = newUsageId()):
   }
 }
 
-/** 仅补齐收尾时未收到的扣款。没有尝试编号的历史估价不据此改写，已清理的账目不重建。 */
+/** 迟报逐笔保存，成功请求收齐后才更新整轮费用。不重建已清理的账目。 */
 export function fillRunCharges(
   store: Store,
   id: string,
-  cost: number,
-  requests: Record<string, number>,
+  cost: number | undefined,
+  receipts: Map<string, { micro: number; estimated?: boolean }>,
 ): void {
-  const run = getRun(store, id as RunId)
-  if (!run?.finishedAt || run.usage.currency !== 'CREDIT') return
-  const pending = run.usage.turns.filter((t) => t.cloudAttemptId && t.costUsd === null)
-  if (!pending.length || pending.some((t) => requests[t.cloudAttemptId!] === undefined)) return
-  for (const t of pending) t.costUsd = requests[t.cloudAttemptId!]!
-  run.usage.cost = cost
   store.tx(() => {
-    updateRunUsage(store, run.id, run.usage)
-    store.db
-      .query(
-        "UPDATE usage_ledger SET cost = ? WHERE kind = 'run' AND run_id = ? AND currency = 'CREDIT'",
-      )
-      .run(cost, id)
+    const run = getRun(store, id as RunId)
+    if (!run) return
+    const remaining = new Map<string, SavedCharge>()
+    for (const [key, row] of receipts) {
+      if (typeof row.estimated === 'boolean')
+        remaining.set(key, { micro: row.micro, estimated: row.estimated })
+    }
+    if (run.finishedAt !== null && run.usage.currency === 'CREDIT') {
+      for (const turn of run.usage.turns) {
+        if (!turn.cloudAttemptId) continue
+        const row = receipts.get(turn.cloudAttemptId)
+        if (!row) continue
+        turn.costUsd = row.micro / 1e6
+        if (row.estimated !== undefined) turn.chargeEstimated = row.estimated
+        remaining.delete(turn.cloudAttemptId)
+      }
+      if (cost !== undefined) {
+        run.usage.cost = cost
+        store.db
+          .query(
+            "UPDATE usage_ledger SET cost = ? WHERE kind = 'run' AND run_id = ? AND currency = 'CREDIT'",
+          )
+          .run(cost, id)
+      }
+      updateRunUsage(store, run.id, run.usage)
+    }
+    saveRequestCharges(store, remaining)
   })
 }
 

@@ -7,7 +7,7 @@ import {
   type RunId,
 } from '@qywork/core'
 import { followRunCharges, type QyConfig, readCharges } from '@qywork/runtime'
-import { fillRunCharges, type Store, usageEntries, usageTotals } from '@qywork/store'
+import { fillRunCharges, type Store, savedCharges, usageEntries, usageTotals } from '@qywork/store'
 import type { EventBus } from '../bus.ts'
 import { type CloudAccount, cloudProviderOf } from './account.ts'
 
@@ -68,26 +68,33 @@ interface Attempt {
 }
 
 /** 收到响应头的请求按云端编号查询；在响应头之前断开的请求按发出时的本地编号查询。 */
-async function chargesOf(account: Pick<CloudAccount, 'call'>, attempts: Attempt[]) {
+async function chargesOf(account: Pick<CloudAccount, 'call'>, attempts: Attempt[], owner: object) {
   const keys = new Set<string>()
   for (const p of attempts) {
     keys.add(p.cloudId ?? p.id)
     // 未登记本地编号的历史请求只能按相同会话的缓存键核对，不能按账号的消费时间推断。
     if (!p.cloudId && p.status === 'uncertain') keys.add(p.conversationId)
   }
-  return readCharges(keys, (path, init) => account.call(path, init))
+  return readCharges(keys, (path, init) => account.call(path, init), owner)
+}
+
+export function localLedger(
+  store: Store,
+  conversationId: ConversationId,
+): ConversationUsageResponse {
+  return {
+    totals: usageTotals(store, { conversationId }),
+    entries: usageEntries(store, { conversationId }),
+  }
 }
 
 export async function conversationUsage(
   store: Store,
   conversationId: ConversationId,
   account: Pick<CloudAccount, 'call'> | null,
+  profile?: QyConfig['providers'][string],
 ): Promise<ConversationUsageResponse> {
-  const data: ConversationUsageResponse = {
-    totals: usageTotals(store, { conversationId }),
-    entries: usageEntries(store, { conversationId }),
-  }
-  if (!account) return data
+  const data = localLedger(store, conversationId)
   const attempts = store.db
     .query<Attempt, [string, string, string]>(
       `SELECT p.id, p.cloud_request_id AS cloudId, p.status, r.id AS runId,
@@ -99,14 +106,17 @@ export async function conversationUsage(
     )
     .all(conversationId, conversationId, CLOUD_PROVIDER)
   if (!attempts.length) return data
-  let rows: Awaited<ReturnType<typeof readCharges>>
-  try {
-    rows = await chargesOf(account, attempts)
-  } catch {
-    // 离线时仍可查阅本机记录，不能将未取得的结算当成零消费。
-    return data
+  const saved = savedCharges(store, attempts)
+  const missing = attempts.filter((p) => !saved.has(p.id))
+  let rows: Awaited<ReturnType<typeof readCharges>> = new Map()
+  if (account && missing.length) {
+    try {
+      rows = await chargesOf(account, missing, profile ?? account)
+    } catch {
+      // 离线时仍显示已确认的实扣，未返回的请求不记为零。
+    }
   }
-  if (!rows.size) return data
+  if (!rows.size && !saved.size) return data
   const byId = new Map(attempts.map((p) => [p.id, p]))
   const byCloud = new Map(attempts.filter((p) => p.cloudId).map((p) => [p.cloudId, p]))
   const requests: Record<string, number> = {}
@@ -119,13 +129,29 @@ export async function conversationUsage(
   const micro = new Map<string, number>()
   const finished = new Set<string>()
   let unassigned = 0
+  type Receipt = { micro: number; estimated?: boolean }
+  const additions = new Map<string, Map<string, Receipt>>()
+  function apply(p: Attempt, row: Receipt) {
+    requests[p.id] = row.micro / 1e6
+    mark(p.runId, p.id, row.estimated)
+    micro.set(p.runId, (micro.get(p.runId) ?? 0) + row.micro)
+    if (p.finished !== null) finished.add(p.runId)
+  }
+  for (const p of attempts) {
+    const row = saved.get(p.id)
+    if (row) apply(p, row)
+  }
   for (const row of rows.values()) {
     const p = byCloud.get(row.id) ?? (row.attempt ? byId.get(row.attempt) : undefined)
     if (p) {
-      requests[p.id] = row.micro / 1e6
-      mark(p.runId, p.id, row.estimated)
-      micro.set(p.runId, (micro.get(p.runId) ?? 0) + row.micro)
-      if (p.finished !== null) finished.add(p.runId)
+      if (requests[p.id] !== undefined) continue
+      apply(p, row)
+      let added = additions.get(p.runId)
+      if (!added) {
+        added = new Map()
+        additions.set(p.runId, added)
+      }
+      added.set(p.id, row)
     } else if (row.conversation && !row.attempt && row.micro) {
       // 同一会话存在多个未取得响应头的轮次时，只计入会话合计，不把费用归到任意一轮。
       const missing = attempts.filter(
@@ -156,12 +182,12 @@ export async function conversationUsage(
     const amount = runs[entry.runId]!
     if (entry.currency === 'CREDIT') {
       total -= Math.round(entry.cost * 1e6)
-      if (entry.cost === 0 && finished.has(entry.runId)) {
-        fillRunCharges(store, entry.runId, amount, requests)
-      }
     }
     entry.cost = amount
     entry.currency = 'CREDIT'
+  }
+  for (const [id, added] of additions) {
+    fillRunCharges(store, id, finished.has(id) ? runs[id] : undefined, added)
   }
   data.totals.cost.CREDIT = total / 1e6
   data.cloud = { runs, requests, ...(Object.keys(estimated).length ? { estimated } : {}) }

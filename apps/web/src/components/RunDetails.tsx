@@ -6,12 +6,13 @@ import {
   type Run,
   type UsageTotals,
 } from '@qywork/core'
-import { createMemo, createResource, Show } from 'solid-js'
+import { createEffect, createMemo, createResource, Show } from 'solid-js'
 import {
   ChargeState,
   onConversationUsage,
   readConversationUsage,
   settledUsage,
+  usageKey,
 } from '../lib/conversation-usage.ts'
 import { currentTools } from '../lib/request-progress.ts'
 import { createRefreshKey, loaded, suspendUntil } from '../lib/resource.ts'
@@ -46,14 +47,33 @@ export default function RunDetails() {
   const revision = () => `${ledgerRevision()}:${state.canvasUsageVersion}`
   const key = createRefreshKey(scope, revision)
 
-  const [runData, { refetch: refetchRuns }] = createResource(key, async (k) =>
-    k.scope === null
-      ? { runs: [] as Run[], childRuns: [] as ConversationRunsResponse['childRuns'] }
-      : await client.api<ConversationRunsResponse>(`/api/conversations/${k.scope}/runs`),
+  const active = createMemo(() => key().scope)
+  const [runData, { refetch: refetchRuns }] = createResource(
+    () => active() ?? '',
+    async () => {
+      const { scope, revision } = key()
+      const data: ConversationRunsResponse = scope
+        ? await client.api<ConversationRunsResponse>(`/api/conversations/${scope}/runs`)
+        : { runs: [], childRuns: [], ledger: { totals: emptyTotals(), entries: [] } }
+      return { ...data, scope, revision }
+    },
   )
+  const local = () => {
+    const data = loaded(runData)
+    return data?.scope === key().scope ? data : undefined
+  }
+  // 远程设备传输长会话时先显示已返回的轮次，再读取等待期间的最新版本。
+  createEffect(() => {
+    const data = local()
+    if (data && !runData.loading && data.revision !== key().revision) void refetchRuns()
+  })
+  const chargeKey = createRefreshKey(scope, () => {
+    const id = scope()
+    return id ? usageKey(id) : ''
+  })
   type Ledger = ConversationUsageResponse & { scope: string | null }
   const [ledger, { refetch: refetchLedger, mutate }] = createResource(
-    key,
+    chargeKey,
     async ({ scope }, { value }): Promise<Ledger> => {
       if (scope === null) return { scope, totals: emptyTotals(), entries: [] }
       const data = await readConversationUsage(scope)
@@ -68,7 +88,7 @@ export default function RunDetails() {
       if (!ledger.loading) mutate({ ...data, scope: key().scope })
     },
   )
-  suspendUntil(() => !runData.loading && !ledger.loading)
+  suspendUntil(() => !runData.loading)
   // 请求切换、退避和工具结束不一定有新步骤或用量。只刷新监控数据，不随流式内容或计时重复查账。
   const monitorKey = createRefreshKey(scope, () => {
     const v = view()
@@ -79,6 +99,11 @@ export default function RunDetails() {
   const monitor = createRunMonitor(monitorKey)
 
   // 使用 `loaded()` 而不是 `data()`：后者出错时 `throw`，而本应用没有 `ErrorBoundary`。
+  const bill = () => {
+    const current = loaded(ledger)
+    if (current?.scope !== key().scope) return local()?.ledger
+    return ledger.loading ? (local()?.ledger ?? current) : current
+  }
   const confirmed = () => {
     const current = loaded(ledger)
     return current?.scope === key().scope ? current.cloud : undefined
@@ -87,7 +112,7 @@ export default function RunDetails() {
     const usage = settledUsage(run.id, run.usage, confirmed())
     return usage && usage !== run.usage ? { ...run, usage } : run
   }
-  const runs = createMemo(() => (loaded(runData)?.runs ?? []).map(settled).reverse())
+  const runs = createMemo(() => (local()?.runs ?? []).map(settled).reverse())
   const selectedRun = createMemo(() => {
     const q = monitor.selected()
     return q && runs().find((r) => r.id === q.runId)
@@ -105,14 +130,14 @@ export default function RunDetails() {
   }
   /** 子会话的轮次：派发的子任务，费用计入当前会话。 */
   const childRuns = createMemo(() =>
-    (loaded(runData)?.childRuns ?? []).map((c) => ({ ...c, run: settled(c.run) })),
+    (local()?.childRuns ?? []).map((c) => ({ ...c, run: settled(c.run) })),
   )
   /**
    * 账本中不属于任何轮次的条目（手动压缩的摘要等）。轮次内的压缩请求是该轮的普通请求，
    * 显示在该轮的逐请求表中；带 runId 的账本行归属该轮，不单独成行。
    */
   const extras = createMemo(() =>
-    (loaded(ledger)?.entries ?? []).filter((e) => e.kind !== 'run' && e.runId === null),
+    (bill()?.entries ?? []).filter((e) => e.kind !== 'run' && e.runId === null),
   )
 
   /** 清单：本会话轮次、子会话轮次与不属于任何轮次的条目按时间倒序合并为一列。 */
@@ -135,7 +160,7 @@ export default function RunDetails() {
     <div class="run-panel">
       <div class="run-scroll">
         <Show
-          when={loaded(runData) && loaded(ledger)}
+          when={local() && bill()}
           fallback={
             <div class="run-load">
               <LoadState error={runData.error ?? ledger.error} onRetry={retry} />
@@ -148,7 +173,7 @@ export default function RunDetails() {
               <div class="run-col run-col-side">
                 <SessionCard
                   runs={[...runs(), ...childRuns().map((c) => c.run)]}
-                  ledger={loaded(ledger)!.totals}
+                  ledger={bill()!.totals}
                 />
                 <TimingCard monitor={monitor} />
                 <ToolsCard tools={monitor.series()?.tools ?? []} />
@@ -175,7 +200,7 @@ export default function RunDetails() {
           </Show>
         </Show>
       </div>
-      <LedgerLink revision={key().revision} />
+      <LedgerLink revision={chargeKey().revision} />
     </div>
   )
 }

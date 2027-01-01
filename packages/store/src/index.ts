@@ -34,6 +34,8 @@ export {
   requestBreakdown,
   requestWithPrevious,
 } from './monitor/requests.ts'
+// 花费账本
+export { type SavedCharge, savedCharges, saveRequestCharges } from './repos/charges.ts'
 // 读写：会话
 export {
   archiveConversation,
@@ -168,7 +170,6 @@ export {
 export { latestTodos } from './todos.ts'
 // 工具结果的图像：写入由 settleToolStep 完成，读取账本的各方经此还原字节
 export { isStoredToolImage, loadToolImages, type StoredToolImage } from './tool-images.ts'
-// 花费账本
 export {
   fillRunCharges,
   type GroupBy,

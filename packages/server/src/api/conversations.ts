@@ -79,7 +79,7 @@ import {
   setConversationTitle,
   workspaceOf,
 } from '@qywork/store'
-import { conversationUsage } from '../cloud/charges.ts'
+import { conversationUsage, localLedger } from '../cloud/charges.ts'
 import { deferLargeData } from '../conversations/deferred.ts'
 import { historyThinkingProgress } from '../conversations/thinking-progress.ts'
 import { attachmentsDirOf } from './attachments.ts'
@@ -829,6 +829,7 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
       // 并入子会话的轮次：子会话不在本会话的对话流中，但其费用由本会话引发。
       // 名称取子会话标题，与卡片上显示的名称一致。
       const payload: ConversationRunsResponse = {
+        ledger: localLedger(d.store, id),
         runs: listRuns(d.store, id).filter((run) => !run.inherited),
         childRuns: listChildConversations(d.store, id).flatMap((child) =>
           listRuns(d.store, child.id)
@@ -874,7 +875,7 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
     // 本会话的完整花费。真源是账本而不是 `runs` 上的 usage：压缩摘要调用同样由本会话
     // 引发并计费，但不属于任何一轮，将各 run 相加必然少计。
     // 不设时间窗：查询的是本会话的总花费，从会话创建时起算。
-    return json(await conversationUsage(d.store, id, d.cloud))
+    return json(await conversationUsage(d.store, id, d.cloud, d.config.providers[CLOUD_PROVIDER]))
   }
 
   // 上下文面板。按会话实时计算，不依赖已推送的事件：事件只在 run 运行时推送，

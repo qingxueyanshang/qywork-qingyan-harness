@@ -62,7 +62,62 @@ function run(id: string, cost: number, currency: 'USD' | 'CNY') {
 }
 
 describe('运行页', () => {
-  test('连续十步合并刷新三张表，最后的运行步数仍显示', async () => {
+  test('云端尚未返回时显示本机账本和已确认的轮次，不沿用其他会话的读数', async () => {
+    const store = await import('../lib/store/index.ts')
+    const { render } = await import('solid-js/web')
+    const { default: RunDetails } = await import('./RunDetails.tsx')
+    const original = store.client.api
+    const wait = Promise.withResolvers<unknown>()
+    const ledger = {
+      totals: {
+        entries: 1,
+        inputTokens: 10,
+        outputTokens: 2,
+        cachedTokens: 0,
+        cacheWriteTokens: 0,
+        cost: { CREDIT: 1 },
+      },
+      entries: [],
+    }
+    ;(store.client as unknown as { api: (path: string) => Promise<unknown> }).api = async (
+      path,
+    ) => {
+      if (path.endsWith('/usage')) return wait.promise
+      if (path.endsWith('/runs')) {
+        const row = run('rn_local', 1, 'USD')
+        const usage = {
+          ...row.usage,
+          currency: 'CREDIT',
+          turns: [{ cloudAttemptId: 'pr_local', costUsd: 1, chargeEstimated: false }],
+        }
+        return { runs: [{ ...row, usage }], childRuns: [], ledger }
+      }
+      if (path.startsWith('/api/usage')) return { totals: { cost: {} } }
+      return {}
+    }
+    restoreApi = () => {
+      store.client.api = original
+    }
+    store.setState({ activeConversation: 'cv_local', connection: 'ready' })
+    const host = document.createElement('div')
+    document.body.append(host)
+    dispose = render(RunDetails, host)
+    try {
+      await waitFor(
+        () => !!host.querySelector('.run-row'),
+        () => host.innerHTML,
+      )
+      expect(host.querySelector('.run-load')).toBeNull()
+      expect(host.querySelector('.run-sum-cost')?.textContent).toBe('1.00 积分')
+      expect(host.querySelector('.run-money')?.textContent).toBe('1.00 积分')
+      store.setState('activeConversation', 'cv_next')
+      expect(host.querySelector('.run-row')).toBeNull()
+    } finally {
+      wait.resolve(ledger)
+    }
+  })
+
+  test('连续十步只刷新轮次与监控，不重复查账', async () => {
     const store = await import('../lib/store/index.ts')
     const originalApi = store.client.api
     const calls: string[] = []
@@ -119,8 +174,8 @@ describe('运行页', () => {
       () => host.textContent ?? '',
     )
     expect(calls.filter((path) => path.endsWith('/runs'))).toHaveLength(1)
-    expect(calls.filter((path) => path.endsWith('/usage'))).toHaveLength(1)
-    expect(calls.filter((path) => path.startsWith('/api/usage?'))).toHaveLength(1)
+    expect(calls.filter((path) => path.endsWith('/usage'))).toHaveLength(0)
+    expect(calls.filter((path) => path.startsWith('/api/usage?'))).toHaveLength(0)
   })
 
   test('没有对话轮次时，画布生成结算刷新本会话与独立明细，切换会话不沿用费用', async () => {
@@ -700,7 +755,12 @@ describe('运行页', () => {
         conversationId: id,
         event: { type: 'usage', runId: rid, usage: usage(), settlement: true },
       } as never)
-      await waitFor(() => text('.run-req tbody tr:last-child td:nth-child(6)') === fee, detail)
+      await waitFor(
+        () =>
+          text('.run-req tbody tr:last-child td:nth-child(6)') === fee &&
+          !!text('.run-a-cache .run-card-note')?.includes('命中'),
+        detail,
+      )
       observer.disconnect()
       expect(text('.run-money')).toBe(fee)
       expect(host.querySelector('.run-cost')).toBeNull()

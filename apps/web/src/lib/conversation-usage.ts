@@ -28,9 +28,10 @@ export function onConversationUsage(
   onCleanup(() => readers.delete(receive))
 }
 
-function usageKey(id: string) {
+/** 只在轮次、用量或生成账目变化时查账。思考和工具步骤不改变实扣。 */
+export function usageKey(id: string) {
   const view = viewOf(id)
-  return `${id}:${view.runId ?? ''}:${view.transcript.length}:${view.usage?.turns.length ?? 0}:${view.usageSeq ?? 0}:${state.canvasUsageVersion}`
+  return `${id}:${view.runId ?? ''}:${view.runSeq}:${view.usage?.turns.length ?? 0}:${view.usageSeq ?? 0}:${state.canvasUsageVersion}`
 }
 
 export function readConversationUsage(
@@ -227,13 +228,14 @@ export function settledUsage(
   // 本机历史可能只补齐了金额。平台金额和估算标记必须来自同一次查询。
   const turns = usage.turns.map((t) => {
     if (!t.cloudAttemptId) return t
-    const amount = cloud?.requests[t.cloudAttemptId] ?? null
+    const amount =
+      cloud?.requests[t.cloudAttemptId] ?? (t.chargeEstimated !== undefined ? t.costUsd : null)
     return t.costUsd === amount ? t : { ...t, costUsd: amount }
   })
   return {
     ...usage,
     turns,
-    cost: cost ?? 0,
+    cost: cost ?? (hasSettledCharges(usage) ? usage.cost : 0),
     currency: 'CREDIT' as const,
     ...(chargeEstimates ? { chargeEstimates } : {}),
   }

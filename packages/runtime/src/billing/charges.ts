@@ -7,7 +7,14 @@ import {
   USAGE_LOOKUP_MS,
   waitOrAbort,
 } from '@qywork/core'
-import { getRun, type Store, updateRunUsage } from '@qywork/store'
+import {
+  getRun,
+  type SavedCharge,
+  type Store,
+  savedCharges,
+  saveRequestCharges,
+  updateRunUsage,
+} from '@qywork/store'
 
 import type { QyConfig } from '../config.ts'
 import { saveUsage } from '../request-persistence.ts'
@@ -24,18 +31,82 @@ interface Charge {
 
 type Read = (path: string, init: RequestInit) => Promise<Charge[]>
 
-/** 会话明细和本轮收尾共用同一查询。多个键命中同一笔流水时只计一次。 */
-export async function readCharges(keys: Set<string>, read: Read) {
-  const ids = [...keys]
-  const rows = new Map<string, Charge>()
-  for (let i = 0; i < ids.length; i += 500) {
-    const batch = await read('/v1/requests/charges', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(ids.slice(i, i + 500)),
+type Batch = Promise<Charge[]>
+const pendingCharges = new Map<string | object, Map<string, Batch>>()
+
+/** 同一账号的会话、子会话和收尾共享在途编号。 */
+export async function readCharges(
+  keys: Set<string>,
+  read: Read,
+  owner: object,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted()
+  const scope =
+    'apiKey' in owner && owner.apiKey && 'baseUrl' in owner
+      ? JSON.stringify([owner.baseUrl, owner.apiKey])
+      : owner
+  const pending = pendingCharges.get(scope) ?? new Map<string, Batch>()
+  const batches = new Set<Batch>()
+  const ids: string[] = []
+  for (const key of keys) {
+    const active = pending.get(key)
+    if (active) batches.add(active)
+    else ids.push(key)
+  }
+  if (ids.length) {
+    pendingCharges.set(scope, pending)
+    const batch = loadCharges(ids, read).finally(() => {
+      for (const id of ids) pending.delete(id)
+      if (!pending.size) pendingCharges.delete(scope)
     })
-    for (const row of batch) {
-      if (Number.isSafeInteger(row.micro) && row.micro >= 0) rows.set(row.id, row)
+    for (const id of ids) pending.set(id, batch)
+    batches.add(batch)
+  }
+  const rows = new Map<string, Charge>()
+  // 收尾有独立期限，不应等到面板的网络超时。
+  const done = Promise.allSettled(batches)
+  let canceled = () => {}
+  const aborted = new Promise<never>((_, reject) => {
+    canceled = () => reject(signal?.reason)
+    signal?.addEventListener('abort', canceled, { once: true })
+  })
+  try {
+    const results = await Promise.race([done, aborted])
+    for (const batch of results) {
+      if (batch.status === 'rejected') continue
+      for (const row of batch.value) {
+        if (
+          keys.has(row.id) ||
+          (row.attempt && keys.has(row.attempt)) ||
+          (row.conversation && keys.has(row.conversation))
+        )
+          rows.set(row.id, row)
+      }
+    }
+    const failure = results.find((result) => result.status === 'rejected')
+    if (!rows.size && failure) throw failure.reason
+  } finally {
+    signal?.removeEventListener('abort', canceled)
+  }
+  return rows
+}
+
+async function loadCharges(ids: string[], read: Read) {
+  const rows: Charge[] = []
+  for (let i = 0; i < ids.length; i += 500) {
+    try {
+      const batch = await read('/v1/requests/charges', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(ids.slice(i, i + 500)),
+      })
+      for (const row of batch) {
+        if (Number.isSafeInteger(row.micro) && row.micro >= 0) rows.push(row)
+      }
+    } catch (err) {
+      if (!rows.length) throw err
+      break
     }
   }
   return rows
@@ -47,6 +118,21 @@ interface Attempt {
   status: string
   responseId?: string | null
   completedAt?: number | null
+}
+
+function confirmed(store: Store, runId: RunId, attempts: Attempt[], usage: RunUsage) {
+  const saved = savedCharges(
+    store,
+    attempts.map(({ id }) => ({ id, runId })),
+    usage,
+  )
+  const amounts = new Map<string, Charge>()
+  for (const p of attempts) {
+    const charge = saved.get(p.id)
+    if (charge)
+      amounts.set(p.id, { ...charge, id: p.cloudId ?? p.id, attempt: p.id, conversation: null })
+  }
+  return amounts
 }
 
 /** 只查询本次调用的账号。流结束可能早于结算事务提交，只复查缺少结算的成功请求。 */
@@ -70,7 +156,12 @@ async function settled(profile: BillingProfile, attempts: Attempt[], stop?: Abor
     let pending = attempts
     for (const delay of [0, 150, 500, 1200]) {
       if (delay) await waitOrAbort(delay, signal)
-      const rows = await readCharges(new Set(pending.map((p) => p.cloudId ?? p.id)), read)
+      const rows = await readCharges(
+        new Set(pending.map((p) => p.cloudId ?? p.id)),
+        read,
+        profile,
+        signal,
+      )
       const byAttempt = new Map(
         [...rows.values()].filter((r) => r.attempt).map((r) => [r.attempt, r]),
       )
@@ -173,7 +264,9 @@ export async function readPendingCharge(
     WHERE run_id = ? AND id = ? AND provider_name = ? AND completed_at IS NOT NULL`)
     .get(runId, id, CLOUD_PROVIDER)
   if (!attempt?.responseId || !attempt.cloudId) return
-  const charge = (await settled(profile, [attempt], signal)).get(id)
+  const charge =
+    savedCharges(store, [{ id, runId }]).get(id) ??
+    (await settled(profile, [attempt], signal)).get(id)
   if (!charge) return
   const report = charge.estimated
     ? null
@@ -265,7 +358,7 @@ async function reconcile(
   return changed
 }
 
-/** 轮次结束时一次核对所有尝试。没有用量事件的断流请求也可能产生扣款。 */
+/** 轮次结束时只核对缺少实扣的尝试。没有用量事件的断流请求也可能产生扣款。 */
 export async function settleRunCharges(
   store: Store,
   runId: RunId,
@@ -273,10 +366,30 @@ export async function settleRunCharges(
   usage: RunUsage,
 ) {
   const attempts = attemptsOf(store, runId)
-  const amounts = await settled(profile, attempts)
+  const amounts = confirmed(store, runId, attempts, usage)
+  const pending = attempts.filter((p) => !amounts.has(p.id))
+  const rows = await settled(profile, pending)
+  for (const [id, row] of rows) amounts.set(id, row)
   if (!amounts.size) return
   await reconcile(store, runId, profile, usage, attempts, amounts)
-  updateRunUsage(store, runId, usage)
+  const linked = new Set(usage.turns.map((t) => t.cloudAttemptId))
+  const receipts = new Map<string, SavedCharge>()
+  for (const [id, row] of rows) {
+    if (!linked.has(id) && row.estimated !== undefined)
+      receipts.set(id, { micro: row.micro, estimated: row.estimated })
+  }
+  store.tx(() => {
+    updateRunUsage(store, runId, usage)
+    saveRequestCharges(store, receipts)
+    // 有用量行的回执随轮次保存，原请求只保留无用量行的扣款。
+    store.db
+      .query(
+        `UPDATE provider_requests SET diagnostic = json_remove(diagnostic, '$.charge')
+       WHERE run_id = ? AND json_type(diagnostic, '$.charge') IS NOT NULL
+       AND id IN (SELECT value FROM json_each(?))`,
+      )
+      .run(runId, JSON.stringify([...linked]))
+  })
 }
 
 /** 只跟进未结算的响应。达到原响应的期限后再取一次最终账目，不因轮次结束或重开应用重新计时。 */
@@ -288,7 +401,9 @@ export async function followRunCharges(
   publish: (usage: RunUsage) => void,
 ) {
   const attempts = attemptsOf(store, runId)
-  const amounts = new Map<string, Charge>()
+  const current = getRun(store, runId)
+  if (!current) return
+  const amounts = confirmed(store, runId, attempts, current.usage)
   let pending = attempts.filter((p) => p.responseId && p.completedAt)
   let delay = 1000
   while (pending.length && !stop.aborted) {

@@ -482,6 +482,8 @@ export interface CloudSkill {
  * 但计入同一笔花费，运行页需将其并入同一份清单与合计。
  */
 export interface ConversationRunsResponse {
+  /** 轮次与本机账本同时读取，云端核对不阻塞运行面板。 */
+  ledger: ConversationUsageResponse
   runs: Run[]
   /** 子会话的轮次。`name` 是对应子 agent 的名称（子会话标题），三种子 agent 规则相同。 */
   childRuns: { name: string; run: Run }[]

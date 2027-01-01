@@ -9,7 +9,50 @@ import { ContentStore, getRun, listProviderRequests, Store, usageTotals } from '
 import type { QyConfig } from '../config.ts'
 import { makeMediaPort } from '../media.ts'
 import { Session } from '../session.ts'
-import { followRunCharges } from './charges.ts'
+import { followRunCharges, readCharges } from './charges.ts'
+
+test('交叠查询只发送新增编号，取消等待不影响其他读取，账号之间不共用回执', async () => {
+  const account = { baseUrl: 'https://example.com', apiKey: 'fixture' }
+  const release = Promise.withResolvers<void>()
+  const batches: string[][] = []
+  const read = async (_path: string, init: RequestInit) => {
+    const ids = JSON.parse(String(init.body)) as string[]
+    batches.push(ids)
+    if (batches.length === 1) await release.promise
+    return ids.map((id) => ({ id, micro: 1, estimated: false, attempt: null, conversation: null }))
+  }
+  const a = readCharges(new Set(['rq_1', 'rq_2']), read, account)
+  const b = readCharges(new Set(['rq_2', 'rq_3']), read, { ...account })
+  const stop = new AbortController()
+  const c = readCharges(new Set(['rq_1']), read, account, stop.signal)
+  stop.abort(new Error('停止'))
+  await expect(c).rejects.toThrow('停止')
+  await readCharges(new Set(['rq_1']), read, { ...account, apiKey: 'another' })
+  release.resolve()
+  expect([...(await a).keys()]).toEqual(['rq_1', 'rq_2'])
+  expect([...(await b).keys()].sort()).toEqual(['rq_2', 'rq_3'])
+  expect(batches).toEqual([['rq_1', 'rq_2'], ['rq_3'], ['rq_1']])
+})
+
+test('未查到结算不视为零，批次失败后仍可继续读取', async () => {
+  const scope = {}
+  const keys = new Set(Array.from({ length: 501 }, (_, i) => `rq_${i}`))
+  const read = async (_path: string, init: RequestInit) => {
+    const ids = JSON.parse(String(init.body)) as string[]
+    if (ids.length === 1) throw new Error('离线')
+    return ids.map((id) => ({ id, micro: 0, estimated: false, attempt: null, conversation: null }))
+  }
+  const result = await readCharges(keys, read, scope)
+  expect(result.size).toBe(500)
+  expect(result.has('rq_500')).toBe(false)
+  await expect(readCharges(new Set(['rq_500']), read, scope)).rejects.toThrow('离线')
+  const retry = await readCharges(
+    new Set(['rq_500']),
+    async () => [{ id: 'rq_500', micro: 1, estimated: false, attempt: null, conversation: null }],
+    scope,
+  )
+  expect(retry.get('rq_500')?.micro).toBe(1)
+})
 
 const model = 'gpt-5'
 function config(baseUrl: string, provider: string): QyConfig {

@@ -1868,6 +1868,8 @@ export interface ProviderPrefixDiagnostic {
  * 成功与失败的主请求均可记录 `prefix`（协议前缀诊断）；失败与重试字段仅在失败路径写入。
  */
 export interface ProviderRequestDiagnostic {
+  /** 尚未随轮次用量保存的云端实扣，含无用量回执的尝试。 */
+  charge?: { micro: number; estimated: boolean }
   /** 多次推理的首段输入、末段输入与末段结束占用。累计计量不能用于判断窗口占用。 */
   inference?: { firstInput: number; lastInput: number; endTokens: number }
   /** 支持回查的工具响应。只存原响应号，不存查询地址和认证信息。 */

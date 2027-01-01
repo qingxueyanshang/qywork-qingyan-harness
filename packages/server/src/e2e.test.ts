@@ -1401,7 +1401,11 @@ test('分支首次请求携带独立的历史与附件，不继承原会话的�
     fetch(`${base()}/api/conversations/${branch.id}/runs`, { headers: auth() }).then((r) =>
       r.json(),
     ) as Promise<{ runs: unknown[]; childRuns: unknown[] }>
-  expect(await runPanel()).toEqual({ runs: [], childRuns: [] })
+  expect(await runPanel()).toMatchObject({
+    runs: [],
+    childRuns: [],
+    ledger: { entries: [], totals: { entries: 0, cost: {} } },
+  })
   appendMessage(store, { conversationId: origin.id, role: 'user', content: '仅原会话可见的决定' })
   const saved = listMessages(store, branch.id)[0]!.attachments[0]!
   expect(saved.path).not.toBe(attachment.path)
