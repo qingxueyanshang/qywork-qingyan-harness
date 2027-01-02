@@ -55,7 +55,7 @@ for (const engine of [webkit, chromium]) {
     }
   })
 
-  test(`${engine.name()}：宠物停靠和拖离均不压缩或遮挡运行标签`, async (t) => {
+  test(`${engine.name()}：停靠和拖离不改变运行标签的宽度、中线和读数位置`, async (t) => {
     const browser = await engine.launch()
     t.after(() => browser.close())
     const page = await browser.newPage({ isMobile: true, hasTouch: true })
@@ -88,16 +88,27 @@ for (const engine of [webkit, chromium]) {
         const input = document.querySelector('.composer-body').getBoundingClientRect()
         const layer = pet.parentElement.getBoundingClientRect()
         return [false, true].map((dock) => {
+          pet.classList.toggle('docked', dock)
           pet.style.transform = `translate(${layer.width - 172}px, ${dock ? input.y - layer.top - 149 : 0}px)`
           const chip = document.querySelector('.changes-chip').getBoundingClientRect()
           const controls = Array.from(document.querySelectorAll('.run-live, .run-jump'))
+          const grab = document.querySelector('.petw-grab').getBoundingClientRect()
           return {
             width: chip.width,
+            top: chip.top,
+            readout: document.querySelector('.run-strip').getBoundingClientRect().top,
             center: chip.x + chip.width / 2 - (input.x + input.width / 2),
             readable: controls.every((el) => {
               const r = el.getBoundingClientRect()
-              const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)
-              return el.clientWidth > 0 && el.scrollWidth <= el.clientWidth && el.contains(hit)
+              const x = r.x + r.width / 2
+              const y = r.y + r.height / 2
+              const target =
+                grab.left <= x && x < grab.right && grab.top <= y && y < grab.bottom ? pet : el
+              return (
+                el.clientWidth > 0 &&
+                el.scrollWidth <= el.clientWidth &&
+                target.contains(document.elementFromPoint(x, y))
+              )
             }),
           }
         })
@@ -110,7 +121,58 @@ for (const engine of [webkit, chromium]) {
     }
   })
 
-  test(`${engine.name()}：回看消息、跟进队列与宠物角标不遮挡读数或操作`, async (t) => {
+  test(`${engine.name()}：回看长回复时正文滚到输入框边缘，宠物与状态条不占整行`, async (t) => {
+    const browser = await engine.launch()
+    t.after(() => browser.close())
+    const page = await browser.newPage({ isMobile: true, hasTouch: true })
+    await page.setContent(`<meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style>
+      <div class="app"><header class="topbar"></header><main class="main">
+        <div class="conversation-scroll transcript"><div class="conversation-stream-inner transcript-inner">
+          <article class="row assistant"><div class="prose markdown">${'<p>回看长回复，正文继续滚动。</p>'.repeat(100)}</div></article>
+          <div class="run-strip done">已完成</div>
+        </div></div>
+        <div class="composer-wrap">
+          <form class="composer"><div class="composer-rails"></div><div class="composer-body" style="height:111px"></div></form>
+        </div>
+        <div class="petw-layer"><div class="petw-dock perched docked" style="width:172px;--pet-height:158px;--pet-trim:50px">
+          <div class="petw-grab"><span class="petw-badge">1</span></div>
+        </div></div>
+      </main></div>`)
+    for (const width of [375, 712, 1280]) {
+      await page.setViewportSize({ width, height: 812 })
+      const layout = await page.evaluate(async () => {
+        const scroll = document.querySelector('.transcript')
+        const rect = (selector) => document.querySelector(selector).getBoundingClientRect()
+        const dock = document.querySelector('.petw-dock')
+        await document.fonts.ready
+        await new Promise(requestAnimationFrame)
+        const body = rect('.composer-body')
+        const layer = rect('.petw-layer')
+        dock.style.transform = `translate(${body.right - layer.left - 160}px, ${body.top - layer.top - 149}px)`
+        scroll.scrollTop = scroll.scrollHeight
+        const pet = rect('.petw-grab')
+        const end = rect('.run-strip').bottom
+        scroll.scrollTop -= 350
+        await new Promise(requestAnimationFrame)
+        const hit = (x, y) => document.elementFromPoint(x, y)
+        const left = hit(body.left + 50, body.top - 10)
+        const right = hit(pet.left + 80, body.top - 30)
+        return {
+          gap: body.top - rect('.transcript').bottom,
+          lastVisible: Math.abs(body.top - end - 36) < 1,
+          reading: !!left.closest('.assistant'),
+          floating: dock.contains(right),
+        }
+      })
+      assert.deepEqual(
+        layout,
+        { gap: 0, lastVisible: true, reading: true, floating: true },
+        `${width}px：${JSON.stringify(layout)}`,
+      )
+    }
+  })
+
+  test(`${engine.name()}：队列保持单行，显示、移开和关闭浮层不改变消息列表的布局`, async (t) => {
     const browser = await engine.launch()
     t.after(() => browser.close())
     const page = await browser.newPage({ isMobile: true, hasTouch: true })
@@ -123,7 +185,8 @@ for (const engine of [webkit, chromium]) {
           </span></div>
         </div></div>
         <div class="composer-wrap">
-          <div class="run-status"><div class="changes-chip"><button class="run-jump">已完成 0 / 11</button></div></div>
+          <div class="run-status"><div class="changes-chip"><button class="run-jump">已完成 8 / 10</button>
+            <button class="run-jump">16 个文件 +229 −73</button></div></div>
           <form class="composer" style="--perch-rise:103px;--perch-inset:160px">
             <div class="composer-rails"><div class="followup-cards"><div class="followup-card">
               <span class="followup-label">调整</span><span class="followup-text truncate">[后台任务回执] 任务已完成</span>
@@ -157,16 +220,43 @@ for (const engine of [webkit, chromium]) {
         dock.style.transform = `translate(${layer.width - 172}px, ${body.top - layer.top - 149}px)`
         scroll.scrollTop = scroll.scrollHeight
         const chip = rect('.changes-chip')
-        const pet = rect('.petw-grab')
         const end = rect('.run-strip').bottom
         const viewport = rect('.transcript')
-        scroll.scrollTop -= 30
         const message = rect('.row.user')
+        const queue = rect('.composer-rails')
+        const positions = () =>
+          JSON.stringify(
+            [
+              '.transcript',
+              '.row.user',
+              '.run-strip',
+              '.changes-chip',
+              '.composer-rails',
+              '.followup-actions',
+              '.composer-body',
+            ].map(rect),
+          )
+        const docked = positions()
+        dock.style.transform = 'translate(0,-158px)'
+        dock.classList.remove('docked')
+        const moved = positions()
+        const overlay = dock.parentElement
+        overlay.remove()
+        const hidden = positions()
+        document.querySelector('.main').append(overlay)
+        dock.classList.add('docked')
+        scroll.scrollTop -= 30
         return {
-          readable: end <= viewport.bottom + 1 && viewport.height >= 68,
-          separate:
-            message.bottom <= chip.top && viewport.bottom <= chip.top && chip.bottom <= pet.top,
-          queue: rect('.composer-rails').right <= pet.left && rect('.followup-text').width > 0,
+          unchanged: docked === moved && moved === hidden,
+          readable:
+            end <= chip.top && message.bottom <= chip.top && message.top >= viewport.top - 1,
+          separate: chip.bottom <= queue.top && viewport.bottom === queue.top,
+          floating:
+            rect('.run-strip').bottom > chip.top && rect('.row.user').bottom > message.bottom,
+          queue:
+            queue.width === body.width - 24 &&
+            rect('.followup-card').height === 36 &&
+            rect('.followup-text').width > 0,
           visible: body.bottom <= innerHeight && rect('.composer-input').height > 0,
           accessible: Array.from(document.querySelectorAll('button')).every((button) => {
             const r = button.getBoundingClientRect()
