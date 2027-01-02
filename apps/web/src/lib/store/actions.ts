@@ -289,7 +289,10 @@ export async function restoreWorkspaceSession(): Promise<void> {
  */
 export async function selectConversation(id: string): Promise<void> {
   const current = state.views[id]
-  if (state.activeConversation === id && current && current.history.loading !== 'unloaded') return
+  if (state.activeConversation === id && current && current.history.loading !== 'unloaded') {
+    if (current.history.error?.phase === 'initial') await reloadActiveConversation()
+    return
+  }
   selection++
   // 队列与后台命令只属于当前会话；切换时立即移除，不能等历史请求返回后再替换。
   setState({

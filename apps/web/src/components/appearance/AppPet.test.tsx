@@ -146,9 +146,10 @@ test('安卓显示内置宠物，跨项目提醒直接使用忙闲广播，不�
     expect(main.querySelector('img')?.getAttribute('src')).toStartWith('data:image/svg+xml')
     store.setWorkspace({ id: 'ws_here', root: '', name: '当前项目' })
     store.setState({ busyConversations: [id, 'cv_unconfirmed'], busyPrompts: { [id]: '汇总数据' } })
-    expect(store.petEntries()).toEqual([])
-    expect(store.petBadge()).toBeNull()
-    await until(() => store.petEntries()[0]?.title === '汇总数据', '收到远程会话')
+    expect(store.petEntries()).toEqual([
+      { conversationId: id, title: '汇总数据', status: 'running' },
+    ])
+    expect(store.petBadge()).toBe('1')
     expect(main.querySelector('.petw-badge')?.textContent).toBe('1')
     pointer(pet, 'pointerdown', 50, 50)
     pointer(pet, 'pointerup', 50, 50)
@@ -179,14 +180,13 @@ test('安卓显示内置宠物，跨项目提醒直接使用忙闲广播，不�
     expect(main.querySelector('.petw-badge')).toBeNull()
     expect(main.querySelector('.petw-bubble')?.textContent).toContain('汇总数据')
     const resolved = requests.filter((r) => r.path.startsWith(`/api/conversations/${id}`))
-    expect(resolved.map((r) => r.ws)).toEqual(['ws_other'])
+    expect(resolved).toHaveLength(0)
     expect(requests.some((r) => r.path.endsWith('/history'))).toBe(false)
     expect(requests.some((r) => r.path.endsWith('/runs'))).toBe(false)
     expect(requests.some((r) => r.path.startsWith('/api/conversations/cv_unconfirmed/'))).toBe(
       false,
     )
     expect(requests.some((r) => r.path.startsWith('/api/pets'))).toBe(false)
-    expect(resolved.map((r) => r.origin)).toEqual([PHONE])
     expect(
       requests
         .filter((r) => r.path.startsWith('/api/conversations/'))
@@ -383,6 +383,127 @@ test('恢复同批结束的两项任务时依次显示气泡，重复握手不�
   }
 })
 
+test('三个主会话与两个子任务并行时，未打开的跨项目任务不依赖项目查询，重连后仍可操作', async () => {
+  const socket = FakeSocket.all[0]!
+  const here = 'cv_here'
+  const other = 'cv_elsewhere'
+  const busy = [here, 'cv_member', id, other, 'cv_worker']
+  const titles = { [here]: '当前任务', [id]: '整理数据', [other]: '生成报告' }
+  const snapshot = {
+    type: 'hello.ok',
+    streamId: 'mobile',
+    serverTime: remoteTime,
+    capabilities: capabilitiesFor('android'),
+    busyConversations: busy,
+    busyPrompts: titles,
+    currentSeq: 12,
+    resync: true,
+    panelTabs: [],
+  }
+  const stop = store.observePet()
+  const ui = await mount()
+  const { dropResult } = await import('../../lib/store/appearance/pet.ts')
+  try {
+    store.setState({
+      conversations: [{ id: here, parentConversationId: null, title: '旧标题' }] as never,
+    })
+    await until(() => !!ui.pet, '宠物已显示')
+    const start = requests.length
+    socket.deliver(snapshot)
+    const badge = () => ui.main.querySelector('.petw-badge')?.textContent
+    const rows = () =>
+      Array.from(ui.main.querySelectorAll('.petw-row-main'), (row) => row.textContent)
+    expect(badge()).toBe('3')
+    pointer(ui.pet, 'pointerdown', 50, 50)
+    pointer(ui.pet, 'pointerup', 50, 50)
+    expect(rows()).toEqual(Object.values(titles))
+    store.setState('conversations', [])
+    expect(badge()).toBe('3')
+    socket.deliver({ ...snapshot, currentSeq: 13 })
+    await Promise.resolve()
+    expect(rows()).toEqual(Object.values(titles))
+    expect(
+      requests
+        .slice(start)
+        .some(({ path }) =>
+          Object.keys(titles).some((key) => path.startsWith(`/api/conversations/${key}`)),
+        ),
+    ).toBe(false)
+    const event = (seq: number, conversationId: string, fields: object) =>
+      socket.deliver({
+        seq,
+        at: remoteTime,
+        event: { type: 'conversation.busy', conversationId, ...fields },
+      })
+    event(14, other, { busy: true, prompt: '最新要求' })
+    event(15, other, { busy: true })
+    expect(rows()).toEqual(['当前任务', '整理数据', '最新要求'])
+    ui.main.querySelectorAll<HTMLButtonElement>('.petw-stop')[1]!.click()
+    expect(socket.sent.at(-1)).toMatchObject({ type: 'conversation.interrupt', conversationId: id })
+    event(16, id, { busy: false })
+    expect(badge()).toBe('2')
+    expect(rows()).toEqual(['当前任务', '最新要求'])
+    event(17, other, { busy: false, result: { outcome: 'done', title: '最新要求' } })
+    expect(badge()).toBe('1')
+    expect(rows()).toEqual(['当前任务', '最新要求'])
+    expect(ui.main.querySelectorAll('.petw-stop')).toHaveLength(1)
+    expect(store.petResults().map((r) => r.conversationId)).toEqual([other])
+  } finally {
+    stop()
+    ui.close()
+    dropResult(other)
+    store.setState({ busyConversations: [], busyPrompts: {}, conversations: [] })
+  }
+})
+
+test('断线补发不覆盖快照中的新一轮或恢复已停止的会话，离线完成仍提醒', async () => {
+  const { dropResult } = await import('../../lib/store/appearance/pet.ts')
+  const socket = FakeSocket.all[0]!
+  const stop = store.observePet()
+  const task = 'cv_restarted'
+  const done = 'cv_done_offline'
+  const stopped = 'cv_stop_offline'
+  const snapshot = {
+    type: 'hello.ok',
+    streamId: 'mobile',
+    serverTime: remoteTime,
+    capabilities: capabilitiesFor('android'),
+    busyConversations: [task],
+    busyPrompts: { [task]: '继续执行' },
+    panelTabs: [],
+    resync: false,
+  }
+  const replay = (seq: number, conversationId: string, fields: object) =>
+    socket.deliver({
+      seq,
+      at: remoteTime,
+      event: { type: 'conversation.busy', conversationId, ...fields },
+    })
+  try {
+    socket.deliver({ ...snapshot, currentSeq: 18, resync: true })
+    socket.deliver({ ...snapshot, currentSeq: 24 })
+    const result = { outcome: 'done', title: '旧消息' }
+    replay(19, task, { busy: false, result })
+    expect(store.petBadge()).toBe('1')
+    expect(store.petBubble()).toBeNull()
+    replay(20, task, { busy: true, prompt: '较早的追加消息' })
+    expect(store.petEntries()[0]?.title).toBe('继续执行')
+    replay(21, task, { busy: true, prompt: '继续执行' })
+    replay(22, stopped, { busy: true, prompt: '已停止' })
+    expect(store.petBadge()).toBe('1')
+    replay(23, stopped, { busy: false })
+    replay(24, done, { busy: false, result: { outcome: 'done', title: '离线完成' } })
+    expect(store.petEntries().map((e) => e.title)).toEqual(['继续执行', '离线完成'])
+    expect(store.petBubble()?.conversationId).toBe(done)
+    replay(25, task, { busy: false })
+    expect(store.petBadge()).toBeNull()
+  } finally {
+    stop()
+    for (const key of [task, done, stopped]) dropResult(key)
+    store.setState({ busyConversations: [], busyPrompts: {} })
+  }
+})
+
 test('跨项目点开完成通知时只读取目标会话，不将列表首项标为已读', async () => {
   const { receivePetResult, dropResult } = await import('../../lib/store/appearance/pet.ts')
   const focus = document.hasFocus
@@ -456,8 +577,14 @@ test('面板覆盖、正文尚未载入或读取失败时，已选会话仍保�
       error: { phase: 'initial', message: '读取超时' },
     })
     expect(store.petResults()).toHaveLength(1)
-    store.setState('views', key, 'history', 'error', null)
+    const history = () => requests.filter((r) => r.path === `/api/conversations/${key}/history`)
+    const count = history().length
+    await store.openPetEntry(key)
+    expect(history()).toHaveLength(count + 1)
+    expect(store.state.views[key]?.history.error).toBeNull()
     expect(store.petResults()).toHaveLength(0)
+    await store.openPetEntry(key)
+    expect(history()).toHaveLength(count + 1)
   } finally {
     stop()
     dropResult(key)

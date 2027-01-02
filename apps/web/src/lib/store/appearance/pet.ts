@@ -299,7 +299,11 @@ const titleOf = (id: string) => metaOf(id)?.title || '新对话'
 
 /** 运行中的顶层会话。子会话的运行属于派发它的会话，不单独列出。 */
 function runningIds(): string[] {
-  return state.busyConversations.filter((id) => metaOf(id)?.parent === false)
+  return state.busyConversations.filter((id) => {
+    // 执行端只为主会话提供用户输入摘要。其他项目的摘要不依赖侧栏或项目查询。
+    const meta = metaOf(id)
+    return meta ? !meta.parent : !!state.busyPrompts[id]
+  })
 }
 
 /** 当前状态，优先级与 `PET_STATES` 的顺序一致。 */
@@ -404,20 +408,6 @@ export function receivePetResult(id: string, settled: ConversationResult): void 
  */
 export function observePet(): () => void {
   return createRoot((dispose) => {
-    createEffect(
-      on(
-        () => (inAppPet && prefs().place === 'hidden' ? null : [...state.busyConversations]),
-        (ids, previous) => {
-          if (!ids) return
-          for (const id of ids) {
-            if (previous?.includes(id)) continue
-            if (results().some((r) => r.conversationId === id)) dropResult(id)
-            void loadMeta(id)
-          }
-        },
-      ),
-    )
-
     // 关闭应用内显示时，通用设置仍需显示设备的当前选择。
     const needsPack = createMemo(
       () => !inAppPet || prefs().place === 'app' || settingsPage() === 'general',
@@ -490,6 +480,25 @@ export function observePet(): () => void {
       document.removeEventListener('visibilitychange', sync)
     })
     const visible = createMemo(() => page() !== 'hidden' && !covered(narrow()))
+    // 只有握手才整表替换摘要。单个任务开始或结束时，不重复查询其他任务的归属。
+    createEffect(
+      on(
+        () => ({
+          ids: new Set(inAppPet && prefs().place === 'hidden' ? [] : state.busyConversations),
+          prompts: state.busyPrompts,
+          hidden: page() === 'hidden',
+        }),
+        ({ ids, prompts, hidden }, previous) => {
+          const refresh = prompts !== previous?.prompts || (previous.hidden && !hidden)
+          for (const id of ids) {
+            if (!refresh && previous?.ids.has(id)) continue
+            if (results().some((r) => r.conversationId === id)) dropResult(id)
+            if (prompts[id] || metas().has(id) || (inAppPet && hidden)) continue
+            void loadMeta(id)
+          }
+        },
+      ),
+    )
     createEffect(() => {
       const id = state.activeConversation
       if (id && visible() && page() === 'focused' && readable(id)) dropResult(id)

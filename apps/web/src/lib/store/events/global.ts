@@ -20,7 +20,7 @@ import { applyListChange, noteListChange } from '../conversation-list.ts'
 import { interfaceClient, isLocalExecution, isRemoteWorkspace, targetFeatures } from '../devices.ts'
 import { openFileInPanel } from '../files.ts'
 import { setConfigChange } from '../settings.ts'
-import { setState, settleBusy, state } from '../state.ts'
+import { isConversationRunning, setState, settleBusy, state } from '../state.ts'
 import { supportChanged } from '../support.ts'
 import { applySharedTab, workspace } from '../ui.ts'
 import { type EventOf, handlers } from './handler.ts'
@@ -105,9 +105,13 @@ export const globalEvents = handlers({
     },
   },
   'conversation.busy': {
-    process(ev) {
+    process(ev, _seq, replay) {
       batch(() => {
-        settleBusy(ev.conversationId, ev.busy, ev.prompt)
+        // 补发帧早于握手快照，只恢复离线期间的结果，不回写运行状态和输入摘要。
+        if (replay) {
+          if (isConversationRunning(ev.conversationId)) return
+          if (ev.busy) dropResult(ev.conversationId)
+        } else settleBusy(ev.conversationId, ev.busy, ev.prompt)
         if (!ev.busy && ev.result) receivePetResult(ev.conversationId, ev.result)
       })
     },

@@ -125,7 +125,7 @@ wireClient({
     }
   },
   onEvent: (frame, replay) => {
-    applyEvent(frame)
+    applyEvent(frame, replay)
     if (!replay) voiceEvent(frame)
   },
   onRejected: (frame) => applyRejected(frame),
@@ -178,7 +178,7 @@ const UNKNOWN_EVENT: Entry<AgentEvent> = {}
  * transcript，不能读取只输出了一部分的正文。因此折叠之前先 flush 全部缓冲，条目标注
  * `flush: false` 的除外。
  */
-export function applyEvent(frame: EventEnvelope<AgentEvent>): void {
+export function applyEvent(frame: EventEnvelope<AgentEvent>, replay = false): void {
   const ev = frame.event
   /*
    * 界面与服务端的版本可能不同步：远程访问时界面可能是按设备缓存的较早副本，应用更新后
@@ -188,7 +188,7 @@ export function applyEvent(frame: EventEnvelope<AgentEvent>): void {
   const entry =
     (EVENT_HANDLERS as Partial<Record<string, Entry<AgentEvent>>>)[ev.type] ?? UNKNOWN_EVENT
   if ('process' in entry) {
-    entry.process(ev, frame.seq)
+    entry.process(ev, frame.seq, replay)
     return
   }
 

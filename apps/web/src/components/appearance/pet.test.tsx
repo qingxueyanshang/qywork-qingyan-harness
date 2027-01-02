@@ -283,6 +283,39 @@ describe('宠物状态推导', () => {
     }
   })
 
+  test('无输入摘要的运行会话首次查询失败，重连快照和返回前台均可重新确认归属', async () => {
+    const store = await import('../../lib/store/index.ts')
+    const { syncBusy } = await import('../../lib/store/state.ts')
+    const hidden = Object.getOwnPropertyDescriptor(document, 'hidden')
+    const id = 'cv_title_only'
+    const other = 'cv_title_resume'
+    serveLedger()
+    const stop = store.observePet()
+    try {
+      syncBusy([id])
+      await Bun.sleep(0)
+      expect(store.petBadge()).toBeNull()
+      ledger.set(id, { title: '恢复连接' })
+      syncBusy([id])
+      await until(() => store.petBadge() === '1')
+      syncBusy([id, other])
+      await Bun.sleep(0)
+      expect(store.petBadge()).toBe('1')
+      ledger.set(other, { title: '恢复前台' })
+      for (const value of [true, false]) {
+        Object.defineProperty(document, 'hidden', { value, configurable: true })
+        document.dispatchEvent(new Event('visibilitychange'))
+      }
+      await until(() => store.petBadge() === '2')
+      expect(store.petEntries().map((e) => e.title)).toEqual(['恢复连接', '恢复前台'])
+    } finally {
+      stop()
+      syncBusy([])
+      if (hidden) Object.defineProperty(document, 'hidden', hidden)
+      else Reflect.deleteProperty(document, 'hidden')
+    }
+  })
+
   test('子会话不计入运行中，也不记录结果', async () => {
     const store = await import('../../lib/store/index.ts')
     serveLedger()
@@ -507,6 +540,43 @@ describe('宠物组件', () => {
   }
 
   const running = [{ conversationId: 'cv_run', title: '运行中的任务', status: 'running' }]
+
+  test('独立宠物与任务框在就绪时收到同一份跨项目清单，子会话不计数', async () => {
+    const store = await import('../../lib/store/index.ts')
+    const { DEFAULT_PET } = await import('./pet-default.ts')
+    const { syncBusy } = await import('../../lib/store/state.ts')
+    const { PET_WINDOW_LABEL, PET_BOX_LABEL } = await import('../../lib/pet-protocol.ts')
+    const shell = mockShell()
+    const titles = { cv_alpha: '甲', cv_beta: '乙', cv_gamma: '丙' }
+    const fetch = globalThis.fetch
+    globalThis.fetch = (async () => new Response('null')) as unknown as typeof fetch
+    store.setState({ conversations: [], activeConversation: null })
+    store.setPetPrefs({ place: 'desktop', pack: null })
+    const pet = store.observePetWindow(() => ({ pack: DEFAULT_PET, frameUrl: (n) => `/${n}` }))
+    try {
+      await until(shell.visible)
+      syncBusy([...Object.keys(titles), 'cv_agent'], titles)
+      const states = () => shell.emitted('pet://state').map((r) => r?.payload)
+      const sent = states().length
+      shell.emit('pet://ready', PET_WINDOW_LABEL)
+      shell.emit('pet://ready', PET_BOX_LABEL)
+      const snapshots = states().slice(sent)
+      expect(snapshots).toHaveLength(2)
+      const entries = Object.entries(titles).map(([conversationId, title]) => ({
+        conversationId,
+        title,
+        status: 'running',
+      }))
+      for (const snapshot of snapshots) expect(snapshot).toMatchObject({ badge: '3', entries })
+      finish(store, 'cv_beta')
+      expect(states().at(-1)).toMatchObject({ badge: '2', entries: store.petEntries() })
+    } finally {
+      pet.dispose()
+      syncBusy([])
+      globalThis.fetch = fetch
+      shell.restore()
+    }
+  })
 
   test('宠物窗口：按推送的状态显示（含个性化强调色），只按宠物包请求一次尺寸，单击交给任务框窗口，移动后上报宠物左下角', async () => {
     const { render } = await import('solid-js/web')

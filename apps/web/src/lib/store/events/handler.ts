@@ -9,7 +9,7 @@ export type EventOf<K extends EventType> = Extract<AgentEvent, { type: K }>
 
 /** 不属于任何会话的事件：在归属判定之前处理，不 flush 缓冲。`seq` 为信封上的帧序号。 */
 export interface ProcessEntry<E> {
-  process(ev: E, seq: number): void
+  process(ev: E, seq: number, replay: boolean): void
   flush?: never
   conversation?: never
   active?: never
