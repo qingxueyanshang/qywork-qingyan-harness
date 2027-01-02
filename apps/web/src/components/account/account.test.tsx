@@ -4,15 +4,17 @@
  * `ActivityGrid.tsx`（Token 活动方格）、`../LoginGate.tsx`（首次启动的登录页）、`../ModelPicker.tsx` 与 `lib/store/cloud.ts`。
  * 服务端接口以替身代替，状态以替身返回值为准。
  */
-import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test'
+import { afterAll, beforeAll, beforeEach, expect, setSystemTime, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import type {
   Announcement,
+  CloudRechargeOffer,
   CloudRequest,
   CloudState,
   CloudUsage,
   SupportMessage,
 } from '@qywork/core'
+import { rechargePercent } from '@qywork/core'
 import type { JSX } from 'solid-js'
 
 let store: typeof import('../../lib/store/index.ts')
@@ -46,6 +48,10 @@ let pages: CloudRequest[][]
 let accountGate: Promise<void>
 /** 云端已发布的公告，新者在前。 */
 let notices: Announcement[]
+let rechargeOffer: CloudRechargeOffer
+let offerError: Error | null
+let rechargePosts: { amount: number; expectedBonusCredits: number }[]
+let orderTotal: number
 /** 充值订单状态的依次答复；`Error` 表示该次读取失败。 */
 let rechargeReplies: (string | Error)[]
 /** 收到的兑换码；只有 NEW2026 兑换成功，得到 10 积分。 */
@@ -282,11 +288,22 @@ beforeAll(async () => {
       return structuredClone(cloud) as T
     }
     if (path === '/api/cloud/recharge') {
-      const { amount } = JSON.parse(String(init?.body)) as { amount: number }
+      if (init?.method !== 'POST') {
+        if (offerError) throw offerError
+        return structuredClone(rechargeOffer) as T
+      }
+      const body = JSON.parse(String(init.body))
+      rechargePosts.push(body)
+      const { amount, expectedBonusCredits } = body
+      const bonusCredits = (amount * rechargePercent(amount, rechargeOffer.tiers)) / 100
+      if (expectedBonusCredits !== bonusCredits) throw new ApiError(409, path, '')
+      orderTotal = amount + bonusCredits
       return {
-        orderNo: `QY${calls.filter((c) => c === 'POST /api/cloud/recharge').length}`,
+        orderNo: `QY${rechargePosts.length}`,
         codeUrl: 'weixin://wxpay/bizpayurl?pr=TEST',
         amount,
+        bonusCredits,
+        totalCredits: orderTotal,
         expiresAt: '2026-11-04T04:05:00.000Z',
       } as T
     }
@@ -309,7 +326,10 @@ beforeAll(async () => {
         throw new ApiError(400, path, JSON.stringify({ error: 'cloud', message: reply.message }))
       }
       if (reply === 'paid')
-        cloud = { ...(SIGNED_IN as Extract<CloudState, { state: 'signed_in' }>), credits: 62.5 }
+        cloud = {
+          ...(SIGNED_IN as Extract<CloudState, { state: 'signed_in' }>),
+          credits: 12.5 + orderTotal,
+        }
       return { status: reply } as T
     }
     throw new Error(`unexpected ${path}`)
@@ -327,6 +347,9 @@ beforeEach(async () => {
   pages = []
   accountGate = Promise.resolve()
   notices = []
+  rechargeOffer = { tiers: [], expiresAt: null, serverNow: '2026-11-04T04:00:00.000Z' }
+  offerError = null
+  rechargePosts = []
   rechargeReplies = []
   redeemCodes = []
   cloudDown = false
@@ -1337,32 +1360,166 @@ async function recharge() {
   let closed = 0
   const view = await mount(() => <RechargeDialog pollMs={5} onClose={() => closed++} />)
   const submit = () => (view.host.querySelector('form') as HTMLFormElement).requestSubmit()
-  return { view, submit, closed: () => closed }
+  const ready = () =>
+    view.host.querySelector<HTMLButtonElement>('.recharge-submit')?.disabled === false
+  await until(ready)
+  const summary = () => view.host.querySelector('.recharge-summary')?.textContent
+  const presets = () => [...view.host.querySelectorAll<HTMLButtonElement>('.recharge-preset')]
+  return { view, submit, ready, summary, presets, closed: () => closed }
 }
 
-const posted = () => calls.filter((c) => c === 'POST /api/cloud/recharge').length
+const posted = () => rechargePosts.length
 
 test('充值窗口：默认 50 元，可选预设金额或输入其他金额；其他金额不合法时不能提交；显示客服微信', async () => {
   cloud = SIGNED_IN
   await cloudStore.refreshCloudState()
-  const { view, submit } = await recharge()
+  const { view, submit, summary, presets } = await recharge()
+  expect(presets().map((b) => b.querySelector('.recharge-preset-yuan')?.textContent)).toEqual([
+    '¥10',
+    '¥50',
+    '¥100',
+    '¥200',
+    '¥500',
+    '¥1000',
+  ])
+  expect(view.text()).not.toContain('推荐')
+  expect(view.text()).not.toContain('送')
+  expect(summary()).toContain('合计 50 积分')
   expect(view.text()).toContain('余额 12.50 积分')
   expect(view.text()).toContain('如有问题，请联系客服，微信：li1573i')
   expect(view.host.querySelector('.recharge-preset.active')?.textContent).toContain('¥50')
   expect(view.host.querySelector('.recharge-submit')?.textContent).toBe('微信支付 ¥50')
-  view.button('¥100100 积分')?.click()
+  presets()[2]?.click()
   expect(view.host.querySelector('.recharge-submit')?.textContent).toBe('微信支付 ¥100')
-  view.fill('number', '0')
-  expect(view.host.querySelector('.recharge-preset.active')).toBeNull()
-  expect(view.host.querySelector<HTMLButtonElement>('.recharge-submit')?.disabled).toBe(true)
-  submit()
-  expect(posted()).toBe(0)
+  for (const value of ['0', '-1', '1.5', '10001', '']) {
+    view.fill('number', value)
+    expect(view.host.querySelector('.recharge-preset.active')).toBeNull()
+    expect(view.host.querySelector<HTMLButtonElement>('.recharge-submit')?.disabled).toBe(true)
+    expect(summary()).toBe('')
+    submit()
+    expect(posted()).toBe(0)
+  }
   view.fill('number', '8')
   expect(view.host.querySelector('.recharge-submit')?.textContent).toBe('微信支付 ¥8')
   submit()
   await until(() => view.host.querySelector('.recharge-qr img') !== null)
   expect(view.text()).toContain('¥8.00')
+  expect(rechargePosts).toEqual([{ amount: 8, expectedBonusCredits: 0 }])
   view.close()
+})
+
+test('充值窗口：长期活动推荐 200 元，预设与自定义按相同门槛计算，保留百分之一积分', async () => {
+  rechargeOffer.tiers = [
+    { minYuan: 200, percent: 20 },
+    { minYuan: 50, percent: 7 },
+  ]
+  const { view, submit, presets, summary } = await recharge()
+  expect(presets().map((b) => b.querySelector('.recharge-bonus')?.textContent)).toEqual([
+    undefined,
+    '送7%',
+    '送7%',
+    '送20%',
+    '送20%',
+    '送20%',
+  ])
+  expect(view.host.querySelectorAll('.recharge-recommend')).toHaveLength(1)
+  expect(presets()[3]?.textContent).toContain('推荐')
+  expect(presets()[3]?.textContent).toContain('到账 240 积分')
+  expect(summary()).toContain('充值 50 + 赠送 3.5')
+  expect(summary()).toContain('合计 53.5 积分')
+  presets()[3]?.click()
+  expect(presets()[3]?.getAttribute('aria-pressed')).toBe('true')
+  expect(summary()).toContain('充值 200 + 赠送 40')
+  for (const [amount, total] of [
+    [1, 1],
+    [49, 49],
+    [199, 212.93],
+    [200, 240],
+    [10000, 12000],
+  ] as const) {
+    view.fill('number', String(amount))
+    expect(summary()).toContain(`合计 ${total} 积分`)
+  }
+  view.fill('number', '51')
+  expect(summary()).toContain('充值 51 + 赠送 3.57')
+  expect(summary()).toContain('合计 54.57 积分')
+  submit()
+  await until(() => view.text().includes('到账 54.57 积分'))
+  expect(rechargePosts).toEqual([{ amount: 51, expectedBonusCredits: 3.57 }])
+  view.close()
+})
+
+test('充值窗口：本机时间与服务器相差数月，活动仍按服务器时刻自动结束并保留自定义金额', async () => {
+  rechargeOffer.tiers = [{ minYuan: 50, percent: 10 }]
+  rechargeOffer.expiresAt = '2026-11-04T04:00:00.150Z'
+  const { view, summary, submit } = await recharge()
+  view.fill('number', '80')
+  expect(summary()).toContain('合计 88 积分')
+  await until(() => !view.text().includes('推荐'))
+  expect(view.text()).not.toContain('送')
+  expect(summary()).toContain('合计 80 积分')
+  rechargeOffer.tiers = []
+  submit()
+  await until(() => view.text().includes('到账 80 积分'))
+  expect(rechargePosts).toEqual([{ amount: 80, expectedBonusCredits: 0 }])
+  view.close()
+})
+
+test('充值窗口：活动读取失败仅重试读取，不以零赠送代替未知优惠下单', async () => {
+  offerError = new Error('读取失败')
+  const { view, submit, summary } = await recharge()
+  expect(view.text()).toContain('读取失败')
+  expect(summary()).toBe('')
+  offerError = null
+  rechargeOffer.tiers = [{ minYuan: 10, percent: 5 }]
+  submit()
+  submit()
+  await until(() => !!summary()?.includes('合计 52.5 积分'))
+  expect(posted()).toBe(0)
+  view.close()
+})
+
+test('充值窗口：409 时刷新活动并保留金额，重新确认前不再下单', async () => {
+  rechargeOffer.tiers = [{ minYuan: 50, percent: 10 }]
+  const { view, submit, summary } = await recharge()
+  view.fill('number', '123')
+  rechargeOffer.tiers = [{ minYuan: 50, percent: 5 }]
+  submit()
+  await until(() => view.text().includes('请重新确认'))
+  expect(summary()).toContain('合计 129.15 积分')
+  expect(view.host.querySelector('.recharge-qr')).toBeNull()
+  expect(rechargePosts).toEqual([{ amount: 123, expectedBonusCredits: 12.3 }])
+  submit()
+  await until(() => view.text().includes('到账 129.15 积分'))
+  expect(rechargePosts[1]).toEqual({ amount: 123, expectedBonusCredits: 6.15 })
+  view.close()
+})
+
+test('充值窗口：付款码与成功页在活动到期后仍按订单到账，倒计时以服务器为准', async () => {
+  cloud = SIGNED_IN
+  await cloudStore.refreshCloudState()
+  rechargeOffer.tiers = [{ minYuan: 50, percent: 10 }]
+  rechargeOffer.expiresAt = '2026-11-04T04:01:00.000Z'
+  const { view, submit, summary } = await recharge()
+  try {
+    submit()
+    await until(() => view.host.querySelector('.recharge-qr img') !== null)
+    expect(view.text()).toContain('¥50.00')
+    expect(view.text()).toContain('到账 55 积分 · 5:00')
+    rechargeOffer.tiers = []
+    setSystemTime(new Date(Date.now() + 120_000))
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(view.text()).toContain('到账 55 积分 · 3:00')
+    rechargeReplies.push('paid')
+    await until(() => view.text().includes('已到账 55 积分'))
+    await until(() => view.text().includes('余额 67.50 积分'))
+    view.button('继续充值')?.click()
+    await until(() => !!summary()?.includes('合计 50 积分'))
+    expect(view.text()).not.toContain('送')
+  } finally {
+    setSystemTime()
+    view.close()
+  }
 })
 
 test('充值窗口：生成付款码后读取状态，读取失败时显示原因并继续读取；到账后刷新余额并停止读取，可继续充值', async () => {
@@ -1434,15 +1591,21 @@ test('充值窗口：触屏上可保存付款码，保存为按付款码绘制�
   }
 })
 
-test('充值窗口：付款码过期后停止读取，可按原金额重新生成或更换金额；关闭按钮与 Escape 交给调用方关闭', async () => {
+test('充值窗口：付款码过期后刷新活动并重新确认，保留金额；关闭按钮与 Escape 交给调用方关闭', async () => {
+  rechargeOffer.tiers = [{ minYuan: 5, percent: 25 }]
   rechargeReplies = ['expired']
-  const { view, submit, closed } = await recharge()
+  const { view, submit, closed, ready, summary } = await recharge()
   view.fill('number', '8')
   submit()
   await until(() => view.text().includes('付款码已过期'))
   expect(view.host.querySelector('.recharge-qr')?.classList.contains('done')).toBe(true)
   expect(view.host.querySelector('.recharge-qr')?.classList.contains('paid')).toBe(false)
-  view.button('重新生成')?.click()
+  rechargeOffer.tiers = []
+  view.button('重新确认')?.click()
+  await until(ready)
+  expect(summary()).toContain('合计 8 积分')
+  expect(rechargePosts).toEqual([{ amount: 8, expectedBonusCredits: 2 }])
+  submit()
   await until(() => calls.includes('GET /api/cloud/recharge/QY2'))
   expect(posted()).toBe(2)
   expect(view.text()).toContain('¥8.00')

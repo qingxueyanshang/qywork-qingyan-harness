@@ -37,6 +37,7 @@ import {
   type CloudMediaPricing,
   type CloudModel,
   type CloudModelSpec,
+  type CloudRechargeOffer,
   type CloudRechargeOrder,
   type CloudRechargeStatus,
   type CloudRedeemResult,
@@ -724,12 +725,16 @@ export class CloudAccount {
     return rows.map(toRequest)
   }
 
-  /** 微信支付充值下单，金额为整数元，范围由云端校验。 */
-  recharge(amount: number): Promise<CloudRechargeOrder> {
+  rechargeOffer(): Promise<CloudRechargeOffer> {
+    return this.call<CloudRechargeOffer>('/v1/recharge')
+  }
+
+  /** 预计赠送仅用于确认活动是否变更，实际到账由云端决定。 */
+  recharge(amount: number, expectedBonusCredits: number): Promise<CloudRechargeOrder> {
     return this.call<CloudRechargeOrder>('/v1/recharge', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ amount }),
+      body: JSON.stringify({ amount, expectedBonusCredits }),
     })
   }
 
@@ -1041,7 +1046,10 @@ export class CloudAccount {
     const reason = body?.error?.message
     throw new CloudAccountError(
       `账号服务返回 ${res.status}${reason ? `：${reason}` : ''}`,
-      reason ? { status: res.status, message: reason } : undefined,
+      // 充值接口以状态码通知优惠变更，不依赖错误正文。
+      reason || path === '/v1/recharge'
+        ? { status: res.status, message: reason || httpStatusName(res.status) }
+        : undefined,
     )
   }
 

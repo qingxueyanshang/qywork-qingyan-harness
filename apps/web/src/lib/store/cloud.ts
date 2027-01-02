@@ -7,6 +7,7 @@ import type {
   Announcement,
   AnnouncementRead,
   CloudAccountOverview,
+  CloudRechargeOffer,
   CloudRechargeOrder,
   CloudRechargeStatus,
   CloudRedeemResult,
@@ -183,11 +184,18 @@ export function fetchCloudRequests(before: string | null): Promise<CloudRequest[
   )
 }
 
-/** 微信支付充值下单，`amount` 为整数元。失败时抛出可直接显示的原因。 */
-export function createRecharge(amount: number): Promise<CloudRechargeOrder> {
+export function fetchRechargeOffer(): Promise<CloudRechargeOffer> {
+  return client.api<CloudRechargeOffer>('/api/cloud/recharge')
+}
+
+/** 微信支付充值下单，预计赠送须与用户确认的数值一致。 */
+export function createRecharge(
+  amount: number,
+  expectedBonusCredits: number,
+): Promise<CloudRechargeOrder> {
   return client.api<CloudRechargeOrder>('/api/cloud/recharge', {
     method: 'POST',
-    body: JSON.stringify({ amount }),
+    body: JSON.stringify({ amount, expectedBonusCredits }),
   })
 }
 

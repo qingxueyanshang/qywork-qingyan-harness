@@ -13,7 +13,9 @@ import {
   CLOUD_PROTOCOLS_HEADER,
   CLOUD_PROVIDER,
   type CloudModelSpec,
+  type CloudRechargeOffer,
   PROVIDER_KINDS,
+  rechargePercent,
 } from '@qywork/core'
 import { catalogKey, configPath, loadConfig, modelSpecOf, type QyConfig } from '@qywork/runtime'
 import { createConversation, getConversation, Store, upsertWorkspace } from '@qywork/store'
@@ -27,6 +29,11 @@ import { cloudOrigin } from './origin.ts'
 import { renameCloudConversations } from './rename.ts'
 
 const PASSWORD = 'password-123'
+const OFFER: CloudRechargeOffer = {
+  tiers: [{ minYuan: 50, percent: 7 }],
+  serverNow: '2026-11-04T04:00:00.000Z',
+  expiresAt: '2026-11-04T04:01:00.000Z',
+}
 
 /** 云端公开的公告列表，新者在前。 */
 const ANNOUNCEMENTS: Announcement[] = [
@@ -284,18 +291,26 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
         },
       })
     }
+    if (path === '/v1/recharge' && req.method === 'GET' && authed) return Response.json(OFFER)
     if (path === '/v1/recharge' && req.method === 'POST' && authed) {
-      const { amount } = (await req.json()) as { amount: number }
+      const { amount, expectedBonusCredits } = (await req.json()) as {
+        amount: number
+        expectedBonusCredits: number
+      }
       if (!Number.isInteger(amount) || amount < 1) {
         return Response.json(
           { error: { code: 'invalid_request', message: '充值金额须为 1–10000 的整数（元）' } },
           { status: 400 },
         )
       }
+      const bonusCredits = (amount * rechargePercent(amount, OFFER.tiers)) / 100
+      if (expectedBonusCredits !== bonusCredits) return new Response(null, { status: 409 })
       return Response.json({
         orderNo: 'QY20261104120000abcdef0123456789',
         codeUrl: 'weixin://wxpay/bizpayurl?pr=TEST',
         amount,
+        bonusCredits,
+        totalCredits: amount + bonusCredits,
         expiresAt: '2026-11-04T04:05:00.000Z',
       })
     }
@@ -1492,18 +1507,31 @@ test('用户名：经本机接口写入云端，状态中带用户名；云端�
   expect(await account.login('other@example.com', PASSWORD)).toMatchObject({ name: '' })
 })
 
-test('充值：经本机接口下单与读取状态；缺少金额时不请求云端，云端拒绝的金额以 400 返回原因', async () => {
+test('充值：读取活动、下单与查单；预计赠送不符时保留云端 409，缺少参数或金额无效时返回 400', async () => {
   await account.login('me@example.com', PASSWORD)
   const deps = { cloud: account } as unknown as ApiRequestDeps
   const call = (path: string, init?: RequestInit) =>
     handleCloudApi(new URL(`http://x${path}`), new Request(`http://x${path}`, init), deps)
   const post = (body: unknown) => ({ method: 'POST', body: JSON.stringify(body) })
 
-  const created = await call('/api/cloud/recharge', post({ amount: 50 }))
+  const offer = await call('/api/cloud/recharge')
+  expect(offer?.headers.get('cache-control')).toBe('no-store')
+  expect(await offer?.json()).toEqual(OFFER)
+  const create = (amount: number, expectedBonusCredits: number) =>
+    call('/api/cloud/recharge', post({ amount, expectedBonusCredits }))
+  expect((await create(51, 0))?.status).toBe(409)
+  expect(await (await create(10, 0))?.json()).toMatchObject({
+    amount: 10,
+    bonusCredits: 0,
+    totalCredits: 10,
+  })
+  const created = await create(51, 3.57)
   expect(await created?.json()).toEqual({
     orderNo: 'QY20261104120000abcdef0123456789',
     codeUrl: 'weixin://wxpay/bizpayurl?pr=TEST',
-    amount: 50,
+    amount: 51,
+    bonusCredits: 3.57,
+    totalCredits: 54.57,
     expiresAt: '2026-11-04T04:05:00.000Z',
   })
   const status = await call('/api/cloud/recharge/QY20261104120000abcdef0123456789')
@@ -1512,7 +1540,12 @@ test('充值：经本机接口下单与读取状态；缺少金额时不请求�
   const missing = await call('/api/cloud/recharge', post({}))
   expect(missing?.status).toBe(400)
   expect(await missing?.json()).toEqual({ error: 'invalid_request', message: '缺少充值金额' })
-  const refused = await call('/api/cloud/recharge', post({ amount: 0 }))
+  for (const expectedBonusCredits of [undefined, null, '0', -1]) {
+    const invalid = await call('/api/cloud/recharge', post({ amount: 10, expectedBonusCredits }))
+    expect(invalid?.status).toBe(400)
+    expect(await invalid?.json()).toMatchObject({ error: 'invalid_request' })
+  }
+  const refused = await create(0, 0)
   expect(refused?.status).toBe(400)
   expect(await refused?.json()).toEqual({
     error: 'cloud',
@@ -1562,6 +1595,7 @@ test('路由表：未配置云端时账号状态为 unavailable，其余路径�
     } as unknown as ApiRequestDeps)
   expect(await (await call(null, '/api/cloud/state'))?.json()).toEqual({ state: 'unavailable' })
   for (const [path, method] of [
+    ['/api/cloud/recharge', 'GET'],
     ['/api/cloud/recharge/QY1', 'GET'],
     ['/api/cloud/redeem', 'POST'],
     ['/api/cloud/unknown', 'GET'],

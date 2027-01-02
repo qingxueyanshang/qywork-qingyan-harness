@@ -442,6 +442,7 @@ export {
   REQUIRED_REPEATS,
   repeatsNoProgress,
 } from './domain/progress.ts'
+export { type RechargeTier, rechargePercent } from './domain/recharge/recharge.ts'
 export {
   RECOVERY_WAITS_MS,
   RESEND_LIMIT,
@@ -625,6 +626,7 @@ export type {
   CloudFetchRequest,
   CloudFetchResponse,
   CloudModel,
+  CloudRechargeOffer,
   CloudRechargeOrder,
   CloudRechargeStatus,
   CloudRedeemResult,

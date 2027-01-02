@@ -223,7 +223,7 @@
   position: relative;
   width: min(380px, calc(100vw - 32px));
   /* 高度用 svh 不用 vh：iOS Safari 的 100vh 含工具栏遮住的部分，弹窗下沿（输入框、按钮）被遮挡；svh 为工具栏显示时的可见高度，打开期间不变。 */
-  height: min(396px, calc(100svh - 48px));
+  height: min(410px, calc(100svh - 48px));
   box-sizing: border-box;
   padding: var(--s-4) var(--s-5) var(--s-5);
   border: 1px solid var(--border-default);
@@ -268,6 +268,10 @@
   display: flex;
   flex-direction: column;
   margin-top: var(--s-3);
+  overflow-y: auto;
+}
+.recharge-step > * {
+  flex-shrink: 0;
 }
 .recharge-presets {
   display: grid;
@@ -275,17 +279,44 @@
   gap: var(--s-2);
 }
 .recharge-preset {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 2px;
-  height: 68px;
+  height: 72px;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
   border: 1px solid var(--border-default);
   border-radius: var(--r-sm);
   transition:
     border-color var(--t-fast) var(--ease),
     background var(--t-fast) var(--ease);
+}
+.recharge-presets.promoted .recharge-preset {
+  padding-top: 12px;
+}
+.recharge-bonus,
+.recharge-recommend {
+  position: absolute;
+  top: 0;
+  padding: 1px 5px;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: 1.25;
+}
+.recharge-bonus {
+  right: 0;
+  border-radius: 0 var(--r-sm) 0 var(--r-sm);
+  color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 13%, var(--bg-raised));
+}
+.recharge-recommend {
+  left: 0;
+  border-radius: var(--r-sm) 0 var(--r-sm) 0;
+  color: var(--accent-fg);
+  background: var(--accent);
 }
 .recharge-preset:hover {
   border-color: var(--border-strong);
@@ -299,9 +330,13 @@
   font-weight: 600;
   color: var(--text-primary);
 }
+.recharge-preset.active .recharge-preset-yuan {
+  color: var(--accent);
+}
 .recharge-preset-credits {
+  min-height: 1.35em;
   font-size: var(--fs-xs);
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
 }
 .recharge-custom {
   display: flex;
@@ -328,8 +363,21 @@
   font: inherit;
   font-size: var(--fs-md);
 }
+.recharge-summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  min-height: 1.6em;
+  margin-top: var(--s-2);
+  font-size: var(--fs-base);
+  font-variant-numeric: tabular-nums;
+}
+.recharge-summary strong {
+  font-weight: 600;
+}
 .recharge-note {
-  margin: var(--s-3) 0 0;
+  margin: var(--s-1) 0 0;
   font-size: var(--fs-sm);
   color: var(--text-tertiary);
 }
@@ -418,6 +466,10 @@
   font-size: var(--fs-sm);
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
+}
+.recharge-line:not(.error) {
+  max-height: none;
+  white-space: normal;
 }
 .recharge-line.paid {
   color: var(--text-primary);
@@ -1043,7 +1095,7 @@
   }
   .recharge-dialog {
     width: calc(100vw - 24px);
-    height: min(388px, calc(100svh - 32px));
+    height: min(396px, calc(100svh - 32px));
     padding: 0 var(--s-3) var(--s-3);
   }
   .recharge-head {
@@ -1052,7 +1104,13 @@
     min-height: var(--header-h);
   }
   .recharge-preset {
-    height: 60px;
+    height: 66px;
+  }
+  .recharge-custom input {
+    font-size: max(16px, var(--fs-md));
+  }
+  .recharge-summary {
+    font-size: var(--fs-sm);
   }
   .recharge-preset-yuan {
     font-size: var(--fs-md);

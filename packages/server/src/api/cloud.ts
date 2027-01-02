@@ -1,12 +1,12 @@
 /**
  * 云端账号：`/api/cloud/state`、`login`、`register`、`logout`、`avatar`、`name`，账号界面的 `account`（一次取得全部内容）
  * 与 `requests`（使用记录的后续分页），本机以控制会话访问的设备目录、以本人设备身份同步的界面偏好 `ui-preferences`，
- * 充值的 `recharge`（下单）与 `recharge/:orderNo`（状态），兑换码的 `redeem`，
+ * 充值的 `recharge`（活动与下单）与 `recharge/:orderNo`（状态），兑换码的 `redeem`，
  * 不需要登录的本版说明 `release-notes` 与公告列表 `announcements`，以及公告已读位置的写入 `announcements/seen`，
  * 客服对话的 `support`（读取与发送）、`support/read`（已读位置）与 `support/files/:id`（附件）。
  *
  * 账号对象由 `server.ts` 按进程创建一个。未配置云端地址时（`cloud/origin.ts`）为 null：带 `offline` 的路由以它答复，
- * 界面据此不显示账号入口；界面偏好答复 401，其余路径答复 404。设备目录与界面偏好接口保留云端错误状态码。
+ * 界面据此不显示账号入口；界面偏好答复 401，其余路径答复 404。设备目录、界面偏好与充值活动及下单接口保留云端错误状态码。
  */
 
 import { CLOUD_PROVIDER, type CloudRequest } from '@qywork/core'
@@ -134,12 +134,21 @@ const ROUTES: Record<string, Route> = {
       return json(rows)
     },
   },
+  'GET /api/cloud/recharge': {
+    run: async (account) =>
+      Response.json(await account.rechargeOffer(), { headers: { 'cache-control': 'no-store' } }),
+  },
   'POST /api/cloud/recharge': {
     run: async (account, req) => {
-      const { amount } = await bodyOf(req)
-      return typeof amount === 'number'
-        ? json(await account.recharge(amount))
-        : invalid('缺少充值金额')
+      const { amount, expectedBonusCredits } = await bodyOf(req)
+      if (typeof amount !== 'number') return invalid('缺少充值金额')
+      if (
+        typeof expectedBonusCredits !== 'number' ||
+        !Number.isFinite(expectedBonusCredits) ||
+        expectedBonusCredits < 0
+      )
+        return invalid('预计赠送积分无效')
+      return json(await account.recharge(amount, expectedBonusCredits))
     },
   },
   'POST /api/cloud/redeem': {
@@ -207,7 +216,9 @@ export const handleCloudApi: ApiHandler = async (url, req, d) => {
   } catch (err) {
     if (err instanceof CloudAccountError) {
       const status =
-        route === uiPreferences || url.pathname.startsWith('/api/cloud/devices')
+        route === uiPreferences ||
+        url.pathname.startsWith('/api/cloud/devices') ||
+        url.pathname === '/api/cloud/recharge'
           ? (err.reply?.status ?? 400)
           : 400
       return json({ error: 'cloud', message: err.message }, status)

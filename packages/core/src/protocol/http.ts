@@ -31,6 +31,7 @@ import type {
   WirePrefixComparison,
 } from '../domain/model.ts'
 import type { CacheMissAttribution } from '../domain/monitor/cache-miss.ts'
+import type { RechargeTier } from '../domain/recharge/recharge.ts'
 import type { SubagentKind } from '../domain/workflow.ts'
 import type { LogLevel } from '../log.ts'
 import type { ThinkingProgress } from './events.ts'
@@ -283,13 +284,23 @@ export interface SupportMessage {
   createdAt: string
 }
 
-/** `POST /api/cloud/recharge`：一笔充值订单。1 元充值 1 积分。 */
+/** `GET /api/cloud/recharge`：关闭或到期时档位为空，长期活动的到期时间为 null。 */
+export interface CloudRechargeOffer {
+  tiers: RechargeTier[]
+  expiresAt: string | null
+  serverNow: string
+}
+
+/** `POST /api/cloud/recharge`：下单时锁定赠送与到账积分。 */
 export interface CloudRechargeOrder {
   orderNo: string
   /** 付款码的内容，界面据此绘制二维码。 */
   codeUrl: string
-  /** 金额（元），等于到账的积分。 */
+  /** 实付金额（元）。 */
   amount: number
+  bonusCredits: number
+  totalCredits: number
+  /** 付款码的有效期，与活动到期时间无关。 */
   expiresAt: string
 }
 

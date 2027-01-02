@@ -1,11 +1,29 @@
-import type { CloudRechargeOrder, CloudRechargeStatus } from '@qywork/core'
-import { createSignal, For, Match, onCleanup, onMount, Show, Switch } from 'solid-js'
+import {
+  type CloudRechargeOffer,
+  type CloudRechargeOrder,
+  type CloudRechargeStatus,
+  type RechargeTier,
+  rechargePercent,
+} from '@qywork/core'
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  Match,
+  onCleanup,
+  onMount,
+  Show,
+  Switch,
+} from 'solid-js'
 import { encode, renderSVG } from 'uqr'
 import { closeOnBack } from '../../lib/back-stack.ts'
+import { ApiError } from '../../lib/client.ts'
 import { touchPrimary } from '../../lib/long-press.ts'
 import {
   cloudState,
   createRecharge,
+  fetchRechargeOffer,
   fetchRechargeStatus,
   refreshCloudState,
 } from '../../lib/store/cloud.ts'
@@ -16,7 +34,14 @@ import { formatCredits } from './format.ts'
 /** 单笔金额的范围（元），与云端相同；超出时云端拒绝并返回原因。 */
 const MIN_YUAN = 1
 const MAX_YUAN = 10_000
-const PRESETS = [10, 30, 50, 100, 200, 500] as const
+const PRESETS = [10, 50, 100, 200, 500, 1000] as const
+
+/** 先以百分之一积分计算，避免相加产生浮点尾数。 */
+function quote(amount: number, tiers: readonly RechargeTier[]) {
+  const percent = rechargePercent(amount, tiers)
+  const bonus = amount * percent
+  return { amount, percent, bonusCredits: bonus / 100, totalCredits: (amount * 100 + bonus) / 100 }
+}
 
 /** 付款码的 data URL：二维码周围留 2 格空白，扫码时更容易识别。 */
 function qrImage(codeUrl: string): string {
@@ -55,33 +80,64 @@ function countdown(ms: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 }
 
-/**
- * 充值窗口，打开在账号窗口之上，1 元充值 1 积分。分两步：选择金额（预设金额或自定义），生成付款码后显示二维码、
- * 金额与剩余有效期，按 `pollMs` 的间隔读取订单状态；到账后重新读取账号状态（余额随之更新），过期后可重新生成。
- * 两步共用同一个固定尺寸（B9）。
- */
+/** 选择金额时预览当前活动，生成付款码后只显示订单锁定的金额与到账积分。 */
 export default function RechargeDialog(props: { onClose: () => void; pollMs?: number }) {
   let dialog!: HTMLDialogElement
   const [picked, setPicked] = createSignal<number | null>(50)
   const [custom, setCustom] = createSignal('')
+  const [offer, setOffer] = createSignal<CloudRechargeOffer | null>(null)
   const [order, setOrder] = createSignal<CloudRechargeOrder | null>(null)
   const [status, setStatus] = createSignal<CloudRechargeStatus | null>(null)
   const [busy, setBusy] = createSignal(false)
   const [error, setError] = createSignal<string | null>(null)
-  const [now, setNow] = createSignal(Date.now())
+  const [now, setNow] = createSignal(0)
   let timer: ReturnType<typeof setTimeout> | undefined
   let disposed = false
-  const clock = setInterval(() => setNow(Date.now()), 1000)
+  let serverOffset = 0
+  const syncTime = () => setNow(Date.now() + serverOffset)
+
+  // 选购页在活动到期时更新，付款页只按付款码倒计时。长活动分段等待，避免超过计时器上限。
+  createEffect(() => {
+    const time = now()
+    const end = offer()?.expiresAt
+    const delay = order() ? (status() === 'pending' ? 1000 : 0) : end ? Date.parse(end) - time : 0
+    if (delay > 0) {
+      const clock = setTimeout(syncTime, Math.min(delay, 2_147_483_647))
+      onCleanup(() => clearTimeout(clock))
+    }
+  })
+
+  const refreshOffer = async (notice: string | null = null) => {
+    setBusy(true)
+    setOffer(null)
+    setError(null)
+    try {
+      const current = await fetchRechargeOffer()
+      if (disposed) return
+      serverOffset = Date.parse(current.serverNow) - Date.now()
+      syncTime()
+      setOffer(current)
+      setError(notice)
+    } catch (err) {
+      setError(explainApiError(err, '无法读取充值信息'))
+    } finally {
+      setBusy(false)
+    }
+  }
 
   closeOnBack(
     () => true,
     () => props.onClose(),
   )
-  onMount(() => dialog.showModal())
+  onMount(() => {
+    dialog.showModal()
+    document.addEventListener('visibilitychange', syncTime)
+    void refreshOffer()
+  })
   onCleanup(() => {
     disposed = true
     clearTimeout(timer)
-    clearInterval(clock)
+    document.removeEventListener('visibilitychange', syncTime)
     dialog.close()
   })
 
@@ -91,6 +147,17 @@ export default function RechargeDialog(props: { onClose: () => void; pollMs?: nu
     const n = /^\d+$/.test(custom().trim()) ? Number(custom().trim()) : Number.NaN
     return n >= MIN_YUAN && n <= MAX_YUAN ? n : null
   }
+
+  const tiers = createMemo(() => {
+    const current = offer()
+    return current && (current.expiresAt === null || now() < Date.parse(current.expiresAt))
+      ? current.tiers
+      : []
+  })
+  const selected = createMemo(() => {
+    const amount = yuan()
+    return offer() && amount !== null ? quote(amount, tiers()) : null
+  })
 
   /**
    * 读取订单状态，待支付时排定下一次；到账与过期是终态，不再读取。
@@ -119,18 +186,27 @@ export default function RechargeDialog(props: { onClose: () => void; pollMs?: nu
     }, props.pollMs ?? 2000)
   }
 
-  const pay = async (amount: number) => {
+  const pay = async () => {
+    if (busy()) return
+    if (!offer()) return refreshOffer()
+    const preview = selected()
+    if (!preview) return
     setBusy(true)
     setError(null)
-    clearTimeout(timer)
     try {
-      const created = await createRecharge(amount)
-      setOrder(created)
+      const created = await createRecharge(preview.amount, preview.bonusCredits)
+      if (disposed) return
+      syncTime()
       setStatus('pending')
-      setNow(Date.now())
+      setOrder(created)
       poll(created.orderNo)
     } catch (err) {
-      setError(explainApiError(err, '无法生成付款码'))
+      if (disposed) return
+      if (err instanceof ApiError && err.status === 409) {
+        await refreshOffer('充值优惠已变更，请重新确认')
+      } else {
+        setError(explainApiError(err, '无法生成付款码'))
+      }
     } finally {
       setBusy(false)
     }
@@ -138,9 +214,9 @@ export default function RechargeDialog(props: { onClose: () => void; pollMs?: nu
 
   const back = () => {
     clearTimeout(timer)
+    void refreshOffer()
     setOrder(null)
     setStatus(null)
-    setError(null)
   }
 
   const balance = () => {
@@ -182,27 +258,38 @@ export default function RechargeDialog(props: { onClose: () => void; pollMs?: nu
             class="recharge-step"
             onSubmit={(e) => {
               e.preventDefault()
-              const amount = yuan()
-              if (amount !== null && !busy()) void pay(amount)
+              void pay()
             }}
           >
-            <div class="recharge-presets">
+            <div class="recharge-presets" classList={{ promoted: tiers().length > 0 }}>
               <For each={PRESETS}>
-                {(p) => (
-                  <button
-                    type="button"
-                    class="recharge-preset"
-                    classList={{ active: picked() === p }}
-                    aria-pressed={picked() === p}
-                    onClick={() => {
-                      setPicked(p)
-                      setCustom('')
-                    }}
-                  >
-                    <span class="recharge-preset-yuan">¥{p}</span>
-                    <span class="recharge-preset-credits">{p} 积分</span>
-                  </button>
-                )}
+                {(p) => {
+                  const item = createMemo(() => quote(p, tiers()))
+                  return (
+                    <button
+                      type="button"
+                      class="recharge-preset"
+                      classList={{ active: picked() === p }}
+                      aria-pressed={picked() === p}
+                      disabled={busy()}
+                      onClick={() => {
+                        setPicked(p)
+                        setCustom('')
+                      }}
+                    >
+                      <Show when={p === 200 && tiers().length > 0}>
+                        <span class="recharge-recommend">推荐</span>
+                      </Show>
+                      <Show when={item().percent > 0}>
+                        <span class="recharge-bonus">送{item().percent}%</span>
+                      </Show>
+                      <span class="recharge-preset-yuan">¥{p}</span>
+                      <span class="recharge-preset-credits">
+                        <Show when={offer()}>到账 {item().totalCredits} 积分</Show>
+                      </span>
+                    </button>
+                  )
+                }}
               </For>
             </div>
             <label class="recharge-custom" classList={{ active: picked() === null }}>
@@ -210,7 +297,8 @@ export default function RechargeDialog(props: { onClose: () => void; pollMs?: nu
                 type="number"
                 inputmode="numeric"
                 aria-label="其他金额（元）"
-                placeholder="其他金额"
+                placeholder="其他金额（1–10000）"
+                disabled={busy()}
                 min={MIN_YUAN}
                 max={MAX_YUAN}
                 step={1}
@@ -223,14 +311,29 @@ export default function RechargeDialog(props: { onClose: () => void; pollMs?: nu
               />
               <span>元</span>
             </label>
+            <output class="recharge-summary">
+              <Show when={selected()}>
+                {(item) => (
+                  <>
+                    <span>
+                      充值 {item().amount}
+                      <Show when={item().bonusCredits > 0}> + 赠送 {item().bonusCredits}</Show>
+                    </span>
+                    <strong>合计 {item().totalCredits} 积分</strong>
+                  </>
+                )}
+              </Show>
+            </output>
             <p class="recharge-note">如有问题，请联系客服，微信：li1573i</p>
             <output class="recharge-error">{error() ?? ''}</output>
             <button
               type="submit"
               class="btn-primary recharge-submit"
-              disabled={busy() || yuan() === null}
+              disabled={busy() || (offer() !== null && !selected())}
             >
-              {yuan() === null ? '微信支付' : `微信支付 ¥${yuan()}`}
+              <Show when={offer()} fallback={busy() ? '正在读取…' : '重新加载'}>
+                {yuan() === null ? '微信支付' : `微信支付 ¥${yuan()}`}
+              </Show>
             </button>
           </form>
         }
@@ -262,10 +365,10 @@ export default function RechargeDialog(props: { onClose: () => void; pollMs?: nu
             >
               <Switch>
                 <Match when={error()}>{(m) => m()}</Match>
-                <Match when={status() === 'paid'}>已到账 {o().amount} 积分</Match>
+                <Match when={status() === 'paid'}>已到账 {o().totalCredits} 积分</Match>
                 <Match when={status() === 'expired'}>付款码已过期</Match>
                 <Match when={true}>
-                  微信扫码支付 · 到账 {o().amount} 积分 ·{' '}
+                  微信扫码支付 · 到账 {o().totalCredits} 积分 ·{' '}
                   {countdown(Date.parse(o().expiresAt) - now())}
                 </Match>
               </Switch>
@@ -281,16 +384,8 @@ export default function RechargeDialog(props: { onClose: () => void; pollMs?: nu
                   </button>
                 </Match>
                 <Match when={status() === 'expired'}>
-                  <button type="button" class="btn-ghost" onClick={back}>
-                    更换金额
-                  </button>
-                  <button
-                    type="button"
-                    class="btn-primary"
-                    disabled={busy()}
-                    onClick={() => void pay(o().amount)}
-                  >
-                    重新生成
+                  <button type="button" class="btn-primary" onClick={back}>
+                    重新确认
                   </button>
                 </Match>
                 <Match when={true}>
