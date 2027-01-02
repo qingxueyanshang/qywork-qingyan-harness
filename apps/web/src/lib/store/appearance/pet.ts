@@ -6,7 +6,7 @@
  * 客户端只订阅当前会话的 run 事件，其他会话的终态不会到达。
  *
  * 「未查看结果」只记录用户是否查看过，与运行状态不重叠：用户正在查看该会话时不记录，
- * 打开该会话、在宠物列表中点击它或归档该会话时移除。
+ * 查看或归档该会话时移除。
  *
  * 桌面端共用一份宠物状态。停靠时由输入框直接显示，独立窗口只显示主窗口推送的结果，
  * 不建立第二条事件连接，否则两处各有一份未查看结果，在一处打开会话后另一处无从得知。
@@ -28,7 +28,7 @@ import { cloudState } from '../cloud.ts'
 import { homeClient, isLocalExecution } from '../devices.ts'
 import { isDesktopShell } from '../shell.ts'
 import { setState, state } from '../state.ts'
-import { settingsPage, workspace } from '../ui.ts'
+import { narrowScreen, panelMaximized, settingsPage, sidePanel, workspace } from '../ui.ts'
 import { saveAccountSettings } from './preferences/changes.ts'
 
 /** 最近一次宠物库变更（`pets.changed`），`observePet` 监听它重新读取。 */
@@ -53,7 +53,7 @@ export interface PetResult {
   /** 优先显示最近一条用户消息，消息尚未读取时显示会话标题。 */
   title: string
   outcome: ConversationResult['outcome']
-  at: number
+  pendingBubble: boolean
 }
 
 /** 宠物列表中的一行：运行中的会话或未查看的结果。 */
@@ -105,12 +105,12 @@ let initialPack = localPet && !androidHost ? stored.pack : null
 const [prefs, setPrefsSignal] = createSignal<PetPrefs>({ place: stored.place, pack: initialPack })
 const CURRENT = '/api/personalization/pet'
 const [results, setResults] = createSignal<readonly PetResult[]>([])
-const [bubble, setBubble] = createSignal<PetResult | null>(null)
 const [metas, setMetas] = createSignal<ReadonlyMap<string, ConversationMeta>>(new Map())
 
 export const petPrefs = prefs
 export const petResults = results
-export const petBubble = bubble
+/** 气泡按到达顺序显示，收起后仍在未查看列表中保留。 */
+export const petBubble = () => results().find((r) => r.pendingBubble) ?? null
 
 /** undefined 表示尚未取得设备选择，只有 null 表示使用内置宠物。 */
 const [pack, setPack] = createSignal<PetPackEntry | null | undefined>(undefined)
@@ -330,7 +330,7 @@ export function petEntries(): PetEntry[] {
     title: state.busyPrompts[id] || titleOf(id),
     status: 'running',
   }))
-  for (const r of [...results()].sort((a, b) => b.at - a.at)) {
+  for (const r of [...results()].reverse()) {
     if (!running.includes(r.conversationId)) {
       rows.push({ conversationId: r.conversationId, title: r.title, status: r.outcome })
     }
@@ -341,18 +341,16 @@ export function petEntries(): PetEntry[] {
 /** 移除一条会话的未查看结果与气泡。 */
 export function dropResult(id: string): void {
   setResults((list) => list.filter((r) => r.conversationId !== id))
-  if (bubble()?.conversationId === id) setBubble(null)
 }
 
-/** 打开列表中的一条会话：其他项目的会话先切换项目。随即移除它的结果。 */
+/** 跨项目时直接选择目标会话，避免将临时选中的其他会话标为已读。 */
 export async function openPetEntry(id: string): Promise<void> {
-  dropResult(id)
   const meta = await loadMeta(id)
   const target = meta?.workspace
-  if (!target) return
   try {
-    if (target.id !== workspace()?.id) await activateWorkspace(target)
-    if (target.id === workspace()?.id) await selectConversation(id)
+    if (!target) throw new Error('无法读取会话所属项目')
+    if (target.id !== workspace()?.id) await activateWorkspace(target, id)
+    else await selectConversation(id)
   } catch (e) {
     setState('notice', {
       reason: 'restore_failed',
@@ -366,22 +364,39 @@ export function stopPetEntry(id: string): void {
   client.send({ type: 'conversation.interrupt', conversationId: id as never })
 }
 
-/** 用户此刻是否正在查看该会话：它是当前会话，且窗口可见并处于前台。 */
-function watching(id: string): boolean {
-  return id === state.activeConversation && !document.hidden && document.hasFocus()
+function covered(narrow: boolean): boolean {
+  return panelMaximized() || (narrow && sidePanel() !== null) || settingsPage() !== null
+}
+
+/** 项目切换期间先选中会话，列表和正文就绪后才视为已查看。 */
+function readable(id: string): boolean {
+  const history = state.views[id]?.history
+  return (
+    !!history &&
+    (history.loading === null || history.loading === 'older') &&
+    history.error?.phase !== 'initial' &&
+    state.conversations.some((c) => c.id === id)
+  )
 }
 
 /** 用执行端随终态确认的摘要，不受当前打开的会话和历史加载进度影响。 */
 export function receivePetResult(id: string, settled: ConversationResult): void {
-  if ((inAppPet && prefs().place === 'hidden') || watching(id)) return
+  if (inAppPet && prefs().place === 'hidden') return
+  if (
+    id === state.activeConversation &&
+    !document.hidden &&
+    document.hasFocus() &&
+    !covered(narrowScreen()) &&
+    readable(id)
+  )
+    return
   const result: PetResult = {
     conversationId: id,
     title: settled.title || titleOf(id),
     outcome: settled.outcome,
-    at: Date.now(),
+    pendingBubble: true,
   }
   setResults((list) => [...list.filter((r) => r.conversationId !== id), result])
-  setBubble(result)
 }
 
 /**
@@ -458,32 +473,38 @@ export function observePet(): () => void {
       )
     }
 
-    // 用户回到窗口并正在查看某条会话时，它的结果视为已查看。
-    const [attending, setAttending] = createSignal(!document.hidden && document.hasFocus())
-    const sync = () => setAttending(!document.hidden && document.hasFocus())
+    const [narrow, setNarrow] = createSignal(narrowScreen())
+    const resize = () => setNarrow(narrowScreen())
+    const presence = () =>
+      document.hidden ? 'hidden' : document.hasFocus() ? 'focused' : 'visible'
+    const [page, setPage] = createSignal(presence())
+    const sync = () => setPage(presence())
+    window.addEventListener('resize', resize)
     window.addEventListener('focus', sync)
     window.addEventListener('blur', sync)
     document.addEventListener('visibilitychange', sync)
     onCleanup(() => {
+      window.removeEventListener('resize', resize)
       window.removeEventListener('focus', sync)
       window.removeEventListener('blur', sync)
       document.removeEventListener('visibilitychange', sync)
     })
+    const visible = createMemo(() => page() !== 'hidden' && !covered(narrow()))
     createEffect(() => {
       const id = state.activeConversation
-      if (id && attending()) dropResult(id)
+      if (id && visible() && page() === 'focused' && readable(id)) dropResult(id)
     })
 
-    // 气泡到时收起。新结果到达时重新计时。
-    createEffect(
-      on(bubble, (b) => {
-        if (!b) return
-        const timer = setTimeout(() => {
-          if (bubble() === b) setBubble(null)
-        }, PET_BUBBLE_MS)
-        onCleanup(() => clearTimeout(timer))
-      }),
-    )
+    // 独立桌宠在主窗口隐藏后仍可见。其他会话的结果变化不重置当前气泡的计时。
+    const current = createMemo(() => (inAppPet && !visible() ? null : petBubble()))
+    createEffect(() => {
+      const item = current()
+      if (!item) return
+      const timer = setTimeout(() => {
+        setResults((list) => list.map((r) => (r === item ? { ...r, pendingBubble: false } : r)))
+      }, PET_BUBBLE_MS)
+      onCleanup(() => clearTimeout(timer))
+    })
     return dispose
   })
 }

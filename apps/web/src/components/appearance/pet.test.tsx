@@ -6,7 +6,7 @@
  * 测试 DOM 在本文件内注册，结束后注销，理由同 `settings/LoadState.test.tsx`。
  * 会话资料由 `fetch` 返回，用户输入摘要与终态经忙闲事件送达。
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, describe, expect, jest, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 
 beforeAll(() => {
@@ -96,6 +96,37 @@ async function until(check: () => boolean, ms = 2000): Promise<void> {
 }
 
 describe('宠物状态推导', () => {
+  afterEach(async () => {
+    const { dropResult, petResults } = await import('../../lib/store/appearance/pet.ts')
+    for (const result of petResults()) dropResult(result.conversationId)
+  })
+
+  test('相邻会话完成时首条气泡按时展示，后续结果按顺序显示，已重新运行的会话不再提醒', async () => {
+    const store = await import('../../lib/store/index.ts')
+    serveLedger()
+    store.setState({ activeConversation: 'cv_elsewhere', busyConversations: [] })
+    jest.useFakeTimers()
+    const stop = store.observePet()
+    try {
+      finish(store, 'cv_first', 'done', '报告')
+      jest.advanceTimersByTime(48)
+      finish(store, 'cv_repeat', 'awaiting_user', '等待确认')
+      finish(store, 'cv_last', 'failed', '图表')
+      running(store, 'cv_repeat')
+      expect(store.petBubble()?.title).toBe('报告')
+      jest.advanceTimersByTime(store.PET_BUBBLE_MS - 48)
+      expect(store.petBubble()?.title).toBe('图表')
+      expect(store.petBubble()?.outcome).toBe('failed')
+      jest.advanceTimersByTime(store.PET_BUBBLE_MS)
+      expect(store.petBubble()).toBeNull()
+      expect(store.petResults().map((r) => r.title)).toEqual(['报告', '图表'])
+    } finally {
+      stop()
+      store.setState('busyConversations', [])
+      jest.useRealTimers()
+    }
+  })
+
   test('等待用户回复不显示完成动作；回复后完成时替换同一会话的结果', async () => {
     const store = await import('../../lib/store/index.ts')
     const { dropResult } = await import('../../lib/store/appearance/pet.ts')
@@ -282,13 +313,17 @@ describe('宠物状态推导', () => {
     store.setState('desktopTargets', [{ conversationId: 'cv_x', app: '微信', foreground: true }])
     expect(store.petMood()).toBe('desktop')
     store.setState('desktopTargets', [])
+    finish(store, 'cv_viewed', 'done')
+    finish(store, 'cv_unread', 'done')
     const before = store.petResults().length
-    expect(before).toBeGreaterThan(0)
+    expect(before).toBe(2)
     const id = store.petResults()[0]?.conversationId as string
     // 窗口可见且处于前台时，当前会话的结果视为已查看。
     const hasFocus = document.hasFocus.bind(document)
     document.hasFocus = () => true
-    store.setState({ activeConversation: id })
+    store.setState({ activeConversation: id, conversations: primary(id) })
+    store.openView(id)
+    store.setState('views', id, 'history', 'loading', null)
     const stop = store.observePet()
     try {
       expect(store.petResults().some((r) => r.conversationId === id)).toBe(false)
@@ -310,7 +345,7 @@ describe('宠物状态推导', () => {
     const stop = store.observePet()
     const has = (id: string) => store.petEntries().some((e) => e.conversationId === id)
     try {
-      for (const id of ['cv_kept', 'cv_archived']) {
+      for (const id of ['cv_archived', 'cv_kept']) {
         store.setState('busyConversations', [id])
         await until(() => has(id))
         finish(store, id, 'done')
@@ -327,7 +362,7 @@ describe('宠物状态推导', () => {
         },
       } as never)
       expect(has('cv_archived')).toBe(false)
-      expect(store.petBubble()).toBeNull()
+      expect(store.petBubble()?.conversationId).toBe('cv_kept')
       expect(has('cv_kept')).toBe(true)
     } finally {
       stop()

@@ -1,5 +1,5 @@
 /** 覆盖 AppPet、PetFigure、app-pet-layout 与安卓打开远程项目时的任务推导。 */
-import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { afterAll, beforeAll, expect, jest, test } from 'bun:test'
 import { until } from '@qywork/core/until.test-helper'
 import {
   capabilitiesFor,
@@ -23,7 +23,18 @@ beforeAll(async () => {
   installPage(`${HOME}/?android=1#t=lab`, {
     session: { 'qywork.target': { deviceId: 'tablet', name: '平板', platform: 'android' } },
   })
-  respond(({ path, ws }) => {
+  respond(({ path, ws, method }) => {
+    if (path === '/api/workspaces' && method === 'POST')
+      return json({
+        workspace: { id: 'ws_other', name: '另一项目', rootPath: '' },
+        conversations: ['cv_neighbor', id].map((key) => ({
+          id: key,
+          title: key,
+          parentConversationId: null,
+          source: null,
+        })),
+        seq: 10,
+      })
     if (path === '/api/workspaces') return json({ workspaceId: 'ws_other' })
     if (path.startsWith(`/api/conversations/${id}`) && ws !== 'ws_other') return json({}, 404)
     if (path === '/api/personalization/pet')
@@ -36,8 +47,18 @@ beforeAll(async () => {
         conversation: { title: '报告', parentConversationId: null },
         workspace: { id: 'ws_other', name: '另一项目', rootPath: '' },
       })
+    if (path.endsWith('/queue')) return json({ queue: [], goal: null, commands: [] })
     if (path.endsWith('/history'))
-      return json({ messages: [{ content: '不应读取的上一轮消息', origin: null }] })
+      return json({
+        messages: [],
+        steps: [],
+        runs: [],
+        workflowStarts: [],
+        earlierTurns: [],
+        nextCursor: null,
+        todos: [],
+        live: { runId: null, seq: 10 },
+      })
     if (path.endsWith('/runs')) return json({}, 503)
   })
   store = await import('../../lib/store/index.ts')
@@ -247,13 +268,21 @@ test('展开列表时跨项目任务直接转为完成，未取得会话资料�
     expect(main.querySelector('.petw-bubble-state')?.textContent).toBe('已完成')
     expect(main.querySelector('.petw-bubble')?.textContent).toContain('新的提问')
     window.dispatchEvent(new Event('focus'))
-    store.setState('activeConversation', id)
+    const display = (key: string) => {
+      store.setState('conversations', [
+        { id: key, title: key, parentConversationId: null },
+      ] as never)
+      store.setState('activeConversation', key)
+      store.openView(key)
+      store.setState('views', key, 'history', 'loading', null)
+    }
+    display(id)
     expect(main.querySelector('.petw-bubble')).toBeNull()
     expect(store.petResults()).toHaveLength(0)
     running('cv_unknown', 6)
     finish('cv_unknown', 7)
     expect(main.querySelector('.petw-bubble')?.textContent).toContain('其他项目')
-    store.setState('activeConversation', 'cv_unknown')
+    display('cv_unknown')
     finish('cv_unknown', 8)
     expect(store.petBubble()).toBeNull()
     expect(requests.some((r) => r.path.endsWith('/runs'))).toBe(false)
@@ -309,6 +338,167 @@ test('重连无法补发事件时从握手快照恢复结果，不读取历史�
     dropResult(id)
     stop()
     ui.close()
+  }
+})
+
+test('恢复同批结束的两项任务时依次显示气泡，重复握手不重复提醒', async () => {
+  const { dropResult } = await import('../../lib/store/appearance/pet.ts')
+  const stop = store.observePet()
+  const ui = await mount()
+  const ids = ['cv_report', 'cv_chart']
+  const snapshot = {
+    type: 'hello.ok',
+    streamId: 'mobile',
+    serverTime: remoteTime,
+    capabilities: capabilitiesFor('android'),
+    busyConversations: [],
+    currentSeq: 11,
+    resync: true,
+    panelTabs: [],
+    settledConversations: ids.map((conversationId) => ({
+      conversationId,
+      result: { title: conversationId, outcome: 'done' },
+    })),
+  }
+  try {
+    await until(() => !!ui.pet, '宠物已显示')
+    jest.useFakeTimers()
+    store.setState('busyConversations', ids)
+    const bubble = () => ui.main.querySelector('.petw-bubble')?.textContent
+    FakeSocket.all[0]!.deliver(snapshot)
+    expect(bubble()).toBe('cv_report已完成')
+    jest.advanceTimersByTime(store.PET_BUBBLE_MS - 1)
+    FakeSocket.all[0]!.deliver(snapshot)
+    expect(bubble()).toBe('cv_report已完成')
+    jest.advanceTimersByTime(1)
+    expect(bubble()).toBe('cv_chart已完成')
+    jest.advanceTimersByTime(store.PET_BUBBLE_MS)
+    expect(bubble()).toBeUndefined()
+    expect(store.petEntries().map((r) => r.conversationId)).toEqual(['cv_chart', 'cv_report'])
+  } finally {
+    stop()
+    ui.close()
+    jest.useRealTimers()
+    for (const key of ids) dropResult(key)
+  }
+})
+
+test('跨项目点开完成通知时只读取目标会话，不将列表首项标为已读', async () => {
+  const { receivePetResult, dropResult } = await import('../../lib/store/appearance/pet.ts')
+  const focus = document.hasFocus
+  document.hasFocus = () => true
+  const stop = store.observePet()
+  const start = requests.length
+  try {
+    store.setWorkspace({ id: 'ws_here', name: '当前项目', root: '' })
+    receivePetResult(id, { title: '报告', outcome: 'done' })
+    receivePetResult('cv_neighbor', { title: '图表', outcome: 'done' })
+    await store.openPetEntry(id)
+    await until(() => store.state.views[id]?.history.loading === null, '读取目标会话')
+    expect(store.state.views[id]?.history.error).toBeNull()
+    expect(store.state.activeConversation).toBe(id)
+    expect(
+      requests
+        .slice(start)
+        .filter((r) => r.path.endsWith('/history'))
+        .map((r) => r.path),
+    ).toEqual([`/api/conversations/${id}/history`])
+    expect(store.petEntries()).toEqual([
+      { conversationId: 'cv_neighbor', title: '图表', status: 'done' },
+    ])
+  } finally {
+    stop()
+    document.hasFocus = focus
+    dropResult(id)
+    dropResult('cv_neighbor')
+    store.setState({ activeConversation: null, conversations: [], views: {} })
+    store.setWorkspace(null)
+  }
+})
+
+test('未能定位通知所属项目时保留结果以便重新打开', async () => {
+  const { receivePetResult, dropResult } = await import('../../lib/store/appearance/pet.ts')
+  const key = 'cv_unreachable'
+  const stop = store.observePet()
+  try {
+    receivePetResult(key, { title: '生成图表', outcome: 'done' })
+    await store.openPetEntry(key)
+    expect(store.petEntries().map((r) => r.conversationId)).toContain(key)
+  } finally {
+    dropResult(key)
+    stop()
+  }
+})
+
+test('面板覆盖、正文尚未载入或读取失败时，已选会话仍保留未读结果', async () => {
+  const { receivePetResult, dropResult } = await import('../../lib/store/appearance/pet.ts')
+  const key = 'cv_reading'
+  const focus = document.hasFocus
+  document.hasFocus = () => true
+  const stop = store.observePet()
+  try {
+    store.setWorkspace({ id: 'ws_preview', name: '预览', root: '' })
+    store.setState('conversations', [
+      { id: key, title: '报告', parentConversationId: null },
+    ] as never)
+    store.setState('activeConversation', key)
+    store.openView(key)
+    store.setState('views', key, 'history', 'loading', null)
+    store.setSidePanel('files')
+    store.setPanelMaximized(true)
+    receivePetResult(key, { title: '报告', outcome: 'done' })
+    expect(store.petResults()).toHaveLength(1)
+    store.setState('views', key, 'history', 'loading', 'initial')
+    store.closePanel()
+    expect(store.petResults()).toHaveLength(1)
+    store.setState('views', key, 'history', {
+      loading: null,
+      error: { phase: 'initial', message: '读取超时' },
+    })
+    expect(store.petResults()).toHaveLength(1)
+    store.setState('views', key, 'history', 'error', null)
+    expect(store.petResults()).toHaveLength(0)
+  } finally {
+    stop()
+    dropResult(key)
+    store.closePanel()
+    store.setState({ activeConversation: null, conversations: [], views: {} })
+    store.setWorkspace(null)
+    document.hasFocus = focus
+  }
+})
+
+test('应用内宠物在后台或面板覆盖期间不消耗气泡时长', async () => {
+  const { receivePetResult, dropResult } = await import('../../lib/store/appearance/pet.ts')
+  const key = 'cv_hidden_result'
+  const stop = store.observePet()
+  const ui = await mount()
+  try {
+    await until(() => !!ui.pet, '宠物已显示')
+    jest.useFakeTimers()
+    store.setWorkspace({ id: 'ws_hidden', name: '预览', root: '' })
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+    receivePetResult(key, { title: '后台结果', outcome: 'done' })
+    jest.advanceTimersByTime(store.PET_BUBBLE_MS * 2)
+    store.setSidePanel('files')
+    store.setPanelMaximized(true)
+    Reflect.deleteProperty(document, 'hidden')
+    document.dispatchEvent(new Event('visibilitychange'))
+    jest.advanceTimersByTime(store.PET_BUBBLE_MS * 2)
+    store.closePanel()
+    expect(ui.main.querySelector('.petw-bubble')?.textContent).toBe('后台结果已完成')
+    jest.advanceTimersByTime(store.PET_BUBBLE_MS)
+    expect(ui.main.querySelector('.petw-bubble')).toBeNull()
+    expect(store.petEntries()).toHaveLength(1)
+  } finally {
+    Reflect.deleteProperty(document, 'hidden')
+    store.closePanel()
+    store.setWorkspace(null)
+    dropResult(key)
+    stop()
+    ui.close()
+    jest.useRealTimers()
   }
 })
 

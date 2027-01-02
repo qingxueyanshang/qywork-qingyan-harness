@@ -148,7 +148,7 @@ function switchTo(
  * 顺序不能调换：先修改活动项目，再获取数据。`client.api` 按当前活动项目
  * 拼接 `?ws=`，顺序颠倒时取回的仍是上一个项目的会话。
  *
- * 切换到列表中已知的项目时不等待 upsert 的响应：立即换为该项目，并打开本页在该项目中最后查看的会话，
+ * 切换到列表中已知的项目时不等待 upsert 的响应：立即打开指定会话，未指定时打开本页在该项目中最后查看的会话，
  * 其历史与右侧面板的读取和 upsert 并行。经远程隧道时一次往返约 0.5–2 秒，先等 upsert 再读历史是两次串行往返。
  * upsert 响应到达后换上服务端的会话列表；最后查看的会话已不在列表中或没有记录时改为第一条，
  * 较早发出的历史请求由 `selectConversation` 取消。upsert 失败时回到切换前的项目与会话：否则界面停在
@@ -164,7 +164,10 @@ function switchTo(
  * 可多开的页面不在此处关闭。它们按项目分别记录（`ui.ts` 的 `panels`），切换项目只是
  * 换用另一个键读取：终端中的命令继续运行，浏览器页面保持不变，切回后仍是原状态。
  */
-export async function activateWorkspace(target: WorkspaceTarget): Promise<void> {
+export async function activateWorkspace(
+  target: WorkspaceTarget,
+  conversationId?: string,
+): Promise<void> {
   const started = Date.now()
   // 目录已标记为不可用时先向服务端确认是否恢复，不预先显示该项目及其历史。
   const preview = 'id' in target && !target.unavailable
@@ -178,7 +181,7 @@ export async function activateWorkspace(target: WorkspaceTarget): Promise<void> 
   }
   activation = seq
   if (preview) {
-    const saved = readSession<string>(conversationKey(target.id)) ?? null
+    const saved = conversationId ?? readSession<string>(conversationKey(target.id)) ?? null
     void switchTo({ id: target.id, root: target.rootPath, name: target.name }, [], saved)
   }
   // 新建与切换共用这一次 upsert；服务端同时保证至少有一条用户会话并返回完整列表。
@@ -196,31 +199,37 @@ export async function activateWorkspace(target: WorkspaceTarget): Promise<void> 
   if (seq !== activation) return
   const previous = seq.previous
   delete seq.previous
-  if ('error' in result) {
+  if (
+    'error' in result ||
+    (conversationId && !result.conversations.some((c) => c.id === conversationId))
+  ) {
     if (previous) {
-      const list = result.conversations
+      const list = 'error' in result ? result.conversations : previous.conversations
       const pick = list.find((c) => c.id === previous.active) ?? list[0]
       await switchTo(previous.workspace, list, pick?.id ?? null)
       if (previous.workspace && !pick && seq === activation) await loadConversations()
     }
-    throw result.error
+    throw 'error' in result ? result.error : new Error('会话已不在该项目中')
   }
-  await openSnapshot(result)
+  await openSnapshot(result, conversationId)
   const ms = Date.now() - started
   if (ms >= 1000) report('info', '切换项目', { ms, conversations: result.conversations.length })
 }
 
 /** 移除和普通切换共用同一份服务端快照，不再按路径重新添加目标项目。 */
-function openSnapshot({ workspace: ws, conversations }: WorkspaceSnapshot) {
+function openSnapshot(
+  { workspace: ws, conversations }: WorkspaceSnapshot,
+  conversationId?: string,
+) {
   const info = { id: ws.id, root: ws.rootPath, name: ws.name }
   // 记录键按响应中的项目读取：新建项目在此之前没有 id。
-  const pick = rememberedOr(conversations, ws.id)
+  const pick = conversationId ?? rememberedOr(conversations, ws.id)?.id
   // 快照生成后，最后一条会话可能已被其他页面归档。
   if (!pick) {
     void switchTo(info, conversations, null)
     return loadConversations()
   }
-  return switchTo(info, conversations, pick.id)
+  return switchTo(info, conversations, pick)
 }
 
 export async function removeProject(id: string): Promise<boolean> {

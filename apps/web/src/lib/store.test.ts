@@ -439,6 +439,23 @@ describe('切换到已知项目：立即切换，历史与 upsert 并行', () =>
     }
   })
 
+  test('指定的会话已不在目标项目时，保留原项目列表且不打开其他会话', async () => {
+    setWorkspace({ id: 'ws_before', name: '原项目', root: 'C:/ws/before' })
+    setState({ activeConversation: 'cv_before', conversations: [conv('cv_before', 'ws_before')] })
+    const api = stub()
+    try {
+      const done = activateWorkspace(KNOWN, 'cv_gone')
+      api.upserts[0]!.resolve(reply(KNOWN.id, [conv('cv_neighbor', KNOWN.id)]))
+      await expect(done).rejects.toThrow('会话已不在该项目中')
+      expect(workspace()?.id).toBe('ws_before')
+      expect(state.activeConversation).toBe('cv_before')
+      expect(state.conversations.map((c) => String(c.id))).toEqual(['cv_before'])
+      expect(api.calls.some((path) => path.includes('cv_neighbor'))).toBe(false)
+    } finally {
+      api.restore()
+    }
+  })
+
   test('upsert 失败时回到切换前的项目与会话，并把错误交给调用方', async () => {
     setWorkspace({ id: 'ws_before', name: '原项目', root: 'C:/ws/before' })
     setState({ activeConversation: 'cv_before', conversations: [conv('cv_before', 'ws_before')] })
