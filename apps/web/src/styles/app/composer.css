@@ -6,13 +6,7 @@
 .composer-wrap {
   position: relative;
   flex: none;
-  /* 上边距必须为 0。
-   *
-   * 输入区不是浮层，它与会话流是上下相邻的两行；会话流的裁切边即此处的上沿。
-   * 添加 padding-top 后，裁切边会上移到输入框上方的空白中：向上滚动历史时，
-   * 正文会在空白处被截去半行。
-   * 正文与输入框之间的间距由 `.transcript-inner` 的 padding-bottom 提供，
-   * 使裁切边与输入框上沿重合，滚动时正文从输入框下方经过，而不是在空白处被截断。 */
+  /* 正文与输入区之间的固定间距由 `.transcript` 提供。 */
   padding: 0 var(--s-5) calc(var(--s-4) + var(--safe-bottom));
   max-width: 760px;
   width: 100%;
@@ -43,20 +37,7 @@
   }
 }
 
-/* 整轮状态条：居中，且悬浮在输入框上沿之上，不占据文档流。
- *
- * 居中是因为它不属于左右任一侧的控件，而是本轮的状态；左对齐时易被误认为
- * 输入框的附件。居中由外层负责，chip 本身仍按内容宽度收缩。
- *
- * 不占据文档流由实测确定：占据时 `.composer-wrap` 在输入框上方多出一条 35px 的
- * 整宽区域（27 的行 + 8 的间距），而会话流的裁切边恰好位于该区域顶部
- * （实测 `.transcript` 底边 744、输入框卡片上沿 779），因此正文在距卡片 35px 处
- * 被整齐截断。这与本文件开头 `.composer-wrap` 的「上边距必须为 0」
- * 针对的是同一个问题。
- *
- * 所有宽度下裁切边都与卡片上沿重合，滚动区高度不随状态条出现或消失变化。
- * 整条不接收指针事件，否则输入框上方的 35px 会阻挡对正文的选择与点击。
- */
+/* 状态条在正文与输入区之间居中，显隐不改变滚动位置。只有标签接收点击。 */
 .run-status {
   --status-gap: var(--s-2);
   font-size: var(--fs-sm);
@@ -80,8 +61,7 @@
   text-align: center;
 }
 .changes-chip {
-  /* `.run-status` 层关闭了指针事件，此处单独恢复：关闭的是悬在正文上方的整宽区域，
-     恢复的是 chip 本身，其中的待办与文件读数是按钮。 */
+  /* 待办与文件读数均可点击。 */
   pointer-events: auto;
   display: inline-flex;
   flex: none;
@@ -105,8 +85,8 @@
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
-/* 仅将标签置于宠物上方，标签两侧仍可拖动宠物或选择正文。 */
-:where(.main:has(> .petw-layer)) .changes-chip {
+/* 自由放置时，宠物不能截获待办、变更或队列操作。 */
+:where(.main:has(> .petw-layer .petw-dock:not(.docked))) .changes-chip {
   z-index: 3;
   background:
     linear-gradient(var(--bg-hover), var(--bg-hover)),
@@ -167,6 +147,9 @@
 }
 .composer-rails:empty {
   display: none;
+}
+:where(.main:has(> .petw-layer .petw-dock:not(.docked))) .composer-rails {
+  z-index: 3;
 }
 .goal-chip {
   padding: 0 var(--s-3);
@@ -285,6 +268,38 @@
 }
 .followup-act.danger:hover {
   color: var(--danger);
+}
+
+/* 窄队列的操作另起一行，避免按钮占满消息的可用宽度。 */
+@container rails (max-width: 300px) {
+  .followup-card,
+  .goal-line {
+    height: auto;
+    flex-wrap: wrap;
+    gap: var(--s-1) 6px;
+    padding: 6px var(--s-2);
+  }
+  .goal-chip {
+    padding: 0;
+  }
+  .followup-text,
+  .goal-text {
+    flex: 1 1 0;
+  }
+  .goal-note {
+    flex-basis: 100%;
+  }
+  .followup-attachment-strip {
+    order: 1;
+    flex-wrap: wrap;
+  }
+  .followup-actions {
+    order: 2;
+    height: auto;
+    flex-basis: 100%;
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
 }
 
 .composer {
@@ -941,6 +956,46 @@
   margin-right: 4px;
   color: var(--danger);
   font-size: var(--fs-xs);
+}
+
+/* 停靠时队列与宠物共用一行，输入框和状态条使用整行宽度。
+ * 可用高度不足时只收起草稿的多余行，保留末尾消息、读数与发送按钮。 */
+:where(.main:not(.empty):has(> .petw-layer .docked)) {
+  .composer-wrap {
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100% - var(--run-status-h) - 2 * var(--composer-stack-gap) - 68px);
+  }
+  .composer {
+    display: grid;
+    min-height: 0;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(var(--perch-rise, 0px), max-content) minmax(0, auto);
+  }
+  .composer-rails {
+    align-self: end;
+    margin-right: max(var(--s-3), var(--perch-inset, 0px));
+    container: rails / inline-size;
+    max-height: clamp(80px, 24vh, 156px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .composer-body {
+    grid-row: 2;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .composer-field {
+    min-height: 0;
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .composer-field > .composer-input {
+    min-height: 0;
+  }
+  .composer-bar {
+    flex: none;
+  }
 }
 
 /* ── 窄屏的输入区工具栏 ──

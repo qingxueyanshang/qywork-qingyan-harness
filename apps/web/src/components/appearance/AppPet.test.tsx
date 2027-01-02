@@ -591,6 +591,7 @@ test('横屏时仅在输入框右上角附近恢复趴姿，矮屏站姿利用�
       () => width,
       () => PET_PAD,
       () => true,
+      () => true,
     ),
     dispose,
   }))
@@ -603,6 +604,9 @@ test('横屏时仅在输入框右上角附近恢复趴姿，矮屏站姿利用�
     const contact = perchOffset(size)
     expect(area.left + dock.x + contact.x).toBeCloseTo(input.right)
     expect(area.top + dock.y + contact.y).toBeCloseTo(input.top)
+    const form = main.querySelector('form')!
+    expect(form.style.getPropertyValue('--perch-rise')).toBe(`${Math.ceil(contact.y - PET_PAD)}px`)
+    expect(form.style.getPropertyValue('--perch-inset')).toBe(`${Math.ceil(contact.x)}px`)
     expect(drop(input.right - width / 2, input.top)).toBeNull()
     expect(drop(input.right, input.top)).toBeNull()
     expect(drop(input.right - 66, input.top - PET_PAD - 1)).not.toBeNull()
@@ -660,6 +664,7 @@ test('屏幕坐标恒为零时仍按页面坐标拖动，取消不改动位置�
         () => size + 28,
         () => 0,
         () => hasPerch,
+        () => true,
       ),
       dispose,
     }))

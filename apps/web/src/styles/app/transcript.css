@@ -26,6 +26,8 @@
    * 不要改为给输入区加 padding-right：该值取决于系统滚动条宽度，固定的数字无法保持一致。
    */
   scrollbar-gutter: stable both-edges;
+  /* 固定控件位于滚动视口外。回看历史时，正文和运行读数也不能进入状态条的点击区域。 */
+  margin-bottom: calc(var(--run-status-h) + var(--composer-stack-gap) * 2);
 }
 
 /* 历史请求完成前，旧正文仅作过渡，进度条不改变滚动容器的高度。 */
@@ -70,12 +72,7 @@
   margin: 0 auto;
   /* 横向边距 = 输入区的 s-5 加 `--composer-text-inset`：对齐的是输入框中的文字列，
      不是输入框边框（理由见 tokens.css 中该变量的注释）。 */
-  /* 底部留白 = 滚动到末尾时正文与输入框之间的距离。设在此处而不是输入区的
-     padding-top，理由见 `.composer-wrap` 的注释。
-     整轮状态条不占据文档流，悬浮在这段留白中，因此按「间隙 + 状态条 + 间隙」计算，上下两道间隙等宽。
-     留白总量固定，状态条出现或消失都不改变滚动区高度。 */
-  padding: var(--s-6) calc(var(--s-5) + var(--composer-text-inset))
-    calc(var(--run-status-h) + var(--composer-stack-gap) * 2);
+  padding: var(--s-6) calc(var(--s-5) + var(--composer-text-inset)) 0;
 }
 
 /* ── 会话索引 ──
@@ -1258,19 +1255,21 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-/* 当前轮的读数与阶段不能被悬浮宠物遮挡。只覆盖实际读数，不拦截行尾的拖动。 */
-:where(.main:has(> .petw-layer)) .transcript-inner > .run-strip:not(.done) {
+/* 自由放置的宠物可以移入正文。只保护读数，不拦截行尾的拖动。 */
+:where(.main:has(> .petw-layer .petw-dock:not(.docked))) .transcript-inner > .run-strip:not(.done) {
   z-index: 3;
   pointer-events: none;
 }
-:where(.main:has(> .petw-layer)) .transcript-inner > .run-strip:not(.done) .run-readout {
+:where(.main:has(> .petw-layer .petw-dock:not(.docked)))
+  .transcript-inner
+  > .run-strip:not(.done)
+  .run-readout {
   justify-self: start;
   pointer-events: auto;
   background: color-mix(in srgb, var(--bg-app) 85%, transparent);
   border-radius: var(--r-xs);
 }
-/* 末尾的读数条不设下外边距：底部留白由 `.transcript-inner` 统一设置，
-   按「间隙 + 整轮状态条 + 间隙」计算。叠加这 2px 后，状态条上方的间隙比下方宽 2px。 */
+/* 末尾读数与状态条之间的间距由滚动视口的下外边距提供。 */
 .transcript-inner > .run-strip:last-child {
   margin-bottom: 0;
 }
@@ -1290,8 +1289,7 @@
  * 读数条固定在屏幕底边，而滚动位置仍停在距底部超过 200 像素处，新到达的正文位于视口下方
  * 不可见（实测数据见 `transcript/conversation-scroll.ts` 中 `onScroll` 的注释）。
  *
- * 内容增长时读数条保持在视口内，由该处的贴底跟随负责；它与输入框之间的固定距离由
- * `.transcript-inner` 的下内边距设置。位置由 JS 负责，留白由 CSS 负责，两者不要互换。
+ * 内容增长时读数条保持在视口内，由该处的贴底跟随负责。
  */
 
 /*

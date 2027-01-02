@@ -1,4 +1,4 @@
-import { type Accessor, createSignal, onCleanup, onMount } from 'solid-js'
+import { type Accessor, createEffect, createSignal, onCleanup, onMount } from 'solid-js'
 import { PET_PAD, type PetPoint, perchOffset } from '../../lib/pet-protocol.ts'
 
 /** 浮动时保存可用区域中的相对位置，缺省为停靠。桌面窗口使用独立的屏幕坐标。 */
@@ -30,6 +30,7 @@ export function appPetLayout(
   width: Accessor<number>,
   trim: Accessor<number>,
   hasPerch: Accessor<boolean>,
+  docked: Accessor<boolean>,
 ) {
   const height = () => width() - PET_PAD
   const [bounds, setBounds] = createSignal({
@@ -89,6 +90,17 @@ export function appPetLayout(
     viewport?.addEventListener('resize', measure)
     viewport?.addEventListener('scroll', measure)
     measure()
+    // 停靠点相对输入框边界，不受队列行数影响。只为裁切后可见的宠物和角标留出空间。
+    createEffect(() => {
+      if (!docked()) return
+      const { x, y } = dock()
+      form.style.setProperty('--perch-rise', `${Math.ceil(bounds().edge - y - trim())}px`)
+      form.style.setProperty('--perch-inset', `${Math.ceil(bounds().right - x)}px`)
+      onCleanup(() => {
+        form.style.removeProperty('--perch-rise')
+        form.style.removeProperty('--perch-inset')
+      })
+    })
     onCleanup(() => {
       observer.disconnect()
       position.disconnect()

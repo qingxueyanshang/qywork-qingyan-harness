@@ -242,7 +242,7 @@ export function ConversationStream(props: {
  * 会话流。
  *
  * 读数条（`LiveRunBar`）是会话流的最后一项内容，随会话流一起滚动，向上滚动时移出视口，
- * 不固定在底边。它与输入框之间的固定间距由 `.transcript-inner` 的下内边距提供。
+ * 不固定在底边。状态条位于滚动视口外。
  * 内容增长时读数条保持可见，依靠共享的底部跟随实现，而不是 CSS 固定定位。
  */
 export function Transcript() {

@@ -27,6 +27,7 @@ export function AppPet() {
     width,
     trim,
     () => !!view()?.pack.states.perch,
+    () => docked() && !!view(),
   )
   const menu = petMenu(
     view,
@@ -73,7 +74,7 @@ export function AppPet() {
         {(v) => (
           <div
             class="petw-dock"
-            classList={{ perched: perched(), dragging: !!dragging() }}
+            classList={{ docked: docked(), perched: perched(), dragging: !!dragging() }}
             style={{
               transform: `translate(${at().x}px, ${at().y}px)`,
               width: `${width()}px`,

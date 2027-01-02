@@ -110,6 +110,74 @@ for (const engine of [webkit, chromium]) {
     }
   })
 
+  test(`${engine.name()}：回看消息、跟进队列与宠物角标不遮挡读数或操作`, async (t) => {
+    const browser = await engine.launch()
+    t.after(() => browser.close())
+    const page = await browser.newPage({ isMobile: true, hasTouch: true })
+    await page.setContent(`<meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style>
+      <div class="app"><header class="topbar"></header><main class="main">
+        <div class="conversation-scroll transcript"><div class="conversation-stream-inner transcript-inner">
+          <article style="height:1200px">正文</article><div class="row user">最后一条消息</div>
+          <div class="run-strip"><span></span><span class="run-readout">
+            <span class="run-values">78.3s ↓266K ↑17K 命中 90.25%</span><span class="run-live">等待响应…</span>
+          </span></div>
+        </div></div>
+        <div class="composer-wrap">
+          <div class="run-status"><div class="changes-chip"><button class="run-jump">已完成 0 / 11</button></div></div>
+          <form class="composer" style="--perch-rise:103px;--perch-inset:160px">
+            <div class="composer-rails"><div class="followup-cards"><div class="followup-card">
+              <span class="followup-label">调整</span><span class="followup-text truncate">[后台任务回执] 任务已完成</span>
+              <div class="followup-actions"><button type="button" class="followup-act">加入队列</button>
+                <button type="button" class="followup-act icon">改</button><button type="button" class="followup-act icon">删</button>
+              </div>
+            </div></div></div>
+            <div class="composer-body"><div class="composer-field">
+              <textarea rows="1" class="composer-input" oninput="this.parentElement.dataset.text=this.value"></textarea>
+            </div><div class="composer-bar"><button type="button">发送</button></div></div>
+          </form>
+        </div>
+        <div class="petw-layer"><div class="petw-dock docked perched" style="width:172px;--pet-height:158px;--pet-trim:46px">
+          <div class="petw-grab"><span class="petw-badge">0/11</span></div>
+        </div></div>
+      </main></div>`)
+    for (const [width, height] of [
+      [375, 812],
+      [320, 655],
+      [712, 1139],
+      [375, 405],
+    ]) {
+      await page.setViewportSize({ width, height })
+      await page.locator('textarea').fill(height < 500 ? '多行草稿\n'.repeat(12) : '')
+      const layout = await page.evaluate(() => {
+        const rect = (selector) => document.querySelector(selector).getBoundingClientRect()
+        const scroll = document.querySelector('.transcript')
+        const body = rect('.composer-body')
+        const layer = rect('.petw-layer')
+        const dock = document.querySelector('.petw-dock')
+        dock.style.transform = `translate(${layer.width - 172}px, ${body.top - layer.top - 149}px)`
+        scroll.scrollTop = scroll.scrollHeight
+        const chip = rect('.changes-chip')
+        const pet = rect('.petw-grab')
+        const end = rect('.run-strip').bottom
+        const viewport = rect('.transcript')
+        scroll.scrollTop -= 30
+        const message = rect('.row.user')
+        return {
+          readable: end <= viewport.bottom + 1 && viewport.height >= 68,
+          separate:
+            message.bottom <= chip.top && viewport.bottom <= chip.top && chip.bottom <= pet.top,
+          queue: rect('.composer-rails').right <= pet.left && rect('.followup-text').width > 0,
+          visible: body.bottom <= innerHeight && rect('.composer-input').height > 0,
+          accessible: Array.from(document.querySelectorAll('button')).every((button) => {
+            const r = button.getBoundingClientRect()
+            return button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
+          }),
+        }
+      })
+      assert(Object.values(layout).every(Boolean), `${width}×${height}：${JSON.stringify(layout)}`)
+    }
+  })
+
   test(`${engine.name()}：手机端输入框随换行伸缩，状态条悬浮不压缩滚动正文`, async (t) => {
     const browser = await engine.launch()
     t.after(() => browser.close())
