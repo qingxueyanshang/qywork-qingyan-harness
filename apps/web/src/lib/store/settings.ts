@@ -310,6 +310,7 @@ export type MediaOperationName = MediaOperation
 
 /** 接口下的一个生成模型。 */
 export interface MediaModelOption extends CanvasInputModel {
+  onDevice?: true
   provider: string
   id: string
   kind: MediaKind

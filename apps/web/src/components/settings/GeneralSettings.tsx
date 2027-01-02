@@ -30,6 +30,7 @@ import {
   theme,
   workspace,
 } from '../../lib/store/index.ts'
+import { ConfirmDialog } from '../ConfirmDialog.tsx'
 import { ConfigStatus } from './ConfigStatus.tsx'
 import {
   config,
@@ -163,6 +164,7 @@ function EnvironmentRows() {
   const deps = () => environment() ?? []
   const [busy, setBusy] = createSignal('')
   const [result, setResult] = createSignal('')
+  const [speech, setSpeech] = createSignal<{ action: 'install' | 'uninstall'; message: string }>()
   createEffect(() => {
     const ms = deps().some((d) => d.progress !== undefined)
       ? 1000
@@ -174,15 +176,19 @@ function EnvironmentRows() {
     onCleanup(() => clearTimeout(timer))
   })
 
-  async function install(id: string) {
+  async function install(id: string, action?: 'install' | 'uninstall' | 'inspect') {
     setBusy(id)
     setResult('')
     try {
-      const r = await client.api<{ note: string }>('/api/host/install', {
+      const r = await client.api<{ note?: string; description?: string }>('/api/host/install', {
         method: 'POST',
-        body: JSON.stringify({ id }),
+        body: JSON.stringify({ id, action }),
       })
-      setResult(r.note)
+      if (action === 'inspect' && r.description) {
+        setSpeech({ action: 'install', message: r.description })
+        return
+      }
+      setResult(r.note ?? '')
       void reloadEnvironment()
     } catch (e) {
       setResult(e instanceof Error ? e.message : String(e))
@@ -215,25 +221,53 @@ function EnvironmentRows() {
                         : ' · 未安装（可选）'
                       : ' · 已安装'}
               </span>
-              {/* 已安装时只显示路径：排查同一条命令在终端中能运行而在应用中不能运行的问题时，
-                  唯一有用的信息是当前使用的是哪一个可执行文件。 */}
-              <span class="setting-row-hint">{d.path ?? d.hint}</span>
+              <span class="setting-row-hint">{d.hint || d.path}</span>
             </div>
+            <Show when={d.id === 'speech' && d.path && !d.installing}>
+              <div class="setting-row-control">
+                <button
+                  class="btn-ghost sm"
+                  type="button"
+                  disabled={!!busy()}
+                  onClick={() =>
+                    setSpeech({
+                      action: 'uninstall',
+                      message: '移除语音合成模型及独立运行库，保留已生成的音频。',
+                    })
+                  }
+                >
+                  卸载
+                </button>
+              </div>
+            </Show>
             <Show when={d.canInstall}>
               <div class="setting-row-control">
                 <button
                   class="btn-primary"
                   type="button"
                   disabled={busy() !== ''}
-                  onClick={() => void install(d.id)}
+                  onClick={() => void install(d.id, d.id === 'speech' ? 'inspect' : undefined)}
                 >
-                  {busy() === d.id ? '正在打开安装窗口…' : '安装'}
+                  {busy() === d.id ? (d.id === 'speech' ? '检测中…' : '正在打开安装窗口…') : '安装'}
                 </button>
               </div>
             </Show>
           </div>
         )}
       </For>
+      <ConfirmDialog
+        open={!!speech()}
+        title={speech()?.action === 'install' ? '安装 Qwen3-TTS？' : '卸载 Qwen3-TTS？'}
+        message={speech()?.message}
+        confirmLabel={speech()?.action === 'install' ? '安装' : '卸载'}
+        danger={speech()?.action === 'uninstall'}
+        onConfirm={() => {
+          const choice = speech()
+          setSpeech(undefined)
+          if (choice) void install('speech', choice.action)
+        }}
+        onCancel={() => setSpeech(undefined)}
+      />
       <Show when={result()}>
         {(r) => (
           <div class="setting-row stack">

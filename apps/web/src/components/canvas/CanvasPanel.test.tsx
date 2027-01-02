@@ -3525,6 +3525,76 @@ describe('画布：生成卡与生成面板', () => {
     expect(server.doc().nodes[0]).toMatchObject({ params: { seconds: '30', resolution: '720p' } })
   })
 
+  test('语音合成菜单只列型号，音色设计与声音克隆切换参数，已选型号仍是同一个', async () => {
+    const audio = {
+      ...MODELS.media[0],
+      provider: '@environment',
+      id: 'speech',
+      output: 'audio',
+      label: 'Qwen3-TTS',
+      onDevice: true,
+      operations: ['speech'],
+      maxAudios: 1,
+      params: [
+        {
+          name: 'mode',
+          type: 'enum',
+          label: '模式',
+          values: ['design', 'clone'],
+          valueLabels: { design: '音色设计', clone: '声音克隆' },
+          default: 'design',
+        },
+        {
+          name: 'instruct',
+          type: 'string',
+          label: '音色描述',
+          rules: [{ when: { params: { mode: ['clone'] } }, available: false }],
+        },
+        {
+          name: 'ref_text',
+          type: 'string',
+          label: '参考文本',
+          rules: [{ when: { params: { mode: ['design'] } }, available: false }],
+        },
+      ],
+    }
+    const { host, server, refs } = await mount(
+      [
+        {
+          op: 'add_generate',
+          ref: '$g',
+          output: 'audio',
+          provider: audio.provider,
+          model: audio.id,
+        },
+      ],
+      {},
+      { ...MODELS, media: [audio] },
+    )
+    await select(host, refs.$g!)
+    expect(host.querySelector('.canvas-price')?.textContent).toBe('本机运行')
+    host.querySelector<HTMLButtonElement>('.mode-chip.model')!.click()
+    expect(document.querySelector('.canvas-bar-menu')?.textContent).toBe('Qwen3-TTS')
+    document.querySelector<HTMLButtonElement>('.canvas-bar-menu button')!.click()
+    host.querySelector<HTMLButtonElement>('.mode-chip.params')!.click()
+    expect(document.querySelector('[aria-label="音色描述"]')).not.toBeNull()
+    expect(document.querySelector('[aria-label="参考文本"]')).toBeNull()
+    const clone = [
+      ...document.querySelectorAll<HTMLButtonElement>('.canvas-params-panel button'),
+    ].find((b) => b.textContent === '声音克隆')!
+    clone.click()
+    await waitFor(
+      () => !!document.querySelector('[aria-label="参考文本"]'),
+      () => JSON.stringify(server.ops),
+    )
+    expect(document.querySelector('[aria-label="音色描述"]')).toBeNull()
+    expect(server.doc().nodes[0]).toMatchObject({
+      provider: audio.provider,
+      model: audio.id,
+      params: { mode: 'clone' },
+    })
+  })
+
   test('语速按 0.1 调整，音色展示名称且保存原始编号', async () => {
     const voices = {
       'longanhuan_v3.1': ['龙安欢', '女声 · 多语种 / 方言'],

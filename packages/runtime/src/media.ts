@@ -172,7 +172,7 @@ export function makeMediaPort(
         }
       }
       // 本机地址不要求 key，与对话请求相同（`isLocalEndpoint`）。
-      if (!target.apiKey && !isLocalEndpoint(target.baseUrl)) {
+      if (!target.onDevice && !target.apiKey && !isLocalEndpoint(target.baseUrl)) {
         return {
           ok: false,
           executed: false,
@@ -246,7 +246,7 @@ export function makeMediaPort(
       }
       let spendReported = false
       const reportSpend = (usage: MediaUsage) => {
-        if (spendReported || call.resumeImageResult) return
+        if (target.onDevice || spendReported || call.resumeImageResult) return
         spendReported = true
         const spend = spendOf(adapter.spec, usage, type, target)
         onSpend?.(spend, taskId)

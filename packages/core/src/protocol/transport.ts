@@ -227,7 +227,7 @@ export interface EnvDependency {
   required: boolean
   /**
    * 未安装时缺少该程序的影响，按本机当前状态写成一句。未安装时必填：仅显示「未安装」无法告诉用户是否需要处理。
-   * 已安装时为空串。
+   * 已安装时只提供用户需要的运行信息，否则显示可执行文件路径。
    */
   hint: string
   /**

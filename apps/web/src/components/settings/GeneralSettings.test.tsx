@@ -415,6 +415,62 @@ test('个性化一行打开弹窗：雾面可选颜色与「无」，修改后�
   }
 })
 
+test('语音合成先检测，确认才安装，取消不下载，卸载后可以重新安装', async () => {
+  const api = store.client.api
+  const actions: string[] = []
+  let available = false
+  store.client.api = (async (p: string, init?: RequestInit) => {
+    if (p === '/api/host/environment')
+      return {
+        environment: [
+          {
+            id: 'speech',
+            label: '语音合成',
+            required: false,
+            path: available ? 'python' : null,
+            hint: available ? 'Qwen3-TTS · GPU 加速' : 'Qwen3-TTS',
+            canInstall: !available,
+          },
+        ],
+      }
+    if (p !== '/api/host/install') return api(p, init)
+    const { id, action } = JSON.parse(String(init?.body))
+    expect(id).toBe('speech')
+    actions.push(action)
+    if (action === 'inspect') return { description: '设备检测结果' }
+    available = action === 'install'
+    return { note: '' }
+  }) as typeof api
+  const ui = await mount()
+  const button = (s: string) =>
+    [...ui.host.querySelectorAll('button')].find((b) => b.textContent === s)
+  const confirm = () =>
+    ui.host.querySelector<HTMLButtonElement>(
+      '[role="alertdialog"] .btn-primary, [role="alertdialog"] .btn-danger',
+    )
+  try {
+    await until(() => !!button('安装'))
+    button('安装')!.click()
+    await until(() => !!button('取消'))
+    expect(ui.host.textContent).toContain('设备检测结果')
+    button('取消')!.click()
+    expect(actions).toEqual(['inspect'])
+    button('安装')!.click()
+    await until(() => !!confirm())
+    confirm()!.click()
+    await until(() => !!button('卸载'))
+    expect(ui.host.textContent).toContain('Qwen3-TTS · GPU 加速')
+    button('卸载')!.click()
+    await until(() => !!confirm())
+    confirm()!.click()
+    await until(() => !!button('安装'))
+    expect(actions).toEqual(['inspect', 'inspect', 'install', 'uninstall'])
+  } finally {
+    ui.close()
+    store.client.api = api
+  }
+})
+
 /**
  * 原始失败形状：点击安装后按钮仍在，再次点击打开第二个安装窗口；窗口中安装结束后界面不更新。
  * 安装窗口打开期间该行显示「安装中」、没有按钮；窗口关闭后不重新打开本页即显示结果。

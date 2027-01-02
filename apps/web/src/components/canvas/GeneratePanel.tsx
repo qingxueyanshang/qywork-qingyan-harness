@@ -124,7 +124,7 @@ type SizeShape = NonNullable<MediaParamOption['shapes']>[number]
 /** 卡片模型菜单中的一项：生成模型，或使用对话模型的卡（art、text）的对话模型。 */
 type CardModel = Pick<
   MediaModelOption,
-  'provider' | 'id' | 'label' | 'operations' | 'isDefault' | 'params' | 'maxAudios'
+  'provider' | 'id' | 'label' | 'operations' | 'isDefault' | 'params' | 'maxAudios' | 'onDevice'
 >
 
 /** 参数取值的界面文字：布尔值显示为开、关，接口中表示自动选择的取值显示为「自动」，其余原样显示。 */
@@ -1133,7 +1133,7 @@ export function GeneratePanel(props: {
       setPrice(null)
       const output = props.node.output
       // 使用对话模型的类别按 token 计价，发送前无法估算。
-      if (!m || isChatOutput(output)) {
+      if (!m || m.onDevice || isChatOutput(output)) {
         setPrice(null)
         return
       }
@@ -1390,7 +1390,12 @@ export function GeneratePanel(props: {
             type="button"
             onClick={(e) => toggle('params', e.currentTarget)}
           >
-            <span class="truncate">{paramsText(params(), paramValue)}</span>
+            <span class="truncate">
+              {paramsText(
+                model()?.onDevice ? params().filter((p) => p.type === 'enum') : params(),
+                paramValue,
+              )}
+            </span>
             <IconChevron size={10} dir={chevron('params')} />
           </button>
         </Show>
@@ -1405,6 +1410,9 @@ export function GeneratePanel(props: {
           </button>
         </Show>
         <span class="spacer" />
+        <Show when={model()?.onDevice}>
+          <span class="canvas-price">本机运行</span>
+        </Show>
         <Show when={price()}>
           {(q) => {
             const label = () => {
@@ -1568,6 +1576,16 @@ export function GeneratePanel(props: {
                       }}
                     >
                       <span class="truncate">{o.label}</span>
+                      <Show
+                        when={models().some(
+                          (other) =>
+                            other !== o &&
+                            other.label === o.label &&
+                            (other.onDevice || o.onDevice),
+                        )}
+                      >
+                        <span class="truncate">{o.onDevice ? '本机运行' : o.provider}</span>
+                      </Show>
                       <Show when={o === model()}>
                         <IconCheck size={14} />
                       </Show>

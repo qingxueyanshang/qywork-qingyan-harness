@@ -5,7 +5,7 @@
     "rootDir": "src",
     "types": ["bun"]
   },
-  "include": ["src/**/*.ts"],
+  "include": ["src/**/*.ts", "src/speech/assets.json"],
   "references": [
     { "path": "../core" },
     { "path": "../ai" },

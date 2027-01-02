@@ -167,6 +167,7 @@ export interface ModelsResponse {
 
 /** 接口下配置的一个生成模型。 */
 export interface MediaModelRow extends CanvasInputModel {
+  onDevice?: true
   provider: string
   id: string
   kind: MediaKind
@@ -491,6 +492,7 @@ export const handleConversationsApi: ApiHandler = async (url, req, d) => {
         kind: m.kind,
         output: m.output,
         label: mediaModelLabel(m, spec),
+        ...(m.onDevice ? { onDevice: true as const } : {}),
         operations: [...spec.operations],
         isDefault: m.isDefault,
         known: spec.catalogued,

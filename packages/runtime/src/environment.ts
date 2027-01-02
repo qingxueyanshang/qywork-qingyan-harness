@@ -15,6 +15,8 @@ import { whichCurrent } from '@qywork/agent'
 import { deviceFeatures, type PermissionMode } from '@qywork/core'
 import { displayPath, withFileLocks, workspacePythonBin, workspacePythonDir } from '@qywork/tools'
 import { type OfficeStatus, officeDir, officeInstallCommand } from './office.ts'
+import { installedSpeech, speechSupported } from './speech/engine.ts'
+import { speechInstallState } from './speech/install.ts'
 
 /** 列出的包目录与模型的上限：超出部分只写数量，避免运行上下文随工作区的历史产物增长。 */
 const MAX_DIRS = 20
@@ -373,6 +375,18 @@ export async function describeEnvironment(
     )
   }
   if (office) lines.push(officeLine(office, mode))
+  if (speechSupported()) {
+    const device = installedSpeech()
+    const state = speechInstallState()
+    const status = device
+      ? `Qwen3-TTS 已安装，${device === 'cpu' ? 'CPU' : 'GPU'} 推理，不消耗积分。`
+      : state
+        ? 'failed' in state
+          ? '安装失败。'
+          : '安装中。'
+        : `${python ? '未安装' : '需先安装 Python'}，用户可在「设置 → 通用 → 运行环境」选装 Qwen3-TTS（音色设计、声音克隆）。`
+    lines.push(`- 语音合成：${status}`)
+  }
 
   const hfHome = process.env.HF_HOME ?? join(homedir(), '.cache', 'huggingface')
   const globalHub = process.env.HF_HUB_CACHE ?? join(hfHome, 'hub')

@@ -525,6 +525,10 @@ describe('运行环境', () => {
       'python',
       'office-libs',
       'video-decoder',
+      ...((process.arch === 'x64' && ['win32', 'linux'].includes(process.platform)) ||
+      (process.arch === 'arm64' && process.platform === 'darwin')
+        ? ['speech']
+        : []),
       ...(process.platform === 'win32' ? [] : ['browser']),
     ])
     for (const d of env) {

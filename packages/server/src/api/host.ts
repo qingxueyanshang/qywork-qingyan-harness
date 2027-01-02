@@ -39,10 +39,17 @@ import { whichCurrent } from '@qywork/agent'
 import type { EnvDependency } from '@qywork/core'
 import {
   findPython,
+  inspectSpeech,
+  installedSpeech,
+  installSpeech,
   type OfficeHost,
   officeDir,
   officeInstallCommand,
   type QyConfig,
+  speechInstallState,
+  speechPaths,
+  speechSupported,
+  uninstallSpeech,
 } from '@qywork/runtime'
 import type { CommandShell } from '@qywork/tools'
 import { commandShell, probeBash } from '@qywork/tools'
@@ -97,7 +104,7 @@ interface DepState {
 interface DepSpec {
   id: string
   label: string
-  via: 'packages' | 'pip' | 'chromium'
+  via: 'packages' | 'pip' | 'chromium' | 'speech'
   packages?: Packages
   platforms?: readonly string[]
   probe: (ctx: EnvProbeContext) => DepState
@@ -277,6 +284,30 @@ const DEPS: DepSpec[] = [
     },
   },
   {
+    id: 'speech',
+    label: '语音合成',
+    via: 'speech',
+    platforms: speechSupported() ? [process.platform] : [],
+    probe: ({ config }) => {
+      const state = speechInstallState()
+      const device = installedSpeech()
+      if (device)
+        return {
+          path: speechPaths().python,
+          required: false,
+          hint: `Qwen3-TTS · ${device === 'cpu' ? 'CPU' : 'GPU 加速'}`,
+        }
+      const hint = state
+        ? 'failed' in state
+          ? state.failed
+          : state.hint
+        : !findPython(config)
+          ? '需要先安装 Python。'
+          : 'Qwen3-TTS · 音色设计、声音克隆'
+      return { path: null, required: false, hint }
+    },
+  },
+  {
     id: 'browser',
     label: '内置浏览器',
     via: 'chromium',
@@ -325,6 +356,7 @@ function installArgv(dep: DepSpec, ctx: EnvProbeContext): string[] | null {
  * 而不是显示一个点击即报错的按钮」。
  */
 function canInstall(dep: DepSpec, ctx: EnvProbeContext, argv: string[] | null): boolean {
+  if (dep.via === 'speech') return speechSupported() && Boolean(findPython(ctx.config))
   if (dep.via !== 'chromium') return argv !== null && canOpenTerminal()
   const state = chromiumInstallState()
   return chromiumBuild() !== null && Boolean(ctx.restartBrowser) && !(state && 'progress' in state)
@@ -349,18 +381,27 @@ function pipTarget(ctx: EnvProbeContext): { python: string; dir: string; rebuild
 export function probeEnvironment(ctx: EnvProbeContext): EnvDependency[] {
   return DEPS.filter((d) => !d.platforms || d.platforms.includes(process.platform)).map((d) => {
     const { path, required, hint } = d.probe(ctx)
-    const install = d.via === 'chromium' ? chromiumInstallState() : null
+    const install =
+      d.via === 'chromium'
+        ? chromiumInstallState()
+        : d.via === 'speech'
+          ? speechInstallState()
+          : null
     const argv = path === null ? installArgv(d, ctx) : null
-    const installing = argv !== null && openWindows.has(windowKey(argv))
+    const installing =
+      (argv !== null && openWindows.has(windowKey(argv))) ||
+      Boolean(install && 'installing' in install)
     return {
       id: d.id,
       label: d.label,
       path,
       required,
-      hint: path === null ? hint : '',
+      hint: path === null || d.via === 'speech' ? hint : '',
       canInstall: path === null && !installing && canInstall(d, ctx, argv),
       ...(installing ? { installing: true as const } : {}),
-      ...(install && 'progress' in install ? { progress: install.progress } : {}),
+      ...(install && 'progress' in install && install.progress !== undefined
+        ? { progress: install.progress }
+        : {}),
     }
   })
 }
@@ -405,10 +446,30 @@ export const handleHostApi: ApiHandler = async (url, req, d) => {
 
   if (url.pathname !== '/api/host/install' || req.method !== 'POST') return null
 
-  const body = (await req.json().catch(() => null)) as { id?: string } | null
+  const body = (await req.json().catch(() => null)) as { id?: string; action?: string } | null
   const dep = DEPS.find((x) => x.id === body?.id)
   // 未查到即返回错误，不推测、不模糊匹配。id 由服务端下发，不一致说明前后端版本不同。
   if (!dep) return json({ error: 'bad request', message: `没有名为 "${body?.id}" 的依赖` }, 400)
+
+  if (dep.via === 'speech') {
+    const refresh = () => d.bus.publish({ type: 'config.changed' })
+    try {
+      if (!speechSupported()) throw new Error('当前设备不支持语音合成')
+      if (body?.action === 'uninstall') {
+        await uninstallSpeech()
+        refresh()
+        return json({ note: '' })
+      }
+      const python = findPython(d.config)
+      if (!python) throw new Error('需要先安装 Python。')
+      if (body?.action === 'inspect') return json(await inspectSpeech(python))
+      if (body?.action !== 'install') return json({ message: '请确认安装语音合成' }, 400)
+      void installSpeech(python, refresh)
+      return json({ started: true, note: '' })
+    } catch (error) {
+      return json({ message: error instanceof Error ? error.message : String(error) }, 409)
+    }
+  }
 
   if (dep.via === 'chromium') {
     const restart = ctx.restartBrowser

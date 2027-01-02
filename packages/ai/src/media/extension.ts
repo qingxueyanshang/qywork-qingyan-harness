@@ -1,7 +1,7 @@
 /**
  * 内置协议之外的生成协议与渠道规格的登记表。使用方在启动时登记（`registerMediaProtocol`、`registerMediaChannel`），
  * 规格解析（`resolveMediaModel`）、计量参数（`meterParamsFor`）与适配器构造（`buildMediaAdapter`）经此表取得登记的实现，
- * 不在各处另写协议名或渠道名的判断。电脑端不登记任何项。
+ * 不在各处另写协议名或渠道名的判断。
  */
 
 import {

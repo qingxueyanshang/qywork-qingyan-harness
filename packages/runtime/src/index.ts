@@ -140,6 +140,13 @@ export { Session } from './session.ts'
 // 正文落盘：会话内的工具产出与服务端的子 agent 回执共用同一份实现。
 // `collectResourceGarbage` 与它遵循同一锁顺序，在删除会话之后与打开数据库之后各调用一次。
 export { collectResourceGarbage, RuntimeSink } from './sink.ts'
+export { installedSpeech, speechPaths, speechSupported } from './speech/engine.ts'
+export {
+  inspectSpeech,
+  installSpeech,
+  speechInstallState,
+  uninstallSpeech,
+} from './speech/install.ts'
 export { makeSummarizer } from './summarizer.ts'
 // 历史投影：`Session.ask` 用它装配本轮历史，回归测试用它验证
 // 运行中的 transcript 与跨 run 投影出的历史逐条位置一致。

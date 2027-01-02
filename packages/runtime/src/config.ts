@@ -60,6 +60,8 @@ import {
   TOOL_SCHEMA_MODES,
 } from '@qywork/core'
 import { CREDENTIAL_NAME_PATTERN, normalizeAdditionalDirectories } from '@qywork/tools'
+import { installedSpeech } from './speech/engine.ts'
+import { speechModel } from './speech/model.ts'
 
 /**
  * 权限模式。只有两种，不提供逐次审批。
@@ -631,7 +633,11 @@ function migrateChannelMediaModels(cfg: QyConfig): string[] {
   for (const [name, provider] of Object.entries(cfg.providers)) {
     for (const [id, stored] of Object.entries(provider?.media ?? {})) {
       const spec = stored?.spec as object | undefined
-      if (isMediaKind(stored?.kind) && !(spec && typeof spec === 'object' && 'channel' in spec))
+      if (
+        stored?.kind !== speechModel.kind &&
+        isMediaKind(stored?.kind) &&
+        !(spec && typeof spec === 'object' && 'channel' in spec)
+      )
         continue
       dropMediaModel(cfg, name, id)
       notices.push(`已删除生成型号 ${name} / ${id}：电脑端不支持该型号保存的协议或规格。`)
@@ -860,6 +866,7 @@ export function idleCompactionMinTokensFor(
 
 /** 一次生成请求所需的全部信息。派生值，不落盘。 */
 export interface ResolvedMediaModel {
+  onDevice?: true
   /** 接口名，即 `providers` 的键。 */
   provider: string
   model: string
@@ -886,6 +893,8 @@ export function resolveMediaModel(
 ): ResolvedMediaModel | undefined {
   const target = ref ?? cfg.mediaDefaults?.[output]
   if (!target) return undefined
+  if (isSpeechRef(output, target) && !cfg.providers[target.provider]?.media?.[target.model])
+    return installedSpeech() ? speechModel : undefined
   const provider = cfg.providers[target.provider]
   const stored = provider?.media?.[target.model]
   if (!provider || !stored || mediaKindOutput(stored.kind) !== output) return undefined
@@ -904,6 +913,7 @@ export function resolveMediaModel(
 
 /** 已配置的生成模型。`isDefault` 表示它是该类别的默认模型。 */
 export interface MediaModelEntry {
+  onDevice?: true
   provider: string
   model: string
   kind: MediaKind
@@ -916,7 +926,12 @@ export interface MediaModelEntry {
   delisted?: true
 }
 
-/** 已配置的全部生成模型，按接口在配置中的顺序。 */
+const isSpeechRef = (output: GenerateOutput, ref: ModelRef) =>
+  output === speechModel.output &&
+  ref.provider === speechModel.provider &&
+  ref.model === speechModel.model
+
+/** 按配置顺序列出生成模型，再加入当前执行设备安装的型号，不改写用户接口与默认选择。 */
 export function listMediaModels(cfg: QyConfig): MediaModelEntry[] {
   const rows: MediaModelEntry[] = []
   for (const [provider, p] of Object.entries(cfg.providers)) {
@@ -935,6 +950,8 @@ export function listMediaModels(cfg: QyConfig): MediaModelEntry[] {
       })
     }
   }
+  if (!cfg.providers[speechModel.provider]?.media?.[speechModel.model] && installedSpeech())
+    rows.push({ ...speechModel, isDefault: false })
   return rows
 }
 
@@ -972,6 +989,7 @@ export function savedDisplayName(
   ref: ModelRef,
 ): string | undefined {
   const provider = cfg.providers[ref.provider]
+  if (isSpeechRef(output, ref) && !provider?.media?.[ref.model]) return speechModel.displayName
   return isChatOutput(output)
     ? provider?.models[ref.model]?.displayName
     : provider?.media?.[ref.model]?.displayName
@@ -1299,11 +1317,13 @@ export function diagnoseConfig(cfg: QyConfig, invalidFields?: Set<string>): stri
    */
   for (const [name, p] of Object.entries(cfg.providers)) {
     for (const [id, m] of Object.entries(p.media ?? {})) {
-      if (!isMediaKind(m?.kind)) {
+      if (m?.kind === speechModel.kind || !isMediaKind(m?.kind)) {
         addProblem(
           'media.kind',
           `${name} / ${id} 的生成协议 "${String(m?.kind)}" 不是有效值。\n` +
-            `  可选：${mediaKinds().join('、')}\n` +
+            `  可选：${mediaKinds()
+              .filter((kind) => kind !== speechModel.kind)
+              .join('、')}\n` +
             `  修改 ${configPath()} 中该接口 "media" 下的对应条目。`,
         )
       }

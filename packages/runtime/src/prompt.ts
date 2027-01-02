@@ -560,7 +560,7 @@ function mediaModelLine(m: MediaModelEntry): string {
   ]
     .filter(Boolean)
     .join('、')
-  const billing = mediaBillingNote(m.spec)
+  const billing = m.onDevice ? '在执行设备合成，不消耗积分' : mediaBillingNote(m.spec)
   return `- 名称「${mediaModelLabel(m, spec)}」；provider \`${m.provider}\`；model \`${m.model}\`${m.isDefault ? '（默认）' : ''}：${ops}${limits ? `，${limits}` : ''}${billing ? `；${billing}` : ''}`
 }
 
