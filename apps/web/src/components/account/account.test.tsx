@@ -302,7 +302,8 @@ beforeAll(async () => {
           orderNo: `QY${rechargePosts.length}`,
           codeUrl: 'weixin://wxpay/bizpayurl?pr=TEST',
           amount,
-          expiresAt: new Date(Date.now() + 300_000).toISOString(),
+          serverNow: '2026-11-04T04:00:00.000Z',
+          expiresAt: '2026-11-04T04:05:00.000Z',
         } as T
       }
       const bonusCredits = (amount * rechargePercent(amount, rechargeOffer.tiers)) / 100
@@ -1461,6 +1462,27 @@ test('充值窗口：长期活动推荐 200 元，预设与自定义按相同门
   view.close()
 })
 
+test('充值窗口：仅推荐有赠送的预设金额，无匹配套餐时不显示推荐', async () => {
+  for (const [minYuan, recommended] of [
+    [500, 500],
+    [350, 500],
+    [1200, null],
+  ] as const) {
+    rechargeOffer.tiers = [{ minYuan, percent: 12 }]
+    const { view, presets } = await recharge()
+    try {
+      const marked = presets().filter((button) => button.querySelector('.recharge-recommend'))
+      expect(marked).toHaveLength(recommended === null ? 0 : 1)
+      if (recommended !== null) {
+        expect(marked[0]?.textContent).toContain(`¥${recommended}`)
+        expect(marked[0]?.textContent).toContain('送12%')
+      }
+    } finally {
+      view.close()
+    }
+  }
+})
+
 test('充值窗口：本机时间与服务器相差数月，活动仍按服务器时刻自动结束并保留自定义金额', async () => {
   rechargeOffer.tiers = [{ minYuan: 50, percent: 10 }]
   rechargeOffer.expiresAt = '2026-11-04T04:00:00.150Z'
@@ -1492,7 +1514,7 @@ test('未声明福利能力的设备只按金额充值，选购、扫码、到�
     submit()
     await until(() => view.host.querySelector('.recharge-qr img') !== null)
     expect(rechargePosts).toEqual([{ amount: 200 }])
-    expect(view.text()).toContain('微信扫码支付 · 到账 200 积分')
+    expect(view.text()).toContain('微信扫码支付 · 到账 200 积分 · 5:00')
     rechargeReplies.push('paid')
     await until(() => view.text().includes('已到账 200 积分'))
     await until(() => view.text().includes('余额 212.50 积分'))
@@ -1627,6 +1649,28 @@ test('充值窗口：触屏上可保存付款码，保存为按付款码绘制�
     HTMLCanvasElement.prototype.getContext = originalContext
     HTMLCanvasElement.prototype.toDataURL = originalUrl
     HTMLAnchorElement.prototype.click = originalClick
+  }
+})
+
+test('充值窗口：付款码到期后等待核对，隐藏付款操作并接收迟到的到账结果', async () => {
+  rechargeOffer.tiers = [{ minYuan: 50, percent: 10 }]
+  const { view, submit } = await recharge()
+  try {
+    submit()
+    await until(() => view.host.querySelector('.recharge-qr img') !== null)
+    setSystemTime(new Date(Date.now() + 301_000))
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(view.text()).toContain('正在核对支付结果')
+    expect(view.text()).not.toContain('已过期')
+    expect(view.host.querySelector('.recharge-qr img')).toBeNull()
+    expect(view.button('更换金额')).toBeUndefined()
+    expect(view.button('重新确认')).toBeUndefined()
+    rechargeReplies.push('paid')
+    await until(() => view.text().includes('已到账 55 积分'))
+    expect(posted()).toBe(1)
+  } finally {
+    setSystemTime()
+    view.close()
   }
 })
 

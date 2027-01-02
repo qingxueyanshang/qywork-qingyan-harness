@@ -304,9 +304,11 @@ export interface CloudRechargeOrder {
   totalCredits: number
   /** 付款码的有效期，与活动到期时间无关。 */
   expiresAt: string
+  /** 使用服务器时钟判断付款码是否仍可出示。 */
+  serverNow?: string
 }
 
-/** `GET /api/cloud/recharge/:orderNo`：pending 待支付，paid 已到账，expired 付款码已过期。 */
+/** `GET /api/cloud/recharge/:orderNo`：pending 待支付或核对中，paid 已到账，expired 过期且核对结束。 */
 export type CloudRechargeStatus = 'pending' | 'paid' | 'expired'
 
 /** `POST /api/cloud/redeem`：本次兑换得到的积分与兑换之后的账号状态。 */

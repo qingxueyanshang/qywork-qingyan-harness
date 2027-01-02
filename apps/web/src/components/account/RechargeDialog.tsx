@@ -159,6 +159,12 @@ export default function RechargeDialog(props: { onClose: () => void; pollMs?: nu
       ? current.tiers
       : []
   })
+  const recommended = createMemo(() => {
+    const active = tiers()
+    if (!active.length) return
+    return PRESETS.find((p) => p >= 200 && rechargePercent(p, active) > 0)
+  })
+  const confirming = () => status() === 'pending' && now() >= Date.parse(order()?.expiresAt ?? '')
   const selected = createMemo(() => {
     const amount = yuan()
     return ready() && amount !== null ? quote(amount, tiers()) : null
@@ -204,6 +210,7 @@ export default function RechargeDialog(props: { onClose: () => void; pollMs?: nu
         supportsOffers ? preview.bonusCredits : undefined,
       )
       if (disposed) return
+      if (created.serverNow) serverOffset = Date.parse(created.serverNow) - Date.now()
       syncTime()
       setStatus('pending')
       setOrder(created)
@@ -285,7 +292,7 @@ export default function RechargeDialog(props: { onClose: () => void; pollMs?: nu
                         setCustom('')
                       }}
                     >
-                      <Show when={p === 200 && tiers().length > 0}>
+                      <Show when={p === recommended()}>
                         <span class="recharge-recommend">推荐</span>
                       </Show>
                       <Show when={item().percent > 0}>
@@ -358,6 +365,9 @@ export default function RechargeDialog(props: { onClose: () => void; pollMs?: nu
                     <IconCheck size={28} stroke={2.4} />
                   </span>
                 </Match>
+                <Match when={confirming()}>
+                  <span class="recharge-qr-mask">正在核对支付结果</span>
+                </Match>
                 <Match when={true}>
                   <img src={qrImage(o().codeUrl)} alt="付款码" />
                   <Show when={status() === 'expired'}>
@@ -377,6 +387,7 @@ export default function RechargeDialog(props: { onClose: () => void; pollMs?: nu
                   已到账 {o().totalCredits ?? o().amount} 积分
                 </Match>
                 <Match when={status() === 'expired'}>付款码已过期</Match>
+                <Match when={confirming()}>预计到账 {o().totalCredits ?? o().amount} 积分</Match>
                 <Match when={true}>
                   微信扫码支付 · 到账 {o().totalCredits ?? o().amount} 积分 ·{' '}
                   {countdown(Date.parse(o().expiresAt) - now())}
@@ -398,7 +409,7 @@ export default function RechargeDialog(props: { onClose: () => void; pollMs?: nu
                     重新确认
                   </button>
                 </Match>
-                <Match when={true}>
+                <Match when={!confirming()}>
                   <button type="button" class="btn-ghost" onClick={back}>
                     更换金额
                   </button>
