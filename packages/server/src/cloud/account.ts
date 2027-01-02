@@ -613,6 +613,7 @@ export class CloudAccount {
     const query = new URLSearchParams({ tz, limit: String(limit) })
     const reply = await this.call<{
       me: MeReply
+      rechargeOffer?: CloudRechargeOffer
       usage: CloudUsage
       catalog: Catalog
       requests: GatewayRequest[]
@@ -624,6 +625,7 @@ export class CloudAccount {
     this.remember(me, key)
     return {
       state: await this.signedIn(me, key),
+      ...(me.recharge && reply.rechargeOffer ? { rechargeOffer: reply.rechargeOffer } : {}),
       usage: reply.usage,
       models: cloudModels(reply.catalog),
       skills: reply.catalog.skills,

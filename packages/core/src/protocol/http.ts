@@ -467,6 +467,8 @@ export interface CloudSearchResponse {
  */
 export interface CloudAccountOverview {
   state: Extract<CloudState, { state: 'signed_in' }>
+  /** 账号窗口打开时的活动报价，付款前由云端核对。 */
+  rechargeOffer?: CloudRechargeOffer
   usage: CloudUsage
   models: CloudModel[]
   /** 内置技能，取自云端型号清单。 */

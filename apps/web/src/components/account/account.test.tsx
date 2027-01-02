@@ -50,6 +50,7 @@ let accountGate: Promise<void>
 let notices: Announcement[]
 let rechargeOffer: CloudRechargeOffer
 let offerError: Error | null
+let offerGate: Promise<void>
 let rechargePosts: { amount: number; expectedBonusCredits?: number }[]
 let orderTotal: number
 /** 充值订单状态的依次答复；`Error` 表示该次读取失败。 */
@@ -229,6 +230,7 @@ beforeAll(async () => {
       return {
         state: structuredClone(cloud),
         usage: structuredClone(USAGE),
+        rechargeOffer: structuredClone(rechargeOffer),
         models: [
           {
             output: 'chat',
@@ -290,6 +292,7 @@ beforeAll(async () => {
     }
     if (path === '/api/cloud/recharge') {
       if (init?.method !== 'POST') {
+        await offerGate
         if (offerError) throw offerError
         return structuredClone(rechargeOffer) as T
       }
@@ -360,6 +363,7 @@ beforeEach(async () => {
   notices = []
   rechargeOffer = { tiers: [], expiresAt: null, serverNow: '2026-11-04T04:00:00.000Z' }
   offerError = null
+  offerGate = Promise.resolve()
   rechargePosts = []
   rechargeReplies = []
   redeemCodes = []
@@ -1364,6 +1368,53 @@ test('兑换码窗口：未输入时不能提交；失败时显示原因并保�
     ?.dispatchEvent(new Event('cancel', { cancelable: true }))
   expect(closed()).toBe(1)
   view.close()
+})
+
+test('账号页已取得活动时充值首屏即显示赠送，核对结束前不能付款，更新后不沿用旧报价', async () => {
+  cloud = SIGNED_IN
+  await cloudStore.refreshCloudState()
+  rechargeOffer.tiers = [{ minYuan: 50, percent: 5 }]
+  const view = await dialog()
+  let release!: () => void
+  offerGate = new Promise((resolve) => {
+    release = resolve
+  })
+  try {
+    await until(() => cloudStore.cloudOverview()?.rechargeOffer?.tiers[0]?.percent === 5)
+    rechargeOffer.tiers = [{ minYuan: 50, percent: 8 }]
+    view.button('充值')?.click()
+    const submit = view.host.querySelector<HTMLButtonElement>('.recharge-submit')
+    expect(view.text()).toContain('送5%')
+    expect(view.text()).toContain('合计 52.5 积分')
+    expect(submit?.disabled).toBe(true)
+    release()
+    await until(() => !submit?.disabled)
+    expect(view.text()).toContain('合计 54 积分')
+    expect(rechargePosts).toHaveLength(0)
+  } finally {
+    release()
+    view.close()
+  }
+})
+
+test('充值选购页从后台恢复时读取刚开启的活动，保留自定义金额，不影响已生成的订单', async () => {
+  const { view, summary, submit } = await recharge()
+  try {
+    view.fill('number', '80')
+    expect(summary()).toContain('合计 80 积分')
+    rechargeOffer.tiers = [{ minYuan: 50, percent: 10 }]
+    document.dispatchEvent(new Event('visibilitychange'))
+    await until(() => summary()?.includes('合计 88 积分') === true)
+    submit()
+    await until(() => !!view.host.querySelector('.recharge-qr'))
+    const n = calls.filter((c) => c === 'GET /api/cloud/recharge').length
+    rechargeOffer.tiers = []
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(calls.filter((c) => c === 'GET /api/cloud/recharge')).toHaveLength(n)
+    expect(view.text()).toContain('到账 88 积分')
+  } finally {
+    view.close()
+  }
 })
 
 async function recharge(state: CloudState = SIGNED_IN) {

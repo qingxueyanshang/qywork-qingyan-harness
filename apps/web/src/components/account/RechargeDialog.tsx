@@ -82,22 +82,28 @@ function countdown(ms: number): string {
 }
 
 /** 选择金额时预览当前活动，生成付款码后只显示订单锁定的金额与到账积分。 */
-export default function RechargeDialog(props: { onClose: () => void; pollMs?: number }) {
+export default function RechargeDialog(props: {
+  onClose: () => void
+  pollMs?: number
+  preview?: { offer: CloudRechargeOffer; offset: number } | undefined
+  onPreview?: (preview: { offer: CloudRechargeOffer; offset: number } | undefined) => void
+}) {
   let dialog!: HTMLDialogElement
   const [picked, setPicked] = createSignal<number | null>(50)
   const [custom, setCustom] = createSignal('')
   const account = cloudState()
   const supportsOffers = account?.state === 'signed_in' && account.rechargeOffers === true
-  const [offer, setOffer] = createSignal<CloudRechargeOffer | null>(null)
+  const preview = supportsOffers ? props.preview : undefined
+  let serverOffset = preview?.offset ?? 0
+  const [offer, setOffer] = createSignal<CloudRechargeOffer | null>(preview?.offer ?? null)
   const ready = () => !supportsOffers || offer() !== null
   const [order, setOrder] = createSignal<CloudRechargeOrder | null>(null)
   const [status, setStatus] = createSignal<CloudRechargeStatus | null>(null)
   const [busy, setBusy] = createSignal(false)
   const [error, setError] = createSignal<string | null>(null)
-  const [now, setNow] = createSignal(0)
+  const [now, setNow] = createSignal(Date.now() + serverOffset)
   let timer: ReturnType<typeof setTimeout> | undefined
   let disposed = false
-  let serverOffset = 0
   const syncTime = () => setNow(Date.now() + serverOffset)
 
   // 选购页在活动到期时更新，付款页只按付款码倒计时。长活动分段等待，避免超过计时器上限。
@@ -115,15 +121,19 @@ export default function RechargeDialog(props: { onClose: () => void; pollMs?: nu
     setError(null)
     if (!supportsOffers) return
     setBusy(true)
-    setOffer(null)
+    if (notice || order()) setOffer(null)
     try {
       const current = await fetchRechargeOffer()
       if (disposed) return
       serverOffset = Date.parse(current.serverNow) - Date.now()
       syncTime()
       setOffer(current)
+      props.onPreview?.(current.tiers.length ? { offer: current, offset: serverOffset } : undefined)
       setError(notice)
     } catch (err) {
+      if (disposed) return
+      setOffer(null)
+      props.onPreview?.(undefined)
       setError(explainApiError(err, '无法读取充值信息'))
     } finally {
       setBusy(false)
@@ -134,15 +144,19 @@ export default function RechargeDialog(props: { onClose: () => void; pollMs?: nu
     () => true,
     () => props.onClose(),
   )
+  const resume = () => {
+    syncTime()
+    if (!document.hidden && supportsOffers && !order() && !busy()) void refreshOffer()
+  }
   onMount(() => {
     dialog.showModal()
-    document.addEventListener('visibilitychange', syncTime)
+    document.addEventListener('visibilitychange', resume)
     void refreshOffer()
   })
   onCleanup(() => {
     disposed = true
     clearTimeout(timer)
-    document.removeEventListener('visibilitychange', syncTime)
+    document.removeEventListener('visibilitychange', resume)
     dialog.close()
   })
 

@@ -1,5 +1,6 @@
 import {
   type CloudModel,
+  type CloudRechargeOffer,
   type CloudRequest,
   type CloudSkill,
   type CloudState,
@@ -138,10 +139,17 @@ function AccountView(props: { signed: SignedIn; retryMs: number }) {
   // 没有上一次的内容时各节不显示。
   const [loading, setLoading] = createSignal(false)
   const [failure, setFailure] = createSignal<unknown>(null)
+  // 仅预览本次打开账号页后取得的活动，保留读取时的时差，不能在点击充值时重新起算有效期。
+  let preview: { offer: CloudRechargeOffer; offset: number } | undefined
   const load = async () => {
     setLoading(true)
     try {
-      requests.reset((await refreshCloudOverview()).requests)
+      const overview = await refreshCloudOverview()
+      const offer = overview.rechargeOffer
+      preview = offer?.tiers.length
+        ? { offer, offset: Date.parse(offer.serverNow) - Date.now() }
+        : undefined
+      requests.reset(overview.requests)
       setFailure(null)
     } catch (e) {
       setFailure(e)
@@ -316,7 +324,13 @@ function AccountView(props: { signed: SignedIn; retryMs: number }) {
         </Show>
       </header>
       <Show when={recharging()}>
-        <RechargeDialog onClose={() => setRecharging(false)} />
+        <RechargeDialog
+          preview={preview}
+          onClose={() => setRecharging(false)}
+          onPreview={(current) => {
+            preview = current
+          }}
+        />
       </Show>
       <Show when={redeeming()}>
         <RedeemDialog onClose={() => setRedeeming(false)} />

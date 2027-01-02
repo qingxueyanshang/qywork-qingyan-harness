@@ -371,6 +371,7 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
       const tz = encodeURIComponent(url.searchParams.get('tz') ?? '')
       return Response.json({
         me: await read('/v1/me'),
+        rechargeOffer: await read('/v1/recharge'),
         usage: await read(`/v1/usage?tz=${tz}`),
         catalog: await read('/v1/catalog'),
         requests: await read(`/v1/requests?limit=${url.searchParams.get('limit')}`),
@@ -738,6 +739,7 @@ test('账号概览以设备密钥一次读取账号、用量、型号与第一�
     email: 'me@example.com',
     credits: 12.5,
   })
+  expect(overview.rechargeOffer).toEqual(OFFER)
   expect(overview.usage).toMatchObject({ requests: 3, credits: 1.5 })
   expect(overview.models.map((m) => m.id)).toEqual(['claude-sonnet-5-5', 'gpt-5', 'claude-next'])
   expect(overview.requests.map((r) => r.failure).slice(0, 2)).toEqual([null, '429 请求过多'])
