@@ -191,7 +191,7 @@ export function fetchRechargeOffer(): Promise<CloudRechargeOffer> {
 /** 微信支付充值下单，预计赠送须与用户确认的数值一致。 */
 export function createRecharge(
   amount: number,
-  expectedBonusCredits: number,
+  expectedBonusCredits?: number,
 ): Promise<CloudRechargeOrder> {
   return client.api<CloudRechargeOrder>('/api/cloud/recharge', {
     method: 'POST',

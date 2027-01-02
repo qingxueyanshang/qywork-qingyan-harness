@@ -50,7 +50,7 @@ let accountGate: Promise<void>
 let notices: Announcement[]
 let rechargeOffer: CloudRechargeOffer
 let offerError: Error | null
-let rechargePosts: { amount: number; expectedBonusCredits: number }[]
+let rechargePosts: { amount: number; expectedBonusCredits?: number }[]
 let orderTotal: number
 /** 充值订单状态的依次答复；`Error` 表示该次读取失败。 */
 let rechargeReplies: (string | Error)[]
@@ -81,6 +81,7 @@ const SIGNED_IN: CloudState = {
   provider: 'qywork',
   origin: 'https://qywork.io',
   recharge: true,
+  rechargeOffers: true,
   announcementRead: null,
   support: true,
   supportUnread: 0,
@@ -295,6 +296,15 @@ beforeAll(async () => {
       const body = JSON.parse(String(init.body))
       rechargePosts.push(body)
       const { amount, expectedBonusCredits } = body
+      if (expectedBonusCredits === undefined) {
+        orderTotal = amount
+        return {
+          orderNo: `QY${rechargePosts.length}`,
+          codeUrl: 'weixin://wxpay/bizpayurl?pr=TEST',
+          amount,
+          expiresAt: new Date(Date.now() + 300_000).toISOString(),
+        } as T
+      }
       const bonusCredits = (amount * rechargePercent(amount, rechargeOffer.tiers)) / 100
       if (expectedBonusCredits !== bonusCredits) throw new ApiError(409, path, '')
       orderTotal = amount + bonusCredits
@@ -327,7 +337,7 @@ beforeAll(async () => {
       }
       if (reply === 'paid')
         cloud = {
-          ...(SIGNED_IN as Extract<CloudState, { state: 'signed_in' }>),
+          ...(cloud as Extract<CloudState, { state: 'signed_in' }>),
           credits: 12.5 + orderTotal,
         }
       return { status: reply } as T
@@ -1355,7 +1365,9 @@ test('兑换码窗口：未输入时不能提交；失败时显示原因并保�
   view.close()
 })
 
-async function recharge() {
+async function recharge(state: CloudState = SIGNED_IN) {
+  cloud = state
+  await cloudStore.refreshCloudState()
   const { default: RechargeDialog } = await import('./RechargeDialog.tsx')
   let closed = 0
   const view = await mount(() => <RechargeDialog pollMs={5} onClose={() => closed++} />)
@@ -1463,6 +1475,33 @@ test('充值窗口：本机时间与服务器相差数月，活动仍按服务�
   await until(() => view.text().includes('到账 80 积分'))
   expect(rechargePosts).toEqual([{ amount: 80, expectedBonusCredits: 0 }])
   view.close()
+})
+
+test('未声明福利能力的设备只按金额充值，选购、扫码、到账及继续充值均不读取活动', async () => {
+  const device = { ...SIGNED_IN } as Extract<CloudState, { state: 'signed_in' }>
+  delete device.rechargeOffers
+  rechargeOffer.tiers = [{ minYuan: 200, percent: 10 }]
+  offerError = new ApiError(404, '/api/cloud/recharge', '接口不存在')
+  const { view, submit, summary } = await recharge(device)
+  try {
+    view.fill('number', '200')
+    expect(view.text()).not.toContain('重新加载')
+    expect(view.text()).not.toContain('送')
+    expect(view.text()).not.toContain('推荐')
+    expect(summary()).toContain('合计 200 积分')
+    submit()
+    await until(() => view.host.querySelector('.recharge-qr img') !== null)
+    expect(rechargePosts).toEqual([{ amount: 200 }])
+    expect(view.text()).toContain('微信扫码支付 · 到账 200 积分')
+    rechargeReplies.push('paid')
+    await until(() => view.text().includes('已到账 200 积分'))
+    await until(() => view.text().includes('余额 212.50 积分'))
+    view.button('继续充值')?.click()
+    expect(summary()).toContain('合计 200 积分')
+    expect(calls).not.toContain('GET /api/cloud/recharge')
+  } finally {
+    view.close()
+  }
 })
 
 test('充值窗口：活动读取失败仅重试读取，不以零赠送代替未知优惠下单', async () => {

@@ -38,6 +38,7 @@ const PRESETS = [10, 50, 100, 200, 500, 1000] as const
 
 /** 先以百分之一积分计算，避免相加产生浮点尾数。 */
 function quote(amount: number, tiers: readonly RechargeTier[]) {
+  if (!tiers.length) return { amount, percent: 0, bonusCredits: 0, totalCredits: amount }
   const percent = rechargePercent(amount, tiers)
   const bonus = amount * percent
   return { amount, percent, bonusCredits: bonus / 100, totalCredits: (amount * 100 + bonus) / 100 }
@@ -85,7 +86,10 @@ export default function RechargeDialog(props: { onClose: () => void; pollMs?: nu
   let dialog!: HTMLDialogElement
   const [picked, setPicked] = createSignal<number | null>(50)
   const [custom, setCustom] = createSignal('')
+  const account = cloudState()
+  const supportsOffers = account?.state === 'signed_in' && account.rechargeOffers === true
   const [offer, setOffer] = createSignal<CloudRechargeOffer | null>(null)
+  const ready = () => !supportsOffers || offer() !== null
   const [order, setOrder] = createSignal<CloudRechargeOrder | null>(null)
   const [status, setStatus] = createSignal<CloudRechargeStatus | null>(null)
   const [busy, setBusy] = createSignal(false)
@@ -108,9 +112,10 @@ export default function RechargeDialog(props: { onClose: () => void; pollMs?: nu
   })
 
   const refreshOffer = async (notice: string | null = null) => {
+    setError(null)
+    if (!supportsOffers) return
     setBusy(true)
     setOffer(null)
-    setError(null)
     try {
       const current = await fetchRechargeOffer()
       if (disposed) return
@@ -156,7 +161,7 @@ export default function RechargeDialog(props: { onClose: () => void; pollMs?: nu
   })
   const selected = createMemo(() => {
     const amount = yuan()
-    return offer() && amount !== null ? quote(amount, tiers()) : null
+    return ready() && amount !== null ? quote(amount, tiers()) : null
   })
 
   /**
@@ -188,13 +193,16 @@ export default function RechargeDialog(props: { onClose: () => void; pollMs?: nu
 
   const pay = async () => {
     if (busy()) return
-    if (!offer()) return refreshOffer()
+    if (!ready()) return refreshOffer()
     const preview = selected()
     if (!preview) return
     setBusy(true)
     setError(null)
     try {
-      const created = await createRecharge(preview.amount, preview.bonusCredits)
+      const created = await createRecharge(
+        preview.amount,
+        supportsOffers ? preview.bonusCredits : undefined,
+      )
       if (disposed) return
       syncTime()
       setStatus('pending')
@@ -202,7 +210,7 @@ export default function RechargeDialog(props: { onClose: () => void; pollMs?: nu
       poll(created.orderNo)
     } catch (err) {
       if (disposed) return
-      if (err instanceof ApiError && err.status === 409) {
+      if (supportsOffers && err instanceof ApiError && err.status === 409) {
         await refreshOffer('充值优惠已变更，请重新确认')
       } else {
         setError(explainApiError(err, '无法生成付款码'))
@@ -285,7 +293,7 @@ export default function RechargeDialog(props: { onClose: () => void; pollMs?: nu
                       </Show>
                       <span class="recharge-preset-yuan">¥{p}</span>
                       <span class="recharge-preset-credits">
-                        <Show when={offer()}>到账 {item().totalCredits} 积分</Show>
+                        <Show when={ready()}>到账 {item().totalCredits} 积分</Show>
                       </span>
                     </button>
                   )
@@ -329,9 +337,9 @@ export default function RechargeDialog(props: { onClose: () => void; pollMs?: nu
             <button
               type="submit"
               class="btn-primary recharge-submit"
-              disabled={busy() || (offer() !== null && !selected())}
+              disabled={busy() || (ready() && !selected())}
             >
-              <Show when={offer()} fallback={busy() ? '正在读取…' : '重新加载'}>
+              <Show when={ready()} fallback={busy() ? '正在读取…' : '重新加载'}>
                 {yuan() === null ? '微信支付' : `微信支付 ¥${yuan()}`}
               </Show>
             </button>
@@ -365,10 +373,12 @@ export default function RechargeDialog(props: { onClose: () => void; pollMs?: nu
             >
               <Switch>
                 <Match when={error()}>{(m) => m()}</Match>
-                <Match when={status() === 'paid'}>已到账 {o().totalCredits} 积分</Match>
+                <Match when={status() === 'paid'}>
+                  已到账 {o().totalCredits ?? o().amount} 积分
+                </Match>
                 <Match when={status() === 'expired'}>付款码已过期</Match>
                 <Match when={true}>
-                  微信扫码支付 · 到账 {o().totalCredits} 积分 ·{' '}
+                  微信扫码支付 · 到账 {o().totalCredits ?? o().amount} 积分 ·{' '}
                   {countdown(Date.parse(o().expiresAt) - now())}
                 </Match>
               </Switch>

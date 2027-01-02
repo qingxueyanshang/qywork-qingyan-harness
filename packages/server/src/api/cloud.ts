@@ -143,9 +143,10 @@ const ROUTES: Record<string, Route> = {
       const { amount, expectedBonusCredits } = await bodyOf(req)
       if (typeof amount !== 'number') return invalid('缺少充值金额')
       if (
-        typeof expectedBonusCredits !== 'number' ||
-        !Number.isFinite(expectedBonusCredits) ||
-        expectedBonusCredits < 0
+        expectedBonusCredits !== undefined &&
+        (typeof expectedBonusCredits !== 'number' ||
+          !Number.isFinite(expectedBonusCredits) ||
+          expectedBonusCredits < 0)
       )
         return invalid('预计赠送积分无效')
       return json(await account.recharge(amount, expectedBonusCredits))

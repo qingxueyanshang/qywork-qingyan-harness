@@ -295,7 +295,7 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
     if (path === '/v1/recharge' && req.method === 'POST' && authed) {
       const { amount, expectedBonusCredits } = (await req.json()) as {
         amount: number
-        expectedBonusCredits: number
+        expectedBonusCredits?: number
       }
       if (!Number.isInteger(amount) || amount < 1) {
         return Response.json(
@@ -303,8 +303,12 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
           { status: 400 },
         )
       }
-      const bonusCredits = (amount * rechargePercent(amount, OFFER.tiers)) / 100
-      if (expectedBonusCredits !== bonusCredits) return new Response(null, { status: 409 })
+      const bonusCredits =
+        expectedBonusCredits === undefined
+          ? 0
+          : (amount * rechargePercent(amount, OFFER.tiers)) / 100
+      if (expectedBonusCredits !== undefined && expectedBonusCredits !== bonusCredits)
+        return new Response(null, { status: 409 })
       return Response.json({
         orderNo: 'QY20261104120000abcdef0123456789',
         codeUrl: 'weixin://wxpay/bizpayurl?pr=TEST',
@@ -563,6 +567,7 @@ test('登录后写入云端接口：设备密钥只在该接口中，型号带�
     provider: CLOUD_PROVIDER,
     origin,
     recharge: true,
+    rechargeOffers: true,
     announcementRead: null,
     support: true,
     supportUnread: 0,
@@ -1540,7 +1545,10 @@ test('充值：读取活动、下单与查单；预计赠送不符时保留云�
   const missing = await call('/api/cloud/recharge', post({}))
   expect(missing?.status).toBe(400)
   expect(await missing?.json()).toEqual({ error: 'invalid_request', message: '缺少充值金额' })
-  for (const expectedBonusCredits of [undefined, null, '0', -1]) {
+  const standard = await call('/api/cloud/recharge', post({ amount: 51 }))
+  expect(standard?.status).toBe(200)
+  expect(await standard?.json()).toMatchObject({ amount: 51, bonusCredits: 0, totalCredits: 51 })
+  for (const expectedBonusCredits of [null, '0', -1]) {
     const invalid = await call('/api/cloud/recharge', post({ amount: 10, expectedBonusCredits }))
     expect(invalid?.status).toBe(400)
     expect(await invalid?.json()).toMatchObject({ error: 'invalid_request' })

@@ -255,6 +255,8 @@ export type CloudState =
       origin: string
       /** 云端已开通微信支付充值；false 时账号窗口不显示「充值」。云端暂时无法访问时为 false。 */
       recharge: boolean
+      /** 设备支持读取和确认充值福利。未声明时只提交实付金额。 */
+      rechargeOffers?: boolean
       /**
        * 账号的公告已读位置，官网与各台电脑共用；没有记录时为 null。
        * 云端暂时无法访问时为本设备上一次取得的值；本次运行中从未取得时缺省，界面不据此判定未读。
@@ -291,7 +293,7 @@ export interface CloudRechargeOffer {
   serverNow: string
 }
 
-/** `POST /api/cloud/recharge`：下单时锁定赠送与到账积分。 */
+/** `POST /api/cloud/recharge`：仅提交金额时按原额到账，提交预计赠送时核对并锁定活动报价。 */
 export interface CloudRechargeOrder {
   orderNo: string
   /** 付款码的内容，界面据此绘制二维码。 */

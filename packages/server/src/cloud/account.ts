@@ -569,6 +569,7 @@ export class CloudAccount {
       provider: CLOUD_PROVIDER,
       origin: this.origin,
       recharge: me.recharge,
+      rechargeOffers: me.recharge,
       announcementRead: me.announcementRead,
       support: me.support,
       supportUnread: me.supportUnread,
@@ -729,8 +730,8 @@ export class CloudAccount {
     return this.call<CloudRechargeOffer>('/v1/recharge')
   }
 
-  /** 预计赠送仅用于确认活动是否变更，实际到账由云端决定。 */
-  recharge(amount: number, expectedBonusCredits: number): Promise<CloudRechargeOrder> {
+  /** 未确认赠送时仅转发金额，不代填预计赠送。 */
+  recharge(amount: number, expectedBonusCredits?: number): Promise<CloudRechargeOrder> {
     return this.call<CloudRechargeOrder>('/v1/recharge', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
